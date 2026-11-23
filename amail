@@ -115,7 +115,8 @@ if len(sys.argv) > 1 and sys.argv[1] == 'statusline' and __name__ == '__main__':
 
 import contextlib, fcntl, hashlib, json, os, re, shlex, shutil, sqlite3, struct, subprocess, time, urllib.parse, uuid
 
-HOME = os.environ.get('AMAIL_HOME') or f'/tmp/amail-{os.getuid()}'
+USUAL_HOME = f'/tmp/amail-{os.getuid()}'  # (where the mail is when nothing names another place)
+HOME = os.environ.get('AMAIL_HOME') or USUAL_HOME
 CLAUDE_SESSIONS = os.environ.get('AMAIL_CLAUDE_SESSIONS') or os.path.expanduser('~/.claude/sessions')  # (a deck to try things on: an empty folder keeps the person's live sessions out)
 CURSOR_CHATS = os.path.expanduser('~/.cursor/chats')
 ME = os.path.realpath(__file__)
@@ -394,9 +395,9 @@ def default_name(kind, session):
 def whoami(argv_as=None):
     if argv_as:
         return argv_as
-    if os.environ.get('AMAIL_NAME'):
-        return os.environ['AMAIL_NAME']
     t = os.environ.get('CODEX_THREAD_ID')
+    if os.environ.get('AMAIL_NAME') and not (t and codex_shared()):  # (a name Codex's shared service inherited is not this thread's)
+        return os.environ['AMAIL_NAME']
     if t:
         return name_of_session('codex', t) or default_name('codex', t)
     c = os.environ.get('CURSOR_CONVERSATION_ID') or os.environ.get('CURSOR_AGENT_CHAT_ID')
@@ -1072,6 +1073,14 @@ def agent_pid(kind):
     return next((pid for pid, name in up if name in want), None)
 
 
+def codex_shared():
+    """Whether this runs under Codex's shared service (its app-server), which runs every thread of every window, their
+    hooks and their commands too. Its environment is that of whoever started it first, so a name in it says nothing
+    of this thread."""
+    pid = next((pid for pid, name in ancestors() if name == 'codex'), None)
+    return bool(pid) and 'app-server' in (proc_args(pid) or [])[1:]
+
+
 HEADLESS = {'claude': {'-p', '--print'}, 'codex': {'exec', 'e', 'review'}, 'cursor': {'-p', '--print'}}
 
 
@@ -1167,7 +1176,10 @@ def on_event(kind, ev, p):
         session = p.get('conversation_id') or session
     if not session:
         return None
-    me = os.environ.get('AMAIL_NAME') or name_of_session(kind, session) or default_name(kind, session)
+    named = os.environ.get('AMAIL_NAME')
+    if named and kind == 'codex' and codex_shared():
+        named = None  # (the name of the window that started the service, not this thread's)
+    me = named or name_of_session(kind, session) or default_name(kind, session)
     f = path('board', f'{me}.json')
     e = get(f, {}) or {}
     now = time.time()
@@ -1737,6 +1749,34 @@ def selftest():
         assert prepush() == 0
         os.chdir(cwd)
         assert unlock('lead', repo) == 'unlocked main'
+        # Codex's shared service runs every window's threads in the environment of whoever started it first: a name in
+        # it is not this thread's, in its hooks or in the commands it runs; a window that runs its own threads keeps its name
+        global ancestors, proc_args
+        was = ancestors, proc_args, os.environ.get('CODEX_THREAD_ID')
+        try:
+            os.environ['AMAIL_NAME'] = 'first-window'
+            ancestors = lambda pid=None: [(10, 'sh'), (20, 'codex'), (30, 'codex')]
+            proc_args = lambda pid: {20: ['codex', '-c', 'x=1', 'app-server', '--listen', 'unix://'], 30: ['codex', 'app-server', 'daemon']}.get(pid)
+            assert codex_shared()
+            ev('codex', 'UserPromptSubmit', session_id='sess-codex-shared-aaaaaa')
+            assert board()['codex-aaaaaa']['session'] == 'sess-codex-shared-aaaaaa' and 'first-window' not in board()
+            os.environ['CODEX_THREAD_ID'] = 'sess-codex-shared-aaaaaa'
+            assert whoami() == 'codex-aaaaaa' and whoami('lead') == 'lead'
+            os.environ.pop('CODEX_THREAD_ID')
+            assert whoami() == 'first-window'  # (not a thread's command: the name it was given)
+            proc_args = lambda pid: ['codex', 'look into the app-server']  # (a window that runs its own thread, asked about one)
+            assert not codex_shared()
+            ev('codex', 'UserPromptSubmit', session_id='sess-codex-window-bbbbbb')
+            assert board()['first-window']['session'] == 'sess-codex-window-bbbbbb'
+            os.environ['CODEX_THREAD_ID'] = 'sess-codex-window-bbbbbb'
+            assert whoami() == 'first-window'
+        finally:
+            ancestors, proc_args = was[:2]
+            os.environ.pop('CODEX_THREAD_ID', None) if was[2] is None else os.environ.update(CODEX_THREAD_ID=was[2])
+            os.environ['AMAIL_NAME'] = 'lead'
+            for n in ('codex-aaaaaa', 'first-window'):
+                with contextlib.suppress(OSError):
+                    os.remove(path('board', f'{n}.json'))
         # channels: a project's room
         os.environ.pop('AMAIL_NAME', None)
         ch = project_of(repo)

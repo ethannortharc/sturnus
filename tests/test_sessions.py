@@ -32,6 +32,9 @@ def free_port():
         return s.getsockname()[1]
 
 
+REAL_AGENTS = ('claude', 'codex', 'cursor-agent')
+
+
 @unittest.skipUnless(shutil.which('tmux'), 'needs tmux')
 class Sessions(unittest.TestCase):
     @classmethod
@@ -45,6 +48,16 @@ class Sessions(unittest.TestCase):
                        'launch': {k: [sys.executable, AGENT] for k in ('claude', 'codex', 'cursor')},  # (never the real ones: a test starts no agent of the person's)
                        'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist')}}, f)
         keep = {k: v for k, v in os.environ.items() if not k.startswith(('TMUX', 'ZELLIJ', 'STURNUS', 'AMAIL'))}  # (run from inside a session or not: the same)
+        # (and out of reach by name too: whatever here asks for a real agent — a wake queued into a Codex thread, a
+        # launch not set above — gets a stand-in that notes the call and fails. A real Codex started from here once
+        # (2026-11-18) left its shared service running with this trial's environment, and Codex sessions reported to
+        # this trial's mailbox for days.)
+        os.makedirs(f'{cls.dir}/bin')
+        for n in REAL_AGENTS:
+            with open(f'{cls.dir}/bin/{n}', 'w') as f:
+                f.write(f'#!/bin/sh\necho "{n} $*" >> "{cls.dir}/real-agents.log"\nexit 1\n')
+            os.chmod(f'{cls.dir}/bin/{n}', 0o755)
+        keep['PATH'] = f'{cls.dir}/bin' + os.pathsep + keep.get('PATH', '')
         cls.env = {**keep, 'STURNUS_CONF': f'{cls.dir}/conf/config.json', 'STURNUS_CACHE': f'{cls.dir}/cache', 'AMAIL_HOME': f'{cls.dir}/mail',
                    'STURNUS_TASKS': f'{cls.dir}/tasks.db', 'AMAIL_CLAUDE_SESSIONS': f'{cls.dir}/reg', 'TMUX_TMPDIR': f'{cls.dir}/tm',
                    'FAKE_HOME': f'{cls.dir}/fake', 'FAKE_AMAIL': os.path.join(HERE, 'amail'), 'STURNUS_QUIET': '3', 'STURNUS_REST_EVERY': '2',
@@ -67,6 +80,11 @@ class Sessions(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        try:
+            with open(f'{cls.dir}/real-agents.log') as f:
+                asked = [l.strip() for l in f if l.split()[1:2] not in (['--version'], ['queue'])]  # (its version, a wake: asked of the stand-in, and harmless there)
+        except OSError:
+            asked = []
         cls.deck.terminate()  # (by its PID)
         try:
             cls.deck.wait(10)
@@ -85,6 +103,8 @@ class Sessions(unittest.TestCase):
                 pass
             time.sleep(1)
         shutil.rmtree(cls.dir, ignore_errors=True)
+        if asked:
+            raise AssertionError(f'a test asked for a real agent: {asked}')
 
     def call(self, path, body=None):
         req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', json.dumps(body).encode() if body is not None else None,

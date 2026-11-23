@@ -584,6 +584,12 @@ Object.assign(EN, {
 });
 let LANG = 'zh';
 const tt = (zh, en) => (LANG === 'en' ? en : zh);  // (a label whose English differs by where it stands)
+// (a Codex window that shows a conversation while its hooks have said nothing to this deck: what the page then cannot know, and why when the deck can tell)
+const silentText = s => (s.silent && s.silent.why === 'elsewhere'
+  ? tt(`这个 Codex 窗口没有向这里报到：Codex 的后台服务是在另一套环境里启动的，它把会话记到了 ${s.silent.home}。对话和终端照常可用，但它停下来问你、有新消息时，这里不知道。在普通终端里运行 codex app-server daemon restart 可以修好（正在运行的 Codex 会话会被打断）。`,
+       `This Codex window has not reported here: Codex’s background service was started in another environment and notes its sessions in ${s.silent.home}. The conversation and the terminal work as usual, but this page is not told when the window stops to ask you or has mail. Running codex app-server daemon restart in a plain terminal puts it right (Codex sessions at work are interrupted).`)
+  : tt('这个 Codex 窗口没有向这里报到，所以这里只按它的对话文件显示：它停下来问你、有新消息时，这里不知道。在这个窗口里输入 /hooks，看看 amail 的 hook 是否需要信任。',
+       'This Codex window has not reported here, so the page goes by its conversation file alone: it is not told when the window stops to ask you or has mail. Type /hooks in the window to see whether amail’s hooks need to be trusted.'));
 const t = (s, v) => { let x = LANG === 'en' && EN[s] !== undefined ? EN[s] : s; for (const k in v || {}) x = x.split('{' + k + '}').join(v[k]); return x.replace('刚刚前', '刚刚').replace('just now ago', 'just now'); };
 // Pictures in a conversation: those the person sent, and those a step showed the agent (a screenshot, a picture it
 // read). Each is small where it stands and opens large on a click. Its address carries its digest, so the browser
@@ -1534,7 +1540,7 @@ function card(s) {
   return `<article class="card ${k} ${st}" data-go="${esc(s.id)}" data-name="${esc(s.name)}">
     <div class="mk-col">${mark(k, st)}</div>
     <div class="ttl"><b>${esc(titleOf(s))}</b></div>
-    <div class="desc${desc ? '' : ' none'}">${esc(desc || (s.unknown ? t('这个窗口开得比 amail 早，它下次干活就能认出来') : t('还没有总结')))}</div>
+    <div class="desc${desc ? '' : ' none'}">${esc(desc || (s.silent ? silentText(s) : s.unknown ? t('这个窗口开得比 amail 早，它下次干活就能认出来') : t('还没有总结')))}</div>
     ${s.origin ? `<div class="origin">${I.term}${esc(originT(s.origin))}</div>` : ''}
     ${kidRows(s)}
     ${a && needOf(s) ? `<div class="need ${ATT[a][1]}"><span><b>${st === 'asking' ? t('等你确认') : t(ATT[a][0])}</b>${esc(needOf(s))}</span></div>` : ''}

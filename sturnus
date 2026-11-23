@@ -462,7 +462,7 @@ def last_said(path, at):
     """What a conversation's agent said last (read again only when the conversation moved)."""
     if not path:
         return None
-    if _said.get(path, (None,))[0] != at:
+    if path not in _said or _said[path][0] != at:  # (a file that is not there has no time either: read as nothing, not taken as read)
         said = next((i['text'] for i in reversed(transcript_items(path, 60)) if i['who'] == 'assistant'), None)
         _said[path] = (at, said and said[:1500])
     return _said[path][1]
@@ -2623,6 +2623,56 @@ def codex_asked(args):
     return None
 
 
+def came_up(loc, sessions):
+    """Whether what the page started in a pane is a session by now: its hooks have named it, or — they have said
+    nothing — its window shows a conversation all the same."""
+    return bool(loc) and any((x.get('loc') or {}) == loc and not x.get('starting') and (not x.get('unknown') or x.get('session')) for x in sessions)
+
+
+_reports = {}  # ((pid, when it started) -> whether that process's environment names this deck's mailbox)
+
+
+def reports_here(p):
+    """Whether a process is of this deck's world: its environment names this deck's mailbox (none named: the usual
+    one). An instance tried out beside the installed one has a mailbox of its own, and so do the agents started for it:
+    each deck shows the windows of its own, and types into none of the other's."""
+    key = (p['pid'], p['start'])
+    if key not in _reports:
+        if len(_reports) > 3000:
+            _reports.clear()
+        _reports[key] = os.path.realpath(env_of(p['pid'], 'AMAIL_HOME') or A.USUAL_HOME) == os.path.realpath(A.HOME)
+    return _reports[key]
+
+
+_elsewhere = {}  # ((pid, when it started) of a Codex shared service -> the other mailbox its hooks write to, or '')
+
+
+def codex_elsewhere(ps):
+    """The mailbox a Codex shared service here reports to, when it is not this deck's; else ''. That service (its
+    app-server) runs every thread of every window, hooks too, in the environment of whoever started it first: started
+    where AMAIL_HOME named another mailbox (a trial deck, a test), it sends all of them there, and this deck hears of
+    none."""
+    for p in ps:
+        if p['comm'] != 'codex' or codex_asked(p['args']) != 'app-server' or '--listen' not in p['args']:
+            continue  # (not the service the windows share: the desktop app's own, say)
+        key = (p['pid'], p['start'])
+        if key not in _elsewhere:
+            if len(_elsewhere) > 200:
+                _elsewhere.clear()
+            home = env_of(p['pid'], 'AMAIL_HOME') or A.USUAL_HOME
+            _elsewhere[key] = home if os.path.realpath(home) != os.path.realpath(A.HOME) else ''
+        if _elsewhere[key]:
+            return _elsewhere[key]
+    return ''
+
+
+def codex_silent(ps):
+    """What the page is told of a Codex window that shows a conversation while its hooks have said nothing here: why,
+    as far as the deck can tell ('elsewhere': its shared service reports to another mailbox, 'home'; else 'hooks')."""
+    home = codex_elsewhere(ps)
+    return {'why': 'elsewhere', 'home': tilde(home)} if home else {'why': 'hooks'}
+
+
 def post_at(f):
     """When a channel's post was written, by its file's name (<at>-<id>.json); 0 for another file."""
     try:
@@ -2724,6 +2774,8 @@ class Deck:
                 continue
             if codex_asked(a) in CODEX_NOT_TUI or any('app-server' in x for x in a):
                 continue
+            if not reports_here(p):
+                continue  # (a window of another instance's: that one's to show)
             loc, cwd = place_of(p['pid']), cwd_of(p['pid'])
             d = next((a[i + 1] for i, x in enumerate(a[:-1]) if x in ('-C', '--cd')), None) or next((x[5:] for x in a if x.startswith('--cd=')), None)
             if d and cwd:  # (codex -C <folder>: the thread's folder, not the shell's)
@@ -2756,8 +2808,13 @@ class Deck:
                     if ok:
                         self.pending.pop(t['marker'], None)
             else:  # (a live window whose session the hooks have not named yet: it is there all the same)
-                th = codex_launch_thread(t['start'], t['cwd']) or (None, None)
-                sessions.append(self.window('codex', t['pid'], t['loc'], t['start'], t['cwd'], *th))
+                # (its thread: the one it was opened to go on with, else the one begun as it opened)
+                went_on = t['thread'] and transcript_of({'kind': 'codex', 'session': t['thread']})
+                th = (went_on, t['thread']) if went_on else codex_launch_thread(t['start'], t['cwd']) or (None, None)
+                row = self.window('codex', t['pid'], t['loc'], t['start'], t['cwd'], *th)
+                if row['session'] and time.time() - t['start'] > 30:  # (its hooks name a thread within seconds of its first words)
+                    row['silent'] = codex_silent(ps)
+                sessions.append(row)
         for s in codex:  # (a thread of a Codex window that no window shows now: quit, closed, or /new; Codex says nothing then)
             if s.get('window_pid') or s.get('parent') or s.get('sub') or s.get('from') or codex_meta(transcript_of(s) or '').get('originator') != 'codex-tui':
                 continue
@@ -2769,6 +2826,8 @@ class Deck:
             a = p['args']
             if not a or not (a[0].endswith('/agent') or a[0].endswith('cursor-agent')) or any(x in ('-p', '--print', 'worker') for x in a):  # (a worker: the editor's, not a session)
                 continue
+            if not reports_here(p):
+                continue  # (a window of another instance's)
             loc = place_of(p['pid'])
             key = (loc['session'], loc['pane']) if loc else p['pid']
             if key in seen_panes:
@@ -2789,7 +2848,7 @@ class Deck:
             if not loc and now - l['at'] > 20:
                 self.launched.pop(marker)  # (it ended, or never came up)
                 continue
-            if loc and any((x.get('loc') or {}) == loc and not x.get('unknown') for x in sessions):
+            if came_up(loc, sessions):
                 self.launched.pop(marker)
                 continue
             slow = now - l['at'] > 8
@@ -4075,11 +4134,12 @@ class Deck:
     def bind(self, sessions, born, now):
         """Each row is told the session it is ('kept'); a run another session started is its starter's. A process is one
         session's while it shows one conversation at a time: Claude Code's and Cursor's own, a Codex window (the Codex
-        daemon its hooks run in is every thread's, so it names none)."""
+        daemon its hooks run in is every thread's, so it names none; a window those hooks have not named is known by its
+        own process, so one this page started is its session's whatever the hooks say)."""
         for s in sessions:
             if not K.bindable(s):
                 continue
-            pid = s.get('window_pid') or (s.get('pid') if s['kind'] != 'codex' else None)
+            pid = s.get('window_pid') or (s.get('pid') if s['kind'] != 'codex' or s.get('unknown') else None)
             s['proc'], s['pid_at'] = pid, ((born.get(pid) or (A.proc(pid) or (0, 0, 0))[2] or 0) if pid else 0)
             if s['kind'] in ('claude', 'codex'):  # (the account it runs on: Claude Code's sign-in is in the folder its process names, the usual one when it names none)
                 s['acct'] = s['kind']
@@ -6687,6 +6747,10 @@ def main(argv):
         reach = tailnet_urls(cfg)
         print(f'sturnus {VERSION} ({APP})\nservice: {service("state")}' + (f' (log: {LOG})' if MAC else '') +
               f'\nhttp://{cfg["host"]}:{cfg["port"]}' + (f'\ntailnet: {reach}' if reach else ''))
+        stray = codex_elsewhere(procs())
+        if stray:
+            print(f'codex: its background service reports to another mailbox ({tilde(stray)}), not this one ({tilde(A.HOME)}): Codex sessions do not show '
+                  f'their state here. Put right by running, in a plain terminal: codex app-server daemon restart (interrupts Codex sessions at work)')
     elif c == 'ls':
         _REQ.lang = 'en' if config().get('work_lang') == 'en' else 'zh'
         print(ls_text('--all' in argv))

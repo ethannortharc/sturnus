@@ -657,6 +657,80 @@ class Family(unittest.TestCase):
         self.assertEqual(S.codex_sub({'thread_source': 'guardian_review'}), {'parent': None, 'role': S.tx('子 agent', 'sub-agent')})
 
 
+class Unreported(unittest.TestCase):
+    """A Codex window whose hooks have said nothing here is the session it was started for all the same."""
+
+    def setUp(self):
+        self.old = (S.env_of, dict(S._elsewhere), dict(S._reports))
+        S._elsewhere.clear()
+        S._reports.clear()
+
+    def tearDown(self):
+        S.env_of = self.old[0]
+        for now, was in ((S._elsewhere, self.old[1]), (S._reports, self.old[2])):
+            now.clear()
+            now.update(was)
+
+    def test_a_window_this_page_started_is_its_session_by_its_own_process(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        thread = f'{d}/rollout-T-1.jsonl'
+        with open(thread, 'w') as f:
+            f.write(json.dumps({'type': 'session_meta', 'payload': {'id': 'T-1', 'cwd': d, 'source': 'vscode'}}) + '\n')
+        deck = type('D', (), {'bind': S.Deck.bind})()
+        deck.book, deck.wants, deck.confs, deck.acct_confs, deck.kept = S.K.Book(f'{d}/sessions.db'), {}, {}, {}, {}
+        kid = deck.book.add(title='Which page statistics to use', folder=d, kind='codex')
+        other = deck.book.add(title='Another one', folder=d, kind='codex')
+        deck.book.start('m1', kid)
+        deck.book.start('m0', other)
+        # (the window carries what it was started for; Codex's shared service, pid 900, carries what its first window was started for)
+        envs = {4242: {'STURNUS_SESSION': kid, 'STURNUS_NEW': 'm1'}, 900: {'STURNUS_SESSION': other, 'STURNUS_NEW': 'm0'}}
+        S.env_of = lambda pid, key: envs.get(pid, {}).get(key)
+        now = time.time()
+        window = S.Deck.window('codex', 4242, PANE, now - 60, d, thread, 'T-1')  # (as a collect makes it: no hook has named its thread)
+        self.assertTrue(window['unknown'] and window['session'] == 'T-1')
+        deck.bind([window], {4242: now - 60}, now)
+        k = deck.book.get(kid)
+        self.assertEqual((window['kept'], [(x['conv'], x['path'], x['how']) for x in k['segs']]), (kid, [('T-1', thread, 'new')]))
+        self.assertEqual([(t['mux'], t['grp'], t['pane'], t['pid'], t['ended']) for t in k['terms']], [('zellij', 'work', '3', 4242, None)])
+        self.assertNotEqual(k['state'], 'stopped')
+        # its hooks report after all, from the shared service: the same session, the same terminal, and no other thread
+        # of that service is taken for the session the service's own environment names
+        named = session(id='codex:T-1', kind='codex', session='T-1', name='codex-1', pid=900, window_pid=4242, transcript=thread)
+        stray = session(id='codex:T-2', kind='codex', session='T-2', name='codex-2', pid=900, loc=None)
+        deck.bind([named, stray], {4242: now - 60, 900: now - 9000}, now + 5)
+        k = deck.book.get(kid)
+        self.assertEqual((named['kept'], len(k['segs']), len(k['terms'])), (kid, 1, 1))
+        self.assertNotIn(stray['kept'], (kid, other))
+        self.assertEqual(deck.book.get(other)['terms'], [])
+
+    def test_a_window_with_no_conversation_yet_is_still_starting_and_one_with_a_conversation_is_up(self):
+        card = {'id': 'new:m1', 'loc': PANE, 'unknown': True, 'starting': True}
+        bare = S.Deck.window('codex', 4242, PANE, 10, '/r', None, None)
+        self.assertFalse(S.came_up(PANE, [card, bare]))  # (before its first word: the card stays)
+        self.assertTrue(S.came_up(PANE, [S.Deck.window('codex', 4242, PANE, 10, '/r', '/r/none.jsonl', 'T-1')]))  # (it shows a conversation: a session)
+        self.assertTrue(S.came_up(PANE, [session(loc=PANE)]))  # (its hooks named it)
+        self.assertFalse(S.came_up({**PANE, 'pane': '9'}, [session(loc=PANE)]))
+        self.assertFalse(S.came_up(None, [session(loc=None)]))
+
+    def test_a_shared_service_that_reports_to_another_mailbox_is_noticed(self):
+        proc = lambda pid, *args: {'pid': pid, 'comm': 'codex', 'args': ['codex', *args], 'start': 100}
+        ps = [proc(1, 'look into the app-server'), proc(2, 'resume', 'T-1'), proc(3, '-c', 'x=1', 'app-server', '--listen', 'unix://'), proc(4, 'app-server', 'daemon')]
+        homes = {1: '/tmp/a-window', 2: '/tmp/a-window', 3: S.A.HOME, 4: S.A.HOME}
+        S.env_of = lambda pid, key: homes.get(pid) if key == 'AMAIL_HOME' else None
+        self.assertEqual(S.codex_elsewhere(ps), '')  # (windows are not asked; the service reports here)
+        # each deck shows the windows of its own world: one whose environment names another mailbox is another instance's
+        self.assertEqual([S.reports_here(p) for p in ps], [False, False, True, True])
+        self.assertEqual(S.reports_here({'pid': 9, 'start': 100}), S.A.HOME == S.A.USUAL_HOME)  # (none named: the usual one)
+        self.assertEqual(S.codex_silent(ps), {'why': 'hooks'})
+        S._elsewhere.clear()
+        homes[4] = '/tmp/st-trial/mail'
+        self.assertEqual(S.codex_elsewhere(ps), '')  # (the desktop app's own service is not the one the windows share)
+        homes[3] = '/tmp/st-trial/mail'
+        S._elsewhere.clear()
+        self.assertEqual(S.codex_elsewhere(ps), '/tmp/st-trial/mail')
+        self.assertEqual(S.codex_silent(ps), {'why': 'elsewhere', 'home': '/tmp/st-trial/mail'})
+
+
 class Models(unittest.TestCase):
     """The model a session runs on, read from the end of its conversation file."""
 

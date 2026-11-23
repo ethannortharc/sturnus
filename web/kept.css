@@ -36,7 +36,7 @@ html:not(.phone) .asst-fab { display: none; }
 .ks .n, .wk-row .n { margin-left: auto; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; font-size: 11.5px; font-weight: 650; line-height: 18px; text-align: center; background: color-mix(in srgb, var(--ink) 9%, transparent); color: var(--ink-2); }
 .ks .n.hot, .wk-row .n.hot { background: var(--warn-soft); color: var(--warn-ink); }
 .ks-h { flex: none; display: flex; align-items: center; gap: 4px; height: 26px; padding: 0 0 0 9px; margin-top: 2px; font-size: 11.5px; font-weight: 650; color: var(--muted); }
-.ks-h > span { margin-right: auto; }
+.ks-h > span { margin-right: auto; flex: none; }
 .ks-h .ks-ib { width: 24px; height: 24px; }
 .ks-h .ks-ib svg { width: 15px; height: 15px; }
 .ks-seg { display: flex; gap: 2px; padding: 2px; border-radius: 8px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
@@ -216,6 +216,8 @@ button.qa-opt:disabled { opacity: .55; cursor: default; }
 .qa-n { flex: 1 1 220px; min-width: 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
 .qa-f .btn + .qa-n, .qa-done + .qa-n { margin-left: 4px; }
 .qa-done { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; color: var(--ok-ink); }
+/* a window whose hooks say nothing here: what the page then cannot know, said above the words */
+.kp-note { font-size: 12.5px; line-height: 1.55; color: var(--ink-2); padding: 9px 14px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--hair)); background: color-mix(in srgb, var(--warn) 7%, var(--panel)); margin-bottom: 8px; overflow-wrap: break-word; }
 .kstop { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; padding: 12px 12px 12px 16px; border-radius: 14px; border: 1px solid var(--hair); background: var(--panel-2); margin-bottom: 10px; }
 .kstop > div { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .kstop b { font-size: 13.5px; font-weight: 650; }
@@ -346,8 +348,10 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 
 /* ---------- how the sidebar's sessions are grouped and ordered: one button, one menu ---------- */
 .ks-h { position: relative; }
-.ks-arr { flex: none; min-width: 0; }
-.ks-arrb { display: inline-flex; align-items: center; gap: 4px; height: 24px; max-width: 190px; padding: 0 4px 0 8px; border: 0; border-radius: 7px; background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink-2); font-size: 11.5px; font-weight: 550; white-space: nowrap; }
+.ks-arr { flex: 0 1 auto; min-width: 0; }
+.ks-arrt { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ks-arrt i { margin: 0 4px; }
+.ks-arrb { display: inline-flex; align-items: center; gap: 4px; height: 24px; max-width: min(190px, 100%); padding: 0 4px 0 8px; border: 0; border-radius: 7px; background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink-2); font-size: 11.5px; font-weight: 550; white-space: nowrap; }
 .ks-arrb:hover, .ks-arrb[aria-expanded="true"] { background: color-mix(in srgb, var(--ink) 12%, transparent); color: var(--ink); }
 .ks-arrb i { font-style: normal; color: var(--faint); }
 .ks-arrb:focus-visible, .ks-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
