@@ -1034,6 +1034,13 @@ class Talk(unittest.TestCase):
         self.assertEqual((deck.book.said_n(kid)[0], len(deck.book.stale())), (161, 1))
         deck.keep_again()
         self.assertEqual((deck.book.said_n(kid)[0], deck.book.stale(), [i['text'] for i in deck.kept_said(kid, 600)[0][-3:]]), (181, [], ['late aside 19', 'late answer 19', 'one more']))
+        # so is one that kept more than this reading does (what the harness wrote in the person's place): fewer items is not a file cut short
+        with deck.book.tx() as c:
+            c.executemany("INSERT INTO said (kept, seg, n, who, text, at) VALUES (?, 1, ?, 'user', 'This session is being continued from a previous conversation …', 1)", [(kid, 5000 + i) for i in range(9)])
+            c.execute('UPDATE reads SET v = 0')
+        self.assertEqual(deck.book.said_n(kid)[0], 190)
+        deck.keep_again()
+        self.assertEqual((deck.book.said_n(kid)[0], deck.book.stale(), len(deck.book.find('being continued'))), (181, [], 0))
         # a file cut short since it was read has less than the copy: the copy stays as it is
         with open(path, 'w') as f:
             f.write(self.line('user', 'written anew', t(500)) + '\n')

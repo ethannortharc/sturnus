@@ -4402,11 +4402,13 @@ class Deck:
                     continue
                 self.book.say(k['id'], seg['n'], path, off + end + 1, said_of(data[head:end], path, off + head, functools.partial(self.book.pic_keep, k['id'])), clipped=first and off > 0)
 
-    def keep_whole(self, kid, seg, room=512 << 20):
+    def keep_whole(self, kid, seg, room=512 << 20, since=None):
         """One of a session's conversations read again from its file's start, and the record's copy of it replaced in one
         step: for a long file first read from near its end, when the page is asked for what came before; and for a
         copy an older reading made (kept.py's SAID_V). A file longer than ROOM is read from ROOM before its end. A file
-        that now holds less than the copy does leaves the copy as it is. Returns whether the copy was made."""
+        that now holds less than the copy does leaves the copy as it is: fewer items than the copy has — or, for a copy
+        an older reading made (SINCE: how far into the file that one had read), a file shorter than that, since a newer
+        reading may well keep fewer of the same lines. Returns whether the copy was made."""
         path = seg['path'] if seg['path'] and os.path.exists(seg['path']) else transcript_of({'kind': seg['kind'], 'session': seg['conv']})
         if not path or path.endswith('/store.db'):
             return False
@@ -4432,7 +4434,7 @@ class Deck:
             except OSError:
                 return False
             # (the record's copy outlasts the file: a file cut short or written anew since it was read has less than the copy, which then stays)
-            if len([1 for it in items if K.worth(it)]) < self.book.said_in(kid, seg['n']):
+            if size < since if since is not None else len([1 for it in items if K.worth(it)]) < self.book.said_in(kid, seg['n']):
                 return False
             self.book.say(kid, seg['n'], path, base + done, items, clipped=2 if base else 0, whole=True)  # (2: from as far back as is read at all)
         return True
@@ -4458,7 +4460,7 @@ class Deck:
                 continue
             if size > room and done:
                 break  # (too much for what is left of this pass: the next one begins with it)
-            if not self.keep_whole(r['kept'], {**seg, 'path': r['path']}):
+            if not self.keep_whole(r['kept'], {**seg, 'path': r['path']}, since=r['off']):
                 self.book.reread(r['path'])
             room, done = room - size, True
             if room <= 0:

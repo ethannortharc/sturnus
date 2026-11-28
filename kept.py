@@ -68,7 +68,8 @@ CREATE TABLE IF NOT EXISTS dropped (kind TEXT NOT NULL, conv TEXT NOT NULL, at R
 # 4: what the harness puts into a conversation in the person's place is not their words: the summary it makes for the
 # agent when the conversation has grown long (one line where it was done), its notes to the agent, its marks around what
 # was pasted.
-SAID_V = 4
+# 5: the same once more: a copy the reading before 4 made was left as it was wherever 4 kept fewer items of the file.
+SAID_V = 5
 WORDS = "CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, kept UNINDEXED, seg UNINDEXED, n UNINDEXED, tokenize='trigram')"
 # how a conversation came to be a session's: 'new' (started for it), 'found' (already running, or on disk, when first
 # seen), 'clear' (the same terminal went on with a new conversation), 'handover' (another agent took the work on).
