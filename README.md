@@ -126,10 +126,12 @@ terminal it runs in and the agent's own conversation.
   `codex resume`). Its page shows the conversation in one piece, with a line where the terminal changed, and lists the
   terminals it has run in and why each ended. Sessions the last restart ended are offered once, to go on together.
 - **Any agent started anywhere is a session.** One you start by hand in a terminal is picked up the same way, and
-  conversations already on disk are listed as stopped sessions you can take up again.
+  conversations already on disk are listed as stopped sessions you can take up again. What another program runs with
+  no window (`claude -p`, `codex exec`) is not one.
 - **Workspaces are yours.** A workspace is a name and the folders it covers. A session belongs to the workspace whose
-  folder it was opened in; the sidebar groups by workspace, or shows one list. The workspaces Sturnus used to find by
-  itself are carried over once.
+  folder it was opened in; the sidebar groups by workspace, or shows one list. When a session of yours begins work in a
+  folder called `workspace`, or in one holding two git repositories or more, that no workspace covers yet, a workspace
+  is made for it; delete it, and it is not made again.
 - **The sidebar is yours to arrange.** Group the sessions by workspace, by how they stand, by agent or by day, or
   not at all, and order them by who needs you, by last activity, by when they were made, or by name. A workspace folds
   shut to its name and counts; the whole sidebar folds to a strip of icons (⌘B), never out of sight.

@@ -731,6 +731,105 @@ class Unreported(unittest.TestCase):
         self.assertEqual(S.codex_silent(ps), {'why': 'elsewhere', 'home': '/tmp/st-trial/mail'})
 
 
+class OwnSessions(unittest.TestCase):
+    """What another program runs is no session of the person's; a folder of projects they begin to work in is a workspace."""
+
+    def test_a_run_with_no_window_is_not_among_the_live_sessions(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        entries = [('own-1', {'kind': 'interactive', 'entrypoint': 'cli'}), ('own-2', {'kind': 'interactive', 'entrypoint': 'claude-desktop'}),
+                   ('own-3', {}),  # (an older Claude Code: it says neither)
+                   ('run-1', {'kind': 'interactive', 'entrypoint': 'sdk-cli'}),  # (`claude -p`, written down as interactive)
+                   ('run-2', {'kind': 'interactive', 'entrypoint': 'sdk-ts'}), ('run-3', {'kind': 'bg', 'entrypoint': 'cli'})]
+        for i, (name, how) in enumerate(entries):
+            with open(f'{d}/{i + 1}.json', 'w') as f:
+                json.dump({'pid': os.getpid(), 'sessionId': f'c-{name}', 'cwd': d, 'name': name, 'status': 'busy', **how}, f)
+        was, S.A.CLAUDE_SESSIONS = S.A.CLAUDE_SESSIONS, d
+        try:
+            self.assertEqual(sorted(x['name'] for x in S.A.claude_sessions()), ['own-1', 'own-2', 'own-3'])
+            self.assertIsNone(S.A.name_of_session('claude', 'c-run-1'))  # (a run's hooks get no session's name for it)
+        finally:
+            S.A.CLAUDE_SESSIONS = was
+
+    def test_records_made_of_such_runs_are_taken_out_and_no_other(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        def first(name, entry):  # (a conversation's file, as far as its first line)
+            with open(f'{d}/{name}.jsonl', 'w') as f:
+                f.write(json.dumps({'type': 'user', 'entrypoint': entry, 'cwd': d, 'sessionId': f'c-{name}', 'timestamp': '2026-11-28T10:00:00.000Z',
+                                    'message': {'role': 'user', 'content': 'hello'}}) + '\n')
+            return f'{d}/{name}.jsonl'
+        files = {'own': first('own', 'cli'), 'run': first('run', 'sdk-cli'), 'run-late': first('run-late', 'sdk-cli'), 'own-late': first('own-late', 'cli'),
+                 'run-named': first('run-named', 'sdk-cli'), 'run-taken-up': first('run-taken-up', 'sdk-cli')}
+        with open(files['run-taken-up'], 'a') as f:  # (a run the person went on with at a terminal later: theirs now)
+            f.write(json.dumps({'type': 'user', 'entrypoint': 'cli', 'cwd': d, 'message': {'role': 'user', 'content': 'and now by hand'}}) + '\n')
+        deck = type('D', (), {'subs_out': S.Deck.subs_out, 'kept_refresh': lambda self: None, 'note': lambda self, text, ok=True: self.notes.append(text)})()
+        deck.book, deck.notes = S.K.Book(f'{d}/sessions.db'), []
+        conv = lambda name, path='': {'kind': 'claude', 'conv': f'c-{name}', 'path': path, 'folder': d, 'began': 1_700_000_000, 'at': 1_700_000_400, 'title': '', 'name': f'work-{name}'}
+        names = ['own', 'run', 'run-late', 'own-late', 'run-named', 'run-taken-up', 'bare', 'bare2', 'named', 'placed', 'pinned', 'said', 'open', 'started']
+        deck.book.learn([conv(n, files[n] if n in ('own', 'run', 'run-named', 'run-taken-up') else '') for n in names])
+        ids = {k['name'].removeprefix('work-'): k['id'] for k in deck.book.all()}
+        deck.book.set(ids['named'], title='the one I called so')  # (the person's word on it: kept)
+        deck.book.set(ids['run-named'], title='a run I gave a name')  # (even a run, once they named it)
+        deck.book.set(ids['placed'], space=deck.book.space_add('elsewhere', [f'{d}/elsewhere']))  # (put in a workspace by hand: their word too)
+        deck.book.set(ids['pinned'], pinned=True)
+        deck.book.say(ids['said'], 1, f'{d}/gone.jsonl', 10, [{'who': 'user', 'text': 'hello', 'at': '2026-11-28T10:00:00.000Z'}])  # (a copy of what was said, its file gone since)
+        with deck.book.tx() as c:
+            c.execute("INSERT INTO terms (kept, n, mux, grp, pane, sock, origin, pid, pid_at, began) VALUES (?, 1, '', '', '', '', 'Python', 1, 1, 1)", (ids['open'],))  # (running now)
+            c.execute("UPDATE segs SET how = 'new' WHERE kept = ?", (ids['started'],))  # (started for a session the person made, not yet spoken in)
+            c.execute("INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES (?, 2, 'claude', 'c-bare2-again', '', 2, 'clear')", (ids['bare2'],))  # (the same run went on under a new id)
+        was = S.transcript_of
+        S.transcript_of = lambda s: files.get(str(s.get('session') or '').removeprefix('c-')) if str(s.get('session')).endswith('-late') else None  # (a file found on disk by its id)
+        try:
+            self.assertEqual(deck.subs_out(), 4)
+            self.assertEqual(deck.subs_out(), 0)
+        finally:
+            S.transcript_of = was
+        self.assertEqual(sorted(k['name'].removeprefix('work-') for k in deck.book.all()),
+                         ['named', 'open', 'own', 'own-late', 'pinned', 'placed', 'run-named', 'run-taken-up', 'said', 'started'])
+        self.assertEqual(len(deck.notes), 1)
+        deck.book.learn([conv('bare'), conv('run', files['run'])])  # (taken out for good: not learned from disk again)
+        self.assertEqual(len(deck.book.all()), 10)
+
+    def test_a_folder_of_projects_a_session_begins_work_in_becomes_a_workspace(self):
+        d = os.path.realpath(tempfile.mkdtemp(dir=TMP))
+        for sub in ('learning/workspace/athene', 'plain/one', 'many/a/.git', 'many/b/.git', 'old/workspace/x', 'kids/workspace/y', 'solo/workspace/z', 'taken/workspace/t'):
+            os.makedirs(f'{d}/{sub}')
+        deck = type('D', (), {f: getattr(S.Deck, f) for f in ('new_spaces', 'space_off', 'space_act')})()
+        deck.kept_refresh, deck.kept_words = (lambda: None), (lambda e: str(e))
+        deck.note = lambda text, ok=True: deck.notes.append(text)
+        deck.book, deck.projects, deck.notes, deck.unplaced = S.K.Book(f'{d}/sessions.db'), S.Projects({}), [], {}
+        old = deck.book.space_add('old', [f'{d}/old/workspace'])
+        deck.book.space_set(old, archived=True)
+        row = lambda name, cwd, **kw: session(id=f'claude:{name}', name=name, cwd=f'{d}/{cwd}', **kw)
+        rows = [row('a', 'learning/workspace/athene'), row('b', 'plain/one'), row('c', 'many/a'), row('d', 'old/workspace/x'),
+                row('e', 'kids/workspace/y', parent='a'), row('f', 'solo/workspace/z', state='gone'), row('g', 'learning/workspace')]
+        was, S.lasting = S.lasting, os.path.isdir  # (these folders are under a temporary one)
+        try:
+            self.assertFalse(was(f'{d}/learning/workspace'))  # (by itself, nothing under a temporary folder is a workspace)
+            deck.new_spaces(rows, 1000)
+            made = {sp['name']: sp for sp in deck.book.spaces() if sp['id'] != old}
+            # (a folder called "workspace" under its own folder's name, and one holding two repositories; not a plain folder,
+            # not one an archived workspace has, not for a session another started, nor for one that is gone)
+            self.assertEqual({n: [p['path'] for p in sp['places']] for n, sp in made.items()}, {'learning': [f'{d}/learning/workspace'], 'many': [f'{d}/many']})
+            self.assertEqual(made['learning']['id'], S.A.key_of('w', f'{d}/learning/workspace'))  # (the key the deck knows the folder by: its channel and tasks)
+            self.assertEqual(len(deck.notes), 2)
+            self.assertEqual(S.K.nearest(deck.book.spaces(), f'{d}/learning/workspace/athene'), made['learning']['id'])
+            deck.new_spaces(rows, 1001)  # (looked at a moment ago: not again yet)
+            deck.new_spaces(rows, 5000)
+            self.assertEqual(len(deck.book.spaces()), 3)
+            # the person deletes one: it is not made again while sessions still run there
+            self.assertEqual(deck.space_act({'do': 'delete', 'id': made['learning']['id']}), (True, {'id': made['learning']['id']}))
+            deck.new_spaces(rows, 9000)
+            self.assertEqual(sorted(sp['name'] for sp in deck.book.spaces()), ['many', 'old'])
+            # nor is a folder they took out of a workspace
+            mine = deck.book.space_add('mine', [f'{d}/taken/workspace'])
+            deck.space_act({'do': 'place_drop', 'id': mine, 'path': f'{d}/taken/workspace'})
+            deck.new_spaces(rows + [row('h', 'taken/workspace/t')], 13000)
+            self.assertEqual(sorted(sp['name'] for sp in deck.book.spaces()), ['many', 'mine', 'old'])
+            self.assertEqual(len(deck.notes), 2)
+        finally:
+            S.lasting = was
+
+
 class Models(unittest.TestCase):
     """The model a session runs on, read from the end of its conversation file."""
 
@@ -782,6 +881,39 @@ class Talk(unittest.TestCase):
         peer = self.mid('<cross-session-message from="uds:/tmp/x">hello</cross-session-message>', at, origin={'kind': 'peer'}, isMeta=True, humanTurn=None)
         self.assertEqual(S.line_items(json.loads(peer)), [])  # (another session's message is not the person's)
         self.assertEqual(S.line_items({'type': 'queue-operation', 'operation': 'enqueue', 'timestamp': at, 'content': 'and one more thing'}), [])  # (said once, where it took effect)
+
+    def test_what_the_harness_wrote_in_the_persons_place_is_not_their_words(self):
+        at = '2026-11-28T10:00:00.000Z'
+        said = lambda text, **kw: S.line_items({'type': 'user', 'timestamp': at, 'message': {'role': 'user', 'content': text}, **kw})
+        self.assertEqual(said('fix the list'), [{'who': 'user', 'text': 'fix the list', 'at': at}])
+        # the summary made for the agent once the conversation has grown long: one line where it was done, none of its text
+        summary = said('<artifact-content-authored-by-others/>\nThe summarized conversation included …\nThis session is being continued from a previous conversation that ran out of context. ' + 'x' * 9000,
+                       isCompactSummary=True, isVisibleInTranscriptOnly=True)
+        self.assertEqual([(i['who'], len(i['text']) < 80) for i in summary], [('tool', True)])
+        self.assertNotIn('artifact-content', summary[0]['text'])
+        # its notes to the agent: nothing (a picture that came with one stays, as what a step showed)
+        self.assertEqual(said('[Image: original 2880x2000, displayed at 2000x1389. Multiply coordinates by 1.44 to map to original image.]', isMeta=True), [])
+        self.assertEqual(said([{'type': 'text', 'text': 'a skill says …'}, {'type': 'image', 'source': {'type': 'base64', 'data': '@pic0'}}], isMeta=True),
+                         [{'who': 'tool', 'text': '', 'at': at, 'pics': [0]}])
+        # where the person stopped a step: a line saying so, not words of theirs in another language
+        self.assertEqual([i['who'] for i in said('[Request interrupted by user for tool use]')], ['tool'])
+        self.assertEqual([i['who'] for i in said('[Request interrupted by user]')], ['tool'])
+        self.assertEqual(said('I saw "[Request interrupted by user]" in the list')[0]['who'], 'user')
+        # what they pasted is theirs; the marks around it are not
+        self.assertEqual(said('read this:\n<pasted_content id="9f22">\nline one\nline two\n</pasted_content>\nthen answer')[0]['text'], 'read this:\nline one\nline two\nthen answer')
+        mid = {'type': 'attachment', 'timestamp': at, 'attachment': {'type': 'queued_command', 'commandMode': 'prompt', 'origin': {'kind': 'human'},
+                                                                      'prompt': '<pasted_content id="a1">\npasted mid-turn\n</pasted_content>'}}
+        self.assertEqual(S.line_items(mid), [{'who': 'user', 'text': 'pasted mid-turn', 'at': at}])
+        # a mark the person typed themselves stays as they typed it
+        self.assertEqual(said('what is <artifact-content-authored-by-others/> doing here?')[0]['text'], 'what is <artifact-content-authored-by-others/> doing here?')
+        # Codex: their answers to its questions read as answers; what it tells the agent in their place is left out
+        codex = lambda text, role='user': S.line_items({'type': 'response_item', 'timestamp': at, 'payload': {'type': 'message', 'role': role, 'content': [{'type': 'input_text', 'text': text}]}})
+        reply = '<send_user_message_question_reply>\n' + json.dumps([{'questionItemId': 'q0', 'question': 'Which carrier?', 'answer': 'T-Mobile'},
+                                                                      {'questionItemId': 'q1', 'question': 'What budget?', 'answer': 'under 6000'}]) + '\n</send_user_message_question_reply>'
+        self.assertEqual(codex(reply), [{'who': 'user', 'text': 'Which carrier?\n→ T-Mobile\n\nWhat budget?\n→ under 6000', 'at': at}])
+        self.assertEqual(codex('<recommended_plugins>\nHere is a list of plugins …\n</recommended_plugins>'), [])
+        self.assertEqual(codex('<send_user_message_question_reply>\nnot a list\n</send_user_message_question_reply>')[0]['who'], 'user')  # (not understood: left as it is)
+        self.assertEqual(codex('<recommended_plugins> is what I asked about', 'assistant')[0]['who'], 'assistant')  # (the agent's own words are its words)
 
     def test_pictures_are_read_with_the_words_and_with_what_a_step_showed(self):
         at, mine, shot, shot2 = '2026-11-19T10:00:00.000Z', png(640, 480), jpeg(1280, 800), png(30, 20)

@@ -348,6 +348,13 @@ def proc_nofile(pid):
 
 # ---------- who is who ----------
 
+def own_entry(entry):
+    """Whether a Claude Code conversation entered this way is a person's own: at a terminal ('cli'), in the desktop app
+    or an editor; not a run a program made ('sdk-cli' is `claude -p`, the others of that family the SDKs'). One that
+    does not say how it was entered is taken as a person's."""
+    return not str(entry or '').startswith('sdk')
+
+
 def claude_sessions():
     """The live Claude Code sessions, from Claude Code's own registry."""
     out = []
@@ -358,8 +365,9 @@ def claude_sessions():
     for n in names:
         if n.endswith('.json') and n[:-5].isdigit():
             s = get(os.path.join(CLAUDE_SESSIONS, n))
-            # (interactive ones only: a `claude -p` run — a summary, a script — is not a session anyone talks to)
-            if s and s.get('name') and alive(s.get('pid')) and s.get('kind', 'interactive') == 'interactive':
+            # (a person's own only: a `claude -p` run — a summary, a script, another program's call — is not a session
+            # anyone talks to. Claude Code writes such a run down as 'interactive' too: how it was entered tells them apart)
+            if s and s.get('name') and alive(s.get('pid')) and s.get('kind', 'interactive') == 'interactive' and own_entry(s.get('entrypoint')):
                 out.append(s)
     return out
 

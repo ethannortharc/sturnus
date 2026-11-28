@@ -65,7 +65,10 @@ CREATE TABLE IF NOT EXISTS dropped (kind TEXT NOT NULL, conv TEXT NOT NULL, at R
 # A picture's data stays in the agent's file: p, o, l say where (path, offset, length of its base64), h is a digest of
 # it, t what it is, w and ht its size. One the person sent is kept here too (k), in pics/<session>/<h>.<t> beside this
 # file, so it outlasts the agent's file as the words do; what a step showed the agent (screenshots by the hundred) is not.
-SAID_V = 3
+# 4: what the harness puts into a conversation in the person's place is not their words: the summary it makes for the
+# agent when the conversation has grown long (one line where it was done), its notes to the agent, its marks around what
+# was pasted.
+SAID_V = 4
 WORDS = "CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, kept UNINDEXED, seg UNINDEXED, n UNINDEXED, tokenize='trigram')"
 # how a conversation came to be a session's: 'new' (started for it), 'found' (already running, or on disk, when first
 # seen), 'clear' (the same terminal went on with a new conversation), 'handover' (another agent took the work on).

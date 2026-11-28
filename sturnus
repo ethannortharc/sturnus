@@ -547,6 +547,21 @@ def pics_of(content, results=False):
 
 
 IMAGE_TAG = re.compile(r'\s*(<image\b[^>]*>|</image>)\s*')  # (Codex puts a picture between two parts that say only this)
+PASTED = re.compile(r'</?pasted_content\b[^>]*>\n?')  # (Claude Code puts what the person pasted between two of these: the words are theirs, the marks not)
+CUT_SHORT = re.compile(r'\s*\[Request interrupted by user[^\]]*\]\s*')  # (Claude Code's line where the person stopped a step)
+CODEX_NOT_SAID = ('<environment_context', '<user_instructions', '# AGENTS.md', '<permissions', '<recommended_plugins')  # (what Codex tells the agent in the person's place)
+
+
+def answers_of(t):
+    """What the person answered to an agent's questions, as Codex keeps it (a list of {question, answer} between two
+    marks): each answer under what was asked. None when T is not that."""
+    m = re.fullmatch(r'\s*<send_user_message_question_reply>\s*(.*?)\s*</send_user_message_question_reply>\s*', t, re.S)
+    try:
+        rows = json.loads(m.group(1)) if m else None
+    except ValueError:
+        return None
+    rows = [r for r in rows if isinstance(r, dict) and str(r.get('answer') or '').strip()] if isinstance(rows, list) else []
+    return '\n\n'.join(f'{str(r.get("question") or "").strip()}\n→ {str(r["answer"]).strip()}'.strip() for r in rows) or None
 
 
 def line_items(d):
@@ -567,7 +582,7 @@ def line_items(d):
             note = re.search(r'<summary>(.*?)</summary>', t, re.S) if who == 'task-notification' else None
             mine = pics_of(a.get('prompt')) if who == 'human' else []
             if who == 'human' and (t.strip() or mine) and not re.match(r'\s*<(task-notification|system-reminder|local-command|command-|cross-session-message)', t):
-                out.append({'who': 'user', 'text': t.strip()[:4000], 'at': at or a.get('timestamp'), **({'pics': mine} if mine else {})})
+                out.append({'who': 'user', 'text': PASTED.sub('', t).strip()[:4000], 'at': at or a.get('timestamp'), **({'pics': mine} if mine else {})})
             elif note:
                 out.append({'who': 'tool', 'text': tx(f'后台通知：{" ".join(note.group(1).split())[:200]}', f'Background notice: {" ".join(note.group(1).split())[:200]}'), 'at': at})
         return out
@@ -577,7 +592,20 @@ def line_items(d):
         shown = pics_of(c, results=True) if m.get('role') == 'user' else []  # (what a step showed the agent: a screenshot, a picture it read)
         if m.get('role') == 'user' and isinstance(c, list) and all(isinstance(x, dict) and x.get('type') == 'tool_result' for x in c):
             return [{'who': 'tool', 'text': '', 'at': at, 'pics': shown}] if shown else out
+        if m.get('role') == 'user' and d.get('isCompactSummary'):
+            # (the harness, once the conversation outgrew what the agent can hold: its summary of what came before, written
+            # for the agent and thousands of words long. Not the person's words: one line where it was done)
+            return [{'who': 'tool', 'text': tx('对话太长，之前的内容在这里压缩成了给 agent 看的摘要', 'The conversation grew long: what came before was summed up here for the agent'), 'at': at}]
+        if m.get('role') == 'user' and d.get('isMeta'):
+            # (the harness's own notes to the agent — a picture's size, a skill's text, a caveat — are no one's words;
+            # a picture that came with one is kept as what a step showed)
+            shown += pics_of(c)
+            return [{'who': 'tool', 'text': '', 'at': at, 'pics': shown}] if shown else out
         t, tools = text_of(c)
+        if m.get('role') == 'user' and CUT_SHORT.fullmatch(t):
+            return [{'who': 'tool', 'text': tx('你在这里打断了它', 'You stopped it here'), 'at': at}]
+        if m.get('role') == 'user':
+            t = PASTED.sub('', t)
         if m.get('role') == 'user' and re.match(r'\s*<(task-notification|system-reminder|local-command|command-)', t):
             note = re.search(r'<summary>(.*?)</summary>', t, re.S)  # (the harness speaking, not the person: one line)
             if note:
@@ -598,7 +626,8 @@ def line_items(d):
             if isinstance(c, list):  # (the two parts around a picture say nothing of their own)
                 c = [x for x in c if not (isinstance(x, dict) and x.get('type') == 'input_text' and IMAGE_TAG.fullmatch(x.get('text') or ''))]
             t, _ = text_of(c)
-            if (t.strip() or mine) and not t.lstrip().startswith(('<environment_context', '<user_instructions', '# AGENTS.md', '<permissions')):
+            t = answers_of(t) or t if p['role'] == 'user' else t
+            if (t.strip() or mine) and not (p['role'] == 'user' and t.lstrip().startswith(CODEX_NOT_SAID)):
                 out.append({'who': p['role'], 'text': t.strip()[:4000], 'at': at, **({'pics': mine} if mine else {})})
         elif p.get('type') in ('function_call', 'custom_tool_call'):
             out.append({'who': 'tool', 'text': f'{p.get("name")}({str(p.get("arguments") or p.get("input") or "")[:160]})', 'at': at})
@@ -839,6 +868,43 @@ def first_ask(path):
     return ''
 
 
+def claude_head(f):
+    """A Claude Code conversation's file, by its first lines: (how it was entered — 'cli' at a terminal, 'sdk-cli' a
+    run with no window, 'side' a sub-agent's; None when it does not say —, its folder, when it began). OSError when the
+    file cannot be read."""
+    entry = folder = began = None
+    with open(f, 'rb') as h:
+        for _ in range(60):
+            raw = h.readline(400000)
+            if not raw or (entry and folder and began):
+                break
+            try:
+                d = json.loads(raw)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            if d.get('isSidechain'):
+                entry = 'side'
+                break
+            entry, folder, began = entry or d.get('entrypoint'), folder or d.get('cwd'), began or d.get('timestamp')
+    return entry, folder, began
+
+
+def claude_run(f):
+    """Whether a Claude Code conversation's file says it was a run with no window, a program's call and not a person's:
+    it began as one, and nothing in its last lines was entered by a person (who may take such a conversation up at a
+    terminal later: it is theirs then)."""
+    try:
+        if not f or A.own_entry(claude_head(f)[0]):
+            return False
+        with open(f, 'rb') as h:
+            h.seek(max(0, os.path.getsize(f) - 400000))
+            return all(not A.own_entry(e.decode('utf-8', 'replace')) for e in re.findall(rb'"entrypoint":\s*"([^"]*)"', h.read()))
+    except OSError:
+        return False
+
+
 def claude_convs(known):
     """Claude Code's conversations on disk that no session has yet and a person could take up again: entered at a
     terminal or in the desktop app (not a run with no window, not a sub-agent's), with something asked in them, their
@@ -848,23 +914,8 @@ def claude_convs(known):
         conv = os.path.basename(f)[:-6]
         if ('claude', conv) in known:
             continue
-        entry = folder = began = None
         try:
-            with open(f, 'rb') as h:
-                for _ in range(60):
-                    raw = h.readline(400000)
-                    if not raw or (entry and folder and began):
-                        break
-                    try:
-                        d = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(d, dict):
-                        continue
-                    if d.get('isSidechain'):
-                        entry = 'side'
-                        break
-                    entry, folder, began = entry or d.get('entrypoint'), folder or d.get('cwd'), began or d.get('timestamp')
+            entry, folder, began = claude_head(f)
             at = os.path.getmtime(f)
         except OSError:
             continue
@@ -2299,6 +2350,13 @@ def ws_name(p):
     return os.path.basename(up) if b.lower() in GENERIC and up not in ('/', USER_HOME) else b
 
 
+def lasting(w):
+    """Whether a folder may be a workspace without the person's word: still there, not the deck's own, and under no
+    temporary folder."""
+    tmp = tuple(dict.fromkeys(os.path.realpath(t).rstrip('/') + '/' for t in ('/tmp', '/var/folders', __import__('tempfile').gettempdir())))
+    return os.path.isdir(w) and not (os.path.realpath(w) + '/').startswith(tmp) and not w.startswith(CACHE)
+
+
 def web_url(remote):
     """A remote's page: git@host:o/r.git or ssh://git@host/o/r and https ones, as https://host/o/r."""
     if not remote:
@@ -2353,6 +2411,11 @@ class Projects:
             return False
         if any(x['workspace'] == p for x in list(self.known.values())):
             return True
+        return self.holds_projects(p)
+
+    @staticmethod
+    def holds_projects(p):
+        """Whether a folder holds two git repositories or more, right in it."""
         try:
             subs = [e.path for e in os.scandir(p) if e.is_dir() and not e.name.startswith('.')][:80]
         except OSError:
@@ -2691,6 +2754,7 @@ class Deck:
         self.stories = Stories()
         self.digests = Digests()
         self.origins = {}  # (pid -> how it was started: the process tree above it does not change)
+        self.unplaced = {}  # (a folder sessions run in -> when it was last looked at for a workspace of its own)
         self.talk = Talk()
         self.state = {'sessions': [], 'talk': [], 'groups': {}, 'locks': [], 'at': 0}
         self.changed = threading.Condition()  # (told after every collect: the phone app's calls wait on it for news)
@@ -2943,6 +3007,7 @@ class Deck:
                     self.talk.scan_claude(s['name'], p)
         try:
             self.first_spaces()
+            self.new_spaces(sessions, now)
             self.bind(sessions, born, now)
         except (sqlite3.Error, OSError) as e:  # (the page still shows what runs; the sessions that last, as last known)
             self.note(tx(f'会话记录现在读写不了：{e}', f'The record of sessions cannot be read or written just now: {e}'), False)
@@ -4122,14 +4187,44 @@ class Deck:
             return
         # (only folders still there, and none under a temporary folder; of two with one inside the other, the inner one:
         # the outer got to be a workspace only as "the folder above")
-        tmp = tuple(dict.fromkeys(os.path.realpath(t).rstrip('/') + '/' for t in ('/tmp', '/var/folders', __import__('tempfile').gettempdir())))
-        ws = [w for w in self.projects.workspace_paths() if os.path.isdir(w) and not (os.path.realpath(w) + '/').startswith(tmp) and not w.startswith(CACHE)]
+        ws = [w for w in self.projects.workspace_paths() if lasting(w)]
         for w in ws:
             if any(x != w and x.startswith(w + '/') for x in ws):
                 continue
             with contextlib.suppress(ValueError):
                 self.book.space_add(ws_name(w), [w], sid=A.key_of('w', w))
         self.book.meta('spaces', time.time())
+
+    def new_spaces(self, sessions, now):
+        """A workspace for a folder of projects the person has begun to work in: a session of theirs runs there now, no
+        workspace covers it, and it is plainly such a folder — one called "workspace", or one holding two git
+        repositories or more. It gets that one folder, under the key the deck knows the folder by (its channel and its
+        tasks are its). Not one a workspace's folder lies in or around, and not one the person has taken out since:
+        that word stands."""
+        folders = {K.norm(s.get('home') or s.get('cwd')) for s in sessions if K.bindable(s) and not s.get('hidden')} - {''}
+        folders = {f for f in folders if now - self.unplaced.get(f, 0) > 600}  # (each looked at now and then, not every pass)
+        if not folders:
+            return
+        spaces = self.book.spaces()
+        places = [pl['path'] for sp in spaces for pl in sp['places']]
+        for f in folders:
+            self.unplaced[f] = now
+            w = not K.nearest(spaces, f) and self.projects.where(f)['workspace']
+            if not w or not lasting(w) or not (os.path.basename(w) == WS_FOLDER or self.projects.holds_projects(w)):
+                continue
+            sid = A.key_of('w', w)
+            if any(x == w or x.startswith(w + '/') or w.startswith(x.rstrip('/') + '/') for x in places) or self.book.meta('space-off:' + sid):
+                continue
+            with contextlib.suppress(K.No):
+                self.book.space_add(ws_name(w), [w], sid=sid)
+                spaces, places = self.book.spaces(), places + [w]
+                self.note(tx(f'新工作区「{ws_name(w)}」（{tilde(w)}）：有会话在这个目录里开工了。名字和目录在它的设置里改；删掉它，就不会再自动建。',
+                             f'New workspace "{ws_name(w)}" ({tilde(w)}): a session has begun work in that folder. Its name and folders are in its settings; delete it and it is not made again.'))
+
+    def space_off(self, paths):
+        """Folders the person took out of the workspaces: no workspace is made for one by itself again."""
+        for p in paths:
+            self.book.meta('space-off:' + A.key_of('w', p), time.time())
 
     def bind(self, sessions, born, now):
         """Each row is told the session it is ('kept'); a run another session started is its starter's. A process is one
@@ -4691,12 +4786,15 @@ class Deck:
                 self.book.place_add(sid, p)
             elif do == 'place_drop':
                 self.book.place_drop(sid, folder(b.get('path')))
+                self.space_off([folder(b.get('path'))])
             elif do == 'place_main':
                 self.book.place_main(sid, folder(b.get('path')))
             elif do == 'archive':
                 self.book.space_set(sid, archived=bool(b.get('on', True)))
             elif do == 'delete':
+                gone = [pl['path'] for sp in self.book.spaces() if sp['id'] == sid for pl in sp['places']]
                 self.book.space_drop(sid)
+                self.space_off(gone)
             else:
                 return False, tx(f'不认识的操作 {do}', f'Unknown action {do}')
         except K.No as e:
@@ -4799,29 +4897,34 @@ class Deck:
 
     def subs_out(self):
         """Sessions in the record that are no sessions of the person's, kept as such before the deck could tell them
-        apart: taken out of the record (Codex's own files are not touched). A Codex sub-agent's thread: one whose every
-        conversation is such a thread. A thread that kept no conversation (the desktop app's own short runs): one with
-        no file ever named for it and none on disk, nothing of it copied here, and no title the person gave it. Only
-        one that is not running and not pinned. Returns how many."""
+        apart: taken out of the record (the agents' own files are not touched). A Codex sub-agent's thread: one whose
+        every conversation is such a thread. A run of Claude Code's with no window (`claude -p`: another program's call,
+        which Claude Code lists among its live sessions like a person's): one whose every conversation's file says so,
+        with no title the person gave it and no workspace they put it in.
+        A thread or a run that kept no conversation (the Codex desktop app's own short runs; a `claude -p` told to keep
+        none): one the deck came upon by itself (not one started for a session the person made, or handed over to), with
+        no file ever named for it and none on disk, nothing of it copied here, no title the person gave it and no
+        workspace they put it in. Only one that is not running and not pinned. Returns how many."""
         n = 0
         for k in self.book.all():
-            if k['kind'] != 'codex' or k['pinned'] or k.get('term'):
+            if k['kind'] not in ('codex', 'claude') or k['pinned'] or k.get('term'):
                 continue
-            segs = (self.book.get(k['id']) or {}).get('segs') or []
-            if not segs or any(x['kind'] != 'codex' for x in segs):
+            segs = [k['seg']] if k['nsegs'] == 1 else (self.book.get(k['id']) or {}).get('segs') or []
+            if not segs or any(x['kind'] != k['kind'] for x in segs):
                 continue
-            files = [(x['path'] if x['path'] and os.path.exists(x['path']) else transcript_of({'kind': 'codex', 'session': x['conv']})) or '' for x in segs]
-            subs = all(codex_sub(codex_meta(f)) for f in files)
-            bare = (not any(files) and not any(x['path'] for x in segs) and not self.book.said_n(k['id'])[0]
-                    and (not k['titled'] or k['title'] == k['name']))
+            files = [(x['path'] if x['path'] and os.path.exists(x['path']) else transcript_of({'kind': k['kind'], 'session': x['conv']})) or '' for x in segs]
+            word = k['spaced'] or (k['titled'] and k['title'] != k['name'])  # (the person's own word on it: its workspace, its title)
+            subs = all(codex_sub(codex_meta(f)) for f in files) if k['kind'] == 'codex' else not word and all(claude_run(f) for f in files)
+            bare = (not any(files) and not any(x['path'] for x in segs) and all(x['how'] in ('found', 'clear') for x in segs) and not word
+                    and not self.book.said_n(k['id'])[0])
             if subs or bare:
                 with contextlib.suppress(K.No):
                     self.book.set(k['id'], archived=True)
                     self.book.drop(k['id'])
                     n += 1
         if n:
-            self.note(tx(f'{n} 条记录不是你的会话（Codex 的子 agent 线程，或桌面应用自己起的、不留对话的临时线程），已从会话列表里拿掉',
-                         f'{n} record(s) that were no sessions of yours (Codex sub-agent threads, or the desktop app\'s own short-lived threads that keep no conversation) were taken out of the sessions'))
+            self.note(tx(f'{n} 条记录不是你的会话（别的程序在后台调用 Claude Code 的运行、Codex 的子 agent 线程，或不留对话的临时线程），已从会话列表里拿掉',
+                         f'{n} record(s) that were no sessions of yours (other programs\' runs of Claude Code with no window, Codex sub-agent threads, or short-lived threads that keep no conversation) were taken out of the sessions'))
             self.kept_refresh()
         return n
 
