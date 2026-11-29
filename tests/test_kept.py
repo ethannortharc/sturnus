@@ -6,6 +6,7 @@ Everything runs on a temporary file; no deck, no terminal."""
 import importlib.machinery
 import importlib.util
 import os
+import sqlite3
 import tempfile
 import unittest
 
@@ -232,6 +233,43 @@ class Binding(unittest.TestCase):
         kid = b.bind([row(loc=None, origin='终端窗口（Ghostty）')], now=200)['claude:c1']
         t = b.get(kid)['terms'][0]
         self.assertEqual((t['mux'], t['origin']), ('', '终端窗口（Ghostty）'))
+
+
+class Read(unittest.TestCase):
+    """When a session's last turn ended, and when the person last looked at it."""
+
+    def test_a_turn_s_end_is_kept_and_stays_when_the_session_has_stopped(self):
+        b = book()
+        kid = b.bind([row()], now=100)['claude:c1']
+        self.assertEqual((b.get(kid)['replied'], b.get(kid)['seen']), (None, None), 'nothing said yet: nothing unread')
+        b.bind([row(replied=120)], now=121)
+        self.assertEqual(b.get(kid)['replied'], 120)
+        b.bind([row(replied=110)], now=122)
+        self.assertEqual(b.get(kid)['replied'], 120, 'an older word does not take it back')
+        b.bind([row()], now=123)
+        self.assertEqual(b.get(kid)['replied'], 120, 'a row that says nothing of it leaves it')
+
+    def test_read_is_as_of_now_and_all_at_once_touches_only_the_unread(self):
+        b = book()
+        one = b.bind([row(replied=120)], now=121)['claude:c1']
+        two = b.bind([row(id='claude:c2', session='c2', name='work-2', pid=501, replied=130, loc={'mux': 'zellij', 'session': 'work', 'pane': '4'})], now=131)['claude:c2']
+        quiet = b.bind([row(id='claude:c3', session='c3', name='work-3', pid=502, loc={'mux': 'zellij', 'session': 'work', 'pane': '5'})], now=132)['claude:c3']
+        b.set(one, seen=True)
+        at = b.get(one)['seen']
+        self.assertGreater(at, 120)
+        b.seen_all()
+        self.assertEqual(b.get(one)['seen'], at, 'one read already is left as it is')
+        self.assertGreater(b.get(two)['seen'], 130)
+        self.assertIsNone(b.get(quiet)['seen'], 'one that has said nothing has nothing to read')
+
+    def test_a_record_from_before_gets_the_two_and_nothing_old_is_unread(self):
+        b = book()
+        kid = b.bind([row()], now=100)['claude:c1']
+        c = sqlite3.connect(b.path)
+        c.executescript('ALTER TABLE kept DROP COLUMN replied; ALTER TABLE kept DROP COLUMN seen;')
+        c.close()
+        again = K.Book(b.path)
+        self.assertEqual((again.get(kid)['replied'], again.get(kid)['seen']), (None, None))
 
 
 class Clock(unittest.TestCase):

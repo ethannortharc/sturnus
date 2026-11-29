@@ -113,17 +113,24 @@ class Items(unittest.TestCase):
         other = items([session(state='waiting', asking={**BASH, 'input': {'command': 'rm -rf build'}})])[0]['id']
         self.assertNotEqual(a, other)
 
-    def test_a_session_waiting_for_words_can_be_answered_and_its_asks_ticked_off(self):
-        [it] = items([session(needs_you='Pick a name', asks=[{'id': 'k1', 'what': 'Pick a name'}])])
-        self.assertEqual(it['kind'], 'needs')
+    def test_a_reply_not_read_yet_is_there_to_answer_or_to_mark_read(self):
+        [it] = items([session(unseen=True, replied=70, summary='The build is green', title='Fix the build')])
+        self.assertEqual((it['kind'], it['level'], it['title'], it['body']), ('reply', 'attention', 'Fix the build 回复了', 'The build is green'))
         self.assertEqual([a['id'] for a in it['actions']], ['reply', 'done'])
         self.assertIn('text', it['actions'][0])
-        [plain] = items([session(needs_you='Look at the result')])
-        self.assertEqual([a['id'] for a in plain['actions']], ['reply'])
+        later = items([session(unseen=True, replied=80, summary='The build is green')])[0]['id']
+        self.assertNotEqual(it['id'], later, 'its next reply is another item')
+
+    def test_what_a_summary_reads_into_its_last_words_is_no_item(self):
+        # (half of all sessions end on a line that reads like a request: that waits on nobody, and stays after the person has moved on)
+        self.assertEqual(items([session(needs_you='Pick a name', asks=[{'id': 'k1', 'what': 'Pick a name'}], status='waiting_user'),
+                                session(id='claude:r', status='review'), session(id='claude:b', status='blocked'),
+                                session(id='claude:w', state='working', needs_you='Look at the result')]), [])
+        self.assertEqual(items([session(unseen=True, parent_id='claude:abc')]), [], 'a sub-agent\'s words are its starter\'s to read')
 
     def test_ended_hidden_and_quiet_sessions_are_left_out_and_prompts_come_first(self):
-        out = items([session(state='ended', needs_you='x'), session(hidden=True, needs_you='x'), session(id='claude:q'),
-                             session(id='claude:n', needs_you='Look', summary_at=999), session(id='claude:p', state='waiting', asking=BASH)])
+        out = items([session(state='ended', unseen=True), session(hidden=True, unseen=True), session(id='claude:q'),
+                             session(id='claude:n', unseen=True, replied=999), session(id='claude:p', state='waiting', asking=BASH)])
         self.assertEqual([i['session'] for i in out], ['claude:p', 'claude:n'])
 
     def test_the_summary_counts_what_waits_and_what_works(self):
@@ -132,6 +139,9 @@ class Items(unittest.TestCase):
         self.assertEqual((sm['status'], sm['needs_me']), ('attention', 1))
         self.assertEqual([m['value'] for m in sm['metrics']], ['1', '1', '3'])
         self.assertEqual(S.phone_summary([session()], [])['status'], 'ok')
+        read = [session(unseen=True, replied=70)]
+        sm = S.phone_summary(read, items(read))
+        self.assertEqual((sm['status'], sm['needs_me'], sm['headline']), ('ok', 0, '1 条新回复'), 'a reply to read waits on nobody')
 
 
 class Deck:
@@ -141,8 +151,8 @@ class Deck:
     def __init__(self, sessions, registry='waiting', board=None):
         self.lock = threading.Lock()
         self.state = {'sessions': sessions, 'groups': GROUPS}
-        self.typed, self.said, self.ticked = [], [], []
-        self.sums = self
+        self.typed, self.said, self.read = [], [], []
+        self.book = self
         s = sessions[0]
         self.registry = [{'name': s['name'], 'status': registry}] if registry else []
         self.board = {s['name']: board if board is not None else {'state': 'waiting' if s['state'] == 'waiting' else 'idle', 'asking': s.get('asking')}}
@@ -160,9 +170,11 @@ class Deck:
         self.said.append((what, body))
         return True, 'said'
 
-    def ask_done(self, aid):
-        self.ticked.append(aid)
-        return (True, {}) if aid != 'gone' else (False, 'handled')
+    def set(self, kid, **f):  # (the record of sessions: read)
+        self.read.append((kid, f))
+
+    def kept_refresh(self):
+        pass
 
 
 class Answers(unittest.TestCase):
@@ -211,28 +223,27 @@ class Answers(unittest.TestCase):
         self.assertEqual(self.answer(d, 'allow')[0], 400)
         self.assertEqual(d.typed, [])
 
-    def test_words_go_the_way_the_page_sends_them_and_handled_ticks_the_asks(self):
-        asks = [{'id': 'k1', 'what': 'Pick a name'}, {'id': 'k2', 'what': 'And a colour'}]
-        d = Deck([session(needs_you='Pick a name', asks=asks)], registry='idle')
+    def test_words_go_the_way_the_page_sends_them_and_an_answered_reply_is_read(self):
+        d = Deck([session(unseen=True, replied=70, kept='s-1')], registry='idle')
         self.assertEqual(self.answer(d, 'reply', '  ')[0], 400)
         self.assertEqual(self.answer(d, 'reply', 'Call it Columba'), (200, 'said'))
         self.assertEqual(d.said, [('say', {'id': 'claude:abc', 'text': 'Call it Columba'})])
-        d = Deck([session(needs_you='Pick a name', asks=asks)], registry='idle')
-        self.assertEqual(self.answer(d, 'done')[0], 200)
-        self.assertEqual(d.ticked, ['k1', 'k2'])
+        self.assertEqual(d.read, [('s-1', {'seen': True})])
         self.assertEqual(d.typed, [])
 
-    def test_handled_ticks_only_what_the_card_showed(self):
-        d = Deck([session(needs_you='x', asks=[{'id': 'gone', 'what': 'x'}])], registry='idle')
-        self.assertEqual(self.answer(d, 'done')[0], 409, 'ticked off elsewhere already')
+    def test_read_marks_its_record_and_types_nothing(self):
+        d = Deck([session(unseen=True, replied=70, kept='s-1')], registry='idle')
+        self.assertEqual(self.answer(d, 'done'), (200, '记下了：已读'))
+        self.assertEqual((d.read, d.typed, d.said), ([('s-1', {'seen': True})], [], []))
+        self.assertEqual(self.answer(d, 'done')[0], 409, 'once')
 
     def test_words_wait_while_it_has_just_stopped_at_a_prompt(self):
-        d = Deck([session(needs_you='Pick a name')], registry='waiting')
+        d = Deck([session(unseen=True, replied=70, kept='s-1')], registry='waiting')
         self.assertEqual(self.answer(d, 'reply', '2')[0], 409)
         self.assertEqual(d.said, [])
 
     def test_after_a_deny_words_go_though_amails_record_still_says_waiting(self):
-        d = Deck([session(needs_you='What should I do instead?')], registry='idle', board={'state': 'waiting', 'asking': BASH})
+        d = Deck([session(unseen=True, replied=70, kept='s-1')], registry='idle', board={'state': 'waiting', 'asking': BASH})
         self.assertEqual(self.answer(d, 'reply', 'Use the other folder')[0], 200)
 
 
@@ -287,6 +298,17 @@ class Hooks(unittest.TestCase):
         self.assertIn('asking', e, 'the end of another call leaves this one')
         e = self.event('Stop')
         self.assertNotIn('asking', e)
+
+    def test_the_end_of_a_turn_is_noted_and_nothing_else_is(self):
+        e = self.event('UserPromptSubmit', prompt='go')
+        e = self.event('PreToolUse', tool_name='Bash', tool_input={'command': 'ls'}, tool_use_id='toolu_1')
+        e = self.event('PostToolUse', tool_name='Bash', tool_input={'command': 'ls'}, tool_use_id='toolu_1')
+        was = e.get('turn_end')
+        e = self.event('Stop')
+        self.assertGreater(e['turn_end'], was or 0, 'its own Stop hook says the turn is over: words to read')
+        at = e['turn_end']
+        e = self.event('UserPromptSubmit', prompt='and again')
+        self.assertEqual(e['turn_end'], at, 'a turn beginning is no reply')
 
     def test_a_question_ends_by_its_call_though_its_end_carries_the_answers(self):
         self.event('UserPromptSubmit', prompt='ask me')

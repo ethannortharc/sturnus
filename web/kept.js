@@ -7,9 +7,9 @@
 'use strict';
 const OLD = { parseRoute, build, render, drawRail, drawSide, palPlaces, palItems, drawSettings };
 const KV = { view: store.get('deck.kView', 'space'), open: new Set(store.get('deck.kOpen', [])), places: store.get('deck.kPlaces', false), info: store.get('deck.kInfo', true),
-  full: {}, all: null, allAt: 0, chatAt: 0, menu: false, rename: false, blind: !S, spTab: {}, allShow: 'open', allQ: '', hand: null, hits: [], hitsQ: '', hitsT: 0, side: 'info', diff: { id: '', at: 0, data: null, files: {} } };
+  full: {}, all: null, allAt: 0, chatAt: 0, menu: false, rename: false, blind: !S, spTab: {}, allShow: 'open', allQ: '', hand: null, hits: [], hitsQ: '', hitsT: 0, seen: {}, side: 'info', diff: { id: '', at: 0, data: null, files: {} } };
 KV.shut = new Set(store.get('deck.kShut', []));  // (the workspaces folded shut in the sidebar: each shows its name and its counts only)
-const KNEED = ['waiting', 'asking', 'blocked', 'review'];
+const KNEED = ['waiting'];  // (stopped at a prompt: the one standing that waits on the person)
 // (how the sidebar's sessions are grouped, and how they are ordered inside a group: each the person's choice, kept in this browser)
 const KGROUP = { space: ['工作区', 'Workspace'], state: ['状态', 'Status'], kind: ['Agent', 'Agent'], day: ['时间', 'Date'], flat: ['不分组', 'No groups'] };
 const KSORT = { state: ['等你的在前', 'Needs you first'], at: ['最近活动', 'Last active'], made: ['创建时间', 'Created'], name: ['名字', 'Name'] };
@@ -63,6 +63,14 @@ const kLive = k => (k && k.live && S.sessions.find(s => s.id === k.live)) || nul
 const kTitle = k => { const s = kLive(k); return k.title || (s && !s.starting ? s.title : '') || k.name || (s && s.name) || tt('还没有名字', 'Not named yet'); };
 const kStand = k => { const s = kLive(k); return s ? standing(s) : ['stopped', tt('已停止', 'Stopped')]; };
 const kHref = k => `#/k/${encodeURIComponent(k.id)}`;
+// (the sessions whose last turn's words the person has not read: the latest first. Read when their page is in front of
+// the person, or at their word; the deck keeps it, so it is the same in every browser and on the phone)
+const kUnseen = () => (S.kept || []).filter(k => k.unseen && !k.archived).sort((a, b) => (b.replied || 0) - (a.replied || 0));
+function kSeen(k) {
+  if (!k || !k.unseen || document.visibilityState !== 'visible' || KV.seen[k.id] === k.replied) return;
+  KV.seen[k.id] = k.replied;  // (once for a reply: the list is told by the next state)
+  api('kept', { id: k.id, do: 'seen' }).then(load).catch(() => { delete KV.seen[k.id]; });
+}
 const kRank = st => SIDE_RANK[st] ?? (st === 'stopped' ? 8 : 9);
 // (the running ones in the order they began, so the list holds still while they work; the stopped ones, the latest first)
 const kOrder = (a, b) => { const x = kStand(a)[0], y = kStand(b)[0]; return kRank(x) - kRank(y) || (x === 'stopped' ? b.at - a.at : ((kLive(a) || {}).born || 0) - ((kLive(b) || {}).born || 0)); };
@@ -121,21 +129,21 @@ window.parseRoute = function () {
 // ---------- the sidebar ----------
 function kRow(k, two) {
   const [st] = kStand(k), s = kLive(k), on = route.kept === k.id, sp = kSpace(k.space);
-  const need = ['waiting', 'asking', 'blocked', 'review'].includes(st);
-  const when = need ? { blocked: tt('卡住', 'Stuck'), review: tt('待验收', 'Review') }[st] || tt('等你', 'You') : st === 'working' ? tt('工作中', 'Working') : ago(s ? s.at || s.since : k.at);
+  const need = KNEED.includes(st), fresh = k.unseen && !on;  // (the one in front of the person is being read)
+  const when = need ? tt('等你', 'You') : st === 'working' ? tt('工作中', 'Working') : ago(s ? s.at || s.since : k.at);
   const un = s && s.unread || 0;  // (mail from other sessions it has not read yet: it waits for its next step or turn)
-  return `<a class="ks-row${on ? ' on' : ''}${two ? ' two' : ''}" href="${kHref(k)}" title="${esc(kTitle(k))} · ${esc(FULL[k.kind] || k.kind)} · ${esc(kStand(k)[1])}">${mark(k.kind, st, 'xs')}
-    <span class="t"><span>${esc(kTitle(k))}</span>${two ? `<small>${esc(sp ? sp.name : tt('未归入工作区', 'In no workspace'))}</small>` : ''}</span>${un ? `<span class="ks-mail" title="${esc(tt(`有 ${un} 条消息它还没读`, `${un} message${un > 1 ? 's' : ''} it has not read yet`))}">${I.mail}${un}</span>` : ''}<span class="w${need ? ' need' : st === 'working' ? ' work' : ''}">${esc(when)}</span></a>`;
+  return `<a class="ks-row${on ? ' on' : ''}${two ? ' two' : ''}${fresh ? ' new' : ''}" href="${kHref(k)}" title="${esc(kTitle(k))} · ${esc(FULL[k.kind] || k.kind)} · ${esc(kStand(k)[1])}${fresh ? esc(tt(' · 有新回复，还没看', ' · replied, not read yet')) : ''}">${mark(k.kind, st, 'xs')}
+    <span class="t"><span>${esc(kTitle(k))}</span>${two ? `<small>${esc(sp ? sp.name : tt('未归入工作区', 'In no workspace'))}</small>` : ''}</span>${un ? `<span class="ks-mail" title="${esc(tt(`有 ${un} 条消息它还没读`, `${un} message${un > 1 ? 's' : ''} it has not read yet`))}">${I.mail}${un}</span>` : ''}${fresh ? `<i class="ks-dot" aria-label="${tt('有新回复，还没看', 'Replied, not read yet')}"></i>` : ''}<span class="w${need ? ' need' : st === 'working' ? ' work' : ''}">${esc(when)}</span></a>`;
 }
 function kGroup(key, label, lead, rows, plus = '', two = false) {
   rows = rows.slice().sort(kSorter());
   const shut = KV.shut.has(key), liveN = rows.filter(k => k.live).length, open = KV.open.has(key);
-  const need = rows.filter(k => KNEED.includes(kStand(k)[0])).length;
+  const need = rows.filter(k => KNEED.includes(kStand(k)[0])).length, fresh = rows.filter(k => k.unseen && k.id !== route.kept).length;
   const few = rows.filter((k, i) => i < 6 || k.live || k.id === route.kept);  // (not opened out: the first six as ordered, and whatever runs or is being looked at)
   const shown = shut ? rows.filter(k => k.id === route.kept) : open ? rows : few;  // (shut: only the one being looked at stays in sight)
   const say = shut ? tt(`展开 ${label}`, `Unfold ${label}`) : tt(`折叠 ${label}`, `Fold ${label}`);
   return `<div class="ks-g${shut ? ' shut' : ''}"><div class="ks-gh" data-kshut="${esc(key)}"><button class="ks-cv" aria-expanded="${!shut}" title="${esc(say)}" aria-label="${esc(say)}">${chev(!shut)}</button>${lead}
-      ${shut ? `<span class="ks-cnt">${need ? `<span class="n hot" title="${tt('等你的', 'Need you')}">${big(need)}</span>` : ''}<span class="n" title="${liveN ? tt(`${rows.length} 条会话，${liveN} 条在跑`, `${rows.length} sessions, ${liveN} running`) : tt(`${rows.length} 条会话`, `${rows.length} sessions`)}">${big(rows.length)}</span></span>` : ''}${plus}</div>
+      ${shut ? `<span class="ks-cnt">${fresh ? `<i class="ks-dot" title="${esc(tt(`${fresh} 条有新回复，还没看`, `${fresh} replied, not read yet`))}"></i>` : ''}${need ? `<span class="n hot" title="${tt('停下来等你回答的', 'Stopped for your answer')}">${big(need)}</span>` : ''}<span class="n" title="${liveN ? tt(`${rows.length} 条会话，${liveN} 条在跑`, `${rows.length} sessions, ${liveN} running`) : tt(`${rows.length} 条会话`, `${rows.length} sessions`)}">${big(rows.length)}</span></span>` : ''}${plus}</div>
     ${shown.map(k => kRow(k, two)).join('')}${!shut && rows.length > few.length ? `<button class="ks-more" data-kopen="${esc(key)}">${chev(open)}${open ? tt('收起', 'Fold') : tt(`还有 ${rows.length - few.length} 条`, `${rows.length - few.length} more`)}</button>` : ''}</div>`;
 }
 // (a workspace's mark where there is room for no name: two letters of a Latin name, one character of any other)
@@ -150,7 +158,7 @@ function kDrawSide() {
   const off = Date.now() - lastOk > 6000;
   const narrow = sideOff && !phone();
   $('#ks').classList.toggle('strip', narrow);  // (not 'rail': that is the old frame's, and hidden here)
-  draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, KV.sort === 'at' && kept.map(kAt), [...KV.open], [...KV.shut], KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k)[0], (kLive(k) || {}).unread || 0]), spaces.map(w => [w.id, w.name, w.places.length]),
+  draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, KV.sort === 'at' && kept.map(kAt), [...KV.open], [...KV.shut], KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k)[0], (kLive(k) || {}).unread || 0, k.unseen]), spaces.map(w => [w.id, w.name, w.places.length]),
     need, bNew, bCalls, tNeed, qReady, off, S.version, Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme], () => {
     const at = route.name, more = ['talk', 'reports', 'queue', 'plans'], plans = (S.plans || []).filter(x => x.live).length;
     const here = at === 'space' ? route.key : at === 'session' ? ((kOf(route.kept) || {}).space || '~none') : '';
@@ -163,9 +171,9 @@ function kDrawSide() {
     if (narrow) {  // (folded to a strip of marks: every place still one click away, each workspace a tile that says whether it needs the person)
       const rb = (href, on, icon, label, n, hot) => `<a href="${href}" class="kr-b${on ? ' on' : ''}" title="${esc(label)}" aria-label="${esc(label)}">${icon}${n ? `<span class="n${hot ? ' hot' : ''}">${big(n)}</span>` : ''}</a>`;
       const tile = (id, name, mine, href, cls = '') => {
-        const n = mine.filter(k => KNEED.includes(kStand(k)[0])).length, live = mine.filter(k => k.live).length;
-        const say = `${name}${n ? tt(`：${n} 条等你`, `: ${n} need you`) : live ? tt(`：${live} 条在跑`, `: ${live} running`) : ''}`;
-        return `<a class="kr-b kr-w${here === id ? ' on' : ''}" href="${href}" title="${esc(say)}" aria-label="${esc(say)}"><span class="ks-tile${cls}">${cls ? '' : esc(kAbbr(name))}</span>${n ? `<span class="n hot">${big(n)}</span>` : live ? '<i></i>' : ''}</a>`;
+        const n = mine.filter(k => KNEED.includes(kStand(k)[0])).length, live = mine.filter(k => k.live).length, fresh = mine.filter(k => k.unseen && k.id !== route.kept).length;
+        const say = `${name}${n ? tt(`：${n} 条等你回答`, `: ${n} waiting for your answer`) : fresh ? tt(`：${fresh} 条有新回复`, `: ${fresh} replied`) : live ? tt(`：${live} 条在跑`, `: ${live} running`) : ''}`;
+        return `<a class="kr-b kr-w${here === id ? ' on' : ''}" href="${href}" title="${esc(say)}" aria-label="${esc(say)}"><span class="ks-tile${cls}">${cls ? '' : esc(kAbbr(name))}</span>${n ? `<span class="n hot">${big(n)}</span>` : fresh ? '<i class="new"></i>' : live ? '<i></i>' : ''}</a>`;
       };
       $('#ks').innerHTML = `<button class="kr-b" id="ksShow" title="${tt('展开侧栏（⌘B）', 'Show the sidebar (⌘B)')}" aria-label="${tt('展开侧栏', 'Show the sidebar')}">${KI.side}</button>
         <a class="kr-b kr-new" href="#/" title="${tt('新会话（N）', 'New session (N)')}" aria-label="${tt('新会话', 'New session')}">${I.plus}</a>
@@ -182,12 +190,9 @@ function kDrawSide() {
     }
     // (a place in one line of the sidebar: its word where words are two characters long, its mark where they are not — three English words and their counts do not fit a line)
     const chip = (href, on, icon, label, n, hot, full) => `<a href="${href}" class="ks-chip${on ? ' on' : ''}" title="${full || label}"${LANG === 'zh' ? '' : ` aria-label="${full || label}"`}>${LANG === 'zh' ? `<span>${label}</span>` : icon}${n ? `<span class="n${hot ? ' hot' : ''}">${big(n)}</span>` : ''}</a>`;
-    // (what needs the person stands first, whatever the grouping: one waiting in the last group of a long list — in a
-    // workspace far down, or in none — was only found by scrolling. The pinned ones are at the top already; grouped by
-    // status, the first group is these.)
-    const pinned = kept.filter(k => k.pinned), loose0 = kept.filter(k => !k.pinned);
-    const needing = KV.view === 'state' ? [] : loose0.filter(k => KNEED.includes(kStand(k)[0]));
-    const rest = loose0.filter(k => !needing.includes(k));
+    // (each session stays where it belongs, whatever its standing: a list that moves rows about as they stop and go is
+    // a flow, and half of it is out of date. One that waits says so on its own row and in the count above.)
+    const pinned = kept.filter(k => k.pinned), rest = kept.filter(k => !k.pinned);
     const two = KV.view !== 'space', plain = x => `<span class="nm">${esc(x)}</span>`;
     let groups = [];  // ([key, its name, what its head shows, its sessions, what follows its head])
     if (KV.view === 'space') {
@@ -210,9 +215,8 @@ function kDrawSide() {
     }
     if (KV.view !== 'space') groups = groups.filter(g => g[3].length);
     if (pinned.length) groups.unshift(['~pin', tt('置顶', 'Pinned'), `<span class="nm sub">${tt('置顶', 'Pinned')}</span>`, pinned, '']);
-    if (needing.length) groups.unshift(['~need', tt('等你', 'Needs you'), `<span class="nm sub need">${tt('等你', 'Needs you')}</span>`, needing, '', true]);  // (each with its workspace under its name: it is out of its group)
     const keys = KV.view === 'flat' ? [] : groups.map(g => g[0]);
-    let list = groups.map(g => kGroup(g[0], g[1], g[2], g[3], g[4], g[5] ?? two)).join('');
+    let list = groups.map(g => kGroup(g[0], g[1], g[2], g[3], g[4], two)).join('');
     if (KV.view === 'flat') {
       const all = rest.slice().sort(kSorter()), wide = KV.open.has('~flat');
       list += `<div class="ks-g">${all.slice(0, wide ? 400 : 40).map(k => kRow(k, true)).join('')}
@@ -352,6 +356,7 @@ function kDrawKept() {
     return;
   }
   kFull(k.id, k);
+  kSeen(k);
   const s = kLive(k), up = s && !s.starting, past = up ? null : kPast(k), tab = up ? route.tab : past && route.tab === 'overview' ? 'overview' : 'chat';
   route.id = s ? s.id : past ? past.id : '';
   $('#kp').className = `kp tab-${tab}${KV.info ? '' : ' no-info'}`;
@@ -735,7 +740,7 @@ function kDrawInfo(k, s) {
     (S.spaces || []).map(w => [w.id, w.name]), terms.map(t => [t.n, t.ended, t.why, t.pane]), full && (full.segs || []).length, Math.floor(Date.now() / 60000), acctSig(k), LANG], () => {
     const title = kTitle(k), cmd = `sturnus open ${/^[^\s"'$`\\!]+$/.test(title) ? title : /["$`\\!]/.test(title) ? k.id : `"${title}"`}`;
     const open = terms.find(t => !t.ended);
-    box.innerHTML = kSideTabs() + (a ? `<div class="need-box ${ATT[a][1]}"><div class="k">${standing(s)[0] === 'asking' ? t('工作中 · 等你确认') : t(ATT[a][0])}</div><p>${esc(needOf(s) || s.summary || (s.prompting ? tt('它停在终端里的一个提示上：进终端看一眼。', 'It is stopped at a prompt in its terminal: take a look there.') : ''))}</p></div>` : '')
+    box.innerHTML = kSideTabs() + (a ? `<div class="need-box ${ATT[a][1]}"><div class="k">${t(ATT[a][0])}</div><p>${esc(needOf(s) || (s.prompting ? tt('它停在终端里的一个提示上：进终端看一眼。', 'It is stopped at a prompt in its terminal: take a look there.') : s.summary || ''))}</p></div>` : '')
       + `<section><h3>${tt('这条会话', 'This session')}</h3><dl class="kv">
           <dt>${tt('工作区', 'Workspace')}</dt><dd><select class="sel" data-kspace="${esc(k.id)}" aria-label="${tt('它在哪个工作区', 'Which workspace it is in')}"><option value="">${k.spaced ? tt('改回按目录归', 'Back to where its folder puts it') : esc(sp ? sp.name : tt('未归入（目录不在任何工作区里）', 'None (its folder is in no workspace)'))}</option>
             ${(S.spaces || []).filter(w => !w.archived).map(w => `<option value="${esc(w.id)}"${k.spaced && k.space === w.id ? ' selected' : ''}>${tt('放到 ', 'Put in ')}${esc(w.name)}</option>`).join('')}</select></dd>
@@ -976,11 +981,11 @@ function kNotify() {
   const was = KNOT.was || {};
   KNOT.was = now;
   if (first || !KNOT.on || !('Notification' in window) || Notification.permission !== 'granted') return;
-  const NEED = ['waiting', 'asking', 'blocked', 'review'];
+  const NEED = KNEED;  // (stopped at a prompt of its own; a turn that has ended is told as that)
   for (const k of S.kept || []) {
     const a = was[k.id], b = now[k.id], s = kLive(k);
     if (!a || a === b || (document.hasFocus() && route.kept === k.id)) continue;
-    const title = NEED.includes(b) && !NEED.includes(a) ? tt(`${kTitle(k)}：等你`, `${kTitle(k)}: needs you`) : a === 'working' && b === 'idle' ? tt(`${kTitle(k)}：这一轮做完了`, `${kTitle(k)}: finished its turn`) : '';
+    const title = NEED.includes(b) && !NEED.includes(a) ? tt(`${kTitle(k)}：停下来等你回答`, `${kTitle(k)}: stopped for your answer`) : a === 'working' && b === 'idle' ? tt(`${kTitle(k)}：这一轮做完了`, `${kTitle(k)}: finished its turn`) : '';
     if (!title) continue;
     try {
       const n = new Notification(title, { body: (s && (needOf(s) || s.summary)) || '', tag: k.id, icon: 'icon-180.png' });
@@ -1066,7 +1071,7 @@ window.drawSettings = function () {
   if (pane === 'notify') {
     const can = 'Notification' in window, perm = can ? Notification.permission : 'denied';
     $('#settingsBody').innerHTML = `<h3>${tt('通知', 'Notifications')}</h3>
-      <p class="lead">${tt('这个页面不在眼前时，有会话等你、或者做完了一轮，浏览器会弹一条通知；点它就回到那条会话。只对这一个浏览器生效。', 'While this page is not in front of you, the browser tells you when a session needs you or has finished its turn; clicking it takes you to that session. This browser only.')}</p>
+      <p class="lead">${tt('这个页面不在眼前时，有会话停下来等你回答、或者做完了一轮，浏览器会弹一条通知；点它就回到那条会话。只对这一个浏览器生效。', 'While this page is not in front of you, the browser tells you when a session is stopped for your answer or has finished its turn; clicking it takes you to that session. This browser only.')}</p>
       <div class="kset-col"><label class="check"><input type="checkbox" id="kNotOn" ${KNOT.on && perm === 'granted' ? 'checked' : ''} ${can && perm !== 'denied' ? '' : 'disabled'}> ${tt('弹通知', 'Show notifications')}</label>
       <label class="check"><input type="checkbox" id="kNotSound" ${KNOT.sound ? 'checked' : ''}> ${tt('同时响一声', 'With a sound')}</label></div>
       <p class="hint">${!can ? tt('这个浏览器不支持通知。', 'This browser has no notifications.') : perm === 'denied' ? tt('浏览器里已经拒绝了这个页面的通知：在浏览器的网站设置里改回来。', 'Notifications are blocked for this page in the browser: allow them in its site settings.') : !window.isSecureContext ? tt('通知要在 https 或本机（127.0.0.1）打开的页面上才有。', 'Notifications need the page opened over https or on this machine (127.0.0.1).') : ''}</p>`;
@@ -1170,6 +1175,9 @@ document.addEventListener('click', async e => {
   if (q('[data-act="rename"]')) { KV.nameEd = false; setTimeout(() => { if (document.activeElement) document.activeElement.blur(); render(); }, 60); }  // (app.js sends the new name; the row folds back)
   if ((el = q('[data-kresume]'))) { e.preventDefault(); const k = cur(); if (k) kResume(k, el.dataset.kresume === 'say'); return; }
   if (q('[data-kpin]')) { const k = cur(); if (k) await kDo('kept', { id: k.id, do: 'pin', on: !k.pinned }); return; }
+  // (read, at the person's word. In a row that is a link: not opened. The button lets go of the keyboard first: the list is not drawn anew while something in it has it)
+  if ((el = q('[data-kseen]'))) { e.preventDefault(); el.blur(); await kDo('kept', { id: el.dataset.kseen, do: 'seen' }); return; }
+  if ((el = q('[data-kseen-all]'))) { el.blur(); await kDo('kept', { do: 'seen_all' }); return; }
   if (q('[data-kinfo]')) { KV.info = !KV.info; store.set('deck.kInfo', KV.info); delete sig.khead; delete sig.kinfo; render(); fitTerm(); return; }
   if (q('[data-kmenu]')) { KV.menu = !KV.menu; delete sig.khead; render(); return; }
   if (q('[data-krename]')) { KV.menu = false; KV.rename = true; delete sig.khead; render(); return; }
@@ -1321,3 +1329,5 @@ window.addEventListener('resize', () => kInfoW());
   build();
   render();
 })();
+// (back in front of the person: what the session on the page has said by now is read)
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && route.name === 'session' && route.kept) kSeen(kOf(route.kept)); });

@@ -157,6 +157,9 @@ class Book:
             for col in ('wt', 'wt_branch', 'meta'):  # (a record made before a session could have a worktree of its own, or before what model it runs on was kept)
                 if col not in have:
                     c.execute(f"ALTER TABLE kept ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            for col in ('replied', 'seen'):  # (when its last turn ended, and when the person last looked at it: empty in a record from before, so nothing old counts as unread)
+                if col not in have:
+                    c.execute(f'ALTER TABLE kept ADD COLUMN {col} REAL')
             if 'v' not in {r['name'] for r in c.execute('PRAGMA table_info(reads)')}:  # (copies made before a reading had a number: all of reading 0)
                 c.execute('ALTER TABLE reads ADD COLUMN v INTEGER NOT NULL DEFAULT 0')
             if 'pics' not in {r['name'] for r in c.execute('PRAGMA table_info(said)')}:  # (a record from before pictures were kept)
@@ -349,6 +352,8 @@ class Book:
                 c.execute('UPDATE kept SET space = ?, spaced = ? WHERE id = ?', (sp or nearest(self._spaces(c), k['folder']), int(bool(sp)), kid))
             if 'pinned' in f:
                 c.execute('UPDATE kept SET pinned = ? WHERE id = ?', (now if f['pinned'] else None, kid))
+            if 'seen' in f:  # (the person has it in front of them: what it said up to now is read)
+                c.execute('UPDATE kept SET seen = ? WHERE id = ?', (now, kid))
             if 'archived' in f:
                 c.execute('UPDATE kept SET archived = ? WHERE id = ?', (now if f['archived'] else None, kid))
                 if f['archived']:  # (archived: out of the pinned ones too)
@@ -359,6 +364,11 @@ class Book:
                 c.execute('UPDATE kept SET meta = ? WHERE id = ?', (json.dumps(f['meta'], ensure_ascii=False) if f['meta'] else '', kid))
             if 'wt' in f:  # (the worktree sturnus made for it, and its branch; '' once it is merged and gone)
                 c.execute('UPDATE kept SET wt = ?, wt_branch = ? WHERE id = ?', (norm(f['wt']), f.get('wt_branch') or '', kid))
+
+    def seen_all(self):
+        """Every session read, as of now: the person's word that what is unread need not be opened one by one."""
+        with self.tx() as c:
+            c.execute('UPDATE kept SET seen = ? WHERE replied IS NOT NULL AND replied > COALESCE(seen, 0)', (time.time(),))
 
     def drop(self, kid):
         """A session deleted for good: only an archived one (the conversations' own files are the agents', and stay)."""
@@ -490,6 +500,8 @@ class Book:
                        'archived': k['archived'] if k['archived'] and now - k['archived'] < 60 else None}
                 if not k['titled'] and s.get('title'):
                     new['title'] = line(s['title'], 120)
+                if (s.get('replied') or 0) > (k.get('replied') or 0):  # (a turn of its own ended since: kept, so a session that has stopped still says it has words unread)
+                    new['replied'] = s['replied']
                 ch = {f: v for f, v in new.items() if k.get(f) != v}
                 if ch:
                     c.execute(f'UPDATE kept SET {", ".join(f + " = ?" for f in ch)} WHERE id = ?', (*ch.values(), kid))

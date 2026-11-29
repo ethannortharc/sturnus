@@ -33,9 +33,9 @@ The inline GIF is an 18-second preview at 2× speed; the full video plays at nor
 
 ### 1. Start with what needs your attention
 
-The workspace dashboard opens with **What is under way**: the assistant groups the sessions by the thing they work on, says where each thing stands, and lists its sessions with how they stand and when they last moved; a click opens a session, or its terminal. Requests for a decision, blocked work, and results ready for review come next. Below that, work items show branch progress and uncommitted files; session cards explain what each agent is doing.
+The workspace dashboard opens with **What is under way**: the assistant groups the sessions by the thing they work on, says where each thing stands, and lists its sessions with how they stand and when they last moved; a click opens a session, or its terminal. The sessions stopped at a prompt for your answer come next. Below that, work items show branch progress and uncommitted files; session cards explain what each agent is doing.
 
-The left rail switches workspaces. The adjacent column follows your current workspace and lists its sessions in one list: those working while waiting on you first, then working, then waiting on you, then idle, each state in a fixed order so working sessions keep their places. A filter above it shows one state. Sub-agents appear under their parent session, with their own activity and conversation records.
+The left rail switches workspaces. The adjacent column follows your current workspace and lists its sessions in one list: those waiting for your answer first, then working, then idle, each state in a fixed order so working sessions keep their places. A filter above it shows one state. Sub-agents appear under their parent session, with their own activity and conversation records.
 
 ### 2. Follow the work, even after a session ends
 
@@ -45,7 +45,7 @@ A **work item is a worktree and its branch**. A project collects those work item
 
 Open a session to read its **Conversation** or its **Overview** (what it is doing, its report, what was settled by topic, its timeline; what the session is and where it runs are beside the page, under About it). Continue in the browser's **Terminal** tab, or use **Switch to it in my terminal** to focus its pane in an attached terminal. What you copy in the browser's terminal lands on the computer you are browsing from: a mouse selection in Zellij, tmux's copy mode, and Claude Code's own copy all reach its clipboard (a Zellij with `copy_command` set copies on its own machine only). Drag with ⌥ held (⇧ on other systems) to select in the page itself, then press ⌘C. Reports gather the goal, current state, and next steps, with a timeline cut at each thing you asked (what got done, what was settled, what came out) and the decisions merged by topic: each topic keeps the word that stands now, with the ones it replaced folded under it.
 
-A session can keep working while it waits for your answer. It is then marked **Working · needs you**, and what it asked stays listed on the right of its Overview and Conversation tabs, with its own words, until you mark it handled or a later summary sees that you answered.
+**A session needs you in one case only**: its own program is stopped at a prompt that only you can answer (a permission, a choice, a plan to approve, a folder to trust). The agent reports that itself, and it is over the moment you answer. A turn that has ended is not waiting on you: its row gets a small dot, "replied, not read yet", which goes once you have looked at it (in any browser, or on the phone). What a summary reads its last words to ask of you is shown as plain words beside its page; it changes no state, order or count.
 
 ### 3. Keep the next instruction in context
 
@@ -134,12 +134,14 @@ terminal it runs in and the agent's own conversation.
   is made for it; delete it, and it is not made again.
 - **The sidebar is yours to arrange.** Group the sessions by workspace, by how they stand, by agent or by day, or
   not at all, and order them by who needs you, by last activity, by when they were made, or by name. Whatever the
-  grouping, the sessions that need you stand first, in a group of their own, and go back to their places once seen to. A workspace folds
+  grouping, a session stays in its group: none is moved about as it stops and goes. One that waits for your answer
+  says so on its own row and in the count on Needs you above the list, which opens the list of them, and under it
+  those that have replied and are not read yet. A workspace folds
   shut to its name and counts; the whole sidebar folds to a strip of icons (⌘B), never out of sight.
 - **A session's mark says how it stands.** At work, the mark keeps its agent's color, a green ring turns around it,
-  and its row says Working. At rest it goes pale; stopped, only a dashed outline is left. One that needs you keeps
-  its color and carries a badge: `!` when it waits for you, a tick when there is something to review, a cross when
-  it is stuck.
+  and its row says Working. At rest it goes pale; stopped, only a dashed outline is left. One stopped at a prompt
+  for your answer keeps its color and carries a `!` badge. One that has replied and is not read yet has its name
+  in a firmer weight and a small dot at the right.
 - **What you send shows at once.** Enter sends. Words sent from a session's page are under its conversation before
   they have left, with how they went (typed into its terminal, put in its mailbox); the conversation in sight is read
   again about every second while its agent works. Words for a session at work are typed into its terminal at once, not
@@ -201,7 +203,7 @@ Mail between two sessions is `amail send NAME "..."`. A plain note waits for the
 
 ## Answering from a phone
 
-`/api/phone/summary` and `/api/phone/inbox` list what waits on you: a session stopped at a permission prompt, at a question, or waiting for your words. `POST /api/phone/actions/<id>` with `{"choice": …, "text": …}` answers one of them, with the same sign-in as the page, so a phone app that opens the page can also list and answer them on its own screen.
+`/api/phone/summary` and `/api/phone/inbox` list two kinds: what waits on you (a session stopped at a permission prompt or at a question; `level` `urgent`), and the sessions that have replied and are not read yet (`kind` `reply`, `level` `attention`: answer, or mark as read). `POST /api/phone/actions/<id>` with `{"choice": …, "text": …}` answers one of them, with the same sign-in as the page, so a phone app that opens the page can also list and answer them on its own screen.
 
 - A permission prompt shows what it is for (the command, the file, the address) and can be allowed or denied: Allow presses `1` (always the first choice, Yes), Deny presses Esc. Choices that change lasting rules, such as always allowing or switching to auto mode, stay in the terminal.
 - A question with one answer offers its options; several questions, several answers, a plan to approve and Codex prompts can only be opened.

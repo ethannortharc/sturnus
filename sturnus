@@ -1735,24 +1735,22 @@ def one_line(x, n):
     return re.sub(r'\s+', ' ', str(x or '')).strip()[:n]
 
 
+def needs_person(s):
+    """It waits on the person: its own program is stopped at a prompt only they can answer (a permission, a choice, a
+    plan to approve, a folder to trust), as the agent itself reports. Not what a model reads into its last words: half
+    of all sessions end on a line that reads like a request, and that reading stays after the person has moved on."""
+    return s['state'] == 'waiting' or at_menu(s)
+
+
 def standing(s):
-    """How a session stands, in a word and in words: as the page shows it (the page also marks one that works on while
-    something it asked waits on the person)."""
-    st = s.get('status')
+    """How a session stands, in a word and in words: as the page shows it."""
     if s['state'] in ('gone', 'ended'):
         return s['state'], 'exited'
     if s.get('stale'):
         return 'quiet', 'quiet for a day'
-    asks = s.get('needs_you') or s.get('asks')
-    if s['state'] == 'waiting' or at_menu(s) or (s['state'] != 'working' and (st == 'waiting_user' or (asks and st not in ('blocked', 'review')))):
+    if needs_person(s):
         return 'waiting', 'waits on the person'
-    if st == 'blocked':
-        return 'blocked', 'blocked'
-    if st == 'review':
-        return 'review', 'ready for review'
-    if s['state'] == 'working':  # (it can work on and still wait on the person for something it asked)
-        return 'working', 'working; also waits on the person' if asks or st == 'waiting_user' else 'working'
-    return 'idle', 'idle'
+    return ('working', 'working') if s['state'] == 'working' else ('idle', 'idle')
 
 
 class Reports:
@@ -2115,7 +2113,7 @@ DIGEST = '''你在为一位开发者写工作区「{ws}」的总览：让他一�
 会话：
 {rows}
 '''
-DIGEST_ST = {'working': '工作中', 'waiting': '等用户', 'blocked': '卡住了', 'review': '做完了，等用户验收', 'idle': '空闲'}
+DIGEST_ST = {'working': '工作中', 'waiting': '停在提示上，等用户回答', 'idle': '空闲'}
 
 
 class Digests:
@@ -2151,8 +2149,8 @@ class Digests:
         def row(s):
             st = standing(s)[0]
             where = ' · '.join(x for x in (pname(s), s.get('branch')) if x) or '—'
-            now = DIGEST_ST.get(st, st) + ('，也在等用户' if st == 'working' and (s.get('needs_you') or s.get('asks')) else '')
-            what = f'{s.get("title") or "（还没有总结）"} — {s.get("summary") or ""}' + (f'；在等用户：{s["needs_you"]}' if s.get('needs_you') else '')
+            now = DIGEST_ST.get(st, st)
+            what = f'{s.get("title") or "（还没有总结）"} — {s.get("summary") or ""}' + (f'；它最后提到想让用户：{s["needs_you"]}' if s.get('needs_you') else '')
             return f'- {s["name"]}｜{where}｜{now}｜{ago_text(s.get("at") or s.get("since") or time.time())}｜{one_line(what, 300)}' + (f'｜由 {s["parent"]} 开的' if s.get('parent_id') else '')
         try:
             out = ask_model(DIGEST.format(ws=w['name'], rows='\n'.join(row(s) for s in ss)), cfg, 'summary')
@@ -2809,6 +2807,7 @@ class Deck:
             s = {'id': f'{kind}:{e.get("session") or name}', 'name': name, 'kind': kind, 'session': e.get('session'),
                  'state': e.get('state') or 'idle', 'since': e.get('since') or e.get('at') or 0, 'at': e.get('at') or 0,
                  'cwd': e.get('cwd'), 'tool': e.get('tool'), 'tool_at': e.get('tool_at'), 'tool_end': e.get('tool_end'), 'said': e.get('said'),
+                 'replied': e.get('turn_end'),
                  'unread': e.get('unread', 0), 'pid': e.get('pid'), 'transcript': e.get('transcript'), 'loc': place_from(e),
                  'parent': (e.get('parent') or {}).get('name'), 'parent_pid': (e.get('parent') or {}).get('pid'),
                  'from': place_from(e['from']) if isinstance(e.get('from'), dict) else None}  # (a headless run: the pane it was started from)
@@ -2987,8 +2986,8 @@ class Deck:
                     s['status'] = ''
             if s['status'] == 'waiting_user' and not s['needs_you'] and not s['asks']:
                 s['status'] = ''  # (waiting on the person, a summary says, for nothing it names: nothing for them to do)
-            if s['state'] == 'idle' and s['status'] == 'waiting_user' and sm.get('at', 0) >= s['at'] - 5:
-                s['state'] = 'waiting'  # (it stopped on a question to the person)
+            # (a summary's reading of its last words changes no state: a session waits on the person only when its own
+            # program is stopped at a prompt, see at_menu(); what the summary says it would like of them is shown as words)
             s['stale'] = s['state'] != 'working' and now - (s['at'] or s['since'] or 0) > 24 * 3600  # (a day without a stir: out of the way, still there to open)
             s['hidden'] = s['state'] in ('gone', 'ended')  # (a session that has exited leaves the page)
             p = by_name.get(s.get('parent')) or by_pid.get(s.get('parent_pid')) or starter(s)
@@ -3558,7 +3557,7 @@ class Deck:
         if t['status'] in A.TASK_CLOSED:
             return t['status']
         st = {standing(s)[0] for s in live}
-        if t['status'] == 'waiting' or st & {'waiting', 'asking', 'blocked', 'review'}:
+        if t['status'] == 'waiting' or 'waiting' in st:
             return 'needs'
         return 'working' if 'working' in st else 'backlog' if t['status'] == 'backlog' else 'todo' if t['status'] == 'todo' else 'paused'
 
@@ -4331,6 +4330,12 @@ class Deck:
             if l and not t and not l.get('starting'):
                 l = None  # (stopped a moment ago: what is still seen of it is on its way out)
             v = {f: k[f] for f in ('id', 'title', 'space', 'spaced', 'folder', 'kind', 'name', 'branch', 'made', 'at', 'pinned', 'archived', 'state', 'note', 'nsegs', 'nterms')}
+            # (a turn of its own ended after the person last had it in front of them: words not read yet. Not while it
+            # works on, when the next ones are on their way, nor at a prompt, which says more)
+            v['replied'], v['seen'] = k.get('replied'), k.get('seen')
+            v['unseen'] = bool((k.get('replied') or 0) > (k.get('seen') or 0) and not (l and (l['state'] == 'working' or needs_person(l))))
+            if l:
+                l['unseen'] = v['unseen']
             v.update(live=l and l['id'], conv=(k.get('seg') or {}).get('conv'), show=tilde(k['folder']), wt=k.get('wt') or '', model=self.meta_of(k, l, now),
                      acct=(l or {}).get('acct') or (k['kind'] if k['kind'] in ('claude', 'codex') else ''),
                      term=t and {x: t[x] for x in ('n', 'mux', 'grp', 'pane', 'origin', 'began')},
@@ -4722,6 +4727,10 @@ class Deck:
         """The person's word on a session that lasts: its title, pinned, its workspace, stopped, archived (a running one
         is stopped first), deleted (an archived one only)."""
         kid, do = str(b.get('id') or ''), b.get('do')
+        if do == 'seen_all':  # (all that is unread, read: not one by one)
+            self.book.seen_all()
+            self.kept_refresh()
+            return True, {}
         if not self.book.get(kid):
             return False, tx('找不到这条会话', 'Session not found')
         s, on = self.kept_live(kid), bool(b.get('on', True))
@@ -4730,6 +4739,8 @@ class Deck:
                 self.book.set(kid, title=str(b.get('title') or ''))
             elif do == 'pin':
                 self.book.set(kid, pinned=on)
+            elif do == 'seen':  # (it is in front of the person: what it said up to now is read)
+                self.book.set(kid, seen=True)
             elif do == 'space':
                 self.book.set(kid, space=str(b.get('space') or ''))
             elif do == 'take':  # (out of where the page cannot reach it, into a terminal of the deck's own)
@@ -5266,7 +5277,9 @@ def phone_keys_reach(s, groups):
 
 
 def phone_items(sessions, project_of=lambda s: '', groups=None):
-    """What waits on the person, most pressing first: prompts an agent is stopped at, then what summaries say it needs."""
+    """What there is for the person, most pressing first: prompts an agent is stopped at ('urgent': these wait on
+    them), then sessions whose last turn's words they have not read ('attention': there to read and answer, gone once
+    looked at anywhere)."""
     from urllib.parse import quote
     out = []
     for s in sessions:
@@ -5296,15 +5309,12 @@ def phone_items(sessions, project_of=lambda s: '', groups=None):
                 item = {'kind': 'menu', 'title': tx(f'{who} 停在一个提示上', f'{who} is stopped at a prompt'),
                         'body': body or s.get('waiting_for') or tool, 'actions': []}
             item.update(level='urgent', at=ask.get('at') or s.get('since') or s.get('at'))
-        elif s.get('needs_you') or s.get('asks'):
-            asks = s.get('asks') or []
-            need = s.get('needs_you') or asks[0]['what']
-            key = f'{s["id"]}|need|{need}|{",".join(a["id"] for a in asks)}'
-            acts = [{'id': 'reply', 'label': tx('回复', 'Reply'), 'text': {'placeholder': tx(f'对 {s["name"]} 说…', f'Say to {s["name"]}…')}}]
-            if asks:
-                acts.append({'id': 'done', 'label': tx('已处理', 'Handled')})
-            item = {'kind': 'needs', 'title': tx(f'{who} 在等你', f'{who} is waiting for you'), 'body': need, 'actions': acts,
-                    'level': 'attention', 'at': s.get('summary_at') or s.get('at'), 'asks': [a['id'] for a in asks]}
+        elif s.get('unseen') and not s.get('parent_id'):
+            key = f'{s["id"]}|reply|{s.get("replied")}'
+            acts = [{'id': 'reply', 'label': tx('回复', 'Reply'), 'text': {'placeholder': tx(f'对 {s["name"]} 说…', f'Say to {s["name"]}…')}},
+                    {'id': 'done', 'label': tx('已读', 'Read')}]
+            item = {'kind': 'reply', 'title': tx(f'{who} 回复了', f'{who} has replied'), 'body': one_line(s.get('needs_you') or s.get('summary') or s.get('said'), 300),
+                    'actions': acts, 'level': 'attention', 'at': s.get('replied') or s.get('at')}
         else:
             continue
         item.update(id=hashlib.sha1(key.encode()).hexdigest()[:16], meta=meta, session=s['id'], open_url='/#/s/' + quote(s['id'], safe=''))
@@ -5315,15 +5325,17 @@ def phone_items(sessions, project_of=lambda s: '', groups=None):
 
 def phone_summary(sessions, items):
     live = [s for s in sessions if not (s.get('hidden') or s.get('unknown') or s['state'] in ('gone', 'ended'))]
-    working, n = sum(1 for s in live if s['state'] == 'working'), len(items)
-    parts = ([tx(f'{n} 件事在等你', f'{n} waiting for you')] if n else []) + ([tx(f'{working} 个会话在工作', f'{working} working')] if working else [])
+    working, n = sum(1 for s in live if s['state'] == 'working'), sum(1 for i in items if i['level'] == 'urgent')
+    new = len(items) - n
+    parts = (([tx(f'{n} 件事在等你', f'{n} waiting for you')] if n else []) + ([tx(f'{new} 条新回复', f'{new} new repl{"ies" if new > 1 else "y"}')] if new else [])
+             + ([tx(f'{working} 个会话在工作', f'{working} working')] if working else []))
     return {'status': 'attention' if n else 'ok', 'headline': ' · '.join(parts) or tx('没有会话在工作', 'Nothing is working'),
             'metrics': [{'label': tx('等你', 'Waiting'), 'value': str(n)}, {'label': tx('工作中', 'Working'), 'value': str(working)},
                         {'label': tx('会话', 'Sessions'), 'value': str(len(live))}],
             'needs_me': n}
 
 
-PHONE_HIDDEN = ('kind', 'session', 'asks')  # (for answering only, not shown)
+PHONE_HIDDEN = ('kind', 'session')  # (for answering only, not shown)
 
 
 def phone_view(deck, what):
@@ -5340,22 +5352,14 @@ def app_attention(s):
     """As the page's attention(): what a session needs of the person, or None."""
     if s['state'] in ('gone', 'ended') or s.get('stale') or (s.get('unknown') and not s.get('starting') and not s.get('summary')):
         return None
-    asking = s.get('tool') in ASKS and s['state'] == 'working' and (s.get('tool_at') or 0) > (s.get('tool_end') or 0)
-    if s['state'] == 'waiting' or s.get('status') == 'waiting_user' or asking:
-        return 'decide'
-    if s.get('status') in ('blocked', 'review'):
-        return s['status']
-    return 'decide' if s.get('needs_you') or s.get('asks') else None
+    return 'decide' if needs_person(s) else None
 
 
 def app_standing(s):
-    """As the page's standing(): asking (works on, and waits on you) · waiting · blocked · review · working · idle."""
+    """As the page's standing(): waiting (stopped at a prompt) · working · idle."""
     if s['state'] in ('gone', 'ended'):
         return s['state']
-    a = app_attention(s)
-    if a == 'decide':
-        return 'asking' if s['state'] == 'working' and not at_menu(s) else 'waiting'
-    return a or ('working' if s['state'] == 'working' else 'idle')
+    return 'waiting' if app_attention(s) else 'working' if s['state'] == 'working' else 'idle'
 
 
 def app_title(s):
@@ -5365,7 +5369,7 @@ def app_title(s):
     return first or (tx('还认不出在做什么', 'Can’t tell yet what it is doing') if s.get('unknown') else s['name'])
 
 
-APP_RANK = {'waiting': 0, 'asking': 1, 'blocked': 2, 'review': 3, 'working': 4, 'idle': 5}
+APP_RANK = {'waiting': 0, 'working': 4, 'idle': 5}
 
 
 def app_view(deck):
@@ -5385,16 +5389,19 @@ def app_view(deck):
     rows = []
     for s in live:
         st = app_standing(s)
-        need = s.get('needs_you') or ((s.get('asks') or [{}])[0].get('what')) or (s.get('waiting_for') if st == 'waiting' else '') or ''
+        # ('need': the prompt it is stopped at; 'asked': what a summary reads its last words to want of the person, as
+        # words only; 'unseen': its last turn's words are not read yet)
+        need = (s.get('waiting_for') if st == 'waiting' else '') or ''
         rows.append({'id': s['id'], 'name': s['name'], 'kind': s['kind'], 'title': app_title(s), 'summary': (s.get('summary') or '')[:400],
-                     'standing': st, 'need': str(need)[:400], 'project': pname(s), 'workspace': spaces.get(s.get('workspace')) or '',
+                     'standing': st, 'need': str(need)[:400], 'asked': str(s.get('needs_you') or '')[:400], 'unseen': bool(s.get('unseen')),
+                     'project': pname(s), 'workspace': spaces.get(s.get('workspace')) or '',
                      'pkey': s.get('project') or '', 'wkey': s.get('workspace') or '', 'task': current.get(s['name']) or '',
                      'branch': s.get('branch') or '', 'since': s.get('since'), 'at': s.get('at'),
                      'born': s.get('born'), 'say': say_how(s), 'pane': bool((s.get('loc') or {}).get('pane')), 'kids': kids.get(s['id'], 0),
                      'group': (s.get('loc') or {}).get('session') or '',  # (a tmux group's name carries its tmux: already)
                      'parent': s.get('parent_id') or '', 'kept': '' if s.get('parent_id') else s.get('kept') or ''})
     rows.sort(key=lambda r: (APP_RANK.get(r['standing'], 9), r['born'] or 0))  # (within a standing, by when it began: rows keep their places)
-    items = [{k: v for k, v in i.items() if k != 'asks'} for i in phone_items(sessions, pname, groups)]
+    items = phone_items(sessions, pname, groups)
     name, _ = tailnet_self()
     # (and where a new session can start: the groups there are, the folders sessions ran in lately)
     made = sorted(groups)
@@ -5651,10 +5658,13 @@ def phone_answer(deck, iid, choice, text=''):
                 return 502, msg
             PHONE_DONE[iid] = now
             return 200, {'allow': tx('已允许', 'Allowed'), 'deny': tx('已拒绝', 'Denied')}.get(choice) or tx(f'已选「{next(a["label"] for a in it["actions"] if a["id"] == choice)}」', 'Chosen')
-        if choice == 'done':
-            ticked = sum(1 for a in it['asks'] if deck.sums.ask_done(a)[0])  # (only those the card showed)
+        if choice == 'done':  # (read: it leaves the list, here and on the page)
+            if not s.get('kept'):
+                return 409, gone
+            deck.book.set(s['kept'], seen=True)
+            deck.kept_refresh()
             PHONE_DONE[iid] = now
-            return (200, tx('记下了：已处理', 'Marked as handled')) if ticked else (409, tx('这件已经处理过了', 'This one is already handled'))
+            return 200, tx('记下了：已读', 'Marked as read')
         text = (text or '').strip()
         if not text:
             return 400, tx('先写要说的话', 'Write what to say first')
@@ -5666,6 +5676,8 @@ def phone_answer(deck, iid, choice, text=''):
         msg = msg.get('msg') if isinstance(msg, dict) else msg
         if ok:
             PHONE_DONE[iid] = now
+            if s.get('kept'):  # (answered: read)
+                deck.book.set(s['kept'], seen=True)
         return (200 if ok else 502), msg or (tx('发出去了', 'Sent') if ok else tx('没发出去', 'Not sent'))
 
 

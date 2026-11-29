@@ -1239,6 +1239,8 @@ def on_event(kind, ev, p):
                               or (p.get('tool_name'), clip_input(p.get('tool_input') or {})) == ((ask or {}).get('tool'), (ask or {}).get('input')))  # carries with its answers)
     if ask and (ev in ('prompt', 'stop') or ended):
         e.pop('asking', None)
+    if ev == 'stop':
+        e['turn_end'] = now  # (a turn of its own has ended: what it said is there to read, as its hook tells it and no model guesses)
     if ev in ('stop', 'said'):
         s = last_said(p)
         if s:

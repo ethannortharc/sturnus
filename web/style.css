@@ -96,6 +96,14 @@ code { font: 12px var(--font-mono); background: var(--panel-2); border: 1px soli
 .attn-row .acts { display: flex; gap: 6px; }
 .calm { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-radius: 14px; border: 1px dashed var(--hair); color: var(--muted); font-size: 13px; }
 .calm svg { color: var(--ok); }
+/* (under what waits on the person: what has been said since they last looked, there to read) */
+.attn-h { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 22px 2px 10px; }
+.attn-h h3 { margin: 0; font-size: 13px; font-weight: 650; color: var(--ink-2); display: flex; align-items: center; gap: 8px; }
+.attn-h h3 span { font: 600 11px/1 var(--font-mono); color: var(--muted); }
+a.attn-row { color: inherit; text-decoration: none; }
+.attn-row.news .bar4 { background: var(--review); }
+.attn-row.news .t .k { color: var(--review); }
+
 
 /* status: groups as lanes, agents as cards, the talk drawn across them */
 .grp { margin-bottom: 26px; }

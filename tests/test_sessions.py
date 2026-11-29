@@ -154,9 +154,16 @@ class Sessions(unittest.TestCase):
 
         # words from the page are typed into its terminal
         self.until(lambda: (self.kept(kid) or {}).get('state') == 'idle', 'it did not come to rest')
+        # its turn has ended, as its own hook says: words not read yet, until the person has had it in front of them
+        self.until(lambda: (self.kept(kid) or {}).get('unseen'), 'its reply did not count as unread')
+        self.assertTrue(self.call('/api/kept', {'id': kid, 'do': 'seen'})['ok'])
+        self.assertFalse(self.kept(kid)['unseen'])
         j = self.call('/api/say', {'id': k['live'], 'text': 'second ask'})
         self.assertEqual((j['ok'], j.get('how')), (True, 'type'), j)  # (the page says beside the words how they went)
         self.until(lambda: 'done: second ask' in self.said(kid), 'the words typed did not reach it')
+        self.until(lambda: (self.kept(kid) or {}).get('unseen'), 'its next reply did not count as unread')  # (each reply anew)
+        self.assertTrue(self.call('/api/kept', {'do': 'seen_all'})['ok'])  # (all that is unread, at one word)
+        self.assertFalse(self.kept(kid)['unseen'])
         # the model it runs on is read from its conversation; one set from the page is a command typed into its terminal
         self.until(lambda: (self.kept(kid) or {}).get('model') == {'model': 'claude-fable-5-2', 'effort': 'high', 'speed': 'standard'}, 'its model was not read')
         for words in ('/model opus', '/effort low', '/fast on'):

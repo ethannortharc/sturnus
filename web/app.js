@@ -181,22 +181,19 @@ function face(n) {
 }
 
 // what a session asks of the person, and how it stands, in one word each
+// (a session waits on the person only when its own program is stopped at a prompt they alone can answer — a permission,
+// a choice, a plan to approve — as the agent itself reports (the deck's needs_person). What a summary reads into its last
+// words is no state: half of all sessions end on a line that reads like a request, and that reading stays on after the
+// person has moved on. A turn that has ended is words to read: `unseen` on its record, gone once looked at.)
 function attention(s) {
   if (['gone', 'ended'].includes(s.state) || s.stale || (s.unknown && !s.starting && !s.summary)) return null;
-  if (s.state === 'waiting' || s.status === 'waiting_user' || asking(s)) return 'decide';
-  if (s.status === 'blocked') return 'blocked';
-  if (s.status === 'review') return 'review';
-  if (s.needs_you || (s.asks || []).length) return 'decide';
-  return null;
+  return s.state === 'waiting' || asking(s) ? 'decide' : null;
 }
-const ATT = { decide: ['等你决定', 'waiting'], blocked: ['卡住了', 'blocked'], review: ['可以验收', 'review'] };
+const ATT = { decide: ['等你回答', 'waiting'] };
 function standing(s) {
   if (s.state === 'gone') return ['gone', t('已离开')];
   if (s.state === 'ended') return ['ended', t('已结束')];
-  const a = attention(s);
-  if (a === 'decide') return s.state === 'working' && !asking(s) ? ['asking', t('工作中 · 等你确认')] : ['waiting', t('等你')];  // (works on, and still waits on you for what it asked)
-  if (a === 'blocked') return ['blocked', t('卡住')];
-  if (a === 'review') return ['review', t('待验收')];
+  if (attention(s)) return ['waiting', t('等你')];
   if (s.state === 'working') return ['working', t('工作中')];
   return ['idle', t('空闲')];
 }
@@ -286,7 +283,7 @@ Object.assign(EN, {
 "；{w} 在等它": "; {w} waiting for it",
 "、": ", ",
 "释放": "Release",
-"等你决定": "Waiting for your decision",
+"等你决定": "Waiting for your decision", "等你回答": "Waiting for your answer",
 "卡住了": "Blocked",
 "可以验收": "Ready to review",
 "启动自 {n}": "started by {n}",
@@ -1320,9 +1317,11 @@ function drawAttn(wkey) {
   const locks = (S.lock_issues || []).filter(l => !wkey || ((projOf('p-' + l.key) || {}).workspace === wkey)), n = need.length + inbox.length + locks.length;
   const typing = document.activeElement && document.activeElement.closest && document.activeElement.closest('#attn');
   const allNeed = quietOpen.has('attn'), cut = !allNeed && need.length > 8 ? need.length - 6 : 0;
-  if (!typing) draw('attn', [wkey, allNeed, need.map(([s, a]) => [s.id, a, standing(s)[0], s.title, s.summary, s.needs_you, (s.asks || []).map(x => x.id), s.waiting_for, s.name, s.kind]), inbox.map(m => m.id), locks.map(l => [l.key, l.why, l.waiters]), tick()], () => {
-    $('#attnSub').textContent = n ? t('{n} 件，按要你花的心思排', { n }) : '';
-    $('#attn').innerHTML = n ? `<div class="attn">${inbox.map(m => `
+  // (and what has been said since the person last looked: not waiting on them, there to read; all sessions' only)
+  const fresh = wkey || typeof kUnseen !== 'function' ? [] : kUnseen();
+  if (!typing) draw('attn', [wkey, allNeed, fresh.map(k => [k.id, k.replied, kTitle(k), k.space, k.note, (kLive(k) || {}).needs_you]), need.map(([s, a]) => [s.id, a, standing(s)[0], s.title, s.summary, s.needs_you, (s.asks || []).map(x => x.id), s.waiting_for, s.name, s.kind]), inbox.map(m => m.id), locks.map(l => [l.key, l.why, l.waiters]), tick()], () => {
+    $('#attnSub').textContent = n ? tt(`${n} 件在等你回答`, `${n} waiting for your answer`) : '';
+    $('#attn').innerHTML = (n ? `<div class="attn">${inbox.map(m => `
       <div class="attn-row mail">
         <span class="bar4"></span>${face(m.from)}
         <div class="t"><div class="k">${t('找你')}<span>${esc(m.from)} · ${clock(m.at)}</span></div><div class="full">${md(m.text)}</div>
@@ -1340,7 +1339,13 @@ function drawAttn(wkey) {
         <div class="t"><div class="k">${standing(s)[0] === 'asking' ? t('工作中 · 等你确认') : t(ATT[a][0])}<span>${esc(s.name)}${!wkey && wsOf(s.workspace) ? ` · ${esc(wsOf(s.workspace).name)}` : ''}${projOf(s.project) ? ` · ${esc(projOf(s.project).name)}` : ''}${parentOf(s) ? ` · ${t('启动自 {n}', { n: esc(parentOf(s).name) })}` : ''} · ${ago(s.since)}</span></div>
           <b>${esc(titleOf(s))}</b><p>${esc(needOf(s) || s.summary || '')}</p></div>
         <div class="acts"><button class="btn" data-go="${esc(s.id)}" data-tab="overview">${I.reply}${t('回复')}</button><button class="btn dark" data-go="${esc(s.id)}" data-tab="term" ${webOk(s) ? '' : 'disabled'}>${I.term}${t('终端')}</button></div>
-      </div>`).join('')}${cut ? `<button class="attn-more" data-quiet="attn">${chev(false)}${tt(`还有 ${cut} 件`, `${cut} more`)}</button>` : allNeed && need.length > 8 ? `<button class="attn-more" data-quiet="attn">${chev(true)}${tt('收起', 'Fold')}</button>` : ''}</div>` : `<div class="calm">${I.check}${t('现在没有要你决定或验收的事，它们都在各自干活。')}</div>`;
+      </div>`).join('')}${cut ? `<button class="attn-more" data-quiet="attn">${chev(false)}${tt(`还有 ${cut} 件`, `${cut} more`)}</button>` : allNeed && need.length > 8 ? `<button class="attn-more" data-quiet="attn">${chev(true)}${tt('收起', 'Fold')}</button>` : ''}</div>`
+      : `<div class="calm">${I.check}${tt('现在没有会话停下来等你回答。', 'No session is stopped waiting for your answer.')}</div>`)
+      + (fresh.length ? `<div class="attn-h"><h3>${tt('回复了，还没看', 'Replied, not read yet')}<span>${fresh.length}</span></h3><button class="btn" data-kseen-all>${I.check}${tt('全部标为已读', 'Mark all read')}</button></div>
+        <div class="attn">${fresh.map(k => { const s = kLive(k), sp = kSpace(k.space), say = (s && (s.needs_you || s.summary)) || k.note || '';
+          return `<a class="attn-row news" href="${kHref(k)}"><span class="bar4"></span>${mark(k.kind, kStand(k)[0], 'sm')}
+            <div class="t"><div class="k">${tt('新回复', 'New reply')}<span>${esc(sp ? sp.name : tt('未归入工作区', 'In no workspace'))} · ${tt(`${ago(k.replied)}前`, `${ago(k.replied)} ago`)}</span></div><b>${esc(kTitle(k))}</b>${say ? `<p>${esc(say)}</p>` : ''}</div>
+            <div class="acts"><button class="btn" data-kseen="${esc(k.id)}">${tt('已读', 'Read')}</button></div></a>`; }).join('')}</div>` : '');
   });
   const q = S.queue || [], qReady = q.filter(i => i.status === 'ready'), qWait = q.filter(i => ['waiting', 'held', 'checking'].includes(i.status));
   if (!wkey) draw('qline', [qReady.length, qWait.length], () => {
@@ -1932,14 +1937,14 @@ const asksSig = s => [(s.asks || []).map(a => [a.id, a.quote && 1]), (S.inbox ||
 function asksPanel(s) {
   const asks = s.asks || [], mails = (S.inbox || []).filter(m => m.from === s.name);
   const now = s.state === 'waiting' && s.waiting_for || asking(s) ? needOf(s) : '', n = asks.length + mails.length + (now ? 1 : 0);
-  return `<div class="panel asks${n ? '' : ' none'}"><h4>${t('等你确认')}<span class="r hint">${n ? t('{n} 件', { n }) : ''}</span></h4>${now ? `
+  return `<div class="panel asks${n ? '' : ' none'}"><h4>${tt('它问过你的', 'What it has asked you')}<span class="r hint">${n ? t('{n} 件', { n }) : ''}</span></h4>${now ? `
     <div class="ask now"><div class="ask-k">${t('现在')}</div><p>${esc(now)}</p><div class="ask-acts"><button class="btn dark" data-tab-go="term" ${webOk(s) ? '' : 'disabled'}>${I.term}${t('终端')}</button></div></div>` : ''}${mails.map(m => `
     <div class="ask mail"><div class="ask-k">${t('写信给你')} · ${clock(m.at)}</div><div class="ask-md">${md(m.text)}</div>
       <form class="m-reply" data-mid="${esc(m.id)}" hidden><input class="field" id="mr-${esc(m.id)}" placeholder="${t('回复 {n}……', { n: esc(m.from) })}" autocomplete="off">${micBtn('mr-' + m.id)}<button class="btn primary" type="submit">${t('发送')}</button></form>
       <div class="ask-acts"><button class="btn" data-mreply="${esc(m.id)}">${I.reply}${t('回复')}</button><button class="btn" data-mread="${esc(m.id)}">${t('知道了')}</button></div></div>`).join('')}${asks.map(x => `
     <div class="ask"><div class="ask-k">${clock(x.at)} · ${agoT(x.at)}</div><p>${esc(x.what)}</p>${x.quote ? `<blockquote>${esc(x.quote)}</blockquote>` : ''}
       <div class="ask-acts"><button class="btn" data-ask-done="${esc(x.id)}">${I.check}${t('已处理')}</button></div></div>`).join('')}${n ? '' : `
-    <div class="hint">${t('现在没有等你确认的事。它要你确认的事会一直列在这里，直到你点「已处理」，或者它之后的总结看出你已经回应了。')}</div>`}</div>`;
+    <div class="hint">${tt('现在没有它问过、你还没回应的事。总结从它的话里读出的提问会列在这里，直到你点「已处理」，或者之后的总结看出你已经回应了。这些只是记录：它真的停下来等你回答时，会话会标成「等你」。', 'Nothing it asked is still open. What a summary reads as a question to you is listed here until you mark it handled or a later summary sees that you answered. These are a record only: when it is really stopped for your answer, the session is marked Needs you.')}</div>`}</div>`;
 }
 function drawSay(s) { draw('say', [s.id, sayHow(s), s.state === 'working', S.voice && S.voice.on, sig.ov, s.unread || 0, s.state, s.kind, !!s.loc], () => { if ($('#sayRow')) $('#sayRow').innerHTML = sayRow(s); }); }
 // mail from other sessions that it has not read yet: when it will, and a way to wake it for it now

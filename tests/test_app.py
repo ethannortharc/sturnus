@@ -167,8 +167,19 @@ class View(unittest.TestCase):
             session(id='d', state='working'),
             session(id='e', state='idle', status='review'),
             session(id='f', state='idle'),
+            session(id='g', state='idle', status='waiting_user', needs_you='Pick a name', asks=[{'id': 'k', 'what': 'Pick a name'}]),
+            session(id='h', state='idle', status='blocked'),
         ])['sessions']}
-        self.assertEqual(rows, {'a': 'waiting', 'b': 'asking', 'c': 'waiting', 'd': 'working', 'e': 'review', 'f': 'idle'})
+        # (it waits on the person only when stopped at a prompt of its own: what a summary reads into its last words is no standing)
+        self.assertEqual(rows, {'a': 'waiting', 'b': 'working', 'c': 'waiting', 'd': 'working', 'e': 'idle', 'f': 'idle', 'g': 'idle', 'h': 'idle'})
+
+    def test_a_row_says_the_prompt_the_summarys_words_and_whether_it_is_read(self):
+        rows = {r['id']: r for r in self.view([
+            session(id='a', state='waiting', prompting=True, waiting_for='Bash', needs_you='Allow the command'),
+            session(id='g', state='idle', needs_you='Pick a name', unseen=True),
+        ])['sessions']}
+        self.assertEqual((rows['a']['need'], rows['a']['asked'], rows['a']['unseen']), ('Bash', 'Allow the command', False))
+        self.assertEqual((rows['g']['need'], rows['g']['asked'], rows['g']['unseen']), ('', 'Pick a name', True))
 
     def test_most_pressing_first_and_otherwise_in_the_order_they_began(self):
         ids = [r['id'] for r in self.view([
@@ -671,6 +682,24 @@ class Unreported(unittest.TestCase):
         for now, was in ((S._elsewhere, self.old[1]), (S._reports, self.old[2])):
             now.clear()
             now.update(was)
+
+    def test_a_reply_is_unread_until_looked_at_and_not_while_it_works_or_stops_at_a_prompt(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        deck = type('D', (), {'kept_view': S.Deck.kept_view, 'meta_of': lambda self, k, l, now: None})()
+        deck.book = S.K.Book(f'{d}/sessions.db')
+        row = lambda **kw: session(session='c1', pid=500, pid_at=70, transcript=f'{d}/c1.jsonl', home=d, cwd=d, **kw)
+        kid = deck.book.bind([row(replied=120)], now=121)['claude:abc']
+        view = lambda s: next(k for k in deck.kept_view([{**s, 'kept': kid}])[0] if k['id'] == kid)
+        self.assertTrue(view(row(replied=120))['unseen'], 'its turn ended and the person has not looked')
+        live = {**row(replied=120), 'kept': kid}
+        deck.kept_view([live])
+        self.assertTrue(live['unseen'], 'its row says so too: the phone lists it')
+        self.assertFalse(view(row(replied=120, state='working'))['unseen'], 'at work again: the next words are on their way')
+        self.assertFalse(view(row(replied=120, state='waiting', prompting=True))['unseen'], 'at a prompt: that says more')
+        deck.book.set(kid, seen=True)
+        self.assertFalse(view(row(replied=120))['unseen'], 'looked at')
+        deck.book.bind([row(replied=time.time() + 5)], now=time.time() + 6)
+        self.assertTrue(view(row())['unseen'], 'and its next reply is unread again')
 
     def test_a_window_this_page_started_is_its_session_by_its_own_process(self):
         d = tempfile.mkdtemp(dir=TMP)
@@ -1327,6 +1356,21 @@ class Page(unittest.TestCase):
 
     def md(self, *texts):
         return [h[len('<div class="md">'):-len('</div>')] for h in self.run_js({'md': list(texts)})]
+
+    def test_only_a_prompt_of_its_own_waits_on_the_person(self):
+        with open(os.path.join(HERE, 'web', 'app.js')) as f:
+            app = f.read()
+        rule = app[app.index('function attention(s) {'):app.index('const titleOf =')]
+        asking = next(l for l in app.split('\n') if l.startswith('const asking ='))
+        js = ('const t = x => x;\n' + asking + '\n' + rule + '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8"));'
+              '\nconsole.log(JSON.stringify(a.map(s => standing(s)[0])));')
+        rows = [{'state': 'waiting'}, {'state': 'working', 'tool': 'AskUserQuestion', 'tool_at': 5, 'tool_end': 1},
+                {'state': 'idle', 'status': 'waiting_user', 'needs_you': 'Pick a name', 'asks': [{'id': 'k'}]}, {'state': 'idle', 'status': 'review'},
+                {'state': 'idle', 'status': 'blocked'}, {'state': 'working', 'needs_you': 'Look at it'}, {'state': 'waiting', 'stale': True}, {'state': 'ended'}]
+        r = subprocess.run(['node', '-e', js], input=json.dumps(rows), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        self.assertEqual(json.loads(r.stdout), ['waiting', 'waiting', 'idle', 'idle', 'idle', 'working', 'idle', 'ended'],
+                         'a summary\'s reading of its last words is no standing; a prompt of its own is')
 
     def test_lists_nest_and_keep_their_numbers(self):
         nested, mixed, later, code, loose, boxes = self.md(
