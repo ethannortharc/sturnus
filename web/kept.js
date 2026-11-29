@@ -50,7 +50,7 @@ KV.pages = new Map();
 function kPage(id) {
   let p = KV.pages.get(id);
   if (p) KV.pages.delete(id);
-  else p = { items: null, sig: '', n: 200, more: false, moreBusy: false, hold: null, top: 0, atEnd: true, tools: new Set(), draft: '', diffDraft: '', diff: { at: 0, data: null, files: {}, filesAt: 0, open: new Set(), busy: false } };
+  else p = { items: null, sig: '', n: 200, more: false, moreBusy: false, hold: null, top: 0, atEnd: true, tools: new Set(), turns: new Map(), draft: '', diffDraft: '', diff: { at: 0, data: null, files: {}, filesAt: 0, open: new Set(), busy: false } };
   KV.pages.set(id, p);
   if (KV.pages.size > 40) KV.pages.delete(KV.pages.keys().next().value);
   return p;
@@ -485,30 +485,75 @@ function kSegLine(seg) {
   if (!seg || !['clear', 'handover'].includes(seg.how)) return '';
   return `<div class="kdiv"><span>${seg.how === 'clear' ? `<b>${tt('清空了对话', 'Conversation cleared')}</b>${tt('上面的不再在它的上下文里，记录都还在', 'What is above is out of its context; the record is all here')}` : `<b>${esc(tt(`换成 ${FULL[seg.kind] || seg.kind} 继续`, `${FULL[seg.kind] || seg.kind} takes it on`))}</b>`}</span></div>`;
 }
-function kChatHtml(k, items, full) {
+// (a turn is what follows the person's words up to their next ones. Its last words from the agent are the answer; the
+// lines of progress and the steps before them are the way there, folded into one line that says how much it was and how
+// long it took. The turn it is still at stays open until it has its answer. What the person opened or shut themselves
+// stays so: OPEN holds it by the turn's key.
+// An agent also works without a word from the person: another session's message wakes it, a background task reports.
+// Those begin no line here, so a turn is taken to have ended where it said something and then rested: half a minute
+// before its next words, five minutes before its next step (it thinks for a minute or two between its words and a
+// step; in the conversations kept here one step in twenty came later than that, most of them after a background
+// task's notice). What it said there is an answer and stays in sight. Taken wrongly, a line of progress is shown in full.)
+const KTURN_REST = { assistant: 30, steps: 300 };
+function kTurns(nodes, working, open) {
+  let out = '', i = 0, t = 0;
+  const edge = x => x.type === 'user' || x.type === 'line';
+  const fold = (way, rest, asked, live) => {
+    if (way.length > 1) {  // (one line of progress, or one run of steps, is a line already)
+      const began = (asked && asked.at) || way[0].from || way[0].at || 0, ended = (rest[0] && rest[0].at) || 0;
+      const steps = way.reduce((n, x) => n + (x.steps || 0), 0), pics = way.reduce((n, x) => n + (x.pics || 0), 0), said = way.filter(x => x.type === 'assistant').length;
+      const bits = [steps ? tt(`做了 ${steps} 步`, `${steps} step${steps > 1 ? 's' : ''}`) : '', said ? tt(`${said} 句进度`, `${said} note${said > 1 ? 's' : ''}`) : '', pics ? tt(`${pics} 张图`, `${pics} picture${pics > 1 ? 's' : ''}`) : '',
+        began && ended > began ? tt(`用时 ${kSpan(Math.round(ended - began))}`, `took ${kSpan(Math.round(ended - began))}`) : ''].filter(Boolean);
+      const key = began ? `t${began}` : `i${t}`, held = open && open.get(key), on = held == null ? live : held;
+      out += `<details class="kturn" data-k="${key}" data-def="${live ? 1 : 0}"${on ? ' open' : ''}><summary>${chev(false)}<span>${esc(bits.join(' · '))}</span></summary><div class="kturn-b">${way.map(x => x.html).join('')}</div></details>`;
+    } else out += way.map(x => x.html).join('');
+    out += rest.map(x => x.html).join('');
+    t++;
+  };
+  while (i < nodes.length) {
+    if (edge(nodes[i])) { out += nodes[i++].html; continue; }
+    let j = i;
+    while (j < nodes.length && !edge(nodes[j])) j++;
+    const run = nodes.slice(i, j), last = j === nodes.length;
+    let asked = nodes[i - 1] && nodes[i - 1].type === 'user' ? nodes[i - 1] : null, from = 0;
+    for (let x = 0; x < run.length; x++) {  // (each place it came to rest inside the run: a turn up to there, its answer the words before the rest)
+      const next = run[x + 1], rested = run[x].type === 'assistant' && next && run[x].at && (next.from || next.at) && (next.from || next.at) - run[x].at >= (KTURN_REST[next.type] || 1e9);
+      if (rested) { fold(run.slice(from, x), [run[x]], asked, false); from = x + 1; asked = null; }
+    }
+    const tail = run.slice(from), live = last && working;  // (the turn it is still at: all of it is the way, so far)
+    let ans = -1;
+    for (let x = tail.length - 1; x >= 0 && !live; x--) if (tail[x].type === 'assistant') { ans = x; break; }
+    if (tail.length) fold(ans < 0 ? tail : tail.slice(0, ans), ans < 0 ? [] : tail.slice(ans), asked, live);
+    i = j;
+  }
+  return out;
+}
+function kChatHtml(k, items, full, turns) {
   const terms = (full.terms || []).slice().sort((a, b) => a.n - b.n), segs = full.segs || [];
   const at = it => (it.at ? (typeof it.at === 'string' ? Date.parse(it.at) / 1000 : it.at) : 0);
-  let out = '', ti = 0, seg = null, tools = [];
+  let ti = 0, seg = null, tools = [];
+  const nodes = [], put = (type, html, more) => { if (html) nodes.push({ type, html, ...more }); };
   const first = items.length ? at(items[0]) : 0;
   while (ti < terms.length && (terms[ti].n === 1 || (first && terms[ti].began <= first))) ti++;  // (the first terminal changed nothing; one from before what is shown is above it)
   // (the steps between two things said are folded into one line, which says how many they were and how many pictures they showed the agent)
   const flush = () => {
     if (!tools.length) return;
     const steps = tools.filter(x => x.text).length, pics = picsCount(tools);
-    out += `<details class="ktools"><summary>${chev(false)}${steps ? tt(`做了 ${steps} 步`, `${steps} step${steps > 1 ? 's' : ''}`) : ''}${pics ? `<b class="np">${steps ? ' · ' : ''}${tt(`${pics} 张图`, `${pics} picture${pics > 1 ? 's' : ''}`)}</b>` : ''}</summary>${tools.map(x => (x.text ? `<div class="bub tool">${esc(x.text)}</div>` : '') + picsHtml(k.id, x)).join('')}</details>`;
+    put('steps', `<details class="ktools"><summary>${chev(false)}${steps ? tt(`做了 ${steps} 步`, `${steps} step${steps > 1 ? 's' : ''}`) : ''}${pics ? `<b class="np">${steps ? ' · ' : ''}${tt(`${pics} 张图`, `${pics} picture${pics > 1 ? 's' : ''}`)}</b>` : ''}</summary>${tools.map(x => (x.text ? `<div class="bub tool">${esc(x.text)}</div>` : '') + picsHtml(k.id, x)).join('')}</details>`, { steps, pics, from: at(tools[0]), at: at(tools[tools.length - 1]) });
     tools = [];
   };
   for (const it of items) {
     const a = at(it);
-    while (ti < terms.length && a && terms[ti].began <= a) { flush(); out += kTermLine(terms, ti++); }
-    if (seg !== null && it.seg !== seg) { flush(); out += kSegLine(segs.find(x => x.n === it.seg)); }
+    while (ti < terms.length && a && terms[ti].began <= a) { flush(); put('line', kTermLine(terms, ti++)); }
+    if (seg !== null && it.seg !== seg) { flush(); put('line', kSegLine(segs.find(x => x.n === it.seg))); }
     seg = it.seg;
     if (it.who === 'tool') { tools.push(it); continue; }
     flush();
-    out += `<div class="bub ${it.who}${it.who === 'assistant' ? ' ' + (it.kind || k.kind) : ''}">${md(it.text)}${picsHtml(k.id, it)}${it.at ? `<time>${clock(it.at)}</time>` : ''}</div>`;
+    put(it.who, `<div class="bub ${it.who}${it.who === 'assistant' ? ' ' + (it.kind || k.kind) : ''}">${md(it.text)}${picsHtml(k.id, it)}${it.at ? `<time>${clock(it.at)}</time>` : ''}</div>`, { at: a });
   }
   flush();
-  while (ti < terms.length) out += kTermLine(terms, ti++);
+  while (ti < terms.length) put('line', kTermLine(terms, ti++));
+  let out = kTurns(nodes, kWorking(kLive(k)), turns);
   const last = terms[terms.length - 1];
   if (last && last.ended && !k.live) out += `<div class="kdiv"><span><b>${tt('终端结束了', 'Its terminal ended')}</b>${esc(kDay(last.ended))}${tt(`，${(KWHY[last.why] || KWHY.ended)[0]}。对话都还在`, `, ${(KWHY[last.why] || KWHY.ended)[1]}. The conversation is all here`)}</span></div>`;
   return out || `<div class="hint">${k.live ? tt('还没有说过话。', 'Nothing said yet.') : tt('读不到它的对话记录。', 'Its conversation cannot be read.')}</div>`;
@@ -548,7 +593,7 @@ function kChatPaint(k, stick) {
     // (what is shown is the last of it: the words before are a click away, and where the session begins is said once it is reached)
     const top = !items.length ? '' : pg.more ? `<div class="kmore">${pg.moreBusy ? `<span class="hint"><i class="kspin sm"></i>${tt('正在读更早的对话……', 'Reading earlier words…')}</span>` : `<button class="btn" data-kearlier>${tt('显示更早的对话', 'Show earlier words')}</button>`}</div>`
       : pg.n > 200 ? `<div class="kdiv"><span>${tt('这条会话从这里开始', 'This session begins here')}</span></div>` : '';
-    $('#convo').innerHTML = top + (items.length || !pend.length ? kChatHtml(k, items, full) : '')
+    $('#convo').innerHTML = top + (items.length || !pend.length ? kChatHtml(k, items, full, pg.turns) : '')
       + pend.map(p => `<div class="bub user pend${p.state === 'sending' ? ' going' : ''}">${md(p.text)}<time>${p.state === 'sending' ? '<i class="kspin sm"></i>' : ''}${esc(tt(...KSENT[p.state === 'sending' ? 'sending' : p.how] || KSENT.type))}</time></div>`).join('')
       + kWorkHtml(s);
     document.querySelectorAll('#convo .ktools').forEach((d, i) => { if (pg.tools.has(i)) d.open = true; });
@@ -1160,6 +1205,7 @@ document.addEventListener('click', async e => {
     if (!k || !sess) return;
     const pg = kPage(k.id);
     pg.n += 400; pg.moreBusy = true; pg.hold = sess.scrollHeight - sess.scrollTop; pg.tools.clear();  // (the steps opened are counted from the top, which moves)
+    for (const key of [...pg.turns.keys()]) if (key[0] === 'i') pg.turns.delete(key);  // (so are the turns that have no time to be known by)
     KV.chatAt = 0; render();
     return;
   }
@@ -1289,6 +1335,8 @@ document.addEventListener('toggle', e => {  // (a file's diff opened, a run of s
   if (!k) return;
   if (el.matches('details.kdf')) { const D = kPage(k.id).diff; if (el.open) { D.open.add(el.dataset.kdf); kDiffFile(k, el); } else D.open.delete(el.dataset.kdf); }
   else if (el.matches('#convo details.ktools')) { const i = [...document.querySelectorAll('#convo .ktools')].indexOf(el), t = kPage(k.id).tools; if (el.open) t.add(i); else t.delete(i); }
+  // (a turn's way opened or shut by the person stays so; one left as it comes follows its turn: open while that works, shut once it has its answer)
+  else if (el.matches('#convo details.kturn')) { const t = kPage(k.id).turns; if (el.open === (el.dataset.def === '1')) t.delete(el.dataset.k); else t.set(el.dataset.k, el.open); }
 }, true);
 document.addEventListener('input', e => {  // (words begun in a session's boxes stay with the session)
   if (phone() || !route.kept) return;

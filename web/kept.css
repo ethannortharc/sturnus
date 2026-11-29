@@ -175,6 +175,17 @@ html:not(.phone) .asst-fab { display: none; }
 .ktools[open] summary .chev { transform: rotate(90deg); }
 .ktools summary .np { font-weight: 600; color: var(--ink-2); white-space: pre; }
 .ktools > .pics { margin: 8px 0 2px; }
+/* (a turn's way to its answer, folded into one line; opened, it stands in from the answer with a rule beside it, and its
+   lines of progress carry no time: the answer under it has the turn's) */
+.kturn { align-self: stretch; max-width: 100%; min-width: 0; }
+.kturn > summary { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; cursor: pointer; list-style: none; font-size: 12.5px; color: var(--muted); padding: 3px 10px 3px 4px; margin-left: -4px; border-radius: 8px; }
+.kturn > summary::-webkit-details-marker { display: none; }
+.kturn > summary:hover { background: var(--panel-2); color: var(--ink-2); }
+.kturn > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.kturn > summary span:last-child { overflow-wrap: anywhere; }
+.kturn[open] > summary .chev { transform: rotate(90deg); }
+.kturn-b { display: flex; flex-direction: column; gap: 14px; min-width: 0; margin: 8px 0 2px 3px; padding: 2px 0 2px 14px; border-left: 2px solid var(--hair); }
+.kturn-b > .bub time { display: none; }
 .kp-foot { flex: none; padding: 4px 28px 14px; }
 .kp-foot:empty { display: none; }
 .kp-foot > * { max-width: 744px; margin-left: auto; margin-right: auto; }

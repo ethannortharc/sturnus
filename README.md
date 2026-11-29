@@ -151,6 +151,12 @@ terminal it runs in and the agent's own conversation.
 - **All of a conversation is there.** The page opens on the last of it; **Show earlier words** brings in what came
   before, as far back as the session's beginning. Sturnus keeps its own copy of what was said (the words you sent
   mid-turn too), so a session's history outlasts its terminal, a restart of the machine, and the agent's own files.
+- **A turn's way to its answer is one line.** After your words, the agent's lines of progress and its steps fold into
+  one line that says how many steps it took, how many notes it made, how many pictures it saw and how long it was;
+  under it stands the answer, in full. Click the line to open it, and what you opened or shut stays so. The turn it
+  is still at stays open until it has its answer. Turns that began without a word from you (another session's
+  message, a background task) are told apart by how long it rested after it spoke: half a minute before its next
+  words, five minutes before its next step.
 - **Pictures are in the conversation.** A picture you sent shows with your words. The pictures a step showed the agent
   (a screenshot it took, an image it read) are folded with its steps, and the line that folds them says how many there
   are. Click one to see it large and to go through the others. Your own pictures are kept with Sturnus's copy of the

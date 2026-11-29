@@ -1382,6 +1382,44 @@ class Page(unittest.TestCase):
         self.assertEqual(json.loads(r.stdout), ['waiting', 'waiting', 'idle', 'idle', 'idle', 'working', 'idle', 'ended'],
                          'a summary\'s reading of its last words is no standing; a prompt of its own is')
 
+    def test_a_turns_way_to_its_answer_folds_into_one_line(self):
+        with open(os.path.join(HERE, 'web', 'kept.js')) as f:
+            kept = f.read()
+        turns = kept[kept.index('const KTURN_REST ='):kept.index('function kChatHtml(')]
+        span = next(l for l in kept.split('\n') if l.startswith('const kSpan ='))
+        js = ('const tt = (zh, en) => zh, esc = x => String(x), chev = () => "";\n' + span + '\n' + turns +
+              '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8"));'
+              '\nconsole.log(JSON.stringify(a.map(([nodes, working, open]) => kTurns(nodes, working, new Map(open || [])))));')
+        U = lambda at, t='ask': {'type': 'user', 'html': f'[{t}]', 'at': at}
+        A = lambda at, t: {'type': 'assistant', 'html': f'<{t}>', 'at': at}
+        T = lambda at, steps, pics=0, since=0: {'type': 'steps', 'html': f'(steps{steps})', 'from': since or at, 'at': at, 'steps': steps, 'pics': pics}
+        L = {'type': 'line', 'html': '|line|'}
+        long = [U(100), A(110, 'looking'), T(130, 40, 3, 111), A(140, 'nearly'), T(700, 21, 1, 142), A(712, 'answer'), U(800, 'next'), T(810, 5), A(820, 'short')]  # (its steps begin seconds after its words, and run long)
+        run = lambda *cases: (lambda r: (self.assertEqual(r.returncode, 0, r.stderr[-600:]), json.loads(r.stdout))[1])(
+            subprocess.run(['node', '-e', js], input=json.dumps(list(cases)), capture_output=True, text=True, timeout=30))
+        # (woken with no word from the person five minutes after its answer; twenty seconds between its words and a step is the same turn going on;
+        # and once more, its next words coming forty seconds after an answer)
+        woken = [U(100), A(110, 'on it'), T(130, 5, 0, 112), A(140, 'first answer'), T(460, 3, 0, 440), A(470, 'reading'), T(480, 2), A(500, 'nearly'), T(530, 1, 0, 520), A(540, 'second answer'), A(580, 'on the next'), T(590, 4), A(600, 'third answer')]
+        done, working, held, edge, woke, woke_on = run([long, False], [long + [U(900, 'more'), A(905, 'on it'), T(910, 2)], True],
+                                                       [long, False, [['t100', True]]], [[A(5, 'p'), T(6, 1), L, A(9, 'p2'), T(0, 2), A(0, 'end')], False],
+                                                       [woken, False], [woken, True])
+        fold = '<details class="kturn" data-k="t100" data-def="0"><summary><span>做了 61 步 · 2 句进度 · 4 张图 · 用时 10 分 12 秒</span></summary><div class="kturn-b"><looking>(steps40)<nearly>(steps21)</div></details>'
+        self.assertEqual(done, '[ask]' + fold + '<answer>[next](steps5)<short>',
+                         'the way is one line that says how much it was and how long; the answer stands in full; one run of steps is a line already')
+        self.assertTrue(working.endswith('[more]<details class="kturn" data-k="t900" data-def="1" open><summary><span>做了 2 步 · 1 句进度</span></summary><div class="kturn-b"><on it>(steps2)</div></details>'),
+                        'the turn it is still at stays open, all of it: it has no answer yet')
+        self.assertIn('<details class="kturn" data-k="t100" data-def="0" open>', held, 'one the person opened stays open')
+        self.assertEqual(edge, '<p>(steps1)|line|<details class="kturn" data-k="t9" data-def="0"><summary><span>做了 2 步 · 1 句进度</span></summary><div class="kturn-b"><p2>(steps2)</div></details><end>',
+                         'a line across the conversation ends a turn; with no time to its answer, no duration is said')
+        first = '[ask]<details class="kturn" data-k="t100" data-def="0"><summary><span>做了 5 步 · 1 句进度 · 用时 40 秒</span></summary><div class="kturn-b"><on it>(steps5)</div></details><first answer>'
+        second = '<details class="kturn" data-k="t440" data-def="0"><summary><span>做了 6 步 · 2 句进度 · 用时 1 分 40 秒</span></summary><div class="kturn-b">(steps3)<reading>(steps2)<nearly>(steps1)</div></details><second answer>'
+        third = '<details class="kturn" data-k="t580" data-def="0"><summary><span>做了 4 步 · 1 句进度 · 用时 20 秒</span></summary><div class="kturn-b"><on the next>(steps4)</div></details><third answer>'
+        self.assertEqual(woke, first + second + third,
+                         'where it said something and then rested a turn ended: that answer stays in sight; seconds before a step are the same turn going on')
+        self.assertEqual(woke_on, first + second + '<details class="kturn" data-k="t580" data-def="1" open><summary><span>做了 4 步 · 2 句进度</span></summary>'
+                                                   '<div class="kturn-b"><on the next>(steps4)<third answer></div></details>',
+                        'at work, only the turn it is still at is open: the ones before it have their answers')
+
     def test_lists_nest_and_keep_their_numbers(self):
         nested, mixed, later, code, loose, boxes = self.md(
             '1. **One**（a）\n   - under one\n   - wrapped\n     onto a second line\n\n2. **Two**\n   - under two\n\n3. Three',
