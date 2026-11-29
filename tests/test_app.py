@@ -796,7 +796,16 @@ class OwnSessions(unittest.TestCase):
         conv = lambda name, path='': {'kind': 'claude', 'conv': f'c-{name}', 'path': path, 'folder': d, 'began': 1_700_000_000, 'at': 1_700_000_400, 'title': '', 'name': f'work-{name}'}
         names = ['own', 'run', 'run-late', 'own-late', 'run-named', 'run-taken-up', 'bare', 'bare2', 'named', 'placed', 'pinned', 'said', 'open', 'started']
         deck.book.learn([conv(n, files[n] if n in ('own', 'run', 'run-named', 'run-taken-up') else '') for n in names])
+        # (a window opened and shut with nothing said: Claude Code named its conversation's file and never wrote it. And
+        # four that look like it but are not: one a summary gave a title, one that left a line of what it said, one
+        # with words copied here, one the person started from the page: their files have gone since, or are to come)
+        silent = ['silent', 'silent-titled', 'silent-noted', 'silent-said', 'silent-started']
+        deck.book.learn([{**conv(n, f'{d}/never-written-{n}.jsonl'), 'title': 'Fixing the build' if n == 'silent-titled' else '',
+                          'note': 'Done: the build is green' if n == 'silent-noted' else ''} for n in silent])
         ids = {k['name'].removeprefix('work-'): k['id'] for k in deck.book.all()}
+        deck.book.say(ids['silent-said'], 1, f'{d}/never-written-silent-said.jsonl', 10, [{'who': 'user', 'text': 'hello', 'at': '2026-11-28T10:00:00.000Z'}])
+        with deck.book.tx() as c:
+            c.execute("UPDATE segs SET how = 'new' WHERE kept = ?", (ids['silent-started'],))
         deck.book.set(ids['named'], title='the one I called so')  # (the person's word on it: kept)
         deck.book.set(ids['run-named'], title='a run I gave a name')  # (even a run, once they named it)
         deck.book.set(ids['placed'], space=deck.book.space_add('elsewhere', [f'{d}/elsewhere']))  # (put in a workspace by hand: their word too)
@@ -809,15 +818,16 @@ class OwnSessions(unittest.TestCase):
         was = S.transcript_of
         S.transcript_of = lambda s: files.get(str(s.get('session') or '').removeprefix('c-')) if str(s.get('session')).endswith('-late') else None  # (a file found on disk by its id)
         try:
-            self.assertEqual(deck.subs_out(), 4)
+            self.assertEqual(deck.subs_out(), 5)
             self.assertEqual(deck.subs_out(), 0)
         finally:
             S.transcript_of = was
         self.assertEqual(sorted(k['name'].removeprefix('work-') for k in deck.book.all()),
-                         ['named', 'open', 'own', 'own-late', 'pinned', 'placed', 'run-named', 'run-taken-up', 'said', 'started'])
+                         ['named', 'open', 'own', 'own-late', 'pinned', 'placed', 'run-named', 'run-taken-up', 'said',
+                          'silent-noted', 'silent-said', 'silent-started', 'silent-titled', 'started'])
         self.assertEqual(len(deck.notes), 1)
-        deck.book.learn([conv('bare'), conv('run', files['run'])])  # (taken out for good: not learned from disk again)
-        self.assertEqual(len(deck.book.all()), 10)
+        deck.book.learn([conv('bare'), conv('run', files['run']), conv('silent', f'{d}/never-written-silent.jsonl')])  # (taken out for good: not learned from disk again)
+        self.assertEqual(len(deck.book.all()), 14)
 
     def test_a_folder_of_projects_a_session_begins_work_in_becomes_a_workspace(self):
         d = os.path.realpath(tempfile.mkdtemp(dir=TMP))

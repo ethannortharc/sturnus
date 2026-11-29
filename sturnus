@@ -4925,7 +4925,12 @@ class Deck:
         A thread or a run that kept no conversation (the Codex desktop app's own short runs; a `claude -p` told to keep
         none): one the deck came upon by itself (not one started for a session the person made, or handed over to), with
         no file ever named for it and none on disk, nothing of it copied here, no title the person gave it and no
-        workspace they put it in. Only one that is not running and not pinned. Returns how many."""
+        workspace they put it in.
+        A window opened and shut with nothing said in it: Claude Code names its conversation's file as it starts and
+        writes it at the first word, so such a one has a file named and none on disk. It is told from a conversation
+        whose file has gone since by having left nothing at all: no title (the person's or a summary's), no line of
+        what it did or said, nothing copied here.
+        Only one that is not running and not pinned. Returns how many."""
         n = 0
         for k in self.book.all():
             if k['kind'] not in ('codex', 'claude') or k['pinned'] or k.get('term'):
@@ -4936,7 +4941,8 @@ class Deck:
             files = [(x['path'] if x['path'] and os.path.exists(x['path']) else transcript_of({'kind': k['kind'], 'session': x['conv']})) or '' for x in segs]
             word = k['spaced'] or (k['titled'] and k['title'] != k['name'])  # (the person's own word on it: its workspace, its title)
             subs = all(codex_sub(codex_meta(f)) for f in files) if k['kind'] == 'codex' else not word and all(claude_run(f) for f in files)
-            bare = (not any(files) and not any(x['path'] for x in segs) and all(x['how'] in ('found', 'clear') for x in segs) and not word
+            silent = not k['title'] and not k['note']  # (it left no title and no line: nothing was said in it)
+            bare = (not any(files) and (silent or not any(x['path'] for x in segs)) and all(x['how'] in ('found', 'clear') for x in segs) and not word
                     and not self.book.said_n(k['id'])[0])
             if subs or bare:
                 with contextlib.suppress(K.No):
@@ -4944,8 +4950,8 @@ class Deck:
                     self.book.drop(k['id'])
                     n += 1
         if n:
-            self.note(tx(f'{n} 条记录不是你的会话（别的程序在后台调用 Claude Code 的运行、Codex 的子 agent 线程，或不留对话的临时线程），已从会话列表里拿掉',
-                         f'{n} record(s) that were no sessions of yours (other programs\' runs of Claude Code with no window, Codex sub-agent threads, or short-lived threads that keep no conversation) were taken out of the sessions'))
+            self.note(tx(f'{n} 条记录不是你的会话（别的程序在后台调用 Claude Code 的运行、Codex 的子 agent 线程、不留对话的临时线程，或开了又关、一句话没说的窗口），已从会话列表里拿掉',
+                         f'{n} record(s) that were no sessions of yours (other programs\' runs of Claude Code with no window, Codex sub-agent threads, short-lived threads that keep no conversation, or windows shut with nothing said) were taken out of the sessions'))
             self.kept_refresh()
         return n
 
