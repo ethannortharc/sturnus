@@ -45,7 +45,8 @@ APP = os.path.dirname(os.path.realpath(__file__))
 SHARE = os.path.expanduser('~/.local/share/sturnus')
 CONF = os.environ.get('STURNUS_CONF') or os.path.expanduser('~/.config/sturnus/config.json')  # (another one: a second deck to try things on)
 CACHE = os.environ.get('STURNUS_CACHE') or os.path.expanduser('~/.cache/sturnus')
-DRY = bool(os.environ.get('STURNUS_DRY'))  # (a deck to try things on: it types into no pane and queues into no Codex thread)
+DRY = bool(os.environ.get('STURNUS_DRY'))  # (a deck to try things on: it types into no pane, queues into no Codex thread and ends no process)
+NOT_ENDED = lambda: tx('（试用）这里不会真的结束进程', '(trial) no process is really ended here')
 CLAUDE_CONF = os.environ.get('CLAUDE_CONFIG_DIR') or ''  # (where Claude Code keeps its sign-in, when not in the usual place)
 WASM = os.path.join(SHARE, 'zellij-jump.wasm')  # (one path for every version: Zellij's grant is by path)
 MAC = sys.platform == 'darwin'
@@ -3843,6 +3844,8 @@ class Deck:
         if what == 'stop':  # (a session another one started: it and the processes under it)
             if not s or not s.get('parent_id') or not s.get('pid') or s['state'] in ('gone', 'ended'):
                 return False, tx('只能停止由别的会话启动、还在跑的子 agent', 'Only a running sub-agent started by another session can be stopped')
+            if DRY:
+                return False, NOT_ENDED()
             kids = [p for p in A.pids() if any(a == s['pid'] for a, _ in A.ancestors(p)[1:])]
             for pid in [s['pid']] + kids:
                 try:
@@ -4639,9 +4642,14 @@ class Deck:
 
     def stop(self, s, kid=None, why='stopped'):
         """A session's agent ended, with what it started: its window's process (a Codex thread with no window of its own,
-        the desktop app's, has none to end). Its terminal is marked over at once, for the reason given."""
+        the desktop app's, has none to end). Its terminal is marked over at once, for the reason given. A deck to try
+        things on ends nothing: the sessions it shows may not be its own (one given a copy of the real mailbox lists the
+        real sessions, and what rests long enough is stopped with nobody asking)."""
         pid = s.get('window_pid') or (s.get('pid') if s['kind'] != 'codex' else None)
         if not pid:
+            return False
+        if DRY:
+            self.note(tx(f'（试用，没有真的结束）{s["name"]}', f'(trial, nothing was really ended) {s["name"]}'))
             return False
         at = (A.proc(pid) or (0, 0, 0))[2]
         if at and s.get('pid_at') and abs(at - s['pid_at']) > 2:
@@ -4698,7 +4706,7 @@ class Deck:
         pid = s.get('window_pid') or (s.get('pid') if s['kind'] != 'codex' else None)
         if pid:
             if not self.stop(s, kid, 'moved'):
-                return False, tx('结束不了它现在的进程，没有搬', 'Its process could not be ended: not moved')
+                return False, NOT_ENDED() if DRY else tx('结束不了它现在的进程，没有搬', 'Its process could not be ended: not moved')
             for _ in range(50):
                 if not A.proc(pid):
                     break
@@ -4728,7 +4736,7 @@ class Deck:
                 return self.take(kid, s, str(b.get('group') or '')) if s else self.launch(kid, group=str(b.get('group') or ''))
             elif do == 'stop':
                 if not s or not self.stop(s, kid):
-                    return False, tx('它没有在这台机器的终端里跑，这里停不了', 'It is not running in a terminal on this machine, so it cannot be stopped from here')
+                    return False, NOT_ENDED() if s and DRY else tx('它没有在这台机器的终端里跑，这里停不了', 'It is not running in a terminal on this machine, so it cannot be stopped from here')
             elif do == 'archive':
                 if on and s:
                     self.stop(s, kid)

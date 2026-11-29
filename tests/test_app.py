@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import shutil
 import socket
 import struct
 import subprocess
@@ -1274,6 +1275,95 @@ class Accounts(unittest.TestCase):
         d.acct_confs = {}
         self.assertIs(d.accounts_view(time.time() + 5), v, 'not read again within 15 seconds')
         self.assertNotIn('claude:zz', d.accounts_view(time.time() + 16))
+
+
+class Trial(unittest.TestCase):
+    """A deck to try things on (STURNUS_DRY) ends no process: the sessions it shows may be the person's real ones (one
+    given a copy of the real mailbox lists them), and a session at rest long enough is stopped with nobody asking."""
+
+    def test_a_deck_to_try_things_on_ends_no_process(self):
+        child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(lambda: (child.poll() is None and child.kill(), child.wait()))
+        d, closed = type('D', (), {'stop': S.Deck.stop})(), []
+        d.notes = []
+        d.note = lambda text, ok=True: d.notes.append(text)
+        d.book = type('B', (), {'close': lambda self, kid, why: closed.append((kid, why))})()
+        row = {'id': 'claude:tr', 'name': 'tr', 'kind': 'claude', 'pid': child.pid, 'pid_at': (S.A.proc(child.pid) or (0, 0, 0))[2]}
+        old, S.DRY = S.DRY, True
+        try:
+            self.assertFalse(d.stop(row, 'k1'))
+            time.sleep(.3)
+            self.assertIsNone(child.poll(), 'its process is still there')
+            self.assertEqual((closed, len(d.notes)), ([], 1), 'its terminal is not marked over, and the page is told nothing was ended')
+            S.DRY = False  # (the deck in use does end it)
+            self.assertTrue(d.stop(row, 'k1'))
+            child.wait(5)
+            self.assertEqual(closed, [('k1', 'stopped')])
+        finally:
+            S.DRY = old
+
+
+@unittest.skipUnless(shutil.which('node'), 'needs node')
+class Page(unittest.TestCase):
+    """What the page's own script makes of an agent's Markdown and of what a search finds (web/*.js, run by node)."""
+
+    @classmethod
+    def setUpClass(cls):
+        with open(os.path.join(HERE, 'web', 'app.js')) as f:
+            app = f.read()
+        with open(os.path.join(HERE, 'web', 'kept.js')) as f:
+            kept = f.read()
+        esc = app[app.index('const esc ='):].split('\n', 1)[0]
+        md = app[app.index('// Markdown, as agents write it'):app.index('const clock = ts')]
+        hits = kept[kept.index('function kHitRows('):kept.index('// (search: the workspaces and the sessions that last')]
+        cls.js = (esc + '\n' + md + '\nconst tt = (zh, en) => zh;\n' + hits +
+                  '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8"));'
+                  '\nconsole.log(JSON.stringify(a.md ? a.md.map(x => md(x)) : kHitRows(a.hits, a.q)));')
+
+    def run_js(self, arg):
+        r = subprocess.run(['node', '-e', self.js], input=json.dumps(arg), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        return json.loads(r.stdout)
+
+    def md(self, *texts):
+        return [h[len('<div class="md">'):-len('</div>')] for h in self.run_js({'md': list(texts)})]
+
+    def test_lists_nest_and_keep_their_numbers(self):
+        nested, mixed, later, code, loose, boxes = self.md(
+            '1. **One**（a）\n   - under one\n   - wrapped\n     onto a second line\n\n2. **Two**\n   - under two\n\n3. Three',
+            '- a\n  - a1\n    - a11\n  - a2\n- b\n1. one\n2. two',
+            'Before.\n\n3. third\n4. fourth',
+            '- step\n  ```sh\n  ls -la\n  ```\n- next',
+            '1. first\n\n   more of the first\n\n2. second',
+            '- [ ] to do\n- [x] done')
+        self.assertEqual(nested, '<ol><li><b>One</b>（a）<ul><li>under one</li><li>wrapped onto a second line</li></ul></li>'
+                                 '<li><b>Two</b><ul><li>under two</li></ul></li><li>Three</li></ol>',
+                         'what is under an item stays under it, and an empty line does not begin the numbers again')
+        self.assertEqual(mixed, '<ul><li>a<ul><li>a1<ul><li>a11</li></ul></li><li>a2</li></ul></li><li>b</li></ul><ol><li>one</li><li>two</li></ol>')
+        self.assertEqual(later, '<p>Before.</p><ol start="3"><li>third</li><li>fourth</li></ol>', 'a list that begins at 3 says 3')
+        self.assertEqual(code, '<ul><li>step<pre><code>ls -la</code></pre></li><li>next</li></ul>')
+        self.assertEqual(loose, '<ol><li><p>first</p><p>more of the first</p></li><li>second</li></ol>')
+        self.assertEqual(boxes, '<ul><li class="tk"><span class="tkb">☐</span>to do</li><li class="tk"><span class="tkb">☑</span>done</li></ul>')
+
+    def test_headings_keep_their_level_and_a_short_cell_its_line(self):
+        heads, rule, table, plain = self.md(
+            '# A\n## B\n### C\n##### E\nwords', 'above\n\n---\n\nbelow',
+            '| 工具 | 最大的不同 |\n|---|---|\n| herdr | 一个替代 tmux 和 Zellij 位置的终端多路复用器 |',
+            'one\ntwo\n- item\nafter')
+        self.assertEqual(heads, '<h6 class="h1">A</h6><h6 class="h2">B</h6><h6 class="h3">C</h6><h6 class="h4">E</h6><p>words</p>')
+        self.assertEqual(rule, '<p>above</p><hr><p>below</p>')
+        self.assertEqual(table, '<table><thead><tr><th class="nw">工具</th><th class="nw">最大的不同</th></tr></thead><tbody>'
+                                '<tr><td class="nw">herdr</td><td>一个替代 tmux 和 Zellij 位置的终端多路复用器</td></tr></tbody></table>',
+                         'a name is not broken in two; a sentence may wrap')
+        self.assertEqual(plain, '<p>one<br>two</p><ul><li>item</li></ul><p>after</p>')
+
+    def test_what_a_search_finds_in_conversations_is_one_row_a_session(self):
+        hit = lambda kept, line, who='assistant', **k: {'kept': kept, 'title': f'T {kept}', 'who': who, 'at': 0, 'archived': False, 'line': line, **k}
+        rows = self.run_js({'q': 'sturnus', 'hits': [hit('s-1', '…**用量页**：`Sturnus` 已经在读 <b>'), hit('s-1', 'again sturnus'), hit('s-1', 'sturnus thrice'),
+                                                     hit('s-2', '## Sturnus | 表格', 'user', archived=True)]})
+        self.assertEqual([(r['href'], r['label'], r['loc'], r['said']) for r in rows], [('#/k/s-1', 'T s-1', '3 处', True), ('#/k/s-2', 'T s-2', '', True)])
+        self.assertEqual(rows[0]['subHtml'], '它说过：…用量页：<mark>Sturnus</mark> 已经在读 &lt;b&gt;', 'its marks for bold and code are not shown; what it wrote is not run as HTML')
+        self.assertEqual(rows[1]['subHtml'], '已归档 · 你说过：<mark>Sturnus</mark> 表格')
 
 
 if __name__ == '__main__':

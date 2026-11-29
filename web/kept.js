@@ -1005,6 +1005,17 @@ window.render = function () {
   if (ASST.open) draw('asst-head', [S.models && S.models.assist && S.models.assist.label, S.voice && S.voice.on], () => drawAsst(true));
   if (!$('#palette').hidden) drawPalette();
 };
+// (what was said, found in conversations: one row a session, with the first line found and how many places there are;
+// the line as plain words — what an agent wrote to mark its text up is not shown — with the words looked for marked)
+function kHitRows(hits, q) {
+  const by = new Map();
+  for (const h of hits) { const g = by.get(h.kept); if (g) g.n++; else by.set(h.kept, { h, n: 1 }); }
+  const plain = x => String(x || '').replace(/\*\*|__|~~|`/g, '').replace(/(^|\s)#{1,6}\s+/g, '$1').replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1').replace(/\s*\|\s*/g, ' ').trim();
+  const lit = x => { const e = esc(x), i = e.toLowerCase().indexOf(esc(q).toLowerCase()); return i < 0 ? e : `${e.slice(0, i)}<mark>${e.slice(i, i + esc(q).length)}</mark>${e.slice(i + esc(q).length)}`; };
+  return [...by.values()].slice(0, 10).map(({ h, n }) => ({ href: `#/k/${encodeURIComponent(h.kept)}`, label: h.title || tt('没有名字的会话', 'Unnamed session'), said: true,
+    loc: n > 1 ? tt(`${n} 处`, `${n} places`) : '',
+    subHtml: `${h.archived ? tt('已归档 · ', 'Archived · ') : ''}${h.who === 'user' ? tt('你说过', 'You said') : tt('它说过', 'It said')}${tt('：', ': ')}${lit(plain(h.line))}` }));
+}
 // (search: the workspaces and the sessions that last, the stopped ones too; then app.js's own places)
 window.palPlaces = function () {
   if (phone()) return OLD.palPlaces();
@@ -1012,9 +1023,9 @@ window.palPlaces = function () {
   const hit = (...x) => !q || x.some(v => String(v || '').toLowerCase().includes(q));
   return [...(q ? (S.spaces || []).filter(w => !w.archived && hit(w.name, ...w.places.map(p => p.show))).map(w => ({ href: `#/w/${encodeURIComponent(w.id)}`, label: w.name, sub: tt('工作区 · ', 'Workspace · ') + w.places.map(p => p.show).join('、'), ws: { key: w.id } })) : []),
     ...(S.kept || []).filter(k => !k.archived && hit(kTitle(k), k.name, k.show, (kSpace(k.space) || {}).name, FULL[k.kind], (kLive(k) || {}).summary)).sort(kOrder).slice(0, 30)
-      .map(k => ({ href: kHref(k), label: kTitle(k), sub: `${(kSpace(k.space) || {}).name || tt('未归入工作区', 'In no workspace')} · ${kStand(k)[1]} · ${FULL[k.kind] || k.kind}` })),
+      .map(k => ({ href: kHref(k), label: kTitle(k), mk: [k.kind, kStand(k)[0]], sub: `${(kSpace(k.space) || {}).name || tt('未归入工作区', 'In no workspace')} · ${kStand(k)[1]} · ${FULL[k.kind] || k.kind}` })),
     ...(q ? Object.values(S.projects || {}).filter(p => p.name.toLowerCase().includes(q)).slice(0, 5).map(p => ({ href: `#/p/${encodeURIComponent(p.key)}`, label: p.name, sub: tt('项目 · ', 'Project · ') + home(p.path) })) : []),
-    ...(q && KV.hitsQ === q ? KV.hits.slice(0, 14).map(h => ({ href: `#/k/${encodeURIComponent(h.kept)}`, label: h.title || tt('没有名字的会话', 'Unnamed session'), sub: `${h.archived ? tt('已归档 · ', 'Archived · ') : ''}${h.who === 'user' ? tt('你说过', 'You said') : tt('它说过', 'It said')}：${h.line}` })) : [])];
+    ...(q && KV.hitsQ === q ? kHitRows(KV.hits, q) : [])];
 };
 $('#paletteQ').addEventListener('input', () => {  // (what was said in any session's conversations: looked up a moment after the typing stops)
   clearTimeout(KV.hitsT);

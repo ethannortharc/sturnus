@@ -39,10 +39,18 @@ function mdInline(t) {
     return h;
   }).join('');
 }
-function md(src) {
-  const lines = String(src ?? '').replace(/\r/g, '').split('\n'), out = [];
+// (blocks: fenced code, headings by level, lists that nest by how far in they begin and go on over an empty line,
+// quotes, tables, rules, paragraphs)
+const MD_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(?:\s+|$)(.*)$/;
+const mdCol = l => l.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length;  // (how far in a line begins)
+const mdRule = l => /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
+const mdItem = l => (mdRule(l) ? null : MD_ITEM.exec(l));
+const mdWide = s => [...String(s).replace(/<[^>]*>/g, '')].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 2 : 1), 0);  // (a width in half-squares)
+function mdBlocks(lines) {
+  const out = [];
   let i = 0;
-  const isList = l => /^\s*([-*+]|\d+[.)])\s+/.test(l), isRow = l => /^\s*\|.*\|\s*$/.test(l);
+  const isRow = l => /^\s*\|.*\|\s*$/.test(l), isHead = k => isRow(lines[k]) && /^\s*\|?\s*:?-{3,}/.test(lines[k + 1] || '');
+  const block = l => /^\s*(```|#{1,6}\s|>)/.test(l) || mdRule(l) || !!mdItem(l);
   while (i < lines.length) {
     const l = lines[i];
     if (/^\s*```/.test(l)) {
@@ -51,32 +59,65 @@ function md(src) {
       i++;
       out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
     } else if (/^\s*#{1,6}\s+/.test(l)) {
-      out.push(`<h6>${mdInline(l.replace(/^\s*#{1,6}\s+/, ''))}</h6>`); i++;
-    } else if (isList(l)) {
-      const ordered = /^\s*\d/.test(l), items = [];
-      for (; i < lines.length && (isList(lines[i]) || (/^\s{2,}\S/.test(lines[i]) && items.length)); i++) {
-        if (isList(lines[i])) items.push(lines[i].replace(/^\s*([-*+]|\d+[.)])\s+/, '')); else items[items.length - 1] += ' ' + lines[i].trim();
+      const h = /^\s*(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
+      out.push(`<h6 class="h${Math.min(h[1].length, 4)}">${mdInline(h[2])}</h6>`); i++;
+    } else if (mdRule(l)) {
+      out.push('<hr>'); i++;
+    } else if (mdItem(l)) {
+      // (one list: its items begin where this one does, and are of its kind; what begins further in belongs to the
+      // item above it — its own lines, a list within it, code — and is read as blocks of its own)
+      const first = mdItem(l), base = mdCol(l), ordered = /\d/.test(first[2]), items = [];
+      const mine = k => { const m = mdItem(lines[k]), c = mdCol(lines[k]); return m && c >= base && c <= base + 1 && ordered === /\d/.test(m[2]) ? m : null; };
+      const plain = s => !!s.trim() && !block(s) && !isRow(s);
+      while (i < lines.length) {
+        const cur = lines[i], col = mdCol(cur), m = mine(i);
+        if (m) { items.push([m[3], col + m[2].length + 1]); i++; continue; }
+        if (!items.length) break;
+        const it = items[items.length - 1];
+        if (!cur.trim()) {  // (an empty line: the list goes on when what follows is its next item, or still inside this one)
+          let j = i + 1;
+          while (j < lines.length && !lines[j].trim()) j++;
+          if (j < lines.length && !mine(j) && mdCol(lines[j]) >= base + 2) { it.push(''); i = j; continue; }
+          if (j < lines.length && mine(j)) { i = j; continue; }
+          break;
+        }
+        if (col < base + 2) break;
+        const d = cur.replace(/\t/g, '    ').slice(Math.min(col, it[1]));
+        const last = it.length > 2 ? it[it.length - 1] : it[0];
+        if (plain(d) && plain(last)) { if (it.length > 2) it[it.length - 1] += ' ' + d.trim(); else it[0] += ' ' + d.trim(); } else it.push(d);  // (a line of the same sentence, wrapped)
+        i++;
       }
-      out.push(`<${ordered ? 'ol' : 'ul'}>${items.map(x => `<li>${mdInline(x)}</li>`).join('')}</${ordered ? 'ol' : 'ul'}>`);
+      const lis = items.map(it => {
+        let [head, , ...rest] = it, box = /^\[([ xX])\]\s+/.exec(head);
+        if (box) head = head.slice(box[0].length);
+        let h = mdBlocks([head, ...rest]);
+        if (h.startsWith('<p>') && h.indexOf('<p>', 3) < 0) h = h.replace(/^<p>([\s\S]*?)<\/p>/, '$1');  // (a single line of words needs no paragraph of its own)
+        return box ? `<li class="tk"><span class="tkb">${box[1] === ' ' ? '☐' : '☑'}</span>${h}</li>` : `<li>${h}</li>`;
+      }).join('');
+      const n = ordered ? parseInt(first[2], 10) : 1;
+      out.push(ordered ? `<ol${n !== 1 ? ` start="${n}"` : ''}>${lis}</ol>` : `<ul>${lis}</ul>`);
     } else if (/^\s*>/.test(l)) {
       const q = [];
       for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
-      out.push(`<blockquote>${md(q.join('\n'))}</blockquote>`);
-    } else if (isRow(l) && i + 1 < lines.length && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1])) {
+      out.push(`<blockquote>${mdBlocks(q)}</blockquote>`);
+    } else if (isHead(i)) {
+      // (a short cell stays on one line: a name or a number broken in two reads worse than a table that scrolls)
       const cells = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => mdInline(c.trim()));
+      const cell = (tag, c) => `<${tag}${mdWide(c) <= 16 ? ' class="nw"' : ''}>${c}</${tag}>`;
       const head = cells(l), rows = [];
       for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i]));
-      out.push(`<table><thead><tr>${head.map(c => `<th>${c}</th>`).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => `<td>${c}</td>`).join('')}</tr>`).join('')}</tbody></table>`);
+      out.push(`<table><thead><tr>${head.map(c => cell('th', c)).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => cell('td', c)).join('')}</tr>`).join('')}</tbody></table>`);
     } else if (!l.trim()) {
       i++;
     } else {
       const para = [];
-      for (; i < lines.length && lines[i].trim() && !/^\s*(```|#{1,6}\s|>)/.test(lines[i]) && !isList(lines[i]) && !(isRow(lines[i]) && /^\s*\|?\s*:?-{3,}/.test(lines[i + 1] || '')); i++) para.push(mdInline(lines[i]));
+      for (; i < lines.length && lines[i].trim() && !block(lines[i]) && !isHead(i); i++) para.push(mdInline(lines[i]));
       out.push(`<p>${para.join('<br>')}</p>`);
     }
   }
-  return `<div class="md">${out.join('')}</div>`;
+  return out.join('');
 }
+function md(src) { return `<div class="md">${mdBlocks(String(src ?? '').replace(/\r/g, '').split('\n'))}</div>`; }
 const clock = ts => {
   if (typeof ts === 'string') ts = Date.parse(ts) / 1000;
   if (!ts) return '';
@@ -2361,8 +2402,8 @@ function drawPalette() {
   const items = palAll();
   palIndex = Math.min(palIndex, Math.max(0, items.length - 1));
   $('#paletteList').innerHTML = items.length ? items.map((s, i) => s.href ? `
-    <div class="p-row${i === palIndex ? ' on' : ''}" data-pal="${i}">${s.ws ? `<span class="wsdot lg" style="--t:${wsColor(s.ws)}">${esc(s.label.slice(0, 1).toUpperCase())}</span>` : `<span class="mark sm pj">${I.folder}</span>`}
-      <div class="t"><b>${esc(s.label)}</b><div>${esc(s.sub)}</div></div><span class="loc"></span></div>` : `
+    <div class="p-row${i === palIndex ? ' on' : ''}" data-pal="${i}">${s.ws ? `<span class="wsdot lg" style="--t:${wsColor(s.ws)}">${esc(s.label.slice(0, 1).toUpperCase())}</span>` : s.mk ? mark(s.mk[0], s.mk[1], 'sm') : `<span class="mark sm pj">${s.said ? I.chat : I.folder}</span>`}
+      <div class="t"><b>${esc(s.label)}</b><div>${s.subHtml || esc(s.sub)}</div></div><span class="loc">${esc(s.loc || '')}</span></div>` : `
     <div class="p-row${i === palIndex ? ' on' : ''}" data-pal="${i}">${mark(s.kind, standing(s)[0], 'sm')}
       <div class="t"><b>${esc(titleOf(s))}</b><div>${esc(s.name)} · ${esc(s.summary || standing(s)[1])}</div></div>
       <span class="loc">${s.loc ? `${esc(groupName(s.loc.session))}:${esc(s.loc.pane)}` : esc(folder(s.cwd))}</span></div>`).join('') : `<div class="p-sec">${t('没有匹配的工作区、项目或会话')}</div>`;
