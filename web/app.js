@@ -1211,7 +1211,7 @@ function drawRail() {
     const w = wsOf(sp.key), seen = store.get('deck.wsSeen', []);
     if (w && !w.live && !seen.includes(w.key)) store.set('deck.wsSeen', [w.key, ...seen].slice(0, 3));
   }
-  const tNeed = (S.tasks || []).filter(x => x.shown === 'needs').length;
+  const tNeed = (S.tasks || []).filter(x => x.shown === 'needs' && !x.orphan).length;  // (those a session is waiting for an answer on)
   draw('railnav', [sp, on.map(w => [w.key, w.name, wsNeed(w), wsWorking(w)]), rest, loose, need, bNew, bCalls, today, qReady, tNeed], () => {
     const g = (href, on, icon, label, n, hot) => `<a class="tile g${on ? ' on' : ''}" href="${href}" title="${t(label, { n: rest })}${on ? t('（再点一下：收起或展开旁边那栏）') : ''}" aria-label="${t(label, { n: rest })}">${icon}${n ? `<span class="badge${hot ? ' hot' : ''}">${big(n)}</span>` : ''}</a>`;
     $('#rail').innerHTML = g('#/', sp.t === 'home', I.grid, '总览：所有工作区', need, true) + '<hr>'

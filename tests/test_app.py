@@ -1360,10 +1360,10 @@ class Page(unittest.TestCase):
     def test_what_a_search_finds_in_conversations_is_one_row_a_session(self):
         hit = lambda kept, line, who='assistant', **k: {'kept': kept, 'title': f'T {kept}', 'who': who, 'at': 0, 'archived': False, 'line': line, **k}
         rows = self.run_js({'q': 'sturnus', 'hits': [hit('s-1', '…**用量页**：`Sturnus` 已经在读 <b>'), hit('s-1', 'again sturnus'), hit('s-1', 'sturnus thrice'),
-                                                     hit('s-2', '## Sturnus | 表格', 'user', archived=True)]})
+                                                     hit('s-2', '## Sturnus | 表格 | --- | :---: | *斜', 'user', archived=True)]})
         self.assertEqual([(r['href'], r['label'], r['loc'], r['said']) for r in rows], [('#/k/s-1', 'T s-1', '3 处', True), ('#/k/s-2', 'T s-2', '', True)])
         self.assertEqual(rows[0]['subHtml'], '它说过：…用量页：<mark>Sturnus</mark> 已经在读 &lt;b&gt;', 'its marks for bold and code are not shown; what it wrote is not run as HTML')
-        self.assertEqual(rows[1]['subHtml'], '已归档 · 你说过：<mark>Sturnus</mark> 表格')
+        self.assertEqual(rows[1]['subHtml'], '已归档 · 你说过：<mark>Sturnus</mark> 表格 斜', 'nor a table\'s bars and rules')
 
 
 if __name__ == '__main__':

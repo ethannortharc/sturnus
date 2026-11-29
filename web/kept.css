@@ -49,6 +49,7 @@ html:not(.phone) .asst-fab { display: none; }
 .ks-gh:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
 .ks-cv { flex: none; width: 16px; height: 22px; border: 0; background: none; padding: 0; display: grid; place-items: center; border-radius: 5px; margin-right: -3px; }
 .ks-gh .nm.sub { font-weight: 600; color: var(--muted); font-size: 11.5px; }
+.ks-gh .nm.sub.need { color: var(--warn); }
 .ks-g.shut { gap: 1px; }
 .ks-cnt { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; flex: none; }
 .ks-cnt .n { margin-left: 0; }

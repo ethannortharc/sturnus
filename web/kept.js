@@ -144,7 +144,9 @@ function kDrawSide() {
   const kept = (S.kept || []).filter(k => !k.archived), spaces = (S.spaces || []).filter(w => !w.archived);
   const need = S.sessions.filter(attention).length + (S.inbox || []).length + (S.lock_issues || []).length;
   const boards = Object.values(S.boards || {}), bNew = boards.reduce((n, b) => n + (b.unread || 0), 0), bCalls = boards.reduce((n, b) => n + (b.calls || 0), 0);
-  const tNeed = (S.tasks || []).filter(x => x.shown === 'needs').length, qReady = (S.queue || []).filter(i => i.status === 'ready').length;
+  // (the number on Tasks: those a session is waiting on the person for. One that waits with no session left to hear the
+  // answer asks for nothing now: the Tasks page lists those, and offers to put them aside)
+  const tNeed = (S.tasks || []).filter(x => x.shown === 'needs' && !x.orphan).length, tSay = tNeed ? tt(`任务：${tNeed} 件有会话在等你回答`, `Tasks: ${tNeed} with a session waiting for your answer`) : tt('任务', 'Tasks'), qReady = (S.queue || []).filter(i => i.status === 'ready').length;
   const off = Date.now() - lastOk > 6000;
   const narrow = sideOff && !phone();
   $('#ks').classList.toggle('strip', narrow);  // (not 'rail': that is the old frame's, and hidden here)
@@ -169,7 +171,7 @@ function kDrawSide() {
         <a class="kr-b kr-new" href="#/" title="${tt('新会话（N）', 'New session (N)')}" aria-label="${tt('新会话', 'New session')}">${I.plus}</a>
         <button class="kr-b" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <span class="kr-sep"></span>
-        ${rb('#/need', at === 'need', KI.bell, tt('等你处理', 'Needs you'), need, true)}${rb('#/tasks', at === 'tasks', I.check, tt('任务', 'Tasks'), tNeed, true)}${rb('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls || bNew, bCalls > 0)}
+        ${rb('#/need', at === 'need', KI.bell, tt('等你处理', 'Needs you'), need, true)}${rb('#/tasks', at === 'tasks', I.check, tSay, tNeed, true)}${rb('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls || bNew, bCalls > 0)}
         ${at === 'talk' ? rb('#/talk', true, I.mail, tt('消息', 'Messages')) : at === 'reports' ? rb('#/reports', true, I.doc, tt('报告', 'Reports')) : at === 'queue' ? rb('#/queue', true, I.list, tt('排队', 'Queue'), qReady, true) : at === 'plans' ? rb('#/plans', true, KI.clock, tt('定时', 'By the clock'), plans) : ''}
         <span class="kr-sep"></span>
         <div class="kr-list">${byLive.map(w => tile(w.id, w.name, kept.filter(k => k.space === w.id), `#/w/${encodeURIComponent(w.id)}`)).join('')}${none.length ? tile('~none', tt('未归入工作区', 'In no workspace'), none, '#/all', ' none') : ''}</div>
@@ -180,7 +182,12 @@ function kDrawSide() {
     }
     // (a place in one line of the sidebar: its word where words are two characters long, its mark where they are not — three English words and their counts do not fit a line)
     const chip = (href, on, icon, label, n, hot, full) => `<a href="${href}" class="ks-chip${on ? ' on' : ''}" title="${full || label}"${LANG === 'zh' ? '' : ` aria-label="${full || label}"`}>${LANG === 'zh' ? `<span>${label}</span>` : icon}${n ? `<span class="n${hot ? ' hot' : ''}">${big(n)}</span>` : ''}</a>`;
-    const pinned = kept.filter(k => k.pinned), rest = kept.filter(k => !k.pinned);
+    // (what needs the person stands first, whatever the grouping: one waiting in the last group of a long list — in a
+    // workspace far down, or in none — was only found by scrolling. The pinned ones are at the top already; grouped by
+    // status, the first group is these.)
+    const pinned = kept.filter(k => k.pinned), loose0 = kept.filter(k => !k.pinned);
+    const needing = KV.view === 'state' ? [] : loose0.filter(k => KNEED.includes(kStand(k)[0]));
+    const rest = loose0.filter(k => !needing.includes(k));
     const two = KV.view !== 'space', plain = x => `<span class="nm">${esc(x)}</span>`;
     let groups = [];  // ([key, its name, what its head shows, its sessions, what follows its head])
     if (KV.view === 'space') {
@@ -203,8 +210,9 @@ function kDrawSide() {
     }
     if (KV.view !== 'space') groups = groups.filter(g => g[3].length);
     if (pinned.length) groups.unshift(['~pin', tt('置顶', 'Pinned'), `<span class="nm sub">${tt('置顶', 'Pinned')}</span>`, pinned, '']);
+    if (needing.length) groups.unshift(['~need', tt('等你', 'Needs you'), `<span class="nm sub need">${tt('等你', 'Needs you')}</span>`, needing, '', true]);  // (each with its workspace under its name: it is out of its group)
     const keys = KV.view === 'flat' ? [] : groups.map(g => g[0]);
-    let list = groups.map(g => kGroup(g[0], g[1], g[2], g[3], g[4], two)).join('');
+    let list = groups.map(g => kGroup(g[0], g[1], g[2], g[3], g[4], g[5] ?? two)).join('');
     if (KV.view === 'flat') {
       const all = rest.slice().sort(kSorter()), wide = KV.open.has('~flat');
       list += `<div class="ks-g">${all.slice(0, wide ? 400 : 40).map(k => kRow(k, true)).join('')}
@@ -215,7 +223,7 @@ function kDrawSide() {
         <a class="ks-new${at === 'home' ? ' on' : ''}" href="#/">${I.plus}<span>${tt('新会话', 'New session')}</span><kbd>N</kbd></a>
         <button class="ks-ib" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <button class="ks-ib" id="ksFold" title="${tt('收成一条图标栏（⌘B）', 'Fold to a strip of icons (⌘B)')}" aria-label="${tt('收起侧栏', 'Fold the sidebar')}">${KI.side}</button></div>
-      <nav class="ks-nav">${chip('#/need', at === 'need', KI.bell, tt('等你', 'Needs you'), need, true, tt('等你处理', 'Needs you'))}${chip('#/tasks', at === 'tasks', I.check, tt('任务', 'Tasks'), tNeed, true)}${chip('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls || bNew, bCalls > 0)}
+      <nav class="ks-nav">${chip('#/need', at === 'need', KI.bell, tt('等你', 'Needs you'), need, true, tt('等你处理', 'Needs you'))}${chip('#/tasks', at === 'tasks', I.check, tt('任务', 'Tasks'), tNeed, true, tSay)}${chip('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls || bNew, bCalls > 0)}
         <button class="ks-chip ic${KV.places ? ' on' : ''}" data-kplaces aria-expanded="${KV.places || more.includes(at)}" title="${tt('消息、报告、排队、定时', 'Messages, reports, queue, by the clock')}" aria-label="${tt('更多：消息、报告、排队、定时', 'More: messages, reports, queue, by the clock')}">${KI.dots}</button>
         ${KV.places || more.includes(at) ? `<span class="ks-br"></span>${chip('#/talk', at === 'talk', I.mail, tt('消息', 'Messages'))}${chip('#/reports', at === 'reports', I.doc, tt('报告', 'Reports'))}${chip('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady, true)}${chip('#/plans', at === 'plans', KI.clock, tt('定时', 'By the clock'), plans)}` : ''}</nav>
       <div class="ks-h"><span>${tt('会话', 'Sessions')}</span>${keys.length ? `<button class="ks-ib" data-kshutall="${allShut ? 0 : 1}" data-keys="${esc(keys.join(' '))}" title="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}" aria-label="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}">${allShut ? KI.unshut : KI.shut}</button>` : ''}
@@ -664,13 +672,15 @@ function kDrawFoot(k, s, tab) {
       : mode === 'live' ? `${s.silent ? `<div class="kp-note">${esc(silentText(s))}</div>` : ''}<div class="chat-say kp-say">${replyBox(s)}</div>`
       : mode === 'starting' ? `<div class="kstop"><div><b>${esc(s.summary || tt('正在启动……', 'Starting…'))}</b><span>${esc(s.needs_you || tt('它的 agent 起来以后，这里就能说话了。', 'Once its agent is up, you can talk to it here.'))}</span></div>${s.loc ? `<a class="btn dark" href="#/term/${encodeURIComponent(s.loc.session)}/${encodeURIComponent(s.loc.pane)}">${I.term}${tt('看它的终端', 'See its terminal')}</a>` : ''}</div>`
       : mode === 'archived' ? `<div class="kstop"><div><b>${tt('这条会话已经归档', 'This session is archived')}</b><span>${tt('对话都还在。取消归档后可以继续。', 'The conversation is all here. Unarchive it to go on.')}</span></div><button class="btn" data-kdo="unarchive">${tt('取消归档', 'Unarchive')}</button></div>`
-      : `<div class="kstop"><div><b>${tt('这条会话现在没有终端在跑', 'No terminal is running this session now')}</b><span>${tt('点「继续」，会新开一个终端，接着上面的对话往下做。', 'Go on opens a new terminal and picks the conversation up where it stopped.')}</span></div><button class="btn primary" data-kresume>${KI.play}${tt('继续', 'Go on')}</button></div>
-        <div class="reply"><textarea id="kText" aria-label="${tt('对这条会话说话', 'Words for this session')}" placeholder="${tt('直接说下一步也行：发送后先新开终端，再接着做。Enter 发送，Shift+Enter 换行', 'Or just say what is next: it gets a new terminal first, then goes on. Enter sends, Shift+Enter for a new line')}"></textarea>
-          <div class="row">${micBtn('kText')}<span class="sp"></span><button class="btn primary" data-kresume="say">${I.arrow}${tt('发送并继续', 'Send and go on')}</button></div></div>`;
+      // (stopped: the line above the box already says its terminal ended, and the page's head has Go on; so only the box,
+      // whose one button goes on — with what is written, or without a word)
+      : `<div class="reply"><textarea id="kText" aria-label="${tt('对这条会话说话', 'Words for this session')}" placeholder="${tt('这条会话停着。写下一步：发送后会新开一个终端，接着上面的对话做。Enter 发送，Shift+Enter 换行', 'This session is stopped. Say what is next: it gets a new terminal and goes on from the conversation above. Enter sends, Shift+Enter for a new line')}"></textarea>
+          <div class="row">${micBtn('kText')}<span class="sp"></span><button class="btn primary" data-kresume="say" id="kGo"></button></div></div>`;
   });
   if (mode === 'live') drawSay(s);
   const box = $('#rText') || $('#kText'), draft = kPage(k.id).draft;
   if (box && draft && !box.value && document.activeElement !== box) box.value = draft;
+  kGoLabel();
 }
 // (what a session changed in its folder: the files against where its branch left main, each one's diff on asking)
 const kDiffHtml = d => esc(d).split('\n').map(l => `<span class="${l.startsWith('+') && !l.startsWith('+++') ? 'a' : l.startsWith('-') && !l.startsWith('---') ? 'd' : l.startsWith('@@') ? 'h' : ''}">${l || ' '}</span>`).join('');
@@ -759,14 +769,21 @@ function kDrawInfo(k, s) {
           ${s && s.loc ? `<button class="btn" data-act="jump">${I.jump}${tt('让本机终端切过去', 'Switch my terminal to it')}</button>` : ''}</section>`;
   });
 }
-async function kResume(k, withText) {
+// (the button under a stopped session's box says what it will do: go on, or send what is written and go on)
+function kGoLabel(text) {
+  const b = $('#kGo'), say = !!String(text ?? ($('#kText') || {}).value ?? '').trim();
+  if (b && b.dataset.say !== String(say)) { b.dataset.say = String(say); b.innerHTML = say ? `${I.arrow}${tt('发送并继续', 'Send and go on')}` : `${KI.play}${tt('继续', 'Go on')}`; }
+}
+// (withText: what is in the box goes with it; 'key' is Enter in the box, which does nothing while the box is empty —
+// a key pressed by mistake starts no agent)
+async function kResume(k, withText, key) {
   const text = withText && $('#kText') ? $('#kText').value.trim() : '';
-  if (withText && !text) { $('#kText').focus(); return; }
+  if (withText && !text && key) { $('#kText').focus(); return; }
   for (const b of document.querySelectorAll('[data-kresume]')) b.disabled = true;
   const j = await kDo('resume', { id: k.id, text });
   for (const b of document.querySelectorAll('[data-kresume]')) b.disabled = false;
   if (j.ok && $('#kText')) $('#kText').value = '';
-  if (j.ok) kPage(k.id).draft = '';
+  if (j.ok) { kPage(k.id).draft = ''; kGoLabel(''); }
   if (j.ok && text) { kSent(k, text, 'start'); kChatPaint(k, true); }
   KV.chatAt = 0;
 }
@@ -1010,7 +1027,7 @@ window.render = function () {
 function kHitRows(hits, q) {
   const by = new Map();
   for (const h of hits) { const g = by.get(h.kept); if (g) g.n++; else by.set(h.kept, { h, n: 1 }); }
-  const plain = x => String(x || '').replace(/\*\*|__|~~|`/g, '').replace(/(^|\s)#{1,6}\s+/g, '$1').replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1').replace(/\s*\|\s*/g, ' ').trim();
+  const plain = x => String(x || '').replace(/\*+|__|~~|`/g, '').replace(/(^|\s)#{1,6}\s+/g, '$1').replace(/\[([^\]\n]+)\]\(https?:\/\/[^\s)]+\)/g, '$1').replace(/\s*\|\s*/g, ' ').replace(/(^|\s):?-{3,}:?(?=\s|$)/g, '$1').replace(/\s+/g, ' ').trim();
   const lit = x => { const e = esc(x), i = e.toLowerCase().indexOf(esc(q).toLowerCase()); return i < 0 ? e : `${e.slice(0, i)}<mark>${e.slice(i, i + esc(q).length)}</mark>${e.slice(i + esc(q).length)}`; };
   return [...by.values()].slice(0, 10).map(({ h, n }) => ({ href: `#/k/${encodeURIComponent(h.kept)}`, label: h.title || tt('没有名字的会话', 'Unnamed session'), said: true,
     loc: n > 1 ? tt(`${n} 处`, `${n} places`) : '',
@@ -1243,7 +1260,7 @@ document.addEventListener('keydown', e => {
   if (phone()) return;
   const el = document.activeElement, typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
   if (el.id === 'kTitle' || el.id === 'spRename') { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); kRenameDone(el, e.key === 'Enter'); } return; }
-  if (el.id === 'kText' && kEnter(e)) { e.preventDefault(); const k = kOf(route.kept); if (k) kResume(k, true); return; }
+  if (el.id === 'kText' && kEnter(e)) { e.preventDefault(); const k = kOf(route.kept); if (k) kResume(k, true, true); return; }
   if (e.key === 'Escape' && KV.menu) { KV.menu = false; delete sig.khead; render(); e.stopImmediatePropagation(); return; }
   if (e.key === 'Escape' && KV.arr) { KV.arr = false; render(); e.stopImmediatePropagation(); return; }
   if (e.key === 'Escape' && KV.model) { KV.model = false; render(); e.stopImmediatePropagation(); return; }
@@ -1268,6 +1285,7 @@ document.addEventListener('toggle', e => {  // (a file's diff opened, a run of s
 document.addEventListener('input', e => {  // (words begun in a session's boxes stay with the session)
   if (phone() || !route.kept) return;
   if (e.target.id === 'rText' || e.target.id === 'kText') kPage(route.kept).draft = e.target.value;
+  if (e.target.id === 'kText') kGoLabel(e.target.value);
   else if (e.target.id === 'kDiffSay') kPage(route.kept).diffDraft = e.target.value;
 }, true);
 document.addEventListener('scroll', e => {  // (how far a conversation was read: where one finds it again)

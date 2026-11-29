@@ -133,7 +133,8 @@ terminal it runs in and the agent's own conversation.
   folder called `workspace`, or in one holding two git repositories or more, that no workspace covers yet, a workspace
   is made for it; delete it, and it is not made again.
 - **The sidebar is yours to arrange.** Group the sessions by workspace, by how they stand, by agent or by day, or
-  not at all, and order them by who needs you, by last activity, by when they were made, or by name. A workspace folds
+  not at all, and order them by who needs you, by last activity, by when they were made, or by name. Whatever the
+  grouping, the sessions that need you stand first, in a group of their own, and go back to their places once seen to. A workspace folds
   shut to its name and counts; the whole sidebar folds to a strip of icons (⌘B), never out of sight.
 - **A session's mark says how it stands.** At work, the mark keeps its agent's color, a green ring turns around it,
   and its row says Working. At rest it goes pale; stopped, only a dashed outline is left. One that needs you keeps
@@ -179,7 +180,7 @@ A session is temporary; what it was working toward is not. Each project and work
 - Sessions keep their tasks up to date with `amail task`, and hear of the open ones when they start.
 - The assistant fills in what they leave out from each session's report, without overwriting you, and tidies the list as it grows.
 - A task is to do, under way, waiting on you, put aside, done or dropped, and the page groups the list by project or by state. One nobody is on and that waits on nobody is **put aside**; anything can be **archived**, which takes it out of the lists but not out of the search.
-- The list tidies itself: a task that waited on you for seven days with no session left on it is put aside, one ended for seven days or put aside for thirty is archived, and one button puts aside everything that waits on you with nobody there to hear the answer.
+- The list tidies itself: a task that waited on you for seven days with no session left on it is put aside, one ended for seven days or put aside for thirty is archived, and one button puts aside everything that waits on you with nobody there to hear the answer. The number on Tasks in the sidebar counts only those a session is waiting on you for.
 - Search covers tasks, decisions and results, ended ones too. Updates replace what was there, so the store stays small. See [Tasks in the operations guide](docs/operations.md#tasks).
 
 ## Shared channels with amail
