@@ -139,6 +139,8 @@ terminal it runs in and the agent's own conversation.
   says so on its own row and in the count on Needs you above the list, which opens the list of them, and under it
   those that have replied and are not read yet. A workspace folds
   shut to its name and counts; the whole sidebar folds to a strip of icons (⌘B), never out of sight.
+  The list stays where you scrolled it: it does not move when the page updates, when you open a session or when you
+  fold a group. It moves by itself only to bring into sight the row of a session you opened from somewhere else.
 - **A session's mark says how it stands.** At work, the mark keeps its agent's color, a green ring turns around it,
   and its row says Working. At rest it goes pale; stopped, only a dashed outline is left. One stopped at a prompt
   for your answer keeps its color and carries a `!` badge. One that has replied and is not read yet has its name

@@ -1420,6 +1420,40 @@ class Page(unittest.TestCase):
                                                    '<div class="kturn-b"><on the next>(steps4)<third answer></div></details>',
                         'at work, only the turn it is still at is open: the ones before it have their answers')
 
+    def test_the_sidebars_list_stays_where_the_person_left_it(self):
+        with open(os.path.join(HERE, 'web', 'kept.js')) as f:
+            kept = f.read()
+        place = kept[kept.index('const kSideList ='):kept.index('function kDrawSide() {')]
+        # (a list as the page writes one: new, at its top; a row's place on the screen is its place in the list less how far the list is pulled.
+        # one drawing: what is held of the list there was, then the list there is now put)
+        js = ('const $ = () => null, KV = { view: "space", sort: "at" }, kHref = k => `#/k/${k.id}`;\nlet route = {}, list = null;\n' + place + '''
+const make = (kind, rows) => { const l = { className: kind, scrollTop: 0, shown: 0 }; l.rows = Object.entries(rows).map(([id, at]) => ({ id, getAttribute: () => `#/k/${id}`,
+  getBoundingClientRect: () => ({ top: at - l.scrollTop }), scrollIntoView: () => { l.shown++; } })); l.querySelectorAll = () => l.rows; return l; };
+const again = (kind, rows, written = true) => { const held = written ? kSideHold(list) : null; if (written) list = make(kind, rows);
+  kSidePut(list, list.rows.find(r => r.id === route.kept), written, held); return [list.scrollTop, list.shown]; };
+const out = {}, rows = { a: 0, b: 400, c: 800 };
+out.first = again('ks-list', rows);
+list.scrollTop = 600; out.drawn = again('ks-list', rows); out.same = again('ks-list', rows, false);
+route = { kept: 'c' }; out.opened = again('ks-list', { a: 0, c: 764 });
+list.scrollTop = 300; out.all = again('ks-list', { a: 0, c: 764 });
+out.strip = again('kr-list', {}); list.scrollTop = 50; out.strip2 = again('kr-list', {});
+out.full = again('ks-list', { a: 0, c: 764 }); out.strip3 = again('kr-list', {});
+KV.sort = 'name'; out.order = again('kr-list', {}); out.orderFull = again('ks-list', { a: 0, c: 764 });
+list.scrollTop = 120; route = { kept: 'z' }; out.fresh = again('ks-list', { a: 0, c: 764, z: 900 });
+console.log(JSON.stringify(out));''')
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        o = json.loads(r.stdout)
+        self.assertEqual(o['first'], [0, 0])
+        self.assertEqual(o['drawn'], [600, 0], 'written again, the list is where the person pulled it to')
+        self.assertEqual(o['same'], [600, 0])
+        self.assertEqual(o['opened'], [564, 1], 'a row above it went: the row just opened is where it was clicked, and it is seen to be in sight, once')
+        self.assertEqual(o['all'], [300, 0], 'everything drawn again: the list does not go back to the open session\'s row')
+        self.assertEqual([o['strip'], o['strip2'], o['full'], o['strip3']], [[0, 0], [50, 0], [300, 0], [50, 0]],
+                         'the full list and the strip each keep their own place across folding the sidebar')
+        self.assertEqual([o['order'], o['orderFull']], [[0, 0], [0, 0]], 'ordered another way it is another list: from its top')
+        self.assertEqual(o['fresh'], [120, 1], 'a session opened that had no row: the list stays, and its row is brought into sight')
+
     def test_lists_nest_and_keep_their_numbers(self):
         nested, mixed, later, code, loose, boxes = self.md(
             '1. **One**（a）\n   - under one\n   - wrapped\n     onto a second line\n\n2. **Two**\n   - under two\n\n3. Three',

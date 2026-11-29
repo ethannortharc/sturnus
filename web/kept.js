@@ -148,6 +148,29 @@ function kGroup(key, label, lead, rows, plus = '', two = false) {
 }
 // (a workspace's mark where there is room for no name: two letters of a Latin name, one character of any other)
 const kAbbr = name => { const n = String(name || '').trim(), m = n.match(/^[A-Za-z0-9][A-Za-z0-9]?/); return m ? m[0][0].toUpperCase() + m[0].slice(1).toLowerCase() : [...n][0] || '?'; };
+// ---------- the sidebar's list keeps its place ----------
+// (The list stands where the person left it. All of the sidebar is written again each time it is drawn, so the place is
+// read first and put back after: the full list's and the strip's each, so folding the sidebar and opening it again loses
+// neither. Grouped or ordered another way it begins at its top. The row of a session just opened stays where it was
+// clicked, though rows above it came or went. By itself the list moves in one case only: a session was opened whose row
+// is out of sight, and then no further than brings that row in.)
+const kSideList = () => $('#ks .ks-list, #ks .kr-list');
+function kSideHold(list) {  // (before it is written again: where it stands, and where the row of the session being opened is)
+  const to = list && route.kept && KV.sideAt !== route.kept && [...list.querySelectorAll('.ks-row')].find(r => r.getAttribute('href') === kHref({ id: route.kept }));
+  return list ? { top: list.scrollTop, y: to ? to.getBoundingClientRect().top : null } : null;
+}
+function kSidePut(list, cur, drawn, held) {  // (after: the list as it is now, the open session's row, whether it was written again, what was held)
+  if (drawn && list) {
+    const order = `${KV.view} ${KV.sort}`, kind = list.className, was = KV.side || {};
+    const tops = was.order === order ? was.tops : {};
+    if (held && was.order === order) tops[was.kind] = held.top;
+    list.scrollTop = tops[kind] || 0;
+    if (cur && held && held.y != null && was.kind === kind) list.scrollTop += cur.getBoundingClientRect().top - held.y;
+    KV.side = { order, kind, tops };
+  }
+  // (which session's row was brought into sight is not kept in sig: that is emptied to draw things again, and the list would go back to this row each time)
+  if (cur && KV.sideAt !== route.kept) { KV.sideAt = route.kept; cur.scrollIntoView({ block: 'nearest' }); }
+}
 function kDrawSide() {
   const kept = (S.kept || []).filter(k => !k.archived), spaces = (S.spaces || []).filter(w => !w.archived);
   const need = S.sessions.filter(attention).length + (S.inbox || []).length + (S.lock_issues || []).length;
@@ -158,8 +181,10 @@ function kDrawSide() {
   const off = Date.now() - lastOk > 6000;
   const narrow = sideOff && !phone();
   $('#ks').classList.toggle('strip', narrow);  // (not 'rail': that is the old frame's, and hidden here)
-  draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, KV.sort === 'at' && kept.map(kAt), [...KV.open], [...KV.shut], KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k)[0], (kLive(k) || {}).unread || 0, k.unseen]), spaces.map(w => [w.id, w.name, w.places.length]),
+  let held = null;
+  const drawn = draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, KV.sort === 'at' && kept.map(kAt), [...KV.open], [...KV.shut], KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k)[0], (kLive(k) || {}).unread || 0, k.unseen]), spaces.map(w => [w.id, w.name, w.places.length]),
     need, bNew, bCalls, tNeed, qReady, off, S.version, Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme], () => {
+    held = kSideHold(kSideList());
     const at = route.name, more = ['talk', 'reports', 'queue', 'plans'], plans = (S.plans || []).filter(x => x.live).length;
     const here = at === 'space' ? route.key : at === 'session' ? ((kOf(route.kept) || {}).space || '~none') : '';
     const none = kept.filter(k => !kSpace(k.space) || kSpace(k.space).archived);
@@ -241,9 +266,8 @@ function kDrawSide() {
         <button class="ks-ib" id="ksAsst" title="${tt('助手：问各个会话的事（⌘J）', 'Assistant: ask about the sessions (⌘J)')}" aria-label="${tt('助手', 'Assistant')}">${I.spark}</button>
         <button class="ks-ib" id="ksTheme" title="${tt('主题', 'Theme')}" aria-label="${tt('主题', 'Theme')}">${document.documentElement.dataset.theme === 'dark' ? I.moon : I.sun}</button>
         <button class="ks-ib" id="ksSet" title="${tt('设置', 'Settings')}" aria-label="${tt('设置', 'Settings')}">${KI.gear}</button></div>`;
-  }) || 0;
-  const cur = $('#ks .ks-row.on');
-  if (cur && sig.ksAt !== route.kept) { sig.ksAt = route.kept; cur.scrollIntoView({ block: 'nearest' }); }
+  });
+  kSidePut(kSideList(), $('#ks .ks-row.on'), drawn, held);
 }
 
 // ---------- the new session page: also the first page ----------
