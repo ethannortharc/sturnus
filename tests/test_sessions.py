@@ -46,7 +46,8 @@ class Sessions(unittest.TestCase):
         with open(f'{cls.dir}/conf/config.json', 'w') as f:
             json.dump({'port': cls.port, 'host': '127.0.0.1', 'tailnet': False, 'pane_titles': False, 'terminal': 'tmux-window',
                        'launch': {k: [sys.executable, AGENT] for k in ('claude', 'codex', 'cursor')},  # (never the real ones: a test starts no agent of the person's)
-                       'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist')}}, f)
+                       'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist', 'report')},
+                       'review': {'on': False}}, f)
         keep = {k: v for k, v in os.environ.items() if not k.startswith(('TMUX', 'ZELLIJ', 'STURNUS', 'AMAIL'))}  # (run from inside a session or not: the same)
         # (and out of reach by name too: whatever here asks for a real agent — a wake queued into a Codex thread, a
         # launch not set above — gets a stand-in that notes the call and fails. A real Codex started from here once

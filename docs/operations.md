@@ -104,6 +104,18 @@ The store stays small. What is said again replaces what was there: one decision 
 
 A new session is told how to use `amail task` and, when its project has open ones, up to five of them.
 
+## Looking back
+
+The reports of days, weeks, months and years are kept in the lasting record beside the sessions (`sessions.db`, table `reviews`), one row a span: `2026-11-28`, `2026-W48` (ISO weeks, Monday first), `2026-11`, `2026`.
+
+**What a report is read from.** A day: what you said and each turn's last answer, by session, from the record's copy of the conversations (`said`), with the tasks ended or touched that day. That text is kept under 60,000 characters: long answers are cut to their beginning and end first, then the long sessions to their first and last turns. A week and a month: the reports of their days. A year: the reports of its months. The numbers above a report are counted from the record.
+
+**When one is written.** A day begins at 04:00 local time. Ten minutes after a span is over its report is written, the days first and the latest first, then the weeks, months and years, at most one every thirty seconds and only when no session waits for its summary (or when ten minutes passed without a report getting its turn). Days from before this version are caught up on the same way, one call each, and no more than `review.per_day` reports (60) are written unasked in a day and a night. A report that is opened and not there is written at once, the parts it is read from first, each of them once; one whose time still runs is written again when it is opened two hours later and more was said. A call that fails is tried again after ten minutes, forty, then some hours, four times in all, and that count is kept for a week across restarts; **Write again** on the page asks once more. With `review.on` false nothing is written unasked: only what you open.
+
+**The look outside.** Made once for the week that has just ended, after its report; for another week, **Look now** on its page. Two calls. First the review model, with no tools, lists up to six subjects, each of a kind from your list, with one to three search words. Then what names something of yours is taken out: a search word is dropped, a subject is not asked. The names are your workspaces, every folder on the way to where a session ran and the git repositories right in those folders (the projects), your login and the machine's name; names shorter than four letters, and ordinary words (a short list, and the system's word list where there is one), are not counted, so a workspace called `software` stops nothing. This is a guard on names, not on meaning: a subject still says what kind of thing you work on. Last the same model is run with `--tools WebSearch --allowedTools WebSearch --setting-sources ''` in a temporary folder, given the subjects and nothing of the report; the words it then searches for are its own. Only Claude Code can be run with the web search alone; with another source as the review model there is no look outside. What is found is kept with the week's report; links that are not web addresses are dropped.
+
+`sturnus review [day|week|month|year] [KEY | -N] [--make] [--look] [--json]` prints a report: the last finished one, the one named, or the one N back. `--make` writes it now, `--look` adds a week's look outside.
+
 ## Settings
 
 `~/.config/sturnus/config.json`:
@@ -116,10 +128,11 @@ A new session is told how to use `amail task` and, when its project has open one
 - `workspaces`: the folders of projects. Without it, a workspace is found on its own: a folder called `workspace` as soon as an agent runs in it or below it, the folder above each git repository a session works in, or a folder holding two git repositories or more;
 - `releases`: the GitHub repository `sturnus upgrade` takes releases from (default `ethannortharc/sturnus`);
 - `work_lang`: `"zh"` (default) or `"en"` for generated summaries, reports, assistant replies, and drafts;
-- `models.summary` and `models.assist`: separate model configurations for background summaries and interactive assistance;
+- `models.summary`, `models.assist` and `models.report`: separate model configurations for background summaries, interactive assistance, and the reports of days, weeks, months and years (without one of its own, `report` is the assistant's when you chose one, else Claude Sonnet);
+- `review`: `on` (false: reports are written only when opened), `look` (false: no look outside for a week), `per_day` (how many reports are written unasked in a day and a night at most: 60), `flows` (what the look outside looks for: a list of `{id, name, ask, on}` in place of the usual four);
 - `voice`: optional speech-to-text provider settings.
 
-The easiest way to configure models is **Settings → Assistant & models**. Each role supports `claude`, `codex`, `pi`, or an OpenAI-compatible `api`. Defaults are Claude Haiku for summaries and Claude Sonnet for the assistant, using the installed CLI and its authentication.
+The easiest way to configure models is **Settings → Assistant & models**. Each role supports `claude`, `codex`, `pi`, or an OpenAI-compatible `api`. Defaults are Claude Haiku for summaries and Claude Sonnet for the assistant and the reports, using the installed CLI and its authentication.
 
 For example, to use a compatible API for summaries while keeping Claude for the assistant:
 
@@ -145,7 +158,7 @@ Replace the example endpoint and model. If using `key_env`, make that variable a
 
 ### Data sent to providers
 
-The dashboard and its state live on this machine. Model features send relevant session excerpts and context to the selected CLI or API provider. A local dashboard does not imply local model processing. Optional voice input sends recordings to the selected transcription provider (Soniox, ElevenLabs, AssemblyAI, or an OpenAI-compatible service). Voice capture needs browser microphone permission and HTTPS, except on localhost.
+The dashboard and its state live on this machine. Model features send relevant session excerpts and context to the selected CLI or API provider. A day's report sends up to 60,000 characters of that day's conversations to the review model. A week's look outside sends search words to the web search of that model's provider (see [Looking back](#looking-back)). A local dashboard does not imply local model processing. Optional voice input sends recordings to the selected transcription provider (Soniox, ElevenLabs, AssemblyAI, or an OpenAI-compatible service). Voice capture needs browser microphone permission and HTTPS, except on localhost.
 
 ## Trying a change
 

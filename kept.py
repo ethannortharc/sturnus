@@ -52,6 +52,10 @@ CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, title TEXT NOT NULL, prom
 CREATE TABLE IF NOT EXISTS plan_runs (plan TEXT NOT NULL, kept TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS starts (mark TEXT PRIMARY KEY, kept TEXT NOT NULL, at REAL NOT NULL, pid INTEGER, pid_at REAL);
 CREATE TABLE IF NOT EXISTS dropped (kind TEXT NOT NULL, conv TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (kind, conv));
+CREATE TABLE IF NOT EXISTS reviews (span TEXT NOT NULL, key TEXT NOT NULL, made REAL NOT NULL, whole INTEGER NOT NULL DEFAULT 0,
+    basis TEXT NOT NULL DEFAULT '', head TEXT NOT NULL DEFAULT '', body TEXT NOT NULL DEFAULT '', look TEXT NOT NULL DEFAULT '', looked REAL,
+    PRIMARY KEY (span, key));
+CREATE INDEX IF NOT EXISTS said_at ON said (at);
 '''
 # starts: each terminal sturnus opens for a session carries a mark of its own (STURNUS_NEW) beside the session's id
 # (STURNUS_SESSION). Both are inherited by whatever that process starts, so the session's id alone proves nothing: it
@@ -706,6 +710,49 @@ class Book:
                 c.execute('INSERT INTO plan_runs (plan, kept, at) VALUES (?, ?, ?)', (pid, kid, now))
                 c.execute('DELETE FROM plan_runs WHERE plan = ? AND rowid NOT IN (SELECT rowid FROM plan_runs WHERE plan = ? ORDER BY at DESC LIMIT 40)', (pid, pid))
             c.execute('UPDATE plans SET last = ?, next = ? WHERE id = ?', (now, next_at(p['every'], now) if due and p['live'] else p['next'], pid))
+
+    # ---------- looking back: the reports of days, weeks, months and years (review.py), and what they are read from ----------
+
+    def said_quarters(self):
+        """The quarters of an hour anything was said in, by the person or an agent, each by when it begins."""
+        with self.read() as c:
+            return [r[0] * 900 for r in c.execute("SELECT DISTINCT CAST(at / 900 AS INTEGER) FROM said WHERE who != 'tool' AND at > 0")]
+
+    def said_between(self, since, until):
+        """What the person and the agents said from SINCE up to UNTIL, each session's in its order: [{kept, who, text, at}]."""
+        with self.read() as c:
+            return [dict(r) for r in c.execute("SELECT kept, who, text, at FROM said WHERE at >= ? AND at < ? AND who != 'tool' AND text != '' ORDER BY kept, seg, n", (since, until))]
+
+    def said_tally(self, since, until):
+        """How much was said from SINCE up to UNTIL, by session: {kept: {asks, says, steps}}."""
+        with self.read() as c:
+            return {r['kept']: {'asks': r['a'] or 0, 'says': r['s'] or 0, 'steps': r['t'] or 0} for r in c.execute(
+                "SELECT kept, SUM(who = 'user') a, SUM(who = 'assistant') s, SUM(who = 'tool') t FROM said WHERE at >= ? AND at < ? GROUP BY kept", (since, until))}
+
+    def said_last(self, since, until):
+        """When the last word of a span was said (None for a span without any)."""
+        with self.read() as c:
+            return c.execute("SELECT MAX(at) m FROM said WHERE at >= ? AND at < ? AND who != 'tool'", (since, until)).fetchone()['m']
+
+    def review(self, span, key):
+        with self.read() as c:
+            r = c.execute('SELECT * FROM reviews WHERE span = ? AND key = ?', (span, key)).fetchone()
+            return r and dict(r)
+
+    def reviews(self):
+        """Every report there is, without what it says: [{span, key, made, whole, head, looked}]."""
+        with self.read() as c:
+            return [dict(r) for r in c.execute('SELECT span, key, made, whole, head, looked FROM reviews')]
+
+    def review_put(self, span, key, **f):
+        """A report written, or more of one (its look outside): the fields given, the rest as they were."""
+        f = {k: v for k, v in f.items() if k in ('made', 'whole', 'basis', 'head', 'body', 'look', 'looked')}
+        with self.tx() as c:
+            c.execute('INSERT OR IGNORE INTO reviews (span, key, made) VALUES (?, ?, ?)', (span, key, f.get('made') or time.time()))
+            if f:
+                c.execute(f'UPDATE reviews SET {", ".join(k + " = ?" for k in f)} WHERE span = ? AND key = ?', (*f.values(), span, key))
+            r = c.execute('SELECT span, key, made, whole, head, looked FROM reviews WHERE span = ? AND key = ?', (span, key)).fetchone()
+            return dict(r)
 
     def plan_kept(self, since):
         """The sessions the clock started since SINCE."""

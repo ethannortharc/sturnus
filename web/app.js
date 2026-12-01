@@ -958,7 +958,7 @@ function openMenu(s) {
       ${s.loc ? row('data-pm="jump"', I.jump, tt('在本机终端里切过去', 'Switch to it in my terminal')) : ''}
       ${s.loc ? row('data-pm="full"', I.term, t('接管终端（电脑上的布局会缩小）')) : ''}`
     : `<div class="pm-top"><button class="btn" type="button" data-pm="search">${t('搜索')}</button><button class="btn primary" type="button" data-pm="new">${I.plus}${t('新建会话')}</button></div>
-      ${row('href="#/"', I.grid, t('总览'))}${row('href="#/tasks"', I.list, t('任务'))}${row('href="#/boards"', I.chat, t('讨论'))}${row('href="#/talk"', I.mail, t('消息'))}${row('href="#/reports"', I.doc, t('报告'))}${row('href="#/queue"', I.plus, t('排队'), (S.queue || []).filter(i => i.status === 'ready').length)}
+      ${row('href="#/"', I.grid, t('总览'))}${row('href="#/tasks"', I.list, t('任务'))}${row('href="#/boards"', I.chat, t('讨论'))}${row('href="#/review"', KI.back, tt('回顾', 'Looking back'))}${row('href="#/talk"', I.mail, t('消息'))}${row('href="#/reports"', I.doc, t('报告'))}${row('href="#/queue"', I.plus, t('排队'), (S.queue || []).filter(i => i.status === 'ready').length)}
       <div class="pm-h">${t('工作区')}</div>${railWs().map(w => row(`href="#/w/${encodeURIComponent(w.key)}"`, `<span class="wsdot" style="--t:${wsColor(w)}">${esc(w.name.slice(0, 1).toUpperCase())}</span>`, w.name, wsNeed(w))).join('')}${row('href="#/workspaces"', '', t('所有工作区'))}
       <div class="pm-h"></div>${row('data-pm="asst"', I.spark, t('助手'))}${row('data-pm="settings"', $('#settingsBtn').innerHTML, t('设置'))}
       <div class="pm-seg">${['auto', 'light', 'dark'].map(x => `<button type="button" data-pm-theme="${x}" class="${th === x ? 'on' : ''}">${t({ auto: '跟随系统', light: '浅色', dark: '深色' }[x])}</button>`).join('')}</div>
@@ -2498,6 +2498,23 @@ async function submitNew() {
 let pane = 'models';
 const MODEL_HINTS = { claude: ['haiku', 'sonnet', 'opus'], codex: ['', 'gpt-5.1-codex-mini', 'gpt-5.1-codex'], pi: [''], api: [] };
 function openSettings() { closeOverlays(); VE = null; $('#settings').hidden = false; drawSettings(); }
+// (how the reports of days, weeks, months and years are made: by themselves or only when opened; whether a week's also
+// looks outside; and what that looks for — a list the person can change, kept as a draft here until it is saved)
+let RF = null;
+function reviewBlock() {
+  const r = S.review || {}, seg = (k, on) => `<div class="seg">${[[1, tt('开', 'On')], [0, tt('关', 'Off')]].map(([v, l]) => `<button data-rv-set="${k}:${v}" class="${!!on === !!v ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+  const flows = RF || r.flows || [], can = (S.models.report || {}).source === 'claude';
+  return `<h3 class="set-h">${tt('回顾', 'Looking back')}</h3>
+    <div class="opt"><div><h4>${tt('自动写回顾', 'Write the reports by themselves')}</h4><p>${tt('一天过完（凌晨 4 点算一天的开始）写日报，一周、一个月、一年过完写周报、月报、年报；以前的日子也会补上。关掉后，只在你打开某一份时才写。', 'A day’s report is written when the day is over (a day begins at 4 in the morning), a week’s, month’s and year’s when theirs are; earlier days are caught up on. Switched off, one is written only when you open it.')}</p></div>${seg('on', r.on)}</div>
+    <div class="opt"><div><h4>${tt('周报里找「外面的新东西」', 'A week’s look outside')}</h4><p>${tt('周报写好后，按这一周在做的事去网上找新工具、现成解法、类似的项目和值得读的文章。分两步：先由不带任何工具的模型从周报里定出题目，题目只用通用的说法；再把题目单独交给只带搜索工具的模型。题目和搜索词里出现你的工作区、项目目录或登录名的，会被去掉（普通的词不算名字）；这只挡名字，题目本身仍然说的是你在做的那类事。', 'Once a week’s report is written, the web is searched for new tools, ready solutions, like projects and reading on what the week was about. In two steps: a model with no tools draws subjects from the report, in general words; a model with the web search alone is given the subjects only. A subject or search word that names a workspace, a project folder or your login is taken out (an ordinary word is no name); this stops names, and a subject still says what kind of thing you work on.')}${can ? '' : `<br><b>${tt('现在的回顾模型不是 Claude Code，搜索不了。', 'The review model is not Claude Code now: it cannot search.')}</b>`}</p></div>${seg('look', r.look && can)}</div>
+    <div class="rf"><h4>${tt('找哪几类东西', 'What to look for')}</h4>
+      ${flows.map((f, i) => `<div class="rf-row"><label class="check" title="${tt('这一类找不找', 'Whether this kind is looked for')}"><input type="checkbox" data-rf="${i}:on" ${f.on !== false ? 'checked' : ''}></label><input class="field" data-rf="${i}:name" value="${esc(f.name)}" placeholder="${tt('名字', 'Name')}" aria-label="${tt('名字', 'Name')}"><textarea class="area" rows="3" data-rf="${i}:ask" placeholder="${tt('要找什么，一两句话', 'What to look for, a line or two')}" aria-label="${tt('要找什么', 'What to look for')}">${esc(f.ask)}</textarea><button class="ks-ib" data-rf-del="${i}" title="${tt('去掉这一类', 'Take this kind out')}" aria-label="${tt('去掉这一类', 'Take this kind out')}">${KI.x}</button></div>`).join('')}
+      <div class="rf-acts"><button class="btn" data-rf-add>${I.plus}${tt('加一类', 'Add a kind')}</button><button class="btn" data-rf-usual>${tt('恢复成原来的四类', 'Back to the usual four')}</button><span class="sp"></span><button class="btn primary" data-rf-save ${RF ? '' : 'disabled'}>${tt('保存', 'Save')}</button></div></div>`;
+}
+function rfRead() {  // (the list as it stands in its fields now)
+  RF = (RF || (S.review || {}).flows || []).map((f, i) => { const v = k => document.querySelector(`[data-rf="${i}:${k}"]`); return v('name') ? { id: f.id, name: v('name').value, ask: v('ask').value, on: v('on').checked } : f; });
+}
+document.addEventListener('input', e => { if (e.target.closest && e.target.closest('[data-rf]') && document.querySelector('[data-rf-save]')) document.querySelector('[data-rf-save]').disabled = false; });
 function modelBlock(role, title, what) {
   const m = (S.models || {})[role] || { source: 'claude' };
   const src = (MB[role] && MB[role].source) || m.source;
@@ -2541,6 +2558,8 @@ function drawSettings() {
       <div class="opt"><div><h4>${t('agent 的工作语言')}</h4><p>${t('总结、简报、助手的回答、帮你起草的话用哪种语言写。已经写好的，等它们下次更新时换过来。')}</p></div><div class="seg">${[['zh', '中文'], ['en', 'English']].map(([k, l]) => `<button data-work-lang="${k}" class="${(S.work_lang || 'zh') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><p class="lead">${t('可以用本机装的任何 agent 运行时（Claude Code、Codex、pi，用它们自己的登录），也可以接一个 API。保存后马上生效。')}</p>
       ${modelBlock('assist', t('助手 agent'), t('替你看排队的事还要不要做、发给谁；帮你起草回复'))}
       ${modelBlock('summary', t('总结模型'), t('给每个会话起任务名、写进展、判断要不要你处理、记下决定（用小而快的模型就好）'))}
+      ${modelBlock('report', tt('回顾模型', 'Review model'), tt('写日报、周报、月报、年报：一天一篇，篇幅长，值得用好一点的模型', 'Writes the reports of days, weeks, months and years: one a day, long, worth a better model'))}
+      ${reviewBlock()}
       ${S.summarizer && S.summarizer.error ? `<div class="code">${t('最近一次总结出错：{m}', { m: esc(S.summarizer.error) })}</div>` : ''}`,
     look: `<h3>${t('显示')}</h3><p class="lead">${t('这台机器上的显示偏好。')}</p>
       <div class="opt"><div><h4>${t('语言')}</h4><p>${tt('页面用的语言；agent 写总结、简报用哪种语言，在「助手与模型」里设。', 'The language of the page; the language agents write summaries and reports in is set under Assistant & models.')}</p></div><div class="seg">${[['auto', t('跟随系统')], ['zh', '中文'], ['en', 'English']].map(([k, l]) => `<button data-lang-set="${k}" class="${store.get('deck.lang', 'auto') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
@@ -2898,6 +2917,11 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-wscolor]'))) { store.set('deck.wsColor', el.dataset.wscolor); applyWsColor(); drawSettings(); return; }
   if ((el = q('[data-skin-set]'))) { store.set('deck.skin', el.dataset.skinSet); applySkin(); drawSettings(); return; }
   if ((el = q('[data-theme-set]'))) { store.set('deck.theme', el.dataset.themeSet); applyTheme(); drawSettings(); return; }
+  if ((el = q('[data-rv-set]'))) { const [k, v] = el.dataset.rvSet.split(':'); const j = await post('review', { set: { [k]: v === '1' } }); if (!j.ok && j.msg) toast(j.msg, false); await load(); drawSettings(); return; }
+  if (q('[data-rf-add]')) { rfRead(); RF.push({ id: '', name: '', ask: '', on: true }); drawSettings(); return; }
+  if ((el = q('[data-rf-del]'))) { rfRead(); RF.splice(+el.dataset.rfDel, 1); drawSettings(); return; }
+  if (q('[data-rf-usual]')) { RF = null; await post('review', { set: { flows: null } }); await load(); drawSettings(); return; }
+  if (q('[data-rf-save]')) { rfRead(); const j = await post('review', { set: { flows: RF } }); if (j.ok) RF = null; if (j.msg) toast(j.msg, j.ok); await load(); drawSettings(); return; }
   if ((el = q('[data-src]'))) { const role = el.closest('.mblock').dataset.role; MB[role] = { source: el.dataset.src }; drawSettings(); return; }
   if ((el = q('[data-mact]'))) {
     const role = el.closest('.mblock').dataset.role, body = readModel(role), res = $('#res-' + role);

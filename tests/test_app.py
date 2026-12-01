@@ -482,7 +482,8 @@ class OverHttp(unittest.TestCase):
         cls.port = free_port()
         with open(f'{cls.dir}/conf/config.json', 'w') as f:
             json.dump({'port': cls.port, 'host': '127.0.0.1', 'tailnet': False, 'pane_titles': False,
-                       'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist')}}, f)
+                       'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist', 'report')},
+                       'review': {'on': False}}, f)
         cls.env = {**os.environ, 'STURNUS_CONF': f'{cls.dir}/conf/config.json', 'STURNUS_CACHE': f'{cls.dir}/cache',
                    'AMAIL_HOME': f'{cls.dir}/mail', 'STURNUS_TASKS': f'{cls.dir}/tasks.db', 'AMAIL_CLAUDE_SESSIONS': f'{cls.dir}/none',
                    'STURNUS_DRY': '1'}
@@ -566,6 +567,26 @@ class OverHttp(unittest.TestCase):
             self.assertEqual((r.status, r.headers['Content-Type'], r.headers['X-Content-Type-Options'], 'immutable' in r.headers['Cache-Control'], r.read()), (200, 'image/png', 'nosniff', True, self.shot))
         self.assertEqual([self.call(u, key=k)[0] for u, k in ((url, None), (url[:-4] + 'beef', key), (url.replace('&i=0', '&i=1'), key), ('/api/pic?kept=' + self.kid, key), ('/api/pic?kept=s-none&seg=1&n=1', key))],
                          [401, 404, 404, 404, 404])
+
+    def test_a_report_of_a_span_is_read_by_its_address_and_how_they_are_made_is_kept(self):
+        key = self.call('/api/app/pair', {'code': self.code(), 'device': 'x'})[1]['key']
+        st, v = self.call('/api/review?span=day&key=2026-11-18', key=key)
+        self.assertEqual((st, v['span'], v['key'], v['has'], v['body'], v['asked']), (200, 'day', '2026-11-18', False, None, False))
+        st, v = self.call('/api/review?span=week&key=nonsense', key=key)  # (a key that names no week: the one that runs now)
+        self.assertEqual((st, v['running'], v['can_look']), (200, True, False))
+        self.assertEqual(self.call('/api/review?span=hour', key=key)[0], 400)
+        self.assertEqual(self.call('/api/review?span=day&key=2026-11-18')[0], 401)
+        self.assertEqual(self.call('/api/review', {'span': 'day', 'key': '2026-11-18'}, key=key)[1]['ok'], False)  # (nothing was said that day)
+        self.assertEqual(self.call('/api/review', {'span': 'day', 'key': '2999-01-01'}, key=key)[1]['ok'], False)
+        self.assertEqual(self.call('/api/review', {'span': 'week', 'key': '2026-W47', 'how': 'look'}, key=key)[1]['ok'], False)  # (this deck's model cannot search)
+        st, j = self.call('/api/review', {'set': {'look': False, 'flows': [{'name': 'n', 'ask': 'what to find', 'on': False}, {'name': 'no ask'}, 7]}}, key=key)
+        self.assertEqual((st, j['ok']), (200, True))
+        with open(f'{self.dir}/conf/config.json') as f:
+            r = json.load(f)['review']
+        self.assertEqual((r['on'], r['look'], [(x['name'], x['ask'], x['on']) for x in r['flows']]), (False, False, [('n', 'what to find', False)]))
+        self.assertEqual(self.call('/api/review', {'set': {'flows': None}}, key=key)[1]['ok'], True)
+        with open(f'{self.dir}/conf/config.json') as f:
+            self.assertNotIn('flows', json.load(f)['review'])
 
     def test_a_query_reaches_no_other_action_than_the_one_let_in(self):
         for path in ('/api/login?/say', '/api/login?x=/api/say', '/api/app/pair?/say', '/api/login#/say'):

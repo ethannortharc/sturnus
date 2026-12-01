@@ -1334,3 +1334,12 @@ html.phone .toast { max-width: 100%; }
 .task-group button { height: 24px; padding: 0 9px; border: 0; border-radius: 6px; background: none; font-size: 12px; color: var(--ink-2); }
 .task-group button.on { background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: var(--shadow-1); }
 html.phone .task-do { opacity: 1; }
+
+/* (settings: how the reports of days, weeks, months and years are made, and what a week's look outside looks for) */
+.set-h { margin: 26px 0 2px; font-size: 14px; }
+.rf { padding: 14px 0 4px; }
+.rf h4 { margin: 0 0 8px; font-size: 13.5px; }
+.rf-row { display: grid; grid-template-columns: auto minmax(0, 200px) minmax(0, 1fr) auto; gap: 8px; align-items: start; margin-bottom: 8px; }
+.rf-row .check { margin-top: 8px; } .rf-row .area { min-height: 54px; resize: vertical; } .rf-row .ks-ib { margin-top: 3px; }
+.rf-acts { display: flex; align-items: center; gap: 8px; margin-top: 4px; } .rf-acts .sp { flex: 1; }
+@media (max-width: 720px) { .rf-row { grid-template-columns: auto minmax(0, 1fr) auto; } .rf-row .area { grid-column: 2 / 3; } }

@@ -194,6 +194,26 @@ A session is temporary; what it was working toward is not. Each project and work
 - The list tidies itself: a task that waited on you for seven days with no session left on it is put aside, one ended for seven days or put aside for thirty is archived, and one button puts aside everything that waits on you with nobody there to hear the answer. The number on Tasks in the sidebar counts only those a session is waiting on you for.
 - Search covers tasks, decisions and results, ended ones too. Updates replace what was there, so the store stays small. See [Tasks in the operations guide](docs/operations.md#tasks).
 
+## Looking back: the day, the week, the month, the year
+
+Many sessions leave many small records and no account of the whole. **Review** in the sidebar holds a report of each day, week, month and year, written by itself once its time is over. A report looks back and forward:
+
+- **What was done**, grouped by the thing worked on, across sessions; **what is not finished** and its next step (yours to decide, or an agent's to go on with); **problems met**, with their cause and whether they were solved; **lessons** worth taking to the next project.
+- **Ideas** that came up and were not acted on, **what could be a project of its own**, and **what is worth going deeper into**. Hover one to start a session on it.
+- Each item names the sessions it came from, one click from their conversations. A line of numbers above is counted, not written: sessions, how often you spoke, the agents' steps, tasks done, and which workspaces the talk was in.
+
+A day is read from the lasting record of what was said, so it can be written long after an agent's own files are gone; a week and a month are read from their days, a year from its months. A day begins at 4 in the morning, so work past midnight belongs to the evening before. Earlier days are caught up on in the background, the latest first, at most sixty reports a day; a report whose time still runs (today, this week) is written when you open it. The last finished day, week and month are also a line each on the first page.
+
+**A week's look outside.** When a week's report is written, Sturnus also searches the web for what is new on its subjects: tools and methods in the fields you worked in, how others solve the problems you met, whether an idea of yours has been done, and reading that gives the background. You choose what is looked for in Settings → Assistant & models, as a list of kinds you can change. It is done in two steps, so that nothing of your own reaches a search engine by this way: a model with no tools turns the week's report into subjects in general words; subjects and search words that name a workspace, a project folder or your login are taken out (ordinary words are not counted as names); and a model that has the web search and nothing else (no page fetched by an address, no files, no commands) is given those subjects alone. This stops names, not meaning: a subject still says what kind of thing you work on. What it finds is shown with its source and was not checked: read the source. This needs Claude Code as the review model, and can be switched off.
+
+```sh
+sturnus review                  # the last finished day, as text
+sturnus review week -2          # the week before last
+sturnus review month 2026-11 --make   # write it now if it is not there
+```
+
+Reports are written by the **review model** (Settings → Assistant & models; Claude Code's Sonnet unless you choose another, or the assistant's model if you chose one for that): one call a day, one a week, month and year, and two for a week's look outside. See [Looking back in the operations guide](docs/operations.md#looking-back).
+
 ## Shared channels with amail
 
 From a project directory:
@@ -243,7 +263,7 @@ An add-on is a program that runs as you, so one is put in only at the machine's 
 
 ## Models, data, and access
 
-Sturnus runs on your machine and reads local agent activity and Git state. **Summaries, reports, and assistant requests send relevant context to the model you configure**, which may be a remote service. Model sources include Claude Code, Codex, pi, and OpenAI-compatible APIs. Optional voice input sends recordings to the transcription provider you choose.
+Sturnus runs on your machine and reads local agent activity and Git state. **Summaries, reports, and assistant requests send relevant context to the model you configure**, which may be a remote service. A week's look outside sends search words to the web search of that model's provider: subjects in general words, with the names of your workspaces and project folders taken out. Model sources include Claude Code, Codex, pi, and OpenAI-compatible APIs. Optional voice input sends recordings to the transcription provider you choose.
 
 Configuration lives in `~/.config/sturnus/config.json`. API keys saved through Settings are stored separately in a local `secrets.json` file, created with mode `600`. Browser access requires a sign-in token.
 

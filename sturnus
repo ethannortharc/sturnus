@@ -14,6 +14,10 @@ is (its Zellij session and pane), what they say to each other. Jump to one, writ
   sturnus addon [add DIR | remove ID | on ID | off ID]
                                    what other programs add to Sturnus (docs/addons.md): the ones here; put the one in
                                    folder DIR in (again: replace it); take one out; switch one on or off
+  sturnus review [day|week|month|year] [KEY] [--make] [--look] [--json]
+                                   looking back: the report of a day, week, month or year (the last finished one; KEY
+                                   names another: 2026-11-28, 2026-W48, 2026-11, 2026, or -2 for two back). --make
+                                   writes it now if it is not there, --look adds a week's look outside
   sturnus ls [--all]               the sessions: what each is called, its workspace, how it stands, its terminal
   sturnus open NUMBER|TITLE        this terminal goes to that session's terminal; a stopped one is given a new
                                    terminal first and goes on with its conversation
@@ -70,6 +74,9 @@ DEFAULTS = {
                            '--setting-sources', 'project', '--disable-slash-commands', '--tools='],
                    'api': None,  # or {"url": "https://.../v1", "model": "...", "key_env": "MY_KEY"} (OpenAI-compatible)
                    'every_working': 90, 'every_other': 20},
+    # (looking back: a report of each day, week, month and year, written by itself; look: a week's report also searches
+    # the web for what is new on its subjects; flows: what that looks for, the person's own list in place of the usual)
+    'review': {'on': True, 'look': True},
 }
 
 
@@ -146,6 +153,41 @@ def load_addons():
 
 
 AD = load_addons()
+
+
+def tasks_between(since, until):
+    """The tasks ended, or last touched, from SINCE up to UNTIL (a task says only when it was last changed)."""
+    return [t for t in A.tasks_query(closed=since, archived=None, limit=3000) if since <= (t.get('closed') or t.get('at') or 0) < until or since <= (t.get('at') or 0) < until]
+
+
+def own_names(book, more=()):
+    """What a look outside must not name: the workspaces, every folder on the way to where a session ran or a workspace
+    lies (below the home folder), and the git repositories right in those folders: the projects. review.py leaves the
+    ordinary words out."""
+    home, out = os.path.expanduser('~').rstrip('/') + '/', [x for x in more if isinstance(x, str)]
+    paths = [k.get('folder') or '' for k in book.all()]
+    for w in book.spaces():
+        out.append(w['name'])
+        paths += [p['path'] for p in w['places']]
+    for p in set(paths):
+        out += [x for x in (p[len(home):] if p.startswith(home) else p).split('/') if x]
+        try:  # (and the projects in it: a session often runs in the folder that holds them)
+            with os.scandir(p) as it:
+                out += [e.name for _, e in zip(range(2000), it) if e.is_dir() and os.path.exists(os.path.join(e.path, '.git'))]
+        except OSError:
+            pass
+    return sorted(set(out))
+
+
+def load_review():
+    """Looking back: the reports of days, weeks, months and years (review.py)."""
+    loader = importlib.machinery.SourceFileLoader('review', os.path.join(APP, 'review.py'))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader('review', loader))
+    loader.exec_module(m)
+    return m
+
+
+RV = load_review()
 
 
 @functools.cache
@@ -1317,12 +1359,16 @@ def launch_session(book, cfg, kid, prompt='', group='', prefer='', taken=(), kin
 # ---------- models: one for summaries, one for helping the person (drafts) ----------
 
 SECRETS = os.path.join(os.path.dirname(CONF), 'secrets.json')
-MODEL_DEFAULT = {'summary': {'source': 'claude', 'model': 'haiku'}, 'assist': {'source': 'claude', 'model': 'sonnet'}}
+MODEL_DEFAULT = {'summary': {'source': 'claude', 'model': 'haiku'}, 'assist': {'source': 'claude', 'model': 'sonnet'},
+                 'report': {'source': 'claude', 'model': 'sonnet'}}  # (report: the days', weeks', months' and years' reports — few, long, and read closely)
+ROLES = {'summary': ('总结模型', 'summary'), 'assist': ('辅助模型', 'assistant'), 'report': ('回顾模型', 'review')}
 SOURCES = {'claude': 'Claude Code', 'codex': 'Codex', 'pi': 'pi', 'api': 'OpenAI 兼容接口'}
 
 
 def model_for(cfg, role):
     m = dict(MODEL_DEFAULT[role])
+    if role == 'report' and not (cfg.get('models') or {}).get(role) and (cfg.get('models') or {}).get('assist'):
+        m = {**model_for(cfg, 'assist'), 'key_of': 'assist'}  # (none chosen for the reports: the one chosen for the assistant, with its key)
     m.update((cfg.get('models') or {}).get(role) or {})
     old = (cfg.get('summarizer') or {}).get('api')
     if role == 'summary' and old and not (cfg.get('models') or {}).get('summary'):  # (a setting from before the models page)
@@ -1479,24 +1525,48 @@ def claude_login():
     return tok if isinstance(tok, str) and left > 150 else None  # (good through a call's two minutes; else Claude Code's own way, which refreshes)
 
 
-def ask_model(prompt, cfg, role='summary', m=None, key=None):
+def plain_dir():
+    """A folder of this user's whose path says nothing of them: where the searching model runs (Claude Code tells a
+    model the folder it runs in). The cache's own when no such folder can be had."""
+    import tempfile
+    d = os.path.join(tempfile.gettempdir(), f'sturnus-look-{os.getuid()}')
+    try:
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        st = os.lstat(d)
+        if st.st_uid == os.getuid() and not os.path.islink(d) and not st.st_mode & 0o077:
+            return d
+    except OSError:
+        pass
+    return CACHE
+
+
+def can_search(cfg, role='report'):
+    """Whether the model of a role can be given the web search and nothing else: Claude Code's own."""
+    return model_for(cfg, role)['source'] == 'claude'
+
+
+def ask_model(prompt, cfg, role='summary', m=None, key=None, timeout=None, search=False):
+    """A model's answer to a prompt. It is given no tools; with SEARCH, the web search alone (no page fetched by an
+    address, no files, no commands: what it reads out there cannot be sent anywhere), and none of the person's settings."""
     prompt += WORK_LANG.get(cfg.get('work_lang') or 'zh', '')
     m = m or model_for(cfg, role)
+    if search and m['source'] != 'claude':
+        raise RuntimeError(tx('这个来源的模型不能只带搜索工具运行：把回顾模型换成 Claude Code 才有「外面的新东西」', 'A model from this source cannot be run with the web search alone: the look outside needs Claude Code as the review model'))
     env = {**os.environ, 'AMAIL_SKIP': '1'}
     os.makedirs(CACHE, exist_ok=True)
     if m['source'] == 'api':
-        key = key if key is not None else (secret(role) or os.environ.get(m.get('key_env') or '', ''))
+        key = key if key is not None else (secret(m.get('key_of') or role) or os.environ.get(m.get('key_env') or '', ''))
         req = urllib.request.Request(str(m.get('url') or '').rstrip('/') + '/chat/completions', method='POST',
                                      data=json.dumps({'model': m.get('model'), 'messages': [{'role': 'user', 'content': prompt}], 'temperature': 0.2}).encode(),
                                      headers={'Content-Type': 'application/json', **({'Authorization': f'Bearer {key}'} if key else {})})
-        with urllib.request.urlopen(req, timeout=90) as r:
+        with urllib.request.urlopen(req, timeout=timeout or 90) as r:
             return json.loads(r.read())['choices'][0]['message']['content']
     if m['source'] == 'codex':
         out = os.path.join(CACHE, f'codex-{os.getpid()}-{threading.get_ident()}.txt')
         argv = ['codex', 'exec', '--ephemeral', '--skip-git-repo-check', '-s', 'read-only', '--color', 'never', '-o', out]
         if m.get('model'):
             argv += ['-m', m['model']]
-        r = subprocess.run(argv + [prompt], capture_output=True, text=True, timeout=180, cwd=CACHE, env=env, stdin=subprocess.DEVNULL)
+        r = subprocess.run(argv + [prompt], capture_output=True, text=True, timeout=timeout or 180, cwd=CACHE, env=env, stdin=subprocess.DEVNULL)
         try:
             text = open(out).read()
         except OSError:
@@ -1511,14 +1581,17 @@ def ask_model(prompt, cfg, role='summary', m=None, key=None):
         return text
     if m['source'] == 'pi':
         argv = ['pi', '-p', '--no-session'] + (['--model', m['model']] if m.get('model') else [])
-        r = subprocess.run(argv + [prompt], capture_output=True, text=True, timeout=180, cwd=CACHE, env=env, stdin=subprocess.DEVNULL)
+        r = subprocess.run(argv + [prompt], capture_output=True, text=True, timeout=timeout or 180, cwd=CACHE, env=env, stdin=subprocess.DEVNULL)
         if r.returncode != 0 or not r.stdout.strip():
             raise RuntimeError(' '.join((r.stderr or r.stdout).split())[:240] or f'exit {r.returncode}')
         return r.stdout
     argv = ['claude', '-p', '--model', m.get('model') or 'haiku', '--no-session-persistence', '--strict-mcp-config',
             '--setting-sources', 'project', '--disable-slash-commands', '--tools=']
+    if search:
+        argv = argv[:6] + ['--setting-sources', '', '--disable-slash-commands', '--tools', 'WebSearch', '--allowedTools', 'WebSearch']
     tok = claude_login()
-    r = subprocess.run(argv, input=prompt, capture_output=True, text=True, timeout=120, cwd=CACHE, env={**env, 'CLAUDE_CODE_OAUTH_TOKEN': tok} if tok else env)
+    r = subprocess.run(argv, input=prompt, capture_output=True, text=True, timeout=timeout or 120, cwd=plain_dir() if search else CACHE,
+                       env={**env, 'CLAUDE_CODE_OAUTH_TOKEN': tok} if tok else env)
     if r.returncode != 0:
         err = (r.stderr or r.stdout).strip()[:200] or f'exit {r.returncode}'
         if re.search(r'authenticat|oauth|not logged in', err, re.I) and not re.search(r'api key', err, re.I):
@@ -2775,6 +2848,10 @@ class Deck:
         self.born_at = {}  # (a session's id -> when it began: found once, so the column's order holds still)
         self.lock = threading.Lock()
         self.book = open_book()  # (the sessions that last, and their workspaces)
+        # (looking back: reports of days, weeks, months and years, read from the record of what was said)
+        self.review_turn = False
+        self.reviewed = time.time()  # (when a report last got its turn: the first unasked one waits for the summaries, ten minutes at most)
+        self.reviews = RV.Reviews(self.book, lambda p: ask_model(p, self.cfg, 'report', timeout=420), lambda p: ask_model(p, self.cfg, 'report', timeout=900, search=True), tasks_between)
         self.kept, self.wants, self.items = {}, {}, {}  # (the sessions as the page lists them; (pid, when it started) -> the session it was started for; conversation file -> its items as last read)
         self.metas = {}  # (session -> (when read, its file as it was, the model it runs on): read again when the file has grown)
         # (the accounts the agents are signed in to: as last read, when; a Claude Code process -> its sign-in's folder; the
@@ -3052,6 +3129,7 @@ class Deck:
                           'muxes': [m for m in ('zellij', 'tmux') if shutil.which(m)], 'voice': self.voice_view(),
                           'at': now, 'version': VERSION, 'summarizer': {'busy': self.sums.busy, 'error': self.sums.error},
                           'decisions': list(reversed(self.sums.decisions[-60:])), 'models': self.models_view(),
+                          'review': {**self.reviews.brief(), **self.review_cfg()},
                           'queue': list(reversed(self.queue[-120:])),
                           'inbox': A.take(ME_NAME, peek=True), 'lock_issues': self.lock_issues(sessions, locks),
                           'reports': dict(sorted(((k, v) for k, v in self.reports.data.items() if v.get('r')), key=lambda kv: -kv[1]['at'])[:80]),
@@ -3493,6 +3571,10 @@ class Deck:
         while True:
             try:
                 live = [s for s in self.state['sessions'] if not (s.get('unknown') and not s.get('transcript'))]
+                turn, self.review_turn = (self.reviews.asked and not self.review_turn) or time.time() - self.reviewed > 600, False
+                if turn and self.review_step():  # (a report the person opened, every other pass: the sessions' summaries go on
+                    self.review_turn = True      # between its parts; or one that is due, when none got its turn for ten minutes)
+                    continue
                 asked = next((s for s in live if s['id'] in self.reports.asked), None)
                 if asked:  # (what the person asked for first: a report, then a story)
                     self.report(asked)
@@ -3522,11 +3604,34 @@ class Deck:
                             s = next((s for s in self.everyone if self.reports.last_due(s)), None)
                             if s:
                                 self.report(s)
-                            else:
+                            elif not self.review_step():  # (then a day's, week's, month's or year's report that is due)
                                 self.tidy_tasks()
             except Exception as e:
                 self.sums.error = repr(e)[:300]
             time.sleep(4)
+
+    def review_cfg(self):
+        mine = self.cfg.get('review')
+        r = {**DEFAULTS['review'], **(mine if isinstance(mine, dict) else {})}  # (a setting written by hand as something else: the usual)
+        cfg = {**self.cfg, 'review': r}
+        per_day = r.get('per_day')
+        return {'on': r.get('on') is not False, 'look': r.get('look') is not False and can_search(self.cfg), 'flows': RV.flows_of(cfg, 'en' if self.cfg.get('work_lang') == 'en' else 'zh'),
+                'per_day': per_day if isinstance(per_day, int) and not isinstance(per_day, bool) and per_day >= 0 else RV.PER_DAY}
+
+    def review_step(self):
+        """One report written, if one is asked for or due. Whatever goes wrong here, the sessions' summaries go on."""
+        try:
+            r = self.review_cfg()
+            self.reviews.search = (lambda p: ask_model(p, self.cfg, 'report', timeout=900, search=True)) if can_search(self.cfg) else None
+            own = own_names(self.book, [p.get('name') for p in self.projects.known.values()])
+            did = self.reviews.step(r['on'], r['look'], r['flows'], own, r['per_day'])
+        except Exception as e:
+            self.reviews.errors[('step', '')] = f'{type(e).__name__}: {e}'[:300]
+            self.reviewed = time.time()  # (not at once again)
+            return False
+        if did:
+            self.reviewed = time.time()
+        return did
 
     def find(self, sid):
         return next((s for s in self.state['sessions'] if s['id'] == sid), None)
@@ -3932,6 +4037,27 @@ class Deck:
                 # take them as its answer)
                 return False, tx('它的提示刚变了：看一眼屏幕再按', 'Its prompt has just changed: look at the screen, then press')
             return self.type_in(s, body.get('text') or '', bool(body.get('enter', True)))
+        if what == 'review':  # (a report written again, or its week's look outside made again; or how reports are made)
+            if 'set' in body:
+                b, r = body.get('set') if isinstance(body.get('set'), dict) else {}, dict(self.cfg.get('review') or {})
+                r.update({k: bool(b[k]) for k in ('on', 'look') if k in b})
+                if b.get('flows') is None and 'flows' in b:
+                    r.pop('flows', None)  # (back to the usual list)
+                elif isinstance(b.get('flows'), list):
+                    r['flows'] = [{'id': RV.one(str(f.get('id') or ''), 24) or f'f{os.urandom(3).hex()}', 'name': RV.one(f.get('name'), 60), 'ask': RV.one(f.get('ask'), 400), 'on': f.get('on') is not False}
+                                  for f in b['flows'] if isinstance(f, dict) and RV.one(f.get('ask'), 400)][:12]
+                self.cfg['review'] = r
+                save_config({'review': r})
+                return True, tx('已保存', 'Saved')
+            span, key, how = body.get('span'), str(body.get('key') or ''), body.get('how') if body.get('how') in ('anew', 'look') else 'anew'
+            if span not in RV.SPANS or not RV.days(span, key) or RV.bounds(span, key)[0] > time.time():
+                return False, tx('没有这段时间', 'No such span')
+            if how == 'look' and (span != 'week' or not can_search(self.cfg)):
+                return False, tx('只有周报有「外面的新东西」，并且回顾模型要用 Claude Code', 'Only a week has a look outside, and it needs Claude Code as the review model')
+            if not self.reviews.has(span, key):
+                return False, tx('这段时间没有记录', 'Nothing was said in this span')
+            self.reviews.want(span, key, how)
+            return True, ''
         if what == 'models':
             try:
                 role, m, key = self.model_from(body)
@@ -3943,7 +4069,7 @@ class Deck:
             save_config({'models': models})
             if key is not None:
                 put_secret(role, key)
-            return True, tx(f'{"总结模型" if role == "summary" else "辅助模型"}已换成 {model_label(self.cfg, role)}', f'The {"summary" if role == "summary" else "assistant"} model is now {model_label(self.cfg, role)}')
+            return True, tx(f'{ROLES[role][0]}已换成 {model_label(self.cfg, role)}', f'The {ROLES[role][1]} model is now {model_label(self.cfg, role)}')
         if what == 'voice' and 'only_on' in body:  # (the switch: at once, the rest as it was)
             v = {**voice_cfg(self.cfg), 'on': bool(body['only_on'])}
             self.cfg['voice'] = v
@@ -5096,7 +5222,7 @@ class Deck:
 
     def models_view(self):
         out = {}
-        for role in ('summary', 'assist'):
+        for role in ROLES:
             m = model_for(self.cfg, role)
             k = secret(role)
             out[role] = {'source': m['source'], 'model': m.get('model') or '', 'url': m.get('url') or '', 'key_env': m.get('key_env') or '',
@@ -5105,7 +5231,7 @@ class Deck:
 
     def model_from(self, b):
         role = b.get('role')
-        if role not in ('summary', 'assist'):
+        if role not in ROLES:
             raise ValueError(tx('不认识的模型用途', 'Unknown model role'))
         src = b.get('source')
         if src not in SOURCES:
@@ -6242,6 +6368,16 @@ class Handler(BaseHTTPRequestHandler):
             if sid not in DECK.stories.data and DECK.find(sid):
                 DECK.stories.asked.add(sid)
             return self.send_json(DECK.stories.view(sid))
+        if self.path.startswith('/api/review'):  # (a day's, week's, month's or year's report; written when it is opened and not there, or behind)
+            from urllib.parse import urlparse, parse_qs
+            q = parse_qs(urlparse(self.path).query)
+            span, key = (q.get('span') or ['day'])[0], (q.get('key') or [''])[0]
+            if span not in RV.SPANS:
+                return self.send_json({'error': 'span'}, 400)
+            if not RV.days(span, key):
+                key = RV.key_at(span, time.time())
+            DECK.reviews.open(span, key)  # (opened: asked for. Switched off, only nothing is written unasked)
+            return self.send_json(DECK.reviews.view(span, key))
         if self.path.startswith('/api/digest'):  # (a workspace's dashboard is open: its overview is kept up to date meanwhile)
             from urllib.parse import urlparse, parse_qs
             key = (parse_qs(urlparse(self.path).query).get('ws') or [''])[0]
@@ -6520,7 +6656,7 @@ def service(do):
     return r
 
 
-FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
+FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'review.py', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
 
 
 def move_into(old, new):
@@ -6862,6 +6998,46 @@ def open_session(words):
     return None if ok else (msg or tx('切不过去', 'Could not switch there'))
 
 
+def review_cmd(a):
+    """sturnus review [day|week|month|year] [KEY] [--make] [--look] [--json]: a report on the command line. KEY as the
+    page's address has it (2026-11-28, 2026-W48, 2026-11, 2026), or a number back from now (-1: the one before this one;
+    the default, as this one is still running). --make writes it now if it is not there or is behind (its parts first),
+    --look also makes a week's look outside."""
+    cfg = config()
+    lang = 'en' if cfg.get('work_lang') == 'en' else 'zh'
+    _REQ.lang = lang
+    flags, a = [x for x in a if x.startswith('--')], [x for x in a if not x.startswith('--')]
+    span = a[0] if a and a[0] in RV.SPANS else 'day'
+    key = (a[1:] if a and a[0] in RV.SPANS else a)[:1]
+    key = key[0] if key else '-1'
+    if re.fullmatch(r'-?\d{1,3}', key) and not (span == 'year' and len(key) == 4):
+        k = RV.key_at(span, time.time())
+        for _ in range(abs(int(key))):
+            k = RV.step(span, k, -1)
+        key = k
+    if not RV.days(span, key):
+        print(f'no such {span}: {key}')
+        return 2
+    rv = RV.Reviews(K.Book(), lambda p: ask_model(p, cfg, 'report', timeout=420), (lambda p: ask_model(p, cfg, 'report', timeout=900, search=True)) if can_search(cfg) else None, tasks_between)
+    if '--make' in flags or '--look' in flags:
+        if not rv.has(span, key):
+            print(tx('这段时间没有记录。', 'Nothing was said in this span.'))
+            return 1
+        rv.want(span, key, 'look' if '--look' in flags and span == 'week' else '')
+        own = own_names(K.Book())
+        while rv.asked:
+            what = rv.need(*rv.asked[0][:2]) or rv.asked[0][:2]
+            print(f'… {what[0]} {what[1]}', file=sys.stderr, flush=True)
+            rv.step(True, True, RV.flows_of(cfg, lang), own)
+        err = rv.errors.get((span, key)) or rv.errors.get(('look', key))
+        if err:
+            print(err, file=sys.stderr)
+            return 1
+    v = rv.view(span, key)
+    print(json.dumps(v, ensure_ascii=False, indent=1) if '--json' in flags else RV.text_of(v, lang))
+    return 0
+
+
 def main(argv):
     c = argv[0] if argv else 'help'
     if c == 'serve':
@@ -6909,6 +7085,8 @@ def main(argv):
     elif c == 'addon':
         _REQ.lang = 'en' if config().get('work_lang') == 'en' else 'zh'
         sys.exit(AD.command(argv[1:], lang=lang_now))
+    elif c == 'review':
+        sys.exit(review_cmd(argv[1:]))
     elif c == 'check':
         d = Deck()
         d.cfg['pane_titles'] = False  # (a check names no panes)
