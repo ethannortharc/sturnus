@@ -13,7 +13,15 @@ const DK = { d: null, at: 0, busy: false, err: '', came: Date.now() / 1000, was:
 const DLOOK = { glass: ['玻璃', 'Glass'], paper: ['纸面', 'Paper'], block: ['色块', 'Blocks'] };
 const DLOOK_SAY = { glass: ['框架半透明、有高光，正文在接近不透明的底上', 'A translucent frame with highlights; text on a nearly solid ground'], paper: ['暖灰底，平，细线分隔', 'Warm grey, flat, hairlines'],
   block: ['靠色块分层，圆角大，主色是蓝', 'Layers by blocks of colour, large corners, blue as the key colour'] };
-function applyLook() { const v = store.get('deck.look', 'glass'); document.documentElement.dataset.look = DLOOK[v] ? v : 'glass'; }
+// (one look for every page. Paper is the look the session pages always had, in the colours chosen for them; glass and
+// blocks bring colours of their own, so under those the pages' own choice of colours rests)
+function applyLook() {
+  const v = DLOOK[store.get('deck.look', 'glass')] ? store.get('deck.look', 'glass') : 'glass', skin = store.get('deck.skin', 'graphite');
+  document.documentElement.dataset.look = v;
+  document.documentElement.dataset.skin = v === 'paper' && SKIN[skin] ? skin : 'graphite';
+}
+const applySkin0 = applySkin;
+window.applySkin = function () { applySkin0(); applyLook(); };
 applyLook();
 const DST = { go: ['在动', 'Moving'], you: ['停在你这', 'Waits on you'], done: ['刚做完', 'Just done'], idle: ['停着', 'Still'], idea: ['想法', 'Idea'] };
 const DSTAGE = { idea: ['没开始', 'Not begun'], wait: ['等着', 'Waiting'], doing: ['在做', 'Under way'], done: ['做完，没发', 'Done, not released'], out: ['已发布', 'Released'] };
@@ -532,7 +540,8 @@ window.drawSettings = function () {
   const skin = document.querySelector('#settingsBody .skin-pick, .modal .skin-pick');
   if (!skin || document.querySelector('.dk-look-opt')) return;
   const cur = store.get('deck.look', 'glass'), first = store.get('deck.first', 'desk');
-  skin.closest('.opt').insertAdjacentHTML('beforebegin', `<div class="opt dk-look-opt"><div><h4>${tt('桌面的外观', 'The desk’s look')}</h4><p>${tt('同一套布局的三种样子。只换颜色、圆角和阴影。', 'Three looks of one layout: only colours, corners and shadows change.')}</p></div>
+  skin.closest('.opt').hidden = cur !== 'paper';  // (the pages' own colours are paper's: the other looks bring theirs)
+  skin.closest('.opt').insertAdjacentHTML('beforebegin', `<div class="opt dk-look-opt"><div><h4>${tt('外观', 'Look')}</h4><p>${tt('同一套布局的三种样子，桌面和会话页面都跟着变。只换颜色、圆角和阴影。', 'Three looks of one layout, for the desk and the session pages alike: only colours, corners and shadows change.')}</p></div>
       <div class="dk-looks">${Object.entries(DLOOK).map(([k, l]) => `<button type="button" class="wsc-card${cur === k ? ' on' : ''}" data-dk-look="${k}" aria-pressed="${cur === k}"><span class="dk-look-prev" data-look="${k}"><i></i><i></i><i></i></span><b>${tt(...l)}</b><small>${tt(...DLOOK_SAY[k])}</small></button>`).join('')}</div></div>
     <div class="opt dk-look-opt"><div><h4>${tt('打开时先看什么', 'What comes first')}</h4><p>${tt('桌面按事来看；会话是里面，每条会话和它的终端。', 'The desk shows the matters; sessions are the inside, each with its terminal.')}</p></div>
       <div class="seg">${[['desk', tt('桌面', 'The desk')], ['sessions', tt('会话', 'Sessions')]].map(([k, l]) => `<button type="button" data-dk-first="${k}" class="${first === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>`);

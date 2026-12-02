@@ -198,7 +198,7 @@ Sessions come and go; what you think in is the matters they are for. Opened with
 
 Where a word goes is counted, not guessed: the repository whose files its turn's steps touched most; else where the word before it went; else the repository the session was opened in or went on to work in. A matter's way is counted too: the tasks kept for its repository, its tags, and the commits since the last tag. **Back** shows the whole organisation, fifteen concepts and nine ties with what is in each now, and says of each tie whether it is counted or a model's reading. See [Matters in the operations guide](docs/operations.md#matters).
 
-The session pages are one click away (**Sessions** in the bar), and stay as they were. The desk has three looks, chosen in Settings → Display: glass (the default), paper, blocks; and there you can also have Sturnus open on the sessions instead. A phone keeps the pages it has.
+The session pages are one click away (**Sessions** in the bar), and stay as they were. There are three looks, chosen in Settings → Display, for the desk and the session pages alike: glass (the default), paper (the look the session pages always had, with its own choice of colours), blocks; and there you can also have Sturnus open on the sessions instead. A phone keeps the pages it has.
 
 ## Tasks that outlast the sessions
 

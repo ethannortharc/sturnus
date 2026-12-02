@@ -1396,6 +1396,28 @@ class Accounts(unittest.TestCase):
         self.assertEqual(S.conv_meta(cx, 'codex'), {'model': 'gpt-6.2-sol', 'effort': 'high', 'ver': '0.169.1'})
         self.assertEqual(S.conv_meta(f'{self.d}/none.jsonl', 'codex'), {})
 
+    def test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one(self):
+        home, now = tempfile.mkdtemp(prefix='sturnus-lim-'), time.time()
+        def tell(pct, resets, who, age):  # (one session's status line, told this at its last answer, AGE seconds ago)
+            path = f'{home}/{who}.jsonl'
+            with open(path, 'a'):
+                os.utime(path, (now - age, now - age))
+            told = {'rate_limits': {'seven_day': {'used_percentage': pct, 'resets_at': resets}}, 'transcript_path': path, 'version': '2.1.332', 'model': {'display_name': 'M'}}
+            r = subprocess.run([sys.executable, os.path.join(HERE, 'amail'), 'statusline', ''], input=json.dumps(told), capture_output=True, text=True, timeout=20,
+                               env={**os.environ, 'AMAIL_HOME': home, 'CLAUDE_CONFIG_DIR': ''})
+            self.assertEqual((r.returncode, r.stdout.strip()), (0, f'M · 7d {pct}%'))  # (its own line says what it was told, as before)
+            with open(f'{home}/limits/claude-default.json') as f:
+                return json.load(f)['windows']['seven_day']['used_percentage']
+        week = now + 3 * 86400
+        self.assertEqual([tell(21, week, 'busy', 5), tell(3, week, 'idle-a', 40000), tell(15, week, 'idle-b', 9000)], [21, 21, 21])  # (all three redraw; two were told long ago)
+        self.assertEqual(tell(22, week, 'idle-b', 9000), 22)  # (a higher figure in the same window is the truer one, whoever has it)
+        self.assertEqual(tell(20, week, 'busy', 0), 20)  # (a lower one only from the session heard from most lately)
+        self.assertEqual(tell(90, now - 60, 'idle-a', 40000), 20)  # (a window whose time has come)
+        self.assertEqual(tell(2, week + 7 * 86400, 'busy', 0), 2)  # (a new window begins low)
+        self.assertEqual(tell(60, week, 'idle-a', 40000), 2)  # (… and the window before it is an idle session's memory)
+        lim, at = S.claude_limits(now=now)  # (the deck reads the same file, by its own mailbox: here another one)
+        self.assertEqual(S.A.get(f'{home}/limits/claude-default.json')['windows']['seven_day']['resets_at'], week + 7 * 86400)
+
     def test_the_accounts_as_the_page_is_given_them(self):
         conf = self.conf('z', {'emailAddress': 'z@example.com', 'displayName': 'Zed', 'planDisplayName': 'Max'},
                          settings={'statusLine': {'type': 'command', 'command': 'python3 ~/.claude/statusline.py'}})

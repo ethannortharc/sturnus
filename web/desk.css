@@ -80,6 +80,46 @@
   --dk-track: #33353a; --dk-on: #3e4759; --dk-key: #aac7ff; --dk-on-key: #0a305f; --dk-key-shade: none;
 }
 
+/* ---------- the session pages in the same look ----------
+   Paper is what they always were. Glass and blocks set the frame's own colours (style.css), so every page inside
+   follows: the field behind, the sheet, the panels, the key colour, the corners. Not on a phone. */
+html[data-look="glass"]:not(.phone) {
+  --chrome: #dfe4ec; --canvas: rgba(250, 251, 253, .9); --panel: #ffffff; --panel-2: #f3f5f9; --sunk: #e8ecf2;
+  --ink: #16181d; --ink-2: #33384a; --muted: #4b5060; --faint: #8b91a1;
+  --hair: rgba(20, 30, 50, .1); --hair-2: rgba(20, 30, 50, .06);
+  --sheet-edge: rgba(255, 255, 255, .9); --sheet-shadow: inset 0 1px 0 #fff, 0 22px 50px -26px rgba(40, 50, 80, .34);
+  --accent: #2f6fed; --accent-soft: rgba(47, 111, 237, .1); --accent-ink: #ffffff;
+  --shadow-1: 0 1px 2px rgba(40, 50, 80, .08), 0 8px 20px -14px rgba(40, 50, 80, .4);
+  --r-card: 16px; --r-ctl: 12px;
+}
+html[data-look="glass"][data-theme="dark"]:not(.phone) {
+  --chrome: #0e111a; --canvas: rgba(23, 26, 38, .86); --panel: #1b1f2c; --panel-2: #212635; --sunk: #141722;
+  --ink: #eef0f6; --ink-2: #c9cedb; --muted: #a6acbb; --faint: #6f768a;
+  --hair: rgba(255, 255, 255, .09); --hair-2: rgba(255, 255, 255, .05);
+  --sheet-edge: rgba(255, 255, 255, .1); --sheet-shadow: inset 0 1px 0 rgba(255, 255, 255, .06), 0 22px 50px -26px rgba(0, 0, 0, .8);
+  --accent: #4d84f5; --accent-soft: rgba(77, 132, 245, .16); --accent-ink: #ffffff;
+  --shadow-1: 0 8px 20px -14px rgba(0, 0, 0, .7);
+}
+html[data-look="glass"]:not(.phone) body, html[data-look="glass"]:not(.phone) .app { background: var(--dk-field); background-attachment: fixed; }
+html[data-look="glass"]:not(.phone) .view { border-radius: var(--dk-r-panel); -webkit-backdrop-filter: var(--dk-blur); backdrop-filter: var(--dk-blur); }
+html[data-look="glass"]:not(.phone) .ks-new { background: var(--accent); color: var(--accent-ink) !important; box-shadow: var(--dk-key-shade); }
+html[data-look="block"]:not(.phone) {
+  --chrome: #f9f9ff; --canvas: #f3f3fa; --panel: #ffffff; --panel-2: #eceef5; --sunk: #e2e4ec;
+  --ink: #191c20; --ink-2: #33373d; --muted: #43474e; --faint: #74777f;
+  --hair: #dfe0e8; --hair-2: #e9eaf1;
+  --sheet-edge: transparent; --sheet-shadow: none;
+  --accent: #415f91; --accent-soft: #d6e3ff; --accent-ink: #ffffff;
+  --shadow-1: none; --r-card: 16px; --r-ctl: 20px;
+}
+html[data-look="block"][data-theme="dark"]:not(.phone) {
+  --chrome: #111318; --canvas: #1d2024; --panel: #282a2f; --panel-2: #33353a; --sunk: #191c20;
+  --ink: #e2e2e9; --ink-2: #c8cad3; --muted: #c4c6d0; --faint: #8e9099;
+  --hair: #33363c; --hair-2: #2a2d32;
+  --accent: #aac7ff; --accent-soft: #284777; --accent-ink: #0a305f;
+}
+html[data-look="block"]:not(.phone) .view { border-radius: var(--dk-r-panel); }
+html[data-look="block"]:not(.phone) .ks-new { background: var(--accent); color: var(--accent-ink) !important; box-shadow: none; }
+
 /* ---------- the frame ---------- */
 html.dk-on body, html.dk-on .app { background: var(--dk-field); background-attachment: fixed; }
 html.dk-on:not(.phone) .app, html.dk-on:not(.phone) .app.side-off { grid-template-columns: minmax(0, 1fr); }

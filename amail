@@ -80,7 +80,26 @@ def statusline(argv):
                 old = {}
             # (a window this session has not heard of yet stays, until it starts anew)
             win = {k: w for k, w in (old.get('windows') or {}).items() if isinstance(w, dict) and (w.get('resets_at') or 0) > now}
-            win.update(got)
+            # (every session writes here what its own status line was last told, and one that has been idle was told
+            # long ago: its figure is older, so lower, than what a session at work knows. Within one window the figure
+            # only goes up, so a lower one is taken only from a session heard from more lately than the one that gave
+            # what is noted (by when its conversation was last written); and a window that began before the noted one,
+            # or whose time has come, is an idle session's memory)
+            try:
+                heard = os.path.getmtime(d['transcript_path']) if isinstance(d.get('transcript_path'), str) else 0.0
+            except OSError:
+                heard = 0.0
+            for k, w in got.items():
+                o = win.get(k) if isinstance(win.get(k), dict) else None
+                if w['resets_at'] and w['resets_at'] <= now:
+                    continue
+                if o and w['resets_at'] and (o.get('resets_at') or 0) > w['resets_at'] + 120:
+                    continue
+                same = bool(o) and (not w['resets_at'] or abs((o.get('resets_at') or 0) - w['resets_at']) <= 120)
+                was = float(o.get('heard') or 0) if same else 0.0
+                if same and w['used_percentage'] < float(o.get('used_percentage') or 0) and heard <= was:
+                    continue
+                win[k] = {**w, 'heard': max(heard, was)}
             if win != old.get('windows') or now - (old.get('at') or 0) >= 20 or d.get('version') != old.get('version'):
                 os.makedirs(os.path.dirname(f), exist_ok=True)
                 tmp = f'{f}.{os.getpid()}.tmp'

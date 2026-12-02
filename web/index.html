@@ -14,7 +14,7 @@
 <script>
   try { const t = JSON.parse(localStorage.getItem('deck.theme') || '"auto"'); document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t } catch {}
   try { document.documentElement.dataset.skin = JSON.parse(localStorage.getItem('deck.skin') || '"graphite"') } catch {}
-  try { document.documentElement.dataset.look = JSON.parse(localStorage.getItem('deck.look') || '"glass"') } catch {}
+  try { const l = JSON.parse(localStorage.getItem('deck.look') || '"glass"'); document.documentElement.dataset.look = l; if (l !== 'paper') document.documentElement.dataset.skin = 'graphite' } catch {}
 </script>
 </head>
 <body>
