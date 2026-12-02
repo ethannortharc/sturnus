@@ -1,0 +1,709 @@
+"""What the work is organised by (matters.py): which repository a path is in, where each word of the person went and
+why, the matters and how they stand, a matter's way by stage, and the threads that can be pulled from each.
+
+    python3 -m unittest tests.test_matters
+
+Everything runs on a temporary folder: a record of its own, and small git repositories made here."""
+import importlib.machinery
+import importlib.util
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = os.path.realpath(tempfile.mkdtemp(prefix='sturnus-matters-'))
+
+
+def load(name):
+    loader = importlib.machinery.SourceFileLoader(name.split('.')[0], os.path.join(HERE, name))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+K, M = load('kept.py'), load('matters.py')
+N = [0]
+
+
+def git(cwd, *a):
+    return subprocess.run(['git', '-C', cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', *a],
+                          check=True, capture_output=True, text=True, env={**os.environ, 'GIT_COMMITTER_DATE': os.environ.get('T_DATE', ''), 'GIT_AUTHOR_DATE': os.environ.get('T_DATE', '')} if os.environ.get('T_DATE') else None).stdout.strip()
+
+
+def repo(path, commits=1):
+    os.makedirs(path)
+    subprocess.run(['git', 'init', '-q', '-b', 'main', path], check=True)
+    for i in range(commits):
+        with open(f'{path}/f{i}.txt', 'w') as f:
+            f.write(str(i))
+        git(path, 'add', '-A')
+        git(path, 'commit', '-q', '-m', f'change {i}')
+    return path
+
+
+class Home:
+    """A home folder of its own with a workspace of two repositories, a record, and the matters over it. The module's
+    notion of a temporary folder is set aside for it: the tests themselves live in one."""
+
+    def __init__(self, repos=('app', 'lib')):
+        N[0] += 1
+        self.home = f'{TMP}/h{N[0]}'
+        self.ws = f'{self.home}/Projects/garden/workspace'
+        os.makedirs(self.ws)
+        self.repos = {r: repo(f'{self.ws}/{r}') for r in repos}
+        self.book = K.Book(f'{self.home}/sessions.db')
+        self.space = self.book.space_add('garden', [self.ws])
+        self.roots = M.Roots(self.home)
+        self.m = M.Matters(self.book, roots=self.roots)
+        M.WALK_REST = 0  # (every look goes through what changed: a test does not wait)
+        self.n = {}
+
+    def session(self, title='', folder=None, at=1000.0):
+        return self.book.add(title, folder or self.ws, 'claude', at=at)
+
+    def say(self, kid, who, text, at):
+        self.book.say(kid, 1, f'{self.home}/{kid}.jsonl', 0, [{'who': who, 'text': text, 'at': at}])
+
+    def went(self, kid):
+        with self.book.read() as c:
+            names = {r['id']: (r['title'] or r['kind']) for r in c.execute('SELECT * FROM matters')}
+            return [(names.get(r['matter'], r['matter']), r['how']) for r in c.execute('SELECT matter, how FROM went WHERE kept = ? ORDER BY seg, n', (kid,))]
+
+    def mid(self, name):
+        return self.m.mid('repo', self.repos[name])
+
+
+class Temp:
+    """While this is open the tests' own folder does not count as a temporary one."""
+
+    def __enter__(self):
+        self.was, M.TEMP = M.TEMP, ('/nowhere-tmp/',)
+
+    def __exit__(self, *a):
+        M.TEMP = self.was
+
+
+class Where(unittest.TestCase):
+    def setUp(self):
+        self.t = Temp()
+        self.t.__enter__()
+        self.h = Home()
+
+    def tearDown(self):
+        self.t.__exit__()
+
+    def test_a_path_leads_to_the_repository_it_is_in(self):
+        r, app = self.h.roots, self.h.repos['app']
+        self.assertEqual(r.of(f'{app}/src/deep/file.py'), app)  # (a file that is not there: the walk goes up from it)
+        self.assertEqual(r.of(app), app)
+        self.assertIsNone(r.of(f'{self.h.ws}/notes.txt'))  # (the workspace's own folder is no repository)
+        self.assertEqual(r.in_text(f'Bash(cd {app} && ls; cat {self.h.repos["lib"]}/a.py)'), [app, self.h.repos['lib']])
+        self.assertEqual(r.in_text('Read(~/Projects/garden/workspace/app/x.py)'), [app])
+
+    def test_a_worktree_leads_to_the_checkout_it_belongs_to(self):
+        app = self.h.repos['app']
+        git(app, 'worktree', 'add', '-q', f'{app}/.claude/worktrees/topic', '-b', 'topic')
+        self.assertEqual(self.h.roots.of(f'{app}/.claude/worktrees/topic/f0.txt'), app)
+        self.assertEqual(self.h.roots.of(f'{app}/.claude/worktrees/gone/f0.txt'), app)  # (one removed since: still inside the checkout)
+
+    def test_a_git_file_that_names_no_checkout_is_not_believed_and_nothing_is_waited_for(self):
+        h = self.h
+        odd = f'{h.ws}/odd'
+        os.makedirs(odd)
+        os.mkfifo(f'{h.home}/pipe')
+        with open(f'{odd}/.git', 'w') as f:
+            f.write(f'gitdir: {h.home}/pipe/.git/worktrees/x\n')  # (it names a pipe: opening that would wait for ever)
+        done = []
+        t = threading.Thread(target=lambda: done.append((h.roots.of(f'{odd}/a.py'), M.Roots.true(f'{h.home}/pipe'))), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertEqual(done, [(odd, f'{h.home}/pipe')])
+        with open(f'{odd}/.git', 'w') as f:
+            f.write(f'gitdir: {h.repos["lib"]}/src/.git\n')  # (it names a folder that is no checkout)
+        self.assertEqual(M.Roots(h.home).of(f'{odd}/a.py'), odd)
+
+    def test_a_git_file_left_behind_or_copied_claims_no_other_repository(self):
+        h, lib = self.h, self.h.repos['lib']
+        git(lib, 'worktree', 'add', '-q', f'{h.ws}/lib-topic', '-b', 'topic')
+        self.assertEqual(h.roots.of(f'{h.ws}/lib-topic/a.py'), lib)  # (a worktree as git made it)
+        copy = f'{h.ws}/copy'
+        os.makedirs(copy)
+        shutil.copy(f'{h.ws}/lib-topic/.git', f'{copy}/.git')  # (the same file in another folder: the worktree's own record names the first)
+        self.assertEqual(M.Roots(h.home).of(f'{copy}/a.py'), copy)
+        shutil.rmtree(f'{lib}/.git/worktrees/lib-topic')  # (the worktree's record is gone: its file names nothing any more)
+        self.assertEqual(M.Roots(h.home).of(f'{h.ws}/lib-topic/a.py'), f'{h.ws}/lib-topic')
+
+    def test_a_repository_inside_another_s_tree_is_the_outer_one_s(self):
+        inner = repo(f'{self.h.repos["app"]}/data/jobs/j1/product')
+        self.assertEqual(self.h.roots.of(f'{inner}/src/main.rs'), self.h.repos['app'])
+
+    def test_a_workspace_that_is_a_repository_itself_does_not_take_its_projects(self):
+        subprocess.run(['git', 'init', '-q', self.h.ws], check=True)
+        r = M.Roots(self.h.home, [self.h.ws])
+        self.assertEqual(r.of(f'{self.h.repos["app"]}/x'), self.h.repos['app'])
+        self.assertEqual(M.Roots(self.h.home).of(f'{self.h.repos["app"]}/x'), self.h.ws)  # (no workspace there: the outer repository)
+
+    def test_what_is_no_project_of_the_person(self):
+        r = self.h.roots
+        hidden = repo(f'{self.h.home}/.local/share/tool/src')
+        self.assertIsNone(r.of(f'{hidden}/x.py'))  # (under a dot folder of the home: an agent's own, an installed copy)
+        subprocess.run(['git', 'init', '-q', self.h.home], check=True)
+        self.assertIsNone(M.Roots(self.h.home).of(f'{self.h.home}/notes.txt'))  # (the home folder itself)
+        out = repo(f'{TMP}/outside{N[0]}/proj')
+        self.assertIsNone(r.of(f'{out}/x'))  # (outside the home folder, in no workspace)
+        self.assertEqual(M.Roots(self.h.home, [os.path.dirname(out)]).of(f'{out}/x'), out)  # (… unless a workspace is there)
+        self.t.__exit__()
+        self.assertIsNone(M.Roots(self.h.home).of(f'{self.h.repos["app"]}/x'))  # (a temporary folder, as the tests' own is)
+        self.t.__enter__()
+
+
+class Went(unittest.TestCase):
+    def setUp(self):
+        self.t = Temp()
+        self.t.__enter__()
+        self.h = Home()
+
+    def tearDown(self):
+        self.t.__exit__()
+
+    def test_a_word_goes_where_its_turn_worked(self):
+        h, app, lib = self.h, self.h.repos['app'], self.h.repos['lib']
+        k = h.session('one long session')
+        h.say(k, 'user', 'think about it first', 10)          # (no step yet: the first repository the session goes on to)
+        h.say(k, 'assistant', 'thinking', 11)
+        h.say(k, 'user', 'now change the parser', 20)
+        h.say(k, 'tool', f'Read({app}/parser.py)', 21)
+        h.say(k, 'tool', f'Bash(cd {app} && make test)', 22)
+        h.say(k, 'tool', f'Read({lib}/util.py)', 23)
+        h.say(k, 'assistant', 'done', 24)
+        h.say(k, 'user', 'and what did that change', 30)       # (no step: it follows the word before it)
+        h.say(k, 'assistant', 'this', 31)
+        h.say(k, 'user', 'fix the helper too', 40)
+        h.say(k, 'tool', f'Edit({lib}/util.py)', 41)
+        self.assertEqual(h.m.index(), 1)
+        self.assertEqual(h.went(k), [('app', 'lead'), ('app', 'steps'), ('app', 'carry'), ('lib', 'steps')])
+        with h.book.read() as c:
+            self.assertEqual(json.loads(c.execute("SELECT why FROM went WHERE kept = ? AND n = 3", (k,)).fetchone()['why']), {'app': 2, 'lib': 1})
+        self.assertEqual(h.m.index(), 0)  # (nothing new said: nothing gone through again)
+
+    def test_a_session_opened_in_a_repository_and_one_that_touches_none(self):
+        h = self.h
+        a = h.session('in the app', folder=h.repos['app'])
+        h.say(a, 'user', 'what is this project', 10)
+        b = h.session('a purchase compared', folder=h.home)
+        h.say(b, 'user', 'which projector is better', 20)
+        h.say(b, 'tool', 'WebSearch()', 21)
+        h.m.index()
+        self.assertEqual(h.went(a), [('app', 'home')])
+        self.assertEqual(h.went(b), [('talk', 'talk')])
+        g = h.m.gather()
+        talk = next(m for m in g['rows'].values() if m['kind'] == 'talk')
+        self.assertEqual((talk['title'], talk['key'], g['of'][b]), ('a purchase compared', b, talk['id']))  # (named after its session, as long as nobody names it)
+
+    def test_the_person_s_own_placing_stands_and_what_followed_follows(self):
+        h, app, lib = self.h, self.h.repos['app'], self.h.repos['lib']
+        k = h.session()
+        h.say(k, 'user', 'look at the app', 10)
+        h.say(k, 'tool', f'Read({app}/a.py)', 11)
+        h.say(k, 'user', 'this is really about the library', 20)
+        h.say(k, 'user', 'go on', 30)
+        h.say(k, 'user', 'back to the app', 40)
+        h.say(k, 'tool', f'Read({app}/b.py)', 41)
+        h.m.index()
+        h.say(k, 'user', 'x', 5)  # (lib needs to be a matter before a word can be put there)
+        h.say(k, 'tool', f'Read({lib}/c.py)', 6)
+        h.m.index(force=True)
+        self.assertTrue(h.m.move(k, 1, 3, h.mid('lib')))
+        self.assertEqual(h.went(k)[:4], [('app', 'steps'), ('lib', 'said'), ('lib', 'carry'), ('app', 'steps')])
+        h.say(k, 'tool', f'Read({app}/d.py)', 42)
+        h.m.index(force=True)
+        self.assertEqual(h.went(k)[1], ('lib', 'said'))  # (gone through again: still where they put it)
+        self.assertTrue(h.m.move(k, 1, 3, ''))  # (taken back: what counting says)
+        self.assertEqual(h.went(k)[1], ('app', 'carry'))
+        self.assertFalse(h.m.move(k, 1, 2, h.mid('lib')))  # (a step is no word of theirs)
+        self.assertFalse(h.m.move(k, 1, 3, 'm-none'))
+
+    def test_a_placing_taken_back_while_the_words_are_gone_through_is_not_written_back(self):
+        h, app, lib = self.h, self.h.repos['app'], self.h.repos['lib']
+        k = h.session()
+        for who, text, at in (('user', 'the library first', 5), ('tool', f'Read({lib}/c.py)', 6), ('user', 'look at the app', 10), ('tool', f'Read({app}/a.py)', 11),
+                              ('user', 'this is really about the library', 20), ('user', 'go on', 30)):
+            h.say(k, who, text, at)
+        h.m.index()
+        self.assertTrue(h.m.move(k, 1, 5, h.mid('lib')))
+        self.assertEqual(h.went(k), [('lib', 'steps'), ('app', 'steps'), ('lib', 'said'), ('lib', 'carry')])
+        trace, started, go = h.m._trace, threading.Event(), threading.Event()
+        def slow(kept):  # (a going-through that has read the placing, and is then held up)
+            out = trace(kept)
+            started.set()
+            go.wait(5)
+            return out
+        h.m._trace = slow
+        t1 = threading.Thread(target=lambda: h.m.index(force=True), daemon=True)
+        t1.start()
+        self.assertTrue(started.wait(5))
+        h.m._trace = trace
+        t2 = threading.Thread(target=lambda: h.m.move(k, 1, 5, ''), daemon=True)  # (the person takes it back meanwhile)
+        t2.start()
+        time.sleep(.2)
+        go.set()
+        t1.join(5), t2.join(5)
+        self.assertEqual(h.went(k), [('lib', 'steps'), ('app', 'steps'), ('app', 'carry'), ('app', 'carry')])
+        h.m.index()
+        self.assertEqual(h.went(k)[2:], [('app', 'carry'), ('app', 'carry')])
+
+    def test_nothing_of_the_record_is_held_while_the_paths_are_worked_out(self):
+        h = self.h
+        k = h.session()
+        h.say(k, 'user', f'look at {h.repos["app"]}/a.py', 10)
+        h.say(k, 'tool', f'Read({h.repos["app"]}/a.py)', 11)
+        in_text, wrote = h.roots.in_text, []
+        def writing(text, folder=''):  # (the deck writes to the same file meanwhile: it must not have to wait)
+            if not wrote:
+                c = sqlite3.connect(h.book.path, timeout=.3, isolation_level=None)
+                try:
+                    c.execute('BEGIN IMMEDIATE')
+                    c.execute("INSERT INTO meta (key, value) VALUES ('probe', '1')")
+                    c.execute('COMMIT')
+                    wrote.append(True)
+                except sqlite3.OperationalError as e:
+                    wrote.append(str(e))
+                finally:
+                    c.close()
+            return in_text(text, folder)
+        h.roots.in_text = writing
+        h.m.index()
+        self.assertEqual(wrote, [True])
+        self.assertEqual(h.went(k), [('app', 'steps')])
+
+    def test_a_placing_stays_with_its_word_when_the_conversation_is_read_again_from_further_back(self):
+        h, app, lib = self.h, self.h.repos['app'], self.h.repos['lib']
+        other = h.session('the library')
+        h.say(other, 'user', 'tidy', 1)
+        h.say(other, 'tool', f'Read({lib}/c.py)', 2)
+        k = h.session()
+        tail = [{'who': 'user', 'text': 'tidy the parser', 'at': 30}, {'who': 'tool', 'text': f'Read({app}/p.py)', 'at': 31},
+                {'who': 'user', 'text': 'this one is for the library', 'at': 40}, {'who': 'user', 'text': 'go on', 'at': 50}]
+        h.book.say(k, 1, f'{h.home}/{k}.jsonl', 0, tail)  # (a long conversation: only its end was copied at first)
+        h.m.index()
+        self.assertTrue(h.m.move(k, 1, 3, h.mid('lib')))
+        self.assertEqual(h.went(k), [('app', 'steps'), ('lib', 'said'), ('lib', 'carry')])
+        head = [{'who': 'user', 'text': 'first of all', 'at': 10}, {'who': 'assistant', 'text': 'yes', 'at': 11}, {'who': 'user', 'text': 'and then', 'at': 20}]
+        h.book.say(k, 1, f'{h.home}/{k}.jsonl', 0, head + tail, whole=True)  # (read again from its start: every number in it moves)
+        h.m.index()
+        self.assertEqual(h.went(k), [('app', 'lead'), ('app', 'carry'), ('app', 'steps'), ('lib', 'said'), ('lib', 'carry')])
+        self.assertEqual([w['text'] for w in h.m.words(matter=h.mid('lib')) if w['how'] == 'said'], ['this one is for the library'])
+        h.book.say(k, 1, f'{h.home}/{k}.jsonl', 0, head + tail[:2], whole=True)  # (and when the word itself is gone, its placing goes with it)
+        h.m.index()
+        self.assertEqual(h.went(k), [('app', 'lead'), ('app', 'carry'), ('app', 'steps')])
+
+    def test_before_words_are_sent_everything_said_is_gone_through(self):
+        h, app, lib = self.h, self.h.repos['app'], self.h.repos['lib']
+        k = h.session()
+        h.say(k, 'user', 'the app first', 10)
+        h.say(k, 'tool', f'Read({app}/a.py)', 11)
+        h.m.index()
+        try:
+            M.WALK_REST = 10 ** 6  # (a session just gone through rests a while)
+            h.say(k, 'user', 'now the library', 20)
+            h.say(k, 'tool', f'Edit({lib}/c.py)', 21)
+            self.assertEqual(h.m.gather()['of'][k], h.mid('app'))  # (a look does not hurry it: the session still counts for the app)
+            self.assertEqual(h.m.gather(fresh=True)['of'][k], h.m.mid('repo', lib))  # (words about to be sent do)
+        finally:
+            M.WALK_REST = 0
+
+    def test_steps_that_name_files_from_where_the_session_works(self):
+        h, app, lib = self.h, self.h.repos['app'], self.h.repos['lib']
+        k = h.session('in the app', folder=app)
+        h.say(k, 'user', 'change two files', 10)
+        h.say(k, 'tool', 'Edit(src/a.py)', 11)
+        h.say(k, 'tool', 'apply_patch(*** Begin Patch\n*** Update File: src/b.py\n@@)', 12)
+        h.say(k, 'tool', f'Read({lib}/x.py)', 13)
+        h.say(k, 'tool', 'Bash(make test)', 14)  # (a command names no file)
+        h.m.index()
+        self.assertEqual(h.went(k), [('app', 'steps')])
+        with h.book.read() as c:
+            self.assertEqual(json.loads(c.execute('SELECT why FROM went WHERE kept = ?', (k,)).fetchone()['why']), {'app': 2, 'lib': 1})
+
+    def test_a_word_with_no_time_of_its_own_takes_that_of_the_word_before(self):
+        h, app, now = self.h, self.h.repos['app'], time.time()
+        k = h.session('a cursor session', folder=app)
+        h.say(k, 'user', 'with a time', now - 100)
+        h.say(k, 'user', 'with none', None)
+        h.say(k, 'user', 'same second, first', now - 50)
+        h.say(k, 'user', 'same second, second', now - 50)
+        h.m.index()
+        self.assertEqual([w['text'] for w in h.m.words(since=now - 200)], ['same second, second', 'same second, first', 'with none', 'with a time'])
+        self.assertEqual(h.m.gather()['tally'][h.mid('app')]['last'], 'same second, second')
+
+    def test_a_trial_in_a_worktree_of_a_real_repository_works_on_no_matter(self):
+        h, app = self.h, self.h.repos['app']
+        k = h.session('the app', folder=app)
+        h.say(k, 'user', 'real work', 10)
+        git(app, 'worktree', 'add', '-q', f'{h.home}/scratch/wt', '-b', 'trial')
+        try:
+            M.TEMP = (f'{h.home}/scratch/',)
+            t = h.session('a trial', folder=f'{h.home}/scratch/wt')
+            h.say(t, 'user', 'reply with one word', 20)
+            quiet = h.session('a trial with nothing said', folder=f'{h.home}/scratch/wt')
+            h.m.index()
+            self.assertEqual(h.went(t), [('', 'none')])
+            g = h.m.gather()
+            self.assertEqual((g['of'].get(k), t in g['of'], quiet in g['of']), (h.mid('app'), False, False))
+            self.assertEqual([s['title'] for s in h.m.view(h.mid('app'), {}, [])['sessions']], ['the app'])  # (so words for the app can never reach a trial)
+        finally:
+            M.TEMP = ('/nowhere-tmp/',)
+
+    def test_a_trial_s_words_lead_nowhere_and_a_dropped_session_leaves_nothing(self):
+        h = self.h
+        self.t.__exit__()
+        k = h.session('a trial', folder=h.ws)  # (the tests' own folder is a temporary one again)
+        h.say(k, 'user', 'reply with one word', 10)
+        h.m.index()
+        self.assertEqual(h.went(k), [('', 'none')])
+        self.assertEqual(h.m.gather()['of'], {})
+        self.t.__enter__()
+        h.book.set(k, archived=time.time())
+        h.book.drop(k)
+        h.m.index()
+        self.assertEqual(h.went(k), [])
+
+
+class Desk(unittest.TestCase):
+    def setUp(self):
+        self.t = Temp()
+        self.t.__enter__()
+        self.h = h = Home()
+        self.now = time.time()
+        self.a = h.session('the app, at work', at=self.now - 3000)
+        h.say(self.a, 'user', 'ship the parser', self.now - 600)
+        h.say(self.a, 'tool', f'Edit({h.repos["app"]}/parser.py)', self.now - 590)
+        h.say(self.a, 'assistant', 'shipped', self.now - 580)
+        h.say(self.a, 'user', 'and the docs', self.now - 300)
+        self.b = h.session('the library', at=self.now - 9 * 86400)
+        h.say(self.b, 'user', 'tidy the library', self.now - 9 * 86400)
+        h.say(self.b, 'tool', f'Edit({h.repos["lib"]}/util.py)', self.now - 9 * 86400 + 5)
+        h.say(self.b, 'assistant', 'tidied', self.now - 9 * 86400 + 9)
+
+    def tearDown(self):
+        self.t.__exit__()
+
+    def test_every_matter_at_its_place_with_how_it_stands(self):
+        h = self.h
+        live = {self.a: {'st': 'working', 'line': 'writing the docs', 'at': self.now - 5}, self.b: {'st': 'stopped', 'at': self.now - 9 * 86400}}
+        d = h.m.desk(live, [], self.now)
+        cards = {c['title']: c for c in d['cards']}
+        self.assertEqual([c['title'] for c in d['cards']], ['lib', 'app'])  # (in the order they began; it does not change with what moves)
+        self.assertEqual((cards['app']['st'], cards['app']['active'], cards['app']['text'], cards['app']['words'], cards['app']['space']), ('go', True, 'writing the docs', 2, h.space))
+        self.assertEqual((cards['lib']['st'], cards['lib']['active']), ('idle', False))  # (nothing for more than a week: folded away)
+        for st, want in (('prompt', 'you'), ('unseen', 'done'), ('idle', 'idle')):
+            self.assertEqual({c['title']: c for c in h.m.desk({self.a: {'st': st, 'at': self.now}}, [], self.now)['cards']}['app']['st'], want)
+        d = h.m.desk({self.b: {'st': 'prompt', 'ask': 'Bash: rm -rf build', 'at': self.now}, self.a: {'st': 'unseen', 'replied': self.now - 60, 'line': 'docs done'}}, [], self.now)
+        self.assertEqual([(x['title'], x['ask'], x['matter']) for x in d['asks']], [('the library', 'Bash: rm -rf build', h.mid('lib'))])
+        self.assertEqual([(x['title'], x['line']) for x in d['fresh']], [('the app, at work', 'docs done')])
+        self.assertAlmostEqual(d['spoke'], self.now - 300, delta=1)
+
+    def test_today_s_words_each_with_what_became_of_it(self):
+        h = self.h
+        d = h.m.desk({self.a: {'st': 'working', 'at': self.now}}, [], self.now)
+        self.assertEqual([(w['text'], w['st'], w['how'], w['steps']) for w in d['today']], [('and the docs', 'go', 'carry', 0), ('ship the parser', 'done', 'steps', 1)])
+        self.assertEqual(d['today'][0]['session'], 'the app, at work')
+        d = h.m.desk({self.a: {'st': 'stopped'}}, [], self.now)
+        self.assertEqual(d['today'][0]['st'], 'none')  # (nothing came, and nothing is working on it)
+        h.say(self.a, 'user', 'also the changelog', self.now - 200)
+        h.say(self.a, 'assistant', 'both done', self.now - 100)
+        d = h.m.desk({}, [], self.now)
+        self.assertEqual([w['st'] for w in d['today']], ['done', 'with', 'done'])  # (said before an answer came: taken with the next)
+
+    def test_work_that_began_and_was_broken_off_is_not_done(self):
+        h = self.h
+        k = h.session('broken off', at=self.now - 500)
+        h.say(k, 'user', 'read the file and tell me', self.now - 400)
+        h.say(k, 'assistant', 'I will read it first', self.now - 399)
+        h.say(k, 'tool', f'Read({h.repos["app"]}/a.py)', self.now - 398)  # (and then it was stopped: no answer ended the turn)
+        st = lambda live: {w['text']: w['st'] for w in h.m.desk(live, [], self.now)['today']}['read the file and tell me']
+        self.assertEqual((st({k: {'st': 'working'}}), st({k: {'st': 'stopped'}})), ('go', 'cut'))
+        h.say(k, 'user', 'never mind', self.now - 300)
+        h.say(k, 'assistant', 'all right', self.now - 299)
+        today = {w['text']: w['st'] for w in h.m.desk({}, [], self.now)['today']}
+        self.assertEqual((today['read the file and tell me'], today['never mind']), ('cut', 'done'))
+
+    def test_a_day_begins_at_four_by_the_clock_on_the_wall_also_when_the_clocks_change(self):
+        was = os.environ.get('TZ')
+        try:
+            os.environ['TZ'] = 'America/Los_Angeles'
+            time.tzset()
+            at = lambda *a: time.mktime((*a, 0, 0, 0, -1))
+            self.assertEqual(M.day_start(at(2026, 3, 8, 4, 30)), at(2026, 3, 8, 4, 0))    # (the clocks went forward that night)
+            self.assertEqual(M.day_start(at(2026, 3, 8, 1, 30)), at(2026, 3, 7, 4, 0))
+            self.assertEqual(M.day_start(at(2026, 11, 1, 3, 30)), at(2026, 10, 31, 4, 0))  # (… and back that night)
+            self.assertEqual(M.day_start(at(2026, 11, 1, 4, 0)), at(2026, 11, 1, 4, 0))
+            self.assertEqual(M.day_start(at(2026, 6, 15, 23, 59)), at(2026, 6, 15, 4, 0))
+        finally:
+            os.environ.pop('TZ', None) if was is None else os.environ.__setitem__('TZ', was)
+            time.tzset()
+
+    def test_what_was_decided_without_the_person_since_yesterday(self):
+        h = self.h
+        scope = h.m.key_of(h.repos['app'])
+        tasks = [{'id': 't-1', 'scope': scope, 'title': 'Parser', 'status': 'doing', 'sessions': [],
+                  'decisions': [{'what': 'keep the old flag', 'by': 'agent', 'at': self.now - 3600, 'topic': 'flags'}, {'what': 'ship on friday', 'by': 'user', 'at': self.now - 3000},
+                                {'what': 'an old one', 'by': 'agent', 'at': self.now - 3 * 86400}]},
+                 {'id': 't-2', 'scope': 'w-elsewhere', 'title': 'Other', 'status': 'todo', 'sessions': [], 'decisions': [{'what': 'use tabs', 'by': 'agent', 'at': self.now - 60}]}]
+        d = h.m.desk({}, tasks, self.now)
+        self.assertEqual([(x['what'], x['matter'], x['in']) for x in d['decided']], [('use tabs', '', 'Other'), ('keep the old flag', h.mid('app'), 'Parser')])
+
+    def test_an_idea_thrown_in_is_kept_with_the_matter_it_names(self):
+        h = self.h
+        h.m.index()
+        self.assertEqual(h.m.named('could APP get a dark mode?'), h.mid('app'))
+        self.assertIsNone(h.m.named('move it from app to lib'))  # (two named: none)
+        self.assertIsNone(h.m.named('an application of it'))  # (inside another word: not named)
+        i = h.m.idea_add('a home page of everything said', now=self.now - 50)
+        j = h.m.idea_add('app: dark mode', h.mid('app'), 'named', now=self.now - 40)
+        self.assertIsNone(h.m.idea_add('  '))
+        long = h.m.idea_add('x' * M.IDEA_MAX, now=self.now - 90)  # (as long as one may be: kept whole)
+        self.assertEqual(len(next(x for x in h.m.ideas() if x['id'] == long)['text']), M.IDEA_MAX)
+        with self.assertRaises(ValueError):
+            h.m.idea_add('x' * (M.IDEA_MAX + 1))  # (longer: refused whole, never cut)
+        self.assertTrue(h.m.idea_set(long, state='dropped'))
+        d = h.m.desk({}, [], self.now)
+        self.assertEqual([(w.get('idea'), w['st'], w['matter']) for w in d['today'][:2]], [(j, 'idea', h.mid('app')), (i, 'idea', '')])
+        self.assertEqual(d['ideas'], 2)
+        self.assertTrue(h.m.idea_set(i, state='used', used='became the desk'))
+        self.assertEqual([(x['id'], x['used']) for x in h.m.ideas(state='used')], [(i, 'became the desk')])
+        self.assertEqual([x['id'] for x in h.m.ideas()], [j])
+        self.assertFalse(h.m.idea_set('i-none', state='dropped'))
+
+    def test_renaming_putting_away_merging_and_moving(self):
+        h = self.h
+        h.m.index()
+        app, lib = h.mid('app'), h.mid('lib')
+        self.assertTrue(h.m.set(app, title='The App'))
+        self.assertTrue(h.m.set(lib, into=app))
+        self.assertFalse(h.m.set(app, into=lib))  # (not round in a ring)
+        self.assertFalse(h.m.set(app, into=app))  # (nor into itself)
+        self.assertFalse(h.m.set(app, title='Another name', hidden=True, into='m-none'))  # (asked three things, one of them not possible: none is done)
+        self.assertEqual([(c['title'], c['words']) for c in h.m.desk({}, [], self.now)['cards']], [('The App', 3)])
+        third = h.m.add('Third')
+        self.assertTrue(h.m.set(third, into=lib))  # (third → lib → app)
+        self.assertFalse(h.m.set(app, into=third))  # (… so app into third would close the ring, two steps round)
+        self.assertFalse(h.m.set(lib, into=lib))  # (one already merged away, into itself)
+        self.assertTrue(h.m.set(third, hidden=True))
+        self.assertTrue(h.m.set(third, into=''))
+        d = h.m.desk({}, [], self.now)
+        self.assertEqual([(c['title'], c['words'], c['sessions']) for c in d['cards']], [('The App', 3, 2)])  # (the library's words and session are the app's now)
+        self.assertEqual([m['title'] for m in h.m.view(app, {}, [])['merged']], ['lib'])
+        self.assertEqual(h.m.view(lib, {}, [])['id'], app)  # (its old address leads to where it went)
+        self.assertTrue(h.m.set(lib, into=''))
+        self.assertEqual([c['title'] for c in h.m.desk({}, [], self.now)['cards']], ['lib', 'The App'])
+        self.assertTrue(h.m.set(app, before=lib))
+        self.assertEqual([c['title'] for c in h.m.desk({}, [], self.now)['cards']], ['The App', 'lib'])
+        self.assertTrue(h.m.set(lib, before=app))
+        self.assertEqual([c['title'] for c in h.m.desk({}, [], self.now)['cards']], ['lib', 'The App'])
+        self.assertTrue(h.m.set(lib, hidden=True))
+        self.assertEqual([c['title'] for c in h.m.desk({}, [], self.now)['cards']], ['The App'])
+        own = h.m.add('Moving house')
+        self.assertEqual([(c['title'], c['kind'], c['active']) for c in h.m.desk({}, [], self.now)['cards']][-1], ('Moving house', 'hand', True))
+        self.assertIsNone(h.m.add(' '))
+        self.assertFalse(h.m.set('m-none', title='x'))
+        self.assertTrue(own.startswith('m-'))
+
+
+class Way(unittest.TestCase):
+    def setUp(self):
+        self.t = Temp()
+        self.t.__enter__()
+        self.h = h = Home(repos=('app',))
+        self.app, self.now = h.repos['app'], time.time()
+        os.environ['T_DATE'] = f'{int(self.now) - 5 * 86400} +0000'
+        git(self.app, 'tag', '-a', 'v1.0', '-m', 'Release 1.0')
+        os.environ['T_DATE'] = f'{int(self.now) - 86400} +0000'
+        for i in (7, 8):
+            with open(f'{self.app}/f{i}.txt', 'w') as f:
+                f.write('x')
+            git(self.app, 'add', '-A')
+            git(self.app, 'commit', '-q', '-m', f'after the release {i}')
+        del os.environ['T_DATE']
+        self.k = h.session('the app', at=self.now - 6 * 86400)
+        h.say(self.k, 'user', 'make the reports', self.now - 2 * 86400)
+        h.say(self.k, 'tool', f'Edit({self.app}/reports.py)', self.now - 2 * 86400 + 5)
+        h.say(self.k, 'assistant', 'made', self.now - 2 * 86400 + 9)
+        with h.book.tx() as c:
+            c.execute("UPDATE kept SET name = 'app-1' WHERE id = ?", (self.k,))
+        scope = h.m.key_of(self.app)
+        t = lambda i, status, **f: {'id': i, 'scope': scope, 'title': i, 'status': status, 'now': '', 'next': '', 'decisions': [], 'results': [], 'sessions': [], 'at': self.now, 'made': self.now - 3 * 86400, **f}
+        self.tasks = [t('later', 'backlog'), t('queued', 'todo'), t('asked', 'waiting', next='which colour'), t('at work', 'doing'),
+                      t('reports', 'done', closed=self.now - 86400, results=['reports.py'], sessions=[{'name': 'app-1'}],
+                        decisions=[{'what': 'a day begins at four', 'by': 'user', 'at': self.now - 2 * 86400, 'topic': 'days'}, {'what': 'sixty a day at most', 'by': 'agent', 'at': self.now - 86400}]),
+                      t('first cut', 'done', closed=self.now - 6 * 86400), t('given up', 'dropped'), {**t('elsewhere', 'doing'), 'scope': 'p-other'}]
+
+    def tearDown(self):
+        self.t.__exit__()
+        os.environ.pop('T_DATE', None)
+
+    def test_the_parts_stand_in_five_stages_by_counting(self):
+        h = self.h
+        h.m.index()
+        m = h.m.rows()[h.mid('app')]
+        parts, repo = h.m.parts(m, self.tasks, self.now)
+        by = {(p['title'] or p['kind']): p['stage'] for p in parts}
+        self.assertEqual(by, {'later': 'idea', 'queued': 'wait', 'asked': 'wait', 'at work': 'doing', 'reports': 'done', 'first cut': 'out', 'v1.0': 'out', 'ahead': 'done'})
+        ahead = next(p for p in parts if p['kind'] == 'ahead')
+        self.assertEqual((ahead['n'], ahead['since'], ahead['now']), (2, 'v1.0', 'after the release 8'))
+        card = h.m.desk({}, self.tasks, self.now)['cards'][0]
+        self.assertEqual((card['bar'], card['ships'], card['ahead']), ([['idea', 1], ['wait', 2], ['doing', 1], ['done', 2], ['out', 1]], True, 2))
+        git(self.app, 'tag', '-a', 'v1.1', '-m', 'Release 1.1')  # (released: what was done went out with it, the task closed before or after)
+        h.m.repo.cache.clear()
+        parts, repo = h.m.parts(m, self.tasks + [{**self.tasks[4], 'id': 'closed after', 'title': 'closed after', 'closed': self.now + 60}], self.now + 120)
+        by = {(p['title'] or p['kind']): p['stage'] for p in parts}
+        self.assertEqual((by['reports'], by['closed after'], by['v1.1'], 'ahead' in by, repo['ahead']), ('out', 'out', 'out', False, []))
+        bare = Home(repos=('plain',))  # (a repository that never had a release: what is done is only done)
+        bare.say(bare.session(), 'user', f'look at {bare.repos["plain"]}/x', self.now)
+        bare.m.index()
+        parts, _ = bare.m.parts(bare.m.rows()[bare.mid('plain')], [{'id': 'x', 'scope': bare.m.key_of(bare.repos['plain']), 'title': 'x', 'status': 'done', 'closed': self.now}], self.now)
+        self.assertEqual([(p['title'], p['stage']) for p in parts], [('x', 'done')])
+
+    def test_a_matter_opened_and_its_threads_pulled(self):
+        h = self.h
+        v = h.m.view(h.mid('app'), {self.k: {'st': 'idle', 'at': self.now}}, self.tasks, self.now)
+        self.assertEqual((v['title'], v['folder'], v['st'], v['words'], v['ships'], v['since_tag'], [c['text'] for c in v['ahead']]),
+                         ('app', self.app, 'idle', 1, True, 'v1.0', ['after the release 8', 'after the release 7']))
+        self.assertEqual([(d['what'], d['by'], d['in']) for d in v['settled']], [('sixty a day at most', 'agent', 'reports'), ('a day begins at four', 'you', 'reports')])
+        self.assertEqual(sorted(p['title'] for p in v['open']), ['asked', 'at work', 'queued'])
+        self.assertEqual([(s['title'], s['st']) for s in v['sessions']], [('the app', 'idle')])
+        w = v['said'][0]
+        t = h.m.turn(w['kept'], w['seg'], w['n'])  # (a word pulled: its turn as it is in the record)
+        self.assertEqual((t['text'], [(i['who'], i['text']) for i in t['items']], t['went']['how']), ('make the reports', [('tool', f'Edit({self.app}/reports.py)'), ('assistant', 'made')], 'steps'))
+        self.assertIsNone(h.m.turn(w['kept'], w['seg'], w['n'] + 1))  # (a step is no word)
+        p = h.m.part(h.mid('app'), 't:reports', self.tasks, self.now)  # (a task pulled: the words that led to it, what was made, who did it)
+        self.assertEqual(([x['text'] for x in p['said']], p['results'], [s['title'] for s in p['sessions']], len(p['decisions'])), (['make the reports'], ['reports.py'], ['the app'], 2))
+        p = h.m.part(h.mid('app'), 'a:v1.0', self.tasks, self.now)
+        self.assertEqual([c['text'] for c in p['commits']], ['after the release 8', 'after the release 7'])
+        p = h.m.part(h.mid('app'), 'g:v1.0', self.tasks, self.now)
+        self.assertEqual([c['text'] for c in p['commits']], ['change 0'])
+        self.assertIsNone(h.m.part(h.mid('app'), 'g:v9', self.tasks, self.now))
+        self.assertIsNone(h.m.part(h.mid('app'), 't:none', self.tasks, self.now))
+        c = h.m.commit(h.mid('app'), p['commits'][0]['id'])  # (a commit pulled, by its whole hash: what it changed)
+        self.assertEqual((c['text'], c['h'], [(f['path'], f['add']) for f in c['files']]), ('change 0', p['commits'][0]['h'], [('f0.txt', 1)]))
+        git(self.app, 'tag', p['commits'][0]['h'], 'HEAD')  # (a tag named like that commit's short hash, on another commit)
+        self.assertIsNone(h.m.commit(h.mid('app'), p['commits'][0]['h']))  # (… which is why a short hash is no name for a commit)
+        self.assertEqual(h.m.commit(h.mid('app'), p['commits'][0]['id'])['text'], 'change 0')
+        git(self.app, 'tag', '-d', p['commits'][0]['h'])
+        self.assertIsNone(h.m.commit(h.mid('app'), '--all'))
+        self.assertIsNone(h.m.commit(h.mid('app'), 'deadbeef00'))
+        self.assertIsNone(h.m.commit(h.mid('app'), 'main'))  # (a commit is named by its hash: not a branch,
+        self.assertIsNone(h.m.commit(h.mid('app'), f'{p["commits"][0]["id"]}..main'))  # … and not a span of them)
+        self.assertIsNone(h.m.view('m-none', {}, []))
+
+    def test_a_tag_named_like_an_option_is_never_handed_to_git(self):
+        h = self.h
+        victim = f'{h.home}/Projects/victim.txt'
+        with open(victim, 'w') as f:
+            f.write('precious')
+        bad = f'--output={victim}'
+        git(self.app, 'update-ref', f'refs/tags/{bad}', 'HEAD')  # (a clone brings such a tag as it is)
+        h.m.index()
+        h.m.repo.cache.clear()
+        m = h.m.rows()[h.mid('app')]
+        parts, repo = h.m.parts(m, self.tasks, self.now)
+        self.assertEqual([t['name'] for t in repo['tags']], ['v1.0'])  # (left out: it is no plain name)
+        self.assertEqual((repo['since'], len(repo['ahead'])), ('v1.0', 2))
+        self.assertIsNone(h.m.part(h.mid('app'), f'g:{bad}', self.tasks, self.now))
+        prev, commits = h.m.repo.release(self.app, bad)  # (and even asked for by that name, git takes it for a name, not for an option)
+        self.assertEqual((prev, [c['text'] for c in commits]), ('v1.0', ['after the release 8', 'after the release 7']))
+        with open(victim) as f:
+            self.assertEqual(f.read(), 'precious')
+        git(self.app, 'update-ref', '-d', 'refs/tags/v1.0')
+        git(self.app, 'update-ref', f'refs/tags/{bad}', 'HEAD~1')
+        os.environ['T_DATE'] = f'{int(self.now)} +0000'
+        git(self.app, 'tag', '-a', 'v2.0', '-m', 'Release 2.0')  # (the release before this one is the one named like an option)
+        del os.environ['T_DATE']
+        h.m.repo.cache.clear()
+        self.assertEqual([c['text'] for c in h.m.part(h.mid('app'), 'g:v2.0', self.tasks, self.now)['commits']][:1], ['after the release 8'])
+        with open(victim) as f:
+            self.assertEqual(f.read(), 'precious')
+
+    def test_the_release_that_counts_is_the_one_the_main_branch_stands_on(self):
+        h = self.h
+        git(self.app, 'checkout', '-q', '-b', 'side', 'v1.0')
+        with open(f'{self.app}/side.txt', 'w') as f:
+            f.write('s')
+        git(self.app, 'add', '-A')
+        git(self.app, 'commit', '-q', '-m', 'on the side')
+        os.environ['T_DATE'] = f'{int(self.now) - 3600} +0000'
+        git(self.app, 'tag', '-a', 'v9-side', '-m', 'a newer tag, not on main')
+        del os.environ['T_DATE']
+        git(self.app, 'checkout', '-q', 'main')
+        h.m.index()
+        parts, repo = h.m.parts(h.m.rows()[h.mid('app')], self.tasks, self.now)
+        by = {(p['title'] or p['kind']): p['stage'] for p in parts}
+        self.assertEqual((repo['since'], [t['name'] for t in repo['tags']][0], by['reports'], by['first cut'], by['ahead']), ('v1.0', 'v9-side', 'done', 'out', 'done'))
+
+    def test_tags_made_elsewhere_and_a_branch_of_a_tag_s_name_do_not_hide_the_release(self):
+        h = self.h
+        git(self.app, 'branch', 'v1.0', 'main')  # (a branch called as the tag is: git then spells the tag's short name another way)
+        git(self.app, 'checkout', '-q', '-b', 'side', 'refs/tags/v1.0')
+        for i in range(7):  # (more tags than the page shows, all newer, none on the main branch)
+            os.environ['T_DATE'] = f'{int(self.now) - 3000 + i} +0000'
+            git(self.app, 'commit', '-q', '--allow-empty', '-m', f'side {i}')
+            git(self.app, 'tag', '-a', f'side-{i}', '-m', f'side {i}')
+        del os.environ['T_DATE']
+        git(self.app, 'checkout', '-q', 'main')
+        h.m.index()
+        parts, repo = h.m.parts(h.m.rows()[h.mid('app')], self.tasks, self.now)
+        by = {(p['title'] or p['kind']): p['stage'] for p in parts}
+        self.assertEqual((repo['since'], len(repo['ahead']), 'v1.0' in [t['name'] for t in repo['tags']], by['reports'], by['ahead']), ('v1.0', 2, False, 'done', 'done'))
+
+    def test_a_task_s_sessions_are_those_whose_conversations_it_names(self):
+        h = self.h
+        other = h.session('another session, with the old name', at=self.now - 100)
+        h.say(other, 'user', 'nothing to do with it', self.now - 2 * 86400 + 60)
+        with h.book.tx() as c:
+            c.execute("UPDATE kept SET name = 'app-1' WHERE id = ?", (other,))
+            c.execute("UPDATE kept SET name = 'app-renamed' WHERE id = ?", (self.k,))
+            c.execute("INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES (?, 1, 'claude', 'conv-1', '', ?, 'new')", (self.k, self.now))
+        tasks = [{**self.tasks[4], 'sessions': [{'name': 'app-1', 'sid': 'claude:conv-1'}]}]
+        p = h.m.part(h.mid('app'), 't:reports', tasks, self.now)
+        self.assertEqual(([s['title'] for s in p['sessions']], [w['text'] for w in p['said']]), (['the app'], ['make the reports']))
+        tasks = [{**self.tasks[4], 'sessions': [{'name': 'app-1', 'sid': 'claude:conv-gone'}]}]  # (its conversation is not in the record: no session, rather than another's)
+        self.assertEqual(h.m.part(h.mid('app'), 't:reports', tasks, self.now)['sessions'], [])
+        tasks = [{**self.tasks[4], 'sessions': [{'name': 'app-renamed'}]}]  # (it knows no conversation: then by the name)
+        self.assertEqual([s['title'] for s in h.m.part(h.mid('app'), 't:reports', tasks, self.now)['sessions']], ['the app'])
+
+    def test_how_the_back_is_organised_with_what_is_in_it(self):
+        h = self.h
+        h.m.index()
+        mo = h.m.model(self.tasks)
+        n = {c['id']: c['n'] for c in mo['concepts']}
+        self.assertEqual((n['word'], n['step'], n['matter'], n['session'], n['scope'], n['rule'], n['part']), (1, 1, 1, 1, 1, 2, 7))
+        self.assertEqual({c['layer'] for c in mo['concepts']}, {'yours', 'shape', 'raw', 'own'})
+        went = mo['ties'][0]
+        self.assertEqual((went['from'], went['to'], went['known'], went['n'], went['how'], went['said']), ('word', 'matter', 'counted', 1, {'steps': 1}, 0))
+        self.assertEqual(len(mo['ties']), 9)
+        self.assertEqual({t['known'] for t in mo['ties']}, {'counted', 'judged'})
+
+
+class Shipped(unittest.TestCase):
+    def test_the_module_and_the_page_s_files_go_out_with_an_install(self):
+        with open(os.path.join(HERE, 'sturnus')) as f:
+            files = next(l for l in f if l.startswith('FILES = '))
+        self.assertIn("'matters.py'", files)
+        self.assertIn("'web'", files)
+        with open(os.path.join(HERE, 'web', 'index.html')) as f:
+            page = f.read()
+        self.assertLess(page.index('kept.js'), page.index('desk.js'))  # (the desk is loaded over the frame it keeps)
+        self.assertIn('desk.css', page)
+        for name in ('desk.js', 'desk.css'):
+            self.assertTrue(os.path.isfile(os.path.join(HERE, 'web', name)))
+
+
+if __name__ == '__main__':
+    unittest.main()

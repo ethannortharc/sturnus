@@ -183,6 +183,23 @@ terminal it runs in and the agent's own conversation.
 
 Sturnus still never owns an agent: each runs as its own CLI in a terminal, and you can always work there directly.
 
+## The desk: the matters first, the sessions inside
+
+Sessions come and go; what you think in is the matters they are for. Opened with no page named, Sturnus shows **the desk** (`#/desk`):
+
+- **One line on how things stand**, with three numbers: what was done and you have not read, what was decided for you in the last day, what waits on you. Beside it, the one thing most worth a look.
+- **Every matter at a fixed place**, by workspace. A matter is a repository your words led to work in, or a session that worked in none (a purchase compared, a question looked into). Its card says how it stands in one of four colours that mean the same everywhere: blue moves, amber is stopped at a prompt only you can answer, green was just done, grey is still. A bar shows its way by stage. Matters still for a week fold into one card.
+- **What you said today**, each word with what became of it and which matter it went to.
+- **One line at the bottom of every page.** What you say goes to the session that works on the matter you name (or the one whose page you are on); with none running, the one that worked on it last goes on with your words. What names no matter is kept as an idea, and sent to no session.
+
+**A matter opened** (`#/m/<id>`) is a thread end that unfolds like a tree: its way by stage (not begun, waiting, under way, done and not released, released), each part with the words that led to it, what was made and who worked on it; what is settled, with who decided; what is still open; your words; its sessions. Whatever you pick shows in the middle as it is in the record: a turn with its steps, a commit with the files it changed, a part with where it stands. Its brief is on the right. **Board** shows the same way as columns.
+
+**Said** lists your words by day. Each says which matter it went to and why. Where that is wrong, change it: your word stands over anything counted, and the words that followed it in the session go with it.
+
+Where a word goes is counted, not guessed: the repository whose files its turn's steps touched most; else where the word before it went; else the repository the session was opened in or went on to work in. A matter's way is counted too: the tasks kept for its repository, its tags, and the commits since the last tag. **Back** shows the whole organisation, fifteen concepts and nine ties with what is in each now, and says of each tie whether it is counted or a model's reading. See [Matters in the operations guide](docs/operations.md#matters).
+
+The session pages are one click away (**Sessions** in the bar), and stay as they were. The desk has three looks, chosen in Settings → Display: glass (the default), paper, blocks; and there you can also have Sturnus open on the sessions instead. A phone keeps the pages it has.
+
 ## Tasks that outlast the sessions
 
 A session is temporary; what it was working toward is not. Each project and workspace keeps a list of tasks, as lists and cards on the **Tasks** page, on the project's page and on the workspace dashboard. Each says where it stands, where to pick it up, what was settled, what came out of it, and which sessions worked on it. A task shows as under way while a session works on it, and as ready to pick up once that session ends.

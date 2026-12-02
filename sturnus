@@ -190,6 +190,17 @@ def load_review():
 RV = load_review()
 
 
+def load_matters():
+    """What the work is organised by: matters, and where each word of the person went (matters.py)."""
+    loader = importlib.machinery.SourceFileLoader('matters', os.path.join(APP, 'matters.py'))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader('matters', loader))
+    loader.exec_module(m)
+    return m
+
+
+MT = load_matters()
+
+
 @functools.cache
 def boot_time():
     """When this machine started: a terminal from before then ended with the restart."""
@@ -2852,6 +2863,9 @@ class Deck:
         self.review_turn = False
         self.reviewed = time.time()  # (when a report last got its turn: the first unasked one waits for the summaries, ten minutes at most)
         self.reviews = RV.Reviews(self.book, lambda p: ask_model(p, self.cfg, 'report', timeout=420), lambda p: ask_model(p, self.cfg, 'report', timeout=900, search=True), tasks_between)
+        self.matters = MT.Matters(self.book, key_of=lambda root: A.key_of('p', os.path.join(root, '.git')))
+        self.matters_tasks_at, self.matters_tasks_got = 0, []
+        self.matter_lock = threading.Lock()
         self.kept, self.wants, self.items = {}, {}, {}  # (the sessions as the page lists them; (pid, when it started) -> the session it was started for; conversation file -> its items as last read)
         self.metas = {}  # (session -> (when read, its file as it was, the model it runs on): read again when the file has grown)
         # (the accounts the agents are signed in to: as last read, when; a Claude Code process -> its sign-in's folder; the
@@ -3997,6 +4011,8 @@ class Deck:
             return True, tx('马上重新总结', 'Summarizing again now')
         if what == 'kept':  # (the person's word on a session that lasts)
             return self.kept_act(body)
+        if what == 'matter':  # (… on a matter, on where a word of theirs belongs, or something thrown in)
+            return self.matter_act(body)
         if what == 'space':  # (… on a workspace and its folders)
             return self.space_act(body)
         if what == 'resume':  # (a stopped session goes on, in a new terminal; with words, they are its next ask)
@@ -4441,6 +4457,101 @@ class Deck:
             with contextlib.suppress(K.No, sqlite3.Error):
                 self.book.set(k['id'], meta=got)
         return got
+
+    # ---------- matters: the desk, a matter opened, where the person's words went ----------
+
+    def matters_live(self):
+        """How each session that lasts stands now, as the matters are told: at a prompt of its own (with what it asks),
+        working, replied and not read, idle, or stopped; and a line on what it is doing."""
+        rows, out = {s['id']: s for s in self.everyone}, {}
+        for kid, k in list(self.kept.items()):
+            l = rows.get(k.get('live')) if k.get('live') else None
+            if l and l['state'] in ('gone', 'ended'):
+                l = None
+            st = 'prompt' if l and needs_person(l) else 'working' if l and l['state'] == 'working' else 'unseen' if k.get('unseen') else 'idle' if l else 'stopped'
+            ask = ''
+            if st == 'prompt':
+                a = l.get('asking') or {}
+                tool, inp = a.get('tool') or l.get('tool') or '', a.get('input') or {}
+                q = phone_question(inp) if tool == 'AskUserQuestion' else None
+                ask = q['question'] if q else str(inp.get('plan') or '')[:300] if tool == 'ExitPlanMode' else phone_said(tool, inp) if a.get('tool') else l.get('waiting_for') or tool
+            out[kid] = {'st': st, 'line': (l or {}).get('summary') or k.get('note') or '', 'at': max(k.get('at') or 0, (l or {}).get('at') or 0), 'ask': ask or '',
+                        'replied': k.get('replied'), 'live': l and l['id']}
+        return out
+
+    def matters_tasks(self):
+        """Every task there is, the done and the put-away too (a matter's way is made of them): read at most every five seconds."""
+        if time.time() - self.matters_tasks_at > 5:
+            try:
+                self.matters_tasks_got = A.tasks_query(closed=True, limit=20000, archived=None)
+            except (sqlite3.Error, OSError):
+                pass
+            self.matters_tasks_at = time.time()
+        return self.matters_tasks_got
+
+    def matter_say(self, mid, text):
+        """Words for a matter: they go to the session that works on it. The one at work or idle in a terminal gets them
+        as typed; with none running, the one that worked on it last and whose folder is still there goes on with them;
+        with none at all, a new one begins in the matter's folder. One sending at a time, and by where every word
+        said up to this moment went: words typed into a session cannot be taken back."""
+        text = (text or '').strip()
+        if not text:
+            return False, tx('先写要说的话', 'Write what to say first')
+        with self.matter_lock:
+            live = self.matters_live()
+            v = self.matters.view(mid, live, [], fresh=True)
+            if not v:
+                return False, tx('没有这件事', 'No such matter')
+            ss = [x for x in v['sessions'] if not x['archived']]
+            at_prompt = next((x for x in ss if x['st'] == 'prompt'), None)
+            run = next((x for x in ss if x['st'] in ('working', 'idle', 'unseen') and (live.get(x['kept']) or {}).get('live')), None)
+            if run:
+                ok, r = self.act('say', {'id': live[run['kept']]['live'], 'text': text})
+                return ok, ({**(r if isinstance(r, dict) else {'msg': r}), 'kept': run['kept'], 'session': run['title']} if ok else r)
+            if at_prompt:
+                return False, {'msg': tx(f'「{at_prompt["title"]}」停在一个提示上，先回答它', f'“{at_prompt["title"]}” is stopped at a prompt: answer it first'), 'kept': at_prompt['kept']}
+            # (a stopped one goes on where it worked: one whose folder is gone, a worktree merged and cleared, cannot)
+            there = lambda kid: os.path.isdir((self.kept.get(kid) or {}).get('wt') or (self.kept.get(kid) or {}).get('folder') or '')
+            last = next((x for x in ss if x['st'] == 'stopped' and there(x['kept'])), None)
+            if last:
+                ok, r = self.launch(last['kept'], prompt=text)
+                return ok, ({**(r if isinstance(r, dict) else {'msg': r}), 'kept': last['kept'], 'session': last['title'], 'how': 'start'} if ok else r)
+            if v['folder'] and os.path.isdir(v['folder']):
+                ok, r = self.new_session({'kind': self.cfg.get('new_kind') or 'claude', 'cwd': v['folder'], 'prompt': text})
+                return ok, ({**(r if isinstance(r, dict) else {'msg': r}), 'how': 'start'} if ok else r)
+            return False, tx('这件事还没有能接着做的会话，也没有文件夹：先在一个文件夹里开一条会话', 'This matter has no session that can go on and no folder: start a session in a folder first')
+
+    def matter_act(self, b):
+        """The person's word on a matter, on where a word of theirs belongs, or something thrown in."""
+        do, mid = b.get('do'), str(b.get('id') or '')
+        M = self.matters
+        if do == 'say':
+            return self.matter_say(mid, b.get('text'))
+        if do == 'idea':  # (thrown in: kept as said; it names a matter when it names exactly one)
+            text = str(b.get('text') or '').strip()
+            to = str(b.get('matter') or '') or M.named(text) or ''
+            try:
+                iid = M.idea_add(text, to, 'said' if b.get('matter') else 'named' if to else '')
+            except ValueError:  # (kept whole or not at all: what is in the box stays there)
+                return False, tx(f'太长了（{len(text):,} 字，最多 {MT.IDEA_MAX:,}），没有保存。分成几条，或者放进文件里', f'Too long ({len(text):,} characters, {MT.IDEA_MAX:,} at most): not kept. Split it, or put it in a file')
+            return (True, {'msg': tx('收着了', 'Kept'), 'idea': iid, 'matter': to}) if iid else (False, tx('先写点什么', 'Write something first'))
+        if do == 'idea_set':
+            ok = M.idea_set(str(b.get('idea') or ''), state=b.get('state'), matter=b.get('matter'), used=b.get('used'))
+            return ok, '' if ok else tx('没有这一条', 'No such note')
+        if do == 'add':
+            new = M.add(b.get('title'))
+            return (True, {'msg': '', 'matter': new}) if new else (False, tx('先起个名字', 'Give it a name first'))
+        if do == 'move':  # (where a word of the person belongs: their say stands over what is counted)
+            try:
+                ok = M.move(str(b.get('kept') or ''), int(b.get('seg')), int(b.get('n')), str(b.get('to') or ''))
+            except (TypeError, ValueError):
+                ok = False
+            return ok, '' if ok else tx('没有这句话，或没有这件事', 'No such word, or no such matter')
+        if do == 'set':
+            ok = M.set(mid, title=b.get('title') if isinstance(b.get('title'), str) else None, hidden=b.get('hidden') if isinstance(b.get('hidden'), bool) else None,
+                       into=b.get('into') if isinstance(b.get('into'), str) else None, before=b.get('before') if isinstance(b.get('before'), str) else None)
+            return ok, '' if ok else tx('没有这件事，或者不能这样并', 'No such matter, or it cannot be merged that way')
+        return False, tx('不认识的操作', 'Unknown action')
 
     def kept_view(self, sessions):
         """The sessions that last as the page lists them, each with the row that runs it now: the pinned and the running
@@ -6378,6 +6489,35 @@ class Handler(BaseHTTPRequestHandler):
                 key = RV.key_at(span, time.time())
             DECK.reviews.open(span, key)  # (opened: asked for. Switched off, only nothing is written unasked)
             return self.send_json(DECK.reviews.view(span, key))
+        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model')):  # (the matters: how things stand, one opened, a thread pulled further)
+            from urllib.parse import urlparse, parse_qs
+            u = urlparse(self.path)
+            q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            M, live, tasks = DECK.matters, DECK.matters_live(), DECK.matters_tasks()
+            num = lambda k: int(q[k]) if re.fullmatch(r'\d{1,9}', q.get(k) or '') else None
+            try:
+                if u.path == '/api/desk':
+                    out = M.desk(live, tasks)
+                elif u.path == '/api/matter':
+                    out = M.view(q.get('id') or '', live, tasks)
+                elif u.path == '/api/matter/part':
+                    out = M.part(q.get('id') or '', q.get('p') or '', tasks)
+                elif u.path == '/api/matter/turn':
+                    out = M.turn(q.get('kept') or '', num('seg'), num('n')) if num('seg') is not None and num('n') is not None else None
+                elif u.path == '/api/matter/commit':
+                    out = M.commit(q.get('id') or '', q.get('h') or '')
+                elif u.path == '/api/words':
+                    since = float(q['since']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('since') or '') else 0
+                    until = float(q['until']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('until') or '') else None
+                    out = {'words': M.words(since=since, until=until, matter=q.get('matter') or None, limit=min(num('limit') or 200, 1000), live=live),
+                           'ideas': M.ideas(state=None), 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
+                elif u.path == '/api/model':
+                    out = M.model(tasks)
+                else:
+                    out = None
+            except sqlite3.Error as e:
+                return self.send_json({'error': f'{type(e).__name__}: {e}'[:200]}, 503)
+            return self.send_json(out) if out is not None else self.send_json({'error': 'none'}, 404)
         if self.path.startswith('/api/digest'):  # (a workspace's dashboard is open: its overview is kept up to date meanwhile)
             from urllib.parse import urlparse, parse_qs
             key = (parse_qs(urlparse(self.path).query).get('ws') or [''])[0]
@@ -6656,7 +6796,7 @@ def service(do):
     return r
 
 
-FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'review.py', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
+FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'review.py', 'matters.py', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
 
 
 def move_into(old, new):

@@ -9,6 +9,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -17,6 +18,7 @@ import sys
 import tempfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -465,6 +467,46 @@ class AccessFile(unittest.TestCase):
         self.assertTrue(self.a.pair(self.a.pair_code(), 'x', 'my-iphone (100.1.2.3)')[0])
 
 
+class Sending(unittest.TestCase):
+    """Words for a matter go to one session, the right one (Deck.matter_say), the deck's other parts stood in for."""
+
+    def deck(self, sessions, folder='', kept=None, live=None, launch=(True, {'msg': 'started'})):
+        d = types.SimpleNamespace(matter_lock=threading.Lock(), cfg={}, kept=kept or {}, calls=[])
+        d.matters_live = lambda: live or {}
+        def view(mid, lv, tasks, fresh=False):
+            d.calls.append(('view', fresh, d.matter_lock.locked()))
+            return {'sessions': sessions, 'folder': folder} if mid == 'm-1' else None
+        d.matters = types.SimpleNamespace(view=view)
+        d.act = lambda what, body: (d.calls.append((what, body['id'], body['text'])), (True, {'how': 'type'}))[1]
+        d.launch = lambda kid, prompt='': (d.calls.append(('launch', kid, prompt)), launch)[1]
+        d.new_session = lambda b: (d.calls.append(('new', b['cwd'], b['prompt'])), (True, {'msg': 'new'}))[1]
+        return d
+
+    def test_the_session_at_work_on_it_gets_the_words_and_none_other(self):
+        row = lambda kid, st, **f: {'kept': kid, 'title': kid, 'st': st, 'archived': False, **f}
+        d = self.deck([row('s-old', 'stopped'), row('s-arch', 'idle', archived=True), row('s-run', 'idle')], live={'s-run': {'live': 'claude:1'}, 's-arch': {'live': 'claude:9'}})
+        ok, r = S.Deck.matter_say(d, 'm-1', ' go on ')
+        self.assertEqual((ok, r['kept'], r['session'], d.calls), (True, 's-run', 's-run', [('view', True, True), ('say', 'claude:1', 'go on')]))  # (looked up afresh, one sending at a time)
+        d = self.deck([row('s-ask', 'prompt')], live={'s-ask': {'live': 'claude:2'}})
+        ok, r = S.Deck.matter_say(d, 'm-1', 'x')
+        self.assertEqual((ok, r['kept'], len(d.calls)), (False, 's-ask', 1))  # (one stopped at a prompt would take the words for its answer)
+        self.assertEqual([S.Deck.matter_say(self.deck([]), m, t)[0] for m, t in (('m-none', 'x'), ('m-1', '  '))], [False, False])
+
+    def test_with_none_running_the_last_one_that_can_goes_on_else_a_new_one_begins(self):
+        row = lambda kid, st='stopped': {'kept': kid, 'title': kid, 'st': st, 'archived': False}
+        here = tempfile.mkdtemp(prefix='sturnus-send-')
+        kept = {'s-new': {'folder': f'{here}/gone', 'wt': f'{here}/gone-worktree'}, 's-old': {'folder': here, 'wt': ''}}
+        d = self.deck([row('s-new'), row('s-old')], folder=here, kept=kept)
+        ok, r = S.Deck.matter_say(d, 'm-1', 'go on')
+        self.assertEqual((ok, r['kept'], r['how'], d.calls[1:]), (True, 's-old', 'start', [('launch', 's-old', 'go on')]))  # (the newest one's worktree was cleared: the one before it)
+        d = self.deck([row('s-new')], folder=here, kept=kept)
+        ok, r = S.Deck.matter_say(d, 'm-1', 'go on')
+        self.assertEqual((ok, r['how'], d.calls[1:]), (True, 'start', [('new', here, 'go on')]))  # (none can go on: a new one in the matter's folder)
+        d = self.deck([row('s-old')], folder=here, kept=kept, launch=(False, 'already running'))
+        self.assertEqual((S.Deck.matter_say(d, 'm-1', 'go on'), d.calls[1:]), ((False, 'already running'), [('launch', 's-old', 'go on')]))  # (refused: said so, and nothing else is started in its place)
+        self.assertEqual(S.Deck.matter_say(self.deck([row('s-new')], folder=f'{here}/gone', kept=kept), 'm-1', 'x')[0], False)
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -587,6 +629,37 @@ class OverHttp(unittest.TestCase):
         self.assertEqual(self.call('/api/review', {'set': {'flows': None}}, key=key)[1]['ok'], True)
         with open(f'{self.dir}/conf/config.json') as f:
             self.assertNotIn('flows', json.load(f)['review'])
+
+    def test_the_matters_are_read_by_their_addresses_and_only_by_one_signed_in(self):
+        key = self.call('/api/app/pair', {'code': self.code(), 'device': 'x'})[1]['key']
+        st, d = self.call('/api/desk', key=key)
+        self.assertEqual(st, 200, d)
+        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'asks', 'fresh', 'spaces', 'ideas'})
+        self.assertEqual([self.call(u)[0] for u in ('/api/desk', '/api/matter?id=m-none', '/api/model', '/api/words', '/api/matter/turn?kept=x&seg=1&n=1')], [401] * 5)
+        self.assertEqual([self.call(u, key=key)[0] for u in ('/api/matter?id=m-none', '/api/matter/turn?kept=x&seg=1&n=1', '/api/matter/turn?kept=x&seg=a&n=1',
+                                                             '/api/matter/part?id=m-none&p=t:x', '/api/matter/commit?id=m-none&h=abc1234', '/api/matter/nothing')], [404] * 6)
+        st, mo = self.call('/api/model', key=key)
+        self.assertEqual((st, len(mo['concepts']), len(mo['ties'])), (200, 15, 9))
+        st, j = self.call('/api/matter', {'do': 'idea', 'text': 'a first page of everything said'}, key=key)  # (thrown in: kept, and on the desk at once)
+        self.assertEqual((st, j['ok'], j['matter']), (200, True, ''))
+        d = self.call('/api/desk', key=key)[1]
+        self.assertEqual((d['today'][0]['idea'], d['today'][0]['st'], d['ideas']), (j['idea'], 'idea', 1))
+        st, m = self.call('/api/matter', {'do': 'add', 'title': 'Moving house'}, key=key)  # (a matter the person names themselves)
+        self.assertTrue(m['ok'] and m['matter'].startswith('m-'), m)
+        st, v = self.call(f'/api/matter?id={m["matter"]}', key=key)
+        self.assertEqual((st, v['title'], v['kind'], v['parts'], v['sessions']), (200, 'Moving house', 'hand', [], []))
+        self.assertTrue(self.call('/api/matter', {'do': 'idea_set', 'idea': j['idea'], 'matter': m['matter']}, key=key)[1]['ok'])
+        self.assertEqual([i['id'] for i in self.call(f'/api/matter?id={m["matter"]}', key=key)[1]['ideas']], [j['idea']])
+        st, w = self.call('/api/words?since=0', key=key)
+        self.assertEqual((st, set(w), [x['title'] for x in w['matters']]), (200, {'words', 'ideas', 'matters'}, ['Moving house']))
+        st, j = self.call('/api/matter', {'do': 'say', 'id': m['matter'], 'text': 'pack the books'}, key=key)  # (no session works on it and it has no folder: nothing to send to)
+        self.assertEqual((st, j['ok']), (200, False))
+        st, j = self.call('/api/matter', {'do': 'idea', 'text': 'x' * 20001}, key=key)  # (too long to keep whole: refused, with why)
+        self.assertEqual((j['ok'], '20,000' in j['msg']), (False, True))
+        self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'say', 'id': 'm-none', 'text': 'x'}, {'do': 'say', 'id': m['matter'], 'text': ' '}, {'do': 'idea', 'text': ''},
+                                                                              {'do': 'move', 'kept': 'x', 'seg': 'a', 'n': 1, 'to': ''}, {'do': 'set', 'id': 'm-none', 'title': 'x'}, {'do': 'nonsense'})], [False] * 6)
+        self.assertTrue(self.call('/api/matter', {'do': 'set', 'id': m['matter'], 'hidden': True}, key=key)[1]['ok'])
+        self.assertEqual([c['title'] for c in self.call('/api/desk', key=key)[1]['cards']], [])
 
     def test_a_query_reaches_no_other_action_than_the_one_let_in(self):
         for path in ('/api/login?/say', '/api/login?x=/api/say', '/api/app/pair?/say', '/api/login#/say'):
@@ -1402,6 +1475,29 @@ class Page(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
         self.assertEqual(json.loads(r.stdout), ['waiting', 'waiting', 'idle', 'idle', 'idle', 'working', 'idle', 'ended'],
                          'a summary\'s reading of its last words is no standing; a prompt of its own is')
+
+    def test_the_desk_s_addresses_and_a_way_drawn_as_one_bar(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        route = desk[desk.index('window.parseRoute = function () {'):desk.index('// ---------- what the deck knows of the matters')]
+        bar = desk[desk.index('function dkBar('):desk.index('const dkStageName =')]
+        js = ('const window = {}, location = { hash: "" }, K2 = { parseRoute: () => ({ name: "inside" }) };\nlet narrow = false; const phone = () => narrow;\n' + route + bar +
+              '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8"));'
+              '\nconst at = (h, n) => { location.hash = h; narrow = !!n; return window.parseRoute(); };'
+              '\nconsole.log(JSON.stringify({ routes: a.routes.map(h => at(h)), phone: at("#/desk", true), bars: a.bars.map(([b, ships]) => dkBar(b, ships)) }));')
+        r = subprocess.run(['node', '-e', js], input=json.dumps({'routes': ['#/desk', '#/m/m-1', '#/m/m-1/board', '#/m/m-1/w/s-9.1.42', '#/m/m-1/p/t%3At-5', '#/m/m-1/c/a58577c', '#/board', '#/said', '#/model', '#/', '#/k/s-9', '#/m/m-1/x/y'],
+                                                                'bars': [[[], True], [[['wait', 1], ['done', 1], ['out', 30]], True], [[['done', 3]], False]]}), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        out = json.loads(r.stdout)
+        self.assertEqual([(x['name'], x.get('id'), x.get('tab'), x.get('sel')) for x in out['routes']],
+                         [('desk', None, None, None), ('matter', 'm-1', 'tree', None), ('matter', 'm-1', 'board', None), ('matter', 'm-1', 'tree', ['w', 's-9.1.42']), ('matter', 'm-1', 'tree', ['p', 't:t-5']),
+                          ('matter', 'm-1', 'tree', ['c', 'a58577c']), ('matter', '', 'board', None), ('said', None, None, None), ('model', None, None, None), ('inside', None, None, None), ('inside', None, None, None), ('inside', None, None, None)])
+        self.assertEqual(out['phone']['name'], 'inside', 'a phone keeps the pages it has')
+        self.assertEqual(out['bars'][0], '')
+        stops = re.findall(r'var\(--dk-g-(\w+)\) (\d+)% (\d+)%', out['bars'][1])
+        self.assertEqual(([s[0] for s in stops], stops[0][1], stops[-1][2]), (['wait', 'done', 'out'], '0', '100'))
+        self.assertGreaterEqual(int(stops[0][2]), 15, 'one part among many is still seen')
+        self.assertIn('var(--dk-g-out) 0% 100%', out['bars'][2], 'with no release, what is done is only done')
 
     def test_a_turns_way_to_its_answer_folds_into_one_line(self):
         with open(os.path.join(HERE, 'web', 'kept.js')) as f:

@@ -10,9 +10,11 @@
 <link rel="preload" href="fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="kept.css">
+<link rel="stylesheet" href="desk.css">
 <script>
   try { const t = JSON.parse(localStorage.getItem('deck.theme') || '"auto"'); document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t } catch {}
   try { document.documentElement.dataset.skin = JSON.parse(localStorage.getItem('deck.skin') || '"graphite"') } catch {}
+  try { document.documentElement.dataset.look = JSON.parse(localStorage.getItem('deck.look') || '"glass"') } catch {}
 </script>
 </head>
 <body>
@@ -82,5 +84,6 @@
 <div class="toasts" id="toasts" aria-live="polite"></div>
 <script src="app.js"></script>
 <script src="kept.js"></script>
+<script src="desk.js"></script>
 </body>
 </html>

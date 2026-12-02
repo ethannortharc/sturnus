@@ -104,6 +104,25 @@ The store stays small. What is said again replaces what was there: one decision 
 
 A new session is told how to use `amail task` and, when its project has open ones, up to five of them.
 
+## Matters
+
+What the desk, a matter's page and its board show is kept and counted by `matters.py`, in the same file as the sessions (`sessions.db`). It adds four tables and changes none of the others:
+
+- `matters`: one row a matter: `kind` `repo` (its `key` is the repository's folder), `talk` (a session's id) or `hand` (one you named); its name if you gave it one, its place (`pos`, taken when it is first met and kept), `into_` when you merged it into another, `hidden` when you took it off the desk.
+- `went`: where each word of yours went: `(kept, seg, n)` points at the word in `said`, `matter`, and `how` it is known. This is an index: all of it but the rows with `how = said` (your own placing) is made again from the record whenever a session's record has grown.
+- `went_seen`: how far each session was gone through.
+- `ideas`: what you threw in at the line and named no matter.
+
+**Where a word goes** is the first of these that holds: you put it there (`said`); the steps of its turn touched files of a repository, the one touched most (`steps`; a path of yours in the word itself counts three times); the word before it in the session went there and this turn touched none (`carry`); the session was opened inside a repository (`home`); the first repository the session went on to work in (`lead`); none ever: the session itself is the matter (`talk`). A file a step names by a path from where the session works (the file tools, a patch's file lines) counts for the repository that folder is in. A repository is found by walking up from a path to a `.git`; a worktree leads to the checkout it belongs to (its `.git` file is believed only when the record it names is there and names that folder back), a repository inside another one's tree (a build's own) to the outer one unless that is a workspace's folder. Only paths under your home folder or a workspace's folder are looked at, and none under a dot folder of your home or in a temporary folder: a session opened in a temporary folder is a trial: its words lead nowhere and it works on no matter. Your own placing is kept by what the word says and when, not by its number, so it stays with its word when a conversation is read again from further back. A word with no time of its own (Cursor's) takes that of the word before it.
+
+**A matter's way** has five stages. A task kept for its repository stands where its status says (backlog: not begun; to do, waiting: waiting; doing: under way; done: done). The repository's last three tags are releases. What is done is *not released* only while the main branch has commits since the last tag on it (tags made on other branches do not count): those commits are one part, and a task closed after that tag is another. Tags and branches are handed to git by their full names after `--end-of-options`, and one whose name is not plain (a clone can bring a tag called `--output=…`) is left out; a commit is opened by its whole hash only. A repository that never had a tag has no released stage. Its state is read from git at most once in two minutes.
+
+**How a matter stands** comes from its sessions, those whose last word went to it: at a prompt of its own (waits on you), working (moves), replied and not read (just done), else still. Nothing here is a model's reading. A word of yours is *done* when its turn ended on an answer, *broken off* when work began and no answer ended it.
+
+**Words for a matter** (the line, `do: say`) go to one session: the one running for it, typed as on its own page (never one stopped at a prompt, an archived one, or a trial); with none running, the last one whose folder is still there goes on with them; with none, a new one begins in the matter's folder. Before choosing, everything said up to that moment is gone through, and one sending runs at a time. Something thrown in is kept whole, up to 20,000 characters; a longer one is refused, not cut.
+
+The pages read `GET /api/desk`, `/api/matter?id=`, `/api/matter/part?id=&p=`, `/api/matter/turn?kept=&seg=&n=`, `/api/matter/commit?id=&h=`, `/api/words?since=` and `/api/model`; what you change goes through `POST /api/matter` (`do`: `say`, `idea`, `idea_set`, `add`, `move`, `set`).
+
 ## Looking back
 
 The reports of days, weeks, months and years are kept in the lasting record beside the sessions (`sessions.db`, table `reviews`), one row a span: `2026-11-28`, `2026-W48` (ISO weeks, Monday first), `2026-11`, `2026`.
