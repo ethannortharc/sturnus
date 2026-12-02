@@ -482,6 +482,9 @@ function dkDrawModel() {
 
 // ---------- the frame ----------
 window.build = function () {
+  // (the window was made as narrow as a phone while a page of the desk was up: its address is read again as a phone
+  // reads it, before the phone's pages are built for it)
+  if (phone() && ['desk', 'matter', 'said', 'model'].includes(route.name)) route = parseRoute();
   const on = dkOn();
   document.documentElement.classList.toggle('dk-on', on);
   if (!on) return K2.build();

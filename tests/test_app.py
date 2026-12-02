@@ -1499,6 +1499,17 @@ class Page(unittest.TestCase):
         self.assertGreaterEqual(int(stops[0][2]), 15, 'one part among many is still seen')
         self.assertIn('var(--dk-g-out) 0% 100%', out['bars'][2], 'with no release, what is done is only done')
 
+    def test_a_window_made_narrow_on_a_page_of_the_desk_is_built_as_a_phone_reads_its_address(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        build = desk[desk.index('window.build = function () {'):desk.index('function dkSidePatch()')]
+        js = ('const window = {}, built = [], document = { documentElement: { classList: { toggle: () => {} } } };\nlet narrow = true, route = { name: "matter", id: "m-1" };\n'
+              'const phone = () => narrow, dkOn = () => !phone() && ["desk", "matter", "said", "model", "review"].includes(route.name), parseRoute = () => ({ name: "home" }), K2 = { build: () => built.push(route.name) };\n'
+              + build + '\nwindow.build(); const first = [route.name, ...built]; route = { name: "session", id: "x" }; window.build(); console.log(JSON.stringify([first, route.name, built]));')
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        self.assertEqual(json.loads(r.stdout), [['home', 'home'], 'session', ['home', 'session']])  # (a page that is not the desk's keeps the address it has)
+
     def test_a_turns_way_to_its_answer_folds_into_one_line(self):
         with open(os.path.join(HERE, 'web', 'kept.js')) as f:
             kept = f.read()
