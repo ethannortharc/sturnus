@@ -682,6 +682,221 @@ class Way(unittest.TestCase):
         tasks = [{**self.tasks[4], 'sessions': [{'name': 'app-renamed'}]}]  # (it knows no conversation: then by the name)
         self.assertEqual([s['title'] for s in h.m.part(h.mid('app'), 't:reports', tasks, self.now)['sessions']], ['the app'])
 
+    def synced_at(self, at):
+        self.assertTrue(self.h.m.synced(self.h.mid('app'), at=at, now=at))
+
+    def sync_set(self):
+        """The matter, its tasks (with a part done long ago beside them), its session at rest, and a moment after now
+        (the repository's first commit was made within this very second)."""
+        self.h.m.index()
+        older = {**self.tasks[4], 'id': 'older', 'title': 'older', 'closed': self.now - 9 * 86400, 'at': self.now - 9 * 86400, 'decisions': []}
+        return self.h.mid('app'), self.tasks + [older], {self.k: {'st': 'idle', 'at': self.now}}, self.now + 2
+
+    def test_a_sync_tells_what_happened_asks_a_few_things_and_tells_only_what_differs(self):
+        h = self.h
+        app, tasks, live, now = self.sync_set()
+        v = h.m.sync(app, live, tasks, now)
+        self.assertEqual((v['title'], v['last'], v['said_n'], [c['text'] for c in v['commits']], v['commits_n'], v['ships']),
+                         ('app', 0, 1, ['after the release 8', 'after the release 7', 'change 0'], 3, True))  # (never gone through: the last seven days)
+        self.assertEqual((sorted(p['title'] for p in v['moved']), v['moved_n']), (['asked', 'at work', 'first cut', 'later', 'queued', 'reports'], 6))
+        self.assertEqual(([(d['what'], d['by']) for d in v['decided']], v['decided_n']), ([('sixty a day at most', 'agent'), ('a day begins at four', 'you')], 2))
+        self.assertEqual(([q['id'] for q in v['checks']], sorted(q['kind'] for q in v['checks'])), (['q0', 'q1', 'q2', 'q3', 'q4'], ['decided', 'decided', 'open', 'release', 'waiting']))
+        # (the page is asked, not told: no answer, and nothing an answer can be read off: not how many commits wait, not a name that is the open part's)
+        self.assertTrue(all(not {'truth', 'n', 'fp'} & set(q) for q in v['checks']))
+        qs = {q['kind']: q for q in v['checks']}
+        self.assertEqual((qs['release']['tag'], sorted(qs['open']['titles'].values())), ('v1.0', ['first cut', 'queued', 'reports']))  # (one of the open parts, beside the two done last)
+        agent, you = (next(q for q in v['checks'] if q.get('what') == w) for w in ('sixty a day at most', 'a day begins at four'))
+        answers = {qs['release']['id']: 'released', agent['id']: 'you', qs['open']['id']: next(k for k, t in qs['open']['titles'].items() if t == 'queued'), qs['waiting']['id']: 'no', 'nonsense': 'x', you['id']: 'perhaps'}
+        r = h.m.check(app, v['check'], answers, live, tasks, now)
+        got = {x['id']: (x['yours'], x['truth'], x['right'], x['moved']) for x in r['results']}
+        self.assertEqual((r['asked'], r['wrong'], r['moved'], got[qs['release']['id']], got[agent['id']], got[qs['waiting']['id']], got[qs['open']['id']][2:]),
+                         (4, 2, 0, ('released', 'unreleased', False, False), ('you', 'agent', False, False), ('no', 'no', True, False), (True, False)))  # (two pictures that differ: it is not released, and that one was decided for them)
+        self.assertEqual(next(x['n'] for x in r['results'] if x['kind'] == 'release'), 2)  # (how many commits wait is told with the answer)
+        # (answered once: handed in again with other answers, or by another page a moment later, it gives what it gave)
+        self.assertEqual(h.m.check(app, v['check'], {qs['release']['id']: 'unreleased'}, live, tasks, now + 1)['results'], r['results'])
+        again = h.m.sync(app, live, tasks, now + 3)  # (and the page opened again shows how it went, not the questions anew)
+        self.assertEqual((again['check'], again['result']['wrong'], h.m.sync(app, live, tasks, now + 3, check=v['check'])['check']), (v['check'], 2, v['check']))
+        self.assertEqual(h.m.model(tasks)['concepts'][3]['n'], 1)  # (a check is kept)
+        self.assertEqual([h.m.check(*a) for a in (('m-none', v['check'], answers, live, tasks), (app, 'no-such-one', answers, live, tasks), (app, None, answers, live, tasks), (app, v['check'], 'yes', live, tasks))], [None] * 4)
+        self.synced_at(now)
+        self.assertFalse(h.m.synced('m-none'))
+        later = h.m.sync(app, live, tasks, now + 60)
+        self.assertEqual((later['said_n'], later['moved'], later['decided'], later['commits_n'], later['tags_n'], later['result']), (0, [], [], 0, 0, None))  # (from here on: nothing yet)
+        self.assertNotEqual(later['check'], v['check'])  # (and a check of its own)
+        self.assertIsNone(h.m.check(app, later['check'], {'q9': 'yes', 'q0': 7}, live, tasks, now + 60))  # (nothing answered: nothing kept, and it can still be answered)
+        self.assertAlmostEqual(later['last'], now, delta=.01)
+        self.assertAlmostEqual(h.m.view(app, live, tasks, now + 60)['synced'], now, delta=.01)
+        self.assertAlmostEqual(h.m.desk(live, tasks, now + 60)['cards'][0]['synced'], now, delta=.01)
+        r2 = h.m.check(app, later['check'], {later['checks'][0]['id']: later['checks'][0]['options'][0]}, live, tasks, now)  # (in the same second as the first was: both are kept)
+        self.assertEqual((len(r2['results']), h.m.model(tasks)['concepts'][3]['n']), (1, 2))
+        self.assertIsNone(h.m.sync('m-none', {}, []))
+
+    def test_two_pages_on_one_sync_come_to_share_its_questions(self):
+        h = self.h
+        app, tasks, live, now = self.sync_set()
+        a = h.m.sync(app, live, tasks, now)['check']
+        b = h.m.sync(app, live, tasks, now)['check']  # (opened anew: questions made anew, in place of those nobody answered)
+        self.assertNotEqual(a, b)
+        self.assertEqual((h.m.sync(app, live, tasks, now, check=a)['check'], h.m.sync(app, live, tasks, now, check=b)['check']), (b, b))  # (the first page, its own gone, takes the one that is there)
+        with h.book.read() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM checks').fetchone()[0], 1)
+        self.assertNotIn(h.m.sync(app, live, tasks, now, check='../x')['check'], (a, b))  # (what is no id is none: a page opened anew)
+        none = h.m.sync(h.m.add('A matter with nothing in it yet'), {}, [], now + 1)  # (nothing to ask of: no check is made)
+        self.assertEqual((none['check'], none['checks'], none['result']), ('', [], None))
+
+    def test_a_sync_passes_over_nothing_that_came_while_the_page_was_open(self):
+        h = self.h
+        app, tasks, live, now = self.sync_set()
+        v = h.m.sync(app, live, tasks, now)  # (what the page was shown)
+        h.say(self.k, 'user', 'and one more thing', now + 5)  # (said after that reading, before the click)
+        h.say(self.k, 'tool', f'Edit({self.app}/more.py)', now + 6)
+        h.m.index()
+        self.assertTrue(h.m.synced(app, at=v['now'], now=now + 30))
+        nxt = h.m.sync(app, live, tasks, now + 60)
+        self.assertEqual((nxt['said_n'], [w['text'] for w in nxt['said']]), (1, ['and one more thing']))
+        self.assertTrue(h.m.synced(app, at=now + 9999, now=now + 40))  # (a time from ahead is the click's own)
+        self.assertAlmostEqual(h.m.sync(app, live, tasks, now + 60)['last'], now + 40, delta=.01)
+        for odd in (now - 500, True, 'yesterday', None, -1):  # (and it never goes back, whatever is handed in)
+            self.assertTrue(h.m.synced(app, at=odd, now=now + 40))
+        self.assertAlmostEqual(h.m.sync(app, live, tasks, now + 60)['last'], now + 40, delta=.01)
+
+    def test_the_release_question_is_asked_of_the_release_the_main_branch_stands_on_as_it_is_now(self):
+        h = self.h
+        app, tasks, live, now = self.sync_set()
+        rel = lambda v: next(q for q in v['checks'] if q['kind'] == 'release')
+        res = lambda v, answer, at: h.m.check(app, v['check'], {rel(v)['id']: answer}, live, tasks, at)
+        # (a tag on the head of main, and one made later on an older commit: the head stands on its own)
+        git(self.app, 'tag', 'v1.1')
+        os.environ['T_DATE'] = f'{int(self.now) + 50} +0000'
+        git(self.app, 'tag', '-a', 'v1.0.1', '-m', 'made late, on an older commit', 'HEAD~1')
+        del os.environ['T_DATE']
+        v = h.m.sync(app, live, tasks, now)
+        r = res(v, 'released', now)
+        self.assertEqual((rel(v)['tag'], r['wrong'], r['results'][0]['truth']), ('v1.1', 0, 'released'))
+        # (read as released a moment ago, and a commit made since: what is told is of now, not of that reading)
+        self.synced_at(now)
+        h.m.desk(live, tasks, now)
+        git(self.app, 'commit', '-q', '--allow-empty', '-m', 'one more')
+        v = h.m.sync(app, live, tasks, now + 1)
+        r = res(v, 'released', now + 1)
+        self.assertEqual((r['wrong'], r['results'][0]['truth'], r['results'][0]['n']), (1, 'unreleased', 1))
+        # (asked while it was released; a commit lands before the answer: the question has moved, and nothing is told of it)
+        self.synced_at(now + 1)
+        git(self.app, 'tag', 'v1.2')
+        v = h.m.sync(app, live, tasks, now + 2)
+        git(self.app, 'commit', '-q', '--allow-empty', '-m', 'landed while they were answering')
+        r = res(v, 'released', now + 2)
+        self.assertEqual((r['asked'], r['wrong'], r['moved'], r['results'][0]['moved'], r['results'][0]['right'], {'truth', 'n'} & set(r['results'][0])), (0, 0, 1, True, False, set()))
+
+    def test_no_release_question_where_the_main_branch_stands_on_no_release(self):
+        h = self.h
+        app, tasks, live, now = self.sync_set()
+        git(self.app, 'update-ref', '-d', 'refs/tags/v1.0')
+        git(self.app, 'checkout', '-q', '-b', 'topic')
+        git(self.app, 'commit', '-q', '--allow-empty', '-m', 'on the topic')
+        git(self.app, 'tag', '-a', 'v9-topic', '-m', 'a release made on a branch')
+        git(self.app, 'checkout', '-q', 'main')
+        git(self.app, 'commit', '-q', '--allow-empty', '-m', 'on main, never released')
+        v = h.m.sync(app, live, tasks, now)
+        self.assertEqual(([q['kind'] for q in v['checks'] if q['kind'] == 'release'], v['ships']), ([], True))  # (tags there are; none says what of main is out)
+
+    def test_who_decided_is_asked_only_where_the_record_names_one_side(self):
+        h = self.h
+        app, _, live, now = self.sync_set()
+        mk = lambda *ds: [{**self.tasks[4], 'decisions': [{'what': w, 'at': self.now - 100 - i, **f} for i, (w, f) in enumerate(ds)]}]
+        look = lambda tasks: (lambda v: ([q['what'] for q in v['checks'] if q['kind'] == 'decided'], [(d['what'], d['by']) for d in v['decided']]))(h.m.sync(app, live, tasks, now))
+        # (neither side named: listed as decided, put down to nobody, and not asked about)
+        self.assertEqual(look(mk(('use sqlite', {'by': 'other'}), ('keep it small', {}))), ([], [('use sqlite', ''), ('keep it small', '')]))
+        # (one thing the record has as decided by both, under two topics: either answer would be told wrong)
+        self.assertEqual(look(mk(('one thing', {'by': 'user', 'topic': 'a'}), ('one thing', {'by': 'agent', 'topic': 'b'}), ('another', {'by': 'agent'})))[0], ['another'])
+        self.assertEqual(look([{**self.tasks[4], 'decisions': [{'what': 'with no time', 'by': 'user'}, {'what': 'from ahead', 'by': 'user', 'at': now + 500}, 'not a decision']}]), ([], []))
+        # (asked, and then the record names the other side for it: moved, not told)
+        v = h.m.sync(app, live, mk(('use sqlite', {'by': 'agent'})), now)
+        q = next(q for q in v['checks'] if q['kind'] == 'decided')
+        r = h.m.check(app, v['check'], {q['id']: 'agent'}, live, mk(('use sqlite', {'by': 'user'})), now)
+        self.assertEqual((r['asked'], r['moved']), (0, 1))
+
+    def test_the_open_question_offers_three_that_read_differently_and_is_answered_as_it_was_shown(self):
+        h = self.h
+        app, _, live, now = self.sync_set()
+        t = lambda i, status, title=None, **f: {**self.tasks[1], 'id': i, 'title': title or i, 'status': status, **f}
+        twin = [t('queued', 'todo'), t('twin', 'done', 'Queued ', closed=self.now - 60), t('reports', 'done', closed=self.now - 86400)]
+        op = lambda tasks: next((q for q in h.m.sync(app, {}, tasks, now)['checks'] if q['kind'] == 'open'), None)
+        self.assertIsNone(op(twin))  # (a done part that reads as the open one does is no choice, and two are not enough)
+        self.assertIsNone(op(twin + [t('other open', 'doing', 'reports')]))  # (nor is a done part that reads as another open one does)
+        tasks = twin + [t('first cut', 'done', closed=self.now - 6 * 86400)]
+        self.assertEqual(sorted(op(tasks)['titles'].values()), ['first cut', 'queued', 'reports'])
+        v = h.m.sync(app, {}, tasks, now)
+        q = next(q for q in v['checks'] if q['kind'] == 'open')
+        more = tasks + [t('newer', 'done', closed=self.now)]  # (another part done meanwhile: the three shown are as they were, and the answer is to them)
+        self.assertEqual((lambda r: (r['asked'], r['wrong']))(h.m.check(app, v['check'], {q['id']: 't:queued'}, {}, more, now + 1)), (1, 0))
+        self.synced_at(now)
+        v = h.m.sync(app, {}, tasks, now + 2)
+        q = next(q for q in v['checks'] if q['kind'] == 'open')
+        closed = [dict(x, status='done', closed=now) if x['id'] == 'queued' else x for x in tasks]  # (the open one closed before the answer: moved)
+        r = h.m.check(app, v['check'], {q['id']: 't:reports'}, {}, closed, now + 3)
+        self.assertEqual((r['asked'], r['wrong'], r['moved']), (0, 0, 1))
+
+    def test_a_sync_s_numbers_are_how_many_there_are_not_how_many_are_listed(self):
+        h = self.h
+        app, _, live, now = self.sync_set()
+        t = lambda i: {**self.tasks[1], 'id': f'n{i}', 'title': f'part {i}', 'at': self.now - i}
+        tasks = [t(i) for i in range(31)] + [{**self.tasks[4], 'decisions': [{'what': f'decided {i}', 'by': 'agent', 'at': self.now - 100 - i} for i in range(31)]}]
+        os.environ['T_DATE'] = f'{int(self.now) - 3600} +0000'
+        for i in range(43):
+            git(self.app, 'commit', '-q', '--allow-empty', '-m', f'more {i}')
+        os.environ['T_DATE'] = f'{int(self.now) - 30 * 86400} +0000'
+        git(self.app, 'commit', '-q', '--allow-empty', '-m', 'made with a clock set back')  # (git's own --since stops here and sees none of those under it)
+        del os.environ['T_DATE']
+        v = h.m.sync(app, live, tasks, now)
+        self.assertEqual((v['moved_n'], len(v['moved']), v['decided_n'], len(v['decided']), v['commits_n'], len(v['commits']), v['commits_more']), (32, 30, 31, 30, 46, 40, False))
+        rel = next(q for q in v['checks'] if q['kind'] == 'release')
+        self.assertEqual(h.m.check(app, v['check'], {rel['id']: 'unsure'}, live, tasks, now)['results'][0]['n'], 46)  # (forty-six wait, not the forty that are listed)
+        self.assertEqual(h.m.desk(live, tasks, now)['cards'][0]['ahead'], 46)
+        for i in range(8):  # (more releases than a matter's page lists)
+            git(self.app, 'tag', f'r{i}', f'HEAD~{i + 1}')
+        self.assertEqual(h.m.sync(app, live, tasks, now)['tags_n'], 9)
+
+    def test_a_commit_is_in_one_sync_and_only_one(self):
+        h = self.h
+        app, tasks, live, _ = self.sync_set()
+        at = int(self.now) + 100
+        self.synced_at(at - 50)
+        os.environ['T_DATE'] = f'{at} +0000'
+        git(self.app, 'commit', '-q', '--allow-empty', '-m', 'made in the second of the sync')
+        del os.environ['T_DATE']
+        got = lambda now: [c['text'] for c in h.m.sync(app, live, tasks, now)['commits']]
+        self.assertEqual(got(at + .8), [])  # (its second is not over: for the next reading)
+        self.synced_at(at + .8)
+        self.assertEqual(got(at + 5), ['made in the second of the sync'])
+        self.synced_at(at + 5)
+        self.assertEqual(got(at + 9), [])
+
+    def test_the_main_branch_is_the_one_the_origin_calls_its_head_not_the_one_checked_out(self):
+        h = self.h
+        git(self.app, 'branch', '-m', 'main', 'trunk')
+        git(self.app, 'update-ref', 'refs/remotes/origin/trunk', 'refs/heads/trunk')
+        git(self.app, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk')
+        git(self.app, 'checkout', '-q', '-b', 'topic')
+        git(self.app, 'commit', '-q', '--allow-empty', '-m', 'on the topic')
+        repo = h.m.repo.of(self.app, fresh=True)
+        self.assertEqual((repo['branch'], repo['since'], repo['ahead_n']), ('trunk', 'v1.0', 2))
+        self.assertNotIn('on the topic', [c['text'] for c in h.m.repo.since(self.app, 0, int(self.now) + 100)[0]])
+
+    def test_what_was_thrown_in_for_a_matter_is_not_pushed_out_by_what_was_thrown_in_elsewhere(self):
+        h = self.h
+        app, tasks, live, now = self.sync_set()
+        other = h.m.add('Another matter')
+        mine = h.m.idea_add('for the app', matter=app, now=self.now - 3600)
+        old = h.m.idea_add('thrown in long ago, still kept', matter=app, now=self.now - 90 * 86400)
+        gone = h.m.idea_add('thrown in long ago, used long ago', matter=app, now=self.now - 90 * 86400)
+        loose = h.m.idea_add('of no matter yet', now=self.now - 60)
+        with h.book.tx() as c:
+            c.execute("UPDATE ideas SET state = 'used', closed = ? WHERE id = ?", (self.now - 80 * 86400, gone))
+            c.executemany('INSERT INTO ideas (id, text, at, matter) VALUES (?, ?, ?, ?)', [(f'i-x{i}', f'elsewhere {i}', self.now - i, other) for i in range(501)])
+        v = h.m.sync(app, live, tasks, now)
+        self.assertEqual((sorted(i['id'] for i in v['ideas']), v['ideas_n']), (sorted([mine, old, loose]), 3))
+
     def test_how_the_back_is_organised_with_what_is_in_it(self):
         h = self.h
         h.m.index()

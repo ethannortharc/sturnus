@@ -53,7 +53,10 @@ CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, text TEXT NOT NULL, at RE
     state TEXT NOT NULL DEFAULT 'open', used TEXT NOT NULL DEFAULT '', closed REAL);
 CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, matter TEXT NOT NULL DEFAULT '',
     why TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, final TEXT NOT NULL DEFAULT '', answer TEXT NOT NULL DEFAULT '', sources TEXT NOT NULL DEFAULT '', done REAL);
+CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, matter TEXT NOT NULL, at REAL NOT NULL, qs TEXT NOT NULL, done REAL, result TEXT);
 '''
+# checks: the questions of a sync as the person was shown them, each with the answer the record gave then (qs), and,
+# once answered, how their answers stood against it (result). Answered once: what is told is told of what was seen.
 # asks: what the person said at the line and named no matter, as the secretary took it. kind 'say' (judged to be for
 # a matter: state judged -> sent | changed (the person sent it elsewhere) | kept | dropped; final = where it went),
 # 'ask' (a question answered from the record: answering -> answered | failed).
@@ -287,8 +290,8 @@ class Repo:
     def __init__(self, git_=git):
         self.git, self.cache = git_, {}
 
-    def log(self, root, span, count):
-        rows = (self.git(root, 'log', f'--max-count={count}', '--format=%H\x1f%h\x1f%ct\x1f%s', '--end-of-options', span) or '').splitlines()
+    def log(self, root, span, count, *more):
+        rows = (self.git(root, 'log', f'--max-count={count}', '--format=%H\x1f%h\x1f%ct\x1f%s', *more, '--end-of-options', span) or '').splitlines()
         return [{'id': x[0], 'h': x[1], 'at': int(x[2]), 'text': x[3]} for x in (r.split('\x1f') for r in rows) if len(x) == 4 and x[2].isdigit()]
 
     def tags(self, root, count, merged=None):
@@ -302,24 +305,59 @@ class Repo:
                 out.append({'name': x[0][10:], 'at': int(x[1]), 'text': x[2]})
         return out
 
-    def of(self, root, now=None):
+    def count(self, root, span):
+        n = self.git(root, 'rev-list', '--count', '--end-of-options', span)
+        return int(n) if n and n.isdigit() else 0
+
+    def stands(self, root, main):
+        """The release a branch stands on: the tag nearest to its head among those it holds (not the one made last: a
+        tag put on an older commit afterwards is not what the head stands on). None when it holds none."""
+        name = self.git(root, 'describe', '--tags', '--abbrev=0', '--end-of-options', f'refs/heads/{main}') or ''
+        if name and not REF.fullmatch(name):  # (the nearest has a name git cannot safely be handed: the latest plain one it holds)
+            return next(iter(self.tags(root, 1, f'refs/heads/{main}')), None)
+        for r in (self.git(root, 'for-each-ref', '--format=%(refname)\x1f%(creatordate:unix)', f'refs/tags/{name}') or '').splitlines() if name else []:
+            x = r.split('\x1f')
+            if len(x) == 2 and x[0] == f'refs/tags/{name}' and x[1].isdigit():
+                return {'name': name, 'at': int(x[1])}
+        return None
+
+    def of(self, root, now=None, fresh=False):
+        """FRESH: read now, whatever was read a moment ago (what is told the person as a fact is not told from a
+        two-minute-old reading)."""
         now = now or time.time()
         hit = self.cache.get(root)
-        if hit and now - hit[0] < 120:
+        if hit and not fresh and now - hit[0] < 120:
             return hit[1]
-        out = {'tags': [], 'ahead': [], 'branch': '', 'since': '', 'since_at': 0, 'there': os.path.isdir(root)}
+        out = {'tags': [], 'ahead': [], 'ahead_n': 0, 'branch': '', 'since': '', 'since_at': 0, 'there': os.path.isdir(root)}
         if out['there']:
-            main = next((b for b in ('main', 'master') if self.git(root, 'rev-parse', '--verify', '-q', f'refs/heads/{b}')), None) \
-                or self.git(root, 'symbolic-ref', '--short', '-q', 'HEAD') or ''
+            has = lambda b: bool(b) and bool(REF.fullmatch(b)) and bool(self.git(root, 'rev-parse', '--verify', '-q', f'refs/heads/{b}'))
+            # (the main branch: main or master; else the one the place it was cloned from calls its head; else the one checked out)
+            main = next((b for b in ('main', 'master') if has(b)), None)
+            if not main:
+                head = (self.git(root, 'symbolic-ref', '--short', '-q', 'refs/remotes/origin/HEAD') or '').removeprefix('origin/')
+                main = head if has(head) else self.git(root, 'symbolic-ref', '--short', '-q', 'HEAD') or ''
             main = main if REF.fullmatch(main) else ''
             out['branch'], out['tags'] = main, self.tags(root, 6)
             if main and out['tags']:  # (the release the main branch stands on, however many tags were made elsewhere since: what came after it is not released)
-                last = next(iter(self.tags(root, 1, f'refs/heads/{main}')), None)
+                last = self.stands(root, main)
                 if last:
                     out['since'], out['since_at'] = last['name'], last['at']
-                    out['ahead'] = self.log(root, f'refs/tags/{last["name"]}..refs/heads/{main}', 40)
+                    span = f'refs/tags/{last["name"]}..refs/heads/{main}'
+                    out['ahead'] = self.log(root, span, 40)
+                    out['ahead_n'] = max(len(out['ahead']), self.count(root, span))  # (how many there are, not how many are listed)
         self.cache[root] = (now, out)
         return out
+
+    def since(self, root, a, b, count=40):
+        """The commits of the main branch made from one second up to another (a <= made < b): (the newest COUNT of them,
+        how many there are, whether more than could be looked at). Every commit is looked at by its own time: git's
+        `--since` stops walking at the first older one, and a commit whose clock was set back hides newer ones behind it."""
+        main = self.of(root).get('branch')
+        if not main:
+            return [], 0, False
+        rows = self.log(root, f'refs/heads/{main}', 3000)
+        mine = [c for c in rows if a <= c['at'] < b]
+        return mine[:count], len(mine), len(rows) >= 3000 and bool(mine) and mine[-1] is rows[-1]
 
     def release(self, root, tag):
         """What a release added: the commits from the tag before it up to it; (the tag before, the commits)."""
@@ -882,14 +920,14 @@ class Matters:
         """How a matter stands, from how its sessions stand: stopped at the person, moving, just done, still."""
         return 'you' if 'prompt' in sts else 'go' if 'working' in sts else 'done' if 'unseen' in sts else 'idle'
 
-    def parts(self, m, tasks, now=None):
+    def parts(self, m, tasks, now=None, fresh=False):
         """A matter's way: its parts, each in one of five stages. Counted: the tasks kept for its repository (their status),
         its releases (tags) and what is done and not released (commits since the last tag). A task done before the
         last release went out with it; so did one done after it while no commit has been made since (it was closed
         once the release was out). A repository that never had a release only has what is done."""
         out, repo = [], None
         if m['kind'] == 'repo':
-            repo = self.repo.of(m['key'], now)
+            repo = self.repo.of(m['key'], now, fresh)
             scope = self.key_of(m['key'])
             mine = [t for t in tasks if t.get('scope') == scope]
         else:
@@ -909,7 +947,7 @@ class Matters:
             for g in repo['tags'][:3]:
                 out.append({'id': 'g:' + g['name'], 'kind': 'tag', 'stage': 'out', 'title': g['name'], 'now': g['text'], 'at': g['at']})
             if repo['ahead'] and repo['since']:
-                out.append({'id': 'a:' + repo['since'], 'kind': 'ahead', 'stage': 'done', 'title': '', 'n': len(repo['ahead']), 'since': repo['since'],
+                out.append({'id': 'a:' + repo['since'], 'kind': 'ahead', 'stage': 'done', 'title': '', 'n': repo['ahead_n'], 'since': repo['since'],
                             'now': repo['ahead'][0]['text'], 'at': repo['ahead'][0]['at']})
         return out, repo
 
@@ -924,6 +962,8 @@ class Matters:
         for kid, mid in of.items():
             if kid in kept and not kept[kid]['archived']:
                 by.setdefault(mid, []).append(kid)
+        with self.book.read() as c:  # (when each matter was last gone through with the person)
+            syncs = {r['key'][5:]: float(r['value'] or 0) for r in c.execute("SELECT key, value FROM meta WHERE key LIKE 'sync:%'")}
         cards = []
         for m in sorted(rows.values(), key=lambda m: m['pos']):
             if m['into_'] or m['hidden']:
@@ -939,8 +979,8 @@ class Matters:
             bar = Counter(p['stage'] for p in ps if p['kind'] != 'tag')
             cards.append({'id': m['id'], 'kind': m['kind'], 'title': m['title'] or os.path.basename(m['key']), 'space': m['space'], 'st': st, 'at': at,
                           'active': st != 'idle' or now - at < ACTIVE, 'text': clip(lead[1].get('line') or '', 160), 'last': clip(t.get('last'), 160), 'lead': lead[0],
-                          'words': t['n'], 'sessions': len(ks), 'bar': [[s, bar[s]] for s in STAGES if bar[s]],
-                          'ships': bool(repo and repo['tags']), 'ahead': len(repo['ahead']) if repo else 0})
+                          'words': t['n'], 'sessions': len(ks), 'bar': [[s, bar[s]] for s in STAGES if bar[s]], 'synced': syncs.get(m['id'], 0), 'said_at': t['at'], 'since': t.get('since') or 0,
+                          'ships': bool(repo and repo['tags']), 'ahead': repo['ahead_n'] if repo else 0})
         since = day_start(now)
         words = self.words(since=since, limit=80, g=g, live=live)
         ideas = [i for i in self.ideas(state=None, limit=60) if i['at'] >= since]
@@ -1049,6 +1089,7 @@ class Matters:
         merged = [{'id': x['id'], 'title': x['title'] or os.path.basename(x['key'])} for x in rows.values() if x['into_'] and self.real(rows, x['id']) == mid]
         return {'id': mid, 'kind': m['kind'], 'title': m['title'] or os.path.basename(m['key']), 'titled': bool(m['titled']), 'space': m['space'], 'folder': m['key'] if m['kind'] == 'repo' else '',
                 'st': st, 'words': t['n'], 'since': t['since'], 'at': max([t['at']] + [s['at'] for s in sessions]), 'hidden': bool(m['hidden']), 'merged': merged,
+                'synced': float(self.book.meta(f'sync:{mid}') or 0),
                 'parts': sorted(ps, key=lambda p: -(p.get('at') or 0)), 'ships': bool(repo and repo['tags']), 'branch': repo['branch'] if repo else '',
                 'ahead': repo['ahead'] if repo else [], 'since_tag': (repo or {}).get('since') or '',
                 'settled': settled[:80], 'open': [p for p in ps if p['kind'] == 'task' and p['stage'] in ('wait', 'doing')],
@@ -1302,6 +1343,168 @@ class Matters:
         marks = set(re.findall(r'\[(S\d{1,3})\]', text)) | {u for u in (used if isinstance(used, list) else []) if isinstance(u, str)}
         return text[:12000], [x for x in src if x['id'] in marks]
 
+    # ---------- a sync on a matter: what happened, what was thrown in, a check of the person's picture, what is open ----------
+
+    def _checks(self, m, ps, repo, mine, lv, now):
+        """A few questions on how a matter stands, each with the answer the record gives: asked of the person at a sync,
+        so that only where their picture differs is told. Each is asked only where the record has one answer: whether
+        what is done was released (where the main branch stands on a release), who decided what was decided lately
+        (where the record names one side for it), which part is still open (of three that read differently), whether
+        a session waits on them."""
+        qs = []
+        if repo and repo['since']:
+            qs.append({'kind': 'release', 'tag': repo['since'], 'n': repo['ahead_n'], 'options': ['released', 'unreleased', 'unsure'], 'truth': 'unreleased' if repo['ahead_n'] else 'released'})
+        decs = sorted(((d['at'], t, d) for t in mine for d in t.get('decisions') or [] if isinstance(d, dict) and d.get('what') and d.get('by') in ('user', 'agent')
+                       and isinstance(d.get('at'), (int, float)) and now - 14 * 86400 <= d['at'] <= now), key=lambda x: -x[0])
+        sides = {}  # (a thing the record has as decided by both is no question: either answer would be told wrong)
+        for _, t, d in decs:
+            sides.setdefault(fp(d['what']), set()).add(d['by'])
+        for by in ('agent', 'user'):  # (the latest one decided for them, and the latest they decided themselves)
+            hit = next((x for x in decs if x[2]['by'] == by and len(sides[fp(x[2]['what'])]) == 1), None)
+            if hit:
+                qs.append({'kind': 'decided', 'what': clip(hit[2]['what'], 200), 'fp': fp(hit[2]['what']), 'task': hit[1]['id'], 'options': ['you', 'agent', 'none'], 'truth': 'you' if by == 'user' else 'agent'})
+        tasks_ = [p for p in ps if p['kind'] == 'task']
+        open_ = sorted((p for p in tasks_ if p['stage'] in ('wait', 'doing')), key=lambda p: -(p.get('at') or 0))
+        done = sorted((p for p in tasks_ if p['stage'] in ('done', 'out') and (p.get('closed') or 0) >= now - 30 * 86400), key=lambda p: -(p.get('closed') or 0))
+        if open_:
+            reads = lambda p: ' '.join(str(p['title']).casefold().split())
+            taken, others = {reads(p) for p in open_}, []  # (a done part that reads as an open one does is no choice: to the eye it is open)
+            for p in done:
+                if reads(p) not in taken and len(others) < 2:
+                    taken.add(reads(p))
+                    others.append(p)
+            if len(others) == 2:
+                opts = sorted([open_[0], *others], key=lambda p: hashlib.sha1(p['id'].encode()).hexdigest())  # (in an order that is no hint, and the same each time)
+                qs.append({'kind': 'open', 'options': [p['id'] for p in opts], 'titles': {p['id']: clip(p['title'], 120) for p in opts}, 'truth': open_[0]['id']})
+        if lv:
+            qs.append({'kind': 'waiting', 'options': ['yes', 'no'], 'truth': 'yes' if any(x.get('st') == 'prompt' for x in lv.values()) else 'no'})
+        return [{'id': f'q{i}', **q} for i, q in enumerate(qs)]
+
+    @staticmethod
+    def _still(q, ps, repo, mine, lv):
+        """Whether a question asked a while ago still has the answer it had then: the record has not moved under it."""
+        if q['kind'] == 'release':
+            return bool(repo and repo['since'] == q['tag'] and ('unreleased' if repo['ahead_n'] else 'released') == q['truth'])
+        if q['kind'] == 'decided':
+            t = next((t for t in mine if t['id'] == q['task']), None)
+            by = {d.get('by') for d in (t or {}).get('decisions') or [] if isinstance(d, dict) and d.get('what') and fp(d['what']) == q['fp']}
+            return by == {'user' if q['truth'] == 'you' else 'agent'}
+        if q['kind'] == 'open':
+            st = {p['id']: p['stage'] for p in ps if p['kind'] == 'task'}
+            return all(st.get(o) in (('wait', 'doing') if o == q['truth'] else ('done', 'out')) for o in q['options'])
+        return q['truth'] == ('yes' if any(x.get('st') == 'prompt' for x in lv.values()) else 'no')
+
+    def _stand(self, mid, live, tasks, now):
+        """A matter as a sync reads it, read now: (its id, its row, its parts, its repository, its tasks, its sessions)."""
+        g = self.gather(now)
+        rows = g['rows']
+        mid = self.real(rows, mid)
+        m = rows.get(mid)
+        if not m:
+            return None
+        ks = [kid for kid, x in g['of'].items() if x == mid and kid in g['kept'] and not g['kept'][kid]['archived']]
+        ps, repo = self.parts(m, tasks, now, fresh=True)
+        scope = self.key_of(m['key']) if m['kind'] == 'repo' else None
+        return g, mid, m, ps, repo, [t for t in tasks if scope and t.get('scope') == scope], {kid: live.get(kid) or {} for kid in ks}
+
+    def _asked(self, mid, cid, last, make, now):
+        """The check a sync shows: the one the page has (by its id); else the one answered since the matter was last
+        gone through (answered once: a page opened again shows how it went); else, for a page whose own is gone, the
+        one that waits (two pages come to share one); else a new one in place of any that waits."""
+        with self.book.tx() as c:
+            row = c.execute('SELECT * FROM checks WHERE id = ? AND matter = ?', (cid, mid)).fetchone() if cid else None
+            row = row or c.execute('SELECT * FROM checks WHERE matter = ? AND done IS NOT NULL AND at > ? ORDER BY done DESC LIMIT 1', (mid, last)).fetchone()
+            if not row and cid:
+                row = c.execute('SELECT * FROM checks WHERE matter = ? AND done IS NULL AND at > ? ORDER BY at DESC LIMIT 1', (mid, last)).fetchone()
+            if row:
+                return row['id'], json.loads(row['qs']), json.loads(row['result']) if row['result'] else None
+            c.execute('DELETE FROM checks WHERE done IS NULL AND (matter = ? OR at < ?)', (mid, now - 86400))
+            c.execute('DELETE FROM checks WHERE done IS NOT NULL AND id NOT IN (SELECT id FROM checks WHERE done IS NOT NULL ORDER BY done DESC LIMIT 300)')
+            qs = make()
+            if not qs:
+                return '', [], None
+            cid = os.urandom(6).hex()
+            c.execute('INSERT INTO checks (id, matter, at, qs) VALUES (?, ?, ?, ?)', (cid, mid, now, json.dumps(qs, ensure_ascii=False)))
+            return cid, qs, None
+
+    def sync(self, mid, live, tasks, now=None, check=''):
+        """A matter gone through with the person: what happened since they last went through it (their words, the
+        commits, the releases, the parts that moved, what was decided: each as a count of all there is and a list of
+        the latest), what they threw in for it, the questions of the check (without what the record answers), and what
+        is open. What has a time to the second (commits, tags) is taken up to the second before this one, so that the
+        next sync, which begins at this one's time, neither misses nor repeats any."""
+        now = now or time.time()
+        got = self._stand(mid, live, tasks, now)
+        if not got:
+            return None
+        g, mid, m, ps, repo, mine, lv = got
+        rows = g['rows']
+        last = float(self.book.meta(f'sync:{mid}') or 0)
+        since = last or now - 7 * 86400
+        a, b = int(since), int(now)
+        mids = [x for x in rows if self.real(rows, x) == mid]
+        marks = ','.join('?' * len(mids))
+        with self.book.read() as c:
+            said_n = c.execute(f"SELECT COUNT(*) FROM went w JOIN said s ON s.kept = w.kept AND s.seg = w.seg AND s.n = w.n WHERE w.matter IN ({marks}) AND w.at > ? AND w.at <= ?", (*mids, since, now)).fetchone()[0]
+            ideas = [dict(r) for r in c.execute(f"SELECT * FROM ideas WHERE (matter IN ({marks}) AND (state = 'open' OR at > ? OR closed > ?)) OR (matter = '' AND state = 'open' AND at > ?) ORDER BY at DESC", (*mids, since, since, since))]
+        said = [w for w in self.words(since=since, matter=mid, limit=14, g=g, live=live) if since < w['at'] <= now][:12]
+        decided = sorted(({'what': clip(d.get('what'), 300), 'by': {'user': 'you', 'agent': 'agent'}.get(d.get('by'), ''), 'at': d['at'], 'task': t['id'], 'in': clip(t.get('title'), 120)}
+                          for t in mine for d in t.get('decisions') or [] if isinstance(d, dict) and d.get('what') and isinstance(d.get('at'), (int, float)) and since < d['at'] <= now), key=lambda d: -d['at'])
+        moved = sorted(({'id': p['id'], 'title': p['title'], 'stage': p['stage'], 'now': clip(p.get('now'), 200), 'at': p['at']} for p in ps if p['kind'] == 'task' and isinstance(p.get('at'), (int, float)) and since < p['at'] <= now), key=lambda p: -p['at'])
+        commits, commits_n, commits_more = self.repo.since(m['key'], a, b) if repo and repo['there'] else ([], 0, False)
+        tags = [t for t in (self.repo.tags(m['key'], 300) if repo and repo['there'] else []) if a <= t['at'] < b]
+        cid, qs, result = self._asked(mid, check if isinstance(check, str) and re.fullmatch(r'[0-9a-f]{12}', check) else '', last, lambda: self._checks(m, ps, repo, mine, lv, now), now)
+        return {'id': mid, 'title': m['title'] or os.path.basename(m['key']), 'last': last, 'since': since, 'now': now,
+                'said': said, 'said_n': said_n, 'commits': commits, 'commits_n': commits_n, 'commits_more': commits_more, 'tags': tags[:12], 'tags_n': len(tags),
+                'moved': moved[:30], 'moved_n': len(moved), 'decided': decided[:30], 'decided_n': len(decided),
+                'ideas': [{k: i[k] for k in ('id', 'text', 'at', 'matter', 'state', 'used')} for i in ideas[:40]], 'ideas_n': len(ideas),
+                # (a question as the page is sent it says nothing of its answer: not the answer, and no count that gives it away)
+                'check': cid, 'checks': [{k: v for k, v in q.items() if k not in ('truth', 'n', 'fp')} for q in qs], 'result': result,
+                'open': [p for p in ps if p['kind'] == 'task' and p['stage'] in ('wait', 'doing')], 'ships': bool(repo and repo['tags'])}
+
+    def check(self, mid, cid, answers, live, tasks, now=None):
+        """The person's answers set against the record, for the questions they were shown (the check CID, as it was
+        kept): {results: [{id, kind, yours, right, moved, truth, …}], asked, wrong, moved}. A question whose answer the
+        record no longer gives as it did when it was asked has moved: it is said to have, and is not counted. A check
+        is answered once: asked again, it gives what it gave. None: no such check, or nothing answered."""
+        now = now or time.time()
+        got = self._stand(mid, live, tasks, now)
+        if not got or not isinstance(answers, dict) or not isinstance(cid, str):
+            return None
+        g, mid, m, ps, repo, mine, lv = got
+        with self.book.tx() as c:
+            row = c.execute('SELECT * FROM checks WHERE id = ? AND matter = ?', (cid, mid)).fetchone()
+            if not row:
+                return None
+            if row['result']:
+                return {'id': mid, 'check': cid, **json.loads(row['result'])}
+            out = []
+            for q in json.loads(row['qs']):
+                yours = answers.get(q['id'])
+                if not isinstance(yours, str) or yours not in q['options']:
+                    continue
+                still = self._still(q, ps, repo, mine, lv)
+                out.append({**{k: v for k, v in q.items() if k != 'fp' and (still or k not in ('truth', 'n'))}, 'yours': yours, 'moved': not still, 'right': still and yours == q['truth']})
+            if not out:
+                return None
+            res = {'results': out, 'asked': sum(1 for q in out if not q['moved']), 'wrong': sum(1 for q in out if not q['moved'] and not q['right']), 'moved': sum(1 for q in out if q['moved'])}
+            c.execute('UPDATE checks SET done = ?, result = ? WHERE id = ?', (now, json.dumps(res, ensure_ascii=False), cid))
+        return {'id': mid, 'check': cid, **res}
+
+    def synced(self, mid, at=None, now=None):
+        """The person has gone through a matter: the next sync tells what happened from here on. AT: the time of what
+        they were shown (the page's reading), so that what came between that reading and their click is not passed
+        over; never later than now, never back before the last time."""
+        now = now or time.time()
+        rows = self.rows()
+        mid = self.real(rows, mid)
+        if mid not in rows:
+            return False
+        at = float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) and 0 < at <= now else now
+        last = float(self.book.meta(f'sync:{mid}') or 0)
+        self.book.meta(f'sync:{mid}', repr(max(at, last)))  # (to the last digit: what happened in that very instant is before it)
+        return True
+
     def remembered(self, tasks, rem, now=None):
         """The page of what is remembered: the rules the agents carry (memory files, standing instructions), what was
         decided (the tasks' own notes), what the secretary learned from where the person sent their words, the skills,
@@ -1347,7 +1550,7 @@ class Matters:
                  'scope': one('SELECT COUNT(*) FROM spaces WHERE archived IS NULL'), 'matter': one('SELECT COUNT(*) FROM matters WHERE into_ IS NULL AND hidden IS NULL'),
                  'session': one('SELECT COUNT(*) FROM kept'), 'turn': one("SELECT COUNT(*) FROM said WHERE who = 'user'"),
                  'step': one("SELECT COUNT(*) FROM said WHERE who = 'tool'"), 'review': one('SELECT COUNT(*) FROM reviews'),
-                 'check': one("SELECT COUNT(*) FROM meta WHERE key LIKE 'check:%'")}
+                 'check': one('SELECT COUNT(*) FROM checks WHERE done IS NOT NULL')}
         n['rule'] = sum(len(t.get('decisions') or []) for t in tasks)
         n['part'] = sum(1 for t in tasks if t.get('status') != 'dropped')
         ties = []

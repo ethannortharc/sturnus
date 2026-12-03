@@ -2006,6 +2006,7 @@ def selftest():
         task_do({'do': 'set', 'who': 'summary', 'id': keep_it, 'as_of': 2000000000, 'decisions': [{'topic': 'db', 'what': 'stale'}, {'topic': 'new', 'what': 'added'}]})
         ds = {d['topic']: d['what'] for d in task_get(keep_it)['decisions']}
         assert ds == {'db': 'sqlite', 'new': 'added'}, 'an older reading adds, it does not replace'
+        assert {d['topic']: d['by'] for d in task_get(keep_it)['decisions']} == {'db': 'user', 'new': ''}, 'who decided is the side named, or not known: never guessed'
         task_do({'do': 'set', 'who': 'sess', 'id': keep_it, 'session': {'name': 'one'}})
         task_do({'do': 'unlink', 'who': 'person', 'id': keep_it, 'session': {'name': 'one'}})
         task_do({'do': 'set', 'who': 'summary', 'id': keep_it, 'session': {'name': 'one'}, 'as_of': 2200000000})
@@ -2251,7 +2252,8 @@ def task_apply(c, op):
         new['next'] = ''
     if who == 'summary' and do == 'set' and not stale and row['scope'].startswith('w-') and str(op.get('scope') or '')[:2] in ('p-', 'd-'):
         new.update(scope=op['scope'], scope_name=op.get('scope_name'))  # (first placed on the workspace; its session has since been found on a project)
-    decs = [{'topic': task_line(d.get('topic'), 24), 'what': task_line(d.get('what'), 200), 'by': 'user' if d.get('by') == 'user' else 'agent', 'at': at}
+    # (who decided: the side named, or not known. One that names neither is not put down to the agent)
+    decs = [{'topic': task_line(d.get('topic'), 24), 'what': task_line(d.get('what'), 200), 'by': d['by'] if d.get('by') in ('user', 'agent') else '', 'at': at}
             for d in (op.get('decisions') or []) if isinstance(d, dict) and task_line(d.get('what'), 200)]
     res = [x for x in (task_line(r, 300) for r in (op.get('results') or [])) if x]
     old_decs, old_res = json.loads(row['decisions'] or '[]'), json.loads(row['results'] or '[]')

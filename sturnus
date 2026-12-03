@@ -1919,7 +1919,7 @@ class Reports:
                                   'group': (s.get('loc') or {}).get('session'),
                                   'r': {'goal': one_line(r.get('goal'), 160), 'done': lst('done', 8, 200), 'now': one_line(r.get('now'), 200),
                                         'next': lst('next', 4, 200), 'refs': lst('refs', 8, 300),
-                                        'decisions': [{'what': one_line(d.get('what'), 160), 'by': 'user' if d.get('by') == 'user' else 'agent'}
+                                        'decisions': [{'what': one_line(d.get('what'), 160), 'by': d['by'] if d.get('by') in ('user', 'agent') else ''}
                                                       for d in (r.get('decisions') or []) if isinstance(d, dict) and one_line(d.get('what'), 160)][:8]}}
             self.error = ''
             A.put(self.file, self.data)
@@ -3884,6 +3884,7 @@ class Deck:
                 return False, str(e)
             except (sqlite3.Error, OSError) as e:
                 return False, tx(f'任务库现在写不进去，这次没有保存：{e}', f'The task store cannot be written just now; this was not saved: {e}')
+            self.matters_tasks_at = 0  # (and the matters read the tasks anew: not what they read a moment before the change)
             rows = self.tasks_tick(self.everyone)  # (the page shows it at once, not at the next collect)
             with self.lock:
                 self.state['tasks'] = rows
@@ -4601,6 +4602,12 @@ class Deck:
             aid = M.ask_add(text, 'ask', '', '', 'answering')
             threading.Thread(target=self.secretary_answer, args=(aid, text, {'terms': [w for w in re.split(r'[\s，。？?、,]+', text) if len(w) >= 3][:4], 'days': 30, 'matter': mid}), daemon=True).start()
             return True, {'kind': 'ask', 'ask': aid}
+        if do == 'check':  # (the person's answers at a sync, set against the record)
+            out = M.check(mid, b.get('check'), b.get('answers'), self.matters_live(), self.matters_tasks())
+            return (True, out) if out else (False, tx('这几题变了，或者一题都没答', 'These questions have changed, or none was answered'))
+        if do == 'synced':
+            ok = M.synced(mid, b.get('at'))
+            return ok, '' if ok else tx('没有这件事', 'No such matter')
         if do == 'rule':  # (a memory file put aside, or back: the one thing here that changes what an agent keeps)
             ok = isinstance(b.get('on'), bool) and self.remembered.rule_set(str(b.get('rule') or ''), b['on'])  # (aside or back, said outright: nothing is read into a missing word)
             return ok, '' if ok else tx('没有这一条，或者它现在改不了', 'No such one, or it cannot be changed now')
@@ -6591,7 +6598,7 @@ class Handler(BaseHTTPRequestHandler):
                 key = RV.key_at(span, time.time())
             DECK.reviews.open(span, key)  # (opened: asked for. Switched off, only nothing is written unasked)
             return self.send_json(DECK.reviews.view(span, key))
-        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem')):  # (the matters: how things stand, one opened, a thread pulled further)
+        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem', '/api/sync')):  # (the matters: how things stand, one opened, a thread pulled further)
             from urllib.parse import urlparse, parse_qs
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -6613,6 +6620,8 @@ class Handler(BaseHTTPRequestHandler):
                     until = float(q['until']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('until') or '') else None
                     out = {'words': M.words(since=since, until=until, matter=q.get('matter') or None, limit=min(num('limit') or 200, 1000), live=live),
                            'ideas': M.ideas(state=None), 'asks': M.asks(since, 'ask') + [a for a in M.asks(0, 'say') if a['state'] == 'judged'], 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
+                elif u.path == '/api/sync':
+                    out = M.sync(q.get('id') or '', live, tasks, check=q.get('check') or '')
                 elif u.path == '/api/mem':
                     out = M.remembered(tasks, DECK.remembered)
                 elif u.path == '/api/ask':

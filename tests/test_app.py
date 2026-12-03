@@ -572,6 +572,17 @@ class Secretary(unittest.TestCase):
         q = self.M.ask_add('a question being answered', 'ask', '', '', 'answering')
         self.assertEqual((self.d.matter_act({'do': 'unsay', 'judged': q})[0], say(q, 'a question being answered'), self.M.ask(q)['state']), (False, False, 'answering'))  # (a question's id stops and sends nothing)
 
+    def test_a_task_changed_is_read_anew_by_the_matters_at_once(self):
+        d = types.SimpleNamespace(matters_tasks_at=time.time(), matters_tasks_got=['as it was'], find=lambda i: None, task_act=lambda b: (True, 'done'), tasks_tick=lambda e: [], everyone=[], lock=threading.Lock(), state={})
+        d.matters_tasks = types.MethodType(S.Deck.matters_tasks, d)
+        was, S.A.tasks_query = S.A.tasks_query, lambda **kw: ['as it is now']
+        try:
+            self.assertEqual(d.matters_tasks(), ['as it was'])  # (read a moment ago: not read again so soon)
+            self.assertEqual(S.Deck.act(d, 'task', {'do': 'set', 'id': 't-1', 'status': 'done'}), (True, 'done'))
+            self.assertEqual(d.matters_tasks(), ['as it is now'])  # (a page that marks a part done sees it done on its next reading)
+        finally:
+            S.A.tasks_query = was
+
     def test_what_a_model_is_not_given_to_read(self):
         self.model = lambda role, prompt: json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'x'})
         long = 'do this. ' * 500 + 'No: only keep it as a note.'
@@ -764,6 +775,14 @@ class OverHttp(unittest.TestCase):
         self.assertEqual((j['ok'], j['kind'], '先收着' in j['msg'] or 'kept' in j['msg']), (True, 'idea', True))
         st, j = self.call('/api/matter', {'do': 'ask', 'text': 'what happened'}, key=key)
         self.assertEqual((self.call(f'/api/ask?id={j["ask"]}', key=key)[0], self.call(f'/api/ask?id={j["ask"]}')[0], self.call('/api/ask?id=a-none', key=key)[0]), (200, 401, 404))
+        st, sy = self.call(f'/api/sync?id={m["matter"]}', key=key)  # (a sync on it: nothing happened, nothing to check)
+        self.assertEqual((st, sy['title'], sy['said_n'], sy['checks'], self.call(f'/api/sync?id={m["matter"]}')[0], self.call('/api/sync?id=m-none', key=key)[0]), (200, 'Moving house', 0, [], 401, 404))
+        self.assertEqual((sy['check'], sy['result'], sy['tags_n'], sy['commits_n']), ('', None, 0, 0))
+        self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'check', 'id': m['matter'], 'check': 'abcdefabcdef', 'answers': {'q0': 'no'}}, {'do': 'check', 'id': m['matter']}, {'do': 'synced', 'id': m['matter'], 'at': sy['now']},
+                                                                                   {'do': 'synced', 'id': m['matter'], 'at': 'x'}, {'do': 'check', 'id': 'm-none', 'answers': {}}, {'do': 'synced', 'id': 'm-none'})],
+                         [False, False, True, True, False, False])  # (no such check; the time a page was read, or none; no such matter)
+        last = self.call(f'/api/sync?id={m["matter"]}&check=..%2Fx', key=key)[1]['last']
+        self.assertTrue(sy['now'] <= last <= sy['now'] + 30, (sy['now'], last))  # (gone through: at the page's reading, then at the click that named no time)
         st, mem = self.call('/api/mem', key=key)
         self.assertEqual((st, set(mem), self.call('/api/mem')[0]), (200, {'rules', 'decided', 'decided_n', 'decided_you', 'learned', 'skills', 'tools'}, 401))
         self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'rule', 'rule': 'f:../x/y.md', 'on': False}, {'do': 'rule', 'rule': 'f:x/y.md'}, {'do': 'forget', 'judged': 'a-none'})], [False, False, False])
@@ -1633,6 +1652,71 @@ class Page(unittest.TestCase):
         self.assertEqual(([s[0] for s in stops], stops[0][1], stops[-1][2]), (['wait', 'done', 'out'], '0', '100'))
         self.assertGreaterEqual(int(stops[0][2]), 15, 'one part among many is still seen')
         self.assertIn('var(--dk-g-out) 0% 100%', out['bars'][2], 'with no release, what is done is only done')
+
+    def test_a_sync_s_answers_are_the_ones_handed_in_and_its_page_says_only_what_is_so(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        page = desk[desk.index('function dkSyncState(id) {'):desk.index('function dkDrawSync() {')]
+        js = r'''
+const sent = [], toasts = []; let reply = async b => ({ ok: true }), got = async () => null, drawn = 0;
+const document = { hidden: false }, DK = { sync: {} }, $ = () => ({ innerHTML: '' });
+const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), tt = (zh, en) => zh, toast = t => toasts.push(t), render = () => { drawn++; }, dkOn = () => true, dkFrame = x => x;
+const dkHref = id => '#/m/' + id, dkDate = () => 'D', dkStageName = s => s, route = { id: 'm-1' };
+const dkAct = async b => { sent.push(JSON.parse(JSON.stringify(b))); return reply(b); }, dkGet = async path => got(path);
+''' + page + r'''
+const base = { id: 'm-1', title: 'App', now: 500, last: 0, check: 'aaaaaaaaaaaa', result: null, said: [], said_n: 0, commits: [], commits_n: 0, commits_more: false, tags: [], tags_n: 0, moved: [], moved_n: 0,
+  decided: [], decided_n: 0, ideas: [], ideas_n: 0, open: [], ships: true, checks: [{ id: 'q0', kind: 'waiting', options: ['yes', 'no'] }, { id: 'q1', kind: 'release', tag: 'v1', options: ['released', 'unreleased', 'unsure'] }] };
+(async () => {
+  const out = {}, c = dkSyncState('m-1');
+  dkSyncTake(c, base);
+  // picked, and handed in: from then on the buttons change nothing, and what is shown is what the record was handed
+  dkSyncAnswer(c, 'q0', 'yes');
+  let done; reply = b => new Promise(r => { done = r; });
+  const going = dkSyncCheck(c, 'm-1');
+  dkSyncAnswer(c, 'q0', 'no'); dkSyncAnswer(c, 'q1', 'released'); dkSyncCheck(c, 'm-1');
+  out.while = [c.answers, sent.length, /data-dk-ans="q0" data-o="yes" disabled/.test(dkSyncHtml(c.v, c)), /data-dk-check disabled/.test(dkSyncHtml(c.v, c))];
+  done({ ok: true, check: 'aaaaaaaaaaaa', asked: 1, wrong: 0, moved: 0, results: [{ id: 'q0', kind: 'waiting', options: ['yes', 'no'], yours: 'yes', truth: 'yes', right: true, moved: false }] });
+  await going;
+  out.sent = sent.map(b => [b.do, b.check, b.answers]);
+  dkSyncAnswer(c, 'q0', 'no');
+  let html = dkSyncHtml(c.v, c);
+  out.after = [c.answers, /class="dk-o on" data-dk-ans="q0" data-o="yes" disabled/.test(html), /class="dk-o on" data-dk-ans="q0" data-o="no"/.test(html), html.includes('1 题都和记录一样')];
+  // a reading begun before the answers went in knows no result: it takes none away. Other questions: the answers were for nothing
+  dkSyncTake(c, { ...base, now: 501 }); out.stale = !!c.result;
+  dkSyncTake(c, { ...base, check: 'bbbbbbbbbbbb' }); out.other = [c.cid, c.answers, c.result];
+  dkSyncTake(c, { ...base, check: 'bbbbbbbbbbbb', result: { asked: 0, wrong: 0, moved: 1, results: [{ id: 'q1', kind: 'release', tag: 'v1', options: ['released', 'unreleased', 'unsure'], yours: 'released', right: false, moved: true }] } });
+  html = dkSyncHtml(c.v, c);
+  out.moved = [html.includes('dk-q moved'), html.includes('这次没有可比的'), html.includes('记录里是')];
+  // handed in and refused (the questions are gone): said so, and read anew
+  const d = dkSyncState('m-2'); dkSyncTake(d, { ...base, id: 'm-2' }); dkSyncAnswer(d, 'q0', 'no');
+  let reads = 0; got = async () => { reads++; return { ...base, id: 'm-2', check: 'cccccccccccc' }; };
+  reply = async () => ({ ok: false, msg: 'changed' }); await dkSyncCheck(d, 'm-2'); await new Promise(r => setTimeout(r, 5));
+  out.refused = [d.result, toasts.includes('changed'), reads, d.cid, d.answers];
+  // asked to read anew while a reading is out (one from before the change): read once more after it
+  const e = dkSyncState('m-3'); let n = 0, free; got = () => new Promise(r => { n++; free = () => r({ ...base, id: 'm-3', now: 500 + n }); });
+  const first = dkLoadSync('m-3', true); dkLoadSync('m-3', true); free(); await new Promise(r => setTimeout(r, 5)); free(); await first; await new Promise(r => setTimeout(r, 5));
+  out.again = [n, e.v.now];
+  // what the page says: a number is how many there are; nothing is said to be still that the same page lists; an unknown decider is nobody's
+  const v = { ...base, checks: [], check: '', tags: [{ name: 'v2', text: 'two', at: 1 }], tags_n: 1, open: [{ id: 't:a', title: 'still <open>', stage: 'doing' }] };
+  html = dkSyncHtml(v, dkSyncState('m-4'));
+  out.says = [html.includes('没有动静'), html.includes('没有开着的部分'), html.includes('这件事现在没有可对的题'), html.includes('still &lt;open&gt;'), html.includes('<open>')];
+  const many = { ...base, moved: Array.from({ length: 30 }, (x, i) => ({ id: 't:' + i, title: 'p' + i, stage: 'doing', now: '', at: 1 })), moved_n: 31, commits_n: 3000, commits_more: true,
+    decided: [{ what: 'x', by: '', task: 't1', in: 'T', at: 1 }, { what: 'y', by: 'agent', task: 't1', in: 'T', at: 1 }], decided_n: 2 };
+  html = dkSyncHtml(many, dkSyncState('m-5'));
+  out.many = [html.includes('<b>31</b>'), html.includes('只列了最近 30 条，一共 31 条'), html.includes('<b>3,000+</b>'), (html.match(/替你定的/g) || []).length, html.includes('<span class="by ">定下来的</span>'), html.includes('没有动静')];
+  console.log(JSON.stringify(out));
+})();
+'''
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-900:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out['while'], [{'q0': 'yes'}, 1, True, True])
+        self.assertEqual((out['sent'], out['after']), ([['check', 'aaaaaaaaaaaa', {'q0': 'yes'}]], [{'q0': 'yes'}, True, False, True]))
+        self.assertEqual((out['stale'], out['other'], out['moved']), (True, ['bbbbbbbbbbbb', {}, None], [True, True, False]))
+        self.assertEqual(out['refused'], [None, True, 1, 'cccccccccccc', {}])
+        self.assertEqual(out['again'], [2, 502])
+        self.assertEqual(out['says'], [False, False, True, True, False])
+        self.assertEqual(out['many'], [True, True, True, 1, True, False])
 
     def test_a_window_made_narrow_on_a_page_of_the_desk_is_built_as_a_phone_reads_its_address(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
