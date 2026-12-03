@@ -480,7 +480,10 @@ class Book:
                 here = (loc.get('mux') or '', loc.get('session') or '', str(loc.get('pane') or ''))
                 same = bool(t) and not (pid and t['pid'] and (t['pid'], int(t['pid_at'] or 0)) != (pid, pid_at))
                 if t and same and (t['mux'], t['grp'], t['pane']) != here:
-                    if not here[0]:  # (its place not found this pass: it is where it was)
+                    # (a window in that very pane that only looks at it, while another app runs it: it is known to be in no pane)
+                    lk = (s.get('looks') or {}).get('loc') or {}
+                    looked = bool(lk) and (lk.get('mux') or '', lk.get('session') or '', str(lk.get('pane') or '')) == (t['mux'], t['grp'], t['pane'])
+                    if not here[0] and not looked:  # (its place not found this pass: it is where it was)
                         here = (t['mux'], t['grp'], t['pane'])
                     elif not t['mux']:  # (its place found only now: the same terminal, known better)
                         c.execute('UPDATE terms SET mux = ?, grp = ?, pane = ?, sock = ? WHERE kept = ? AND n = ?', (*here, loc.get('sock') or '', kid, t['n']))

@@ -1462,6 +1462,23 @@ class Family(unittest.TestCase):
                 now.clear()
                 now.update(was)
 
+    def test_the_record_follows_a_session_out_of_a_pane_whose_window_only_looks_at_it(self):
+        d = tempfile.mkdtemp(dir=TMP)
+        book = S.K.Book(f'{d}/sessions.db')
+        row = lambda **kw: session(**{'id': 'codex:T-1', 'kind': 'codex', 'name': 'codex-1', 'session': 'T-1', 'transcript': '', 'home': d, 'cwd': d, 'proc': None, 'pid_at': 0, **kw})
+        kid = book.bind([row(proc=45, pid_at=70)], now=100)['codex:T-1']  # (started again in a window, as the deck then took it)
+        terms = lambda: [(t['mux'], t['grp'], t['pane'], t['origin'], t['ended'] is None, t['why']) for t in book.get(kid)['terms']]
+        self.assertEqual(terms(), [('zellij', 'work', '3', '', True, '')])
+        book.bind([row(loc=None)], now=110)                              # (its place not found for a pass: it is where it was)
+        self.assertEqual(terms(), [('zellij', 'work', '3', '', True, '')])
+        looks = {'pid': 45, 'loc': PANE}
+        book.bind([row(loc=None, looks=looks, origin='Codex 桌面应用')], now=120)  # (the window there only looks at it: another app runs it)
+        self.assertEqual(terms(), [('zellij', 'work', '3', '', False, 'moved'), ('', '', '', 'Codex 桌面应用', True, '')])
+        book.bind([row(loc=None, looks=looks, origin='Codex 桌面应用')], now=130)  # (and it stays so: no row for every pass)
+        self.assertEqual(len(terms()), 2)
+        book.bind([row(loc=None, looks={'pid': 46, 'loc': {**PANE, 'pane': '9'}}, origin='Codex 桌面应用')], now=140)  # (a window elsewhere: nothing of this terminal's)
+        self.assertEqual(len(terms()), 2)
+
     def test_a_window_on_a_thread_an_app_of_its_own_runs_is_not_its_terminal(self):
         """Codex lets one app run a thread at a time. A window opened on one the desktop app is running is locked and
         sends nothing: typed into it, the person's words went nowhere."""
