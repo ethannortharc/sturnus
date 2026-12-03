@@ -25,12 +25,16 @@ A word of theirs goes to a matter by the first of these that holds (how):
   lead    the first repository the session went on to work in
   talk    the session never touched one: the session itself is the matter
 """
+import contextlib
 import fcntl
+import glob
 import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 from collections import Counter
@@ -338,6 +342,228 @@ class Repo:
             if len(f) == 3:
                 files.append({'add': int(f[0]) if f[0].isdigit() else None, 'del': int(f[1]) if f[1].isdigit() else None, 'path': f[2]})
         return {'id': h, 'h': x[0], 'at': int(x[1]) if x[1].isdigit() else None, 'by': x[2], 'text': x[3], 'body': x[4].strip()[:4000] if len(x) > 4 else '', 'files': files}
+
+
+MEM_NAME = re.compile(r'[A-Za-z0-9_][\w .()+,@-]{0,150}\.md')  # (a memory file's name: no path in it, nothing hidden)
+MEM_LOCK = threading.Lock()
+
+
+def plain_file(path):
+    """A file that is itself a file: not a link to one, not a pipe, not a folder."""
+    try:
+        return stat.S_ISREG(os.lstat(path).st_mode)
+    except OSError:
+        return False
+
+
+class Remembered:
+    """What the agents carry from one session to the next, read where they keep it: Claude Code's memory files (one a
+    fact, with what kind it is and the folder it holds for), the standing instructions (CLAUDE.md, Codex's AGENTS.md),
+    and the skills. Read only, but for one thing the person may do here: put a memory file aside, or back. Only plain
+    files in real folders are read or touched: a link, a pipe or a folder in a file's place is passed over."""
+
+    def __init__(self, claude=None, codex=None):
+        self.claude = claude or os.environ.get('CLAUDE_CONFIG_DIR') or os.path.expanduser('~/.claude')
+        self.codex = codex or os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
+
+    @staticmethod
+    def enc(path):
+        """A folder as Claude Code names its record of it."""
+        return re.sub(r'[^A-Za-z0-9]', '-', path)
+
+    @staticmethod
+    def front(path, limit=4000):
+        """A file's front matter, flat: {name, description, type, originSessionId, …}, and where its text begins. A value
+        written over several lines (description: >-) is those lines as one."""
+        if not plain_file(path):
+            return {}, ''
+        try:
+            with open(path, encoding='utf-8', errors='replace') as f:
+                text = f.read(limit)
+        except OSError:
+            return {}, ''
+        m = re.match(r'---\s*\n(.*?)\n---\s*\n?', text, re.S)
+        if not m:
+            return {}, text
+        out, lines, n = {}, m.group(1).splitlines(), 0
+        while n < len(lines):
+            kv = re.match(r'\s*([A-Za-z_]+):\s*(.*)$', lines[n])
+            n += 1
+            if not kv:
+                continue
+            key, val = kv.group(1), kv.group(2).strip()
+            if re.fullmatch(r'[>|][+-]?', val):  # (a block: the lines set in under it)
+                block = []
+                while n < len(lines) and (not lines[n].strip() or lines[n].startswith((' ', '\t'))):
+                    block.append(lines[n].strip())
+                    n += 1
+                val = ' '.join(x for x in block if x)
+            if val:
+                out.setdefault(key, val.strip('"').strip("'"))
+        return out, text[m.end():]
+
+    def memory_dirs(self):
+        """Each folder of memory files that is a real folder under Claude Code's own: (the record's name, the folder)."""
+        base = os.path.realpath(os.path.join(self.claude, 'projects'))
+        temp = tuple(self.enc(t.rstrip('/')) for t in TEMP)
+        out = []
+        try:
+            names = sorted(os.listdir(base))
+        except OSError:
+            return out
+        for proj in names:
+            d = os.path.join(base, proj, 'memory')
+            if not re.fullmatch(r'[A-Za-z0-9-]+', proj) or any(proj == t or proj.startswith(t + '-') for t in temp):  # (a temporary folder's record: a trial's)
+                continue
+            if os.path.isdir(d) and os.path.realpath(d) == d:  # (not a link, nor reached through one)
+                out.append((proj, d))
+        return out
+
+    def rules(self, folders=None):
+        """Every memory file and every section of the standing instructions: [{id, name, text, type, scope, scope_name,
+        agent, on, at, origin, file}]. FOLDERS: {a folder: what the person calls it}, to say which folder a record is
+        for (two folders that Claude Code names alike are told apart no further: neither name is given)."""
+        by, twice = {}, set()
+        for p, n in (folders or {}).items():
+            e = self.enc(p)
+            if e in by and by[e][0] != p:
+                twice.add(e)
+            by.setdefault(e, (p, n))
+        out = []
+        for proj, d in self.memory_dirs():
+            folder, label = ('', '') if proj in twice else by.get(proj, ('', ''))
+            for f in sorted(os.listdir(d)):
+                name = f[:-4] if f.endswith('.off') else f
+                path = os.path.join(d, f)
+                if not MEM_NAME.fullmatch(name) or name.lower() == 'memory.md' or not plain_file(path):
+                    continue
+                fm, _ = self.front(path)
+                out.append({'id': 'f:' + proj + '/' + f, 'name': clip(fm.get('name') or name[:-3], 80), 'text': clip(fm.get('description'), 400),
+                            'type': fm.get('type') if fm.get('type') in ('user', 'feedback', 'project', 'reference') else 'other', 'scope': folder or proj,
+                            'scope_name': label or os.path.basename(folder) or proj.strip('-').split('-')[-1], 'agent': 'claude', 'on': not f.endswith('.off'), 'at': os.lstat(path).st_mtime,
+                            'origin': fm.get('originSessionId') or '', 'file': True})
+        for agent, path in (('claude', os.path.join(self.claude, 'CLAUDE.md')), ('codex', os.path.join(self.codex, 'AGENTS.md'))):
+            if not plain_file(path):
+                continue
+            try:
+                with open(path, encoding='utf-8', errors='replace') as f:
+                    text, at = f.read(60000), os.path.getmtime(path)
+            except OSError:
+                continue
+            parts = re.split(r'^##\s+(.+)$', text, flags=re.M)
+            for i in range(1, len(parts) - 1, 2):
+                body = ' '.join(l.strip() for l in parts[i + 1].splitlines() if l.strip() and not l.lstrip().startswith(('|', '```', '#')))
+                out.append({'id': f'i:{agent}:{i // 2}', 'name': clip(parts[i], 80), 'text': clip(body, 400), 'type': 'instruction', 'scope': '', 'scope_name': '',
+                            'agent': agent, 'on': True, 'at': at, 'origin': '', 'file': False})
+        return out
+
+    @staticmethod
+    def _put(d, name, data):
+        """Write a file in a folder by a name of its own making first: nothing that stands there is followed or half-written."""
+        fd, tmp = tempfile.mkstemp(prefix='.sturnus-', dir=d)
+        try:
+            with os.fdopen(fd, 'wb') as f:
+                f.write(data)
+            os.replace(tmp, os.path.join(d, name))
+        except BaseException:
+            with contextlib.suppress(OSError):
+                os.unlink(tmp)
+            raise
+
+    def rule_set(self, rid, on):
+        """Put a memory file aside (its lines are taken out of the folder's index, where the agent finds it, and kept;
+        then it is renamed) or back (renamed, and its lines put into the index as it then is). Only a memory file in a
+        real folder under Claude Code's own, by the id the list gave it; one at a time; nothing that stands in the way
+        is written over, and the index keeps every other line as it was, to the byte. Returns whether it was done."""
+        m = re.fullmatch(r'f:([A-Za-z0-9-]+)/(.+?)(\.off)?', rid or '')
+        if not m or on is not True and on is not False or not MEM_NAME.fullmatch(m.group(2)) or m.group(2).lower() == 'memory.md':
+            return False
+        proj, name = m.group(1), m.group(2)
+        d = next((x for p, x in self.memory_dirs() if p == proj), None)
+        if not d:
+            return False
+        live, aside, index, kept = os.path.join(d, name), os.path.join(d, name + '.off'), os.path.join(d, 'MEMORY.md'), os.path.join(d, '.aside.json')
+        mine = re.compile(rb'\s*[-*+]\s*\[[^\]\n]*\]\((?:\./)?' + re.escape(name.encode()) + rb'\)')  # (a line of the index that is this file's)
+        with MEM_LOCK:
+            here = os.listdir(d)
+            if (name + '.off' if on else name) not in here or not plain_file(aside if on else live) or os.path.lexists(live if on else aside):
+                return False  # (not there by that very name, not a plain file, or the other name is taken)
+            try:
+                with open(kept, encoding='utf-8') as f:
+                    lines = json.load(f) if plain_file(kept) else {}
+            except (OSError, ValueError):
+                lines = {}
+            lines = {k: [x for x in v if isinstance(x, str)] for k, v in lines.items() if isinstance(k, str) and isinstance(v, list)} if isinstance(lines, dict) else {}
+
+            def index_now():
+                if not plain_file(index):
+                    return None, None
+                with open(index, 'rb') as f:
+                    return f.read(), os.lstat(index).st_mtime_ns
+
+            def rewrite(change):
+                """The index read, changed and put back, begun again when something else wrote it meanwhile."""
+                for _ in range(4):
+                    data, stamp = index_now()
+                    if data is None:
+                        return None
+                    new = change(data)
+                    if new == data:
+                        return data
+                    if index_now()[1] == stamp:
+                        self._put(d, 'MEMORY.md', new)
+                        return new
+                raise OSError('the index kept changing')
+            if on:
+                os.link(aside, live)  # (never over a file that came to stand there meanwhile)
+                os.unlink(aside)
+                back = lines.get(name) or []
+
+                def add(data):
+                    has = [l for l in data.splitlines(keepends=True) if mine.match(l)]
+                    if has or not back:
+                        return data
+                    nl = b'\r\n' if b'\r\n' in data else b'\n'
+                    return data + (b'' if not data or data.endswith((b'\n', b'\r')) else nl) + b''.join(x.encode('utf-8').rstrip(b'\r\n') + nl for x in back)
+                if rewrite(add) is not None or not back:
+                    lines.pop(name, None)  # (kept until they are back in an index)
+                self._put(d, '.aside.json', json.dumps(lines, ensure_ascii=False, indent=1).encode())
+            else:
+                data, _ = index_now()
+                gone = [l.decode('utf-8', 'replace') for l in (data or b'').splitlines(keepends=True) if mine.match(l)]
+                if gone:  # (kept first: whatever happens after, the lines are not lost)
+                    lines[name] = gone
+                    self._put(d, '.aside.json', json.dumps(lines, ensure_ascii=False, indent=1).encode())
+                rewrite(lambda data: b''.join(l for l in data.splitlines(keepends=True) if not mine.match(l)))
+                os.link(live, aside)
+                os.unlink(live)
+        return True
+
+    def skills(self, repos=()):
+        """The skills the agents can use: [{name, text, agent, scope}], the machine's own and those a repository carries
+        (a repository's only when its file is a plain file inside it: a link could show any file of the machine)."""
+        out = []
+        for agent, base, scope in [('claude', os.path.join(self.claude, 'skills'), ''), ('codex', os.path.join(self.codex, 'skills'), '')] + \
+                [('claude', os.path.join(r, '.claude', 'skills'), r) for r in repos]:
+            for f in sorted(glob.glob(os.path.join(base, '*', 'SKILL.md'))):
+                if scope and (not plain_file(f) or not os.path.realpath(f).startswith(os.path.realpath(scope) + os.sep)):
+                    continue
+                fm, body = self.front(f)
+                out.append({'name': clip(fm.get('name') or os.path.basename(os.path.dirname(f)), 60), 'text': clip(fm.get('description') or body, 300),
+                            'agent': agent, 'scope': scope, 'scope_name': os.path.basename(scope)})
+        return out
+
+
+def tools_used(book, since):
+    """How often each tool was used since SINCE, by the steps in the record (those that are a tool's call, by its name):
+    [[name, count]], the most used first."""
+    n = Counter()
+    with book.read() as c:
+        for r in c.execute("SELECT text FROM said WHERE who = 'tool' AND at >= ?", (since,)):
+            m = re.match(r'([A-Za-z_][\w.:-]{0,79})\(', r['text'])
+            if m:
+                n[m.group(1)] += 1
+    return [[k, v] for k, v in n.most_common(40)]
 
 
 class Matters:
@@ -1075,6 +1301,41 @@ class Matters:
         used = (j or {}).get('used')
         marks = set(re.findall(r'\[(S\d{1,3})\]', text)) | {u for u in (used if isinstance(used, list) else []) if isinstance(u, str)}
         return text[:12000], [x for x in src if x['id'] in marks]
+
+    def remembered(self, tasks, rem, now=None):
+        """The page of what is remembered: the rules the agents carry (memory files, standing instructions), what was
+        decided (the tasks' own notes), what the secretary learned from where the person sent their words, the skills,
+        and the tools used in the last thirty days."""
+        now = now or time.time()
+        g = self.gather(now)
+        rows, kept = g['rows'], g['kept']
+        title = lambda mid: (rows.get(mid) or {}).get('title') or os.path.basename((rows.get(mid) or {}).get('key') or '') or ''
+        folders = {p['path']: sp['name'] for sp in g['spaces'] for p in sp['places']}
+        folders.update({m['key']: m['title'] or os.path.basename(m['key']) for m in rows.values() if m['kind'] == 'repo'})
+        for k in kept.values():
+            folders.setdefault(k['folder'], os.path.basename(k['folder'] or ''))
+        with self.book.read() as c:
+            convs = {r['conv']: r['kept'] for r in c.execute('SELECT kept, conv FROM segs')}
+            # (in the order the next judging takes them: what the person changed or kept first, then the latest)
+            learned = [dict(r) for r in c.execute("SELECT id, text, at, state, matter, final FROM asks WHERE kind = 'say' AND state IN ('sent', 'changed', 'kept') ORDER BY (state != 'sent') DESC, at DESC LIMIT 200")]
+        rules = rem.rules(folders)
+        for r in rules:
+            r['origin'] = convs.get(r['origin'], '')  # (the session it came from, when the record has it)
+        of = {self.key_of(m['key']): m['id'] for m in rows.values() if m['kind'] == 'repo'}
+        decided = sorted(({'what': clip(d.get('what'), 300), 'topic': clip(d.get('topic'), 40), 'by': 'you' if d.get('by') == 'user' else 'agent', 'at': d.get('at') or 0,
+                           'task': t['id'], 'in': clip(t.get('title'), 120), 'matter': self.real(rows, of[t['scope']]) if t.get('scope') in of else '', 'of': title(self.real(rows, of[t['scope']])) if t.get('scope') in of else t.get('scope_name') or ''}
+                          for t in tasks for d in t.get('decisions') or [] if d.get('what')), key=lambda d: -d['at'])
+        for x in learned:
+            x['text'], x['to'] = clip(x['text'], 200), title(self.real(rows, x['final'])) if x['final'] else ''
+            x['was'] = title(self.real(rows, x['matter'])) if x['matter'] else ''
+        mine, theirs = [d for d in decided if d['by'] == 'you'], [d for d in decided if d['by'] != 'you']
+        return {'rules': rules, 'decided': sorted(mine[:200] + theirs[:200], key=lambda d: -d['at']), 'decided_n': len(decided), 'decided_you': len(mine), 'learned': learned,
+                'skills': rem.skills([m['key'] for m in rows.values() if m['kind'] == 'repo' and not m['hidden']]), 'tools': tools_used(self.book, now - 30 * 86400)}
+
+    def forget(self, aid):
+        """One thing the secretary learned from where the person sent their words, taken back out."""
+        with self.book.tx() as c:
+            return c.execute("DELETE FROM asks WHERE id = ? AND kind = 'say' AND state IN ('sent', 'changed', 'kept')", (aid,)).rowcount > 0
 
     def model(self, tasks):
         """How the back is organised, with what is in it now: the concepts and the ties, each with its count; for the

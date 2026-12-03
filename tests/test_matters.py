@@ -813,6 +813,178 @@ class Secretary(unittest.TestCase):
         self.assertFalse(any(w.get('held') for w in m.desk({}, [], self.now)['today']))
 
 
+class Kept(unittest.TestCase):
+    """What the agents carry from session to session, read where they keep it; and the one change made there."""
+
+    def setUp(self):
+        self.t = Temp()
+        self.t.__enter__()
+        self.h = h = Home()
+        self.claude, self.codex = f'{h.home}/.claude', f'{h.home}/.codex'
+        self.mem = f'{self.claude}/projects/{M.Remembered.enc(h.ws)}/memory'
+        os.makedirs(self.mem)
+        os.makedirs(f'{self.claude}/projects/-nowhere-tmp-a-trial/memory')
+        def w(path, text):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w') as f:
+                f.write(text)
+        w(f'{self.mem}/reply-in-chinese.md', '---\nname: reply-in-chinese\ndescription: "Every reply in Chinese"\nmetadata:\n  type: feedback\n  originSessionId: conv-9\n---\n\nThe fact.\n')
+        w(f'{self.mem}/the-app.md', '---\nname: the-app\ndescription: What the app is\ntype: project\n---\nBody\n')
+        w(f'{self.mem}/MEMORY.md', '- [Reply in Chinese](reply-in-chinese.md) — every reply\n- [The app](the-app.md) — what it is\n')
+        w(f'{self.claude}/projects/-nowhere-tmp-a-trial/memory/x.md', '---\nname: x\n---\n')
+        w(f'{self.claude}/CLAUDE.md', '# Mine\n\n## Copyright\n\nOne line, my name.\n\n| a | b |\n\n## Remotes\n\nFirst my own host.\n')
+        w(f'{self.claude}/skills/git-home/SKILL.md', '---\nname: git-home\ndescription: Where code is pushed\n---\n# x\n')
+        w(f'{self.codex}/skills/wrangler/SKILL.md', '---\nname: wrangler\ndescription: A CLI\n---\n')
+        w(f'{h.repos["app"]}/.claude/skills/deploy/SKILL.md', 'No front matter: how to deploy.\n')
+        self.r = M.Remembered(self.claude, self.codex)
+
+    def tearDown(self):
+        self.t.__exit__()
+
+    @staticmethod
+    def read(path):
+        with open(path) as f:
+            return f.read()
+
+    def test_rules_are_read_from_the_memory_files_and_the_standing_instructions(self):
+        rules = self.r.rules({self.h.ws: 'garden'})
+        self.assertEqual([(x['name'], x['type'], x['scope_name'], x['agent'], x['on'], x['file']) for x in rules],
+                         [('reply-in-chinese', 'feedback', 'garden', 'claude', True, True), ('the-app', 'project', 'garden', 'claude', True, True),
+                          ('Copyright', 'instruction', '', 'claude', True, False), ('Remotes', 'instruction', '', 'claude', True, False)])  # (a trial's record is left out)
+        self.assertEqual((rules[0]['text'], rules[0]['origin'], rules[2]['text']), ('Every reply in Chinese', 'conv-9', 'One line, my name.'))
+        self.assertEqual(self.r.rules()[0]['scope_name'], 'workspace')  # (a folder nobody named: by its last part)
+
+    def test_a_memory_put_aside_is_out_of_the_agent_s_index_and_comes_back_whole(self):
+        rid = self.r.rules()[0]['id']
+        self.assertTrue(self.r.rule_set(rid, False))
+        self.assertEqual((os.path.exists(f'{self.mem}/reply-in-chinese.md'), os.path.exists(f'{self.mem}/reply-in-chinese.md.off'), self.read(f'{self.mem}/MEMORY.md')),
+                         (False, True, '- [The app](the-app.md) — what it is\n'))
+        off = next(x for x in self.r.rules() if x['name'] == 'reply-in-chinese')
+        self.assertEqual((off['on'], off['id']), (False, rid + '.off'))
+        self.assertFalse(self.r.rule_set(rid, False))  # (it is aside already)
+        self.assertTrue(self.r.rule_set(off['id'], True))
+        self.assertEqual((os.path.exists(f'{self.mem}/reply-in-chinese.md'), self.read(f'{self.mem}/MEMORY.md')),
+                         (True, '- [The app](the-app.md) — what it is\n- [Reply in Chinese](reply-in-chinese.md) — every reply\n'))
+        for bad in ('f:../../etc/x.md', f'f:{M.Remembered.enc(self.h.ws)}/MEMORY.md', 'i:claude:0', f'f:{M.Remembered.enc(self.h.ws)}/none.md', 'f:nowhere/x.md', ''):
+            self.assertFalse(self.r.rule_set(bad, False), bad)
+        self.assertEqual(self.read(f'{self.claude}/CLAUDE.md')[:6], '# Mine')
+
+    def test_only_plain_files_in_real_folders_under_claude_code_s_own_are_touched(self):
+        h, r, proj = self.h, self.r, M.Remembered.enc(self.h.ws)
+        outside = f'{h.home}/outside'
+        os.makedirs(outside)
+        for name in ('note.md', 'x.md'):
+            with open(f'{outside}/{name}', 'w') as f:
+                f.write('mine')
+        os.makedirs(f'{self.claude}/memory')
+        with open(f'{self.claude}/memory/note.md', 'w') as f:
+            f.write('not a project record')
+        os.symlink(outside, f'{self.claude}/projects/-linked')                       # (a record that is a link to elsewhere)
+        os.makedirs(f'{self.claude}/projects/-half')
+        os.symlink(outside, f'{self.claude}/projects/-half/memory')                 # (… and one whose memory folder is)
+        with open(f'{self.claude}/projects/-afile/memory' if os.makedirs(f'{self.claude}/projects/-afile') is None else '', 'w') as f:
+            f.write('a file where a folder is expected')
+        os.symlink(f'{outside}/note.md', f'{self.mem}/linked.md')                     # (a memory file that is a link)
+        os.mkfifo(f'{self.mem}/wait.md')                                              # (… and one that is a pipe: reading it would never end)
+        with open(f'{self.mem}/two words.md', 'w') as f:
+            f.write('---\nname: two words\ndescription: >-\n  A description\n  over two lines\n---\n')
+        with open(f'{self.mem}/MEMORY.md-notes.md', 'w') as f:
+            f.write('---\nname: notes\n---\n')
+        os.makedirs(f'{self.claude}/projects/-nowhere-tmp/memory')
+        with open(f'{self.claude}/projects/-nowhere-tmp/memory/t.md', 'w') as f:
+            f.write('x')
+        done = []
+        t = threading.Thread(target=lambda: done.append(sorted(x['name'] for x in r.rules() if x['file'])), daemon=True)
+        t.start()
+        t.join(5)
+        self.assertEqual(done, [['notes', 'reply-in-chinese', 'the-app', 'two words']])
+        self.assertEqual(next(x['text'] for x in r.rules() if x['name'] == 'two words'), 'A description over two lines')
+        for bad in ('f:../note.md', 'f:-linked/x.md', 'f:-half/x.md', f'f:{proj}/linked.md', f'f:{proj}/wait.md', f'f:{proj}/memory.md', f'f:{proj}/Memory.MD', f'f:{proj}/../../x.md', f'f:{proj}/.aside.json'):
+            self.assertFalse(r.rule_set(bad, False), bad)
+        self.assertEqual((self.read(f'{outside}/note.md'), self.read(f'{outside}/x.md'), self.read(f'{self.claude}/memory/note.md'), os.path.exists(f'{self.mem}/MEMORY.md')), ('mine', 'mine', 'not a project record', True))
+        for odd in (None, 0, 'false', 1):
+            self.assertFalse(r.rule_set(f'f:{proj}/the-app.md', odd), odd)  # (aside or back is said outright)
+        os.symlink(f'{outside}/x.md', f'{self.mem}/.sturnus-fixed')  # (nothing written goes through a name that stands there)
+        self.assertTrue(r.rule_set(f'f:{proj}/two words.md', False))
+        self.assertEqual((self.read(f'{outside}/x.md'), os.path.exists(f'{self.mem}/two words.md.off')), ('mine', True))
+        os.symlink(f'{outside}/secret.txt', f'{h.repos["app"]}/.claude/skills/deploy/SKILL.md.x') if False else None
+        os.makedirs(f'{h.repos["app"]}/.claude/skills/leak')
+        with open(f'{outside}/secret.txt', 'w') as f:
+            f.write('a file of the machine')
+        os.symlink(f'{outside}/secret.txt', f'{h.repos["app"]}/.claude/skills/leak/SKILL.md')
+        self.assertEqual([k['name'] for k in r.skills([h.repos['app']])], ['git-home', 'wrangler', 'deploy'])  # (a repository's skill that is a link to elsewhere is not read)
+
+    def test_the_index_keeps_every_other_line_as_it_was_and_nothing_is_lost_on_the_way(self):
+        r, proj = self.r, M.Remembered.enc(self.h.ws)
+        with open(f'{self.mem}/aa.md', 'w') as f:
+            f.write('---\nname: aa\n---\n')
+        index = b'# Memory\r\n- [The app](the-app.md) \xe2\x80\x94 what it is\r\n- [Reply](reply-in-chinese.md) once\r\n* [AA](aa.md)\r\n- [Reply again](./reply-in-chinese.md) twice\r\n<!-- was: (reply-in-chinese.md) -->\r\nlast line, no newline'
+        with open(f'{self.mem}/MEMORY.md', 'wb') as f:
+            f.write(index)
+        rid = f'f:{proj}/reply-in-chinese.md'
+        self.assertTrue(r.rule_set(rid, False))
+        with open(f'{self.mem}/MEMORY.md', 'rb') as f:
+            self.assertEqual(f.read(), b'# Memory\r\n- [The app](the-app.md) \xe2\x80\x94 what it is\r\n* [AA](aa.md)\r\n<!-- was: (reply-in-chinese.md) -->\r\nlast line, no newline')  # (both of its lines, and no other byte)
+        with open(f'{self.mem}/reply-in-chinese.md', 'w') as f:
+            f.write('written anew by an agent meanwhile')
+        self.assertFalse(r.rule_set(rid + '.off', True))  # (never over a file that came to stand there)
+        os.remove(f'{self.mem}/reply-in-chinese.md')
+        with open(f'{self.mem}/MEMORY.md', 'ab') as f:
+            f.write(b'\r\n- [New](new.md) added by an agent meanwhile')
+        self.assertTrue(r.rule_set(rid + '.off', True))
+        with open(f'{self.mem}/MEMORY.md', 'rb') as f:
+            got = f.read()
+        self.assertEqual(got, b'# Memory\r\n- [The app](the-app.md) \xe2\x80\x94 what it is\r\n* [AA](aa.md)\r\n<!-- was: (reply-in-chinese.md) -->\r\nlast line, no newline\r\n- [New](new.md) added by an agent meanwhile'
+                         b'\r\n- [Reply](reply-in-chinese.md) once\r\n- [Reply again](./reply-in-chinese.md) twice\r\n')  # (both lines back, in the index as it then was, its line ends kept)
+        self.assertEqual(json.loads(self.read(f'{self.mem}/.aside.json')), {})
+        # (it stopped after the lines were kept and before the file was renamed: the same step again finishes it, and back brings the lines)
+        with open(f'{self.mem}/.aside.json', 'w') as f:
+            json.dump({'the-app.md': ['- [The app](the-app.md) — what it is\r\n']}, f)
+        with open(f'{self.mem}/MEMORY.md', 'w') as f:
+            f.write('# Memory\n')
+        self.assertTrue(r.rule_set(f'f:{proj}/the-app.md', False))
+        self.assertTrue(r.rule_set(f'f:{proj}/the-app.md.off', True))
+        self.assertIn('- [The app](the-app.md) — what it is', self.read(f'{self.mem}/MEMORY.md'))
+        for junk in ('null', '[1]', '{"aa.md": "not a list"}', 'not json'):
+            with open(f'{self.mem}/.aside.json', 'w') as f:
+                f.write(junk)
+            self.assertEqual((r.rule_set(f'f:{proj}/aa.md', False), r.rule_set(f'f:{proj}/aa.md.off', True)), (True, True), junk)
+        self.assertEqual((os.path.exists(f'{self.mem}/aa.md'), self.read(f'{self.mem}/MEMORY.md')), (True, '# Memory\n- [The app](the-app.md) — what it is\n'))  # (a file with no line in the index: only renamed)
+        with open(f'{self.mem}/MEMORY.md', 'a') as f:
+            f.write('* [AA](aa.md)\n')
+        # (two at once: each is done whole, one after the other)
+        done = []
+        ts = [threading.Thread(target=lambda n=n: done.append(r.rule_set(f'f:{proj}/{n}.md', False))) for n in ('aa', 'the-app')]
+        [t.start() for t in ts], [t.join(10) for t in ts]
+        kept = json.loads(self.read(f'{self.mem}/.aside.json'))
+        self.assertEqual((done, sorted(kept), 'aa.md' in self.read(f'{self.mem}/MEMORY.md'), 'the-app.md' in self.read(f'{self.mem}/MEMORY.md')), ([True, True], ['aa.md', 'the-app.md'], False, False))
+
+    def test_skills_tools_and_the_whole_page(self):
+        h = self.h
+        self.assertEqual([(k['name'], k['agent'], k['scope_name'], k['text']) for k in self.r.skills([h.repos['app']])],
+                         [('git-home', 'claude', '', 'Where code is pushed'), ('wrangler', 'codex', '', 'A CLI'), ('deploy', 'claude', 'app', 'No front matter: how to deploy.')])
+        now = time.time()
+        k = h.session('the app')
+        for i, t in enumerate(('', f'Edit({h.repos["app"]}/a.py)', 'Bash(ls)', 'Bash(make)', 'mcp__x__y()')):
+            h.say(k, 'user' if not i else 'tool', 'go' if not i else t, now - 100 + i)
+        h.say(k, 'tool', 'Bash(old)', now - 40 * 86400)
+        h.say(k, 'tool', '[Request interrupted by user]', now - 50)  # (no tool's call)
+        h.say(k, 'tool', 'Background task finished', now - 49)
+        self.assertEqual(M.tools_used(h.book, now - 30 * 86400), [['Bash', 2], ['Edit', 1], ['mcp__x__y', 1]])
+        with h.book.tx() as c:
+            c.execute("INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES (?, 1, 'claude', 'conv-9', '', ?, 'new')", (k, now))
+        h.m.index()
+        a = h.m.ask_add('the helper is wrong', 'say', h.mid('app'), 'x', now=now - 5)
+        h.m.ask_set(a, 'changed', final=h.mid('app'))
+        tasks = [{'id': 't-1', 'scope': h.m.key_of(h.repos['app']), 'title': 'Reports', 'status': 'done', 'sessions': [],
+                  'decisions': [{'what': 'a day begins at four', 'by': 'user', 'at': now - 50}, {'what': 'sixty a day', 'by': 'agent', 'at': now - 40}]}]
+        v = h.m.remembered(tasks, self.r, now)
+        self.assertEqual((len(v['rules']), v['rules'][0]['origin'], v['rules'][0]['scope_name'], v['decided_n'], [(d['what'], d['by'], d['of']) for d in v['decided']]),
+                         (4, k, 'garden', 2, [('sixty a day', 'agent', 'app'), ('a day begins at four', 'you', 'app')]))  # (the session a memory came from, when the record has its conversation)
+        self.assertEqual(([(x['text'], x['state'], x['to']) for x in v['learned']], len(v['skills']), v['tools'][0]), ([('the helper is wrong', 'changed', 'app')], 3, ['Bash', 2]))
+        self.assertEqual((h.m.forget(a), h.m.forget(a), h.m.remembered(tasks, self.r, now)['learned']), (True, False, []))
+
+
 class Shipped(unittest.TestCase):
     def test_the_module_and_the_page_s_files_go_out_with_an_install(self):
         with open(os.path.join(HERE, 'sturnus')) as f:

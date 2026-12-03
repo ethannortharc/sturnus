@@ -9,7 +9,7 @@
 'use strict';
 const K2 = { parseRoute, build, render, drawSettings };
 const DK = { d: null, at: 0, busy: false, err: '', came: Date.now() / 1000, was: store.get('deck.dkHere', 0), rest: new Set(), to: null, picked: false, menu: false, sending: false,
-  draft: '', pend: null, ans: null, asks: {}, m: {}, open: store.get('deck.dkOpen', {}), orig: {}, parts: {}, said: null, saidAt: 0, saidDays: 3, model: null, move: null };
+  draft: '', pend: null, ans: null, asks: {}, mem: null, memAt: 0, memShow: 'all', memBy: 'all', m: {}, open: store.get('deck.dkOpen', {}), orig: {}, parts: {}, said: null, saidAt: 0, saidDays: 3, model: null, move: null };
 const DLOOK = { glass: ['玻璃', 'Glass'], paper: ['纸面', 'Paper'], block: ['色块', 'Blocks'] };
 const DLOOK_SAY = { glass: ['框架半透明、有高光，正文在接近不透明的底上', 'A translucent frame with highlights; text on a nearly solid ground'], paper: ['暖灰底，平，细线分隔', 'Warm grey, flat, hairlines'],
   block: ['靠色块分层，圆角大，主色是蓝', 'Layers by blocks of colour, large corners, blue as the key colour'] };
@@ -36,7 +36,7 @@ const DI = {
   board: '<svg viewBox="0 0 20 20"><rect x="3.5" y="4" width="3.6" height="12" rx="1.2"/><rect x="8.2" y="4" width="3.6" height="8" rx="1.2"/><rect x="12.9" y="4" width="3.6" height="10" rx="1.2"/></svg>',
   out: '<svg viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M8 5H5.5A1.5 1.5 0 0 0 4 6.5v8A1.5 1.5 0 0 0 5.5 16h8a1.5 1.5 0 0 0 1.5-1.5V12"/></svg>',
 };
-const dkOn = () => !phone() && ['desk', 'matter', 'said', 'model', 'review', 'answer'].includes(route.name);
+const dkOn = () => !phone() && ['desk', 'matter', 'said', 'model', 'review', 'answer', 'mem'].includes(route.name);
 const dkDur = s => (s < 3600 ? tt(`${Math.max(1, Math.round(s / 60))} 分钟`, `${Math.max(1, Math.round(s / 60))} min`) : s < 86400 ? tt(`${Math.floor(s / 3600)} 小时`, `${Math.floor(s / 3600)} h`) : tt(`${Math.floor(s / 86400)} 天`, `${Math.floor(s / 86400)} d`));
 const dkClock = ts => { const d = new Date(ts * 1000), p = n => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}`; };
 // (a day begins at four by the clock on the wall, also on the day the clocks change)
@@ -67,6 +67,7 @@ window.parseRoute = function () {
     if (h === '/said') return { name: 'said' };
     if ((m = h.match(/^\/a\/(a-[0-9a-f]{6,16})$/))) return { name: 'answer', id: m[1] };
     if (h === '/model') return { name: 'model' };
+    if (h === '/mem') return { name: 'mem' };
   }
   return K2.parseRoute();
 };
@@ -114,7 +115,7 @@ async function dkAct(body, quiet) {
 // ---------- the frame: a bar above, the page, one line below ----------
 function dkTabs() {
   const at = route.name === 'matter' ? (route.tab === 'board' ? 'board' : 'desk') : route.name;
-  return [['desk', '#/desk', tt('桌面', 'Desk')], ['board', '#/board', tt('看板', 'Board')], ['said', '#/said', tt('说过的', 'Said')], ['review', '#/review', tt('回顾', 'Looking back')], ['model', '#/model', tt('后台', 'Back')]]
+  return [['desk', '#/desk', tt('桌面', 'Desk')], ['board', '#/board', tt('看板', 'Board')], ['said', '#/said', tt('说过的', 'Said')], ['review', '#/review', tt('回顾', 'Looking back')], ['mem', '#/mem', tt('记住的', 'Remembered')], ['model', '#/model', tt('后台', 'Back')]]
     .map(([k, h, l]) => `<a href="${h}" class="${k === at ? 'on' : ''}"${k === at ? ' aria-current="page"' : ''}>${l}</a>`).join('');
 }
 function dkFrame(body) {
@@ -314,7 +315,7 @@ function dkBuildDesk() {
 }
 function dkWordRow(w, withMatter = true) {
   const [zh, en, st] = DWST[w.st] || DWST.none, label = w.st === 'done' && !w.steps ? tt('答了', 'Answered') : tt(zh, en), m = w.matter && dkMatter(w.matter);
-  if (w.held) return `<a class="dk-word" href="#/desk" data-dk-held="${esc(w.held)}" data-text="${esc(w.text)}" data-matter="${esc(w.matter)}" data-why="${esc(w.why || '')}">${dkDot('you')}<span class="b"><span class="t">${esc(w.text)}</span><span class="s">${dkChip('you', tt('还没发出', 'Not sent yet'))}<span class="w">${tt(`判断是给 ${m ? m.title : '一件事'} 的，点这里定`, `Read as being for ${m ? m.title : 'a matter'}: click to settle`)}</span><time>${dkClock(w.at)}</time></span></span></a>`;
+  if (w.held) return `<a class="dk-word" href="#/desk" data-dk-held="${esc(w.held)}" data-text="${esc(w.text)}" data-matter="${esc(w.matter)}" data-why="${esc(w.why || '')}">${dkDot('you')}<span class="b"><span class="t">${esc(w.text)}</span><span class="s">${dkChip('you', tt('还没发出', 'Not sent yet'))}<span class="w">${esc(tt(`判断是给 ${m ? m.title : '一件事'} 的，点这里定`, `Read as being for ${m ? m.title : 'a matter'}: click to settle`))}</span><time>${dkClock(w.at)}</time></span></span></a>`;
   const went = w.ask ? tt('读记录答的，没叫醒会话', 'Answered from the record; no session woken') : w.idea ? (m ? m.title : tt('想法 · 还没变成事', 'An idea, no matter yet')) : [withMatter && m ? m.title : '', w.session].filter(Boolean).join(' · ');
   const to = w.ask ? `#/a/${w.ask}` : w.idea ? (m ? dkHref(w.matter) : '#/said') : `${dkHref(w.matter)}/w/${encodeURIComponent(`${w.kept}.${w.seg}.${w.n}`)}`;
   return `<a class="dk-word" href="${to}">${dkDot(st)}<span class="b"><span class="t">${esc(w.text)}</span><span class="s">${dkChip(st, label)}<span class="w">${esc(went)}</span><time>${dkDay(w.at) === dkDay(Date.now() / 1000) ? '' : dkDate(w.at) + ' '}${dkClock(w.at)}</time></span></span></a>`;
@@ -557,7 +558,7 @@ function dkDrawSaid() {
     for (const w of all) { const k = dkDay(w.at); if (!days.has(k)) days.set(k, []); days.get(k).push(w); }
     const row = w => {
       const [zh, en, st] = DWST[w.st] || DWST.none, label = w.st === 'done' && !w.steps ? tt('答了', 'Answered') : tt(zh, en), how = DHOW[w.how];
-      if (w.held) return `<div class="dk-srow"><time>${dkClock(w.at)}</time>${dkDot('you')}<div class="b"><div class="t">${esc(w.text)}</div><div class="s">${dkChip('you', tt('还没发出', 'Not sent yet'))}<span class="to">${tt(`判断是给 ${name(w.matter) || '一件事'} 的`, `Read as being for ${name(w.matter) || 'a matter'}`)}</span><a class="dk-lnk" href="#/desk" data-dk-held="${esc(w.held)}" data-text="${esc(w.text)}" data-matter="${esc(w.matter)}" data-why="${esc(w.why || '')}">${tt('现在定', 'Settle it')}</a></div></div></div>`;
+      if (w.held) return `<div class="dk-srow"><time>${dkClock(w.at)}</time>${dkDot('you')}<div class="b"><div class="t">${esc(w.text)}</div><div class="s">${dkChip('you', tt('还没发出', 'Not sent yet'))}<span class="to">${esc(tt(`判断是给 ${name(w.matter) || '一件事'} 的`, `Read as being for ${name(w.matter) || 'a matter'}`))}</span><a class="dk-lnk" href="#/desk" data-dk-held="${esc(w.held)}" data-text="${esc(w.text)}" data-matter="${esc(w.matter)}" data-why="${esc(w.why || '')}">${tt('现在定', 'Settle it')}</a></div></div></div>`;
       if (w.ask) return `<div class="dk-srow"><time>${dkClock(w.at)}</time>${dkDot((DWST[w.st] || DWST.asked)[2])}<div class="b"><div class="t">${esc(w.text)}</div><div class="s">${dkChip((DWST[w.st] || DWST.asked)[2], tt(...(DWST[w.st] || DWST.asked)))}<span class="to">${tt('读记录答的，没叫醒会话', 'Answered from the record; no session woken')}</span><a class="dk-lnk" href="#/a/${esc(w.ask)}">${tt('看答案', 'See the answer')}</a></div></div></div>`;
       const pick = DK.move === w.key ? `<select class="dk-sel" data-dk-moveto="${esc(w.key)}" aria-label="${tt('改到哪件事', 'Move to which matter')}"><option value="">${w.idea ? tt('不属于哪件事', 'No matter') : tt('按数出来的', 'As counted')}</option>${ms.map(m => `<option value="${esc(m.id)}"${m.id === w.matter ? ' selected' : ''}>${esc(m.title)}</option>`).join('')}</select>`
         : `<button type="button" class="dk-lnk" data-dk-move="${esc(w.key)}">${tt('改', 'Change')}</button>`;
@@ -569,6 +570,47 @@ function dkDrawSaid() {
     $('#dkSaid').innerHTML = `<div class="dk-ph"><h2>${tt('你说过的', 'What you said')}</h2><span class="hint">${tt(`最近 ${DK.saidDays} 天 ${all.length} 句。每句写着去了哪件事、凭什么；不对就改，改了以后都按你说的算。`, `${all.length} in the last ${DK.saidDays} days. Each says which matter it went to and why; change one that is wrong and your word stands.`)}</span></div>
       ${[...days].map(([k, ws]) => `<h3 class="dk-dayh">${k === dkDay(Date.now() / 1000) ? tt('今天', 'Today') : k}<span>${ws.length}</span></h3>${ws.map(row).join('')}`).join('') || `<div class="dk-none">${tt('这几天没说过话。', 'Nothing said in these days.')}</div>`}
       <div class="dk-more"><button type="button" class="dk-btn" data-dk-days>${tt('再往前 7 天', '7 more days back')}</button></div>`;
+  });
+}
+
+// ---------- what is remembered: rules, decisions, what was learned, skills, tools ----------
+const DRTYPE = { feedback: ['怎么干活', 'How to work'], user: ['关于你', 'About you'], project: ['项目的事', 'Project facts'], reference: ['去哪找', 'Where to look'], instruction: ['常设指令', 'Standing instructions'], other: ['别的', 'Other'] };
+async function dkLoadMem(force) {
+  if (DK.memBusy) { DK.memAgain = DK.memAgain || !!force; return; }
+  if (document.hidden || (!force && Date.now() - DK.memAt < 15000)) return;
+  DK.memBusy = true;
+  try { const j = await dkGet('/api/mem'); if (j && !DK.memAgain) DK.mem = j; } catch {}
+  DK.memAt = Date.now(); DK.memBusy = false;
+  if (DK.memAgain) { DK.memAgain = false; return dkLoadMem(true); }
+  if (dkOn()) render();
+}
+function dkBuildMem() { $('#view').innerHTML = dkFrame(`<div class="dk-page"><div class="dk-panel dk-mem" id="dkMem"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`); dkLoadMem(true); }
+function dkDrawMem() {
+  dkLoad(); dkLoadMem();
+  const j = DK.mem;
+  if (!j) return;
+  draw('dk-mem', [j.rules.map(r => [r.id, r.on, r.at]), j.decided_n, j.learned.map(x => x.id), j.skills.map(k => [k.name, k.text, k.scope]), j.tools, DK.memShow, DK.memBy, DK.memRule, LANG], () => {
+    const el = $('#dkMem'), top = el.scrollTop;
+    const types = Object.keys(DRTYPE).map(t => [t, j.rules.filter(r => r.type === t).length]).filter(x => x[1]);
+    const seg = (attr, cur, items) => `<span class="dk-seg">${items.map(([k, l, n]) => `<button type="button" ${attr}="${k}" class="${cur === k ? 'on' : ''}">${l}${n != null ? `<i>${n}</i>` : ''}</button>`).join('')}</span>`;
+    const rules = j.rules.filter(r => DK.memShow === 'all' || r.type === DK.memShow).sort((a, b) => (a.on - b.on) || (b.at - a.at));
+    const rule = r => `<div class="dk-rule${r.on ? '' : ' off'}"><div class="h"><b>${esc(r.name)}</b>${r.file ? `<button type="button" class="dk-sw${r.on ? ' on' : ''}" role="switch" aria-checked="${r.on}" data-dk-rule="${esc(r.id)}" data-on="${r.on ? 0 : 1}" ${DK.memRule ? 'disabled' : ''} title="${r.on ? tt('放到一边：agent 不再读到它', 'Put aside: agents no longer read it') : tt('放回来', 'Put back')}"><i></i></button>` : ''}</div>
+      <p>${esc(r.text)}</p><div class="rmeta">${dkChip(r.type === 'feedback' ? 'go' : r.type === 'user' ? 'idea' : r.type === 'instruction' ? 'done' : 'idle', tt(...DRTYPE[r.type]))}<span class="dk-chip">${esc(r.scope_name || tt('所有地方', 'Everywhere'))}</span><span class="dk-chip">${r.agent === 'codex' ? 'Codex' : 'Claude Code'}</span>
+        <time>${dkDate(r.at)}</time>${r.origin ? `<a class="dk-lnk" href="${kHref({ id: r.origin })}">${tt('来自这条会话', 'From this session')}</a>` : ''}</div></div>`;
+    const decided = j.decided.filter(d => DK.memBy === 'all' || d.by === DK.memBy).slice(0, 200);
+    const maxTool = Math.max(1, ...j.tools.map(t => t[1]));
+    el.innerHTML = `<div class="dk-ph"><h2>${tt('记住的', 'Remembered')}</h2><span class="hint">${tt('agent 从一条会话带到下一条的东西，读自它们自己存的地方。这里只能看，除了一样：把一条记忆放到一边，或放回来。', 'What the agents carry from one session to the next, read where they keep it. Looking only, but for one thing: putting a memory aside, or back.')}</span></div>
+      <h3 class="dk-th">${tt(`规矩 ${j.rules.length} 条`, `${j.rules.length} rules`)}${seg('data-dk-memshow', DK.memShow, [['all', tt('全部', 'All'), j.rules.length], ...types.map(([t, n]) => [t, tt(...DRTYPE[t]), n])])}</h3>
+      <div class="dk-rules2">${rules.slice(0, 150).map(rule).join('')}</div>${rules.length > 150 ? `<div class="dk-none">${tt(`还有 ${rules.length - 150} 条，先用上面的分类缩小范围`, `${rules.length - 150} more: narrow by kind above`)}</div>` : ''}
+      <h3 class="dk-th">${tt(`决定 ${j.decided_n} 条`, `${j.decided_n} decisions`)}${seg('data-dk-memby', DK.memBy, [['all', tt('全部', 'All'), j.decided_n], ['you', tt('你定的', 'By you'), j.decided_you], ['agent', tt('替你定的', 'For you'), j.decided_n - j.decided_you]])}</h3>
+      <div class="dk-decs">${decided.map(d => `<a class="dk-decr" href="${d.matter ? `${dkHref(d.matter)}/p/${encodeURIComponent('t:' + d.task)}` : '#/tasks'}"><span class="by ${d.by}">${d.by === 'you' ? tt('你定的', 'you') : tt('替你定的', 'for you')}</span><span class="w">${esc(d.what)}</span><small>${esc([d.of, d.in].filter(Boolean).join(' · '))}</small><time>${d.at ? dkDate(d.at) : ''}</time></a>`).join('') || `<div class="dk-none">${tt('还没有。', 'None yet.')}</div>`}</div>
+      <h3 class="dk-th">${tt('从你改发的话里学到的', 'Learned from where you sent your words')}</h3>
+      <div class="dk-decs">${j.learned.map(x => `<div class="dk-decr"><span class="by ${x.state === 'sent' ? 'you' : ''}">${x.state === 'changed' ? tt('你改过', 'changed') : x.state === 'kept' ? tt('你收着', 'kept') : tt('照发了', 'sent')}</span><span class="w">${esc(x.text)}</span><small>${esc(x.state === 'changed' ? tt(`判断是 ${x.was}，你发给了 ${x.to}`, `read as ${x.was}; you sent it to ${x.to}`) : x.state === 'kept' ? tt(`判断是 ${x.was}，你没发，收着了`, `read as ${x.was}; you kept it`) : tt(`发给了 ${x.to}`, `sent to ${x.to}`))}</small><button type="button" class="dk-lnk" data-dk-forget="${esc(x.id)}">${tt('忘掉', 'Forget')}</button></div>`).join('') || `<div class="dk-none">${tt('还没有。底下那条线上说的话被模型判断过、你发出或改过之后，会记在这里，下一次判断时告诉它。', 'None yet. Once words at the line were read by the model and you sent or changed them, they are noted here and told to the next reading.')}</div>`}</div>
+      <h3 class="dk-th">${tt(`技能 ${j.skills.length} 个`, `${j.skills.length} skills`)}</h3>
+      <div class="dk-rules2">${j.skills.map(k => `<div class="dk-rule"><div class="h"><b>${esc(k.name)}</b></div><p>${esc(k.text)}</p><div class="rmeta"><span class="dk-chip">${k.agent === 'codex' ? 'Codex' : 'Claude Code'}</span><span class="dk-chip">${esc(k.scope_name || tt('这台机器', 'This machine'))}</span></div></div>`).join('')}</div>
+      <h3 class="dk-th">${tt('工具：最近 30 天各用了多少次', 'Tools: uses in the last 30 days')}</h3>
+      <div class="dk-tools">${j.tools.map(([n, c]) => `<div><code>${esc(n)}</code><span class="meter"><i style="width: ${Math.max(1, Math.round(c / maxTool * 100))}%"></i></span><b>${Number(c).toLocaleString()}</b></div>`).join('') || `<div class="dk-none">${tt('没有记录。', 'Nothing recorded.')}</div>`}</div>`;
+    el.scrollTop = top;
   });
 }
 
@@ -608,7 +650,7 @@ function dkDrawModel() {
 window.build = function () {
   // (the window was made as narrow as a phone while a page of the desk was up: its address is read again as a phone
   // reads it, before the phone's pages are built for it)
-  if (phone() && ['desk', 'matter', 'said', 'model', 'answer'].includes(route.name)) route = parseRoute();
+  if (phone() && ['desk', 'matter', 'said', 'model', 'answer', 'mem'].includes(route.name)) route = parseRoute();
   const on = dkOn();
   document.documentElement.classList.toggle('dk-on', on);
   if (!on) return K2.build();
@@ -627,6 +669,7 @@ window.build = function () {
   else if (route.name === 'said') dkBuildSaid();
   else if (route.name === 'model') dkBuildModel();
   else if (route.name === 'answer') dkBuildAnswer();
+  else if (route.name === 'mem') dkBuildMem();
 };
 function dkSidePatch() {  // (the frame inside: its mark leads back to the desk)
   const logo = document.querySelector('#ks .ks-logo');
@@ -649,6 +692,7 @@ window.render = function () {
   else if (route.name === 'said') dkDrawSaid();
   else if (route.name === 'model') dkDrawModel();
   else if (route.name === 'answer') dkDrawAnswer();
+  else if (route.name === 'mem') dkDrawMem();
   if (ASST.open) draw('asst-head', [S.models && S.models.assist && S.models.assist.label, S.voice && S.voice.on], () => drawAsst(true));
   if (!$('#palette').hidden) drawPalette();
 };
@@ -702,6 +746,16 @@ document.addEventListener('click', e => {
   if ((el = q('[data-dk-unmerge]'))) return void dkAct({ do: 'set', id: el.dataset.dkUnmerge, into: '' });
   if ((el = q('[data-dk-move]'))) { DK.move = el.dataset.dkMove; return render(); }
   if ((el = q('[data-dk-idea]'))) return void dkAct({ do: 'idea_set', idea: el.dataset.dkIdea, state: el.dataset.to });
+  if ((el = q('[data-dk-memshow]'))) { DK.memShow = el.dataset.dkMemshow; return render(); }
+  if ((el = q('[data-dk-memby]'))) { DK.memBy = el.dataset.dkMemby; return render(); }
+  if ((el = q('[data-dk-rule]'))) {
+    // (done at once, and said: it can be put back with the same switch, so nothing is asked first)
+    const on = el.dataset.on === '1';
+    if (DK.memRule) return;  // (one at a time, and the switches rest until the list is read again)
+    DK.memRule = el.dataset.dkRule; render();
+    return void dkAct({ do: 'rule', rule: el.dataset.dkRule, on }, true).then(j => { DK.memRule = null; if (!j.ok) toast(j.msg || tt('没改成', 'It was not changed'), false); if (j.ok) toast(on ? tt('放回来了：agent 又能读到它', 'Back: agents read it again') : tt('放到一边了：文件改了名，目录里那一行拿掉了，agent 不再读到它。同一个开关可以放回来', 'Put aside: its file is renamed and its line is out of the index, so agents no longer read it. The same switch puts it back')); dkLoadMem(true); });
+  }
+  if ((el = q('[data-dk-forget]'))) return void dkAct({ do: 'forget', judged: el.dataset.dkForget }).then(() => dkLoadMem(true));
   if (q('[data-dk-days]')) { DK.saidDays += 7; DK.saidAt = 0; return dkLoadSaid(true); }
 });
 document.addEventListener('change', e => { const el = e.target.closest('[data-dk-pendto]'); if (el && el.value) dkPendDo('now', el.value, el.dataset.pid); });

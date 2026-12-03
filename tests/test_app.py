@@ -764,6 +764,9 @@ class OverHttp(unittest.TestCase):
         self.assertEqual((j['ok'], j['kind'], '先收着' in j['msg'] or 'kept' in j['msg']), (True, 'idea', True))
         st, j = self.call('/api/matter', {'do': 'ask', 'text': 'what happened'}, key=key)
         self.assertEqual((self.call(f'/api/ask?id={j["ask"]}', key=key)[0], self.call(f'/api/ask?id={j["ask"]}')[0], self.call('/api/ask?id=a-none', key=key)[0]), (200, 401, 404))
+        st, mem = self.call('/api/mem', key=key)
+        self.assertEqual((st, set(mem), self.call('/api/mem')[0]), (200, {'rules', 'decided', 'decided_n', 'decided_you', 'learned', 'skills', 'tools'}, 401))
+        self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'rule', 'rule': 'f:../x/y.md', 'on': False}, {'do': 'rule', 'rule': 'f:x/y.md'}, {'do': 'forget', 'judged': 'a-none'})], [False, False, False])
         st, j = self.call('/api/matter', {'do': 'idea', 'text': 'x' * 20001}, key=key)  # (too long to keep whole: refused, with why)
         self.assertEqual((j['ok'], '20,000' in j['msg']), (False, True))
         self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'say', 'id': 'm-none', 'text': 'x'}, {'do': 'say', 'id': m['matter'], 'text': ' '}, {'do': 'idea', 'text': ''},

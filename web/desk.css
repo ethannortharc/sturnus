@@ -399,6 +399,36 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-tie i { font-style: normal; font-weight: 700; text-align: right; font-variant-numeric: tabular-nums; }
 .dk-tie small { font-size: 12px; color: var(--dk-mut); overflow-wrap: anywhere; }
 .dk-rv .rv { padding: 0; max-width: none; }
+.dk-th .dk-seg { margin-left: 12px; vertical-align: 2px; }
+.dk-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--dk-r-ctl); background: var(--dk-track); }
+.dk-seg button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border: 0; border-radius: var(--dk-r-ctl); background: transparent; color: var(--dk-ink); font: inherit; font-size: 12px; font-weight: 400; cursor: pointer; white-space: nowrap; }
+.dk-seg button.on { background: var(--dk-on); box-shadow: var(--dk-on-shade); font-weight: 600; }
+.dk-seg button i { font-style: normal; font-size: 11px; color: var(--dk-mut); font-variant-numeric: tabular-nums; }
+.dk-rules2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 8px; }
+.dk-rule { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 11px 13px; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); }
+.dk-rule.off { background: var(--dk-still); border: var(--dk-still-line); }
+.dk-rule.off b, .dk-rule.off p { opacity: .55; }
+.dk-rule .h { display: flex; align-items: flex-start; gap: 8px; }
+.dk-rule .h b { flex: 1; min-width: 0; font-size: 14px; line-height: 20px; overflow-wrap: anywhere; }
+.dk-rule p { font-size: 13px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.dk-rule .rmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: auto; font-size: 12px; color: var(--dk-mut); }
+.dk-sw { flex: none; position: relative; width: 34px; height: 20px; padding: 0; border: 0; border-radius: 10px; background: var(--dk-track); cursor: pointer; }
+.dk-sw i { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0, 0, 0, .3); transition: left .15s var(--ease); }
+.dk-sw.on { background: var(--dk-done); }
+.dk-sw.on i { left: 16px; }
+.dk-decs { display: flex; flex-direction: column; }
+.dk-decr { display: grid; grid-template-columns: 62px minmax(0, 1.4fr) minmax(0, 1fr) auto; align-items: baseline; gap: 10px; padding: 7px 0; border-top: 1px solid var(--dk-hair); font-size: 13px; }
+.dk-decr .by { justify-self: start; }
+.dk-decr .w { min-width: 0; overflow-wrap: anywhere; }
+.dk-decr small { min-width: 0; font-size: 12px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-decr time { font-size: 12px; color: var(--dk-mut); white-space: nowrap; }
+a.dk-decr:hover .w { color: var(--dk-go-ink); }
+.dk-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 4px 28px; }
+.dk-tools div { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr) 56px; align-items: center; gap: 10px; font-size: 12px; }
+.dk-tools code { padding: 0; border: 0; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-tools .meter { height: 6px; border-radius: 3px; background: var(--dk-track); overflow: hidden; }
+.dk-tools .meter i { display: block; height: 100%; border-radius: 3px; background: var(--dk-go); }
+.dk-tools b { text-align: right; font-variant-numeric: tabular-nums; }
 
 /* ---------- in the settings: the looks ---------- */
 .dk-looks { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; width: min(100%, 390px); }
