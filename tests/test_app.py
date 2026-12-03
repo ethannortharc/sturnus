@@ -507,6 +507,112 @@ class Sending(unittest.TestCase):
         self.assertEqual(S.Deck.matter_say(self.deck([row('s-new')], folder=f'{here}/gone', kept=kept), 'm-1', 'x')[0], False)
 
 
+class Secretary(unittest.TestCase):
+    """What is said at the line and names no matter (Deck.secretary_tell and what the page then sends), with a real
+    record and a model that is a function here."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='sturnus-sec-'))
+        self.book = S.K.Book(f'{self.dir}/sessions.db')
+        self.M = S.MT.Matters(self.book, roots=S.MT.Roots(self.dir))
+        self.mid = self.M.add('The App')
+        self.other = self.M.add('The Library')
+        self.said, self.model, self.asked = [], None, []
+        d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, matters_live=lambda: {}, matters_tasks=lambda: [])
+        d.matter_say = lambda mid, text: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's'}))[1]
+        for name in ('secretary_tell', 'secretary_answer', 'matter_act', 'reads'):
+            setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
+        self.was, S.ask_model = S.ask_model, lambda prompt, cfg, role='summary', **kw: (self.asked.append((role, prompt)), self.model(role, prompt))[1]
+
+    def tearDown(self):
+        S.ask_model = self.was
+
+    def wait(self, aid):
+        for _ in range(100):
+            v = self.M.ask(aid)
+            if v['state'] != 'answering':
+                return v
+            time.sleep(.05)
+        self.fail('the answer never came')
+
+    def test_words_judged_to_be_for_a_matter_are_shown_first_and_go_only_when_the_page_sends_them(self):
+        self.model = lambda role, prompt: json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'a go-ahead for it'})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': ' ship it '})
+        self.assertEqual((ok, r['kind'], r['matter'], r['why'], self.said, self.asked[0][0]), (True, 'say', self.mid, 'a go-ahead for it', [], 'summary'))  # (read by the small model; nothing sent)
+        self.assertIn(f'{self.mid} | The App | idle', self.asked[0][1])
+        self.assertEqual(self.d.matter_act({'do': 'say', 'id': self.mid, 'text': 'ship it', 'judged': r['judged']})[0], True)
+        self.assertEqual((self.said, self.M.ask(r['judged'])['state'], self.M.ask(r['judged'])['final']), ([(self.mid, 'ship it')], 'sent', self.mid))
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'the helper is wrong'})
+        self.d.matter_act({'do': 'say', 'id': self.other, 'text': 'the helper is wrong', 'judged': r['judged']})  # (the person sent it elsewhere)
+        self.assertEqual((self.M.ask(r['judged'])['state'], self.M.ask(r['judged'])['final']), ('changed', self.other))
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'maybe a dark mode'})
+        ok2, r2 = self.d.matter_act({'do': 'idea', 'text': 'maybe a dark mode', 'judged': r['judged']})  # (… or had it kept instead)
+        self.assertEqual((ok2, self.M.ask(r['judged'])['state'], [i['text'] for i in self.M.ideas()]), (True, 'kept', ['maybe a dark mode']))
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'not this one'})
+        self.assertEqual((self.d.matter_act({'do': 'unsay', 'judged': r['judged']})[0], self.M.ask(r['judged'])['state'], len(self.said)), (True, 'dropped', 2))  # (… or stopped it: it went nowhere)
+        self.assertIn(f'<<<the helper is wrong>>> -> matter {self.other} (The Library) (the person changed it to this)', self.asked[-1][1])  # (the next reading is told)
+
+    def test_judged_words_are_acted_on_once_and_only_as_they_were_read(self):
+        self.model = lambda role, prompt: json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'x'})
+        tell = lambda t: self.d.matter_act({'do': 'tell', 'text': t})[1]['judged']
+        a = tell('ship it')
+        say = lambda jid, text='ship it', mid=None: self.d.matter_act({'do': 'say', 'id': mid or self.mid, 'text': text, 'judged': jid})[0]
+        self.assertEqual((say(a), say(a), self.said), (True, False, [(self.mid, 'ship it')]))  # (the same sending again: refused, nothing typed twice)
+        b = tell('stop that')
+        self.assertEqual((self.d.matter_act({'do': 'unsay', 'judged': b})[0], say(b, 'stop that'), self.d.matter_act({'do': 'unsay', 'judged': b})[0], len(self.said)), (True, False, False, 1))  # (cancelled, and a sending that came late)
+        c = tell('the words that were read')
+        self.assertEqual((say(c, 'other words'), say('a-none', 'the words that were read'), len(self.said), self.M.ask(c)['state']), (False, False, 1, 'judged'))  # (other words under its name, or no such judging: not sent)
+        keep = lambda jid, text: self.d.matter_act({'do': 'idea', 'text': text, 'judged': jid})[0]
+        self.assertEqual((keep(c, 'the words that were read'), keep(c, 'the words that were read'), [i['text'] for i in self.M.ideas()]), (True, False, ['the words that were read']))  # (kept once)
+        d = tell('it will not go')
+        self.d.matter_say = lambda mid, text: (False, 'its terminal is gone')
+        self.assertEqual((say(d, 'it will not go'), self.M.ask(d)['state']), (False, 'judged'))  # (it did not go: judged words again, to be sent or kept)
+        self.d.matter_say = lambda mid, text: (self.said.append((mid, text)), (True, {}))[1]
+        self.assertEqual((say(d, 'it will not go'), self.M.ask(d)['state']), (True, 'sent'))
+        q = self.M.ask_add('a question being answered', 'ask', '', '', 'answering')
+        self.assertEqual((self.d.matter_act({'do': 'unsay', 'judged': q})[0], say(q, 'a question being answered'), self.M.ask(q)['state']), (False, False, 'answering'))  # (a question's id stops and sends nothing)
+
+    def test_what_a_model_is_not_given_to_read(self):
+        self.model = lambda role, prompt: json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'x'})
+        long = 'do this. ' * 500 + 'No: only keep it as a note.'
+        ok, r = self.d.matter_act({'do': 'tell', 'text': long})
+        self.assertEqual((ok, r['kind'], self.asked, self.M.ideas()[0]['text'] == long), (True, 'idea', [], True))  # (too long to be judged by its beginning: kept whole, no model asked)
+        self.assertEqual(self.d.matter_act({'do': 'ask', 'text': 'x' * 4001})[0], False)
+        self.d.cfg = {'models': {'summary': {'source': 'pi'}, 'assist': {'source': 'codex'}}}
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'ship it'})
+        self.assertEqual((ok, r['kind'], 'Pi' in r['msg'], self.asked), (True, 'idea', True, []))  # (a model that comes with a shell is not given the person's words)
+        ok, r = self.d.matter_act({'do': 'ask', 'text': 'what happened'})
+        v = self.wait(r['ask'])
+        self.assertEqual((v['state'], 'Pi' in v['answer'], self.asked), ('failed', True, []))  # (… nor the record)
+
+    def test_a_question_is_answered_in_the_background_and_anything_else_or_a_failed_reading_is_kept(self):
+        def model(role, prompt):
+            if role == 'summary':
+                return json.dumps({'kind': 'ask', 'matter': '', 'why': 'about the record', 'terms': ['nothing in here'], 'days': 3})
+            return json.dumps({'answer': 'It is done [S1].', 'used': ['S1']})
+        self.model = model
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'what was done yesterday'})
+        self.assertEqual((ok, r['kind']), (True, 'ask'))
+        v = self.wait(r['ask'])
+        self.assertEqual((v['state'], '记录' in v['answer'] or 'record' in v['answer'], v['sources'], len(self.asked)), ('answered', True, [], 1))  # (nothing in the record bears on it: said so, and no second call made)
+        self.d.matters_tasks = lambda: [{'id': 't-1', 'scope': 'p-x', 'title': 'Reports', 'status': 'done', 'now': 'merged yesterday', 'at': time.time(), 'decisions': [], 'sessions': []}]
+        ok, r = self.d.matter_act({'do': 'ask', 'text': 'what was done yesterday'})
+        v = self.wait(r['ask'])
+        self.assertEqual((v['state'], v['answer'], [x['kind'] for x in v['sources']], self.asked[-1][0]), ('answered', 'It is done [S1].', ['task'], 'assist'))
+        self.assertIn('merged yesterday', self.asked[-1][1])
+        self.model = lambda role, prompt: json.dumps({'kind': 'idea', 'matter': '', 'why': 'a thought'})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'a first page of everything said'})
+        self.assertEqual((ok, r['kind'], r['msg'], [i['text'] for i in self.M.ideas()]), (True, 'idea', '收着了', ['a first page of everything said']))
+        def broken(role, prompt):
+            raise RuntimeError('exit 1')
+        self.model = broken
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'said while the model was down'})
+        self.assertEqual((ok, r['kind'], 'exit 1' in r['msg'], self.M.ideas()[0]['text']), (True, 'idea', True, 'said while the model was down'))  # (never lost)
+        ok, r = self.d.matter_act({'do': 'ask', 'text': 'and now'})
+        self.assertEqual(self.wait(r['ask'])['state'], 'failed')
+        self.assertEqual([self.d.matter_act({'do': 'tell', 'text': t})[0] for t in ('', 'x' * 20001)], [False, False])
+
+
 def free_port():
     with socket.socket() as s:
         s.bind(('127.0.0.1', 0))
@@ -651,9 +757,13 @@ class OverHttp(unittest.TestCase):
         self.assertTrue(self.call('/api/matter', {'do': 'idea_set', 'idea': j['idea'], 'matter': m['matter']}, key=key)[1]['ok'])
         self.assertEqual([i['id'] for i in self.call(f'/api/matter?id={m["matter"]}', key=key)[1]['ideas']], [j['idea']])
         st, w = self.call('/api/words?since=0', key=key)
-        self.assertEqual((st, set(w), [x['title'] for x in w['matters']]), (200, {'words', 'ideas', 'matters'}, ['Moving house']))
+        self.assertEqual((st, set(w), [x['title'] for x in w['matters']]), (200, {'words', 'ideas', 'asks', 'matters'}, ['Moving house']))
         st, j = self.call('/api/matter', {'do': 'say', 'id': m['matter'], 'text': 'pack the books'}, key=key)  # (no session works on it and it has no folder: nothing to send to)
         self.assertEqual((st, j['ok']), (200, False))
+        st, j = self.call('/api/matter', {'do': 'tell', 'text': 'said with no model to read it'}, key=key)  # (this deck's model cannot be reached: kept, and said so)
+        self.assertEqual((j['ok'], j['kind'], '先收着' in j['msg'] or 'kept' in j['msg']), (True, 'idea', True))
+        st, j = self.call('/api/matter', {'do': 'ask', 'text': 'what happened'}, key=key)
+        self.assertEqual((self.call(f'/api/ask?id={j["ask"]}', key=key)[0], self.call(f'/api/ask?id={j["ask"]}')[0], self.call('/api/ask?id=a-none', key=key)[0]), (200, 401, 404))
         st, j = self.call('/api/matter', {'do': 'idea', 'text': 'x' * 20001}, key=key)  # (too long to keep whole: refused, with why)
         self.assertEqual((j['ok'], '20,000' in j['msg']), (False, True))
         self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'say', 'id': 'm-none', 'text': 'x'}, {'do': 'say', 'id': m['matter'], 'text': ' '}, {'do': 'idea', 'text': ''},
@@ -1531,6 +1641,68 @@ class Page(unittest.TestCase):
         r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
         self.assertEqual(json.loads(r.stdout), [['home', 'home'], 'session', ['home', 'session']])  # (a page that is not the desk's keeps the address it has)
+
+    def test_judged_words_go_only_in_front_of_the_person_and_only_the_words_a_control_was_drawn_for(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        strip = desk[desk.index('// ---------- words the secretary took to be for a matter'):desk.index('// ---------- a question answered from the record')]
+        send = desk[desk.index('async function dkSend() {'):desk.index('// ---------- the desk ----------')]
+        js = r'''
+let now = 100000; Date.now = () => now;
+let tick = null; const setInterval = fn => { tick = fn; };
+const sent = [], toasts = []; let reply = b => ({ ok: true });
+const els = { '#dkLine': { insertAdjacentHTML(pos, html) { els['#dkPend'] = { dataset: { pid: /data-pid="([^"]*)"/.exec(html)[1] }, n: { textContent: '' }, remove() { delete els['#dkPend']; }, querySelector() { return this.n; }, contains: () => false }; } }, '#dkSay': { value: '' } };
+const $ = s => els[s] || null;
+const document = { hidden: false, focus: true, hasFocus() { return this.focus; } };
+const DK = { pend: null, draft: '', picked: false, to: null, sending: false, d: { cards: [{ id: 'm-1', title: 'App', active: true }, { id: 'm-2', title: 'Lib', active: true }] }, m: {} };
+const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {};
+const store = { get: (k, d) => d }, dkLineTo = () => (DK.picked ? DK.to : null);
+const dkAct = async b => { sent.push(b); return reply(b); };
+''' + strip + send + r'''
+const wait = () => new Promise(r => setTimeout(r, 0));
+const run = async ms => { for (let t = 0; t < ms; t += 250) { now += 250; tick(); await wait(); } };
+(async () => {
+  const out = {};
+  // out of sight: the clock does not run down, however long; in sight again, it starts anew and then they go
+  dkPendSet({ id: 'a-1', text: 'ship it', matter: 'm-1', why: 'x' });
+  document.hidden = true; await run(20000); out.hidden = sent.length;
+  document.hidden = false; document.focus = false; await run(20000); out.unfocused = sent.length;
+  document.focus = true; await run(3000); out.soon = sent.length; await run(4000); out.gone = sent.map(b => [b.do, b.id, b.judged]);
+  // a hand on it holds it, pointer and keyboard each for itself
+  sent.length = 0; dkPendSet({ id: 'a-2', text: 'second', matter: 'm-1', why: '' });
+  DK.pend.over = true; DK.pend.focus = true; await run(15000);
+  DK.pend.focus = false; await run(15000); out.held = sent.length;
+  DK.pend.over = false; await run(8000); out.released = sent.length;
+  // a control drawn for other words does nothing; one for these does, once
+  sent.length = 0; dkPendSet({ id: 'a-3', text: 'third', matter: 'm-1', why: '' });
+  await dkPendDo('now', 'm-2', 'a-2'); out.stale = sent.length;
+  const twice = [dkPendDo('now', 'm-2', 'a-3'), dkPendDo('now', 'm-2', 'a-3')]; await Promise.all(twice);
+  out.once = sent.map(b => [b.do, b.id, b.judged]);
+  // keeping that fails, and a sending that fails: the words are back in the line
+  sent.length = 0; reply = () => ({ ok: false }); els['#dkSay'].value = ''; DK.draft = '';
+  dkPendSet({ id: 'a-4', text: 'fourth', matter: 'm-1', why: '' }); await dkPendDo('keep', null, 'a-4'); out.keepFailed = [els['#dkSay'].value, DK.pend];
+  els['#dkSay'].value = ''; DK.draft = '';
+  dkPendSet({ id: 'a-5', text: 'fifth', matter: 'm-1', why: '' }); await run(8000); out.sendFailed = [els['#dkSay'].value, DK.pend];
+  // at the line: "keep it" picked is kept whatever a model would say; with a strip up nothing new is read
+  sent.length = 0; reply = b => (b.do === 'tell' ? { ok: true, kind: 'say', judged: 'a-6', matter: 'm-1', why: '' } : { ok: true });
+  els['#dkSay'].value = 'keep this'; DK.draft = 'keep this'; DK.picked = true; DK.to = null; await dkSend(); out.picked = sent.map(b => b.do);
+  sent.length = 0; els['#dkSay'].value = 'read this'; DK.picked = false; await dkSend(); out.read = [sent.map(b => b.do), DK.pend && DK.pend.id];
+  els['#dkSay'].value = 'and this meanwhile'; await dkSend(); out.blocked = [sent.length, els['#dkSay'].value, toasts.length > 0];
+  // the line written over while the first words were out, and they did not go: they come back
+  DK.pend = null; sent.length = 0; reply = async b => { els['#dkSay'].value = 'written meanwhile'; DK.draft = 'written meanwhile'; return { ok: false }; };
+  els['#dkSay'].value = 'first words'; await dkSend(); out.back = els['#dkSay'].value;
+  console.log(JSON.stringify(out));
+})();
+'''
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-900:])
+        out = json.loads(r.stdout)
+        self.assertEqual((out['hidden'], out['unfocused'], out['soon'], out['gone']), (0, 0, 0, [['say', 'm-1', 'a-1']]))
+        self.assertEqual((out['held'], out['released']), (0, 1))
+        self.assertEqual((out['stale'], out['once']), (0, [['say', 'm-2', 'a-3']]))
+        self.assertEqual((out['keepFailed'], out['sendFailed']), (['fourth', None], ['fifth', None]))
+        self.assertEqual((out['picked'], out['read'], out['blocked']), (['idea'], [['tell'], 'a-6'], [1, 'and this meanwhile', True]))
+        self.assertEqual(out['back'], 'first words written meanwhile')
 
     def test_a_turns_way_to_its_answer_folds_into_one_line(self):
         with open(os.path.join(HERE, 'web', 'kept.js')) as f:

@@ -47,7 +47,39 @@ CREATE INDEX IF NOT EXISTS went_at ON went (at);
 CREATE TABLE IF NOT EXISTS went_seen (kept TEXT PRIMARY KEY, mark TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL, matter TEXT NOT NULL DEFAULT '', how TEXT NOT NULL DEFAULT '',
     state TEXT NOT NULL DEFAULT 'open', used TEXT NOT NULL DEFAULT '', closed REAL);
+CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, matter TEXT NOT NULL DEFAULT '',
+    why TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, final TEXT NOT NULL DEFAULT '', answer TEXT NOT NULL DEFAULT '', sources TEXT NOT NULL DEFAULT '', done REAL);
 '''
+# asks: what the person said at the line and named no matter, as the secretary took it. kind 'say' (judged to be for
+# a matter: state judged -> sent | changed (the person sent it elsewhere) | kept | dropped; final = where it went),
+# 'ask' (a question answered from the record: answering -> answered | failed).
+JUDGE = '''You sort one thing a person just said at their desk. They run several pieces of work ("matters") with coding agents. Decide what it is:
+
+- "say": words for the agent that works on ONE of the matters below: an instruction, an answer, a correction, a go-ahead. Name that matter by its id.
+- "ask": a question about what happened, what was decided or where something stands, that reading the record answers, with no agent doing new work.
+- "idea": anything else: a thought, a preference, something for later. Also words for a matter when you cannot tell which one: words sent to the wrong agent cannot be taken back, so when in doubt it is "idea".
+
+Matters (id | name | how it stands | what the person last said in it):
+{matters}
+
+Where the person's earlier words went in the end (theirs to decide: follow them):
+{examples}
+
+What they said now:
+<<<{text}>>>
+
+Answer with one JSON object and nothing else:
+{{"kind": "say" | "ask" | "idea", "matter": "<an id from the list, or empty>", "why": "<a few words, in the language they wrote in>", "terms": ["<for ask: one to four short exact phrases likely to stand in the record, in the record's own languages>"], "days": <for ask: how many days back to look, 1 to 90>}}'''
+ANSWER = '''Answer the person's question from the material below, read from the record of their work with coding agents. Use only what is there, and say plainly what the record does not show. Short: the answer first, then a few points if they are needed. After each statement put the source it rests on, as [S3]. Write in the language of the question.
+
+Question:
+<<<{q}>>>
+
+Material (each piece begins with its mark):
+{material}
+
+Answer with one JSON object and nothing else: {{"answer": "<Markdown, with marks like [S1]>", "used": ["S1"]}}'''
+
 COUNTED = ('steps', 'carry', 'home', 'lead', 'talk', 'named')
 STAGES = ('idea', 'wait', 'doing', 'done', 'out')  # (not begun, waiting, under way, done and not released, released)
 DAY_AT = 4          # (a day begins at 04:00, as the reports have it: work past midnight belongs to the evening before)
@@ -57,6 +89,7 @@ WALK_REST = 25      # (a session whose record grew is gone through again after t
 PATH_END = r'''/[^\s'"`()<>|;&,*?\\$]+'''
 TEMP = ('/tmp/', '/private/tmp/', '/private/var/', '/var/folders/', '/var/tmp/')
 IDEA_MAX = 20000   # (characters of one thing thrown in: a longer one is refused whole, never cut)
+READ_MAX = 4000    # (characters a model is given to read of what was said: what is longer is not judged by its beginning)
 # (a step that names a file by a path from where the session works: the file tools, and a patch's file lines)
 REL = re.compile(r'''(?:Read|Edit|Write|MultiEdit|NotebookEdit|StrReplace|Glob|LS)\((?![/~])([^\s()'"`<>|;&,*?\\$]+)''')
 PATCH = re.compile(r'\*\*\* (?:Update|Add|Delete) File: (?![/~])(\S+)')
@@ -484,7 +517,7 @@ class Matters:
         """A matter the person names themselves."""
         now = now or time.time()
         with self.book.tx() as c:
-            return self._matter(c, 'hand', f'{now:.3f}', clip(title, 80), now) if clip(title, 80) else None
+            return self._matter(c, 'hand', f'{now:.6f}-{os.urandom(4).hex()}', clip(title, 80), now) if clip(title, 80) else None  # (two made in one moment are two)
 
     def move(self, kept, seg, n, mid):
         """The person says where a word of theirs belongs (mid '': back to what counting says). The words after it in the
@@ -685,8 +718,13 @@ class Matters:
         since = day_start(now)
         words = self.words(since=since, limit=80, g=g, live=live)
         ideas = [i for i in self.ideas(state=None, limit=60) if i['at'] >= since]
-        today = sorted(words + [{'idea': i['id'], 'text': clip(i['text'], 300), 'at': i['at'], 'matter': self.real(rows, i['matter']) if i['matter'] else '',
-                                 'how': i['how'], 'st': 'idea' if i['state'] == 'open' else i['state'], 'used': i['used']} for i in ideas], key=lambda w: -(w['at'] or 0))
+        asked = [{'ask': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged',
+                  'st': {'answering': 'asking', 'answered': 'asked', 'failed': 'failed'}.get(a['state'], 'asked')} for a in self.asks(since, 'ask')]
+        # (words read as being for a matter and not sent yet: a page closed meanwhile must not be where they end)
+        asked += [{'held': a['id'], 'text': a['text'], 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'why': a['why'], 'st': 'held'}
+                  for a in self.asks(0, 'say') if a['state'] == 'judged']
+        today = sorted(words + asked + [{'idea': i['id'], 'text': clip(i['text'], 300), 'at': i['at'], 'matter': self.real(rows, i['matter']) if i['matter'] else '',
+                                         'how': i['how'], 'st': 'idea' if i['state'] == 'open' else i['state'], 'used': i['used']} for i in ideas], key=lambda w: -(w['at'] or 0))
         # (decided without the person since yesterday: the tasks' own notes of decisions, by an agent)
         decided, scope_of = [], {self.key_of(m['key']): m['id'] for m in rows.values() if m['kind'] == 'repo'}
         for t in tasks:
@@ -709,9 +747,9 @@ class Matters:
 
     def words(self, since=0, until=None, matter=None, limit=200, g=None, live=None):
         """The person's words, the newest first, each with where it went and what became of it: st 'go' (being worked on
-        now), 'done' (its turn ended on an answer; steps: with how many steps), 'cut' (work began and no answer ended
-        it: broken off), 'with' (said before anything came for the word before it: taken together with the next),
-        'none' (nothing came)."""
+        now), 'done' (its turn ended on an answer; steps: with how many steps), 'on' (work was under way on it when the
+        next word came), 'cut' (the last word of its session, work began and no answer ended it: broken off), 'with'
+        (another word followed before anything came: taken together with the next), 'none' (nothing came)."""
         g, live = g or self.gather(), live or {}
         rows, kept = g['rows'], g['kept']
         mine = [mid for mid in rows if self.real(rows, mid) == matter] if matter else None
@@ -734,7 +772,10 @@ class Matters:
                 t = c.execute(f"SELECT SUM(who = 'assistant') a, SUM(who = 'tool') t FROM said WHERE {span[0]}", span[1]).fetchone()
                 tail = c.execute(f"SELECT who FROM said WHERE {span[0]} AND who IN ('assistant', 'tool') ORDER BY seg DESC, n DESC LIMIT 1", span[1]).fetchone()
                 lv = live.get(r['kept']) or {}
-                st = 'go' if not nxt and lv.get('st') in ('working', 'prompt') else 'done' if tail and tail['who'] == 'assistant' else 'cut' if tail else 'with' if nxt else 'none'
+                # (its turn ended on an answer: done. It ended on a step: with another word after it, the work went on
+                # under that word or was stopped by it, which the record does not tell apart ('on'); as the last word of
+                # its session and nobody at work, it was broken off)
+                st = 'go' if not nxt and lv.get('st') in ('working', 'prompt') else 'done' if tail and tail['who'] == 'assistant' else ('on' if nxt else 'cut') if tail else 'with' if nxt else 'none'
                 k = kept.get(r['kept']) or {}
                 out.append({'kept': r['kept'], 'seg': r['seg'], 'n': r['n'], 'text': clip(r['text'], 300), 'at': r['at'], 'matter': self.real(rows, r['matter']),
                             'how': r['how'], 'why': r['why'] if r['how'] == 'steps' else '', 'st': st, 'steps': t['t'] or 0, 'says': t['a'] or 0, 'session': k.get('title') or k.get('name') or '',
@@ -835,6 +876,205 @@ class Matters:
         rows = self.rows()
         m = rows.get(self.real(rows, mid))
         return self.repo.show(m['key'], h) if m and m['kind'] == 'repo' else None
+
+    # ---------- the secretary: what was said at the line and named no matter ----------
+
+    def ask_add(self, text, kind, matter='', why='', state='judged', now=None):
+        now = now or time.time()
+        aid = 'a-' + hashlib.sha1(f'{now}\x1f{text}'.encode()).hexdigest()[:10]
+        with self.book.tx() as c:
+            c.execute('INSERT OR REPLACE INTO asks (id, text, at, kind, matter, why, state) VALUES (?, ?, ?, ?, ?, ?, ?)', (aid, str(text)[:IDEA_MAX], now, kind, matter or '', clip(why, 120), state))
+        return aid
+
+    def ask_set(self, aid, state, final=None, answer=None, sources=None, frm=('judged', 'sending', 'answering'), kind=None):
+        """What became of it: taken from one of the states FRM only (and of KIND, when named), in one step, so that two
+        who try the same thing do not both do it. One that has its end keeps it."""
+        with self.book.tx() as c:
+            q = f"UPDATE asks SET state = ?, final = COALESCE(?, final), answer = COALESCE(?, answer), sources = COALESCE(?, sources), done = ? WHERE id = ? AND state IN ({','.join('?' * len(frm))})"
+            args = [state, final, answer, json.dumps(sources, ensure_ascii=False) if sources is not None else None, None if state in ('judged', 'sending', 'answering') else time.time(), aid, *frm]
+            if kind:
+                q, args = q + ' AND kind = ?', args + [kind]
+            return c.execute(q, args).rowcount > 0
+
+    def ask_claim(self, aid):
+        """Take judged words in hand to send or keep them: only once, and only while nothing was done with them."""
+        return self.ask_set(aid, 'sending', frm=('judged',), kind='say')
+
+    def settle(self):
+        """At the deck's start: nothing is answering or sending any more. A question whose answer was being written
+        when the deck stopped has none; words taken in hand and not sent are judged words again."""
+        with self.book.tx() as c:
+            c.execute("UPDATE asks SET state = 'failed', answer = 'interrupted', done = ? WHERE kind = 'ask' AND state = 'answering'", (time.time(),))
+            c.execute("UPDATE asks SET state = 'judged' WHERE kind = 'say' AND state = 'sending'")
+
+    def ask(self, aid):
+        with self.book.read() as c:
+            r = c.execute('SELECT * FROM asks WHERE id = ?', (aid,)).fetchone()
+        if not r:
+            return None
+        return {**dict(r), 'sources': json.loads(r['sources']) if r['sources'] else []}
+
+    def asks(self, since=0, kind=None, limit=100):
+        with self.book.read() as c:
+            q, args = 'SELECT id, text, at, kind, matter, why, state, final, done FROM asks WHERE at >= ?', [since]
+            if kind:
+                q, args = q + ' AND kind = ?', args + [kind]
+            return [dict(r) for r in c.execute(q + ' ORDER BY at DESC LIMIT ?', (*args, limit))]
+
+    def learned(self, rows, n=8):
+        """Where the person's judged words went in the end, the ones they changed first: what the next judging is told.
+        [(the words, the matter's id, its name, state)]: by its id, since two matters can have one name."""
+        with self.book.read() as c:
+            got = c.execute("SELECT text, state, final FROM asks WHERE kind = 'say' AND state IN ('sent', 'changed', 'kept') ORDER BY (state != 'sent') DESC, at DESC LIMIT ?", (n,)).fetchall()
+        out = []
+        for r in got:
+            mid = self.real(rows, r['final']) if r['final'] and r['state'] != 'kept' else ''
+            out.append((clip(r['text'], 140), mid, (rows.get(mid) or {}).get('title') or '', r['state']))
+        return out
+
+    def judge_prompt(self, text, cards, now=None):
+        now = now or time.time()
+        by = {m['id']: m for m in self._titles_now()}
+        lines = [f"{c['id']} | {c['title']} | {c['st']} | {clip(c.get('last') or c.get('text'), 90)}" for c in cards]
+        ex = [f"- <<<{t}>>> -> {f'matter {mid} ({name})' if mid else 'kept as an idea'}{' (the person changed it to this)' if st == 'changed' else ''}" for t, mid, name, st in self.learned(by)]
+        return JUDGE.format(matters='\n'.join(lines) or '(none yet)', examples='\n'.join(ex) or '(none yet)', text=str(text)[:READ_MAX])
+
+    @staticmethod
+    def _json(reply):
+        """The first JSON object in a model's reply, or None. A reply is read no further than its first 40,000 characters
+        and tried from no more than its first forty braces: a reply that is nothing but braces costs no time."""
+        s = str(reply or '')[:40000]
+        i, tries = s.find('{'), 0
+        while i >= 0 and tries < 40:
+            tries += 1
+            depth, quote, esc_ = 0, False, False
+            for j in range(i, len(s)):
+                ch = s[j]
+                if quote:
+                    if esc_:
+                        esc_ = False
+                    elif ch == '\\':
+                        esc_ = True
+                    elif ch == '"':
+                        quote = False
+                elif ch == '"':
+                    quote = True
+                elif ch == '{':
+                    depth += 1
+                elif ch == '}':
+                    depth -= 1
+                    if not depth:
+                        try:
+                            v = json.loads(s[i:j + 1])
+                            if isinstance(v, dict):
+                                return v
+                        except ValueError:
+                            pass
+                        break
+            i = s.find('{', i + 1)
+        return None
+
+    def judge_read(self, reply, ids):
+        """A judging as it may be acted on: a matter is named only by an id that was in the list, and without one words
+        are never 'say'."""
+        j = self._json(reply) or {}
+        kind = j.get('kind') if j.get('kind') in ('say', 'ask', 'idea') else 'idea'
+        matter = j.get('matter') if isinstance(j.get('matter'), str) and j.get('matter') in ids else ''
+        if kind == 'say' and not matter:
+            kind = 'idea'
+        terms = [clip(t, 40) for t in (j.get('terms') if isinstance(j.get('terms'), list) else []) if isinstance(t, str) and len(t.strip()) >= 2][:4]
+        days = j.get('days') if isinstance(j.get('days'), (int, float)) and not isinstance(j.get('days'), bool) else 7
+        return {'kind': kind, 'matter': matter, 'why': clip(j.get('why') if isinstance(j.get('why'), str) else '', 120), 'terms': terms, 'days': int(min(90, max(1, days)))}
+
+    def material(self, terms, days, matter, tasks, now=None, room=14000):
+        """What a question is answered from, read from the record: where its words occur in what was said (each turn
+        once, the part of it around the words), the reports of the days asked about, the tasks of the matter in
+        question (else those that moved last), with what they made. Returns (the text for the model, the sources:
+        [{id, kind, label, …}]): each piece carries a mark the answer names, and what it takes to open the original.
+        No more than ROOM characters in all, marks and labels counted."""
+        now = now or time.time()
+        g = self.gather(now)
+        rows, kept = g['rows'], g['kept']
+        title = lambda mid: (rows.get(mid) or {}).get('title') or os.path.basename((rows.get(mid) or {}).get('key') or '') or ''
+        day = lambda t: time.strftime('%Y-%m-%d %H:%M', time.localtime(t)) if t else '?'
+        src, out, used = [], [], 0
+
+        def add(kind, ref, label, body):
+            nonlocal used
+            body = str(body).strip()
+            piece = f'[S{len(src) + 1}] {label}\n{body}'
+            if not body or used + len(piece) + 2 > room:
+                return False
+            src.append({'id': f'S{len(src) + 1}', 'kind': kind, 'label': clip(label, 140), **ref})
+            out.append(piece)
+            used += len(piece) + 2
+            return True
+
+        def around(text, term, width=700):
+            """The part of a long text the words stand in."""
+            text = ' '.join(str(text or '').split())
+            i = text.lower().find(term.lower())
+            if len(text) <= width or i < 0:
+                return clip(text, width)
+            a = max(0, min(i - width // 3, len(text) - width))
+            return ('…' if a else '') + text[a:a + width] + ('…' if a + width < len(text) else '')
+        seen = set()
+        for term in terms:
+            took = 0
+            for hit in self.book.find(term, limit=60):  # (many of them may be one turn's: each turn counts once, eight turns a term)
+                if took >= 8:
+                    break
+                if (hit.get('at') or now) < now - days * 86400 or hit['who'] not in ('user', 'assistant'):
+                    continue
+                with self.book.read() as c:  # (the word of the person that began the turn it stands in: what the source opens)
+                    w = c.execute("SELECT seg, n, text FROM said WHERE kept = ? AND who = 'user' AND (seg < ? OR (seg = ? AND n <= ?)) ORDER BY seg DESC, n DESC LIMIT 1",
+                                  (hit['kept'], hit['seg'], hit['seg'], hit['n'])).fetchone()
+                    m = c.execute('SELECT matter FROM went WHERE kept = ? AND seg = ? AND n = ?', (hit['kept'], w['seg'], w['n'])).fetchone() if w else None
+                if not w or (hit['kept'], w['seg'], w['n'], hit['who']) in seen:
+                    continue
+                seen.add((hit['kept'], w['seg'], w['n'], hit['who']))
+                mid = self.real(rows, m['matter']) if m and m['matter'] else ''
+                k = kept.get(hit['kept']) or {}
+                who = 'the person said' if hit['who'] == 'user' else 'the agent answered'
+                body = around(hit['text'], term) + (f'\n(in answer to: {clip(w["text"], 200)})' if hit['who'] == 'assistant' else '')
+                took += add('turn', {'kept': hit['kept'], 'seg': w['seg'], 'n': w['n'], 'matter': mid, 'at': hit.get('at'), 'who': hit['who'], 'of': title(mid), 'session': k.get('title') or k.get('name') or ''},
+                            f"{day(hit.get('at'))} · {title(mid) or '—'} · {k.get('title') or k.get('name') or ''} · {who}", body)
+        for i in range(min(days, 31)):  # (the reports of the days asked about, the latest first, while there is room)
+            key = time.strftime('%Y-%m-%d', time.localtime(day_start(now) - i * 86400 + 3600))
+            r = self.book.review('day', key)
+            try:
+                b = json.loads(r['body']) if r and r.get('body') else None
+            except ValueError:
+                b = None
+            if not isinstance(b, dict):
+                continue
+            rows_ = lambda k: [x for x in (b.get(k) or []) if isinstance(x, dict)]
+            lines = [str(b.get('headline') or '')]
+            lines += [f"- did ({w.get('project') or ''}): {w.get('thing') or ''}: {'; '.join(map(str, w.get('did') or []))} ({w.get('state') or ''})" for w in rows_('work')]
+            lines += [f"- not finished: {o.get('what') or ''}; next: {o.get('next') or ''}" for o in rows_('open')]
+            lines += [f"- problem: {x.get('what') or ''}; cause: {x.get('cause') or '?'}; {'solved' if x.get('fixed') else 'not solved'}" for x in rows_('problems')]
+            lines += [f"- lesson: {x.get('what') or ''}" for x in rows_('lessons')]
+            if used + 200 > room or not add('review', {'span': 'day', 'key': key}, f'the report of {key}', '\n'.join(l for l in lines if l.strip())[:2400]):
+                break
+        scope = self.key_of(rows[matter]['key']) if matter in rows and rows[matter]['kind'] == 'repo' else None
+        mine = [t for t in tasks if (t.get('scope') == scope if scope else True) and t.get('status') != 'dropped']
+        of = {self.key_of(m['key']): m['id'] for m in rows.values() if m['kind'] == 'repo'}
+        for t in sorted(mine, key=lambda t: -(t.get('at') or 0))[:10 if scope else 8]:
+            ds = [f"{'the person' if d.get('by') == 'user' else 'the agent'} decided: {clip(d.get('what'), 160)}" for d in (t.get('decisions') or [])[-3:] if isinstance(d, dict)]
+            made = [f'made: {clip(x, 160)}' for x in (t.get('results') or [])[-3:]]
+            body = '\n'.join(x for x in (f"status: {t.get('status')}", f"now: {clip(t.get('now'), 300)}" if t.get('now') else '', f"next: {clip(t.get('next'), 200)}" if t.get('next') else '', *ds, *made) if x)
+            mid = self.real(rows, of.get(t.get('scope'), '')) if of.get(t.get('scope')) else ''
+            add('task', {'task': t['id'], 'matter': mid, 'of': title(mid) or t.get('scope_name') or '', 'title': clip(t.get('title'), 100), 'at': t.get('at')},
+                f"task · {title(mid) or t.get('scope_name') or ''} · {clip(t.get('title'), 100)} (last change {day(t.get('at'))})", body)
+        return '\n\n'.join(out), src
+
+    def answer_read(self, reply, src):
+        """An answer as the page shows it: its text, and the sources it names (those that were handed to it)."""
+        j = self._json(reply)
+        text = j.get('answer') if j and isinstance(j.get('answer'), str) else str(reply or '').strip()
+        used = (j or {}).get('used')
+        marks = set(re.findall(r'\[(S\d{1,3})\]', text)) | {u for u in (used if isinstance(used, list) else []) if isinstance(u, str)}
+        return text[:12000], [x for x in src if x['id'] in marks]
 
     def model(self, tasks):
         """How the back is organised, with what is in it now: the concepts and the ties, each with its count; for the

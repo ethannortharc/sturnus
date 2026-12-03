@@ -2866,6 +2866,7 @@ class Deck:
         self.matters = MT.Matters(self.book, key_of=lambda root: A.key_of('p', os.path.join(root, '.git')))
         self.matters_tasks_at, self.matters_tasks_got = 0, []
         self.matter_lock = threading.Lock()
+        self.matters.settle()
         self.kept, self.wants, self.items = {}, {}, {}  # (the sessions as the page lists them; (pid, when it started) -> the session it was started for; conversation file -> its items as last read)
         self.metas = {}  # (session -> (when read, its file as it was, the model it runs on): read again when the file has grown)
         # (the accounts the agents are signed in to: as last read, when; a Claude Code process -> its sign-in's folder; the
@@ -4521,20 +4522,114 @@ class Deck:
                 return ok, ({**(r if isinstance(r, dict) else {'msg': r}), 'how': 'start'} if ok else r)
             return False, tx('这件事还没有能接着做的会话，也没有文件夹：先在一个文件夹里开一条会话', 'This matter has no session that can go on and no folder: start a session in a folder first')
 
+    def reads(self, role):
+        """Whether the model of a role may be given the person's words and the record to read: only one that runs with
+        no tools (Claude Code as it is called here, or a plain model address). Pi and Codex come with a shell."""
+        return model_for(self.cfg, role).get('source') in ('claude', 'api')
+
+    def secretary_tell(self, text):
+        """What was said at the line and named no matter, taken as the secretary takes it. A model reads it once (it is
+        told the matters, how they stand, and where the person's earlier words went in the end):
+        - words for a matter: not sent. The page is told which matter and why, shows it, and sends them a few seconds
+          later unless the person changes it (words typed into a session cannot be taken back);
+        - a question about the record: answered from the record by a second call, with no session woken;
+        - anything else, or a reading that failed: kept as an idea, as said. Nothing said is ever lost here."""
+        text = (text or '').strip()
+        if not text:
+            return False, tx('先写点什么', 'Write something first')
+        M = self.matters
+        if len(text) > MT.IDEA_MAX:
+            return False, tx(f'太长了（{len(text):,} 字，最多 {MT.IDEA_MAX:,}），没有保存。分成几条，或者放进文件里', f'Too long ({len(text):,} characters, {MT.IDEA_MAX:,} at most): not kept. Split it, or put it in a file')
+        tasks = self.matters_tasks()
+        cards = [c for c in M.desk(self.matters_live(), tasks)['cards'] if c['active']][:40]
+        j, failed = {'kind': 'idea', 'matter': '', 'why': '', 'terms': [], 'days': 7}, ''
+        if len(text) > MT.READ_MAX:  # (not judged by its beginning: its end may say the opposite)
+            failed = tx(f'太长，模型只读前 {MT.READ_MAX:,} 字，所以没让它判断', f'too long: a model reads only the first {MT.READ_MAX:,} characters, so it was not asked')
+        elif not self.reads('summary'):
+            failed = tx('总结模型的来源带着工具（Pi、Codex），不让它读你的话：在设置里换成 Claude Code 或 API', 'the summary model’s source runs with tools (Pi, Codex) and is not given your words: choose Claude Code or an API in the settings')
+        else:
+            try:
+                j = M.judge_read(ask_model(M.judge_prompt(text, cards), self.cfg, 'summary', timeout=60), {c['id'] for c in cards})
+            except Exception as e:
+                failed = f'{type(e).__name__}: {e}'[:160]
+        if j['kind'] == 'say':
+            return True, {'kind': 'say', 'judged': M.ask_add(text, 'say', j['matter'], j['why'], 'judged'), 'matter': j['matter'], 'why': j['why']}
+        if j['kind'] == 'ask':
+            aid = M.ask_add(text, 'ask', j['matter'], j['why'], 'answering')
+            threading.Thread(target=self.secretary_answer, args=(aid, text, j), daemon=True).start()
+            return True, {'kind': 'ask', 'ask': aid}
+        iid = M.idea_add(text, j['matter'], 'judged' if j['matter'] else '')
+        return True, {'kind': 'idea', 'idea': iid, 'matter': j['matter'],
+                      'msg': tx(f'没让模型判断（{failed}），先收着了', f'Not read by a model ({failed}): kept') if failed else tx('收着了', 'Kept')}
+
+    def secretary_answer(self, aid, text, j):
+        """A question answered from the record: what it is answered from is gathered here, a model writes the answer from
+        that alone, and the sources it names are kept with it. No session is woken, nothing is typed anywhere."""
+        M, only = self.matters, dict(frm=('answering',), kind='ask')
+        try:
+            if not self.reads('assist'):
+                raise RuntimeError(tx('辅助模型的来源带着工具（Pi、Codex），不让它读记录：在设置里换成 Claude Code 或 API', 'the assistant model’s source runs with tools (Pi, Codex) and is not given the record: choose Claude Code or an API in the settings'))
+            material, src = M.material(j.get('terms') or [], j.get('days') or 7, j.get('matter') or '', self.matters_tasks())
+            if not material:
+                M.ask_set(aid, 'answered', answer=tx('记录里没有找到和这个问题有关的内容。', 'Nothing in the record was found for this question.'), sources=[], **only)
+                return
+            answer, used = M.answer_read(ask_model(MT.ANSWER.format(q=text[:MT.READ_MAX], material=material), self.cfg, 'assist', timeout=180), src)
+            M.ask_set(aid, 'answered', answer=answer, sources=used, **only)
+        except Exception as e:
+            M.ask_set(aid, 'failed', answer=f'{type(e).__name__}: {e}'[:300], sources=[], **only)
+
     def matter_act(self, b):
         """The person's word on a matter, on where a word of theirs belongs, or something thrown in."""
         do, mid = b.get('do'), str(b.get('id') or '')
         M = self.matters
+        jid = str(b.get('judged') or '')
+        if jid and do in ('say', 'idea', 'unsay'):
+            # (words the page sends on from a judging: that judging, of words for a matter, with nothing done about it
+            # yet, and for 'say' and 'idea' the very words it read)
+            judged = M.ask(jid)
+            if not judged or judged['kind'] != 'say' or (do != 'unsay' and judged['text'] != str(b.get('text') or '').strip()):
+                return False, tx('找不到这句话的判断了，或者话已经变了：再说一遍', 'The reading of these words is gone, or the words changed: say them again')
+        if do == 'tell':  # (said at the line, no matter named: the secretary's reading of it)
+            return self.secretary_tell(b.get('text'))
+        if do == 'ask':  # (asked outright: answered from the record)
+            text = str(b.get('text') or '').strip()
+            if not text:
+                return False, tx('先写问题', 'Write a question first')
+            if len(text) > MT.READ_MAX:
+                return False, tx(f'问题太长了（{len(text):,} 字，最多 {MT.READ_MAX:,}）', f'The question is too long ({len(text):,} characters, {MT.READ_MAX:,} at most)')
+            aid = M.ask_add(text, 'ask', '', '', 'answering')
+            threading.Thread(target=self.secretary_answer, args=(aid, text, {'terms': [w for w in re.split(r'[\s，。？?、,]+', text) if len(w) >= 3][:4], 'days': 30, 'matter': mid}), daemon=True).start()
+            return True, {'kind': 'ask', 'ask': aid}
+        if do == 'unsay':  # (words judged to be for a matter, and the person stopped them before they went)
+            ok = bool(jid) and M.ask_set(jid, 'dropped', frm=('judged',), kind='say')
+            return ok, '' if ok else tx('这句话已经发出或处理过了', 'These words have gone or were dealt with already')
         if do == 'say':
-            return self.matter_say(mid, b.get('text'))
+            if jid and not M.ask_claim(jid):  # (taken in hand once: a second sending of the same words finds them gone)
+                return False, tx('这句话已经发出或处理过了', 'These words have gone or were dealt with already')
+            ok, r = False, ''
+            try:
+                ok, r = self.matter_say(mid, b.get('text'))
+            finally:
+                if jid:  # (where they went in the end is what the next judging learns from; not gone: judged words again)
+                    rows = M.rows()
+                    M.ask_set(jid, ('sent' if M.real(rows, judged['matter']) == M.real(rows, mid) else 'changed') if ok else 'judged', final=mid if ok else None, frm=('sending',), kind='say')
+            return ok, r
         if do == 'idea':  # (thrown in: kept as said; it names a matter when it names exactly one)
             text = str(b.get('text') or '').strip()
-            to = str(b.get('matter') or '') or M.named(text) or ''
+            if jid and not M.ask_claim(jid):
+                return False, tx('这句话已经发出或处理过了', 'These words have gone or were dealt with already')
+            kept_it = False
             try:
-                iid = M.idea_add(text, to, 'said' if b.get('matter') else 'named' if to else '')
-            except ValueError:  # (kept whole or not at all: what is in the box stays there)
-                return False, tx(f'太长了（{len(text):,} 字，最多 {MT.IDEA_MAX:,}），没有保存。分成几条，或者放进文件里', f'Too long ({len(text):,} characters, {MT.IDEA_MAX:,} at most): not kept. Split it, or put it in a file')
-            return (True, {'msg': tx('收着了', 'Kept'), 'idea': iid, 'matter': to}) if iid else (False, tx('先写点什么', 'Write something first'))
+                to = str(b.get('matter') or '') or M.named(text) or ''
+                try:
+                    iid = M.idea_add(text, to, 'said' if b.get('matter') else 'named' if to else '')
+                except ValueError:  # (kept whole or not at all: what is in the box stays there)
+                    return False, tx(f'太长了（{len(text):,} 字，最多 {MT.IDEA_MAX:,}），没有保存。分成几条，或者放进文件里', f'Too long ({len(text):,} characters, {MT.IDEA_MAX:,} at most): not kept. Split it, or put it in a file')
+                kept_it = bool(iid)
+                return (True, {'msg': tx('收着了', 'Kept'), 'idea': iid, 'matter': to}) if iid else (False, tx('先写点什么', 'Write something first'))
+            finally:
+                if jid:
+                    M.ask_set(jid, 'kept' if kept_it else 'judged', frm=('sending',), kind='say')
         if do == 'idea_set':
             ok = M.idea_set(str(b.get('idea') or ''), state=b.get('state'), matter=b.get('matter'), used=b.get('used'))
             return ok, '' if ok else tx('没有这一条', 'No such note')
@@ -6489,7 +6584,7 @@ class Handler(BaseHTTPRequestHandler):
                 key = RV.key_at(span, time.time())
             DECK.reviews.open(span, key)  # (opened: asked for. Switched off, only nothing is written unasked)
             return self.send_json(DECK.reviews.view(span, key))
-        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model')):  # (the matters: how things stand, one opened, a thread pulled further)
+        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask')):  # (the matters: how things stand, one opened, a thread pulled further)
             from urllib.parse import urlparse, parse_qs
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -6510,7 +6605,9 @@ class Handler(BaseHTTPRequestHandler):
                     since = float(q['since']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('since') or '') else 0
                     until = float(q['until']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('until') or '') else None
                     out = {'words': M.words(since=since, until=until, matter=q.get('matter') or None, limit=min(num('limit') or 200, 1000), live=live),
-                           'ideas': M.ideas(state=None), 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
+                           'ideas': M.ideas(state=None), 'asks': M.asks(since, 'ask') + [a for a in M.asks(0, 'say') if a['state'] == 'judged'], 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
+                elif u.path == '/api/ask':
+                    out = M.ask(q.get('id') or '')
                 elif u.path == '/api/model':
                     out = M.model(tasks)
                 else:

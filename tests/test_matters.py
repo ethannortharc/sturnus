@@ -433,7 +433,7 @@ class Desk(unittest.TestCase):
         h.say(k, 'user', 'never mind', self.now - 300)
         h.say(k, 'assistant', 'all right', self.now - 299)
         today = {w['text']: w['st'] for w in h.m.desk({}, [], self.now)['today']}
-        self.assertEqual((today['read the file and tell me'], today['never mind']), ('cut', 'done'))
+        self.assertEqual((today['read the file and tell me'], today['never mind']), ('on', 'done'))  # (work was under way on it when the next word came: the record does not say whether that stopped it)
 
     def test_a_day_begins_at_four_by_the_clock_on_the_wall_also_when_the_clocks_change(self):
         was = os.environ.get('TZ')
@@ -511,6 +511,10 @@ class Desk(unittest.TestCase):
         self.assertTrue(h.m.set(lib, hidden=True))
         self.assertEqual([c['title'] for c in h.m.desk({}, [], self.now)['cards']], ['The App'])
         own = h.m.add('Moving house')
+        self.assertNotEqual(h.m.add('Another, made in the same moment', now=1.0), h.m.add('And a third', now=1.0))
+        for x in h.m.rows().values():
+            if x['kind'] == 'hand' and x['id'] != own:
+                h.m.set(x['id'], hidden=True)
         self.assertEqual([(c['title'], c['kind'], c['active']) for c in h.m.desk({}, [], self.now)['cards']][-1], ('Moving house', 'hand', True))
         self.assertIsNone(h.m.add(' '))
         self.assertFalse(h.m.set('m-none', title='x'))
@@ -689,6 +693,124 @@ class Way(unittest.TestCase):
         self.assertEqual((went['from'], went['to'], went['known'], went['n'], went['how'], went['said']), ('word', 'matter', 'counted', 1, {'steps': 1}, 0))
         self.assertEqual(len(mo['ties']), 9)
         self.assertEqual({t['known'] for t in mo['ties']}, {'counted', 'judged'})
+
+
+class Secretary(unittest.TestCase):
+    """What was said at the line and named no matter: how a model's reading of it is taken, where judged words went in
+    the end, and what a question is answered from. No model is called here."""
+
+    def setUp(self):
+        self.t = Temp()
+        self.t.__enter__()
+        self.h = h = Home()
+        self.now = time.time()
+        self.k = h.session('the app', at=self.now - 9000)
+        h.say(self.k, 'user', 'why does the yearly report get rewritten again and again', self.now - 8000)
+        h.say(self.k, 'tool', f'Read({h.repos["app"]}/review.py)', self.now - 7990)
+        h.say(self.k, 'assistant', 'The yearly report asked for its months, and each month for its days, without end: each part is now written once per asking.', self.now - 7900)
+        self.other = h.session('the library', at=self.now - 5000)
+        h.say(self.other, 'user', 'tidy the library', self.now - 40 * 86400)
+        h.say(self.other, 'tool', f'Edit({h.repos["lib"]}/util.py)', self.now - 40 * 86400 + 5)
+        h.say(self.other, 'assistant', 'The yearly report is not touched here.', self.now - 40 * 86400 + 9)
+        h.m.index()
+
+    def tearDown(self):
+        self.t.__exit__()
+
+    def test_a_reading_is_acted_on_only_as_far_as_it_is_safe(self):
+        m, ids = self.h.m, {'m-1', 'm-2'}
+        self.assertEqual(m.judge_read('{"kind": "say", "matter": "m-1", "why": "a go-ahead"}', ids), {'kind': 'say', 'matter': 'm-1', 'why': 'a go-ahead', 'terms': [], 'days': 7})
+        self.assertEqual(m.judge_read('Here you go:\n```json\n{"kind": "say", "matter": "m-9", "why": "x"}\n```', ids)['kind'], 'idea')  # (a matter that was not in the list: words go nowhere)
+        self.assertEqual(m.judge_read('{"kind": "say", "matter": "", "why": "x"}', ids)['kind'], 'idea')
+        self.assertEqual(m.judge_read('no idea what this is', ids), {'kind': 'idea', 'matter': '', 'why': '', 'terms': [], 'days': 7})
+        self.assertEqual(m.judge_read('{"kind": "launch", "matter": "m-1"}', ids)['kind'], 'idea')
+        j = m.judge_read('{"kind": "ask", "matter": "m-2", "why": "a question {with braces}", "terms": ["yearly report", "x", 7, "' + 'y' * 80 + '"], "days": 4000}', ids)
+        self.assertEqual((j['kind'], j['matter'], j['terms'][0], len(j['terms']), len(j['terms'][1]), j['days']), ('ask', 'm-2', 'yearly report', 2, 40, 90))
+        self.assertEqual(m.judge_read('{"kind": "ask", "days": true}', ids)['days'], 7)
+        t = time.time()
+        self.assertEqual((m.judge_read('{' * 30000, ids)['kind'], m._json('{"a": "a brace } in words", "b": {"c": 1}} and more')), ('idea', {'a': 'a brace } in words', 'b': {'c': 1}}))
+        self.assertLess(time.time() - t, 2)  # (a reply that is nothing but braces costs no time)
+
+    def test_where_judged_words_went_in_the_end_is_what_the_next_judging_is_told(self):
+        h, m = self.h, self.h.m
+        app, lib = h.mid('app'), h.mid('lib')
+        a = m.ask_add('ship it', 'say', app, 'a go-ahead', now=self.now - 30)
+        b = m.ask_add('the helper is wrong', 'say', app, 'a correction', now=self.now - 20)
+        c = m.ask_add('maybe a dark mode', 'say', app, 'for the app', now=self.now - 10)
+        d = m.ask_add('never sent', 'say', app, '', now=self.now - 5)
+        self.assertEqual((m.ask_set(a, 'sent', final=app), m.ask_set(b, 'changed', final=lib), m.ask_set(c, 'kept'), m.ask_set(d, 'dropped')), (True, True, True, True))
+        self.assertFalse(m.ask_set(a, 'changed', final=lib))  # (a sending is noted once)
+        self.assertFalse(m.ask_set('a-none', 'sent'))
+        e = m.ask_add('once only', 'say', app, '', now=self.now - 4)
+        self.assertEqual((m.ask_claim(e), m.ask_claim(e), m.ask_set(e, 'dropped', frm=('judged',), kind='say'), m.ask(e)['state']), (True, False, False, 'sending'))  # (taken in hand once; while it is, nothing else is done with it)
+        q = m.ask_add('a question', 'ask', '', '', 'answering', now=self.now - 3)
+        self.assertEqual((m.ask_claim(q), m.ask_set(q, 'dropped', frm=('judged',), kind='say')), (False, False))  # (a question is no words to send or to stop)
+        m.settle()  # (the deck starts: nothing is being sent or answered any more)
+        self.assertEqual((m.ask(e)['state'], m.ask(q)['state'], m.ask(a)['state']), ('judged', 'failed', 'sent'))
+        m.ask_set(e, 'dropped')
+        m.ask_set(q, 'failed')
+        self.assertEqual(m.learned(m.rows()), [('maybe a dark mode', '', '', 'kept'), ('the helper is wrong', lib, 'lib', 'changed'), ('ship it', app, 'app', 'sent')])  # (what they changed first)
+        cards = [c for c in m.desk({}, [], self.now)['cards']]
+        prompt = m.judge_prompt('and the docs too', cards)
+        self.assertIn(f'{app} | app | idle | why does the yearly report', prompt)
+        self.assertIn(f'- <<<the helper is wrong>>> -> matter {lib} (lib) (the person changed it to this)', prompt)  # (by its id: two matters can have one name)
+        self.assertIn('- <<<maybe a dark mode>>> -> kept as an idea', prompt)
+        self.assertIn('<<<and the docs too>>>', prompt)
+
+    def test_a_question_is_answered_from_what_the_record_holds_each_piece_with_its_source(self):
+        h, m = self.h, self.h.m
+        day = time.strftime('%Y-%m-%d', time.localtime(M.day_start(self.now) + 3600))
+        h.book.review_put('day', day, made=self.now, whole=1, head='Fixed the yearly report',
+                          body=json.dumps({'headline': 'Fixed the yearly report', 'work': [{'thing': 'reports', 'project': 'app', 'did': ['each part once per asking'], 'state': 'done'}],
+                                           'open': [{'what': 'the phone page', 'next': 'try it'}], 'problems': [{'what': 'endless rewriting', 'cause': 'parts asked for parts', 'fixed': True}]}))
+        tasks = [{'id': 't-1', 'scope': m.key_of(h.repos['app']), 'scope_name': 'app', 'title': 'Reports', 'status': 'done', 'now': 'merged', 'next': '', 'at': self.now - 100,
+                  'decisions': [{'what': 'a day begins at four', 'by': 'user'}], 'sessions': []},
+                 {'id': 't-2', 'scope': 'p-other', 'title': 'Elsewhere', 'status': 'doing', 'now': 'x', 'at': self.now, 'decisions': [], 'sessions': []}]
+        text, src = m.material(['yearly report'], 7, h.mid('app'), tasks, self.now)
+        kinds = [(x['kind'], x['id']) for x in src]
+        self.assertEqual(kinds, [('turn', 'S1'), ('turn', 'S2'), ('review', 'S3'), ('task', 'S4')])  # (what the person said and what was answered, the day's report, the matter's task; not one of forty days ago, nor another matter's task)
+        self.assertEqual((src[0]['kept'], src[0]['seg'], src[0]['n'], src[0]['matter'], src[2]['key'], src[3]['task'], src[3]['matter']), (self.k, 1, 1, h.mid('app'), day, 't-1', h.mid('app')))
+        self.assertIn('[S1] ', text)
+        self.assertIn('each part is now written once per asking', text)
+        self.assertIn('(in answer to: why does the yearly report get rewritten', text)
+        self.assertIn('[S3] the report of ' + day, text)
+        self.assertIn('the person decided: a day begins at four', text)
+        self.assertIn('- problem: endless rewriting; cause: parts asked for parts; solved', text)
+        self.assertEqual(len(m.material(['yearly report'], 90, '', tasks, self.now)[1]), 6)  # (ninety days back and no matter in question: the older answer too, and the tasks that moved last)
+        small, few = m.material(['yearly report'], 7, h.mid('app'), tasks, self.now, room=150)
+        self.assertEqual(len(few), 1)  # (no more than there is room for)
+        self.assertEqual(m.material(['nothing like it at all'], 1, 'm-none', [], self.now - 5 * 86400), ('', []))
+        self.assertEqual(m.answer_read(json.dumps({'answer': 'Once [S1].', 'used': 1}), src), ('Once [S1].', [src[0]]))  # (a list of sources that is none)
+        self.assertLessEqual(len(small), 150)  # (marks and labels counted)
+        long = self.h.session('a long answer', at=self.now - 500)
+        self.h.say(long, 'user', 'tell me everything about the parser', self.now - 400)
+        self.h.say(long, 'tool', f'Read({self.h.repos["app"]}/p.py)', self.now - 399)
+        for i in range(12):  # (twelve answers in one turn, each naming the thing far from its start: one piece, and the part the words stand in)
+            self.h.say(long, 'assistant', 'filler ' * 300 + f'the quarterly digest is made in step {i}.' + ' more' * 200, self.now - 390 + i)
+        text2, src2 = m.material(['quarterly digest'], 7, '', [{'id': 't-9', 'scope': 'p-x', 'title': 'Digest', 'status': 'done', 'at': self.now, 'results': ['digest.py', 'v0.3.1'], 'decisions': ['not a dict'], 'sessions': []}], self.now)
+        self.assertEqual(([x['kind'] for x in src2].count('turn'), 'the quarterly digest is made in step' in text2, 'made: v0.3.1' in text2), (1, True, True))
+        answer, used = m.answer_read(json.dumps({'answer': 'Each part is written once per asking [S2]. See also [S9].', 'used': ['S2', 'S3', 'S77']}), src)
+        self.assertEqual((answer, [x['id'] for x in used]), ('Each part is written once per asking [S2]. See also [S9].', ['S2', 'S3']))  # (only sources that were handed to it)
+        self.assertEqual(m.answer_read('Plainly: once per asking [S1].', src), ('Plainly: once per asking [S1].', [src[0]]))  # (an answer that came as plain words)
+
+    def test_what_was_asked_is_on_the_desk_with_what_became_of_it(self):
+        h, m = self.h, self.h.m
+        a = m.ask_add('what was fixed today', 'ask', '', '', 'answering', now=self.now - 60)
+        row = lambda: next(w for w in m.desk({}, [], self.now)['today'] if w.get('ask') == a)
+        self.assertEqual((row()['st'], row()['text']), ('asking', 'what was fixed today'))
+        self.assertTrue(m.ask_set(a, 'answered', answer='The yearly report [S1].', sources=[{'id': 'S1', 'kind': 'review', 'span': 'day', 'key': '2026-12-01', 'label': 'the report'}]))
+        self.assertEqual(row()['st'], 'asked')
+        v = m.ask(a)
+        self.assertEqual((v['state'], v['answer'], v['sources'][0]['key'], v['done'] is not None), ('answered', 'The yearly report [S1].', '2026-12-01', True))
+        self.assertIsNone(m.ask('a-none'))
+        b = m.ask_add('and yesterday', 'ask', '', '', 'answering', now=self.now - 30)
+        m.ask_set(b, 'failed', answer='TimeoutExpired', sources=[])
+        self.assertEqual([(x['id'], x['state']) for x in m.asks(self.now - 100, 'ask')], [(b, 'failed'), (a, 'answered')])
+        held = m.ask_add('change the navigation', 'say', h.mid('app'), 'about the app\'s page', now=self.now - 86400 * 3)  # (read days ago, and the page was closed before it went)
+        w = next(w for w in m.desk({}, [], self.now)['today'] if w.get('held') == held)
+        self.assertEqual((w['st'], w['text'], w['matter'], w['why']), ('held', 'change the navigation', h.mid('app'), "about the app's page"))
+        m.ask_set(held, 'dropped')
+        self.assertFalse(any(w.get('held') for w in m.desk({}, [], self.now)['today']))
 
 
 class Shipped(unittest.TestCase):
