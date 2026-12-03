@@ -579,7 +579,7 @@ html.phone .rv-h h1 { font-size: 20px; }
 .rv-s { max-width: 15em; padding: 1px 7px; border-radius: 6px; border: 1px solid var(--hair); font-size: 11.5px; line-height: 1.6; color: var(--muted) !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 a.rv-s:hover { color: var(--ink) !important; border-color: color-mix(in srgb, var(--ink) 30%, transparent); }
 .rv-s.more { border-style: dashed; }
-.rv-part { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 32px 2px 12px; font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
+.rv-part { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 40px 2px 16px; font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
 .rv-part small { font-size: 12px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
 .rv-wait { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding: 14px 16px; border-radius: var(--r-card); border: 1px dashed var(--hair); font-size: 13px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
 .rv-wait.slim { margin: 10px 0 0; padding: 8px 12px; }

@@ -129,7 +129,9 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk { height: 100%; display: flex; flex-direction: column; gap: 12px; box-sizing: border-box; padding: 12px; color: var(--dk-ink); font-family: var(--dk-font); font-size: 14px; line-height: 22px; }
 .dk *, .dk *::before { box-sizing: border-box; }
 .dk a { color: inherit; text-decoration: none; }
-.dk h1, .dk h2, .dk h3, .dk p { margin: 0; }
+/* (headings and paragraphs of this frame carry no margin of their own. Not those of the report's page, which is the
+   older frame's and is laid out by the margins it gives them) */
+.dk h1:not(:where(.rv *)), .dk h2:not(:where(.rv *)), .dk h3:not(:where(.rv *)), .dk p:not(:where(.rv *)) { margin: 0; }
 .dk svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; flex: none; }
 .dk .sp { flex: 1; }
 .dk code { font-family: var(--font-mono); font-size: .92em; }
@@ -261,7 +263,7 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-word .t { font-size: 13px; line-height: 19px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dk-words.wide .dk-word .t { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
 .dk-word .s { display: flex; align-items: center; gap: 6px; font-size: 12px; line-height: 18px; color: var(--dk-mut); min-width: 0; }
-.dk-word .s .dk-chip { height: 18px; padding: 0 7px; line-height: 18px; }
+.dk-word .s .dk-chip { height: 18px; padding: 0 7px; line-height: 18px; font-weight: 500; }
 .dk-word .w { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dk-word time { flex: none; font-variant-numeric: tabular-nums; }
 .dk-word:hover .t { color: var(--dk-go-ink); }
@@ -335,10 +337,12 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-bbar .lg { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--dk-mut); }
 .dk-bbar .lg span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 .dk-bbar .lg .dk-dot { width: 7px; height: 7px; }
-.dk-nums { display: flex; gap: 8px; }
-.dk-nums div { flex: 1; min-width: 0; padding: 8px 10px; border-radius: 14px; background: var(--dk-track); display: flex; flex-direction: column; }
-.dk-nums b { font-size: 24px; line-height: 28px; font-weight: 700; font-variant-numeric: tabular-nums; }
-.dk-nums span { font-size: 12px; font-weight: 600; }
+/* (numbers stand on the ground with hairlines between them: no boxes) */
+.dk-nums { display: flex; border-top: 1px solid var(--dk-hair); border-bottom: 1px solid var(--dk-hair); }
+.dk-nums div { flex: 1; min-width: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 1px; }
+.dk-nums div + div { border-left: 1px solid var(--dk-hair); }
+.dk-nums b { font-size: 24px; line-height: 28px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.dk-nums span { font-size: 12px; color: var(--dk-mut); }
 .dk-nums small { font-size: 11px; color: var(--dk-mut); }
 .dk-next { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border-radius: 14px; background: var(--ct); }
 .dk-next b { font-size: 13px; color: var(--ci); }
@@ -365,7 +369,7 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 
 /* ---------- pages of one column: what was said, the back, the reports ---------- */
 .dk-page { flex: 1; min-height: 0; display: flex; justify-content: center; }
-.dk-page > .dk-panel { flex: 1; max-width: 1080px; min-height: 0; overflow: auto; padding: 18px 22px; }
+.dk-page > .dk-panel { flex: 1; max-width: 1480px; min-height: 0; overflow: auto; padding: 22px 28px; scrollbar-width: thin; }
 .dk-dayh { display: flex; align-items: baseline; gap: 8px; margin: 16px 0 2px; font-size: 13px; font-weight: 700; }
 .dk-dayh span { font-size: 12px; font-weight: 400; color: var(--dk-mut); }
 .dk-srow { display: flex; gap: 10px; padding: 9px 0; border-top: 1px solid var(--dk-hair); }
@@ -404,12 +408,14 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-ss h3 i { flex: none; width: 24px; height: 24px; border-radius: 50%; background: var(--dk-key); color: var(--dk-on-key); font-style: normal; font-size: 13px; line-height: 24px; text-align: center; align-self: center; }
 .dk-ss h3 small { font-size: 12px; font-weight: 400; color: var(--dk-mut); }
 .dk-nums.wide { margin-bottom: 8px; }
-.dk-nums.wide div { max-width: 150px; }
-.dk-q { padding: 12px 14px; margin-bottom: 8px; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); }
-.dk-q p { font-size: 14px; font-weight: 600; margin-bottom: 8px; overflow-wrap: anywhere; }
+.dk-nums.wide div { max-width: none; }
+.dk-q { padding: 14px 16px; margin-bottom: 10px; border-radius: 14px; background: none; border: 1px solid var(--dk-hair); }
+.dk-q p { font-size: 14.5px; line-height: 22px; font-weight: 600; margin-bottom: 10px; overflow-wrap: anywhere; }
 .dk-q .os { display: flex; flex-wrap: wrap; gap: 8px; }
 .dk-o { min-height: 32px; max-width: 100%; padding: 5px 14px; border-radius: var(--dk-r-ctl); border: var(--dk-card-line); background: var(--dk-track); color: var(--dk-ink); font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.dk-o.on { background: var(--dk-go-tint); color: var(--dk-go-ink); box-shadow: inset 0 0 0 1.5px var(--dk-go); font-weight: 600; }
+.dk-o { transition: background .12s, box-shadow .12s; }
+.dk-o:hover:not(:disabled) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--dk-ink) 30%, transparent); }
+.dk-o.on { background: var(--dk-key); color: var(--dk-on-key); border-color: transparent; font-weight: 600; }
 .dk-o:disabled { cursor: default; }
 .dk-q .r { display: block; margin-top: 8px; font-size: 13px; }
 .dk-q.ok { box-shadow: inset 3px 0 0 var(--dk-done); } .dk-q.ok .r { color: var(--dk-done-ink); }
@@ -418,7 +424,8 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-q .r a { color: inherit; text-decoration: underline; }
 .dk-res { padding: 10px 14px; border-radius: 14px; font-size: 14px; font-weight: 600; }
 .dk-res.ok { background: var(--dk-done-tint); color: var(--dk-done-ink); } .dk-res.bad { background: var(--dk-you-tint); color: var(--dk-you-ink); }
-.dk-sync .dk-more { display: flex; align-items: center; gap: 12px; padding: 12px 0 4px; text-align: left; }
+.dk-sync .dk-more { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 14px 0 4px; text-align: left; }
+.dk-sync > .dk-more { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--dk-hair); }
 .dk-sync .dk-decr > span:last-child { white-space: nowrap; }
 .dk-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--dk-r-ctl); background: var(--dk-track); }
 .dk-seg button { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 11px; border: 0; border-radius: var(--dk-r-ctl); background: transparent; color: var(--dk-ink); font: inherit; font-size: 12px; font-weight: 400; cursor: pointer; white-space: nowrap; }
@@ -484,8 +491,8 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 /* ---------- three ways in: the bot's page (one sentence, threads to pull), briefings, aligning ---------- */
 .dk-tabs a { gap: 6px; }
 .dk-due { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dk-idea, var(--dk-you)); }
-.dk-crumb { display: flex; align-items: center; min-width: 0; max-width: 320px; height: 30px; padding: 0 12px 0 10px; font-size: 13px; font-weight: 600; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dk-crumb::before { content: '›'; margin-right: 8px; opacity: .6; }
+.dk-here { display: flex; align-items: center; min-width: 0; max-width: 320px; height: 30px; padding: 0 12px 0 10px; font-size: 13px; font-weight: 600; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-here::before { content: '›'; margin-right: 8px; opacity: .6; }
 /* the bot's page, across the window: on the left what there is (one sentence, what is his to look at, the matters), on the
    right what a pulled thread brings (with none pulled, what was said today). Type, space and hairlines carry it; colour is
    a small mark. Narrower than two columns hold: one column, and a thread opens in place */
@@ -557,12 +564,39 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 20px; padding: 0 2px; font-size: 13px; color: var(--dk-faint); }
 .dk-foot a { color: var(--dk-mut); }
 .dk-foot a:hover { color: var(--dk-ink); }
-.dk-sync .dk-pull { border-radius: 14px; background: var(--dk-card); border: var(--dk-card-line); overflow: hidden; }
-.dk-sync .dk-pullb { padding-left: 16px; }
-.dk-pick .dk-lnk { margin-left: 4px; }
-.dk-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 14px; padding-top: 12px; border-top: 1px solid var(--dk-hair); }
-.dk-pick .dk-chip { height: 26px; padding: 0 11px; font-size: 12px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
-.dk-pick .dk-chip.on { background: var(--dk-go-tint); color: var(--dk-go-ink); box-shadow: inset 0 0 0 1.5px var(--dk-go); }
+/* aligning, across the window: on the left what the bot found and which matter to go through; on the right that matter gone
+   through. Lists are lines with their numbers until they are pulled */
+.dk-al { flex: 1; min-height: 0; align-self: center; width: 100%; max-width: 1640px; display: grid; grid-template-columns: minmax(300px, .82fr) minmax(0, 1.5fr); gap: 14px; }
+.dk-all { min-width: 0; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 28px; padding: clamp(12px, 4.5vh, 44px) clamp(4px, 1.6vw, 24px) 28px clamp(6px, 2.2vw, 34px); scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.dk-all:hover { scrollbar-color: color-mix(in srgb, var(--dk-idle) 70%, transparent) transparent; }
+.dk-all .dk-says h1 { font-size: clamp(20px, 1.9vw, 26px); }
+.dk-al > .dk-sync { min-width: 0; min-height: 0; overflow: auto; padding: 22px 26px 24px; scrollbar-width: thin; }
+.dk-synh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 14px; }
+.dk-synh h1 { font-size: 22px; line-height: 30px; font-weight: 650; letter-spacing: -.015em; overflow-wrap: anywhere; }
+.dk-synh .hint { font-size: 13px; color: var(--dk-mut); }
+.dk-al .dk-ss { margin-top: 28px; }
+.dk-stats5 { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); margin-bottom: 14px; border-top: 1px solid var(--dk-hair); border-bottom: 1px solid var(--dk-hair); }
+.dk-stats5 div { min-width: 0; display: flex; flex-direction: column; gap: 2px; padding: 12px 14px; }
+.dk-stats5 div + div { border-left: 1px solid var(--dk-hair); }
+.dk-stats5 b { font-size: 26px; line-height: 30px; font-weight: 600; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+.dk-stats5 span { font-size: 12px; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-sheet.in { box-shadow: none; border: 1px solid var(--dk-hair); background: none; }
+.dk-sheet .dk-pull + .dk-pull { border-top: 1px solid var(--dk-hair); }
+.dk-sheet .dk-pullb { padding-left: 16px; }
+.dk-pullh.pick + .dk-pullh.pick { border-top: 1px solid var(--dk-hair); }
+.dk-pullh.pick .t { text-align: right; font-size: 12px; color: var(--dk-faint); }
+.dk-pullh.pick.cur { background: color-mix(in srgb, var(--dk-track) 75%, transparent); }
+.dk-pullh.pick.cur b { font-weight: 700; }
+.dk-decr.two { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) auto; }
+.dk-decs > .dk-decr:first-child { border-top: 0; }
+@media (max-width: 1039px) {
+  .dk-al { display: flex; flex-direction: column; overflow: auto; max-width: 776px; }
+  .dk-all { overflow: visible; padding: clamp(12px, 5vh, 48px) 8px 0; }
+  .dk-al > .dk-sync { flex: none; overflow: visible; margin: 0 8px 28px; }
+  .dk-stats5 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .dk-stats5 div:nth-child(4) { border-left: 0; }
+  .dk-stats5 div:nth-child(n + 4) { border-top: 1px solid var(--dk-hair); }
+}
 @media (prefers-reduced-motion: reduce) { .dk-pullh .chev { transition: none; } }
 
 /* ---------- a team on a matter ---------- */
@@ -583,3 +617,42 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-tlog time { flex: none; font-variant-numeric: tabular-nums; }
 .dk-tlog b { flex: none; font-weight: 600; color: var(--dk-ink); }
 .dk-tlog span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- what is going on now: a band that moves while something does ---------- */
+.dk-bot { flex-direction: column; align-items: stretch; gap: 12px; }
+.dk-bot > .dk-botc { align-self: center; width: 100%; }
+.dk-liveband { flex: none; align-self: center; width: 100%; max-width: 1640px; }
+.dk-liveband[hidden] { display: none; }
+.dk-lives { display: flex; gap: 10px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: none; }
+.dk-lives::-webkit-scrollbar { display: none; }
+.dk-live { position: relative; flex: 0 0 auto; width: clamp(220px, 23vw, 330px); min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 11px 14px 12px; border-radius: 16px; background: var(--dk-panel); border: var(--dk-panel-line); box-shadow: var(--dk-card-shade); overflow: hidden; color: var(--dk-ink) !important; }
+.dk-live .l { display: flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: var(--ci, var(--dk-mut)); }
+.dk-live .l time { margin-left: auto; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--dk-faint); }
+.dk-live b { font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-live .s { font-size: 12.5px; line-height: 18px; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+a.dk-live { transition: transform .15s, box-shadow .15s; }
+a.dk-live:hover { transform: translateY(-1px); box-shadow: var(--dk-panel-shade); }
+/* (a line of light that runs along the top of what is at work; a mark that breathes) */
+.dk-live::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, transparent 0%, var(--c, var(--dk-idle)) 50%, transparent 100%); background-size: 55% 100%; background-repeat: no-repeat; animation: dk-run 2.4s cubic-bezier(.4, 0, .2, 1) infinite; opacity: .9; }
+.dk-live.next::before { display: none; }
+.dk-live.next { background: none; box-shadow: none; border: 1px dashed color-mix(in srgb, var(--dk-mut) 40%, transparent); }
+.dk-live.k-deck::before { animation-duration: 3.6s; opacity: .6; }
+.dk-live.fresh { animation: dk-in .45s cubic-bezier(.2, .8, .2, 1) both; }
+.dk-ping { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--dk-idle)); }
+.dk-ping::after { content: ''; position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid var(--c, var(--dk-idle)); opacity: 0; animation: dk-ping 1.8s ease-out infinite; }
+.dk-pill.live { --c: var(--dk-go); gap: 7px; }
+.dk-pill.live b { font-variant-numeric: tabular-nums; }
+@keyframes dk-run { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+@keyframes dk-ping { 0% { transform: scale(.5); opacity: .7; } 100% { transform: scale(1.5); opacity: 0; } }
+@keyframes dk-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
+/* (the line at work: light runs along it, and it says what it is doing) */
+.dk-line.busy::before { content: ''; position: absolute; left: 18px; right: 18px; top: 0; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent 0%, var(--dk-ink) 50%, transparent 100%); background-size: 40% 100%; background-repeat: no-repeat; animation: dk-run 1.3s linear infinite; opacity: .55; }
+.dk-line.busy .dk-key { opacity: .5; }
+.dk-dots::after { content: '…'; display: inline-block; width: 1em; text-align: left; animation: dk-dots 1.2s steps(4, end) infinite; overflow: hidden; vertical-align: bottom; }
+@keyframes dk-dots { from { width: 0; } to { width: 1em; } }
+.dk-word.new { animation: dk-flash 2.4s ease-out both; }
+@keyframes dk-flash { from { background: color-mix(in srgb, var(--dk-go) 14%, transparent); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .dk-live::before, .dk-ping::after, .dk-line.busy::before, .dk-dots::after, .dk-live.fresh, .dk-word.new { animation: none; } a.dk-live:hover { transform: none; } }
+@media (max-width: 1039px) { .dk-bot { display: flex; overflow: auto; } .dk-bot > .dk-botc { flex: none; } .dk-liveband { max-width: 776px; padding: 0 8px; box-sizing: border-box; } }
+.dk-pill i.dk-ping { min-width: 0; width: 7px; height: 7px; padding: 0; background: var(--c); }
+.dk-lives { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); }

@@ -840,7 +840,8 @@ class OverHttp(unittest.TestCase):
         key = self.call('/api/app/pair', {'code': self.code(), 'device': 'x'})[1]['key']
         st, d = self.call('/api/desk', key=key)
         self.assertEqual(st, 200, d)
-        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'decided_n', 'asks', 'fresh', 'fresh_n', 'spaces', 'ideas'})
+        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'decided_n', 'asks', 'fresh', 'fresh_n', 'spaces', 'ideas', 'teams'})
+        self.assertEqual(d['teams'], [])  # (the teams under way: none)
         self.assertEqual([self.call(u)[0] for u in ('/api/desk', '/api/matter?id=m-none', '/api/model', '/api/words', '/api/matter/turn?kept=x&seg=1&n=1')], [401] * 5)
         self.assertEqual([self.call(u, key=key)[0] for u in ('/api/matter?id=m-none', '/api/matter/turn?kept=x&seg=1&n=1', '/api/matter/turn?kept=x&seg=a&n=1',
                                                              '/api/matter/part?id=m-none&p=t:x', '/api/matter/commit?id=m-none&h=abc1234', '/api/matter/nothing')], [404] * 6)
@@ -1753,7 +1754,7 @@ class Page(unittest.TestCase):
 const sent = [], toasts = []; let reply = async b => ({ ok: true }), got = async () => null, drawn = 0;
 const document = { hidden: false }, DK = { sync: {} }, $ = () => ({ innerHTML: '' });
 const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), tt = (zh, en) => zh, toast = t => toasts.push(t), render = () => { drawn++; }, dkOn = () => true, dkFrame = x => x;
-const dkHref = id => '#/m/' + id, dkDate = () => 'D', dkStageName = s => s, route = { id: 'm-1' };
+const dkHref = id => '#/m/' + id, dkDate = () => 'D', dkStageName = s => s, route = { id: 'm-1' }, I = { chev: '>' };
 const dkAct = async b => { sent.push(JSON.parse(JSON.stringify(b))); return reply(b); }, dkGet = async path => got(path);
 ''' + page + r'''
 const base = { id: 'm-1', title: 'App', now: 500, last: 0, check: 'aaaaaaaaaaaa', result: null, said: [], said_n: 0, commits: [], commits_n: 0, commits_more: false, tags: [], tags_n: 0, moved: [], moved_n: 0,
@@ -1790,10 +1791,13 @@ const base = { id: 'm-1', title: 'App', now: 500, last: 0, check: 'aaaaaaaaaaaa'
   out.again = [n, e.v.now];
   // what the page says: a number is how many there are; nothing is said to be still that the same page lists; an unknown decider is nobody's
   const v = { ...base, checks: [], check: '', tags: [{ name: 'v2', text: 'two', at: 1 }], tags_n: 1, open: [{ id: 't:a', title: 'still <open>', stage: 'doing' }] };
+  dkSyncState('m-4').open = new Set(['open', 'tags']);  // (a list is a line with its number until it is pulled)
+  out.folded = [dkSyncHtml(v, dkSyncState('m-x')).includes('still &lt;open&gt;'), dkSyncHtml(v, dkSyncState('m-x')).includes('data-dk-fold="open" aria-expanded="false"><b>开着的事</b><span class="n">1</span>')];
   html = dkSyncHtml(v, dkSyncState('m-4'));
   out.says = [html.includes('没有动静'), html.includes('没有开着的部分'), html.includes('这件事现在没有可对的题'), html.includes('still &lt;open&gt;'), html.includes('<open>')];
   const many = { ...base, moved: Array.from({ length: 30 }, (x, i) => ({ id: 't:' + i, title: 'p' + i, stage: 'doing', now: '', at: 1 })), moved_n: 31, commits_n: 3000, commits_more: true,
     decided: [{ what: 'x', by: '', task: 't1', in: 'T', at: 1 }, { what: 'y', by: 'agent', task: 't1', in: 'T', at: 1 }], decided_n: 2 };
+  dkSyncState('m-5').open = new Set(['moved', 'decided']);
   html = dkSyncHtml(many, dkSyncState('m-5'));
   out.many = [html.includes('<b>31</b>'), html.includes('只列了最近 30 条，一共 31 条'), html.includes('<b>3,000+</b>'), (html.match(/替你定的/g) || []).length, html.includes('<span class="by ">定下来的</span>'), html.includes('没有动静')];
   console.log(JSON.stringify(out));
@@ -1807,7 +1811,7 @@ const base = { id: 'm-1', title: 'App', now: 500, last: 0, check: 'aaaaaaaaaaaa'
         self.assertEqual((out['stale'], out['other'], out['moved']), (True, ['bbbbbbbbbbbb', {}, None], [True, True, False]))
         self.assertEqual(out['refused'], [None, True, 1, 'cccccccccccc', {}])
         self.assertEqual(out['again'], [2, 502])
-        self.assertEqual(out['says'], [False, False, True, True, False])
+        self.assertEqual((out['says'], out['folded']), ([False, False, True, True, False], [False, True]))
         self.assertEqual(out['many'], [True, True, True, 1, True, False])
     def test_three_ways_in_and_a_thread_to_pull_for_the_rest(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
@@ -1828,9 +1832,9 @@ const dkMatter = id => DK.d.cards.find(c => c.id === id);
 const out = {}, names = h => [...h.matchAll(/<a href="([^"]+)" class="(on)?"[^>]*>([^<]+)/g)].map(m => [m[1], m[3], !!m[2]]);
 out.three = names(dkTabs());
 route = { name: 'sync', id: '' }; out.align = names(dkTabs()).filter(x => x[2]).map(x => x[1]);
-route = { name: 'matter', id: 'm-a', tab: 'board' }; out.crumb = [names(dkTabs()).some(x => x[2]), /class="dk-crumb">([^<]*)/.exec(dkTabs())[1]];
-route = { name: 'mem' }; out.mem = /class="dk-crumb">([^<]*)/.exec(dkTabs())[1];
-route = { name: 'review' }; out.review = [names(dkTabs()).filter(x => x[2]).map(x => x[1]), dkTabs().includes('dk-crumb'), dkTabs().includes('dk-due')];
+route = { name: 'matter', id: 'm-a', tab: 'board' }; out.crumb = [names(dkTabs()).some(x => x[2]), /class="dk-here">([^<]*)/.exec(dkTabs())[1]];
+route = { name: 'mem' }; out.mem = /class="dk-here">([^<]*)/.exec(dkTabs())[1];
+route = { name: 'review' }; out.review = [names(dkTabs()).filter(x => x[2]).map(x => x[1]), dkTabs().includes('dk-here'), dkTabs().includes('dk-due')];
 // the matter aligned on: the one the address names; else the one most due; else the one last said in among those that move
 route = { name: 'sync', id: '' }; out.last = dkSyncId();
 DK.align = ''; DK.d.cards[0] = card('m-a', { said_at: 800, words: 12 }); out.due = [dkSyncId(), dkTabs().includes('dk-due')];
@@ -1892,7 +1896,8 @@ const sent = [], toasts = []; let reply = b => ({ ok: true });
 const els = { '#dkLine': { insertAdjacentHTML(pos, html) { els['#dkPend'] = { dataset: { pid: /data-pid="([^"]*)"/.exec(html)[1] }, n: { textContent: '' }, remove() { delete els['#dkPend']; }, querySelector() { return this.n; }, contains: () => false }; } }, '#dkSay': { value: '' } };
 const $ = s => els[s] || null;
 const document = { hidden: false, focus: true, hasFocus() { return this.focus; } };
-const DK = { pend: null, draft: '', picked: false, to: null, sending: false, d: { cards: [{ id: 'm-1', title: 'App', active: true }, { id: 'm-2', title: 'Lib', active: true }] }, m: {} };
+const route = { name: 'said' }, kHref = k => '#/k/' + k.id, dkDrawLive = () => {};
+const DK = { pend: null, draft: '', picked: false, to: null, sending: false, sent: [], d: { cards: [{ id: 'm-1', title: 'App', active: true }, { id: 'm-2', title: 'Lib', active: true }] }, m: {} };
 const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {};
 const store = { get: (k, d) => d }, dkLineTo = () => (DK.picked ? DK.to : null);
 const dkAct = async b => { sent.push(b); return reply(b); };

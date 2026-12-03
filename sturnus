@@ -6721,6 +6721,8 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 if u.path == '/api/desk':
                     out = M.desk(live, tasks)
+                    rows = M.rows()  # (the teams under way: what the page shows as going on)
+                    out['teams'] = [{'id': j['id'], 'matter': M.real(rows, j['matter']), 'goal': j['goal'][:300], 'state': j['state'], 'np': j['np'], 'nm': j['nm'], 'made': j['made']} for j in DECK.teams.jobs() if j['state'] in TM.LIVE]
                 elif u.path == '/api/matter':
                     out = M.view(q.get('id') or '', live, tasks)
                 elif u.path == '/api/matter/part':
