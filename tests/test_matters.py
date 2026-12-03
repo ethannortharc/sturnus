@@ -909,6 +909,19 @@ class Way(unittest.TestCase):
         # (words for an agent, however short: an answer to its question, an order, a name that only begins as the matter's does)
         for words in ('同步的', '去同步一下', 'Go sync app', 'Report to me', 'app: open appBoard', '帮我把看板重做一下', '看板上那个按钮坏了', 'back', 'app 周报', 'the board is broken', 'app', '', 'x' * 61):
             self.assertIsNone(named(words), words)
+        # (the thing that was built, as it is asked for out loud: its page, its interface, with the small words people put around a wish)
+        for words in ('那就打开app界面吧', '打开app页面，需要在这里打开', '打开 app 界面', '好，那就把 app 页面打开', '把app的界面调出来吧', 'open the app page here', '在这里打开 app 的网页', 'app 的产品页面', 'show me the app site'):
+            self.assertEqual(named(words), ('product', app, 'day'), words)
+        self.assertEqual([named(t) for t in ('打开app的看板页面吧', '那就看看简报吧', '把记住的调出来')], [('board', app, 'day'), ('review', '', 'day'), ('mem', '', 'day')])
+        for words in ('app 的界面有点丑，改一下', '打开app页面，然后把按钮改成蓝色', '把 app 页面打开的按钮改一下', 'app 页面打不开', '打开app页面看看报错', '把 app 的页面打开速度优化一下', '界面', '打开页面', 'the app page is slow'):
+            self.assertIsNone(named(words), words)  # (anything more than the wish to see it: words for its agent. And a page that only a matter has, with no matter named, is no page's name)
+        # (said to a matter itself, on its page or picked: its own pages, and only when asked for with a verb; a bare word may be an answer to its agent)
+        own = lambda text: h.m.card_named(text, rows, own=app, verb=True)
+        self.assertEqual([own(t) for t in ('打开产品页面', '把界面打开', '就在这里打开界面吧', '打开看板', '打开简报', 'open the page', '打开说过的')],
+                         [('product', app, 'day'), ('product', app, 'day'), ('product', app, 'day'), ('board', app, 'day'), ('brief', app, 'day'), ('product', app, 'day'), ('said', '', 'day')])
+        for words in ('产品', '界面', '看板', '同步', '页面', 'page', '打开产品页面看看报错', '打开文件'):
+            self.assertIsNone(own(words), words)
+        self.assertEqual([bool(M.LOOK_RE.match(t)) for t in ('打开 app 的控制台看看', '那就调出 app 的日志', 'open the app console', 'app 的测试挂了，看看', '看看 app 为什么挂了', '重新打开一下 app')], [True, True, True, False, False, False])
         lib = h.m.add('Portal')  # (a matter merged into another is still named by the title it had, and its card is the other's)
         h.m.set(lib, into=app)
         rows = h.m.rows()

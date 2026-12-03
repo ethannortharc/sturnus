@@ -74,17 +74,30 @@ CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, matter TEXT NOT NULL, url
 # be the name: nothing is cut out of the middle of them, and a word more makes them words like any other.
 CARD_WORDS = {'board': ('看板', 'board'), 'sync': ('对齐', '同步', '对一下', 'align', 'alignment', 'sync'), 'said': ('说过的', '我说过的', '我说过什么', '说过什么', 'said', 'what i said'),
               'review': ('简报', '回顾', '日报', '周报', '月报', 'briefing', 'briefings', 'brief', 'report', 'reports'), 'mem': ('记住的', '记忆', '记住了什么', 'remembered', 'memory'),
-              'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals'), 'team': ('派一队', '队伍', 'team'), 'product': ('产品', 'product')}
+              'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals'), 'team': ('派一队', '队伍', 'team'),
+              # (what a person calls the thing that was built when they want it in front of them: its page, its interface)
+              'product': ('产品', '产品页', '界面', '页面', '网页', '网站', 'product', 'page', 'web page', 'site', 'website', 'interface', 'ui')}
 CARD_SPANS = {'周报': 'week', '月报': 'month'}
 CARD_OF = {w: (card, CARD_SPANS.get(w, 'day')) for card, ws in CARD_WORDS.items() for w in ws}
-CARD_RE = re.compile(r"^(?:请|帮我|给我|让我)?\s*(?:看看|看一下|看下|看|打开|调出|显示|please\s+show\s+me|show\s+me|show|open)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?("
-                     + '|'.join(re.escape(w) for w in sorted(CARD_OF, key=len, reverse=True)) + r")\s*(?:of)?\s*[。.!！]?$")
+# A card's name as people say it out loud: a few words before that only ask (「那就」「帮我」, then perhaps a verb that
+# asks to see: 「打开」 "show me"), the name (with 「页面」 or 「界面」 after it, as in 「看板页面」), and after it at most a
+# particle (「吧」) and where it is to be shown (「，需要在这里打开」 "here"). Nothing else: one word more, and these are words
+# like any other.
+CARD_ASK = r"(?:(?:那就|那么|那|就|好的|好|现在|直接|麻烦|请|帮我|给我|让我|我想|我要|再|在这里|在这儿|在这边|这里|这儿|把|please)[\s,，]*)*"
+CARD_VERB = r"看看|看一下|看下|看|打开|调出来|调出|显示|展示|show\s+me|show|open"
+CARD_HERE = (r"(?:[，,]?\s*(?:需要|想要|要|就|想)?\s*(?:直接)?\s*(?:放?[在到])?\s*(?:这里|这儿|这边|这|桌面|台面|卡片|bot|here|on\s+the\s+desk)\s*(?:上面|里面|上|里)?"
+             r"\s*(?:打开|显示|展示|呈现|看|开)?\s*(?:吧|就行|就好)?)?")
+CARD_RE = re.compile(r"^" + CARD_ASK + r"\s*(?P<verb>" + CARD_VERB + r")?\s*(?:一下)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?(?P<word>"
+                     + '|'.join(re.escape(w) for w in sorted(CARD_OF, key=len, reverse=True)) + r")\s*(?:页面|界面|页)?\s*(?:of)?\s*(?P<after>打开|调出来|调出|显示出来|显示|展示出来|展示)?\s*(?:吧|一下|看看|看一下|呗|啊|嘛)?\s*" + CARD_HERE + r"\s*[。.!！]?$")
+# (words that begin by asking to have something opened or shown: when they are no card's name by the rule above, they
+# are still worth a reading before they are typed into a session)
+LOOK_RE = re.compile(r"^" + CARD_ASK + r"\s*(?:打开|调出来|调出|显示|展示|show\s+me|show|open)")
 MATTER_CARDS = ('brief', 'board', 'sync', 'team', 'product')  # (the cards that can be one matter's)
 CARDS = {'product': True, 'team': True, 'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
 JUDGE = '''You sort one thing a person just said at their desk. They run several pieces of work ("matters") with coding agents. Decide what it is:
 
 - "show": they want to LOOK at something that is already there, not to have anything done or explained. Name the card:
-  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "product" (one matter's product itself, the web page it is, shown inside: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
+  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "product" (one matter's product itself: its interface, its page, its site, the thing that was built shown inside: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
 - "say": words for the agent that works on ONE of the matters below: an instruction, an answer, a correction, a go-ahead. Name that matter by its id.
 - "ask": a question about what happened, what was decided or where something stands, that reading the record answers, with no agent doing new work.
 - "idea": anything else: a thought, a preference, something for later. Also words for a matter when you cannot tell which one: words sent to the wrong agent cannot be taken back, so when in doubt it is "idea".
@@ -964,24 +977,32 @@ class Matters:
                 hits.setdefault(self.real(rows, m['id']), span)
         return (*hits.popitem(),) if len(hits) == 1 else None
 
-    def card_named(self, text, rows=None):
+    def card_named(self, text, rows=None, own='', verb=False):
         """The card a few words name outright, with nothing else said: (card, matter, span), or None. Counted, not read.
         The words as they stand are a card's name (after a lead-in that only asks: "show me", 「打开」); or they are that
         once the one matter they name is taken out of them, whole, where it stands, and the card is one a matter has.
-        Anything more in them, and they are words like any other."""
+        Anything more in them, and they are words like any other.
+        OWN: the matter the words are said to (on its own page, or picked): a card a matter has, named with no matter,
+        is then that matter's. VERB: only words that ask to see it with a verb (「打开看板」, not 「看板」 alone, which
+        said to a matter's agent may be an answer to it)."""
         low = ' '.join(str(text or '').lower().split())
         if not low or len(low) > 60:
             return None
+        mine = lambda m: ('brief' if CARD_OF[m.group('word')][0] == 'review' and m.group('word') in ('简报', 'brief') else CARD_OF[m.group('word')][0], CARD_OF[m.group('word')][1])
         whole = CARD_RE.match(low)
-        if whole:  # (a card that only a matter has, named with no matter: no page's name)
-            return None if CARDS.get(CARD_OF[whole.group(1)][0]) else (CARD_OF[whole.group(1)][0], '', CARD_OF[whole.group(1)][1])
+        if whole:
+            if verb and not (whole.group('verb') or whole.group('after')):
+                return None
+            card, span = CARD_OF[whole.group('word')]
+            if own and mine(whole)[0] in MATTER_CARDS:
+                return (mine(whole)[0], own, span)
+            return None if CARDS.get(card) else (card, '', span)  # (a card that only a matter has, named with no matter: no page's name)
         rows = rows if rows is not None else self.rows()
         at = self._named_at(low, rows)
         rest = at and CARD_RE.match(' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()))
-        if not rest:
+        if not rest or (verb and not (rest.group('verb') or rest.group('after'))):
             return None
-        card, span = CARD_OF[rest.group(1)]
-        card = 'brief' if card == 'review' and rest.group(1) in ('简报', 'brief') else card
+        card, span = mine(rest)
         return (card, at[0], span) if card in MATTER_CARDS else None  # (a page that is no matter's, with a matter named beside it, is not a page's name alone)
 
     # ---------- what is read ----------

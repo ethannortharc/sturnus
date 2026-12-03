@@ -506,13 +506,13 @@ async function dkSend() {
     if ((DK.pickN || 0) === pick0) { DK.picked = false; DK.to = null; }  // (a pick made since these words went out is for the next ones)
     // (words that went into a session cannot be taken back: say where they went, every time)
     const went = (label, toName, more = {}) => { DK.sent.unshift({ at: Date.now() / 1000, text, label, to: toName, ...more }); DK.flash = Date.now(); };
-    if (to && j.kind !== 'show') {
+    if (to && !j.kind) {  // (they went into its session: a reading of them by the bot (a page, a question, words shown before they go) is not that)
       went(j.how === 'start' ? tt('开了一条会话去做', 'A session was started for it') : tt('送进会话了', 'Typed into its session'), [c && c.title, j.session].filter(Boolean).join(' · '), { kept: j.kept, href: j.kept ? dkK(j.kept) : '' });
       if (desk) dkPush('m:' + to, '', line);  // (they lie in the matter's card, with what else was said to it today)
     }
     else if (!to && (!j.kind || j.kind === 'idea')) went(tt('先收着了', 'Kept as an idea'), j.matter && dkMatter(j.matter) ? dkMatter(j.matter).title : tt('还没归到哪件事', 'of no matter yet'), { href: '#/said', st: 'idea' });
     if (route.name === 'desk') dkDrawLive();
-    if (to && !j.msg && j.kind !== 'show' && route.name !== 'desk') toast(tt(`发给了 ${[c && c.title, j.session].filter(Boolean).join(' · ')}`, `Sent to ${[c && c.title, j.session].filter(Boolean).join(' · ')}`));
+    if (to && !j.msg && !j.kind && route.name !== 'desk') toast(tt(`发给了 ${[c && c.title, j.session].filter(Boolean).join(' · ')}`, `Sent to ${[c && c.title, j.session].filter(Boolean).join(' · ')}`));
   }
   else if (j.kept && !j.msg) location.hash = dkK(j.kept);
   dkDrawLine();

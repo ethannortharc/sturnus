@@ -701,6 +701,47 @@ class Secretary(unittest.TestCase):
                                                                                                  ('The Library 的看板', {'named': True}), ('Go sync The App', {'named': True}))], [(True, went)] * 6)
         self.assertEqual([t for _, t in self.said], ['看板', '同步', '同步', 'the board looks wrong, fix it', 'The Library 的看板', 'Go sync The App'])
 
+    def test_what_was_built_is_put_in_front_of_the_person_when_they_ask_to_see_it(self):
+        self.model = lambda role, prompt: self.fail('a model was asked')
+        say = lambda text, **f: self.d.matter_act({'do': 'say', 'id': self.mid, 'text': text, **f})
+        # (asked for as people ask: at the bot's line, with the matter named)
+        for text in ('那就打开The App界面吧', '打开the app页面，需要在这里打开', '打开 The App 界面'):
+            ok, r = say(text, named=True)
+            self.assertEqual((ok, r['kind'], r['card'], r['matter'], self.said), (True, 'show', 'product', self.mid, []), text)
+        # (… and said to the matter itself, on its page or picked: with a verb, its own page; a bare word is still for its agent)
+        ok, r = say('把界面打开')
+        self.assertEqual((r['kind'], r['card'], r['matter'], self.said), ('show', 'product', self.mid, []))
+        self.assertEqual((say('界面')[1], say('打开界面看看报错')[1], [t for _, t in self.said]), ({'how': 'type', 'session': 's'}, {'how': 'type', 'session': 's'}, ['界面', '打开界面看看报错']))
+        del self.said[:]
+        # (asked to open something that is no page's name by the rule: read by the bot before it is typed into a session.
+        # It may be the product by another word; it may be words for the agent after all, shown first; and when the reading
+        # fails or says neither, they go on to the matter named, as they always did, and nothing is left lying)
+        seen = []
+        def model(role, prompt):
+            seen.append(role)
+            return self.reply
+        self.model = model
+        self.reply = json.dumps({'kind': 'show', 'card': 'product', 'matter': self.mid, 'why': 'its console is what was built'})
+        ok, r = say('打开 The App 的控制台', named=True)
+        self.assertEqual((r['kind'], r['card'], r['matter'], self.said, seen), ('show', 'product', self.mid, [], ['summary']))
+        self.reply = json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'an order'})
+        ok, r = say('打开 The App 的调试开关', named=True)
+        self.assertEqual((r['kind'], r['matter'], bool(r['judged']), self.said), ('say', self.mid, True, []))
+        self.assertEqual((say('打开 The App 的调试开关', judged=r['judged'])[1], self.said), ({'how': 'type', 'session': 's'}, [(self.mid, '打开 The App 的调试开关')]))
+        del self.said[:]
+        ideas, work = len(self.M.ideas(state=None)), len(self.M.asks(0, 'work'))
+        self.reply = json.dumps({'kind': 'idea', 'matter': '', 'why': 'unclear'})
+        self.assertEqual((say('打开 The App 的那个东西', named=True)[1], self.said), ({'how': 'type', 'session': 's'}, [(self.mid, '打开 The App 的那个东西')]))
+        self.reply = 'not json at all'
+        self.assertEqual((say('open The App thing', named=True)[1], len(self.said)), ({'how': 'type', 'session': 's'}, 2))
+        def broken(role, prompt):
+            raise RuntimeError('exit 1')
+        self.model = broken
+        self.assertEqual((say('显示 The App 的状态', named=True)[1], len(self.said), len(self.M.ideas(state=None)) - ideas, len(self.M.asks(0, 'work')) - work), ({'how': 'type', 'session': 's'}, 3, 0, 0))
+        # (words that do not begin by asking to see anything are never read first: as fast as before)
+        self.model = lambda role, prompt: self.fail('a model was asked')
+        self.assertEqual((say('The App 的测试挂了，看看', named=True)[1], say('x' * 90 + ' 打开 The App', named=True)[1]), ({'how': 'type', 'session': 's'},) * 2)
+
     def test_a_card_called_up_costs_one_reading_and_sends_nothing(self):
         self.model = lambda role, prompt: json.dumps({'kind': 'show', 'card': 'board', 'matter': self.mid, 'why': 'wants to look'})
         ok, r = self.d.matter_act({'do': 'tell', 'text': 'how do the parts of the app stand, as a picture'})
@@ -2513,7 +2554,7 @@ const $ = s => els[s] || null;
 const document = { hidden: false, focus: true, hasFocus() { return this.focus; } };
 const route = { name: 'said' }, kHref = k => '#/k/' + k.id, dkK = id => '#/k/' + id, dkDrawLive = () => {};
 const DK = { pend: null, draft: '', picked: false, to: null, sending: false, sent: [], d: { cards: [{ id: 'm-1', title: 'App', active: true }, { id: 'm-2', title: 'Lib', active: true }] }, m: {} };
-const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {}, dkPush = (...a) => pushed.push(a.slice(0, 2)), dkCardKey = () => '', dkOwn = () => '', dkFlockRelease = () => {}, pushed = [];
+const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {}, dkPush = (...a) => pushed.push(a.slice(0, 2)), dkCardKey = h => (/product$/.test(h) ? 'prod:m-1' : ''), dkCardHref = (c, m) => '#/m/' + m + '/' + c, dkCardSay = c => c, dkOwn = () => '', dkFlockRelease = () => {}, pushed = [];
 let desk = false; const dkSurfOn = () => desk, DKS_KEY = /^(bot|m:\S+|web:https?:\/\/[^\s<>"'`\\]{1,1992})$/;
 const store = { get: (k, d) => d }, dkLineTo = () => (DK.picked ? DK.to : null);
 const dkAct = async b => { sent.push(b); return reply(b); };
@@ -2551,12 +2592,17 @@ const run = async ms => { for (let t = 0; t < ms; t += 250) { now += 250; tick()
   DK.pend = null; sent.length = 0; reply = async b => { els['#dkSay'].value = 'written meanwhile'; DK.draft = 'written meanwhile'; return { ok: false }; };
   els['#dkSay'].value = 'first words'; await dkSend(); out.back = els['#dkSay'].value;
   // on the desk: words that are nothing but an address are that page, in a card, and nothing is sent; which card other words bring
-  desk = true; els['#dkLine'] = { getBoundingClientRect: () => ({}) }; DK.pend = null; DK.picked = false; DK.to = null; DK.surf = { n: 0, says: {} };
+  desk = true; els['#dkLine'].getBoundingClientRect = () => ({}); DK.pend = null; DK.picked = false; DK.to = null; DK.surf = { n: 0, says: {} };
   const say = async (text, ans) => { sent.length = 0; pushed.length = 0; reply = () => ans || { ok: true }; els['#dkSay'].value = text; DK.draft = text; await dkSend(); return [sent.map(b => b.do), pushed.map(a => a[0]), els['#dkSay'].value]; };
   out.addr = [await say('http://127.0.0.1:17302/m-1'), await say('打开 HTTP://x.example/A?b=1'), await say('open https://x.example/a b'), await say('http://x.example/"><img>', { ok: true, kind: 'work', ask: 'a-9' })];
   DK.picked = true; DK.to = null; out.addrKept = await say('http://127.0.0.1:17302/', { ok: true, idea: 'i-1', matter: '' }); DK.picked = false;
   DK.pend = null; out.cards = [await say('a question', { ok: true, kind: 'ask', ask: 'a-7' }), await say('fits none', { ok: true, kind: 'work', ask: 'a-8' }), await say('for it', { ok: true, kind: 'say', judged: 'a-6', matter: 'm-1', why: '' })];
   DK.pend = null; out.cards.push(await say('a thought', { ok: true, kind: 'idea', idea: 'i-2', matter: '' }), DK.botOpen);
+  // words that name a matter, read by the bot before they go: a page comes up, or they are shown first. Neither is "typed into its session"
+  DK.pend = null; DK.picked = true; DK.to = 'm-1'; DK.sent.length = 0;
+  out.namedShow = [await say('open the m-1 page', { ok: true, kind: 'show', card: 'product', matter: 'm-1', span: 'day' }), DK.sent.length];
+  DK.picked = true; DK.to = 'm-1'; out.namedSay = [await say('open the m-1 switch', { ok: true, kind: 'say', judged: 'a-10', matter: 'm-1', why: '' }), DK.sent.length, DK.pend && DK.pend.id];
+  DK.pend = null; DK.picked = true; DK.to = 'm-1'; out.namedSent = [await say('do it', { ok: true, how: 'type', kept: 'k1', session: 'S' }), DK.sent.length];
   console.log(JSON.stringify(out));
 })();
 '''
@@ -2569,6 +2615,7 @@ const run = async ms => { for (let t = 0; t < ms; t += 250) { now += 250; tick()
         self.assertEqual(out['addr'], [[[], ['web:http://127.0.0.1:17302/m-1'], ''], [[], ['web:http://x.example/A?b=1'], ''], [['tell'], [], ''], [['tell'], ['bot'], '']])
         self.assertEqual(out['addrKept'], [['idea'], ['bot'], ''])  # (kept by the person's own pick: kept, and not opened as a page)
         self.assertEqual(out['cards'], [[['tell'], ['bot'], ''], [['tell'], ['bot'], ''], [['tell'], ['m:m-1'], ''], [['tell'], ['bot'], ''], 'a-8'])
+        self.assertEqual((out['namedShow'], out['namedSay'], out['namedSent']), ([[['say'], ['prod:m-1'], ''], 0], [[['say'], ['m:m-1'], ''], 0, 'a-10'], [[['say'], ['m:m-1'], ''], 1]))
         self.assertEqual((out['stale'], out['once']), (0, [['say', 'm-2', 'a-3']]))
         self.assertEqual((out['keepFailed'], out['sendFailed']), (['fourth', None], ['fifth', None]))
         self.assertEqual((out['picked'], out['read'], out['blocked']), (['idea'], [['tell'], 'a-6'], [1, 'and this meanwhile', True]))

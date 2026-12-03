@@ -4764,18 +4764,20 @@ class Deck:
         no tools (Claude Code as it is called here, or a plain model address). Pi and Codex come with a shell."""
         return model_for(self.cfg, role).get('source') in ('claude', 'api')
 
-    def card_called(self, text, only=''):
+    def card_called(self, text, only='', own=False):
         """Words that are nothing but the name of something there is to see (「看板」, "show me the board of the app"):
-        that page, at once and with no model asked. None: they are not that."""
+        that page, at once and with no model asked. None: they are not that. OWN: the words are said to the matter
+        ONLY (on its own page, or picked): then only words that ask with a verb count (「打开产品页面」; 「产品」 alone may
+        be an answer to its agent), and a card a matter has is that matter's."""
         M = self.matters
-        hit = M.card_named(text)
+        hit = M.card_named(text, own=only if own else '', verb=own)
         if not hit or (only and hit[1] not in ('', only)):  # (ONLY: the matter the words were about to be sent to; a page of another is not what they name)
             return None
         card, mid, span = hit
         M.ask_add(str(text).strip(), 'show', mid, f'{card}:{span}' if card == 'review' else card, 'shown')
         return True, {'kind': 'show', 'card': card, 'span': span, 'matter': mid, 'why': ''}
 
-    def secretary_tell(self, text):
+    def secretary_tell(self, text, keep=True):
         """What was said at the line and named no matter, taken as the bot takes it. A model reads it once (it is
         told the matters, how they stand, and where the person's earlier words went in the end):
         - words for a matter: not sent. The page is told which matter and why, shows it, and sends them a few seconds
@@ -4815,6 +4817,8 @@ class Deck:
             aid = M.ask_add(text, 'ask', j['matter'], j['why'], 'answering')
             threading.Thread(target=self.secretary_answer, args=(aid, text, j), daemon=True).start()
             return True, {'kind': 'ask', 'ask': aid}
+        if not keep:  # (asked only whether the words are a page, a question or words for a matter: they are none of these, or could not be read. The caller sends them where they were going)
+            return None
         if not failed and self.reads('assist'):
             aid = M.ask_add(text, 'work', j['matter'], j['why'], 'answering')
             threading.Thread(target=self.secretary_work, args=(aid, text, j, cards), daemon=True).start()
@@ -5007,9 +5011,19 @@ class Deck:
             # (words the page took to be for a matter only because they name it, and that are a page's name and nothing
             # more ("the board of the app"): that page. On a matter's own page, or sent to one the person picked, words
             # are words for its session, whatever they are: an answer of one word to an agent's question is "sync" too)
-            shown = self.card_called(b.get('text'), M.real(M.rows(), mid)) if b.get('named') is True and not jid else None
+            named, only = b.get('named') is True, M.real(M.rows(), mid)
+            shown = None if jid else self.card_called(b.get('text'), only, own=not named)
             if shown:
                 return shown
+            # (words the page took to be for a matter only because they name it, that begin by asking to have something
+            # opened or shown, and are no page's name by the rule: read by the bot first, which may know what is meant
+            # (「打开 quelea 的控制台」: its product), rather than typed into a session unread. What the reading does not
+            # make a page, a question or words for a matter goes on to the matter named, as before)
+            look = ' '.join(str(b.get('text') or '').lower().split())
+            if named and not jid and len(look) <= 80 and MT.LOOK_RE.match(look):
+                read = self.secretary_tell(b.get('text'), keep=False)
+                if read:
+                    return read
             if jid and not M.ask_claim(jid):  # (taken in hand once: a second sending of the same words finds them gone)
                 return False, tx('这句话已经发出或处理过了', 'These words have gone or were dealt with already')
             ok, r = False, ''
