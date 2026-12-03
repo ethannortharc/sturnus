@@ -175,20 +175,39 @@ function dkWhen(ts) {
   return d.toDateString() === n.toDateString() ? dkClock(ts) : d.toDateString() === tm.toDateString() ? tt('明天 ', 'tomorrow ') + dkClock(ts) : `${d.getMonth() + 1}/${d.getDate()} ${dkClock(ts)}`;
 }
 const dkTicks = s => { const n = Math.max(0, Math.floor(Date.now() / 1000 - s)); return n < 60 ? `${n}s` : n < 3600 ? `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}` : `${Math.floor(n / 3600)}:${String(Math.floor(n % 3600 / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
+// What is going on is shown as a monitor does: a thin track for each thing that runs, with its name, what it is doing,
+// a line that grows as it goes on (a third of the track in the first minute, two thirds by ten, all of it by the
+// hour) with a light running along it, and its clock. Four of them at most; more are a line that opens the rest. A
+// track leads to where the thing is done.
+const dkPace = since => Math.min(1, Math.log10(1 + Math.max(0, Date.now() / 1000 - since) / 10) / Math.log10(361)).toFixed(3);
 function dkLiveHtml(items, next) {
   if (!items.length && !next) return '';
-  const card = x => `<${x.href ? `a href="${esc(x.href)}"` : 'div'} class="dk-live st-${x.st}${x.fresh ? ' fresh' : ''} k-${x.k}"><span class="l"><i class="dk-ping"></i>${esc(x.label)}${x.since ? `<time data-dk-since="${Number(x.since)}">${dkTicks(x.since)}</time>` : ''}</span><b>${esc(x.title || '')}</b>${x.line ? `<span class="s">${esc(x.line)}</span>` : ''}</${x.href ? 'a' : 'div'}>`;
-  return `<div class="dk-lives">${items.map(card).join('')}${next ? `<a href="#/plans" class="dk-live next"><span class="l">${tt('下一个定时任务', 'Next by the clock')}<time>${dkWhen(next.at)}</time></span><b>${esc(next.name)}</b></a>` : ''}</div>`;
+  const row = x => {
+    const what = [x.k === 'session' ? '' : x.label, x.line].filter(Boolean).join(' · ') || x.label;
+    return `<${x.href ? `a href="${esc(x.href)}"` : 'div'} class="dk-now st-${x.st}${x.fresh ? ' fresh' : ''} k-${x.k}" title="${esc([x.label, x.title, x.line].filter(Boolean).join(' · '))}"><i class="dk-ping" aria-hidden="true"></i><span class="w"><b>${esc(x.title || x.label)}</b>${x.title ? `<span class="s">${esc(what)}</span>` : ''}</span><span class="tk${x.since ? '' : ' any'}" aria-hidden="true"><i style="--p:${x.since ? dkPace(x.since) : 1}"><em></em></i></span><time${x.since ? ` data-dk-since="${Number(x.since)}"` : ''}>${x.since ? dkTicks(x.since) : ''}</time></${x.href ? 'a' : 'div'}>`;
+  };
+  const few = items.slice(0, 4), more = items.slice(4);
+  return `<div class="dk-mon">${few.map(row).join('')}${more.length ? `<button type="button" class="dk-now more" data-dk-monall aria-expanded="${!!DK.monAll}">${DK.monAll ? tt('收起', 'Fewer') : tt(`还有 ${more.length} 项在跑`, `${more.length} more running`)}</button>${DK.monAll ? `<div class="dk-monx">${more.map(row).join('')}</div>` : ''}` : ''}
+    ${next && items.length < 4 ? `<a href="#/plans" class="dk-now next" title="${esc(tt('下一个定时任务', 'Next by the clock'))}"><i class="clk" aria-hidden="true"></i><span class="w"><b>${esc(next.name)}</b><span class="s">${tt('下一个定时任务', 'Next by the clock')}</span></span><span class="tk none" aria-hidden="true"></span><time>${dkWhen(next.at)}</time></a>` : ''}</div>`;
 }
 function dkDrawLive() {
   const el = $('#dkLive');
   if (!el) return;
   const items = dkLiveItems(), next = dkNextByClock();
   FL.energy = items.filter(x => x.k !== 'sent').length;
-  draw('dk-live', [items.map(x => [x.key, x.label, x.title, x.line, x.st]), next && [next.at, next.name], LANG], () => { el.innerHTML = dkLiveHtml(items, next); el.hidden = !items.length && !next; });
+  if (items.length <= 4) DK.monAll = false;
+  draw('dk-live', [items.map(x => [x.key, x.label, x.title, x.line, x.st]), next && [next.at, next.name], !!DK.monAll, LANG], () => { el.innerHTML = dkLiveHtml(items, next); el.hidden = !items.length && !next; FL.home = null; });  // (the free sky is measured anew: the flock keeps off what is written there)
 }
 // (time that runs is seen to run: once a second, without drawing anything else again)
-setInterval(() => { if (document.hidden) return; for (const el of document.querySelectorAll('[data-dk-since]')) el.textContent = dkTicks(Number(el.dataset.dkSince)); if (DK.sent.length && S && route.name === 'desk') dkDrawLive(); }, 1000);
+setInterval(() => {
+  if (document.hidden) return;
+  for (const el of document.querySelectorAll('[data-dk-since]')) {
+    el.textContent = dkTicks(Number(el.dataset.dkSince));
+    const tk = el.previousElementSibling;  // (a track's line grows with its clock)
+    if (tk && tk.classList.contains('tk') && tk.firstElementChild) tk.firstElementChild.style.setProperty('--p', dkPace(Number(el.dataset.dkSince)));
+  }
+  if (DK.sent.length && S && route.name === 'desk') dkDrawLive();
+}, 1000);
 
 // ---------- the frame: a bar above, the page, one line below ----------
 function dkCrumb() {
@@ -736,7 +755,7 @@ function dkFlockHome() {
   const b = FL.cv.getBoundingClientRect(), k = sky.getBoundingClientRect();
   let x0 = (h1 ? h1.getBoundingClientRect().right : k.left) + 48, x1 = live && !live.hidden && live.offsetWidth ? live.getBoundingClientRect().left - 28 : k.right - 16;
   if (x1 - x0 < 240) { x0 = k.left + k.width * .34; x1 = k.right - 16; }
-  return { x0: x0 - b.left, x1: x1 - b.left, y0: k.top - b.top + 4, y1: k.bottom - b.top - 6 };
+  return { x0: x0 - b.left, x1: x1 - b.left, y0: k.top - b.top + 6, y1: k.bottom - b.top - 16 };
 }
 const dkFlockBird = (x, y, vx = 0, vy = 0) => ({ x, y, vx: vx || (Math.random() - .5) * .8, vy: vy || (Math.random() - .5) * .5, to: null, life: 0 });
 // (what was said is let go at the line: a few birds rise from it and join the flock)
@@ -792,8 +811,8 @@ function dkFlockTick() {
       }
       if (n) { o.vx += (ax / n - o.vx) * .045 + mx / n * .0016 + sx * .028; o.vy += (ay / n - o.vy) * .045 + my / n * .0016 + sy * .028; }
       o.vx += (cx - o.x) * .00042; o.vy += (cy - o.y) * .0011;
-      if (o.x < H.x0) o.vx += .05; else if (o.x > H.x1) o.vx -= .05;
-      if (o.y < H.y0) o.vy += .07; else if (o.y > H.y1) o.vy -= .07;
+      if (o.x < H.x0) o.vx += .05 + (H.x0 - o.x) * .014; else if (o.x > H.x1) o.vx -= .05 + (o.x - H.x1) * .014;
+      if (o.y < H.y0) o.vy += .07 + (H.y0 - o.y) * .012; else if (o.y > H.y1) o.vy -= .07 + (o.y - H.y1) * .012;
       const v = Math.hypot(o.vx, o.vy) || 1, lim = o.life < 60 ? 6 : vmax, low = vmax * .45;  // (one just let go is still quick)
       if (v > lim) { o.vx *= lim / v * .96 + .04; o.vy *= lim / v * .96 + .04; } else if (v < low) { o.vx *= low / v; o.vy *= low / v; }
     }
@@ -804,7 +823,8 @@ function dkFlockTick() {
   g.strokeStyle = FL.ink; g.lineCap = 'round';
   for (const o of B) {
     const v = Math.hypot(o.vx, o.vy) || 1, len = o.to ? 9 : 3.2 + Math.min(2.4, v);
-    g.globalAlpha = o.to ? .5 : Math.min(.42, o.life / 90 * .42);
+    const off = !o.to && (o.x > H.x1 + 8 || o.x < H.x0 - 8 || o.y > H.y1 + 12);  // (one that is over what is written, on its way back, is hardly drawn)
+    g.globalAlpha = o.to ? .5 : Math.min(.42, o.life / 90 * .42) * (off ? .22 : 1);
     g.lineWidth = o.to ? 1.5 : 1.35;
     g.beginPath(); g.moveTo(o.x, o.y); g.lineTo(o.x - o.vx / v * len, o.y - o.vy / v * len); g.stroke();
   }
@@ -1865,6 +1885,8 @@ document.addEventListener('click', e => {
   if (!dkOn()) return;
   if (q('[data-dk-find]')) return $('#searchBtn').click();
   if ((el = q('[data-dk-next]'))) return void dkNextDo(el);
+  if (q('[data-dk-monall]')) { DK.monAll = !DK.monAll; return render(); }
+  if (DK.monAll && !q('.dk-monx')) { DK.monAll = false; render(); }
   if ((el = q('[data-dk-nextopen]'))) { DK.nextOpen.add(el.dataset.dkNextopen); return render(); }
   if ((el = q('[data-dk-web]'))) { const url = el.dataset.dkWeb, art = el.closest('.dk-sc'); if (dkSurfOn() && DKS_KEY.test('web:' + url)) return dkPush('web:' + url, art ? art.dataset.card : '', el.getBoundingClientRect()); if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener'); return; }
   if ((el = q('[data-dk-webre]'))) { const f = el.closest('.dk-cprod') && el.closest('.dk-cprod').querySelector('iframe'); if (f) f.src = f.getAttribute('src'); return void dkWebProbe(el.dataset.dkWebre, true); }

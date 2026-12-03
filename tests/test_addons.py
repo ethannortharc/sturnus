@@ -8,6 +8,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -458,13 +459,19 @@ class Addons(unittest.TestCase):
             ['zh', dict(base, addons=idle, plans=[{'title': 'Look at the <build>', 'live': 1, 'next': soon}, {'title': 'switched off', 'live': 0, 'next': soon - 4}, {'title': 'gone by', 'live': 1, 'next': soon - 600}])],
             ['zh', dict(base, addons=[dict(idle[0], on=False)], review={'busy': ['day', '2026-12-01'], 'left': 2}, digest={'busy': 'w-1'}, workspaces=[{'key': 'w-1', 'name': 'personal'}])],
             ['zh', dict(base, review={'busy': ['look', '2026-W48']}, digest={'busy': 'w-gone'})], ['zh', dict(base, review={'busy': ['day', 'odd']})], ['zh', dict(base, review={'busy': None}, addons=[{'id': 'broken', 'error': 'bad json'}])],
+            ['zh', dict(addons=idle, sessions=[{'id': f's{i}', 'state': 'working', 'since': time.time() - 6 * 5 ** i, 'title': f'T{i}', 'summary': 'doing <b>'} for i in range(6)], kept=[{'id': f'k{i}', 'live': f's{i}', 'title': f'T{i}'} for i in range(6)])],
         ]), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
         out = json.loads(r.stdout)
         self.assertTrue(all('[object' not in json.dumps(o, ensure_ascii=False) for o in out), out)
-        self.assertEqual([o[1] for o in out], ['样例 · 扫描', 'Sample · Scan', None, 'Look at the <build>', None, None, None, None])  # (said in the page's language; a task at work is not also "next"; the person's own count, the soonest first)
+        self.assertEqual([o[1] for o in out], ['样例 · 扫描', 'Sample · Scan', None, 'Look at the <build>', None, None, None, None, '样例 · 扫描'])  # (said in the page's language; a task at work is not also "next"; the person's own count, the soonest first)
         self.assertEqual((out[2][0], out[0][0]), ([['定时任务在跑', '样例 · 扫描', '#/plans']], []))
-        self.assertEqual(('href="#/plans" class="dk-live next"' in out[0][2], '下一个定时任务' in out[0][2], 'Look at the &lt;build&gt;' in out[3][2], out[7][2]), (True, True, True, ''))
+        self.assertEqual(('href="#/plans" class="dk-now next"' in out[0][2], '下一个定时任务' in out[0][2], 'Look at the &lt;build&gt;' in out[3][2], out[7][2]), (True, True, True, ''))
+        # (what runs is a track each, four of them at most and the rest behind one line; with four running, what comes next by the clock is not said; a track's line is longer the longer the thing has gone on)
+        many = out[8][2]
+        self.assertEqual((many.count('class="dk-now st-go'), '还有 2 项在跑' in many, 'dk-now next' in many, 'doing &lt;b&gt;' in many and 'doing <b>' not in many, many.count('data-dk-since=')), (4, True, False, True, 4))
+        paces = [float(x) for x in re.findall(r'--p:([0-9.]+)', many)]
+        self.assertEqual((len(paces), paces == sorted(paces), 0 < paces[0] < .2, paces[-1] > .5), (4, True, True, True))
         # (what the deck is writing by itself is named as the person reads it, and leads to it)
         self.assertEqual(out[4][0], [['在写简报', '日报 · day 2026-12-01，后面还有 2 份', '#/review/day/2026-12-01'], ['在把工作区的会话按事归在一起', 'personal', '#/w/w-1']])
         self.assertEqual((out[5][0], out[6][0]), ([['在写简报', '往前看 · week 2026-W48', '#/review/week/2026-W48'], ['在把工作区的会话按事归在一起', '一个工作区', '#/']], [['在写简报', '日报 · odd', '#/review/day/odd']]))

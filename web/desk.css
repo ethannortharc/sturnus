@@ -624,22 +624,7 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-bot > .dk-botc { align-self: center; width: 100%; }
 .dk-liveband { flex: none; align-self: center; width: 100%; max-width: 1640px; }
 .dk-liveband[hidden] { display: none; }
-.dk-lives { display: flex; gap: 10px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: none; }
-.dk-lives::-webkit-scrollbar { display: none; }
-.dk-live { position: relative; flex: 0 0 auto; width: clamp(220px, 23vw, 330px); min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 11px 14px 12px; border-radius: 16px; background: var(--dk-panel); border: var(--dk-panel-line); box-shadow: var(--dk-card-shade); overflow: hidden; color: var(--dk-ink) !important; }
-.dk-live .l { display: flex; align-items: center; gap: 8px; font-size: 11.5px; font-weight: 600; letter-spacing: .02em; color: var(--ci, var(--dk-mut)); }
-.dk-live .l time { margin-left: auto; font-weight: 500; font-variant-numeric: tabular-nums; color: var(--dk-faint); }
-.dk-live b { font-size: 14px; line-height: 20px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.dk-live .s { font-size: 12.5px; line-height: 18px; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-a.dk-live { transition: transform .15s, box-shadow .15s; }
-a.dk-live:hover { transform: translateY(-1px); box-shadow: var(--dk-panel-shade); }
 /* (a line of light that runs along the top of what is at work; a mark that breathes) */
-.dk-live::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, transparent 0%, var(--c, var(--dk-idle)) 50%, transparent 100%); background-size: 55% 100%; background-repeat: no-repeat; animation: dk-run 2.4s cubic-bezier(.4, 0, .2, 1) infinite; opacity: .9; }
-.dk-live.next::before { display: none; }
-.dk-live.next { background: none; box-shadow: none; border: 1px dashed color-mix(in srgb, var(--dk-mut) 40%, transparent); color: inherit; }
-a.dk-live.next:hover { box-shadow: none; border-color: color-mix(in srgb, var(--dk-mut) 75%, transparent); }
-.dk-live.k-deck::before { animation-duration: 3.6s; opacity: .6; }
-.dk-live.fresh { animation: dk-in .45s cubic-bezier(.2, .8, .2, 1) both; }
 .dk-ping { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--dk-idle)); }
 .dk-ping::after { content: ''; position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid var(--c, var(--dk-idle)); opacity: 0; animation: dk-ping 1.8s ease-out infinite; }
 .dk-pill.live { --c: var(--dk-go); gap: 7px; }
@@ -654,10 +639,9 @@ a.dk-live.next:hover { box-shadow: none; border-color: color-mix(in srgb, var(--
 @keyframes dk-dots { from { width: 0; } to { width: 1em; } }
 .dk-word.new { animation: dk-flash 2.4s ease-out both; }
 @keyframes dk-flash { from { background: color-mix(in srgb, var(--dk-go) 14%, transparent); } to { background: transparent; } }
-@media (prefers-reduced-motion: reduce) { .dk-live::before, .dk-ping::after, .dk-line.busy::before, .dk-dots::after, .dk-live.fresh, .dk-word.new { animation: none; } a.dk-live:hover { transform: none; } }
+@media (prefers-reduced-motion: reduce) { .dk-now .tk i::before, .dk-ping::after, .dk-line.busy::before, .dk-dots::after, .dk-now.fresh, .dk-word.new { animation: none; } .dk-now .tk i { transition: none; } }
 @media (max-width: 1039px) { .dk-bot { display: flex; overflow: auto; } .dk-bot > .dk-botc { flex: none; } .dk-liveband { max-width: 776px; padding: 0 8px; box-sizing: border-box; } }
 .dk-pill i.dk-ping { min-width: 0; width: 7px; height: 7px; padding: 0; background: var(--c); }
-.dk-lives { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); }
 /* ---------- on a phone: the three ways in across the top, one column, the line at the foot ---------- */
 html.phone.dk-on .bar, html.phone.dk-on .rail, html.phone.dk-on .side { display: none !important; }
 html.phone.dk-on .shell { padding: 0; }
@@ -705,7 +689,6 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk.ph .dk-tools div { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 48px; }
 .dk.ph .dk-rules2, .dk.ph .dk-rules, .dk.ph .dk-band .cs { grid-template-columns: minmax(0, 1fr); }
 .dk.ph .dk-liveband { padding: 0; }
-.dk.ph .dk-live { width: min(78vw, 300px); }
 .dk.ph .dk-al > .dk-sync { padding: 14px 14px 16px; margin: 0 0 16px; }
 .dk.ph .dk-all { padding: 12px 6px 0; gap: 22px; }
 .dk.ph .dk-decr.two { grid-template-columns: minmax(0, 1fr) auto; }
@@ -781,8 +764,7 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk-sky { flex: none; display: flex; align-items: center; gap: 28px; min-height: 86px; padding: 2px 8px 0; }
 .dk-sky .dk-says { flex: 0 1 auto; min-width: 0; }
 .dk-sky .dk-says h1 { width: fit-content; max-width: 100%; margin-top: 6px; font-size: clamp(20px, 1.75vw, 26px); }
-.dk-sky .dk-liveband { flex: 0 1 48%; min-width: 0; margin-left: auto; align-self: center; }
-.dk-sky .dk-lives { justify-content: flex-end; padding-bottom: 2px; }
+.dk-sky .dk-liveband { flex: none; width: clamp(340px, 34vw, 540px); max-width: 54%; min-width: 0; margin-left: auto; align-self: center; }
 /* (the dock: what can be called up, in one row above the line) */
 .dk-dock { flex: none; align-self: center; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; max-width: 100%; padding: 0 8px; }
 .dk-dock .sep { width: 1px; height: 14px; margin: 0 5px; background: color-mix(in srgb, var(--dk-mut) 28%, transparent); }
@@ -978,3 +960,32 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 .dk-swap .on { font-weight: 600; background: var(--dk-on, #fff); box-shadow: var(--dk-on-shade, 0 1px 3px rgba(40, 50, 80, .22)); }
 /* (a card that passes says so by its pin: on, it stays) */
 .dk-sch .dk-ib.pin.on { opacity: 1; color: var(--dk-ink); background: var(--dk-track); }
+
+/* ---------- what is going on: a monitor of thin tracks, one for each thing that runs ---------- */
+.dk-mon { position: relative; display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.dk-now { display: grid; grid-template-columns: 9px minmax(0, 1fr) clamp(64px, 26%, 132px) 58px; align-items: center; column-gap: 10px; height: 25px; padding: 0 8px 0 7px; border: 0; border-radius: 9px; background: none; color: var(--dk-mut); font: inherit; font-size: 12.5px; line-height: 25px; text-align: left; }
+a.dk-now, button.dk-now { cursor: pointer; }
+a.dk-now:hover, button.dk-now:hover { background: color-mix(in srgb, var(--dk-track) 60%, transparent); color: var(--dk-ink); }
+.dk-now .dk-ping { justify-self: center; }
+.dk-now .w { min-width: 0; display: flex; gap: 8px; white-space: nowrap; overflow: hidden; }
+.dk-now .w b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--dk-ink); }
+.dk-now .w .s { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.dk-now time { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; color: var(--dk-faint); }  /* (a clock is one line, however long the thing has run) */
+/* (the track: how long it has gone on, a light running along it, and a head that glows) */
+.dk-now .tk { position: relative; height: 2px; border-radius: 2px; background: color-mix(in srgb, var(--dk-mut) 20%, transparent); }
+.dk-now .tk i { position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--p, 0) * 100%); min-width: 6px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--c, var(--dk-idle)) 22%, transparent), var(--c, var(--dk-idle))); transition: width 1s linear; }
+.dk-now .tk i::before { content: ''; position: absolute; inset: 0; border-radius: 2px; background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, #fff 85%, var(--c, var(--dk-idle))) 50%, transparent 100%); background-size: 46% 100%; background-repeat: no-repeat; animation: dk-run 1.7s linear infinite; }
+.dk-now .tk em { position: absolute; right: -3px; top: -2px; width: 6px; height: 6px; border-radius: 50%; background: var(--c, var(--dk-idle)); box-shadow: 0 0 9px 2px color-mix(in srgb, var(--c, var(--dk-idle)) 60%, transparent); }
+.dk-now .tk.any i { width: 100%; background: none; }
+.dk-now .tk.any em, .dk-now .tk.none { display: none; }
+.dk-now.k-deck .tk i::before { animation-duration: 3.4s; opacity: .7; }
+.dk-now.fresh { animation: dk-in .45s cubic-bezier(.2, .8, .2, 1) both; }
+/* (what comes next by the clock: said quietly under what runs) */
+.dk-now.next { grid-template-columns: 9px minmax(0, 1fr) auto; color: var(--dk-faint); }
+.dk-now.next .w b { font-weight: 500; color: var(--dk-mut); }
+.dk-now.next .clk { justify-self: center; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--dk-mut) 55%, transparent); }
+.dk-now.next .tk { display: none; }
+.dk-now.more { display: flex; justify-content: flex-end; width: 100%; font-size: 12px; color: var(--dk-faint); }
+/* (the rest of what runs, opened: over the desk, not pushing it down) */
+.dk-monx { position: absolute; z-index: 6; right: 0; top: 100%; width: 100%; margin-top: 6px; padding: 6px; box-sizing: border-box; border-radius: 14px; background: var(--dk-panel); border: var(--dk-panel-line); box-shadow: var(--dk-panel-shade); display: flex; flex-direction: column; gap: 1px; max-height: 50vh; overflow: auto; }
+.dk.ph .dk-now { grid-template-columns: 9px minmax(0, 1fr) 52px 54px; }
