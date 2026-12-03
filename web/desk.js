@@ -127,6 +127,9 @@ async function dkAct(body, quiet) {
 // nothing going on it is not there. What was just said at the line shows here at once, so that saying something is seen
 // to have been taken, and where it went.
 DK.sent = [];
+// (what an add-on calls itself and its tasks comes in both languages, {zh, en}: said in the page's one. Not yet escaped.)
+const dkSay = v => v && typeof v === 'object' ? String((LANG === 'en' ? v.en : v.zh) || v.zh || v.en || '') : String(v == null ? '' : v);
+const dkAdTask = (a, t) => [dkSay(a.name), dkSay(t.name) || t.id].filter(Boolean).join(' · ');
 function dkLiveItems() {
   const out = [], d = DK.d || {}, now = Date.now() / 1000, ses = S.sessions || [], name = id => { const s = ses.find(x => x.id === id); return s ? titleOf(s) : ''; };
   const work = new Set();
@@ -146,22 +149,34 @@ function dkLiveItems() {
   if (sm) own('sum:' + sm, tt('在写摘要', 'Writing a summary'), name(sm) || tt('一条会话', 'a session'), `#/s/${encodeURIComponent(sm)}`);
   for (const id of S.reporting || []) own('rep:' + id, tt('在写会话的报告', 'Writing a session’s report'), name(id) || tt('一条会话', 'a session'), `#/s/${encodeURIComponent(id)}/report`);
   for (const id of S.storying || []) own('sto:' + id, tt('在理这条会话的来龙去脉', 'Working out a session’s story'), name(id) || tt('一条会话', 'a session'), `#/s/${encodeURIComponent(id)}`);
-  if (rv) own('rv', tt('在写简报', 'Writing a briefing'), [].concat(rv).filter(x => typeof x === 'string').join(' · ') + ((S.review || {}).left ? tt(`，还有 ${S.review.left} 份`, `, ${S.review.left} more`) : ''), '#/review');
-  if (dg) own('dg:' + dg, tt('在写工作区的摘要', 'Writing a workspace digest'), String(dg).replace(/^w-/, ''), '#/');
-  for (const a of S.addons || []) for (const t of a.tasks || []) if (t.busy) own(`ad:${a.id}:${t.id}`, tt('定时任务在跑', 'A task by the clock is running'), `${a.name} · ${t.name || t.title || t.id}`, '#/tasks');
+  if (Array.isArray(rv) && rv.length === 2) {  // (what is being written: [span, key], or ['look', week] for the week's look ahead)
+    const span = RSPAN[rv[0]] ? rv[0] : 'week', what = rv[0] === 'look' ? tt('往前看', 'The look ahead') : tt(...RSPAN[span]);
+    let day = String(rv[1]);
+    try { day = rvName(span, rv[1]); } catch (e) { /* (a key this page cannot read is shown as it came) */ }
+    own('rv', tt('在写简报', 'Writing a briefing'), `${what} · ${day}` + ((S.review || {}).left ? tt(`，后面还有 ${S.review.left} 份`, `, ${S.review.left} more after it`) : ''), `#/review/${span}/${encodeURIComponent(rv[1])}`);
+  }
+  if (dg) { const w = (S.workspaces || []).find(x => x.key === dg); own('dg:' + dg, tt('在把工作区的会话按事归在一起', 'Sorting a workspace’s sessions by what they do'), w ? w.name : tt('一个工作区', 'a workspace'), w ? `#/w/${encodeURIComponent(w.key)}` : '#/'); }
+  for (const a of S.addons || []) for (const t of a.tasks || []) if (t.busy) own(`ad:${a.id}:${t.id}`, tt('定时任务在跑', 'A task by the clock is running'), dkAdTask(a, t), '#/plans');
   return out;
 }
-// (the next thing an add-on does by the clock, said quietly: what is to come, beside what is going on)
+// (the next thing done by the clock, said quietly: what is to come, beside what is going on. Both kinds count: what the
+// person set (a session started at a time) and what an add-on does by itself.)
 function dkNextByClock() {
-  let best = null;
-  for (const a of S.addons || []) if (a.on) for (const t of a.tasks || []) if (t.next && (!best || t.next < best.at)) best = { at: t.next, name: `${a.name} · ${t.name || t.title || t.id}` };
-  return best && best.at > Date.now() / 1000 ? best : null;
+  const now = Date.now() / 1000, all = [];
+  for (const p of S.plans || []) if (p.live && p.next > now) all.push({ at: p.next, name: p.title || '' });
+  for (const a of S.addons || []) if (a.on) for (const t of a.tasks || []) if (!t.busy && t.next > now) all.push({ at: t.next, name: dkAdTask(a, t) });
+  return all.sort((a, b) => a.at - b.at)[0] || null;
+}
+// (a time to come: the clock alone when it is today, the day with it when it is not)
+function dkWhen(ts) {
+  const d = new Date(ts * 1000), n = new Date(), tm = new Date(n.getFullYear(), n.getMonth(), n.getDate() + 1);
+  return d.toDateString() === n.toDateString() ? dkClock(ts) : d.toDateString() === tm.toDateString() ? tt('明天 ', 'tomorrow ') + dkClock(ts) : `${d.getMonth() + 1}/${d.getDate()} ${dkClock(ts)}`;
 }
 const dkTicks = s => { const n = Math.max(0, Math.floor(Date.now() / 1000 - s)); return n < 60 ? `${n}s` : n < 3600 ? `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}` : `${Math.floor(n / 3600)}:${String(Math.floor(n % 3600 / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
 function dkLiveHtml(items, next) {
   if (!items.length && !next) return '';
   const card = x => `<${x.href ? `a href="${esc(x.href)}"` : 'div'} class="dk-live st-${x.st}${x.fresh ? ' fresh' : ''} k-${x.k}"><span class="l"><i class="dk-ping"></i>${esc(x.label)}${x.since ? `<time data-dk-since="${Number(x.since)}">${dkTicks(x.since)}</time>` : ''}</span><b>${esc(x.title || '')}</b>${x.line ? `<span class="s">${esc(x.line)}</span>` : ''}</${x.href ? 'a' : 'div'}>`;
-  return `<div class="dk-lives">${items.map(card).join('')}${next ? `<div class="dk-live next"><span class="l">${tt('接下来', 'Next by the clock')}<time>${dkClock(next.at)}</time></span><b>${esc(next.name)}</b></div>` : ''}</div>`;
+  return `<div class="dk-lives">${items.map(card).join('')}${next ? `<a href="#/plans" class="dk-live next"><span class="l">${tt('下一个定时任务', 'Next by the clock')}<time>${dkWhen(next.at)}</time></span><b>${esc(next.name)}</b></a>` : ''}</div>`;
 }
 function dkDrawLive() {
   const el = $('#dkLive');

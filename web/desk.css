@@ -636,7 +636,8 @@ a.dk-live:hover { transform: translateY(-1px); box-shadow: var(--dk-panel-shade)
 /* (a line of light that runs along the top of what is at work; a mark that breathes) */
 .dk-live::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 2px; background: linear-gradient(90deg, transparent 0%, var(--c, var(--dk-idle)) 50%, transparent 100%); background-size: 55% 100%; background-repeat: no-repeat; animation: dk-run 2.4s cubic-bezier(.4, 0, .2, 1) infinite; opacity: .9; }
 .dk-live.next::before { display: none; }
-.dk-live.next { background: none; box-shadow: none; border: 1px dashed color-mix(in srgb, var(--dk-mut) 40%, transparent); }
+.dk-live.next { background: none; box-shadow: none; border: 1px dashed color-mix(in srgb, var(--dk-mut) 40%, transparent); color: inherit; }
+a.dk-live.next:hover { box-shadow: none; border-color: color-mix(in srgb, var(--dk-mut) 75%, transparent); }
 .dk-live.k-deck::before { animation-duration: 3.6s; opacity: .6; }
 .dk-live.fresh { animation: dk-in .45s cubic-bezier(.2, .8, .2, 1) both; }
 .dk-ping { position: relative; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--c, var(--dk-idle)); }
