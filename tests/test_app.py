@@ -3303,7 +3303,8 @@ let cv = canvas(1500, 900, ctx()), top = canvas(1500, 900, ctx());
 const els = { '#dkFlock': cv, '#dkFlockTop': top, '#dkLine': { getBoundingClientRect: () => ({ left: 400, top: 860, width: 700, height: 50 }) } };
 const $ = s => els[s] || null, window = { devicePixelRatio: 2 }, store = { get: (k, d) => (k === 'deck.flock' ? kept : d) }, dkStill = () => still, dkSurfOn = () => onDesk;
 const getComputedStyle = () => ({ color: 'rgb(20, 20, 30)' });
-const document = { hidden: false, addEventListener: (n, f) => { heard[n] = f; }, querySelector: s => (s === '.dk-sky' ? { getBoundingClientRect: () => ({ top: 10, bottom: 108, height: 98 }) } : s === '#dkTop h1' ? { getBoundingClientRect: () => ({ left: 20, top: 60, right: 460, width: 440, height: 30 }) } : null) };
+let bar = true;
+const document = { hidden: false, addEventListener: (n, f) => { heard[n] = f; }, querySelector: s => (s === '.dk-sky' ? { getBoundingClientRect: () => ({ top: 72, bottom: 158, height: 86 }) } : s === '#dkTop h1' ? { getBoundingClientRect: () => ({ left: 20, top: 110, right: 460, width: 440, height: 30 }) } : s === '.dk-bar' && bar ? { getBoundingClientRect: () => ({ top: 12, bottom: 60, height: 48 }) } : null) };
 """ + part + r"""
 const run = n => { for (let i = 0; i < n; i++) { const f = frames.shift(); if (!f) return i; now += 16; f(); } return n; };
 const sane = () => FL.P.every(o => Number.isFinite(o.x) && Number.isFinite(o.y) && Number.isFinite(o.vx) && Number.isFinite(o.vy) && o.tail.every(Number.isFinite)) && FL.D.every(o => Number.isFinite(o.x) && Number.isFinite(o.y));
@@ -3334,6 +3335,15 @@ out.diving = [FL.D.length, FL.D.every(o => o.to && o.to.x === 705 && o.to.y === 
 run(8); out.heads = calls.arc > 0;
 run(500); out.landed = [FL.D.length, FL.rings.length, sane()];
 dkFlockDive({ isConnected: false, getBoundingClientRect: () => ({}) }); dkFlockDive(null); out.noStep = FL.D.length;
+// (its sheet is the whole window: the open sky it keeps to begins under the bar and ends where the cards do; the birds of
+// it are about the window's whole width and out past both its edges, not held in a box in the middle)
+out.sky = [FL.roof, FL.w, FL.h];
+{ let lo = 1e9, inSky = 0, n = 0, left = 1e9, right = -1e9; for (let i = 0; i < 4000; i++) { run(1); for (const l of FL.L) { n++; lo = Math.min(lo, l.y); if (l.y <= FL.sky) inSky++; left = Math.min(left, l.x); right = Math.max(right, l.x); } }
+  out.ways = [lo >= FL.roof, inSky / n > .7, inSky < n, left < 0, right > FL.w]; }  // (never above the bar's foot; in the open sky most of the time, and now and then down behind the cards)
+// (the window moved to a screen of another density: the sheets are made again for it, once)
+window.devicePixelRatio = 1; run(2); out.density = [cv.width, top.width]; window.devicePixelRatio = 2; run(2); out.density.push(cv.width);
+// (a page with no bar: the sky begins at the sheet's top)
+bar = false; dkFlockInk(); out.noBar = [FL.roof, Math.round(FL.sky)]; bar = true; dkFlockInk();
 // (not seen: nothing is drawn; not on the desk, switched off, or one who asked for less motion: it stops, and starts again when asked)
 calls.clear = 0; document.hidden = true; run(30); out.hidden = [calls.clear, frames.length]; document.hidden = false;
 onDesk = false; run(3); out.off = [frames.length, FL.cv]; onDesk = true;
@@ -3351,7 +3361,15 @@ console.log(JSON.stringify(out));
         self.assertEqual(r.returncode, 0, r.stderr[-1500:])
         out = json.loads(r.stdout)
         # (drawn as strokes, in the page's own ink and no other colour, with no picture laid under it)
-        self.assertEqual((out['started'], out['idle'], out['flying']), ([1, False, False], [True, 3000, True, 1, True, 0, 108, True, ['rgb(20, 20, 30)']], True))
+        self.assertEqual((out['started'], out['idle'], out['flying']), ([1, False, False], [True, 3000, True, 1, True, 0, 158, True, ['rgb(20, 20, 30)']], True))
+        self.assertEqual((out['sky'], out['ways'], out['density'], out['noBar']), ([60, 1500, 900], [True, True, True, True, True], [1500, 1500, 3000], [0, 158]))
+        # (what lies behind the desk lies over the whole window, under the bar: laid over the desk's own box it showed as a
+        # darker rectangle, and the flock was cut off at that rectangle's edges)
+        with open(os.path.join(HERE, 'web', 'desk.css')) as f:
+            css = f.read()
+        self.assertIn(".dk-cmd::before { content: ''; position: fixed; inset: 0; z-index: -1;", css)
+        self.assertIn('.dk-flock { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%;', css)
+        self.assertRegex(css, r'\n\.dk-bar \{ flex: none; z-index: 5;')
         self.assertEqual((out['busy'], out['kept'], out['swerved']), ([True, True, True], 0, [True, True]))
         self.assertEqual((out['released'], out['joined'], out['diving'], out['heads'], out['landed'], out['noStep']), ([7, True, 1], [0, True, True], [25, True], True, [0, 0, True], 0))
         self.assertEqual((out['hidden'], out['off'], out['again'], out['switchedOff'], out['stopped'], out['less']), ([0, 1], [0, None], 1, [True, True], 0, True))

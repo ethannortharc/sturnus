@@ -733,43 +733,46 @@ async function dkNextDo(el) {
 // Sturnus is the starling, and starlings fly as one. Behind the desk a flock is in flight: a few hundred birds, each
 // drawn as the stroke of its own way through the air, long where it is fast and gone where it has been, so that what is
 // seen is the flight itself: bands of strokes that sweep across the sky, bank, fold over one another and part. In the
-// page's own ink and nothing else: no colour, no shade, no light of its own. It flies behind the cards (they cover it)
-// and is seen in the sky above them and in the gaps between. It answers to what goes on: an easy cruise while nothing
+// page's own ink and nothing else: no colour, no shade, no light of its own. Its sheet is the whole window, so that it
+// comes in over the window's edge and not over the edge of some box. It flies behind the cards (they cover it) and under
+// the bar and the line, and is seen in the sky above the cards and in the gaps between. It answers to what goes on: an easy cruise while nothing
 // does, faster, closer and more of them the more sessions are at work; it swerves round the pointer when that moves
 // through the open sky. What is said at the line is let go as a few birds that rise and join it, and the flock
 // quickens for a moment; while the bot looks through the record for words, birds come down, one after another, to the
 // step that is looking, and a ring opens where each lands (those few are drawn above the cards). No click is taken;
 // nothing is drawn for one who asked their machine for less motion or switched it off (Settings → Display).
-const FL = { cv: null, cx: null, top: null, tx: null, w: 0, h: 0, P: [], L: [], D: [], rings: [], calm: null, sky: 120, raf: 0, f: 0, energy: 0, ink: '#000', extra: 0, kick: 0, fit: 1, slow: 0, last: 0, dirty: false, px: -1e4, py: -1e4, pt: 0 };
+const FL = { cv: null, cx: null, top: null, tx: null, w: 0, h: 0, P: [], L: [], D: [], rings: [], calm: null, roof: 0, sky: 120, raf: 0, f: 0, energy: 0, ink: '#000', extra: 0, kick: 0, fit: 1, slow: 0, last: 0, dirty: false, px: -1e4, py: -1e4, pt: 0 };
 const FL_TAIL = 16;  // (the places a bird's stroke goes back through: where it was at each of its last few moments)
 const dkFlockOn = () => !dkStill() && store.get('deck.flock', true);
 function dkFlockStart() {
   const cv = $('#dkFlock'), top = $('#dkFlockTop');
   if (!cv || !dkFlockOn()) { if (cv) cv.hidden = true; if (top) top.hidden = true; return; }
   cv.hidden = false; if (top) top.hidden = false;
-  if (FL.cv !== cv) { FL.cv = cv; FL.cx = cv.getContext('2d'); FL.top = top || null; FL.tx = top ? top.getContext('2d') : null; FL.P = []; FL.D = []; FL.rings = []; FL.L = []; FL.w = 0; FL.last = 0; }
+  if (FL.cv !== cv) { FL.cv = cv; FL.cx = cv.getContext('2d'); FL.top = top || null; FL.tx = top ? top.getContext('2d') : null; FL.P = []; FL.D = []; FL.rings = []; FL.L = []; FL.w = 0; FL.dpr = 0; FL.last = 0; }
   if (!FL.cx) { FL.cv = null; cv.hidden = true; if (top) top.hidden = true; return; }  // (a browser that gives no surface to draw on: no flock)
   if (!FL.raf) FL.raf = requestAnimationFrame(dkFlockTick);
 }
 function dkFlockFit() {
   const dpr = Math.min(2, window.devicePixelRatio || 1);
-  FL.w = FL.cv.clientWidth; FL.h = FL.cv.clientHeight;
+  FL.w = FL.cv.clientWidth; FL.h = FL.cv.clientHeight; FL.dpr = window.devicePixelRatio || 1;
   for (const [c, g] of [[FL.cv, FL.cx], [FL.top, FL.tx]]) if (c && g) { c.width = Math.round(FL.w * dpr); c.height = Math.round(FL.h * dpr); g.setTransform(dpr, 0, 0, dpr, 0, 0); }
   dkFlockInk();
 }
 function dkFlockInk() {
   FL.ink = getComputedStyle(FL.cv).color;
   // (what is written in the sky is read through the flock: there it is drawn fainter)
-  const b = FL.cv.getBoundingClientRect(), h1 = document.querySelector('#dkTop h1'), r = h1 && h1.getBoundingClientRect(), sky = document.querySelector('.dk-sky'), k = sky && sky.getBoundingClientRect();
+  const b = FL.cv.getBoundingClientRect(), h1 = document.querySelector('#dkTop h1'), r = h1 && h1.getBoundingClientRect(), sky = document.querySelector('.dk-sky'), k = sky && sky.getBoundingClientRect(), bar = document.querySelector('.dk-bar'), u = bar && bar.getBoundingClientRect();
   FL.calm = r && r.width ? { x: r.left - b.left - 14, y: r.top - b.top - 22, w: r.width + 28, h: r.height + 34 } : null;
-  FL.sky = k && k.height ? Math.max(70, k.bottom - b.top) : 120;  // (how deep the open sky is, above the cards)
+  // (the sheet is the whole window; the open sky is the part of it between the bar and the cards: where it begins, and where it ends)
+  FL.roof = u && u.height ? Math.max(0, u.bottom - b.top) : 0;
+  FL.sky = k && k.height ? Math.max(FL.roof + 70, k.bottom - b.top) : FL.roof + 120;
 }
-// (a flock's way: wide sweeps from one side of the desk to the other and out past its edge, where it turns unseen and comes
+// (a flock's way: wide sweeps from one side of the window to the other and out past its edge, where it turns unseen and comes
 // back: what is seen of it is always in full flight. High in the sky, and now and then down behind the cards and up again)
 function dkFlockLead(l, t) {
   const at = tt => {
     const dip = Math.max(0, Math.sin(tt * l.c * .29 + l.r) - .8) / .2;
-    return [FL.w * (.5 + l.rx * Math.sin(tt * l.a + l.p) * (.82 + .18 * Math.cos(tt * l.b + l.q))), FL.sky * (.52 + .3 * Math.sin(tt * l.c + l.r)) + dip * dip * FL.h * .46];
+    return [FL.w * (.5 + l.rx * Math.sin(tt * l.a + l.p) * (.82 + .18 * Math.cos(tt * l.b + l.q))), FL.roof + (FL.sky - FL.roof) * (.52 + .3 * Math.sin(tt * l.c + l.r)) + dip * dip * FL.h * .46];
   };
   const [x, y] = at(t), [x2, y2] = at(t + 16), dx = x2 - x, dy = y2 - y, d = Math.hypot(dx, dy) || 1;
   l.x = x; l.y = y; l.vx = dx; l.vy = dy;                                      // (how far it goes in one frame)
@@ -803,7 +806,7 @@ function dkFlockTick() {
   FL.raf = requestAnimationFrame(dkFlockTick);
   FL.f++;
   if (document.hidden) return;
-  if (cv.clientWidth !== FL.w || cv.clientHeight !== FL.h) dkFlockFit();
+  if (cv.clientWidth !== FL.w || cv.clientHeight !== FL.h || (window.devicePixelRatio || 1) !== FL.dpr) dkFlockFit();  // (the window resized, or moved to a screen of another density)
   if (FL.f % 60 === 1) dkFlockInk();
   if (!FL.w || !FL.h) return;
   const t = performance.now(), P = FL.P, D = FL.D, busy = Math.min(6, FL.energy), tight = busy / 6;
@@ -875,7 +878,7 @@ function dkFlockTick() {
     } else {  // (let go: it rises, slows, and is one of the flock once it is up in the sky)
       const l = FL.L[i % FL.L.length];
       o.vx += (l.x - o.x) * .0009; o.vy += (l.y - o.y) * .0011; o.vx *= .985; o.vy *= .985;
-      if (o.life > 46 && (o.y < FL.sky * 1.4 || o.life > 160)) { P.push(dkFlockBird(i % FL.L.length, o.x, o.y, o.vx, o.vy)); D.splice(i--, 1); continue; }
+      if (o.life > 46 && (o.y < FL.sky + 40 || o.life > 160)) { P.push(dkFlockBird(i % FL.L.length, o.x, o.y, o.vx, o.vy)); D.splice(i--, 1); continue; }
     }
     o.x += o.vx; o.y += o.vy;
   }

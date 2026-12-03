@@ -139,7 +139,7 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-tr code { flex: none; color: var(--dk-mut); }
 .dk-hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dk :focus-visible { outline: 2px solid var(--dk-key); outline-offset: 2px; }
-.dk-bar { flex: none; display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 10px; border-radius: var(--dk-r-bar); background: var(--dk-bar); border: var(--dk-bar-line); box-shadow: var(--dk-bar-shade); -webkit-backdrop-filter: var(--dk-blur); backdrop-filter: var(--dk-blur); }
+.dk-bar { flex: none; z-index: 5; display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 10px; border-radius: var(--dk-r-bar); background: var(--dk-bar); border: var(--dk-bar-line); box-shadow: var(--dk-bar-shade); -webkit-backdrop-filter: var(--dk-blur); backdrop-filter: var(--dk-blur); }
 .dk-brand { display: flex; align-items: center; gap: 9px; font-size: 15px; }
 .dk-brand .logo { width: 30px; height: 30px; border-radius: 10px; display: block; }
 .dk-tabs { display: flex; padding: 3px; border-radius: var(--dk-r-ctl); background: var(--dk-track); min-width: 0; }
@@ -754,11 +754,14 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 
 /* ---------- the bot's desk in a wide window: one line to speak at, and what is called up lying in piles of cards ---------- */
 .dk-cmd { position: relative; isolation: isolate; flex: 1; min-height: 0; width: 100%; max-width: 1880px; align-self: center; display: flex; flex-direction: column; gap: 10px; }
-/* (the desk has a grain: a surface, not a screen colour) */
-.dk-cmd::before { content: ''; position: absolute; inset: -12px; z-index: -1; pointer-events: none; opacity: .55; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+/* (the desk has a grain: a surface, not a screen colour. It lies over the whole window, under the bar and the line as
+   under the cards: laid over the desk's own box alone it showed as a darker rectangle with an edge on every side) */
+.dk-cmd::before { content: ''; position: fixed; inset: 0; z-index: -1; pointer-events: none; opacity: .55; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
 /* (the flock flies behind the desk: the cards cover it, and it shows in the sky and between them. The few birds on an
-   errand are drawn on a second sheet above everything. Neither takes a click; both are the page's ink and no colour) */
-.dk-flock { position: absolute; inset: -12px; z-index: -1; width: calc(100% + 24px); height: calc(100% + 24px); pointer-events: none; color: var(--dk-ink); }
+   errand are drawn on a second sheet above the cards. Neither takes a click; both are the page's ink and no colour.
+   Both sheets are the whole window: the flock comes in over the window's own edge and leaves over it, and passes
+   under the bar and the line, which lie above it) */
+.dk-flock { position: fixed; inset: 0; z-index: -1; width: 100%; height: 100%; pointer-events: none; color: var(--dk-ink); }
 .dk-flock.top { z-index: 4; }
 .dk-flock[hidden] { display: none; }
 .dk-cmd .dk-liveband { max-width: none; }
