@@ -954,7 +954,7 @@ function dkWebMount(body, url, more = '', lead = '', ask = '') {
 // on top, in full; those under it show their tabs, as folders in a drawer do, and a tab taken hold of is the top one. A
 // card closed is gone from the desk and still where it was in the record. Which cards lie where is this browser's to
 // remember: it is how the person left their desk.
-const DKS_KEY = /^(matters|today|bot|you|done|clock|said|mem|model|(m|board|prod|a):[^\s]{1,160}|(web|ask):https?:\/\/[^\s<>"'`\\]{1,1992})$/;
+const DKS_KEY = /^(matters|today|bot|you|done|clock|terms|said|mem|model|(m|board|prod|a):[^\s]{1,160}|(web|ask):https?:\/\/[^\s<>"'`\\]{1,1992})$/;
 const dkSurfOn = () => route.name === 'desk' && dkWide();
 function dkSurfRead() {
   const raw = store.get('deck.dkSurf', null), seen = new Set(), had = raw && typeof raw === 'object' && Array.isArray(raw.piles);
@@ -1173,11 +1173,41 @@ const DKC = {
       html: () => rows.map(r => `<div class="dk-clk${r.on ? '' : ' off'}">${dkDot(r.busy ? 'go' : 'idle')}<span class="w">${esc(r.name)}</span><small>${r.busy ? tt('正在做', 'At work now') : !r.on ? tt('关着', 'Off') : r.next ? tt('下一次 ', 'next ') + dkWhen(r.next) : ''}</small></div>`).join('')
         || `<div class="dk-none">${tt('还没有定时的事。', 'Nothing is set by the clock yet.')}</div>` };
   },
+  // (where the sessions run. Every Zellij and tmux group there is, with the sessions in its panes and whether a terminal is
+  // attached to it; then the sessions in no terminal at all, with what started each (an app of its own, a run with no
+  // window) and its process. A group, or one pane of it, is entered from here: its terminal, in the page. A window that
+  // only looks at a session another app runs is said to be that, and is not taken for the session's terminal)
+  terms() {
+    const t = dkTerms(), n = t.groups.length + t.bare.length;
+    return { title: tt('终端和进程', 'Terminals and processes'), n: n || '', sig: () => [t.groups.map(g => [g.g, g.clients, g.rows.map(r => [r.id, r.title, r.st, r.pane, r.kind, r.subs]), g.looks.map(r => [r.title, r.pane, r.where])]), t.bare.map(r => [r.id, r.title, r.st, r.kind, r.where, r.pid, r.subs]), LANG],
+      html: () => {
+        const row = r => `<div class="dk-bk">${dkDot(r.st)}${r.href ? `<a class="w" href="${r.href}">${esc(r.title)}</a>` : `<span class="w">${esc(r.title)}</span>`}<small>${esc([r.kind, r.pane ? tt(`窗格 ${r.pane}`, `pane ${r.pane}`) : r.where, r.subs ? tt(`${r.subs} 个子 agent`, `${r.subs} sub-agent${r.subs > 1 ? 's' : ''}`) : '', r.pid ? tt(`进程 ${r.pid}`, `process ${r.pid}`) : ''].filter(Boolean).join(' · '))}</small>${r.term ? `<a class="go" href="${r.term}">${tt('进入', 'Enter')}</a>` : ''}</div>`;
+        const look = r => `<div class="dk-bk look">${dkDot('idle')}<span class="w">${esc(tt(`只读的窗口：开着「${r.title}」`, `A read-only window on “${r.title}”`))}</span><small>${esc(tt(`窗格 ${r.pane}`, `pane ${r.pane}`))}</small>${r.term ? `<a class="go" href="${r.term}">${tt('进入', 'Enter')}</a>` : ''}<p>${esc(tt(`这条会话开在「${r.where || '别的应用'}」里。Codex 同一时间只让一个应用操作一条会话，所以这个窗口是锁住的，在这里说的话发不出去；用不着它了，进去按 q 关掉。`, `The session runs in ${r.where || 'another app'}. Codex lets one app drive a session at a time, so this window is locked and sends nothing; when it is of no use, enter it and press q to close it.`))}</p></div>`;
+        const groups = t.groups.map(g => `<section class="dk-bkg"><header><b>${esc(g.mux === 'tmux' ? 'tmux' : 'Zellij')}</b><span class="g">${esc(g.name)}</span><small>${g.clients ? tt(`${g.clients} 个终端连着`, `${g.clients} terminal${g.clients > 1 ? 's' : ''} attached`) : tt('没有终端连着', 'no terminal attached')}</small><a class="go" href="${g.term}" title="${esc(g.cmd)}">${tt('进入终端', 'Open terminal')}</a></header>${g.rows.map(row).join('')}${g.looks.map(look).join('')}${g.rows.length || g.looks.length ? '' : `<div class="dk-bk none">${tt('里面没有会话', 'No session in it')}</div>`}</section>`).join('');
+        const bare = t.bare.length ? `<section class="dk-bkg"><header><b>${tt('不在终端里', 'In no terminal')}</b><small>${tt('由一个应用或后台进程自己跑着', 'run by an app or a process of their own')}</small></header>${t.bare.map(row).join('')}</section>` : '';
+        return groups + bare || `<div class="dk-none">${tt('现在没有终端，也没有在跑的会话。', 'No terminal and no session is running now.')}</div>`;
+      } };
+  },
   // (pages that draw themselves: the card's inside is given the page's own place, and the page fills it as it fills itself)
   said() { return { title: tt('说过的', 'What you said'), href: '#/said', wide: true, full: true, mount: body => { if (body.id !== 'dkSaid') { body.id = 'dkSaid'; body.classList.add('dk-said'); delete sig['dk-said']; dkLoadSaid(true); } dkDrawSaid(); } }; },
   mem() { return { title: tt('记住的', 'What is remembered'), href: '#/mem', wide: true, full: true, mount: body => { if (body.id !== 'dkMem') { body.id = 'dkMem'; body.classList.add('dk-mem'); delete sig['dk-mem']; dkLoadMem(true); } dkDrawMem(); } }; },
   model() { return { title: tt('后台怎么组织', 'How the back is organised'), href: '#/model', wide: true, full: true, mount: body => { if (body.id !== 'dkModel') { body.id = 'dkModel'; body.classList.add('dk-model'); delete sig['dk-model']; dkGet('/api/model').then(j => { DK.model = j; if (dkOn()) render(); }).catch(() => {}); } dkDrawModel(); } }; },
 };
+// (the backends as they are now, from what the page is told of sessions and groups: {groups: [{g, name, mux, clients,
+// term, cmd, rows, looks}], bare: [row]}. A row: a session with how it stands, what it is, where, and where to go)
+function dkTerms() {
+  const ses = (S.sessions || []).filter(x => !['gone', 'ended'].includes(x.state) && !x.sub), kinds = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+  const st = x => ({ working: 'go', waiting: 'you' }[x.state] || 'idle');
+  const term = (g, pane) => `#/term/${encodeURIComponent(g)}${pane ? '/' + encodeURIComponent(pane) : ''}`;
+  const row = x => { const k = (S.kept || []).find(y => y.live === x.id), loc = x.loc || null;
+    return { id: x.id, title: (k && k.title) || titleOf(x), st: st(x), kind: kinds[x.kind] || x.kind || '', pane: loc ? String(loc.pane || '') : '', where: loc ? '' : originT(x.origin || '') || '',
+      pid: loc ? 0 : x.pid || 0, subs: (S.sessions || []).filter(y => y.sub && y.parent === x.name && !['gone', 'ended'].includes(y.state)).length, href: k ? dkK(k.id) : '', term: loc && loc.pane ? term(loc.session, loc.pane) : '' }; };
+  const groups = Object.keys(S.groups || {}).map(g => ({ g, name: groupName(g), mux: muxOf(g), clients: ((S.groups[g] || {}).clients || []).length, term: term(g), cmd: attachCmd(g),
+    rows: ses.filter(x => (x.loc || {}).session === g).map(row),
+    looks: ses.filter(x => x.looks && (x.looks.loc || {}).session === g).map(x => ({ ...row(x), pane: String(x.looks.loc.pane || ''), where: originT(x.origin || '') || '', term: x.looks.loc.pane ? term(g, x.looks.loc.pane) : '' })) }));
+  groups.sort((a, b) => (b.rows.length + b.looks.length > 0) - (a.rows.length + a.looks.length > 0) || a.name.localeCompare(b.name));
+  return { groups, bare: ses.filter(x => !x.loc).map(row) };
+}
 function dkCard(key) {
   const i = key.indexOf(':'), kind = i < 0 ? key : key.slice(0, i), arg = i < 0 ? '' : key.slice(i + 1), d = DK.d || { cards: [], today: [], asks: [], fresh: [], now: Date.now() / 1000 };
   return { key, kind, title: '', dot: '', n: '', href: '', wide: false, full: false, load: null, mount: null, sig: () => [], html: () => '', ...(DKC[kind] ? DKC[kind](arg, d) : {}) };
@@ -1268,10 +1298,10 @@ function dkDrawSurf() {
 function dkDrawCmd(d) {
   const h = dkHead(d);
   draw('dk-top', [h.head, h.k, LANG], () => { $('#dkTop').innerHTML = `<div class="k">${h.k}</div><h1>${esc(h.head)}</h1>`; });
-  draw('dk-dock', [h.n, h.you, h.done, d.today.length, DK.surf.piles, LANG], () => {
+  draw('dk-dock', [h.n, h.you, h.done, d.today.length, DK.surf.piles, Object.keys(S.groups || {}).length, LANG], () => {
     const call = (key, label, n = '', st = '') => `<button type="button" class="dk-call${dkSurfHas(key) || (key === 'board' && DK.surf.piles.some(p => p.some(k => k.startsWith('board:')))) ? ' on' : ''}" data-dk-card="${key}">${st ? dkDot(st) : ''}<span>${label}</span>${n ? `<b>${n}</b>` : ''}</button>`;
     $('#dkDock').innerHTML = `${h.you ? call('you', tt('停在你这', 'Waiting on you'), h.you, 'you') : ''}${h.done ? call('done', tt('做完了，还没看', 'Done, not read'), h.done, 'done') : ''}${h.you || h.done ? '<i class="sep"></i>' : ''}
-      ${call('matters', tt('事', 'Matters'), h.n)}${call('bot', tt('和 bot 说的', 'Said to the bot'))}${call('today', tt('今天说的', 'Said today'), d.today.length)}${call('board', tt('看板', 'Board'))}${call('clock', tt('定时', 'By the clock'))}<i class="sep"></i>${call('said', tt('说过的', 'Said'))}${call('mem', tt('记住的', 'Remembered'))}${call('model', tt('后台', 'Back'))}`;
+      ${call('matters', tt('事', 'Matters'), h.n)}${call('bot', tt('和 bot 说的', 'Said to the bot'))}${call('today', tt('今天说的', 'Said today'), d.today.length)}${call('board', tt('看板', 'Board'))}${call('clock', tt('定时', 'By the clock'))}${call('terms', tt('终端', 'Terminals'), Object.keys(S.groups || {}).length)}<i class="sep"></i>${call('said', tt('说过的', 'Said'))}${call('mem', tt('记住的', 'Remembered'))}${call('model', tt('后台', 'Back'))}`;
   });
   dkDrawSurf();
   dkFlockStart();

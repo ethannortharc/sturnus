@@ -359,8 +359,29 @@ def subagents_of(s):
     return sorted(out, key=lambda a: (a['state'] == 'done', -a['at']))[:20]
 
 
+_others = {}  # ((session, file) -> whether that file is another thread's than the session's own)
+
+
+def codex_others_file(s):
+    """Whether the file a Codex session's hooks named last is not its own but a sub-agent thread's. Codex's threads that
+    work together are one session, and a sub-agent's hooks name that session with the sub-agent's file: an amail from
+    before it told the two apart wrote that file into the session's entry, and one may stand there still. Taken as it
+    is, the session would be read as a sub-agent's thread (its file's first line says so) and be no session at all."""
+    if s.get('kind') != 'codex' or not s.get('transcript') or not s.get('session'):
+        return False
+    key = (s['session'], s['transcript'])
+    if key not in _others:
+        if len(_others) > 2000:
+            _others.clear()
+        other = A.codex_sub_thread(s['session'], s['transcript'])
+        if not os.path.exists(s['transcript']):
+            return other  # (not there yet: asked again when it is)
+        _others[key] = other
+    return _others[key]
+
+
 def transcript_of(s):
-    if s.get('transcript') and os.path.exists(s['transcript']):
+    if s.get('transcript') and os.path.exists(s['transcript']) and not codex_others_file(s):
         return s['transcript']
     key = (s['kind'], s.get('session'))
     if key in _transcripts and os.path.exists(_transcripts[key]):
@@ -453,6 +474,16 @@ def codex_family(codex, meta_of):
         if p is not None and p is not s and not p.get('sub'):
             s['parent'] = p['name']
     return [s for s, _ in subs]
+
+
+def codex_run_elsewhere(s, t, ps):
+    """Whether a Codex thread is run by an app of its own while a window shows it: its hooks come from a Codex service
+    that is not the one the windows share (the desktop app runs one for itself), and it has stirred since the window
+    opened. Codex lets one app run a thread at a time: such a window is locked ("open in another app") and sends
+    nothing, so it is not the thread's terminal, and nothing typed into it would reach the thread."""
+    p = next((x for x in ps if x['pid'] == s.get('pid')), None)
+    own_app = bool(p) and p['comm'] == 'codex' and codex_asked(p['args']) == 'app-server' and '--listen' not in p['args']
+    return own_app and s.get('pid') != t['pid'] and (s.get('at') or 0) >= t['start'] + 2
 
 
 def codex_launch_thread(start, cwd):
@@ -3119,6 +3150,8 @@ class Deck:
                 s['loc'], s['loc_live'] = live or s['loc'], bool(live)  # (a phone types only into a pane found now)
             if kind == 'codex':
                 s['loc'] = None  # (set below, from the Codex window showing it)
+                if codex_others_file(s):
+                    s['transcript'] = None  # (a sub-agent's file, left in its entry: its own is found by its id)
             sessions.append(s)
         # Codex windows: the TUI processes, each showing one thread (by its resume id, else by its folder)
         tuis = []
@@ -3150,6 +3183,12 @@ class Deck:
         shown = set()
         for t in sorted(tuis, key=lambda t: -t['start']):  # (the newest window first: a thread begun since it opened is its)
             hit = next((s for s in codex if t['thread'] and s['session'] == t['thread']), None)
+            if hit and codex_run_elsewhere(hit, t, ps):
+                # (a window opened on a thread that an app of its own is running: locked there, and no terminal of the
+                # thread's. The thread stays where it runs; the window is told of beside it, to be looked at or closed)
+                hit['looks'] = {'pid': t['pid'], 'loc': t['loc']}
+                shown.add(t['pid'])
+                continue
             if not hit and t['loc']:  # (a window outside any multiplexer is known by its resume id only)
                 same = [s for s in codex if may_show(t, s) and not s.get('loc') and not s.get('parent') and not s.get('sub')]
                 hit = max(same, key=lambda s: (self.began(s, born) >= t['start'] - 5, s['at']), default=None)

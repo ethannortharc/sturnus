@@ -1166,7 +1166,12 @@ def hook(kind):
         return  # (Cursor runs Claude Code's hooks too; its own amail hook speaks for it)
     ev = EVENTS.get(p.get('hook_event_name', ''))
     out = None
-    addons(kind, ev, p)
+    try:
+        own = not (kind == 'codex' and codex_sub_thread(p.get('session_id') or p.get('conversation_id') or '', p.get('transcript_path')))
+    except Exception:
+        own = True
+    if own:  # (a sub-agent's thread beginning, stopping or ending is not its session doing so)
+        addons(kind, ev, p)
     try:
         if os.environ.get('AMAIL_DEBUG'):
             put(path('debug', f'{kind}-{p.get("hook_event_name")}.json'), p)
@@ -1222,6 +1227,62 @@ def clip_input(v, room=6000):
     return out if len(raw) <= room else {'clipped': raw[:room] + '…'}
 
 
+def on_sub_event(f, e, ev, p, now):
+    """A hook event of a sub-agent's thread, which speaks under its session's name: a sign that the session is at work,
+    and no more. Its file is not the session's, its start, stop and end are not the session's (the thread that started
+    it goes on), its last words are not the session's answer, and the session's mail is not for it: all of those stay
+    the first thread's. What it may do: stir the session, show the tool it runs, and stop at a permission prompt of
+    its own, which waits on the person as any does and is over when that call ends. Nothing is handed to it."""
+    if not e:
+        return None  # (a session not heard of yet: its own thread names it first)
+    e['at'] = now
+    if ev == 'pre':
+        e['tool'], e['tool_at'], e['tool_use'] = p.get('tool_name') or '?', now, p.get('tool_use_id')
+    if ev == 'post':
+        e['tool_end'] = now
+    if ev == 'ask':
+        e['waiting_for'] = (p.get('message') or p.get('tool_name') or '')[:200]
+        if isinstance(p.get('tool_input'), dict):
+            old = e.get('asking')
+            ask = {'tool': p.get('tool_name') or '', 'input': clip_input(p['tool_input']), 'use': p.get('tool_use_id') or e.get('tool_use'), 'at': now,
+                   'was': (old or {}).get('was') or (e.get('state') if e.get('state') != 'waiting' else 'working')}
+            ask['many'] = bool(old and (old['tool'], old['input']) != (ask['tool'], ask['input'])) or bool(old and old.get('many'))
+            e['asking'] = ask
+        if e.get('state') != 'waiting':
+            e['state'], e['since'] = 'waiting', now
+    ask = e.get('asking')
+    if ask and ev == 'post' and ((ask.get('use') and p.get('tool_use_id') == ask['use'])
+                                 or (p.get('tool_name'), clip_input(p.get('tool_input') or {})) == (ask.get('tool'), ask.get('input'))):
+        e.pop('asking', None)
+        e.pop('waiting_for', None)
+        if e.get('state') == 'waiting':  # (answered: the session stands as it stood before that prompt)
+            e['state'], e['since'] = ask.get('was') or 'working', now
+    put(f, e)
+    return None
+
+
+_THREAD_FILE = re.compile(r'-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$')
+
+
+def codex_sub_thread(session, transcript):
+    """Whether a Codex hook event is a sub-agent thread's, said under the session of the thread that started it.
+    Codex's threads that work together are one session (its id is the first thread's): a sub-agent's hooks name that
+    session, and the sub-agent's own file. So it is told by the file: its name ends in another id than the session's,
+    and its first line says a sub-agent's thread (one whose first line cannot be read yet, a thread just begun, is
+    taken for one too: the session's own file is named after the session). A person's own thread, whatever its file
+    is called, is not one."""
+    m = _THREAD_FILE.search(os.path.basename(str(transcript or '')))
+    if not m or not session or m.group(1) == session:
+        return False
+    try:
+        with open(transcript) as f:
+            meta = json.loads(f.readline()).get('payload') or {}
+    except (OSError, ValueError, AttributeError):
+        return True
+    src = meta.get('source')
+    return bool(meta.get('parent_thread_id') or meta.get('thread_source') in ('subagent', 'guardian_review') or (isinstance(src, dict) and 'subagent' in src))
+
+
 def on_event(kind, ev, p):
     if not ev:
         return None
@@ -1237,6 +1298,8 @@ def on_event(kind, ev, p):
     f = path('board', f'{me}.json')
     e = get(f, {}) or {}
     now = time.time()
+    if kind == 'codex' and codex_sub_thread(session, p.get('transcript_path')):
+        return on_sub_event(f, e, ev, p, now)
     if not e.get('home'):  # (the folder it was opened in: Cursor's workspace, else the folder of its first event)
         e['home'] = (p.get('workspace_roots') or [None])[0] or (None if e else p.get('cwd'))
     e.update(name=me, kind=kind, session=session, at=now)
@@ -1742,6 +1805,67 @@ def selftest():
         assert [m['kind'] for m in take('codex-456789', peek=True)] == ['fyi'] and take('codex-456789', peek=True, urgent=True) == []
         assert wake_mail('lead', 'codex-456789') == 1 and wake_mail('lead', 'codex-456789') == 0 and wake_mail('other', 'codex-456789') == 0
         got = take('codex-456789', peek=True, urgent=True)
+        # Codex's sub-agent threads say their hooks under the session of the thread that started them, and name their own
+        # file: such an event is a sign of work and no more. The session's file, state, last words and mail stay its own
+        root, child, forked = '11111111-2222-7333-8444-555555555555', '11111111-2222-7333-8444-666666666666', '11111111-2222-7333-8444-777777777777'
+        tdir = os.path.join(HOME, 'threads')
+        os.makedirs(tdir)
+        rfile, cfile, ffile, nfile = (os.path.join(tdir, f'rollout-2026-01-01T00-00-0{i}-{t}.jsonl') for i, t in enumerate((root, child, forked, '11111111-2222-7333-8444-888888888888')))
+        for path_, meta in ((rfile, {'id': root, 'session_id': root, 'source': 'vscode', 'thread_source': 'user'}),
+                            (cfile, {'id': child, 'session_id': root, 'parent_thread_id': root, 'thread_source': 'subagent', 'source': {'subagent': {'thread_spawn': {'parent_thread_id': root}}}}),
+                            (ffile, {'id': forked, 'session_id': root, 'forked_from_id': root, 'source': 'cli', 'thread_source': 'user'})):
+            with open(path_, 'w') as w:
+                w.write(json.dumps({'type': 'session_meta', 'payload': meta}) + '\n')
+        assert not codex_sub_thread(root, rfile) and codex_sub_thread(root, cfile) and not codex_sub_thread(root, ffile)
+        assert codex_sub_thread(root, nfile)                                     # (a thread just begun, its file not written yet: not the session's own all the same)
+        assert not codex_sub_thread(root, '') and not codex_sub_thread('', cfile) and not codex_sub_thread('sess-codex-0123456789', '/x/sess.jsonl')
+        sub_ev = lambda name, **p: ev('codex', name, session_id=root, transcript_path=cfile, **p)
+        own_ev = lambda name, **p: ev('codex', name, session_id=root, transcript_path=rfile, **p)
+        assert sub_ev('SessionStart') is None and 'codex-555555' not in board()  # (a session its own thread has not named yet: a sub-agent's does not)
+        own_ev('SessionStart', cwd='/work/app')
+        own_ev('UserPromptSubmit', cwd='/work/app')
+        send('lead', 'codex-555555', 'is this for the first thread only?')
+        was = board()['codex-555555']
+        assert (was['state'], was['transcript'], was['cwd']) == ('working', rfile, '/work/app')
+        assert sub_ev('SessionStart', cwd='/elsewhere') is None                  # (no word of welcome for it, and not the session starting again)
+        assert sub_ev('PreToolUse', tool_name='Bash', tool_use_id='call-1', cwd='/elsewhere') is None and sub_ev('PostToolUse', tool_name='Bash', tool_use_id='call-1') is None
+        assert sub_ev('Stop', last_assistant_message='the sub-agent is done') is None and sub_ev('SessionEnd') is None
+        b = board()['codex-555555']
+        assert (b['state'], b['since'], b['transcript'], b['cwd'], b.get('turn_end'), b.get('said')) == ('working', was['since'], rfile, '/work/app', None, None), b
+        assert b['tool'] == 'Bash' and b['at'] >= was['at']                      # (it stirred the session, and what it ran is seen)
+        assert [m['text'] for m in take('codex-555555', peek=True)] == ['is this for the first thread only?']  # (the mail was not handed to it)
+        # (a prompt of its own waits on the person, and is over when that call ends: the session stands as it stood)
+        sub_ev('PermissionRequest', tool_name='Bash', tool_input={'command': 'rm -r build'}, tool_use_id='call-2')
+        b = board()['codex-555555']
+        assert (b['state'], b['asking']['tool'], b['asking']['was']) == ('waiting', 'Bash', 'working')
+        sub_ev('PostToolUse', tool_name='Read', tool_use_id='call-9')            # (another call's end: the prompt is still there)
+        assert board()['codex-555555']['state'] == 'waiting'
+        sub_ev('PostToolUse', tool_name='Bash', tool_input={'command': 'rm -r build'}, tool_use_id='call-2')
+        b = board()['codex-555555']
+        assert b['state'] == 'working' and 'asking' not in b and 'waiting_for' not in b
+        out = own_ev('PostToolUse')                                              # (the first thread's next step: the mail is its)
+        assert 'is this for the first thread only?' in out['hookSpecificOutput']['additionalContext']
+        own_ev('Stop', last_assistant_message='All three came back.')
+        b = board()['codex-555555']
+        assert (b['state'], b['said'], b['transcript']) == ('idle', 'All three came back.', rfile) and b['turn_end']
+        sub_ev('PostToolUse')                                                    # (one still at work after the turn: the session is not said to work again)
+        assert board()['codex-555555']['state'] == 'idle'
+        ev('codex', 'UserPromptSubmit', session_id=root, transcript_path=ffile)  # (a thread of the person's own under the same session: theirs as before)
+        assert (board()['codex-555555']['state'], board()['codex-555555']['transcript']) == ('working', ffile)
+        # (add-ons hear of sessions: a sub-agent's thread stopping is not a turn's end)
+        told, was_addons = [], addons
+        try:
+            globals()['addons'] = lambda kind, ev_, p: told.append((ev_, p.get('transcript_path')))
+            for tfile in (cfile, rfile):
+                stdin, sys.stdin = sys.stdin, __import__('io').StringIO(json.dumps({'hook_event_name': 'Stop', 'session_id': root, 'transcript_path': tfile}))
+                out_, sys.stdout = sys.stdout, __import__('io').StringIO()
+                try:
+                    hook('codex')
+                finally:
+                    sys.stdin, sys.stdout = stdin, out_
+        finally:
+            globals()['addons'] = was_addons
+        assert told == [('stop', rfile)], told
         # a web page put in front of the person: handed over as a file sturnus takes up; what is no address is refused
         assert 'do not open a browser: amail show URL' in ev('codex', 'SessionStart', session_id='sess-codex-show-01')['hookSpecificOutput']['additionalContext']
         assert 'sturnus is not running' in show('lead', ' http://127.0.0.1:3000/app ', ' the   console ', 'The App', cwd='/work/app')

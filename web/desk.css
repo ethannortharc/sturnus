@@ -853,6 +853,25 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 .dk-clk small { flex: none; font-size: 12px; color: var(--dk-mut); font-variant-numeric: tabular-nums; }
 .dk-clk.off { color: var(--dk-faint); }
 .dk-clk .dk-dot { width: 7px; height: 7px; }
+/* (the terminals and processes: a group with its head (what it is, its name, whether a terminal is attached, the way in),
+   then a line for each session in it; long names are cut, the way in is never pushed out of the card) */
+.dk-bkg { padding: 4px 0 8px; }
+.dk-bkg + .dk-bkg { border-top: 1px solid var(--dk-hair); padding-top: 10px; }
+.dk-bkg header { display: flex; align-items: baseline; gap: 8px; min-width: 0; padding: 4px 0 6px; font-size: 13px; }
+.dk-bkg header b { flex: none; font-weight: 600; color: var(--dk-mut); }
+.dk-bkg header .g { flex: 0 1 auto; min-width: 0; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-bkg header small { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--dk-faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-bk { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 7px 0 7px 2px; font-size: 13.5px; line-height: 20px; }
+.dk-bk .dk-dot { flex: none; width: 7px; height: 7px; }
+.dk-bk .w { flex: 0 1 auto; min-width: 0; max-width: 64%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--dk-ink); }  /* (a long name leaves room for what it is and where) */
+.dk-bk a.w:hover { text-decoration: underline; }
+.dk-bk small { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-bk.look .w, .dk-bk.none { color: var(--dk-mut); }
+.dk-bk.none { font-size: 12.5px; }
+.dk-bkg .go { flex: none; height: 24px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--dk-hair); font-size: 12px; line-height: 22px; color: var(--dk-mut); white-space: nowrap; }
+.dk-bkg .go:hover { color: var(--dk-ink); background: color-mix(in srgb, var(--dk-track) 60%, transparent); }
+.dk-bk.look { flex-wrap: wrap; }
+.dk-bk.look p { flex: 1 1 100%; margin: 0 0 0 17px; font-size: 12px; line-height: 18px; color: var(--dk-mut); }
 .dk-cboard { flex: 1; min-height: 300px; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(190px, 1fr); gap: 10px; overflow-x: auto; scrollbar-width: thin; }
 .dk-cboard .dk-colm { border-radius: 14px; background: none; border: 1px solid var(--dk-hair); box-shadow: none; }
 .dk-sc.own.k-prod .dk-scb, .dk-sc.own.k-web .dk-scb { display: flex; padding: 0; gap: 0; overflow: hidden; }

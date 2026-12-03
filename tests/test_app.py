@@ -1422,6 +1422,60 @@ class Family(unittest.TestCase):
         deck.book.learn([conv('brief'), conv('spawned', spawned)])  # (taken out for good: not learned from disk again)
         self.assertEqual(len(deck.book.all()), 6)
 
+    def test_a_session_whose_entry_names_a_sub_agents_file_is_still_a_session(self):
+        """Codex's threads that work together are one session: a sub-agent's hooks name that session and the
+        sub-agent's own file. Left in the session's entry, that file made the session read as a sub-agent's thread:
+        it went from the list while it worked, its terminal was marked over, and the next words sent to it started it
+        again in a window Codex kept locked ("open in another app")."""
+        d = tempfile.mkdtemp(dir=TMP)
+        root, child = '11111111-2222-7333-8444-555555555555', '11111111-2222-7333-8444-666666666666'
+        day = f'{d}/.codex/sessions/2026/01/01'
+        os.makedirs(day)
+        rfile, cfile = f'{day}/rollout-2026-01-01T00-00-00-{root}.jsonl', f'{day}/rollout-2026-01-01T00-05-00-{child}.jsonl'
+        for path, meta in ((rfile, {'id': root, 'session_id': root, 'source': 'vscode', 'thread_source': 'user', 'originator': 'Codex Desktop', 'cwd': d}),
+                           (cfile, {'id': child, 'session_id': root, 'parent_thread_id': root, 'thread_source': 'subagent', 'cwd': d,
+                                    'source': {'subagent': {'thread_spawn': {'parent_thread_id': root, 'agent_path': '/root/look_it_up'}}}})):
+            with open(path, 'w') as f:
+                f.write(json.dumps({'type': 'session_meta', 'payload': meta}) + '\n')
+        home, cached, others = os.environ.get('HOME'), dict(S._transcripts), dict(S._others)
+        os.environ['HOME'] = d
+        S._transcripts.clear()
+        S._others.clear()
+        try:
+            row = session(id=f'codex:{root}', kind='codex', session=root, name='codex-555555', transcript=cfile, cwd=d, at=100)  # (as its entry stood: the sub-agent's hook spoke last)
+            self.assertTrue(S.codex_others_file(row))
+            self.assertEqual(S.transcript_of(row), rfile)  # (its own, found by its id)
+            S.codex_family([row], lambda x: S.codex_meta(S.transcript_of(x) or ''))
+            self.assertEqual((row.get('sub'), row.get('parent')), (None, None))
+            own = session(id=f'codex:{root}', kind='codex', session=root, name='codex-555555', transcript=rfile, cwd=d, at=100)
+            self.assertEqual((S.codex_others_file(own), S.transcript_of(own)), (False, rfile))
+            # (a thread just begun, its file not written yet: not the session's own, and asked about again once it is there)
+            soon = session(id=f'codex:{root}', kind='codex', session=root, name='codex-555555', transcript=f'{day}/rollout-2026-01-01T00-09-00-11111111-2222-7333-8444-777777777777.jsonl', cwd=d, at=100)
+            self.assertTrue(S.codex_others_file(soon))
+            with open(soon['transcript'], 'w') as f:  # (and it turns out a thread of the person's own, under the same session)
+                f.write(json.dumps({'type': 'session_meta', 'payload': {'id': 'x', 'session_id': root, 'source': 'cli', 'thread_source': 'user'}}) + '\n')
+            self.assertFalse(S.codex_others_file(soon))
+            self.assertFalse(S.codex_others_file(session(kind='claude', session=root, transcript=cfile)))
+        finally:
+            os.environ.pop('HOME') if home is None else os.environ.update(HOME=home)
+            for now, was in ((S._transcripts, cached), (S._others, others)):
+                now.clear()
+                now.update(was)
+
+    def test_a_window_on_a_thread_an_app_of_its_own_runs_is_not_its_terminal(self):
+        """Codex lets one app run a thread at a time. A window opened on one the desktop app is running is locked and
+        sends nothing: typed into it, the person's words went nowhere."""
+        app = {'pid': 81, 'comm': 'codex', 'args': ['/Applications/X.app/codex', '-c', 'features.code_mode_host=true', 'app-server', '--analytics-default-enabled'], 'start': 10}
+        shared = {'pid': 82, 'comm': 'codex', 'args': ['codex', 'app-server', '--listen', 'unix://', '--analytics-default-enabled'], 'start': 10}
+        window = {'pid': 45, 'thread': 'T-1', 'start': 1000, 'loc': PANE}
+        s = lambda **kw: session(**{'kind': 'codex', 'session': 'T-1', 'pid': 81, 'at': 1500, **kw})
+        self.assertTrue(S.codex_run_elsewhere(s(), window, [app, shared]))                 # (run by the app, and at work since the window opened)
+        self.assertFalse(S.codex_run_elsewhere(s(at=900), window, [app, shared]))          # (not stirred since: the window may well have taken it over)
+        self.assertFalse(S.codex_run_elsewhere(s(pid=82), window, [app, shared]))          # (run by the service the windows share: this window's)
+        self.assertFalse(S.codex_run_elsewhere(s(), window, [shared]))                     # (the app is gone)
+        self.assertFalse(S.codex_run_elsewhere(s(pid=45), {**window, 'pid': 45}, [{**app, 'pid': 45}]))  # (the window itself)
+        self.assertFalse(S.codex_run_elsewhere(s(pid=None), window, [app, shared]))
+
     def test_a_helper_of_the_desktop_app_is_no_window(self):
         asked = lambda *a: S.codex_asked(['codex', *a])
         self.assertEqual(asked('-c', 'forced_login_method="chatgpt"', 'exec-server', '--concurrent-requests', '32'), 'exec-server')  # (the app's helper: no window)
@@ -3425,6 +3479,64 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['released'], out['joined'], out['diving'], out['heads'], out['landed'], out['noStep']), ([7, True, 1], [0, True, True], [25, True], True, [0, 0, True], 0))
         self.assertEqual((out['hidden'], out['off'], out['again'], out['switchedOff'], out['stopped'], out['less']), ([0, 1], [0, None], 1, [True, True], 0, True))
         self.assertEqual((out['noSurface'], out['oneSheet']), ([0, True], [True, 0, True]))
+
+    def test_the_terminals_and_processes_card_lists_every_backend_with_its_sessions(self):
+        """Where the sessions run: every Zellij and tmux group with what is in its panes, and the sessions in no
+        terminal with what runs them. A window that only looks at a session another app runs is told of as that."""
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        part = desk[desk.index('// (the backends as they are now'):desk.index('function dkCard(key) {')] + 'const DKC = {\n' + desk[desk.index('  terms() {'):desk.index("  // (pages that draw themselves: the card's inside")] + '};'
+        # (the rows as the deck's own collect makes them: a session's place is loc {mux, session, pane}; one in no pane has
+        # its origin and its process; a sub-agent's thread is marked sub and names its parent; a group has its clients)
+        pane = lambda g, n, mux='zellij': {'mux': mux, 'session': g, 'pane': n}
+        ses = [session(id='claude:a1', name='workspace-11', title='Build the importer', state='working', loc=pane('work', '4'), pid=111),
+               session(id='claude:a2', name='workspace-12', title='Tidy <b>docs</b>', state='idle', loc=pane('work', '7'), pid=112),
+               session(id='codex:c1', kind='codex', name='codex-aaa111', title='Market research', state='working', loc=None, origin='Codex 桌面应用', pid=81661,
+                       looks={'pid': 45303, 'loc': pane('marketing', '1')}),
+               session(id='codex:c2', kind='codex', name='codex-bbb222', state='working', sub='network', parent='codex-aaa111', loc=None),
+               session(id='codex:c3', kind='codex', name='codex-ccc333', state='ended', sub='recovery', parent='codex-aaa111', loc=None),
+               session(id='cursor:u1', kind='cursor', name='cursor-1', title='Fix the build', state='waiting', loc=pane('tmux:st-demo', '%3', 'tmux'), pid=113),
+               session(id='claude:h1', name='night-1', title='Nightly summary', state='working', loc=None, origin='后台服务（launchd）', pid=222),
+               session(id='claude:g1', name='gone-1', title='Left long ago', state='gone', loc=pane('work', '9'))]
+        groups = {'work': {'name': 'work', 'mux': 'zellij', 'clients': [{'session': 'work'}], 'agents': 2}, 'marketing': {'name': 'marketing', 'mux': 'zellij', 'clients': [], 'agents': 0},
+                  'tmux:st-demo': {'name': 'st-demo', 'mux': 'tmux', 'sock': '/x', 'clients': [], 'agents': 1}, 'spare': {'name': 'spare', 'mux': 'zellij', 'clients': [], 'agents': 0}}
+        js = r"""
+const IN = JSON.parse(require("fs").readFileSync(0, "utf8")), out = {};
+let LANG = 'zh';
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const tt = (zh, en) => (LANG === 'en' ? en : zh), S = { sessions: IN.sessions, groups: IN.groups, kept: [{ id: 's-1', live: 'claude:a1', title: 'The importer, as the person called it' }] };
+const titleOf = s => s.title || s.name, originT = o => o, groupName = k => k.replace(/^tmux:/, ''), muxOf = k => (k.startsWith('tmux:') ? 'tmux' : 'zellij');
+const attachCmd = k => (muxOf(k) === 'tmux' ? 'tmux attach -t ' + groupName(k) : 'zellij attach ' + k), dkK = id => '#/k/' + id, dkDot = st => '<i class="dk-dot st-' + st + '"></i>';
+""" + part + r"""
+const t = dkTerms(), card = DKC.terms(), html = card.html();
+out.groups = t.groups.map(g => [g.g, g.name, g.mux, g.clients, g.term, g.cmd, g.rows.map(r => [r.title, r.st, r.kind, r.pane, r.href, r.term]), g.looks.map(r => [r.title, r.pane, r.where, r.term])]);
+out.bare = t.bare.map(r => [r.title, r.st, r.kind, r.where, r.pid, r.subs, r.term]);
+out.card = [card.title, card.n, (html.match(/class="dk-bkg"/g) || []).length, (html.match(/class="dk-bk"/g) || []).length, (html.match(/class="dk-bk look"/g) || []).length, (html.match(/class="dk-bk none"/g) || []).length];
+out.safe = [html.includes('<b>docs</b>'), html.includes('Tidy &lt;b&gt;docs&lt;/b&gt;')];
+out.says = [html.includes('没有终端连着'), html.includes('1 个终端连着'), html.includes('只读的窗口：开着「Market research」'), html.includes('开在「Codex 桌面应用」里'), html.includes('进程 81661'), html.includes('1 个子 agent'), html.includes('Left long ago')];
+S.sessions = []; S.groups = {};
+const none = DKC.terms(); out.none = [none.n, none.html().includes('现在没有终端')];
+LANG = 'en'; S.sessions = IN.sessions; S.groups = IN.groups;
+const en = DKC.terms().html(); out.en = [en.includes('no terminal attached'), en.includes('1 terminal attached'), en.includes('Open terminal'), en.includes('1 sub-agent') && !en.includes('1 sub-agents'), en.includes('In no terminal')];
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run(['node', '-e', js], input=json.dumps({'sessions': ses, 'groups': groups}), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        out = json.loads(r.stdout)
+        # (the groups that hold something first; a window that only looks is told of in its group, and is not the session's place)
+        self.assertEqual(out['groups'], [
+            ['marketing', 'marketing', 'zellij', 0, '#/term/marketing', 'zellij attach marketing', [], [['Market research', '1', 'Codex 桌面应用', '#/term/marketing/1']]],
+            ['tmux:st-demo', 'st-demo', 'tmux', 0, '#/term/tmux%3Ast-demo', 'tmux attach -t st-demo', [['Fix the build', 'you', 'Cursor', '%3', '', '#/term/tmux%3Ast-demo/%253']], []],
+            ['work', 'work', 'zellij', 1, '#/term/work', 'zellij attach work',
+             [['The importer, as the person called it', 'go', 'Claude Code', '4', '#/k/s-1', '#/term/work/4'], ['Tidy <b>docs</b>', 'idle', 'Claude Code', '7', '', '#/term/work/7']], []],
+            ['spare', 'spare', 'zellij', 0, '#/term/spare', 'zellij attach spare', [], []]])
+        # (in no terminal: what runs each, its process, and how many sub-agents it has at work; a sub-agent's thread is no row)
+        self.assertEqual(out['bare'], [['Market research', 'go', 'Codex', 'Codex 桌面应用', 81661, 1, ''], ['Nightly summary', 'go', 'Claude Code', '后台服务（launchd）', 222, 0, '']])
+        self.assertEqual(out['card'], ['终端和进程', 6, 5, 5, 1, 1])
+        self.assertEqual((out['safe'], out['says'], out['none'], out['en']), ([False, True], [True, True, True, True, True, True, False], ['', True], [True] * 5))
+        # (the desk keeps the card, the dock calls it up)
+        self.assertRegex(desk, r'const DKS_KEY = /\^\(matters\|today\|bot\|you\|done\|clock\|terms\|')
+        self.assertIn("call('terms', tt('终端', 'Terminals'), Object.keys(S.groups || {}).length)", desk)
 
     def test_the_desk_s_piles_and_the_line_drawn_for_each_thing_said(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
