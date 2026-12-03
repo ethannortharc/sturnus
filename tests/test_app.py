@@ -1902,6 +1902,25 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['next'], out['next2']), ('#/m/m-a/p/t%3A1', '#/k/k-new'))
         self.assertEqual((out['shut'][1], out['shut'][0].count('dk-pullb'), out['open']), (0, 0, [True, 1, True]))
 
+    def test_an_answer_s_blocks_are_drawn_by_the_page_s_own_templates(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        blocks = desk[desk.index('function dkBlocksHtml(blocks, by) {'):desk.index('async function dkAskLoad(id) {')]
+        js = ('const esc = x => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), dkSrcHref = x => "#/src/" + x.id, dkSrcSay = x => "said " + x.id;\n' + blocks +
+              '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(a.map(b => dkBlocksHtml([b], { S1: { id: "S1" } }))));')
+        bad = '<img src=x onerror=alert(1)>"'
+        r = subprocess.run(['node', '-e', js], input=json.dumps([{'kind': 'numbers', 'items': [{'label': bad, 'value': bad, 'note': bad}]}, {'kind': 'table', 'title': bad, 'columns': [bad, 'b'], 'rows': [[bad, '2']]},
+                                                                 {'kind': 'timeline', 'title': '', 'items': [{'when': bad, 'text': bad, 'note': '', 's': 'S1'}, {'when': 'w', 'text': 't', 'note': '', 's': 'S9'}]},
+                                                                 {'kind': 'list', 'title': 'T', 'items': [{'text': bad, 'note': bad, 's': ''}]}, {'kind': 'choices', 'question': bad, 'options': [bad, 'next?']}, {'kind': 'html', 'html': bad}]), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        out = json.loads(r.stdout)
+        self.assertTrue(all('<img' not in h and 'onerror=alert(1)&gt;&quot;' in h for h in out[:5]), out)  # (what a model gave is text wherever it stands: in a cell, a title, a button's own text and its attribute)
+        self.assertEqual((out[5], out[2].count('class="dk-srcm"'), 'data-dk-askmore="next?"' in out[4], out[1].count('<td>')), ('', 1, True, 2))
+        odd = subprocess.run(['node', '-e', js.replace('a.map(b => dkBlocksHtml([b], { S1: { id: "S1" } }))', '[dkBlocksHtml(a, {}), dkBlocksHtml(null, {}), dkBlocksHtml("x", {})]')],
+                             input=json.dumps([None, 7, {'kind': 'table'}, {'kind': 'list', 'items': None}, {'kind': 'timeline', 'items': [None]}, {'kind': 'list', 'title': 'T', 'items': [{'text': 'still drawn'}]}]), capture_output=True, text=True, timeout=30)
+        self.assertEqual(odd.returncode, 0, odd.stderr[-600:])  # (a block that cannot be drawn is left out: it does not take the answer with it)
+        self.assertEqual((('still drawn' in json.loads(odd.stdout)[0]), json.loads(odd.stdout)[1:]), (True, ['', '']))
+
     def test_a_card_called_up_leads_to_a_page_that_is_there(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()

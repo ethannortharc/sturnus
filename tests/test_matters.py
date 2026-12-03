@@ -959,6 +959,64 @@ class Way(unittest.TestCase):
         self.assertEqual((h.m.product(app)['notes'][0]['state'], b in [n['id'] for n in h.m.product(app)['notes']], h.m.product_set(app, ''), h.m.product(app)['url']), ('open', True, True, ''))
         self.assertEqual(h.m.card_named('app 的产品', h.m.rows()), ('product', app, 'day'))
 
+    def test_an_answer_s_blocks_are_taken_only_as_what_there_are_templates_for(self):
+        m = self.h.m
+        read = lambda *bs: M.Matters.blocks_read(list(bs), {'S1', 'S2'})
+        self.assertEqual(read({'kind': 'numbers', 'items': [{'label': 'Commits', 'value': 18, 'note': 'since v1'}, {'label': '', 'value': 'x'}, {'label': 'no value'}, 'x']}), [{'kind': 'numbers', 'items': [{'label': 'Commits', 'value': '18', 'note': 'since v1'}]}])
+        self.assertEqual(read({'kind': 'table', 'title': 'T', 'columns': ['a', 'b'], 'rows': [['1'], ['2', '3', '4'], 'x', [], ['', '']]}), [{'kind': 'table', 'title': 'T', 'columns': ['a', 'b'], 'rows': [['1', ''], ['2', '3']]}])
+        self.assertEqual(read({'kind': 'timeline', 'items': [{'when': 'Mon', 'text': 'did <b>x</b>', 's': 'S1'}, {'text': 'no when'}, {'when': 'Tue', 'text': ''}]})[0]['items'], [{'when': 'Mon', 'text': 'did <b>x</b>', 'note': '', 's': 'S1'}])
+        self.assertEqual(read({'kind': 'list', 'title': 'Open', 'items': [{'text': 'p', 'note': 'n', 's': 'S9'}]})[0]['items'], [{'when': '', 'text': 'p', 'note': 'n', 's': ''}])  # (a mark that was not handed in is none)
+        self.assertEqual(read({'kind': 'choices', 'question': 'q', 'options': ['a', 'a', 'b', '', 7, 'c', 'd', 'e']}), [{'kind': 'choices', 'question': 'q', 'options': ['a', 'b', '7', 'c']}])
+        # (what is no block, a kind there is no template for, one with nothing in it, a table of one column, a choice of one: left out)
+        self.assertEqual(read('nope', {'kind': 'html', 'html': '<script>'}, {'kind': 'numbers', 'items': []}, {'kind': 'table', 'columns': ['a'], 'rows': [['1']]}, {'kind': 'choices', 'options': ['', None]}, {'kind': 'list', 'items': 'x'}), [])
+        self.assertEqual((len(read(*[{'kind': 'list', 'items': [{'text': str(i)}]} for i in range(20)])), len(read({'kind': 'list', 'items': [{'text': 'x' * 900}]})[0]['items'][0]['text']), M.Matters.blocks_read('x'), M.Matters.blocks_read(None)), (M.BLOCK_MAX, 300, [], []))
+        src = [{'id': 'S1', 'kind': 'turn'}, {'id': 'S2', 'kind': 'task'}, {'id': 'S3', 'kind': 'day'}]
+        text, used, blocks = m.answer_read(json.dumps({'answer': 'Two things.', 'used': [], 'blocks': [{'kind': 'list', 'items': [{'text': 'one', 's': 'S2'}, {'text': 'two', 's': 'S7'}]}]}), src)
+        self.assertEqual((text, used, [x['s'] for x in blocks[0]['items']]), ('Two things.', [src[1]], ['S2', '']))  # (a source a block rests on is among those shown)
+        a = m.ask_add('what is open', 'ask', '', '', 'answering', now=self.now)
+        m.ask_set(a, 'answered', answer=text, sources=used, blocks=blocks)
+        self.assertEqual((m.ask(a)['blocks'], m.ask(m.ask_add('plain', 'ask', '', '', 'answering', now=self.now))['blocks']), (blocks, []))
+        try:  # (a record from before answers carried blocks is given the place for them)
+            with self.h.book.tx() as c:
+                c.execute('ALTER TABLE asks DROP COLUMN blocks')
+        except sqlite3.OperationalError:
+            return  # (an SQLite that cannot take a column away: nothing to try this on)
+        again = M.Matters(self.h.book, roots=self.h.roots)
+        self.assertEqual((again.ask(a)['blocks'], again.ask(a)['answer']), ([], 'Two things.'))
+
+    def test_what_a_reply_brings_is_kept_and_read_whatever_it_is(self):
+        m, read = self.h.m, lambda *bs: M.Matters.blocks_read(list(bs), {'S1'})
+        # (nought is a figure; a truth value is none; half a character is no character)
+        self.assertEqual(read({'kind': 'numbers', 'items': [{'label': 'Serious defects', 'value': 0}, {'label': 'Ratio', 'value': 0.0}, {'label': 'Flag', 'value': True}]})[0]['items'], [{'label': 'Serious defects', 'value': '0', 'note': ''}, {'label': 'Ratio', 'value': '0.0', 'note': ''}])
+        self.assertEqual(read({'kind': 'table', 'columns': ['a', 'b'], 'rows': [[0, 4], [0, 0]]})[0]['rows'], [['0', '4'], ['0', '0']])
+        self.assertEqual(read({'kind': 'list', 'items': [{'text': 'half \ud800 a character'}]})[0]['items'][0]['text'], 'half a character')
+        # (one next question is a choice; the same one given many times is one, and what comes after it is still seen)
+        self.assertEqual([read({'kind': 'choices', 'options': o})[0]['options'] for o in (['only this?'], ['same?'] * 9 + ['another?'])], [['only this?'], ['same?', 'another?']])
+        src = [{'id': 'S1', 'kind': 'turn'}]
+        text, used, blocks = m.answer_read(json.dumps({'answer': 'With \ud800 half a character.', 'blocks': [{'kind': 'list', 'items': [{'text': 'kept \udfff too', 's': 'S1'}]}]}), src)
+        a = m.ask_add('q', 'ask', '', '', 'answering', now=self.now)
+        self.assertTrue(m.ask_set(a, 'answered', answer=text, sources=used, blocks=blocks))  # (it can be kept: the whole answer is not lost for one bad character)
+        self.assertEqual((m.ask(a)['answer'], m.ask(a)['blocks'][0]['items'][0]['text']), ('With  half a character.', 'kept too'))
+        # (a long answer with full blocks is read whole; one that cannot be read is not shown as it came)
+        big = {'answer': 'Two tables.', 'blocks': [{'kind': 'table', 'columns': list('abcdef'), 'rows': [['x' * 170] * 6] * 20}] * 2}
+        self.assertEqual((len(json.dumps(big)) > 40000, m.answer_read(json.dumps(big), src)[0], len(m.answer_read(json.dumps(big), src)[2])), (True, 'Two tables.', 2))
+        with self.assertRaises(ValueError):
+            m.answer_read('{"answer": "cut off in the mid', src)
+        self.assertEqual(m.answer_read('Plain words, no braces.', src)[0], 'Plain words, no braces.')
+        # (what is kept is read as a reply is: a row another version wrote does not stop the page; and blocks given as none are none)
+        with self.h.book.tx() as c:
+            c.execute("UPDATE asks SET blocks = ?, sources = ? WHERE id = ?", ('[null, {"kind": "list", "items": [{"text": "still here", "s": "S9"}]}, 7]', '[{"id": "S1"}, null, "x"]', a))
+        self.assertEqual((m.ask(a)['blocks'], m.ask(a)['sources']), ([{'kind': 'list', 'title': '', 'items': [{'when': '', 'text': 'still here', 'note': '', 's': ''}]}], [{'id': 'S1'}]))
+        with self.h.book.tx() as c:
+            c.execute("UPDATE asks SET blocks = 'not json' WHERE id = ?", (a,))
+        self.assertEqual(m.ask(a)['blocks'], [])
+        self.assertTrue(m.ask_set(a, 'answered', answer='again', sources=[], blocks=[], frm=('answered',)))
+        with self.h.book.read() as c:
+            self.assertEqual(c.execute('SELECT blocks FROM asks WHERE id = ?', (a,)).fetchone()[0], '[]')
+        # (a question asked outright is looked up by what it is about, not by how it is asked)
+        self.assertEqual([M.terms_of(q) for q in ('What did we decide about RocksDB snapshots?', '上周 garrulus 定了什么？', '没发的 7 个提交是哪些？', 'how is v0.25.0 going', 'what', '')],
+                         [['RocksDB', 'snapshots'], ['garrulus'], ['没发', '提交'], ['v0.25.0', 'going'], [], []])
+
     def test_how_the_back_is_organised_with_what_is_in_it(self):
         h = self.h
         h.m.index()
@@ -1064,7 +1122,7 @@ class Secretary(unittest.TestCase):
         small, few = m.material(['yearly report'], 7, h.mid('app'), tasks, self.now, room=150)
         self.assertEqual(len(few), 1)  # (no more than there is room for)
         self.assertEqual(m.material(['nothing like it at all'], 1, 'm-none', [], self.now - 5 * 86400), ('', []))
-        self.assertEqual(m.answer_read(json.dumps({'answer': 'Once [S1].', 'used': 1}), src), ('Once [S1].', [src[0]]))  # (a list of sources that is none)
+        self.assertEqual(m.answer_read(json.dumps({'answer': 'Once [S1].', 'used': 1}), src), ('Once [S1].', [src[0]], []))  # (a list of sources that is none)
         self.assertLessEqual(len(small), 150)  # (marks and labels counted)
         long = self.h.session('a long answer', at=self.now - 500)
         self.h.say(long, 'user', 'tell me everything about the parser', self.now - 400)
@@ -1073,9 +1131,9 @@ class Secretary(unittest.TestCase):
             self.h.say(long, 'assistant', 'filler ' * 300 + f'the quarterly digest is made in step {i}.' + ' more' * 200, self.now - 390 + i)
         text2, src2 = m.material(['quarterly digest'], 7, '', [{'id': 't-9', 'scope': 'p-x', 'title': 'Digest', 'status': 'done', 'at': self.now, 'results': ['digest.py', 'v0.3.1'], 'decisions': ['not a dict'], 'sessions': []}], self.now)
         self.assertEqual(([x['kind'] for x in src2].count('turn'), 'the quarterly digest is made in step' in text2, 'made: v0.3.1' in text2), (1, True, True))
-        answer, used = m.answer_read(json.dumps({'answer': 'Each part is written once per asking [S2]. See also [S9].', 'used': ['S2', 'S3', 'S77']}), src)
+        answer, used, _ = m.answer_read(json.dumps({'answer': 'Each part is written once per asking [S2]. See also [S9].', 'used': ['S2', 'S3', 'S77']}), src)
         self.assertEqual((answer, [x['id'] for x in used]), ('Each part is written once per asking [S2]. See also [S9].', ['S2', 'S3']))  # (only sources that were handed to it)
-        self.assertEqual(m.answer_read('Plainly: once per asking [S1].', src), ('Plainly: once per asking [S1].', [src[0]]))  # (an answer that came as plain words)
+        self.assertEqual(m.answer_read('Plainly: once per asking [S1].', src), ('Plainly: once per asking [S1].', [src[0]], []))  # (an answer that came as plain words)
 
     def test_what_was_asked_is_on_the_desk_with_what_became_of_it(self):
         h, m = self.h, self.h.m

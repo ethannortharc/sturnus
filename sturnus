@@ -4683,8 +4683,8 @@ class Deck:
             if not material:
                 M.ask_set(aid, 'answered', answer=tx('记录里没有找到和这个问题有关的内容。', 'Nothing in the record was found for this question.'), sources=[], **only)
                 return
-            answer, used = M.answer_read(ask_model(MT.ANSWER.format(q=text[:MT.READ_MAX], material=material), self.cfg, 'assist', timeout=180), src)
-            M.ask_set(aid, 'answered', answer=answer, sources=used, **only)
+            answer, used, blocks = M.answer_read(ask_model(MT.ANSWER.format(q=text[:MT.READ_MAX], material=material), self.cfg, 'assist', timeout=180), src)
+            M.ask_set(aid, 'answered', answer=answer, sources=used, blocks=blocks, **only)
         except Exception as e:
             M.ask_set(aid, 'failed', answer=f'{type(e).__name__}: {e}'[:300], sources=[], **only)
 
@@ -4708,7 +4708,7 @@ class Deck:
             if len(text) > MT.READ_MAX:
                 return False, tx(f'问题太长了（{len(text):,} 字，最多 {MT.READ_MAX:,}）', f'The question is too long ({len(text):,} characters, {MT.READ_MAX:,} at most)')
             aid = M.ask_add(text, 'ask', '', '', 'answering')
-            threading.Thread(target=self.secretary_answer, args=(aid, text, {'terms': [w for w in re.split(r'[\s，。？?、,]+', text) if len(w) >= 3][:4], 'days': 30, 'matter': mid}), daemon=True).start()
+            threading.Thread(target=self.secretary_answer, args=(aid, text, {'terms': MT.terms_of(text), 'days': 30, 'matter': mid}), daemon=True).start()
             return True, {'kind': 'ask', 'ask': aid}
         if do in ('team', 'team_stop', 'team_merge', 'team_clear'):
             return self.team_act(b)

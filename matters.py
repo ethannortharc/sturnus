@@ -108,7 +108,44 @@ Question:
 Material (each piece begins with its mark):
 {material}
 
-Answer with one JSON object and nothing else: {{"answer": "<Markdown, with marks like [S1]>", "used": ["S1"]}}'''
+Answer with one JSON object and nothing else: {{"answer": "<Markdown, with marks like [S1]>", "used": ["S1"], "blocks": []}}
+
+"blocks" may stay empty. Where a part of the answer is better seen than read, give that part as blocks, in the order they are to be shown, and keep the text short. Every text in a block is plain (no Markdown); "s" is the mark of the source an entry rests on. The kinds:
+- {{"kind": "numbers", "items": [{{"label": "…", "value": "…", "note": "…"}}]}}: a few figures that answer the question (6 at most)
+- {{"kind": "table", "title": "…", "columns": ["…", "…"], "rows": [["…", "…"]]}}: several things set side by side by the same properties (6 columns, 20 rows at most)
+- {{"kind": "timeline", "title": "…", "items": [{{"when": "…", "text": "…", "s": "S2"}}]}}: what happened, in order (20 at most)
+- {{"kind": "list", "title": "…", "items": [{{"text": "…", "note": "…", "s": "S1"}}]}}: separate points, such as what is open or what was decided (20 at most)
+- {{"kind": "choices", "question": "…", "options": ["…", "…"]}}: when the question could mean several things, or one next question is plainly the one to ask: what the person may ask next, each a whole question in their own words (4 at most)
+Give a block only when the material carries every entry of it. None is better than one that is padded.'''
+
+# Words that say nothing of what a question is about: left out when the words to look the record up by are picked.
+ASK_NOISE = set('what when where which who whom whose why how did does do done was were is are be been have has had the a an of to in on at for with about from by and or but not '
+                'we you i they it this that these those our your my their there here any all some much many so then than just also can could should would will shall may might '
+                'decide decided decision say said tell told know think thought make made want wanted need needed get got last next week day month year today yesterday'.split())
+
+
+CJK_NOISE = sorted(('什么 哪些 哪个 哪里 怎么 怎样 为什么 多少 是不是 有没有 上周 这周 本周 上个月 这个月 昨天 今天 最近 之前 以前 现在 我们 你们 他们 一下 一些 '
+                    '的 了 是 吗 呢 吧 啊 我 你 他 它 个 有 在 和 跟 把 被 都 也 就 还 要 会 能 让 给 对 这 那 哪 几 过 着 得').split(), key=len, reverse=True)
+
+
+def terms_of(text, most=6):
+    """The words to look the record up by for a question asked outright: what it is about, not how it is asked. Names
+    first (Latin words with a capital, a digit or a mark in them), then what is left of the rest once the words that only
+    ask are taken out, the longest first. Text without spaces is cut where such words stand."""
+    text = str(text or '')
+    latin = [w.strip('.-_') for w in re.findall(r'[A-Za-z0-9][A-Za-z0-9_.-]+', text)]
+    latin = list(dict.fromkeys(w for w in latin if len(w) >= 2 and w.lower() not in ASK_NOISE))
+    rest = re.sub(r'[\x00-\x7f]+', ' ', text)
+    for w in CJK_NOISE:
+        rest = rest.replace(w, ' ')
+    other = list(dict.fromkeys(w for w in re.split(r'[\s，。？！、：；（）「」《》“”‘’…·]+', rest) if len(w) >= 2))
+    named = lambda w: bool(re.search(r'[A-Z0-9_.-]', w[1:]))
+    return (sorted(latin, key=lambda w: (not named(w), -len(w))) + sorted(other, key=lambda w: -len(w)))[:most]
+
+
+# The blocks an answer may carry, and how much of each is taken: an interface put together on demand out of fixed
+# templates. The model gives what goes into them, as text; how they look is the page's, and none of it is markup.
+BLOCK_MAX = 6
 
 COUNTED = ('steps', 'carry', 'home', 'lead', 'talk', 'named')
 STAGES = ('idea', 'wait', 'doing', 'done', 'out')  # (not begun, waiting, under way, done and not released, released)
@@ -639,6 +676,8 @@ class Matters:
             for s in SCHEMA.split(';'):
                 if s.strip():
                     c.execute(s)
+            if 'blocks' not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:  # (a record from before answers carried blocks)
+                c.execute("ALTER TABLE asks ADD COLUMN blocks TEXT NOT NULL DEFAULT ''")
 
     # ---------- the index: where each word went ----------
 
@@ -1216,12 +1255,13 @@ class Matters:
             c.execute('INSERT OR REPLACE INTO asks (id, text, at, kind, matter, why, state) VALUES (?, ?, ?, ?, ?, ?, ?)', (aid, str(text)[:IDEA_MAX], now, kind, matter or '', clip(why, 120), state))
         return aid
 
-    def ask_set(self, aid, state, final=None, answer=None, sources=None, frm=('judged', 'sending', 'answering'), kind=None):
+    def ask_set(self, aid, state, final=None, answer=None, sources=None, frm=('judged', 'sending', 'answering'), kind=None, blocks=None):
         """What became of it: taken from one of the states FRM only (and of KIND, when named), in one step, so that two
         who try the same thing do not both do it. One that has its end keeps it."""
         with self.book.tx() as c:
-            q = f"UPDATE asks SET state = ?, final = COALESCE(?, final), answer = COALESCE(?, answer), sources = COALESCE(?, sources), done = ? WHERE id = ? AND state IN ({','.join('?' * len(frm))})"
-            args = [state, final, answer, json.dumps(sources, ensure_ascii=False) if sources is not None else None, None if state in ('judged', 'sending', 'answering') else time.time(), aid, *frm]
+            q = f"UPDATE asks SET state = ?, final = COALESCE(?, final), answer = COALESCE(?, answer), sources = COALESCE(?, sources), blocks = COALESCE(?, blocks), done = ? WHERE id = ? AND state IN ({','.join('?' * len(frm))})"
+            args = [state, final, answer, json.dumps(sources, ensure_ascii=False) if sources is not None else None, json.dumps(blocks, ensure_ascii=False) if blocks is not None else None,
+                    None if state in ('judged', 'sending', 'answering') else time.time(), aid, *frm]
             if kind:
                 q, args = q + ' AND kind = ?', args + [kind]
             return c.execute(q, args).rowcount > 0
@@ -1243,7 +1283,12 @@ class Matters:
             r = c.execute('SELECT * FROM asks WHERE id = ?', (aid,)).fetchone()
         if not r:
             return None
-        return {**dict(r), 'sources': json.loads(r['sources']) if r['sources'] else []}
+        try:  # (what is kept is read as what comes from a model is: a row written by another version is no reason for the page to fail)
+            sources = [x for x in json.loads(r['sources'] or '[]') if isinstance(x, dict) and isinstance(x.get('id'), str)]
+            blocks = self.blocks_read(json.loads(r['blocks'] or '[]'), {x['id'] for x in sources})
+        except (ValueError, TypeError):
+            sources, blocks = [], []
+        return {**dict(r), 'sources': sources, 'blocks': blocks}
 
     def asks(self, since=0, kind=None, limit=100):
         with self.book.read() as c:
@@ -1271,10 +1316,10 @@ class Matters:
         return JUDGE.format(matters='\n'.join(lines) or '(none yet)', examples='\n'.join(ex) or '(none yet)', text=str(text)[:READ_MAX])
 
     @staticmethod
-    def _json(reply):
-        """The first JSON object in a model's reply, or None. A reply is read no further than its first 40,000 characters
+    def _json(reply, most=40000):
+        """The first JSON object in a model's reply, or None. A reply is read no further than its first MOST characters
         and tried from no more than its first forty braces: a reply that is nothing but braces costs no time."""
-        s = str(reply or '')[:40000]
+        s = str(reply or '')[:most]
         i, tries = s.find('{'), 0
         while i >= 0 and tries < 40:
             tries += 1
@@ -1405,13 +1450,53 @@ class Matters:
                 f"task · {title(mid) or t.get('scope_name') or ''} · {clip(t.get('title'), 100)} (last change {day(t.get('at'))})", body)
         return '\n\n'.join(out), src
 
+    @staticmethod
+    def blocks_read(blocks, ids=()):
+        """The blocks an answer carries, as the page may show them: only the kinds there are templates for, every entry
+        text of a fitting length, a source's mark only when it is one that was handed in; what is empty is left out."""
+        # (text as it can be kept and shown: a number is its figures, nought too; half a character is no character)
+        s = lambda v, n: clip(str(v).encode('utf-8', 'ignore').decode('utf-8'), n) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ''
+        mark = lambda v: v if isinstance(v, str) and v in ids else ''
+        rows = lambda v, n: [x for x in (v if isinstance(v, list) else [])[:n * 2] if isinstance(x, (dict, list))][:n]
+        out = []
+        for b in (blocks if isinstance(blocks, list) else [])[:BLOCK_MAX * 3]:
+            if not isinstance(b, dict):
+                continue
+            kind, title = b.get('kind'), s(b.get('title'), 80)
+            if kind == 'numbers':
+                items = [{'label': s(x.get('label'), 40), 'value': s(x.get('value'), 24), 'note': s(x.get('note'), 80)} for x in rows(b.get('items'), 6) if isinstance(x, dict)]
+                items = [x for x in items if x['label'] and x['value']]
+                got = items and {'kind': kind, 'items': items}
+            elif kind == 'table':
+                cols = [s(c, 40) for c in (b.get('columns') if isinstance(b.get('columns'), list) else [])[:6]]
+                body = [[s(c, 200) for c in r[:len(cols)]] + [''] * (len(cols) - len(r)) for r in rows(b.get('rows'), 20) if isinstance(r, list)]
+                body = [r for r in body if any(r)]
+                got = len(cols) >= 2 and all(cols) and body and {'kind': kind, 'title': title, 'columns': cols, 'rows': body}
+            elif kind in ('timeline', 'list'):
+                items = [{'when': s(x.get('when'), 24) if kind == 'timeline' else '', 'text': s(x.get('text'), 300), 'note': s(x.get('note'), 160), 's': mark(x.get('s'))} for x in rows(b.get('items'), 20) if isinstance(x, dict)]
+                items = [x for x in items if x['text'] and (kind == 'list' or x['when'])]
+                got = items and {'kind': kind, 'title': title, 'items': items}
+            elif kind == 'choices':
+                opts = list(dict.fromkeys(o for o in (s(o, 160) for o in (b.get('options') if isinstance(b.get('options'), list) else [])[:40]) if o))[:4]
+                got = opts and {'kind': kind, 'question': s(b.get('question'), 160), 'options': opts}  # (one next question that is plainly the one to ask is a choice too)
+            else:
+                got = None
+            if got and len(out) < BLOCK_MAX:
+                out.append(got)
+        return out
+
     def answer_read(self, reply, src):
-        """An answer as the page shows it: its text, and the sources it names (those that were handed to it)."""
-        j = self._json(reply)
-        text = j.get('answer') if j and isinstance(j.get('answer'), str) else str(reply or '').strip()
+        """An answer as the page shows it: its text, the sources it names (those that were handed to it), and the blocks
+        it carries."""
+        j = self._json(reply, 200000)  # (an answer with full blocks is long)
+        if j is None and str(reply or '').lstrip().startswith('{'):
+            raise ValueError('the answer came as something that could not be read')  # (not shown as it came: braces and quotes are no answer)
+        text = (j.get('answer') if j and isinstance(j.get('answer'), str) else str(reply or '').strip()).encode('utf-8', 'ignore').decode('utf-8')
         used = (j or {}).get('used')
-        marks = set(re.findall(r'\[(S\d{1,3})\]', text)) | {u for u in (used if isinstance(used, list) else []) if isinstance(u, str)}
-        return text[:12000], [x for x in src if x['id'] in marks]
+        blocks = self.blocks_read((j or {}).get('blocks'), {x['id'] for x in src})
+        marks = set(re.findall(r'\[(S\d{1,3})\]', text)) | {u for u in (used if isinstance(used, list) else []) if isinstance(u, str)} \
+            | {x['s'] for b in blocks for x in b.get('items') or [] if x.get('s')}
+        return text[:12000], [x for x in src if x['id'] in marks], blocks
 
     # ---------- a matter's product, where it is a page, and what the person remarks on it ----------
 

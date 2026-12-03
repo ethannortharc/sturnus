@@ -343,6 +343,23 @@ function dkAnsMd(text, by) {
   const html = md(text).replace(/<a href="(https?:[^"]*)"[^>]*>(.*?)<\/a>/g, (m0, u, t) => (t === u ? `<span class="dk-url">${u}</span>` : `${t} <span class="dk-url">${u}</span>`));
   return html.split(/(<[^>]*>)/).map(part => (part.startsWith('<') ? part : part.replace(/\[(S\d{1,3})\]/g, (m0, k) => (by[k] ? `<a class="dk-srcm" href="${dkSrcHref(by[k])}" title="${esc(dkSrcSay(by[k]))}">${k.slice(1)}</a>` : '')))).join('');
 }
+// ---------- an answer's blocks: an interface put together on demand, out of fixed templates ----------
+// The model gives what goes into a block, as text; how a block looks is here, and nothing a model wrote is markup. A
+// choice is a question the person may ask next: clicked, it is asked.
+function dkBlocksHtml(blocks, by) {
+  const src = k => (k && by[k] ? `<a class="dk-srcm" href="${dkSrcHref(by[k])}" title="${esc(dkSrcSay(by[k]))}">${esc(k.slice(1))}</a>` : '');
+  const head = t => (t ? `<h4>${esc(t)}</h4>` : '');
+  const one = b => {
+    if (b.kind === 'numbers') return `<div class="dk-blk nums"><div class="dk-nums">${b.items.map(x => `<div><b>${esc(x.value)}</b><span>${esc(x.label)}</span>${x.note ? `<small>${esc(x.note)}</small>` : ''}</div>`).join('')}</div></div>`;
+    if (b.kind === 'table') return `<div class="dk-blk">${head(b.title)}<div class="dk-tblw"><table class="dk-tbl"><thead><tr>${b.columns.map(c => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${b.rows.map(r => `<tr>${r.map(c => `<td>${esc(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div></div>`;
+    if (b.kind === 'timeline') return `<div class="dk-blk">${head(b.title)}<ol class="dk-tl">${b.items.map(x => `<li><time>${esc(x.when)}</time><span>${esc(x.text)}${x.note ? `<small>${esc(x.note)}</small>` : ''}${src(x.s)}</span></li>`).join('')}</ol></div>`;
+    if (b.kind === 'list') return `<div class="dk-blk">${head(b.title)}<ul class="dk-bl">${b.items.map(x => `<li><span>${esc(x.text)}${x.note ? `<small>${esc(x.note)}</small>` : ''}${src(x.s)}</span></li>`).join('')}</ul></div>`;
+    if (b.kind === 'choices') return `<div class="dk-blk ask">${b.question ? `<h4>${esc(b.question)}</h4>` : ''}<div class="os">${b.options.map(o => `<button type="button" class="dk-o" data-dk-askmore="${esc(o)}">${esc(o)}</button>`).join('')}</div></div>`;
+    return '';
+  };
+  // (a block that cannot be drawn is left out: one bad entry does not take the answer with it)
+  return (Array.isArray(blocks) ? blocks : []).map(b => { try { return b && typeof b === 'object' ? one({ items: [], columns: [], rows: [], options: [], ...b }) : ''; } catch { return ''; } }).join('');
+}
 async function dkAskLoad(id) {
   const c = DK.asks[id] || (DK.asks[id] = { v: null, at: 0, busy: false, none: false });
   if (c.busy || (c.v && c.v.state !== 'answering') || Date.now() - c.at < 1200) return;
@@ -357,7 +374,7 @@ function dkAnsHtml(id, closable) {
   const by = Object.fromEntries((v.sources || []).map(x => [x.id, x]));
   const body = v.state === 'answering' ? `<div class="dk-wait">${tt('在查记录：找相关的话、日报和任务，然后写答案。不叫醒任何会话。', 'Reading the record: the words, reports and tasks that bear on it, then the answer. No session is woken.')}</div>`
     : v.state === 'failed' ? `<div class="dk-wait">${tt('没答上来：', 'No answer: ')}${esc(v.answer)}</div>`
-      : dkAnsMd(v.answer, by);
+      : dkAnsMd(v.answer, by) + dkBlocksHtml(v.blocks, by);
   const srcs = (v.sources || []).map(x => `<a class="dk-src" href="${dkSrcHref(x)}"><i>${esc(x.id.slice(1))}</i><span>${esc(dkSrcSay(x))}</span></a>`).join('');
   return `<div class="dk-ans-h"><span class="k st-idle">${tt('读记录答的，没叫醒会话', 'Answered from the record; no session was woken')}</span>${closable ? `<button type="button" class="dk-ib" data-dk-ansx aria-label="${tt('收起', 'Close')}">${DI.x}</button>` : ''}</div>
     <h2>${esc(v.text)}</h2><div class="dk-ans-b">${body}</div>${srcs ? `<h3>${tt('出处', 'Sources')}</h3><div class="dk-srcs">${srcs}</div>` : ''}`;
@@ -369,13 +386,13 @@ function dkAnsDraw() {
   if (!el) { ($('#dkPend') || $('#dkLine')).insertAdjacentHTML('beforebegin', '<section class="dk-panel dk-ans up" id="dkAns"></section>'); el = $('#dkAns'); }
   dkAskLoad(DK.ans);
   const v = (DK.asks[DK.ans] || {}).v;
-  draw('dk-ans', [DK.ans, v && [v.state, v.answer, (v.sources || []).length], LANG], () => { el.innerHTML = dkAnsHtml(DK.ans, true); });
+  draw('dk-ans', [DK.ans, v && [v.state, v.answer, (v.sources || []).length, (v.blocks || []).length], LANG], () => { el.innerHTML = dkAnsHtml(DK.ans, true); });
 }
 function dkBuildAnswer() { $('#view').innerHTML = dkFrame(`<div class="dk-page"><div class="dk-panel dk-ans" id="dkAnsPage"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`); delete DK.asks[route.id]; dkAskLoad(route.id); }
 function dkDrawAnswer() {
   dkLoad(); dkAskLoad(route.id);
   const c = DK.asks[route.id], v = c && c.v;
-  draw('dk-ansp', [route.id, c && c.none, v && [v.state, v.answer, (v.sources || []).length], LANG], () => { $('#dkAnsPage').innerHTML = dkAnsHtml(route.id, false); });
+  draw('dk-ansp', [route.id, c && c.none, v && [v.state, v.answer, (v.sources || []).length, (v.blocks || []).length], LANG], () => { $('#dkAnsPage').innerHTML = dkAnsHtml(route.id, false); });
 }
 async function dkSend() {
   const el = $('#dkSay'), text = el.value.trim(), to = dkLineTo(), pick0 = DK.pickN || 0;
@@ -1188,6 +1205,18 @@ document.addEventListener('click', e => {
     return dkPendSet({ id: el.dataset.dkHeld, text: el.dataset.text, matter: el.dataset.matter, why: el.dataset.why }, false);
   }
   if (q('[data-dk-ansx]')) { DK.ans = null; return dkAnsDraw(); }
+  // (a choice an answer offers is the next question: asked of the record as the first was)
+  if ((el = q('[data-dk-askmore]'))) {
+    if (DK.asking) return;
+    const at = location.hash, was = DK.ans;  // (where they were when they asked: the answer is brought there, and not to where they went since)
+    DK.asking = true;
+    return void dkAct({ do: 'ask', text: el.dataset.dkAskmore }, true).then(j => {
+      DK.asking = false;
+      if (!j.ok || !j.ask) return toast(j.msg || tt('没问成', 'It could not be asked'), false);
+      if (location.hash !== at || DK.ans !== was) return toast(tt('刚才追问的已经在答了，在「说过的」里能找到', 'The question you asked next is being answered: it is under what you said'));
+      if (route.name === 'answer') location.hash = `#/a/${j.ask}`; else dkAnsOpen(j.ask);
+    });
+  }
   if (q('[data-dk-set]')) return $('#settingsBtn').click();
   if (q('#dkTo')) { DK.menu = !DK.menu; return dkDrawLine(); }
   if ((el = q('[data-dk-to]'))) { DK.picked = true; DK.to = el.dataset.dkTo || null; DK.pickN = (DK.pickN || 0) + 1; DK.menu = false; dkDrawLine(); return $('#dkSay').focus(); }
