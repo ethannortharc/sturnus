@@ -3287,6 +3287,45 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['http'], out['httpOdd'], out['httpLan']), ([True, 'http://box:28790/console?x=1', '', ['http://box:28790/console?x=1', False, True, 'http://box:28790/console?x=1']], [''] * 6, [False, False]))
         self.assertEqual(out['home'], [False, local, '', '', [local, False, False, local], 0])
 
+    def test_in_the_look_of_blocks_a_layer_is_told_from_what_it_lies_on_by_its_tone(self):
+        """Blocks have no shade and no line round a panel: only the tone holds a layer apart from the one under it.
+        (The ground was once two steps of lightness from a panel: bar, panels, cards and the line could not be told
+        from the page they lay on, on every page.)"""
+        with open(os.path.join(HERE, 'web', 'desk.css')) as f:
+            css = f.read()
+
+        def tokens(selector):
+            body = css[css.index(selector + ' {') + len(selector) + 2:]
+            return dict(re.findall(r'(--[a-z0-9-]+):\s*([^;]+);', body[:body.index('}')]))
+
+        def light(colour):  # (CIE L*: how light a colour is to the eye, 0 to 100)
+            colour = colour.strip()
+            colour = '#' + ''.join(c * 2 for c in colour[1:]) if len(colour) == 4 else colour  # (#fff is #ffffff)
+            v = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            y = sum(k * (c / 12.92 if c <= .04045 else ((c + .055) / 1.055) ** 2.4) for k, c in zip((.2126, .7152, .0722), v))
+            return 116 * y ** (1 / 3) - 16 if y > .008856 else 903.3 * y
+
+        day, night = tokens(':root[data-look="block"]'), tokens(':root[data-look="block"][data-theme="dark"]')
+        night = {**day, **night}
+        for name, t in (('light', day), ('dark', night)):
+            L = {k: light(t['--dk-' + k]) for k in ('field', 'bar', 'panel', 'card', 'still', 'track', 'on')}
+            line = light(re.search(r'#[0-9a-f]{6}', t['--dk-card-line']).group())
+            self.assertEqual(t['--dk-panel-shade'].strip(), '0 0 0 0 transparent', name)  # (nothing but the tone: so the tone must do it)
+            self.assertGreaterEqual(L['panel'] - L['field'], 7, name)                    # (a panel on the ground)
+            self.assertGreaterEqual(L['bar'] - L['field'], 7, name)                      # (the bar and the line on the ground)
+            self.assertGreaterEqual(L['card'] - L['panel'], 3.5, name)                   # (a card on a panel: lighter, and a hairline round it that is seen)
+            self.assertGreaterEqual(abs(line - L['panel']), 8, name)
+            self.assertGreaterEqual(abs(L['still'] - L['panel']), 3, name)               # (what is quiet on a panel is still a block of its own)
+            self.assertGreaterEqual(abs(L['track'] - L['panel']), 5, name)               # (a track of tabs on a panel, and what is chosen in it)
+            self.assertGreaterEqual(abs(L['on'] - L['track']), 4, name)
+        # (the session pages in the same look: their frame is the ground, their sheet a panel on it)
+        for name, t, own in (('light', day, tokens('html[data-look="block"]:not(.phone)')), ('dark', night, tokens('html[data-look="block"][data-theme="dark"]:not(.phone)'))):
+            self.assertEqual((own['--chrome'], own['--canvas']), (t['--dk-field'], t['--dk-panel']), name)
+            self.assertGreaterEqual(light(own['--panel']) - light(own['--canvas']), 3.5, name)
+        # (what lies on the ground itself: a hairline made for a panel is not seen there)
+        self.assertIn(':root[data-look="block"] .dk-call:not(.on) { border-color: color-mix(in srgb, var(--dk-mut) 22%, transparent); }', css)
+        self.assertIn(':root[data-look="block"] .dk-intel { background: var(--dk-panel); }', css)
+
     def test_the_flock_behind_the_desk_flies_only_while_it_is_seen_and_answers_to_what_goes_on(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()

@@ -61,22 +61,27 @@
   --dk-card: #1f1f22; --dk-card-line: 1px solid rgba(255, 255, 250, .12); --dk-still: #151517; --dk-still-line: 1px solid rgba(255, 255, 250, .06);
   --dk-track: rgba(255, 255, 250, .08); --dk-on: #2a2a2e; --dk-on-shade: none; --dk-key: #ececea; --dk-on-key: #121213;
 }
+/* (blocks: no shade and no line holds a layer apart here, only its tone, so the tones stand well apart. Lightness
+   (L*) of the ground 89, of a panel, the bar and the line 96, of a card on a panel 100 with a hairline of 87; what is
+   quiet on a panel 92, a track 91, what is chosen in a track 86 and blue. The ground was 98 once, two steps from a
+   panel: the blocks could not be told from what they lay on) */
 :root[data-look="block"] {
-  --dk-field: #f9f9ff; --dk-font: "Roboto", "Inter", -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
-  --dk-ink: #191c20; --dk-mut: #43474e; --dk-hair: #dfe0e8;
+  --dk-field: #dbdfea; --dk-font: "Roboto", "Inter", -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --dk-ink: #191c20; --dk-mut: #43474e; --dk-hair: #d8dbe6;
   --dk-bar: #f3f3fa; --dk-bar-line: 1px solid transparent; --dk-bar-shade: none; --dk-blur: none;
   --dk-panel: #f3f3fa; --dk-panel-line: 1px solid transparent; --dk-panel-shade: 0 0 0 0 transparent;
   --dk-hero: #d6e3ff; --dk-hero-ink: #0f2a52;
-  --dk-card: #fff; --dk-card-line: 1px solid #e2e2e9; --dk-card-shade: 0 0 0 0 transparent;
-  --dk-still: #eceef5; --dk-still-line: 1px solid transparent;
-  --dk-track: #e2e4ec; --dk-on: #dae2f9; --dk-on-shade: none;
+  --dk-card: #fff; --dk-card-line: 1px solid #d8dbe6; --dk-card-shade: 0 0 0 0 transparent;
+  --dk-still: #e6e9f2; --dk-still-line: 1px solid transparent;
+  --dk-track: #e2e4ec; --dk-on: #c8d8fa; --dk-on-shade: none;
   --dk-key: #415f91; --dk-on-key: #fff; --dk-key-shade: 0 1px 3px rgba(0, 0, 0, .2);
   --dk-r-bar: 16px; --dk-r-panel: 28px; --dk-r-card: 16px; --dk-r-ctl: 20px; --dk-r-line: 28px;
 }
+/* (in the dark: the ground 4, a panel 12, a card on it 17 with a hairline of 23, what is quiet on a panel 8) */
 :root[data-look="block"][data-theme="dark"] {
-  --dk-field: #111318; --dk-ink: #e2e2e9; --dk-mut: #c4c6d0; --dk-hair: #33363c;
+  --dk-field: #0c0e13; --dk-ink: #e2e2e9; --dk-mut: #c4c6d0; --dk-hair: #33363c;
   --dk-bar: #1d2024; --dk-panel: #1d2024; --dk-hero: #284777; --dk-hero-ink: #d6e3ff;
-  --dk-card: #282a2f; --dk-card-line: 1px solid #33363c; --dk-still: #191c20;
+  --dk-card: #282a2f; --dk-card-line: 1px solid #33363c; --dk-still: #15181d;
   --dk-track: #33353a; --dk-on: #3e4759; --dk-key: #aac7ff; --dk-on-key: #0a305f; --dk-key-shade: none;
 }
 
@@ -104,15 +109,15 @@ html[data-look="glass"]:not(.phone) body, html[data-look="glass"]:not(.phone) .a
 html[data-look="glass"]:not(.phone) .view { border-radius: var(--dk-r-panel); -webkit-backdrop-filter: var(--dk-blur); backdrop-filter: var(--dk-blur); }
 html[data-look="glass"]:not(.phone) .ks-new { background: var(--accent); color: var(--accent-ink) !important; box-shadow: var(--dk-key-shade); }
 html[data-look="block"]:not(.phone) {
-  --chrome: #f9f9ff; --canvas: #f3f3fa; --panel: #ffffff; --panel-2: #eceef5; --sunk: #e2e4ec;
+  --chrome: #dbdfea; --canvas: #f3f3fa; --panel: #ffffff; --panel-2: #e6e9f2; --sunk: #e2e4ec;
   --ink: #191c20; --ink-2: #33373d; --muted: #43474e; --faint: #74777f;
-  --hair: #dfe0e8; --hair-2: #e9eaf1;
+  --hair: #d8dbe6; --hair-2: #e4e7ef;
   --sheet-edge: transparent; --sheet-shadow: none;
   --accent: #415f91; --accent-soft: #d6e3ff; --accent-ink: #ffffff;
   --shadow-1: none; --r-card: 16px; --r-ctl: 20px;
 }
 html[data-look="block"][data-theme="dark"]:not(.phone) {
-  --chrome: #111318; --canvas: #1d2024; --panel: #282a2f; --panel-2: #33353a; --sunk: #191c20;
+  --chrome: #0c0e13; --canvas: #1d2024; --panel: #282a2f; --panel-2: #33353a; --sunk: #15181d;
   --ink: #e2e2e9; --ink-2: #c8cad3; --muted: #c4c6d0; --faint: #8e9099;
   --hair: #33363c; --hair-2: #2a2d32;
   --accent: #aac7ff; --accent-soft: #284777; --accent-ink: #0a305f;
@@ -470,9 +475,9 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-look-prev[data-look="paper"] i:nth-child(1) { background: transparent; border-bottom: 1px solid rgba(28, 26, 22, .18); border-radius: 0; }
 .dk-look-prev[data-look="paper"] i:nth-child(2) { background: #fbfbf9; border-radius: 4px; box-shadow: 0 0 0 1px rgba(28, 26, 22, .12); }
 .dk-look-prev[data-look="paper"] i:nth-child(3) { background: #161618; border-radius: 3px; }
-.dk-look-prev[data-look="block"] { background: #f9f9ff; }
-.dk-look-prev[data-look="block"] i:nth-child(1) { background: #e2e4ec; }
-.dk-look-prev[data-look="block"] i:nth-child(2) { background: #d6e3ff; border-radius: 10px; box-shadow: none; }
+.dk-look-prev[data-look="block"] { background: #dbdfea; }
+.dk-look-prev[data-look="block"] i:nth-child(1) { background: #f3f3fa; }
+.dk-look-prev[data-look="block"] i:nth-child(2) { background: #f3f3fa; border-radius: 10px; box-shadow: none; }
 .dk-look-prev[data-look="block"] i:nth-child(3) { background: #415f91; border-radius: 8px; }
 .ks-chip.dk-back { font-weight: 600; }
 
@@ -782,6 +787,12 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk-call.on { color: var(--dk-ink); border-color: transparent; background: var(--dk-panel); box-shadow: var(--dk-on-shade); }
 .dk-call b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--dk-faint); }
 .dk-call .dk-dot { width: 7px; height: 7px; box-shadow: none; }
+/* (blocks: these lie on the ground itself, not on a panel, and a hairline made for a panel is not seen there. A chip
+   not yet called up is drawn by an outline of its own; the nav of the intel pages is a block as the bar is, and what
+   is chosen in it is the blue, as in the bar) */
+:root[data-look="block"] .dk-call:not(.on) { border-color: color-mix(in srgb, var(--dk-mut) 22%, transparent); }
+:root[data-look="block"] .dk-intel { background: var(--dk-panel); }
+:root[data-look="block"] .dk-intel a.on { background: var(--dk-on); }
 .dk-surf { flex: 1; min-height: 0; display: flex; align-items: flex-start; gap: 16px; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 12px; scrollbar-width: thin; scrollbar-color: transparent transparent; scroll-snap-type: x proximity; }
 .dk-surf:hover { scrollbar-color: color-mix(in srgb, var(--dk-idle) 70%, transparent) transparent; }
 .dk-surf0 { flex: 1; display: grid; place-items: center; padding: 24px; font-size: 14px; color: var(--dk-faint); text-align: center; }

@@ -224,6 +224,8 @@ For example, to use a compatible API for summaries while keeping Claude for the 
 
 Replace the example endpoint and model. If using `key_env`, make that variable available to the user service; a variable exported only in an interactive shell may not reach launchd or systemd. Alternatively, save the key through Settings. Keys are stored separately in `secrets.json` beside the config; Sturnus creates this file with mode `600`. Legacy `summarizer.api` is used only when `models.summary` is absent. Use the model-role settings for new configurations.
 
+**The three looks** (`deck.look` in the browser's storage, `html[data-look]`: glass, paper, block) are sets of tones in `web/desk.css` for the desk's frame (`--dk-*`) and, beside them, for the session pages (`--chrome`, `--canvas`, `--panel`…). In the look of blocks nothing but the tone holds a layer apart (no shade, no line round a panel), so the steps are kept wide and a test holds them: lightness (L\*) of the ground 89, a panel, the bar and the line 96, a card on a panel 100 with a hairline of 87 (in the dark 4, 12, 17 and 23); the session pages' frame is that ground and their sheet that panel. What lies on the ground itself (the dock's chips, the nav of the intel pages) has rules of its own there, a panel's hairline not being seen on the ground.
+
 **Settings → Display** controls the browser's English/Chinese interface, theme, page colors (warm grey by default, cool grey, or a frame that stays dark), workspace marks, and pane titles. Interface language is saved in the browser; `work_lang` controls future model-generated content separately.
 
 ### Data sent to providers
