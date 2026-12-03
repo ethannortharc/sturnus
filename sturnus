@@ -1452,10 +1452,42 @@ def uuid4hex():
 SPEECH = re.compile(r'asr|whisper|transcri|parakeet|sensevoice|paraformer|stt', re.I)  # (a model id that turns speech into text)
 
 
+# An OpenAI-compatible service is given by an address, and people type it two ways: the API's own
+# ("https://api.openai.com/v1") or just the server's ("http://localhost:8000", as omlx shows it). The API is asked at the
+# address as typed first; when nothing is there (a plain 404, not one about the model) and the address names no version,
+# it is asked under /v1. What answered is remembered, so the next call goes straight there.
+VOICE_BASE = {}
+NOT_THERE = re.compile(r'40[45]: (?!.*model)', re.I | re.S)
+
+
+def voice_bases(v):
+    typed = (v.get('url') or 'https://api.openai.com/v1').rstrip('/')
+    both = [typed] if re.search(r'/v\d+$', typed) else [typed, typed + '/v1']
+    return typed, sorted(both, key=lambda b: b != VOICE_BASE.get(typed))
+
+
+def voice_ask(v, path, data=None, headers=None, timeout=90):
+    typed, bases = voice_bases(v)
+    for i, base in enumerate(bases):
+        try:
+            out = http_json(base + path, data, headers, timeout=timeout)
+            VOICE_BASE[typed] = base
+            return out
+        except RuntimeError as e:
+            if not NOT_THERE.match(str(e)):  # (it is there: it wants a key, another model, other audio; said as it said it)
+                VOICE_BASE[typed] = base
+                raise
+            if len(bases) == 1:
+                raise
+            if i + 1 == len(bases):
+                VOICE_BASE.pop(typed, None)
+                tried = tx('、', ', ').join(b + path for b in sorted(bases, key=len))
+                raise RuntimeError(tx(f'这个地址上没有这个接口（试过 {tried}）。地址通常是服务的地址加 /v1', f'Nothing answers there (tried {tried}). The address is usually the server\'s with /v1 after it'))
+
+
 def voice_models(v, key):
     """The speech-to-text models an OpenAI-compatible endpoint serves (all of them when none looks like one)."""
-    url = (v.get('url') or 'https://api.openai.com/v1').rstrip('/') + '/models'
-    ids = [m['id'] for m in http_json(url, headers={'Authorization': f'Bearer {key}'} if key else {}, timeout=10).get('data') or [] if m.get('id')]
+    ids = [m['id'] for m in voice_ask(v, '/models', headers={'Authorization': f'Bearer {key}'} if key else {}, timeout=10).get('data') or [] if m.get('id')]
     return [m for m in ids if SPEECH.search(m)] or ids
 
 
@@ -1467,8 +1499,7 @@ def transcribe(audio, ctype, v, key):
         raise RuntimeError(tx('还没填 API key', 'No API key yet'))
     if p == 'openai':
         body, ct = multipart([('model', model)] + ([('language', lang)] if lang else []), audio, ctype)
-        url = (v.get('url') or 'https://api.openai.com/v1').rstrip('/') + '/audio/transcriptions'
-        return http_json(url, body, {**({'Authorization': f'Bearer {key}'} if key else {}), 'Content-Type': ct}).get('text', '')
+        return voice_ask(v, '/audio/transcriptions', body, {**({'Authorization': f'Bearer {key}'} if key else {}), 'Content-Type': ct}).get('text', '')
     if p == 'elevenlabs':
         body, ct = multipart([('model_id', model)] + ([('language_code', lang)] if lang else []), audio, ctype)
         return http_json('https://api.elevenlabs.io/v1/speech-to-text', body, {'xi-api-key': key, 'Content-Type': ct}).get('text', '')
@@ -4208,7 +4239,9 @@ class Deck:
                         if ids and model not in ids:
                             return False, {'msg': tx(f'这个接口没有模型 {model}。它有下面这些，点一个换上，再测试：', f'This endpoint has no model {model}. It has the ones below: pick one, then test again:'), 'models': ids[:30]}
                     return False, tx(f'{voice_label(v)} 没调通：{e}', f'{voice_label(v)} did not work: {e}')[:300]
-                return True, tx(f'{voice_label(v)} 调通了（{time.time() - t:.1f} 秒）', f'{voice_label(v)} works ({time.time() - t:.1f} s)')
+                typed, bases = voice_bases(v) if v['provider'] == 'openai' and v['url'] else ('', [''])
+                at = tx(f'；接口在 {bases[0]}', f'; the API is at {bases[0]}') if bases[0] != typed else ''  # (found under /v1: said, so the person knows what was used)
+                return True, tx(f'{voice_label(v)} 调通了（{time.time() - t:.1f} 秒{at}）', f'{voice_label(v)} works ({time.time() - t:.1f} s{at})')
             self.cfg['voice'] = v
             save_config({'voice': v})
             if key is not None:

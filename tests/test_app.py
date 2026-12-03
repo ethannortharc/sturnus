@@ -5,6 +5,7 @@
 The pairing and view tests run on a temporary folder. The HTTP tests start one trial deck of this checkout on a spare
 port with its own config, cache, mailbox and an empty Claude registry; it is stopped by its PID."""
 import base64
+import http.server
 import importlib.machinery
 import importlib.util
 import json
@@ -1227,6 +1228,89 @@ class OwnSessions(unittest.TestCase):
             self.assertEqual(len(deck.notes), 2)
         finally:
             S.lasting = was
+
+
+class Voice(unittest.TestCase):
+    """Speech to text by an OpenAI-compatible service of one's own. The stand-in answers as omlx 0.4.5 was measured to:
+    its API under /v1, a plain 404 anywhere else, a key wanted, a 404 that names the models when the model is not one of its."""
+
+    def serve(self, root='/v1'):
+        seen = []
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def say(self, code, obj):
+                b = json.dumps(obj).encode()
+                self.send_response(code)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Content-Length', str(len(b)))
+                self.end_headers()
+                self.wfile.write(b)
+
+            def answer(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0))
+                seen.append(self.path)
+                if not self.path.startswith(root + '/') or self.path not in (root + '/models', root + '/audio/transcriptions'):
+                    return self.say(404, {'detail': 'Not Found'})
+                if self.headers.get('Authorization') != 'Bearer good':
+                    return self.say(401, {'error': {'message': 'API key required', 'type': 'authentication_error'}})
+                if self.path.endswith('/models'):
+                    return self.say(200, {'data': [{'id': 'Kokoro-82M-bf16'}, {'id': 'Qwen3-ASR-1.7B-bf16'}, {'id': 'whisper-large-v3-turbo'}]})
+                model = re.search(rb'name="model"\r\n\r\n([^\r]*)', body).group(1).decode()
+                if model != 'Qwen3-ASR-1.7B-bf16':
+                    return self.say(404, {'error': {'message': f"Model '{model}' not found. Available: Qwen3-ASR-1.7B-bf16"}})
+                self.say(200, {'text': 'heard ' + re.search(rb'filename="([^"]*)"', body).group(1).decode(), 'language': None})
+            do_GET = do_POST = answer
+
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        S.VOICE_BASE.clear()
+        return f'http://127.0.0.1:{srv.server_address[1]}', seen
+
+    def test_the_server_s_own_address_works_as_well_as_the_api_s(self):
+        at, seen = self.serve()
+        v = lambda url, model='Qwen3-ASR-1.7B-bf16': {'provider': 'openai', 'model': model, 'url': url, 'lang': ''}
+        # (the address as omlx shows it, with no /v1: found there, and the next call goes straight to it)
+        self.assertEqual((S.transcribe(b'RIFF....', 'audio/wav', v(at), 'good'), seen), ('heard voice.wav', ['/audio/transcriptions', '/v1/audio/transcriptions']))
+        self.assertEqual((S.transcribe(b'x', 'audio/webm;codecs=opus', v(at), 'good'), seen[2:]), ('heard voice.webm', ['/v1/audio/transcriptions']))
+        self.assertEqual((S.voice_models(v(at), 'good'), seen[3:]), (['Qwen3-ASR-1.7B-bf16', 'whisper-large-v3-turbo'], ['/v1/models']))
+        del seen[:]
+        # (the API's own address, with or without a slash at its end: asked once, as before)
+        self.assertEqual(([S.transcribe(b'x', 'audio/mp4', v(u), 'good') for u in (at + '/v1', at + '/v1/')], seen), (['heard voice.mp4'] * 2, ['/v1/audio/transcriptions'] * 2))
+        # (what the service says is said as it said it: a model it has not, a key it wants)
+        for model, key, want in (('whisper-1', 'good', "404: .*Model 'whisper-1' not found"), ('Qwen3-ASR-1.7B-bf16', 'wrong', '401: .*API key required')):
+            S.VOICE_BASE.clear()
+            with self.assertRaisesRegex(RuntimeError, want):
+                S.transcribe(b'x', 'audio/wav', v(at, model), key)
+        # (an address with nothing at it: both places that were asked are named, not a bare "Not Found")
+        S.VOICE_BASE.clear()
+        with self.assertRaises(RuntimeError) as e:
+            S.transcribe(b'x', 'audio/wav', v(at + '/nowhere'), 'good')
+        self.assertEqual((f'{at}/nowhere/audio/transcriptions' in str(e.exception), f'{at}/nowhere/v1/audio/transcriptions' in str(e.exception), S.VOICE_BASE), (True, True, {}))
+        with self.assertRaisesRegex(RuntimeError, '^404: .*Not Found'):  # (an address that names its version is asked there only)
+            S.transcribe(b'x', 'audio/wav', v(at + '/v2'), 'good')
+
+    def test_a_service_at_the_address_itself_is_not_asked_elsewhere_and_one_that_moved_is_found_again(self):
+        at, seen = self.serve(root='')
+        v = {'provider': 'openai', 'model': 'Qwen3-ASR-1.7B-bf16', 'url': at, 'lang': 'zh'}
+        self.assertEqual((S.transcribe(b'x', 'audio/ogg', v, 'good'), seen), ('heard voice.ogg', ['/audio/transcriptions']))
+        S.VOICE_BASE[at] = at + '/v1'  # (remembered from before, and no longer so)
+        self.assertEqual((S.transcribe(b'x', 'audio/ogg', v, 'good'), seen[1:], S.VOICE_BASE[at]), ('heard voice.ogg', ['/v1/audio/transcriptions', '/audio/transcriptions'], at))
+
+    def test_the_test_in_settings_says_where_the_api_was_found(self):
+        at, seen = self.serve()
+        d = types.SimpleNamespace(cfg={'voice': {'on': True, 'provider': 'openai', 'model': 'Qwen3-ASR-1.7B-bf16', 'url': at, 'lang': ''}})
+        body = lambda **kw: dict({'provider': 'openai', 'model': 'Qwen3-ASR-1.7B-bf16', 'url': at, 'on': True, 'key': 'good'}, **kw)
+        ok, msg = S.Deck.act(d, 'voice_test', body())
+        self.assertEqual((ok, f'接口在 {at}/v1' in msg, '调通了' in msg), (True, True, True), msg)
+        ok, msg = S.Deck.act(d, 'voice_test', body(url=at + '/v1'))
+        self.assertEqual((ok, '接口在' in msg), (True, False), msg)
+        ok, msg = S.Deck.act(d, 'voice_test', body(model='whisper-1'))  # (a model it has not: the ones it has, though the address had no /v1)
+        self.assertEqual((ok, msg['models']), (False, ['Qwen3-ASR-1.7B-bf16', 'whisper-large-v3-turbo']))
+        self.assertEqual(d.cfg['voice']['url'], at)  # (a test keeps nothing: the address stays as the person typed it)
 
 
 class Models(unittest.TestCase):

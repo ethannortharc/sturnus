@@ -174,7 +174,7 @@ The reports of days, weeks, months and years are kept in the lasting record besi
 - `work_lang`: `"zh"` (default) or `"en"` for generated summaries, reports, assistant replies, and drafts;
 - `models.summary`, `models.assist` and `models.report`: separate model configurations for background summaries, interactive assistance, and the reports of days, weeks, months and years (without one of its own, `report` is the assistant's when you chose one, else Claude Sonnet);
 - `review`: `on` (false: reports are written only when opened), `look` (false: no look outside for a week), `per_day` (how many reports are written unasked in a day and a night at most: 60), `flows` (what the look outside looks for: a list of `{id, name, ask, on}` in place of the usual four);
-- `voice`: optional speech-to-text provider settings.
+- `voice`: optional speech-to-text provider settings. For an OpenAI-compatible service (`provider: openai`), `url` is the API's address (`https://api.openai.com/v1`, or `http://localhost:8000/v1` for omlx on this machine). The server's own address without a version (`http://localhost:8000`) works too: when nothing answers at the address as typed, the API is asked under `/v1`, what answered is remembered while the service runs, and the test in Settings says where it was found. Recordings are sent as the browser makes them (WebM/Opus, MP4, Ogg or WAV).
 
 The easiest way to configure models is **Settings → Assistant & models**. Each role supports `claude`, `codex`, `pi`, or an OpenAI-compatible `api`. Defaults are Claude Haiku for summaries and Claude Sonnet for the assistant and the reports, using the installed CLI and its authentication.
 
