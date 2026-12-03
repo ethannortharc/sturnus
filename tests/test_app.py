@@ -13,6 +13,7 @@ import os
 import re
 import shutil
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -21,6 +22,7 @@ import threading
 import time
 import types
 import unittest
+import unittest.mock
 import urllib.error
 import urllib.request
 
@@ -1222,6 +1224,70 @@ class OverHttp(unittest.TestCase):
         with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/login.html', timeout=20) as r:  # (the deck is never shown inside a frame, its own included)
             self.assertEqual((r.headers['X-Frame-Options'], r.headers['Content-Security-Policy']), ('DENY', "frame-ancestors 'none'"))
         self.assertEqual((self.call('/api/web?url=javascript:alert(1)', key=key), self.call('/api/web?url=http://127.0.0.1:1/')[0]), ((200, {'ok': False, 'why': 'address'}), 401))  # (whether an address can be shown inside: asked only by one signed in)
+        # (a page of this machine, for a browser that cannot reach it by its own address: asked for by an address the deck does not listen under, nothing is begun)
+        down = self.call('/api/web?url=http://127.0.0.1:1/', key=key)[1]
+        self.assertEqual(((down['ok'], down['why'], down['relay']), [self.call('/api/matter', {'do': 'relay', **b}, key=key)[1]['ok'] for b in ({'url': 'http://127.0.0.1:1/'}, {'url': 'http://127.0.0.1:1/', 'from': 'https://elsewhere.example'}, {'url': 7}, {})]),
+                         ((False, 'down', 'no'), [False] * 4))
+        # (… and by one it does: passed on by one port more, to the one signed in to this deck in that browser and to nobody else; then no longer)
+        class Page(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                data = json.dumps({'path': self.path, 'cookie': self.headers.get('Cookie') or '', 'host': self.headers.get('Host')}).encode()
+                self.send_response(200), self.send_header('Content-Type', 'application/json'), self.send_header('Content-Length', str(len(data))), self.end_headers()
+                self.wfile.write(data)
+        page = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Page)
+        threading.Thread(target=page.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (page.shutdown(), page.server_close()))
+        local, me = f'http://127.0.0.1:{page.server_address[1]}/app?x=1', f'http://127.0.0.1:{self.port}'
+        with open(f'{self.dir}/conf/access.json') as f:
+            token = json.load(f)['token']  # (this test deck's own)
+        req = urllib.request.Request(f'{me}/api/login', json.dumps({'token': token}).encode(), {'Content-Type': 'application/json', 'X-Deck': '1'})
+        with urllib.request.urlopen(req, timeout=10) as r:
+            sid = re.search(r'deck=([^;]+)', r.headers.get('Set-Cookie')).group(1)
+        # (the deck's own API and its terminal are asked from the deck's own page and no other: a browser sends the sign-in with what any page of this machine's name asks, by whatever port that page is, and says where the asking comes from)
+        def api(path, headers, body=None):
+            req = urllib.request.Request(f'{me}{path}', json.dumps(body).encode() if body is not None else None, {'Content-Type': 'application/json', **headers})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        mine, elsewhere = {'Cookie': f'deck={sid}'}, f'http://127.0.0.1:{page.server_address[1]}'
+        self.assertEqual([api('/api/desk', {**mine, **h}) for h in ({}, {'Origin': me}, {'Origin': f'HTTP://127.0.0.1:{self.port}'}, {'Origin': elsewhere}, {'Origin': f'http://localhost:{self.port}'}, {'Origin': 'null'}, {'Origin': 'https://evil.example'}, {'Origin': ''},
+                                                                 {'Origin': 'http://[::1'})], [200, 200, 200] + [403] * 6)
+        self.assertEqual([api('/api/matter', {**mine, 'X-Deck': '1', **h}, {'do': 'idea', 'text': ''}) for h in ({'Origin': me}, {'Origin': elsewhere})], [200, 403])
+        # (a sign-in that does not hold, put before the one that does by another page of this name: passed over, not taken for "not signed in")
+        self.assertEqual([api('/api/desk', {'Cookie': c}) for c in (f'deck=bogus; deck={sid}', f'deck=a; deck=b; deck={sid}; x=1', 'deck=bogus', f'notdeck={sid}', '; '.join(['deck=x'] * 9 + [f'deck={sid}']))], [200, 200, 401, 401, 401])
+        def term(origin):
+            c = socket.create_connection(('127.0.0.1', self.port), timeout=10)
+            c.sendall((f'GET /api/term?group=0 HTTP/1.1\r\nHost: 127.0.0.1:{self.port}\r\nCookie: deck={sid}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n'
+                       + (f'Origin: {origin}\r\n' if origin is not None else '') + '\r\n').encode())
+            head = c.recv(4096).split(b'\r\n')[0]
+            c.close()
+            return int(head.split(b' ')[1])
+        self.assertEqual([term(o) for o in (me, elsewhere, f'http://127.0.0.1:{self.port + 1}', 'null', None)], [404, 403, 403, 403, 403])  # (its own page: let in, to find no such terminal here; any other, or one that does not say: not let in)
+        self.assertEqual(self.call(f'/api/web?url={urllib.parse.quote(local, safe="")}&from={urllib.parse.quote(me, safe="")}', key=key)[1], {'ok': True, 'why': '', 'status': 200, 'relay': 'can'})
+        st, j = self.call('/api/matter', {'do': 'relay', 'url': local, 'from': me}, key=key)
+        through = j.get('through') or ''
+        self.assertEqual((j['ok'], j['mine'], bool(re.fullmatch(r'http://127\.0\.0\.1:\d{5}/app\?x=1', through)), self.call(f'/api/web?url={urllib.parse.quote(local, safe="")}&from={urllib.parse.quote(me, safe="")}', key=key)[1].get('through')), (True, True, True, through))
+        def get(cookie):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(through, headers={'Cookie': cookie} if cookie else {}), timeout=10) as r:
+                    return r.status, json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                return e.code, None
+            except OSError:
+                return 0, None
+        self.assertEqual((get(f'deck={sid}; app=1'), get(f'deck=shadow; deck={sid}; app=1'), get('')[0], get('deck=nobody')[0], get(f'deck={key}')[0]),
+                         ((200, {'path': '/app?x=1', 'cookie': 'app=1', 'host': f'127.0.0.1:{page.server_address[1]}'}), (200, {'path': '/app?x=1', 'cookie': 'app=1', 'host': f'127.0.0.1:{page.server_address[1]}'}), 401, 401, 401))
+        self.assertEqual(self.call('/api/matter', {'do': 'relay', 'url': local, 'on': False, 'from': me}, key=key)[1]['ok'], True)
+        for _ in range(40):
+            if get(f'deck={sid}')[0] == 0:
+                break
+            time.sleep(.1)
+        self.assertEqual((get(f'deck={sid}')[0], self.call(f'/api/web?url={urllib.parse.quote(local, safe="")}&from={urllib.parse.quote(me, safe="")}', key=key)[1].get('relay')), (0, 'can'))
         # (a request another page made, of this site (another port of this machine, as a page shown in a card is) or of another: not the deck's own page asking, whatever sign-in the browser sends with it)
         self.assertEqual([self.call('/api/desk', key=key, site=x)[0] for x in ('same-origin', 'none', 'same-site', 'cross-site')] + [self.call('/api/matter', {'do': 'ask', 'text': 'x'}, key=key, site='same-site')[0], self.call('/api/web?url=http://127.0.0.1:1/', key=key, site='same-site')[0]],
                          [200, 200, 403, 403, 403, 403])
@@ -1647,6 +1713,526 @@ class Voice(unittest.TestCase):
         ok, msg = S.Deck.act(d, 'voice_test', body(model='whisper-1'))  # (a model it has not: the ones it has, though the address had no /v1)
         self.assertEqual((ok, msg['models']), (False, ['Qwen3-ASR-1.7B-bf16', 'whisper-large-v3-turbo']))
         self.assertEqual(d.cfg['voice']['url'], at)  # (a test keeps nothing: the address stays as the person typed it)
+
+
+class Relay(unittest.TestCase):
+    """A page of this machine or its network passed on by the deck to a browser on another device. Tailscale is a
+    stand-in here: what would be asked of it is written down, and nothing of it is run. Everything else is real, on
+    this machine's own loopback."""
+
+    HOST = 'box.example-net.ts.net'
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(prefix='sturnus-relay-')
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.old = (S.run, S.tailscale, S.tailnet_self, S.RELAYS, S.DRY, dict(S._serve), S._tailnet.get('ips'), S.THROUGH_WAIT, getattr(S, 'ACCESS_', None))
+        self.asked, self.refuse, self.dumb = [], '', False
+        # (as Tailscale says it: three ways the person set up themselves, and a forward that is no page)
+        self.cfg = {'TCP': {'3080': {'HTTPS': True}, '443': {'HTTPS': True}, '5197': {'TCPForward': '127.0.0.1:5197'}, '7443': {'HTTPS': True}},
+                    'Web': {f'{self.HOST}:3080': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:3080'}}}, f'{self.HOST}:443': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:8000'}}},
+                            f'{self.HOST}:7443': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:7788'}}}}}
+
+        def run(argv, timeout=10, **kw):
+            self.assertEqual(argv[:2], ['ts', 'serve'])
+            if argv[2:] == ['status', '--json']:
+                return subprocess.CompletedProcess(argv, 1, '', 'no answer') if self.dumb else subprocess.CompletedProcess(argv, 0, json.dumps(self.cfg), '')
+            self.asked.append(argv[2:])
+            if self.refuse:
+                return subprocess.CompletedProcess(argv, 1, '', self.refuse)
+            q = argv[-2].split('=')[1]
+            if argv[-1] == 'off':
+                self.cfg['TCP'].pop(q, None), self.cfg['Web'].pop(f'{self.HOST}:{q}', None)
+            else:
+                self.cfg['TCP'][q] = {'HTTPS': True}
+                self.cfg['Web'][f'{self.HOST}:{q}'] = {'Handlers': {'/': {'Proxy': argv[-1]}}}
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        S.run, S.tailscale, S.tailnet_self, S.RELAYS, S.DRY = run, (lambda: ['ts']), (lambda: (self.HOST, 'me@example.invalid')), f'{self.dir}/relays.json', False
+        S._serve.update(at=0, cfg=None), S._near.clear()
+        S._tailnet['ips'] = []
+        S.ACCESS_ = types.SimpleNamespace(check=lambda sid: sid == 'good')
+
+    def tearDown(self):
+        S.run, S.tailscale, S.tailnet_self, S.RELAYS, S.DRY, serve, S._tailnet['ips'], S.THROUGH_WAIT, S.ACCESS_ = self.old
+        S._serve.clear(), S._serve.update(serve), S._near.clear()
+
+    def deck(self, **cfg):
+        d = types.SimpleNamespace(cfg={'port': 7788, 'tailnet': True, **cfg}, relay_lock=threading.RLock(), throughs={})
+        for name in ('web_way', 'web_relay', 'through_keep', 'through_open', 'through_close', 'origin_of', 'is_deck', 'ports_taken'):
+            setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
+        self.addCleanup(lambda: [d.through_close(k) for k in list(d.throughs)])
+        return d
+
+    def test_which_pages_are_of_here_and_what_tailscale_hands_on_is_read_as_it_says_it(self):
+        ways, used = S.serve_ways(self.cfg)
+        self.assertEqual((ways, used), ({3080: 3080, 8000: 443, 7788: 7443}, {3080, 443, 5197, 7443}))
+        # (only the whole of a plain http service on the loopback, over https, is a way to it; whatever else is said is no way, and breaks nothing)
+        odd = {'TCP': {'1': {'HTTPS': True}, '2': {'HTTPS': True}, '3': {}, '4': {'HTTPS': True}, '5': {'HTTPS': True}, 'x': {'HTTPS': True}, '6': 7, '٣': {'HTTPS': True}},
+               'Web': {'h:1': {'Handlers': {'/api': {'Proxy': 'http://127.0.0.1:1001'}}}, 'h:2': {'Handlers': {'/': {'Proxy': 'https+insecure://127.0.0.1:1002'}}}, 'h:3': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:1003'}}},
+                       'h:4': {'Handlers': {'/': {'Proxy': 'http://10.0.0.5:1004'}}}, 'h:5': {'Handlers': {'/': {'Proxy': 'http://localhost:1005/'}}}, 'h:x': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:1006'}}}, 'h:6': 'no', 'none': None, 'h:7': {'Handlers': ['/']},
+                       'h:٣': {'Handlers': {'/': {'Proxy': 'http://127.0.0.1:1007'}}}}}
+        self.assertEqual(S.serve_ways(odd), ({1005: 5}, {1, 2, 3, 4, 5, 6}))
+        self.assertEqual([S.serve_ways(x) for x in ({}, None, {'TCP': 7, 'Web': []}, {'Web': {'h:9': {'Handlers': {'/': {'Proxy': 'http://[::1]:9000'}}}}, 'TCP': {'9': {'HTTPS': True}}})], [({}, set()), ({}, set()), ({}, set()), ({9000: 9}, {9})])
+        # (Tailscale not there, not answering, or answering what is no answer: nothing is known, which is not "nothing is handed on")
+        self.assertEqual(S.serve_config(True), self.cfg)
+        self.dumb = True
+        self.assertIsNone(S.serve_config(True))
+        self.dumb, S.tailscale = False, (lambda: None)
+        self.assertIsNone(S.serve_config(True))
+        # (a page of here: http or https, of this machine's loopback or of the network it stands in; what is out on the web is not)
+        self.assertEqual([S.way_to(u) for u in ('http://127.0.0.1:8790/x?y=1', 'http://localhost:3000', 'http://LOCALHOST/', 'https://127.0.0.1:8443/', 'http://[::1]:5173/', 'https://app.localhost/', 'http://192.168.1.5:3000/', 'https://10.2.3.4/', 'http://100.64.3.2:8790/',
+                                               'http://169.254.7.7/', 'http://[fd00::7]:81/')],
+                         [('http', '127.0.0.1', 8790), ('http', 'localhost', 3000), ('http', 'localhost', 80), ('https', '127.0.0.1', 8443), ('http', '[::1]', 5173), ('https', 'app.localhost', 443), ('http', '192.168.1.5', 3000), ('https', '10.2.3.4', 443),
+                          ('http', '100.64.3.2', 8790), ('http', '169.254.7.7', 80), ('http', '[fd00::7]', 81)])
+        self.assertEqual([S.way_to(u) for u in ('http://8.8.8.8/', 'https://[2001:4860:4860::8888]/', 'http://[::ffff:8.8.8.8]/', 'http://u:p@127.0.0.1:1/', 'ftp://127.0.0.1/', 'javascript:alert(1)', 'http://2130706433/', 'http://127.1/', 'http://0x7f.1/', '', None, 7)], [None] * 12)
+        # (a name: where it is at is looked up, and it is of here only when all of that is)
+        looked = []
+        at = {'nas.home.example': ['192.168.1.9'], 'both.example': ['192.168.1.9', '93.184.216.34'], 'www.example.com': ['93.184.216.34'], 'six.home.example': ['fd00::9']}
+        def lookup(host, port, **kw):
+            looked.append(host)
+            if host not in at:
+                raise socket.gaierror('no such name')
+            return [(socket.AF_INET6 if ':' in a else socket.AF_INET, socket.SOCK_STREAM, 6, '', (a, port)) for a in at[host]]
+        with unittest.mock.patch.object(S.socket, 'getaddrinfo', lookup):
+            self.assertEqual([S.way_to(f'http://{h}:8080/') for h in ('nas.home.example', 'both.example', 'www.example.com', 'six.home.example', 'nowhere.example', 'nas.home.example')],
+                             [('http', 'nas.home.example', 8080), None, None, ('http', 'six.home.example', 8080), None, ('http', 'nas.home.example', 8080)])
+            self.assertEqual((looked.count('nas.home.example'), S.near_addrs('both.example', 80), S.near_addrs('nas.home.example', 80), S.near_addrs('localhost', 80), S.near_addrs('8.8.8.8', 80), S.near_addrs('[::1]', 80)),
+                             (1, [], [(socket.AF_INET, '192.168.1.9')], [(socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')], [], [(socket.AF_INET6, '::1')]))
+        # (what was kept of the pages passed on is anybody's to write who runs as this user: only what is such a page, by a port that can be one, a dozen at most)
+        good = {'http://127.0.0.1:8790': {'q': 28790, 'front': 8790, 'made': 5.0}, 'https://nas.home.example:8443': {'q': 28443, 'front': 0, 'made': 6}}
+        bad = {'ftp://127.0.0.1:21': {'q': 20021}, 'http://127.0.0.1': {'q': 20080}, 'http://127.0.0.1:99999': {'q': 29999}, 'http://127.0.0.1:0': {'q': 20000}, 'http://127.0.0.1:81': {'q': 81}, 'http://127.0.0.1:82': {'q': '20082'}, 'http://127.0.0.1:83': {'q': True},
+               'http://127.0.0.1:84': 'x', 'http://127.0.0.1:٣': {'q': 20003}, 'http://EVIL host:85': {'q': 20085}, 'http://127.0.0.1:86': {'q': 20086, 'front': -1}, 'http://127.0.0.1:87/x': {'q': 20087}, '8790': {'q': 28790}}
+        with open(S.RELAYS, 'w') as f:
+            json.dump({**bad, **good}, f)
+        self.assertEqual(S.relays_read(), {'http://127.0.0.1:8790': {'q': 28790, 'front': 8790, 'made': 5.0, 'to': ('http', '127.0.0.1', 8790)}, 'https://nas.home.example:8443': {'q': 28443, 'front': 0, 'made': 6, 'to': ('https', 'nas.home.example', 8443)}})
+        with open(S.RELAYS, 'w') as f:
+            json.dump({f'http://127.0.0.1:{3000 + i}': {'q': 23000 + i} for i in range(40)}, f)
+        self.assertEqual(len(S.relays_read()), S.RELAYS_MAX)
+        for junk in ('[1, 2]', '"x"', 'not json', '[' * 100000, json.dumps({'http://127.0.0.1:1': {'q': 20001}, 'pad': 'x' * 70000})):
+            with open(S.RELAYS, 'w') as f:
+                f.write(junk)
+            self.assertEqual(S.relays_read(), {}, junk[:20])
+        os.remove(S.RELAYS)
+        self.assertEqual(S.relays_read(), {})
+
+    def test_a_page_is_passed_on_by_the_deck_itself_and_tailscale_is_asked_only_for_https(self):
+        d, box, name, key = self.deck(), 'http://box:7788', f'https://{self.HOST}:7443', 'http://127.0.0.1:8790'
+        way, relay = d.web_way, d.web_relay
+        S._tailnet['ips'] = ['127.0.0.1']  # (the tailnet address, for the test: one this machine can listen on)
+        # (no page of here, or the deck itself: nothing to say, whoever asks)
+        self.assertEqual([way(u, box) for u in ('https://example.com/', 'http://8.8.8.8:3000/', 'http://127.0.0.1:7788/', f'https://{self.HOST}:7443/x', 'nonsense', '')], [{}] * 6)
+        S._tailnet['name'] = self.HOST
+        self.addCleanup(S._tailnet.pop, 'name', None)
+        self.assertEqual([d.is_deck(u) for u in (f'https://{self.HOST}:7443/', f'https://{self.HOST}/', 'http://box:7788/', 'http://127.0.0.9:7788/', 'http://localhost:7443/', 'http://127.0.0.1:8790/', 'http://192.168.1.5:7788/', f'https://{self.HOST}:8790/')], [True] * 5 + [False] * 3)
+        # (reached by a name the deck listens under, by plain http: it can be passed on. By https, a way the person set up themselves straight to a page of the loopback is used as it is)
+        self.assertEqual((way('http://127.0.0.1:8790/', box), way('https://192.168.1.5:8443/', box), way('http://127.0.0.1:3080/a/b?c=1#d', name), way('http://127.0.0.1:8790/', name), way('http://192.168.1.5:3080/', name)),
+                         ({'relay': 'can'}, {'relay': 'can'}, {'through': f'https://{self.HOST}:3080/a/b?c=1#d', 'mine': False}, {'relay': 'can'}, {'relay': 'can'}))
+        # (the deck's address as the browser has it is taken only as what it is: by a name the deck is reached by, and nothing more to it)
+        self.assertEqual([way('http://127.0.0.1:8790/', o) for o in ('http://elsewhere.example:7788', 'https://elsewhere.example', 'https://box:7443', f'https://{self.HOST}.:7443', f'https://x@{self.HOST}:7443', f'https://{self.HOST}:bad', f'https://{self.HOST}:7443/path',
+                                                                    f'https://{self.HOST}:7443/?q=1', 'ftp://127.0.0.1', 'http://[::1]:7788', 'http://100.64.0.9:7788', '', 'nonsense', 'http://[::1', None, 7)] + [relay('http://127.0.0.1:8790/', True, 'https://elsewhere.example')[0], d.throughs, self.asked],
+                         [{'relay': 'no'}] * 16 + [False, {}, []])
+        self.assertEqual([way('http://127.0.0.1:8790/', o) for o in (f'HTTPS://{self.HOST.upper()}:7443', 'HTTP://BOX:7788', f'http://{self.HOST}:7788', 'http://127.0.0.1:7788', 'http://localhost:7788')], [{'relay': 'can'}] * 5)
+        # (passed on: one port more of the deck's own, listened on; nothing is asked of Tailscale for a browser that came by http)
+        ok, r = relay('http://127.0.0.1:8790/console?x=1', True, box)
+        q = d.throughs[key]['q']
+        self.assertEqual((ok, r, q >= 20000, q % 10000, list(d.throughs[key]['servers']), self.asked, S.relays_read()[key]['q']), (True, {'msg': '', 'through': f'http://box:{q}/console?x=1', 'mine': True}, True, 8790, ['127.0.0.1'], [], q))
+        self.assertEqual((relay('http://127.0.0.1:8790/other', True, box)[1]['through'], len(d.throughs), way('http://127.0.0.1:8790/', 'http://127.0.0.1:7788')), (f'http://box:{q}/other', 1, {'through': f'http://127.0.0.1:{q}/', 'mine': True}))
+        with socket.create_connection(('127.0.0.1', q), timeout=2):  # (it listens)
+            pass
+        # (the same port by another name of the machine is another page: `localhost` may be where 127.0.0.1 is not)
+        self.assertEqual((relay('http://localhost:8790/', True, box)[0], sorted(d.throughs), d.throughs['http://localhost:8790']['q'] != q), (True, ['http://127.0.0.1:8790', 'http://localhost:8790'], True))
+        d.through_close('http://localhost:8790')
+        # (where the deck could not listen on the address the browser came by, it says so, and gives no address that leads nowhere)
+        S._tailnet['ips'] = ['127.0.0.1', '100.64.0.9']
+        self.assertEqual((way('http://127.0.0.1:8790/', 'http://100.64.0.9:7788'), relay('http://127.0.0.1:8790/', True, 'http://100.64.0.9:7788')[0], key in d.throughs, relay('http://127.0.0.1:4100/', True, 'http://100.64.0.9:7788')[0], 'http://127.0.0.1:4100' in d.throughs),
+                         ({'relay': 'can'}, False, True, False, False))
+        S._tailnet['ips'] = ['127.0.0.1']
+        # (the same page for a browser that came by https: Tailscale is asked to stand in front of that one port, by the page's own number where it is free)
+        self.assertEqual(way('http://127.0.0.1:8790/', name), {'relay': 'can'})
+        ok, r = relay('http://127.0.0.1:8790/console', True, f'HTTPS://{self.HOST.upper()}:7443')
+        self.assertEqual((ok, r, self.asked, d.throughs[key]['front'], S.relays_read()[key]['front']), (True, {'msg': '', 'through': f'https://{self.HOST}:8790/console', 'mine': True}, [['--bg', '--https=8790', f'http://127.0.0.1:{q}']], 8790, 8790))
+        self.assertEqual((relay('http://127.0.0.1:8790/', True, name)[0], len(self.asked), way('http://127.0.0.1:8790/', box)['through']), (True, 1, f'http://box:{q}/'))  # (there already: nothing asked again; and still there by http)
+        # (a page whose own number Tailscale has in use, or a small one: another number in front. A page of the network, by https: the same)
+        self.cfg['TCP']['22090'] = {'TCPForward': '127.0.0.1:1'}
+        self.assertEqual([relay(u, True, name)[1]['through'] for u in ('http://localhost:22090/', 'http://127.0.0.1:80/', 'https://192.168.1.5:8443/admin')], [f'https://{self.HOST}:52090/', f'https://{self.HOST}:50080/', f'https://{self.HOST}:8443/admin'])
+        self.assertEqual([a[-1] for a in self.asked[1:]], [f"http://127.0.0.1:{d.throughs[k]['q']}" for k in ('http://localhost:22090', 'http://127.0.0.1:80', 'https://192.168.1.5:8443')])
+        # (… and never a number that is the deck's own, or one a page is passed on by: a page elsewhere may well have the deck's)
+        other = d.throughs['http://127.0.0.1:80']['q']
+        self.assertEqual([relay(u, True, name)[1]['through'] for u in ('http://192.168.1.5:7788/', 'http://192.168.1.5:7443/', f'http://192.168.1.6:{other}/')], [f'https://{self.HOST}:57788/', f'https://{self.HOST}:57443/', f'https://{self.HOST}:{40000 + other % 10000}/'])  # (the last: its own number is a page's passing-on port, and the next is that page's front)
+        for u in ('http://192.168.1.5:7788/', 'http://192.168.1.5:7443/', f'http://192.168.1.6:{other}/', 'https://192.168.1.5:8443/'):
+            self.assertEqual(relay(u, False, name), (True, ''))
+        # (two at once ask for the same page: one front, not two)
+        del self.asked[:]
+        got = []
+        ts = [threading.Thread(target=lambda: got.append(relay('http://127.0.0.1:8723/', True, name))) for _ in range(2)]
+        [t.start() for t in ts], [t.join(10) for t in ts]
+        self.assertEqual(([g[0] for g in got], len({g[1]['through'] for g in got}), self.asked), ([True, True], 1, [['--bg', '--https=8723', f"http://127.0.0.1:{d.throughs['http://127.0.0.1:8723']['q']}"]]))
+        # (Tailscale says no: said as it says it, with what to do about it; what was begun for it is undone)
+        self.refuse = 'Access denied: serve config denied'
+        ok, why = relay('http://127.0.0.1:4000/', True, name)
+        self.assertEqual((ok, 'denied' in why, '--operator' in why, 'http://127.0.0.1:4000' in d.throughs, 'http://127.0.0.1:4000' in S.relays_read()), (False, True, True, False, False))
+        self.refuse = ''
+        # (Tailscale cannot be asked what it hands on: nothing of its is taken for free, and nothing is asked of it)
+        del self.asked[:]
+        self.dumb = True
+        self.assertEqual((relay('http://127.0.0.1:5197/', True, name)[0], self.asked, 'http://127.0.0.1:5197' in d.throughs), (False, [], False))
+        # (… and nothing is said to be stopped that may still be there)
+        self.assertEqual((relay('http://127.0.0.1:8790/', False, name)[0], key in d.throughs, d.throughs[key]['front']), (False, True, 8790))
+        self.dumb, self.refuse = False, 'cannot'
+        self.assertEqual((relay('http://127.0.0.1:8790/', False, name)[0], key in d.throughs, self.asked), (False, True, [['--https=8790', 'off']]))
+        self.refuse = ''
+        # (no longer passed on: the deck stops listening, and takes away what it asked of Tailscale; what the person set up, or made their own since, is theirs)
+        del self.asked[:]
+        self.cfg['Web'][f'{self.HOST}:50080']['Handlers']['/']['Proxy'] = 'http://127.0.0.1:9999'  # (the person pointed this one elsewhere)
+        self.assertEqual((relay('http://127.0.0.1:8790/', False, name), relay('http://127.0.0.1:80/', False, name), relay('http://127.0.0.1:3080/', False, name), relay('http://127.0.0.1:9999/', False, box), self.asked, key in d.throughs, 'http://127.0.0.1:80' in d.throughs,
+                          '50080' in self.cfg['TCP'], way('http://127.0.0.1:3080/', name)['mine']), ((True, ''), (True, ''), (True, ''), (True, ''), [['--https=8790', 'off']], False, False, True, False))
+        for _ in range(50):
+            try:
+                socket.create_connection(('127.0.0.1', q), timeout=.2).close()
+                time.sleep(.05)
+            except OSError:
+                break
+        else:
+            self.fail('it still listens')
+        # (it cannot be kept: passed on all the same while the deck runs, and stopped all the same)
+        with unittest.mock.patch.object(S, 'relays_write', side_effect=OSError('disk')):
+            self.assertEqual((relay('http://127.0.0.1:4200/', True, box)[0], relay('http://127.0.0.1:4200/', False, box), 'http://127.0.0.1:4200' in d.throughs), (True, (True, ''), False))
+        # (a dozen at most: one more, and the one longest unused makes way, with what Tailscale stood in front of it; when Tailscale cannot be asked to take that away, nothing makes way)
+        for i in range(S.RELAYS_MAX - len(d.throughs)):
+            self.assertTrue(relay(f'http://127.0.0.1:{5000 + i}/', True, box)[0])
+        for i, t in enumerate(d.throughs.values()):
+            t['at'] = 1000 + i
+        fronted = [k for k, t in d.throughs.items() if t['front']]
+        d.throughs[fronted[0]]['at'] = 1  # (the longest unused: one with a front)
+        del self.asked[:]
+        self.dumb = True
+        self.assertEqual((relay('http://127.0.0.1:6000/', True, box)[0], len(d.throughs), fronted[0] in d.throughs, self.asked), (False, S.RELAYS_MAX, True, []))
+        self.dumb = False
+        gone = d.throughs[fronted[0]]['front']
+        self.assertEqual((relay('http://127.0.0.1:6000/', True, box)[0], len(d.throughs), fronted[0] in d.throughs, 'http://127.0.0.1:6000' in d.throughs, self.asked), (True, S.RELAYS_MAX, False, True, [[f'--https={gone}', 'off']]))
+        # (kept: a deck started again passes the same pages on by the same ports; the deck removed: what it asked of Tailscale is taken away, none of the person's)
+        self.assertEqual({k: v['q'] for k, v in S.relays_read().items()}, {k: v['q'] for k, v in d.throughs.items()})
+        fronts = sorted(v['front'] for v in d.throughs.values() if v['front'])
+        del self.asked[:]
+        S.relays_off()
+        self.assertEqual((sorted(int(a[0].split('=')[1]) for a in self.asked), all(a[1] == 'off' for a in self.asked), S.relays_read(), sorted(self.cfg['TCP'])), (fronts, True, {}, ['22090', '3080', '443', '50080', '5197', '7443']))
+        # (a port another program has by now is not taken from under it, by whatever name of the machine it listens)
+        theirs = socket.socket()
+        theirs.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        theirs.bind(('0.0.0.0', 0)), theirs.listen(4)
+        self.addCleanup(theirs.close)
+        late = self.deck()
+        late.throughs = {'http://127.0.0.1:8790': {'q': theirs.getsockname()[1], 'to': ('http', '127.0.0.1', 8790), 'front': 0, 'made': 1, 'at': 1, 'servers': {}, 'slots': threading.BoundedSemaphore(2), 'live': set()}}
+        late.through_keep()
+        self.assertEqual((late.throughs['http://127.0.0.1:8790']['servers'], late.web_way('http://127.0.0.1:8790/', 'http://127.0.0.1:7788')), ({}, {'relay': 'can'}))
+
+    def test_what_is_under_way_ends_with_the_passing_on(self):
+        port, got, go = self.page()
+        self.addCleanup(go.set)
+        d, me, url = self.deck(), 'http://127.0.0.1:7788', f'http://127.0.0.1:{port}/stream'
+        ok, r = d.web_relay(url, True, me)
+        key = f'http://127.0.0.1:{port}'
+        q = d.throughs[key]['q']
+        d.throughs[key]['at'] = 0
+        c = socket.create_connection(('127.0.0.1', q), timeout=5)
+        c.sendall(f'GET /stream HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\n\r\n'.encode())
+        first = b''
+        while b'data: one' not in first:
+            first += c.recv(4096)
+        self.assertEqual((ok, len(d.throughs[key]['live']), time.time() - d.throughs[key]['at'] < 5), (True, 2, True))  # (… and its use is noted: the one longest unused is the one that makes way)
+        began = time.time()
+        self.assertEqual(d.web_relay(url, False, me), (True, ''))
+        rest = b''
+        try:
+            while True:
+                piece = c.recv(4096)
+                if not piece:
+                    break
+                rest += piece
+        except OSError:
+            pass
+        c.close()
+        self.assertEqual((rest, time.time() - began < 3), (b'', True))  # (ended at once: the page was not waited for)
+
+    def test_a_deck_to_try_things_on_passes_on_only_on_its_own_machine_and_asks_nothing_of_tailscale(self):
+        S.DRY = True
+        d, name, key = self.deck(port=7821, tailnet=False), f'https://{self.HOST}:7443', 'http://127.0.0.1:8790'
+        self.assertEqual([d.web_way('http://127.0.0.1:3080/', o) for o in (name, 'http://box:7821', 'http://127.0.0.1:7821')] + [d.web_relay('http://127.0.0.1:8790/', True, name)[0], d.web_relay('http://127.0.0.1:8790/', True, 'http://box:7821')[0], d.throughs],
+                         [{'relay': 'no'}, {'relay': 'no'}, {'relay': 'can'}, False, False, {}])
+        ok, r = d.web_relay('http://127.0.0.1:8790/', True, 'http://127.0.0.1:7821')
+        q = d.throughs[key]['q']
+        self.assertEqual((ok, r['through'], list(d.throughs[key]['servers']), d.web_relay('http://127.0.0.1:8790/', False, 'http://127.0.0.1:7821'), self.asked), (True, f'http://127.0.0.1:{q}/', ['127.0.0.1'], (True, ''), []))
+
+    def page(self, tls=None):
+        """What a page of this machine does, standing in for one: it says what it was asked, keeps an answer open, sends
+        elsewhere, and talks over a socket of its own. (Its port, what it got, the word to go on.)"""
+        got, go = [], threading.Event()
+        srv = socket.socket()
+        srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        srv.bind(('127.0.0.1', 0)), srv.listen(16)
+        port = srv.getsockname()[1]
+
+        def one(c):
+            try:
+                if tls:
+                    c = tls.wrap_socket(c, server_side=True)
+                f, head = c.makefile('rb'), []
+                while True:
+                    line = f.readline().decode('latin-1').rstrip('\r\n')
+                    if not line:
+                        break
+                    head.append(line)
+                if not head or len(head[0].split(' ')) < 3:
+                    return
+                hs = {}
+                for k, _, v in (h.partition(':') for h in head[1:]):
+                    hs.setdefault(k.strip().lower(), []).append(v.strip())
+                hs = {k: v[0] if len(v) == 1 else v for k, v in hs.items()}
+                body = f.read(int(hs['content-length'])) if hs.get('content-length') else b''
+                if hs.get('transfer-encoding') == 'chunked':
+                    while True:
+                        size = int(f.readline().strip(), 16)
+                        body += f.read(size)
+                        f.readline()
+                        if not size:
+                            break
+                got.append((head[0], hs, body))
+                path = head[0].split(' ')[1]
+                say = lambda status, more, data=b'': c.sendall((f'HTTP/1.1 {status}\r\n' + ''.join(f'{h}\r\n' for h in more) + '\r\n').encode() + data)
+                if path.startswith('/stream'):
+                    say('200 OK', ['Content-Type: text/event-stream', 'Connection: keep-alive'], b'data: one\n\n')
+                    go.wait(5)
+                    c.sendall(b'data: two\n\n')
+                elif path == '/away':
+                    say('302 Found', [f'Location: http{"s" if tls else ""}://127.0.0.1:{port}/next?a=1', 'Content-Length: 0'])
+                elif path == '/out':
+                    say('302 Found', ['Location: https://example.com/x', 'Set-Cookie: deck=stolen; Path=/', 'Set-Cookie: DECK = also; Path=/', 'Set-Cookie: app=1; Path=/', 'Content-Length: 0'])
+                elif path == '/early':
+                    say('103 Early Hints', ['Link: </app.js>; rel=preload'])
+                    say('200 OK', ['Content-Length: 2', 'Connection: keep-alive', 'Set-Cookie: deck=late'], b'ok')
+                    time.sleep(.5)
+                elif path == '/big':
+                    say('200 OK', ['X-Pad: ' + 'p' * 70000, 'Content-Length: 3', 'Set-Cookie: deck=behind'], b'big')
+                elif path == '/huge':
+                    say('200 OK', ['X-Pad: ' + 'p' * 300000, 'Set-Cookie: deck=huge', 'Content-Length: 4'], b'huge')
+                elif path == '/lf':
+                    c.sendall(b'HTTP/1.1 302 Found\nSet-Cookie: deck=lf; Path=/\nSet-Cookie: =deck=nameless\nSet-Cookie: Deck; Path=/\nSet-Cookie: app=2\nLocation: http://127.0.0.1:%d/lf2\nContent-Length: 0\n\n' % port)
+                elif path == '/trunc':
+                    c.sendall(b'HTTP/1.1 200 OK\r\nSet-Cookie: deck=cut; Path=/\r\n')
+                elif path == '/silent':
+                    go.wait(5)
+                elif path == '/ws':
+                    say('101 Switching Protocols', ['Upgrade: websocket', 'Connection: Upgrade'])
+                    while True:
+                        piece = c.recv(1024)
+                        if not piece:
+                            break
+                        c.sendall(piece.upper())
+                else:
+                    data = json.dumps({'line': head[0], 'headers': hs, 'body': body.decode('latin-1')}).encode()
+                    say('200 OK', ['Content-Type: application/json', f'Content-Length: {len(data)}', 'Connection: keep-alive'], data)
+            except (OSError, ValueError):
+                pass
+            finally:
+                c.close()
+
+        def loop():
+            while True:
+                try:
+                    c, _ = srv.accept()
+                except OSError:
+                    return
+                threading.Thread(target=one, args=(c,), daemon=True).start()
+        threading.Thread(target=loop, daemon=True).start()
+        self.addCleanup(srv.close)
+        return port, got, go
+
+    def through(self, to, **more):
+        srv = S.ThreadingHTTPServer(('127.0.0.1', 0), type('T', (S.Through,), {'to': to, 'slots': threading.BoundedSemaphore(more.pop('at_once', 8)), **more}))
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return srv.server_address[1]
+
+    def ask(self, q, method, path, headers=None, body=None, host=None, wait=5):
+        c = http.client.HTTPConnection('127.0.0.1', q, timeout=wait)
+        c.request(method, path, body, {'Host': host or f'127.0.0.1:{q}', **(headers or {})})
+        r = c.getresponse()
+        data = r.read()
+        c.close()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, data
+
+    def raw(self, q, text, more=b''):
+        c = socket.create_connection(('127.0.0.1', q), timeout=5)
+        c.sendall(text.replace('\n', '\r\n').encode() + more)
+        data = b''
+        try:
+            while True:
+                piece = c.recv(65536)
+                if not piece:
+                    break
+                data += piece
+        except OSError:
+            pass
+        c.close()
+        return data
+
+    def test_what_is_passed_on_goes_to_the_one_signed_in_as_the_page_gives_it_and_to_nobody_else(self):
+        port, got, go = self.page()
+        q = self.through(('http', '127.0.0.1', port))
+        ask = lambda *a, **k: self.ask(q, *a, **k)
+        # (not signed in to the deck, or signed in elsewhere; or asking by a name that is not this machine's: nothing of the page, and the page is not even asked)
+        self.assertEqual([ask('GET', '/hello', h, host=host)[0] for h, host in (({}, None), ({'Cookie': 'deck=bad'}, None), ({'Cookie': 'app=1'}, None), ({'Cookie': 'deck=good'}, f'evil.example:{q}'), ({'Cookie': 'deck=good', 'X-Forwarded-For': '203.0.113.9'}, None))] + [got], [401] * 5 + [[]])
+        # (signed in: the request as it stands, under the page's own address; the deck's sign-in stays with the deck, however it is written, and what else the browser keeps for the page goes with it)
+        st, hs, data = ask('GET', '/hello?x=1&y=%E4%B8%AD', {'Cookie': 'theme=dark; deck=bogus; deck=good; DECK = other; app=7', 'Origin': f'http://127.0.0.1:{q}', 'Referer': f'https://127.0.0.1:{q}/page?z=1', 'Accept': 'text/html', 'X-Folded': 'a\r\n b'})
+        said = json.loads(data)
+        self.assertEqual((st, said['line'], said['headers']['host'], said['headers']['cookie'], said['headers']['origin'], said['headers']['referer'], said['headers']['connection'], said['headers']['accept'], hs['connection'], said['headers'].get('x-folded')),
+                         (200, 'GET /hello?x=1&y=%E4%B8%AD HTTP/1.1', f'127.0.0.1:{port}', 'theme=dark; app=7', f'http://127.0.0.1:{port}', f'http://127.0.0.1:{port}/page?z=1', 'close', 'text/html', 'close', 'a b'))
+        self.assertNotIn('cookie', json.loads(ask('GET', '/hello', {'Cookie': 'deck=good'})[2])['headers'])
+        two = json.loads(self.raw(q, f'GET /hello HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\nCookie: app=2; deck=good\n\n').split(b'\r\n\r\n', 1)[1])
+        self.assertEqual(two['headers']['cookie'], 'app=2')  # (said in two lines: taken out of each)
+        # (come by way of tailscale serve: who the tailnet says is asking is the deck's to know, and is not handed on to the page; nor is a sign-in that does not hold taken for the one that does)
+        st, _, data = ask('GET', '/hello', {'Cookie': 'deck=x; deck=good', 'X-Forwarded-For': '100.64.0.7', 'X-Forwarded-Host': f'{self.HOST}:8790', 'X-Forwarded-Proto': 'https', 'Tailscale-User-Login': 'me@example.invalid', 'Tailscale-User-Name': 'Me',
+                                           'Tailscale-User-Profile-Pic': 'https://pic.example/x', 'Forwarded': 'for=100.64.0.7', 'X-Real-IP': '100.64.0.7', 'Origin': f'https://{self.HOST}:8790', 'X-Mine': 'kept'}, host=f'{self.HOST}:8790')
+        via = json.loads(data)['headers']
+        self.assertEqual((st, sorted(k for k in via if k.startswith(('tailscale', 'x-forwarded', 'forwarded', 'x-real'))), via['origin'], via['x-mine'], 'cookie' in via), (200, [], f'http://127.0.0.1:{port}', 'kept', False))
+        # (what is sent with a request: whole, by its length or piece by piece; said to be of two lengths, or of both kinds: not passed on as said)
+        st, _, data = ask('POST', '/save', {'Cookie': 'deck=good', 'Content-Type': 'application/json'}, b'{"a": "' + b'x' * 200000 + b'"}')
+        self.assertEqual((st, len(json.loads(data)['body'])), (200, 200009))
+        st, _, data = ask('PUT', '/save', {'Cookie': 'deck=good', 'Transfer-Encoding': 'chunked'}, b'5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n')
+        self.assertEqual((st, json.loads(data)['body']), (200, 'hello world'))
+        both = json.loads(self.raw(q, f'POST /save HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\nContent-Length: 3\nTransfer-Encoding: chunked\n\n', b'5\r\nhello\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\n\r\n').split(b'\r\n\r\n', 1)[1])
+        self.assertEqual((both['body'], 'content-length' in both['headers'], both['headers']['transfer-encoding']), ('hello', False, 'chunked'))
+        tail = json.loads(self.raw(q, f'POST /save HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\nTransfer-Encoding: chunked\nTrailer: X-After\n\n', b'5;ext=1\r\nhello\r\n0\r\nX-After: smuggled\r\n\r\n').split(b'\r\n\r\n', 1)[1])
+        self.assertEqual((tail['body'], 'x-after' in tail['headers'], 'trailer' in tail['headers']), ('hello', False, False))  # (what is said after the last piece is not handed on)
+        del got[:]
+        self.assertEqual([self.raw(q, f'POST /save HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\n{h}\n\n', b'abc').split(b'\r\n')[0][9:12] for h in ('Content-Length: 3\nContent-Length: 30', 'Content-Length: -3', 'Content-Length: 3x', 'Transfer-Encoding: gzip, chunked',
+                                                                                                                                                             'Transfer-Encoding: chunked\nTransfer-Encoding: identity', 'Transfer-Encoding: xchunked')], [b'400'] * 6)
+        self.assertEqual(([self.raw(q, f'POST /save HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\nTransfer-Encoding: chunked\n\n', bad) for bad in (b'zz\r\nhello\r\n0\r\n\r\n', b'-5\r\nhello\r\n0\r\n\r\n', b'5 \r\nhello\r\n0\r\n\r\n', b'5\nhello\n0\n\n',
+                                                                                                                                                              b'5\r\nhelloXX0\r\n\r\n')], [g[0] for g in got]),
+                         ([b''] * 5, []))  # (a piece whose length is no length, or that is not as long as it says: nothing of it is passed on as a request)
+        self.assertEqual((ask('HEAD', '/hello', {'Cookie': 'deck=good'})[0], ask('DELETE', '/x', {'Cookie': 'deck=good'})[0], ask('OPTIONS', '/x', {'Cookie': 'deck=good'})[0]), (200, 200, 200))
+        # (an address of its own the page sends the browser to is one the browser can reach; one elsewhere is as it is; nothing passes for the deck's sign-in)
+        st, hs, _ = ask('GET', '/away', {'Cookie': 'deck=good'})
+        self.assertEqual((st, hs['location']), (302, '/next?a=1'))
+        c = http.client.HTTPConnection('127.0.0.1', q, timeout=5)
+        c.request('GET', '/out', headers={'Cookie': 'deck=good'})
+        r = c.getresponse()
+        self.assertEqual((r.status, r.getheader('Location'), r.msg.get_all('Set-Cookie')), (302, 'https://example.com/x', ['app=1; Path=/']))
+        c.close()
+        # (an answer before the answer is handed on, and the answer after it is read as closely; a head longer than is read at once goes as it came)
+        early = self.raw(q, f'GET /early HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\n\n')
+        self.assertEqual((early.startswith(b'HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\n'), early.endswith(b'\r\n\r\nok'), early.count(b'Connection: close'), b'keep-alive' in early, b'deck=late' in early), (True, True, 1, False, False))
+        big = self.raw(q, f'GET /big HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\n\n')
+        self.assertEqual((len(big) > 70000, big.endswith(b'\r\n\r\nbig'), b'deck=behind' in big, big.count(b'Connection: close')), (True, True, False, 1))  # (a long head: read whole all the same)
+        # (a head that is longer than a head is, or does not end: nothing of it reaches the browser, which would act on what it says)
+        self.assertEqual([(x.split(b'\r\n')[0][9:12], b'deck=' in x) for x in (self.raw(q, f'GET /{p} HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\n\n') for p in ('huge', 'trunc'))], [(b'502', False)] * 2)
+        # (written with other line ends, or with no name before it: the deck's sign-in is the deck's to set, however a page writes it)
+        lf = self.raw(q, f'GET /lf HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\n\n')
+        self.assertEqual((lf.split(b'\r\n')[0], [x for x in lf.split(b'\r\n') if x.lower().startswith((b'set-cookie', b'location'))], b'\n\n' in lf.replace(b'\r\n', b'')), (b'HTTP/1.1 302 Found', [b'Set-Cookie: app=2', b'Location: /lf2'], False))
+        # (an answer kept open comes as it is given: the first of it is here before the rest is said)
+        c = socket.create_connection(('127.0.0.1', q), timeout=5)
+        c.sendall(f'GET /stream HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\n\r\n'.encode())
+        first = b''
+        while b'data: one' not in first:
+            first += c.recv(4096)
+        self.assertNotIn(b'data: two', first)
+        go.set()
+        rest = b''
+        while True:
+            piece = c.recv(4096)
+            if not piece:
+                break
+            rest += piece
+        c.close()
+        self.assertEqual((b'text/event-stream' in first, b'Connection: close' in first, b'keep-alive' in first, rest), (True, True, False, b'data: two\n\n'))
+        # (a socket of the page's own: both ways, for as long as both stay, with what the browser said right behind its asking)
+        c = socket.create_connection(('127.0.0.1', q), timeout=5)
+        c.sendall(f'GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: http://127.0.0.1:{q}\r\n\r\nhello'.encode())
+        head = b''
+        while b'\r\n\r\n' not in head:
+            head += c.recv(4096)
+        tail = head.split(b'\r\n\r\n', 1)[1] or c.recv(64)
+        self.assertEqual((head.split(b'\r\n')[0], b'Connection: Upgrade' in head, tail), (b'HTTP/1.1 101 Switching Protocols', True, b'HELLO'))
+        c.sendall(b'again')
+        self.assertEqual(c.recv(64), b'AGAIN')
+        c.close()
+        ws = next(g for g in got if g[0].startswith('GET /ws'))[1]
+        self.assertEqual((ws['connection'], ws['upgrade'], ws['origin'], 'cookie' in ws), ('Upgrade', 'websocket', f'http://127.0.0.1:{port}', False))
+        # (more said on a connection that was for one request is not passed on unread: the deck's sign-in in it would go with it)
+        del got[:]
+        c = socket.create_connection(('127.0.0.1', q), timeout=5)
+        c.sendall(f'GET /hello HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\n\r\n'.encode())
+        time.sleep(.3)
+        try:
+            c.sendall(f'GET /second HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\n\r\n'.encode())
+            while c.recv(4096):
+                pass
+        except OSError:
+            pass
+        c.close()
+        time.sleep(.2)
+        self.assertEqual([g[0] for g in got], ['GET /hello HTTP/1.1'])
+        # (a request that is none, by its address or by what is to be switched to)
+        self.assertEqual([self.raw(q, t).split(b'\r\n')[0][9:12] for t in (f'GET /a\x01b HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\n\n', f'GET http://example.com/ HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\n\n',
+                                                                            f'GET /ws HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\nConnection: Upgrade\nUpgrade: web socket\n\n')], [b'400'] * 3)
+
+    def test_a_page_that_is_down_slow_crowded_or_not_of_here_and_one_that_speaks_https(self):
+        port, got, go = self.page()
+        self.addCleanup(go.set)
+        good = {'Cookie': 'deck=good'}
+        # (what serves the page is not up; the page is not of this machine or its network, whatever was kept of it: not connected to)
+        self.assertEqual([self.ask(self.through(to), 'GET', '/', good)[0] for to in (('http', '127.0.0.1', 9), ('http', '203.0.113.5', 80), ('http', '2130706433', 80), ('http', '127.1', 80), ('http', '[::ffff:8.8.8.8]', 80))], [502] * 5)  # (down; not of here; a number that is no address as an address is written)
+        # (a name that led here when it was kept and leads out on the web now: looked up again at every connection, and not followed there)
+        real = socket.getaddrinfo
+        named = lambda at: (lambda h, p, *a, **k: [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (at[h], p))] if h in at else real(h, p, *a, **k))  # (only the names of the test are looked up otherwise)
+        with unittest.mock.patch.object(S.socket, 'getaddrinfo', named({'moved.home.example': '93.184.216.34'})):
+            self.assertEqual(self.ask(self.through(('http', 'moved.home.example', 80)), 'GET', '/', good)[0], 502)
+        with unittest.mock.patch.object(S.socket, 'getaddrinfo', named({'app.home.example': '127.0.0.1'})):
+            st, _, data = self.ask(self.through(('http', 'app.home.example', port)), 'GET', '/hello', good)
+        self.assertEqual((st, json.loads(data)['headers']['host']), (200, f'app.home.example:{port}'))
+        # (it does not begin its answer in time: said so, and the connection is not kept)
+        S.THROUGH_WAIT = .4
+        q = self.through(('http', '127.0.0.1', port))
+        self.assertEqual(self.ask(q, 'GET', '/silent', good)[0], 504)
+        # (a connection that says nothing is closed; so many at a time, and the next is told to come back)
+        idle = self.through(('http', '127.0.0.1', port), timeout=.3)
+        c = socket.create_connection(('127.0.0.1', idle), timeout=5)
+        began = time.time()
+        self.assertEqual((c.recv(64), time.time() - began < 3), (b'', True))
+        c.close()
+        S.THROUGH_WAIT = 30
+        one = self.through(('http', '127.0.0.1', port), at_once=1)
+        c = socket.create_connection(('127.0.0.1', one), timeout=5)
+        c.sendall(f'GET /stream HTTP/1.1\r\nHost: 127.0.0.1:{one}\r\nCookie: deck=good\r\n\r\n'.encode())
+        first = b''
+        while b'data: one' not in first:
+            first += c.recv(4096)
+        self.assertEqual((self.ask(one, 'GET', '/hello', good)[0], self.ask(one, 'GET', '/hello')[0]), (503, 401))
+        go.set()
+        while c.recv(4096):
+            pass
+        c.close()
+        for _ in range(40):
+            if self.ask(one, 'GET', '/hello', good)[0] == 200:
+                break
+            time.sleep(.05)
+        else:
+            self.fail('its place was not given back')
+        # (a page that speaks https with a certificate of its own making, as a page of here does: passed on all the same, under its own address)
+        if not shutil.which('openssl'):
+            self.skipTest('no openssl to make a certificate with')
+        made = subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-keyout', f'{self.dir}/k.pem', '-out', f'{self.dir}/c.pem', '-days', '2', '-subj', '/CN=localhost'], capture_output=True)
+        if made.returncode != 0:
+            self.skipTest('openssl made no certificate')
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        ctx.load_cert_chain(f'{self.dir}/c.pem', f'{self.dir}/k.pem')
+        sport, sgot, _ = self.page(ctx)
+        sq = self.through(('https', '127.0.0.1', sport))
+        st, hs, data = self.ask(sq, 'POST', '/hello', {**good, 'Origin': f'http://127.0.0.1:{sq}'}, b'x' * 40000)
+        said = json.loads(data)
+        self.assertEqual((st, said['headers']['host'], said['headers']['origin'], len(said['body']), self.ask(sq, 'GET', '/away', good)[1]['location'], self.ask(sq, 'GET', '/hello')[0]), (200, f'127.0.0.1:{sport}', f'https://127.0.0.1:{sport}', 40000, '/next?a=1', 401))
+        self.assertEqual((S.web_probe(f'https://127.0.0.1:{sport}/hello')['why'], S.web_probe(f'https://127.0.0.1:{sport}/hello', verify=False)['ok']), ('cert', True))  # (asked as a browser asks: its certificate is not taken; asked as the deck passes it on: it answers)
+        self.assertEqual(self.ask(self.through(('https', '127.0.0.1', port)), 'GET', '/', good, wait=15)[0], 502)  # (said to speak https, and does not: given up on after a few seconds)
 
 
 class Web(unittest.TestCase):
@@ -2481,6 +3067,7 @@ const store = { get: (k, d) => (k in kept ? JSON.parse(kept[k]) : d), set: (k, v
 let LANG = 'en', desk = true, bar = '';
 const tt = (zh, en) => en, DK = { prod: {}, web: {} }, toast = t => toasts.push(t), dkPush = k => { pushed.push(k); onDesk.add(k); }, dkLoadProd = (id, force) => loads.push([id, force]), dkSurfHas = k => onDesk.has(k);
 const dkSurfOn = () => desk, dkMatter = id => (id === 'm-1' ? { id, title: 'App' } : null), dkProdBar = () => bar, dkWebState = url => DK.web[url] || (DK.web[url] = { v: null }), dkWebProbe = url => probes.push(url);
+const dkFar = () => false, dkWebSrc = url => url, dkRelayHtml = () => '', dkWebOut = url => url;
 """ + part + r"""
 // ---- which page of a matter is in view
 const c = dkProdState('m-1');
@@ -2542,6 +3129,104 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['away'], out['back']), ([[], ['“agent-1” put a page on the desk: App'], True], [['prod:m-1', 'web:https://seen.example/'], 2, '', True]))
         self.assertEqual((out['askHtml'], out['asked'], out['still'], out['opened']), ([True, False, True, True, True], [False, True, True, 0], [False, 0], [True, False, True, ['https://docs.example/guide']]))
         self.assertEqual(out['keys'], [True, True, False, False, False])
+
+    def test_a_page_of_the_deck_s_machine_seen_from_another_device_is_passed_on_by_itself(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        part = desk[desk.index("// (a page this browser cannot show by its own address"):desk.index('function dkBuildProd() {')] + desk[desk.index('// ---------- a web page in a card:'):desk.index('// ---------- the surface:')]
+        js = r"""
+const out = {}, acts = [], kept = {}, asked = [];
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let LANG = 'en', location = { hostname: 'box.example-net.ts.net', origin: 'https://box.example-net.ts.net:7443', protocol: 'https:' };
+let answer = {}, act = () => ({ ok: true });
+const tt = (zh, en) => en, DK = {}, document = { hidden: false }, dkOn = () => false, render = () => {};
+const store = { get: (k, d) => (k in kept ? JSON.parse(kept[k]) : d), set: (k, v) => { kept[k] = JSON.stringify(v); } };
+const dkGet = async u => { asked.push(decodeURIComponent(u)); return answer; }, dkAct = async b => { acts.push(b); return act(b); };
+""" + part + r"""
+(async () => {
+const local = 'http://127.0.0.1:8790/console?x=1', through = 'https://box.example-net.ts.net:8790/console?x=1', body = { innerHTML: '' };
+const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setTimeout(r, 0)); };
+const draw = (url, ...more) => { body._sig = ''; dkWebMount(body, url, ...more); const h = body.innerHTML; return [(/<iframe[^>]* src="([^"]*)"/.exec(h) || [])[1] || '', /data-dk-relay="/.test(h), /data-dk-relayoff="/.test(h), (/target="_blank"/.test(h) && /href="([^"]*)"/.exec(h)[1]) || '']; };
+out.far = ['http://127.0.0.1:1/', 'http://localhost:3000/a', 'http://127.9.9.9/', 'http://[::1]:5173/', 'http://192.168.1.5:3000/', 'https://example.com/', 'http://localhost.example.com/', 'nonsense'].map(dkFar);
+// ---- seen from another device: asked about, and what can be passed on is, by itself and once
+out.wait = [dkWebSrc(local), /Seeing whether/.test(dkProdBar(local)), dkRelayHtml(local)];
+answer = { ok: true, relay: 'can' }; act = b => { answer = { ok: true, through, mine: true }; return { ok: true, through }; };
+out.first = draw(local);                                                                                                       // (put on the desk: nothing loaded yet, nothing to press; the deck is asked)
+await settle();
+out.passed = [acts.slice(), asked.length, asked[0], dkWebSrc(local), dkProdBar(local), draw(local), body.innerHTML.includes('passed on by Sturnus'), body.innerHTML.includes('>http://127.0.0.1:8790/console?x=1<')];
+await dkWebProbe(local, true); await settle(); out.once = acts.length;                                                      // (there: not asked for again)
+// ---- the person says to stop: no longer passed on, and not again by itself, in this browser, until they say so
+acts.length = 0; act = b => { answer = b.on ? { ok: true, through, mine: true } : { ok: true, relay: 'can' }; return { ok: true }; };
+await dkRelay(local, false); await settle();
+out.stopped = [acts.map(b => [b.do, b.on, b.from]), JSON.parse(kept['deck.dkNoRelay']), dkWebSrc(local), /Sturnus can pass it on/.test(dkProdBar(local)), draw(local)];
+kept['deck.dkNoRelay'] = '{"x": 1}'; out.oddKept = [dkRelayStopped(local), dkRelayStopped('nonsense')]; kept['deck.dkNoRelay'] = JSON.stringify(['http://127.0.0.1:8790']);  // (whatever the browser kept instead of a list: as nothing kept)
+await dkWebProbe(local, true); await settle(); out.stays = acts.length;
+await dkRelay(local, true); await settle(); out.again = [acts.length, JSON.parse(kept['deck.dkNoRelay']), dkWebSrc(local)];
+// ---- it could not be passed on: said as the deck says it, offered once more, and not tried again by itself
+const other = 'http://localhost:22090/';
+acts.length = 0; answer = { ok: true, relay: 'can' }; act = () => ({ ok: false, msg: 'no <b>port</b>' });
+dkWebMount(body, other); await settle(); await settle();
+out.failed = [acts.length, dkWebSrc(other), dkProdBar(other).startsWith('no <b>port</b> '), draw(other), body.innerHTML.includes('no &lt;b&gt;port&lt;/b&gt;'), /<b>port/.test(body.innerHTML)];
+await dkWebProbe(other, true); await settle(); out.failedOnce = acts.length;
+// ---- the deck cannot pass it on at all: said, nothing asked; a way the person set up with Tailscale: used, and not offered to be taken away
+acts.length = 0; answer = { ok: true, relay: 'no' };
+const third = 'http://127.0.0.1:5173/'; dkWebMount(body, third); await settle();
+out.no = [acts.length, dkWebSrc(third), /Open it on that machine/.test(dkProdBar(third)), draw(third)];
+dkWebState(third).v = { ok: true, through: 'https://box.example-net.ts.net:5173/', mine: false }; out.theirs = [draw(third), body.innerHTML.includes('by way of Tailscale')];
+dkWebState(third).v = { ok: false, why: 'down', through: 'https://box.example-net.ts.net:5173/', mine: true }; out.down = [draw(third).slice(0, 2), /Nothing answers/.test(body.innerHTML)];
+// (a deck reached by https takes only an https address as a way through, whatever is said)
+out.odd = ['http://box.example-net.ts.net:8790/', 'javascript:alert(1)', 'https://x.example/"><img>', 'https://other.invalid:8790/', 'https://box.example-net.ts.net:7443/app', 'https://box.example-net.ts.net.evil.example:8790/', 7, null, ''].map(t => { dkWebState(third).v = { ok: true, through: t }; return dkWebSrc(third); });
+dkWebState(local).v = { ok: true, through, mine: true };
+asked.length = 0; out.ask = [draw(local, '', '', '<p>asks first</p>'), asked.length];                                           // (one that waits for the person's word: nothing loaded or asked)
+// ---- an address that is no page of the deck's machine: as it was
+dkWebState('https://docs.example/').v = { ok: true }; out.plain = [dkWebSrc('https://docs.example/'), dkProdBar('https://docs.example/'), draw('https://docs.example/')];
+out.mixed = [/itself cannot be shown/.test(dkProdBar('https://box.example-net.ts.net:7443/#/desk')), /not a whole address/.test(dkProdBar('nonsense'))];
+// ---- a plain http page, inside a deck opened by https: of the network there, passed on by itself as well; out on the web, said as before, and opened in a window of its own
+const lan = 'http://192.168.1.5:3000/app', web = 'http://old.example/';
+acts.length = 0; answer = { ok: true, relay: 'can' }; act = b => { answer = { ok: true, through: 'https://box.example-net.ts.net:3000/app', mine: true }; return { ok: true }; };
+dkWebMount(body, lan); await settle(); await settle();
+out.lan = [acts.map(b => b.url), dkWebSrc(lan), draw(lan)];
+acts.length = 0; answer = { ok: true }; dkWebMount(body, web); await settle();
+out.web = [acts.length, dkWebSrc(web), /does not let an https page/.test(dkProdBar(web)), draw(web), dkWebOut(web), dkWebOut('http://127.0.0.1:9/')];
+// ---- a page of there with a certificate of its own making: said by the deck, and passed on
+const own = 'https://10.0.0.5:8443/';
+out.cert0 = dkFar(own);
+acts.length = 0; answer = { ok: true, cert: 'own', relay: 'can' }; act = b => { answer = { ok: true, cert: 'own', through: 'https://box.example-net.ts.net:8443/', mine: true }; return { ok: true }; };
+dkWebMount(body, own); await settle(); await settle();
+out.cert = [dkFar(own), acts.map(b => b.url), dkWebSrc(own)];
+dkWebState('https://10.0.0.6/').v = { ok: true, cert: 'own', relay: 'no' }; out.certNo = /certificate of its own making/.test(dkProdBar('https://10.0.0.6/'));
+dkWebState('https://bad.example/').v = { ok: false, why: 'cert' }; draw('https://bad.example/'); out.certWeb = [dkFar('https://bad.example/'), /does not take this site/.test(body.innerHTML), /not a whole address/.test(body.innerHTML)];
+// ---- a deck reached by plain http from elsewhere: the way through is by http, one port more of the same machine
+location = { hostname: 'box', origin: 'http://box:7788', protocol: 'http:' };
+dkWebState(local).v = { ok: true, through: 'http://box:28790/console?x=1', mine: true };
+out.http = [dkFar(local), dkWebSrc(local), dkProdBar(local), draw(local)];
+out.httpOdd = ['javascript:alert(1)', 'ftp://box/', '//box:28790/', 'http://box:28790/ x', 'http://other:28790/', 'http://box:7788/x'].map(t => { dkWebState(local).v = { ok: true, through: t }; return dkWebSrc(local); });
+out.httpLan = [dkFar(lan), dkFar(web)];  // (a deck opened by plain http: a plain http page elsewhere is the browser's own to open)
+// ---- on the deck's own machine: its own address, by no other way, and nothing asked to be passed on
+location = { hostname: '127.0.0.1', origin: 'http://127.0.0.1:7788', protocol: 'http:' };
+acts.length = 0; answer = { ok: true, relay: 'can' }; delete DK.web[local]; dkWebMount(body, local); await settle();
+out.home = [dkFar(local), dkWebSrc(local), dkProdBar(local), dkRelayHtml(local), draw(local), acts.length];
+console.log(JSON.stringify(out));
+})();
+"""
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        out = json.loads(r.stdout)
+        local, through, origin = 'http://127.0.0.1:8790/console?x=1', 'https://box.example-net.ts.net:8790/console?x=1', 'https://box.example-net.ts.net:7443'
+        amp = through.replace('&', '&amp;')
+        self.assertEqual(out['far'], [True, True, True, True, True, False, True, False])  # (of the deck's machine; and, the deck being opened by https, whatever is plain http)
+        self.assertEqual((out['wait'], out['first']), (['', True, ''], ['', False, False, '']))
+        self.assertEqual(out['passed'], [[{'do': 'relay', 'url': local, 'on': True, 'from': origin}], 2, f'/api/web?url={local}&from={origin}', through, '', [amp, False, True, amp], True, True])
+        self.assertEqual((out['once'], out['stopped'], out['oddKept'], out['stays'], out['again']), (1, [[['relay', False, origin]], ['http://127.0.0.1:8790'], '', True, ['', True, False, '']], [False, False], 1, [2, [], through]))
+        self.assertEqual((out['failed'], out['failedOnce']), ([1, '', True, ['', True, False, ''], True, False], 1))
+        self.assertEqual((out['no'], out['theirs'], out['down']), ([0, '', True, ['', False, False, '']], [['https://box.example-net.ts.net:5173/', False, False, 'https://box.example-net.ts.net:5173/'], True], [['', False], True]))
+        self.assertEqual((out['odd'], out['ask']), ([''] * 9, [['', False, False, ''], 0]))  # (a way through is one more port of the very name the deck was reached by, by https where the deck was: nothing else)
+        self.assertEqual((out['plain'], out['mixed']), (['https://docs.example/', '', ['https://docs.example/', False, False, 'https://docs.example/']], [True, True]))
+        self.assertEqual(out['lan'], [['http://192.168.1.5:3000/app'], 'https://box.example-net.ts.net:3000/app', ['https://box.example-net.ts.net:3000/app', False, True, 'https://box.example-net.ts.net:3000/app']])
+        self.assertEqual(out['web'], [0, '', True, ['', False, False, 'http://old.example/'], 'http://old.example/', ''])
+        self.assertEqual((out['cert0'], out['cert'], out['certNo'], out['certWeb']), (False, [True, ['https://10.0.0.5:8443/'], 'https://box.example-net.ts.net:8443/'], True, [False, True, False]))
+        self.assertEqual((out['http'], out['httpOdd'], out['httpLan']), ([True, 'http://box:28790/console?x=1', '', ['http://box:28790/console?x=1', False, True, 'http://box:28790/console?x=1']], [''] * 6, [False, False]))
+        self.assertEqual(out['home'], [False, local, '', '', [local, False, False, local], 0])
 
     def test_the_desk_s_piles_and_the_line_drawn_for_each_thing_said(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:

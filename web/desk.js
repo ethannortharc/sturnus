@@ -842,21 +842,39 @@ async function dkWebProbe(url, force) {
   c.busy = true;
   try { c.v = (await dkGet(`/api/web?url=${encodeURIComponent(url)}&from=${encodeURIComponent(location.origin)}`)) || c.v; } catch {}
   c.at = Date.now(); c.busy = false;
+  // (a page of the deck's machine, seen from elsewhere, that the deck can pass on: it is asked to, by itself and once; not one the person said to stop passing on)
+  if (dkFar(url) && c.v && c.v.relay === 'can' && !c.v.through && !c.tried && !dkRelayStopped(url)) dkRelay(url, true);
   if (dkOn()) render();
+}
+// (which pages the person said not to pass on, in this browser: by scheme, host and port)
+const dkRelayKey = url => { try { return new URL(url).origin; } catch { return ''; } };
+const dkRelayStopped = url => (v => Array.isArray(v) && v.includes(dkRelayKey(url)))(store.get('deck.dkNoRelay', []));
+async function dkRelay(url, on) {
+  const c = dkWebState(url), was = (v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && x !== dkRelayKey(url)) : []))(store.get('deck.dkNoRelay', []));
+  if (c.relaying) return;
+  store.set('deck.dkNoRelay', (on ? was : [...was, dkRelayKey(url)]).slice(-40));
+  c.relaying = true; c.tried = true; c.relayErr = '';
+  if (!on && c.v) c.v = { ...c.v, through: '', mine: false, relay: 'can' };  // (no longer passed on: the page is taken out of its card first, so that it is not asked for once more by a way that is just being closed)
+  if (dkOn()) render();
+  const j = await dkAct({ do: 'relay', url, on, from: location.origin }, true);
+  c.relaying = false; c.relayErr = j.ok ? '' : j.msg || tt('没有转成', 'Not passed on');
+  dkWebProbe(url, true);
 }
 // (ASK: this address is not to be loaded yet, with the words and the buttons that say why: nothing is asked of it, not
 // even whether it answers. Whether that is so is not this function's to remember: it is told every time)
 function dkWebMount(body, url, more = '', lead = '', ask = '') {
-  const bar = dkProdBar(url), c = dkWebState(url), v = c.v, k = JSON.stringify(['web', url, bar, v && [v.ok, v.why], more, lead, ask, LANG]);
-  if (!bar && !ask) dkWebProbe(url);
+  const bar = dkProdBar(url), src = dkWebSrc(url), far = dkFar(url), c = dkWebState(url), v = c.v, k = JSON.stringify(['web', url, bar, src, v && [v.ok, v.why, v.relay, v.mine], c.relaying, c.tried, more, lead, ask, LANG]);
+  if ((!bar || far) && !ask) dkWebProbe(url);  // (a page of the deck's machine seen from elsewhere: asked about all the same, as the answer says by which way it comes)
   if (body._sig === k) return;
   body._sig = k;
   if (ask) return void (body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span title="${esc(url)}">${esc(url)}</span>${more}</div><div class="dk-webwait ask">${ask}</div></div>`);
   const why = bar || (!v || v.ok ? '' : v.why === 'down' ? tt('这个地址现在连不上：那边的服务可能还没起来。起来了这里自己会显示。', 'Nothing answers at this address now: what serves it may not be up yet. It is shown here by itself once it is.')
-    : v.why === 'framing' ? tt('这个网站不让别的页面把它嵌进来。用「新窗口打开」。', 'This site does not let itself be shown inside another page. Open it in a new window.') : tt('这不是一个完整的网址。', 'This is not a whole address.'));
-  body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span title="${esc(url)}">${esc(url)}</span><button type="button" class="dk-lnk" data-dk-webre="${esc(url)}">${tt('刷新', 'Reload')}</button><a class="dk-lnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>${more}</div>
-    ${why ? `<div class="dk-webwait${v && v.why === 'down' ? ' down' : ''}"><i class="dk-ping" aria-hidden="true"></i><p>${why}</p></div>` : !v ? `<div class="dk-webwait"><p>${tt('在看这个地址能不能打开……', 'Seeing whether this address can be opened…')}</p></div>`
-      : `<iframe title="${esc(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" loading="eager" src="${esc(url)}"></iframe>`}</div>`;
+    : v.why === 'framing' ? tt('这个网站不让别的页面把它嵌进来。用「新窗口打开」。', 'This site does not let itself be shown inside another page. Open it in a new window.')
+    : v.why === 'cert' ? tt('这个网站的证书浏览器不认，这里显示不了。用「新窗口打开」。', 'A browser does not take this site’s certificate, so it cannot be shown here. Open it in a new window.') : tt('这不是一个完整的网址。', 'This is not a whole address.'));
+  const way = far && src ? `<i class="thru" title="${esc(src)}">${v && v.mine ? tt('经 Sturnus 转过来', 'passed on by Sturnus') : tt('经 Tailscale', 'by way of Tailscale')}</i>${v && v.mine ? `<button type="button" class="dk-lnk" data-dk-relayoff="${esc(url)}">${tt('不再转', 'Stop passing it on')}</button>` : ''}` : '';
+  body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span title="${esc(url)}">${esc(url)}</span>${way}<button type="button" class="dk-lnk" data-dk-webre="${esc(url)}">${tt('刷新', 'Reload')}</button>${dkWebOut(url) ? `<a class="dk-lnk" href="${esc(dkWebOut(url))}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>` : ''}${more}</div>
+    ${why ? `<div class="dk-webwait${v && v.why === 'down' && !bar ? ' down' : ''}"><i class="dk-ping" aria-hidden="true"></i><p>${bar ? esc(why) : why}</p>${bar ? dkRelayHtml(url) : ''}</div>` : !v ? `<div class="dk-webwait"><p>${tt('在看这个地址能不能打开……', 'Seeing whether this address can be opened…')}</p></div>`
+      : `<iframe title="${esc(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" loading="eager" src="${esc(src)}"></iframe>`}</div>`;
 }
 // ---------- the surface: what is said, pulled and called up lies there as cards, in piles ----------
 // The bot's page in a wide window is a desk with one line to speak at. What the person says, what they pull out of a
@@ -1026,7 +1044,7 @@ const DKC = {
   // for one. What is remarked on it and turned into work is its own page's to take)
   prod(id) {
     const c = dkMatter(id), st = dkProdState(id), v = st.v;
-    const shown = !!(v && v.url && !v.ask && (dkWebState(v.url).v || {}).ok);
+    const shown = !!(v && v.url && !v.ask && (dkWebState(v.url).v || {}).ok) && !dkProdBar(v.url);
     return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${(v && v.page) || tt('产品', 'Product')}`, dot: c ? c.st : '', wide: shown, full: shown, href: `${dkHref(id)}/product`, load: () => dkLoadProd(id),
       mount: body => {
         if (v && v.url) return dkWebMount(body, v.url, v.ask ? '' : `<a class="dk-lnk" href="${dkHref(id)}/product" data-dk-full>${tt('指着说、安排工作', 'Remark on it and arrange work')}</a>`, dkProdTabs(v), v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(id)}"`) : '');
@@ -1624,15 +1642,46 @@ async function dkLoadProd(id, force) {
   c.at = Date.now(); c.busy = false;
   if (dkOn()) render();
 }
+// (a page this browser cannot show by its own address, though the deck's machine reaches it: one of that machine's
+// loopback, which to a browser on another device is that device; a plain http one, inside a deck opened by https; one
+// with a certificate of its own making. It comes another way: the deck passes it on itself, by one port more beside
+// its own, to the one signed in to it; the deck says by which address, and whether it can)
+const dkLoop = h => (x => ['localhost', '[::1]', '::1'].includes(x) || /^127(\.\d{1,3}){3}$/.test(x))(String(h).replace(/\.$/, ''));
+function dkFar(url) {
+  let u;
+  try { u = new URL(url); } catch { return false; }
+  if (dkLoop(u.hostname)) return !dkLoop(location.hostname);
+  if (location.protocol === 'https:' && u.protocol === 'http:') return true;
+  return (dkWebState(url).v || {}).cert === 'own';
+}
+// (the address this browser loads for a page: its own, or the way through; '' while there is none. A way through is one
+// more port of the very name the deck was reached by, by https where the deck was: nothing else is taken for one)
+function dkWebSrc(url) {
+  if (!dkFar(url)) return url;
+  const v = dkWebState(url).v, t = v && typeof v.through === 'string' ? v.through : '';
+  try { const w = new URL(t); return /^https?:$/.test(w.protocol) && (location.protocol !== 'https:' || w.protocol === 'https:') && w.hostname === location.hostname && w.origin !== location.origin && !/[\s<>"'`\\]/.test(t) ? t : ''; } catch { return ''; }
+}
+// (the address a page is opened by in a window of its own: the way through; else its own, unless that is another place to this browser)
+function dkWebOut(url) { const src = dkWebSrc(url); try { return src || (dkLoop(new URL(url).hostname) ? '' : url); } catch { return ''; } }
+function dkRelayHtml(url) {
+  const c = dkWebState(url), v = c.v;
+  return dkFar(url) && !dkWebSrc(url) && v && v.relay === 'can' && !c.relaying && (c.tried || dkRelayStopped(url)) ? `<div class="r"><button type="button" class="dk-btn key" data-dk-relay="${esc(url)}">${tt('转过来，在这里打开', 'Pass it on and open it here')}</button></div>` : '';
+}
 // (why a page cannot be shown inside, or '' when it can be tried)
 function dkProdBar(url) {
   let u;
   try { u = new URL(url); } catch { return tt('这不是一个完整的网址', 'This is not a whole address'); }
   if (u.origin === location.origin) return tt('不能把 Sturnus 自己嵌进来', 'Sturnus itself cannot be shown inside Sturnus');
-  // (an address of "this machine" means the deck's machine to the deck and the browser's to the browser: from another device they are two places)
-  const own = h => ['localhost', '127.0.0.1', '[::1]', '::1'].includes(h);
-  if (own(u.hostname) && !own(location.hostname)) return tt('这个地址是「本机」的（localhost / 127.0.0.1），指的是运行 Sturnus 的那台机器；从别的设备打开 Sturnus 时显示不了它。在那台机器上打开，或者换成那台机器在网络上的地址。', 'This is an address of "this machine" (localhost / 127.0.0.1): the machine Sturnus runs on. Opened from another device, Sturnus cannot show it. Open it on that machine, or use that machine’s address on the network.');
-  if (location.protocol === 'https:' && u.protocol === 'http:' && !['localhost', '127.0.0.1'].includes(u.hostname)) return tt('这个地址是 http 的，浏览器不让 https 的页面嵌它：用「新窗口打开」', 'This address is http, and a browser does not let an https page show it inside: open it in a new window');
+  if (dkFar(url)) {
+    if (dkWebSrc(url)) return '';
+    const c = dkWebState(url), v = c.v;
+    return !v ? tt('在看这个页面能不能在这台设备上打开……', 'Seeing whether this page can be opened on this device…')
+      : v.relay === 'can' && (c.relaying || (!c.tried && !dkRelayStopped(url))) ? tt('这个页面这台设备直接显示不了，Sturnus 正在把它转过来……', 'This device cannot show this page directly: Sturnus is passing it on…')
+      : v.relay === 'can' ? (c.relayErr ? c.relayErr + ' ' : '') + tt('这个页面这台设备直接显示不了：它在运行 Sturnus 的那台电脑上，或者在那边的网络里。Sturnus 可以把它转过来：只有登录了 Sturnus 的浏览器能看到它。', 'This device cannot show this page directly: it is on the machine Sturnus runs on, or in the network there. Sturnus can pass it on: only a browser signed in to Sturnus gets to see it.')
+      : dkLoop(u.hostname) ? tt('这个地址是「本机」的（localhost / 127.0.0.1），指的是运行 Sturnus 的那台机器；这个浏览器打开 Sturnus 用的地址，Sturnus 转不过来。在那台机器上打开，或者换成那台机器在网络上的地址。', 'This is an address of "this machine" (localhost / 127.0.0.1): the machine Sturnus runs on; and Sturnus cannot pass it on to the address this browser reached it by. Open it on that machine, or use that machine’s address on the network.')
+      : u.protocol === 'http:' ? tt('这个地址是 http 的，浏览器不让 https 的页面嵌它：用「新窗口打开」', 'This address is http, and a browser does not let an https page show it inside: open it in a new window')
+      : tt('这个页面用的是它自己签的证书，浏览器不让嵌：用「新窗口打开」', 'This page has a certificate of its own making, which a browser does not take inside another page: open it in a new window');
+  }
   return '';
 }
 function dkBuildProd() {
@@ -1657,20 +1706,22 @@ function dkDrawProd() {
   dkLoad(); dkLoadProd(route.id);
   const c = dkProdState(route.id), v = c.v;
   if (!v) { if (c.none) draw('dk-prod', ['none', LANG], () => { $('#dkPHead').innerHTML = `<div class="dk-wait">${tt('没有这件事了。', 'This matter is gone.')}</div>`; }); return; }
-  const bar = v.url ? dkProdBar(v.url) : '';
-  draw('dk-prodh', [v.id, v.title, v.url, v.page, v.ask, (v.pages || []).map(p => [p.name, p.url]), c.adding, c.mark, bar, LANG], () => {
+  if (v.url && !v.ask && dkFar(v.url)) dkWebProbe(v.url);  // (a page of the deck's machine seen from another device: by which way it comes)
+  const bar = v.url ? dkProdBar(v.url) : '', src = v.url ? dkWebSrc(v.url) : '', wv = (v.url && dkWebState(v.url).v) || {};
+  draw('dk-prodh', [v.id, v.title, v.url, v.page, v.ask, (v.pages || []).map(p => [p.name, p.url]), c.adding, c.mark, bar, src, wv.mine, LANG], () => {
     const more = (v.pages || []).length > 0;  // (a name is asked for once there is a page: the first is simply the product)
     $('#dkPHead').innerHTML = `<a class="dk-prodt" href="${dkHref(v.id)}">${esc(v.title)}</a>${dkProdTabs(v, more)}
       <form class="dk-urlf" id="dkPUrlF" autocomplete="off">${more ? `<input id="dkPName" class="n" type="text" maxlength="40" spellcheck="false" value="${c.adding ? '' : esc(v.page)}" placeholder="${tt('名字，如 控制台', 'A name, as “console”')}" aria-label="${tt('这个页面的名字', 'The name of this page')}">` : ''}<input id="dkPUrl" type="url" inputmode="url" spellcheck="false" value="${c.adding ? '' : esc(v.url)}" placeholder="${c.adding ? tt('再加一个页面：它的网址，回车', 'One more page: its address, then Enter') : tt('这件事的产品在哪：一个网址，线上的或本机的（http://localhost:3000）', 'Where this matter’s product is: an address, on the web or on this machine (http://localhost:3000)')}"><button type="submit" hidden></button></form>
       ${v.url && !bar && !v.ask ? `<button type="button" class="dk-btn${c.mark ? ' key' : ''}" data-dk-pmark aria-pressed="${c.mark}">${c.mark ? tt('点页面上的一个位置……', 'Click a spot of the page…') : tt('指着说', 'Point and say')}</button>` : ''}
-      ${v.url ? `<a class="dk-btn" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>` : ''}`;
+      ${v.url && src && src !== v.url && wv.mine ? `<button type="button" class="dk-btn" data-dk-relayoff="${esc(v.url)}" title="${esc(src)}">${tt('不再转', 'Stop passing it on')}</button>` : ''}
+      ${v.url && dkWebOut(v.url) ? `<a class="dk-btn" href="${esc(dkWebOut(v.url))}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>` : ''}`;
   });
   // (the frame is made once and its address set only when it changes: a redraw never loads the product anew)
-  const frame = $('#dkPFrame'), shown = v.url && !bar && !v.ask ? v.url : '';
+  const frame = $('#dkPFrame'), shown = v.url && !bar && !v.ask ? src : '';
   if (frame && frame.dataset.url !== shown) { frame.dataset.url = shown; if (shown) frame.src = shown; else frame.removeAttribute('src'); frame.hidden = !shown; c.draft = null; c.mark = false; }
-  draw('dk-pnone', [v.url, bar, v.ask, v.by, v.page, LANG], () => {
+  draw('dk-pnone', [v.url, bar, v.ask, v.by, v.page, wv.relay, v.url && dkRelayHtml(v.url), LANG], () => {
     $('#dkPNone').hidden = !!shown;
-    $('#dkPNone').innerHTML = shown ? '' : v.url && !bar && v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(v.id)}"`) : `<b>${bar ? esc(bar) : tt('这件事还没有配产品地址', 'This matter has no product address yet')}</b><span>${bar ? '' : tt('在上面填它的网址，回车。它会在这里显示，你可以指着页面写评论，再把评论交给会话去改，或者记成待办。', 'Give its address above and press Enter. It is shown here; you can point at the page and remark on it, then hand the remarks to its session or keep them as tasks.')}</span>`;
+    $('#dkPNone').innerHTML = shown ? '' : v.url && !bar && v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(v.id)}"`) : `<b>${bar ? esc(bar) : tt('这件事还没有配产品地址', 'This matter has no product address yet')}</b>${bar ? dkRelayHtml(v.url) : ''}<span>${bar ? '' : tt('在上面填它的网址，回车。它会在这里显示，你可以指着页面写评论，再把评论交给会话去改，或者记成待办。', 'Give its address above and press Enter. It is shown here; you can point at the page and remark on it, then hand the remarks to its session or keep them as tasks.')}</span>`;
   });
   draw('dk-pins', [v.notes.map(n => [n.id, n.x, n.y, n.state, n.url]), v.url, c.mark, c.draft, LANG], () => {
     const num = new Map(v.notes.slice().reverse().map((n, i) => [n.id, i + 1])), el = $('#dkPins');
@@ -1951,6 +2002,7 @@ document.addEventListener('click', e => {
   if (DK.monAll && !q('.dk-monx')) { DK.monAll = false; render(); }
   if ((el = q('[data-dk-nextopen]'))) { DK.nextOpen.add(el.dataset.dkNextopen); return render(); }
   if ((el = q('[data-dk-web]'))) { const url = el.dataset.dkWeb, art = el.closest('.dk-sc'); if (dkSurfOn() && DKS_KEY.test('web:' + url)) return dkPush('web:' + url, art ? art.dataset.card : '', el.getBoundingClientRect()); if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener'); return; }
+  if ((el = q('[data-dk-relay], [data-dk-relayoff]'))) return void dkRelay(el.dataset.dkRelay || el.dataset.dkRelayoff, !!el.dataset.dkRelay);  // (the person's own word: passed on, or no longer, and so it stays in this browser)
   if ((el = q('[data-dk-askgo]'))) {  // (the person's word for an address of no matter: its card is the page's card from now on, where it lies)
     const url = el.dataset.dkAskgo, from = 'ask:' + url, to = 'web:' + url;
     if (!DKS_KEY.test(to)) return;

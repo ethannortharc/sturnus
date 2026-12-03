@@ -23,7 +23,7 @@ is (its Zellij session and pane), what they say to each other. Jump to one, writ
                                    terminal first and goes on with its conversation
   sturnus status | open | serve | version
 """
-import base64, calendar, contextlib, difflib, fcntl, functools, ipaddress, glob, hashlib, hmac, importlib.machinery, importlib.util, json, os, plistlib, pty, re, resource, secrets, shutil, signal, socket, sqlite3, struct, subprocess, sys, termios, threading, time, urllib.error, urllib.parse, urllib.request
+import base64, calendar, contextlib, difflib, fcntl, functools, ipaddress, glob, hashlib, hmac, importlib.machinery, importlib.util, json, os, plistlib, pty, re, resource, secrets, select, shutil, signal, socket, sqlite3, ssl, struct, subprocess, sys, termios, threading, time, urllib.error, urllib.parse, urllib.request
 import http.client
 from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -1491,7 +1491,7 @@ def frame_ok(headers, origin, target):
     return 'deny' not in xfo and ('sameorigin' not in xfo or origin == target)
 
 
-def web_ask(url, origin, conns):
+def web_ask(url, origin, conns, verify=True):
     """The page at an address, asked for as a browser would ask for it, and no more of it read than its headers. A
     reply that sends on elsewhere is followed by hand, a few times, and only to http and https."""
     for _ in range(4):
@@ -1502,7 +1502,11 @@ def web_ask(url, origin, conns):
             return {'ok': False, 'why': 'address'}
         if u.scheme not in ('http', 'https') or not host:
             return {'ok': False, 'why': 'address'}
-        conn = (http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection)(host, port, timeout=3)
+        loose = None
+        if u.scheme == 'https' and not verify:
+            loose = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            loose.check_hostname, loose.verify_mode = False, ssl.CERT_NONE
+        conn = http.client.HTTPSConnection(host, port, timeout=3, context=loose) if u.scheme == 'https' else http.client.HTTPConnection(host, port, timeout=3)
         conns.append(conn)
         # (an address is sent as a browser sends it: what is not plain in its path and query is written as its bytes)
         path = urllib.parse.quote(u.path or '/', safe="/%:@!$&'()*+,;=~-._") + ('?' + urllib.parse.quote(u.query, safe="/%:@!$&'()*+,;=~-._?") if u.query else '')
@@ -1521,7 +1525,7 @@ def web_ask(url, origin, conns):
     return {'ok': False, 'why': 'down', 'msg': 'redirects'}  # (sent on and on: no page is come to)
 
 
-def web_probe(url, origin=''):
+def web_probe(url, origin='', verify=True):
     """Whether a web page can be shown inside this deck's page: it answers, and it does not refuse to be framed by a
     page of the deck's origin. It is asked for once (and where it sends on, there, a few times), its headers are read
     and nothing of its body, and nothing of it is handed on but this. All of it takes five seconds at most: one that
@@ -1533,7 +1537,9 @@ def web_probe(url, origin=''):
 
     def work():
         try:
-            out.update(web_ask(url, origin if isinstance(origin, str) else '', conns))
+            out.update(web_ask(url, origin if isinstance(origin, str) else '', conns, verify))
+        except ssl.SSLCertVerificationError:  # (it answers, with a certificate a browser does not take)
+            out.update({'ok': False, 'why': 'cert'})
         except Exception as e:
             out.update({'ok': False, 'why': 'down', 'msg': type(e).__name__})
         done.set()
@@ -3021,6 +3027,9 @@ class Deck:
         self.matters_tasks_at, self.matters_tasks_got = 0, []
         self.matter_lock = threading.Lock()
         self.shows = []  # (the web pages sessions asked to have shown, the latest last: what the bot's page puts on the desk as cards)
+        self.relay_lock = threading.RLock()  # (one at a time changes which pages are passed on)
+        self.throughs = {k: {**v, 'at': v.get('made') or 0, 'servers': {}, 'slots': threading.BoundedSemaphore(THROUGH_AT_ONCE), 'live': set()} for k, v in relays_read().items()  # (the pages passed on to browsers elsewhere: {scheme://host:port: {q, to, front, made, servers, slots}}; never by a port of the deck's own)
+                         if v['q'] not in (int(self.cfg.get('port') or 0), int(self.cfg.get('https_port', 7443)))}
         self.matters.settle()
         self.remembered = MT.Remembered()
         # (a team on a matter: its agents are sessions of the deck's own, started, told and ended as any other is)
@@ -4765,15 +4774,181 @@ class Deck:
         try:
             u = urllib.parse.urlsplit(str(url or ''))
             host = (u.hostname or '').lower().rstrip('.')
-            names = {'localhost', str(self.cfg.get('host') or '').lower(), *(_tailnet.get('ips') or []), str(_tailnet.get('name') or '').rstrip('.').lower()} - {''}
+            name = str(_tailnet.get('name') or '').rstrip('.').lower()
+            names = {'localhost', str(self.cfg.get('host') or '').lower(), *(_tailnet.get('ips') or []), name, name.split('.')[0]} - {''}
             try:
                 ip = ipaddress.ip_address(host)
                 here = (ip.ipv4_mapped or ip if ip.version == 6 else ip).is_loopback
             except ValueError:
                 here = False
-            return (here or host in names) and (u.port or (443 if u.scheme == 'https' else 80)) in (int(self.cfg.get('port') or 0), 443)
+            return (here or host in names) and (u.port or (443 if u.scheme == 'https' else 80)) in (int(self.cfg.get('port') or 0), int(self.cfg.get('https_port', 7443)), 443)
         except ValueError:
             return False
+
+    def through_keep(self):
+        """Every page that is passed on is listened for, on this machine's own address and on each of its tailnet
+        addresses: what is not yet, is now (the tailnet comes up after the deck; an address is taken a moment). A
+        deck to try things on listens on this machine's own address only."""
+        with self.relay_lock:
+            ips = ['127.0.0.1'] + ([ip for ip in _tailnet.get('ips') or [] if '.' in ip] if self.cfg.get('tailnet', True) and not DRY else [])
+            for t in self.throughs.values():
+                for ip in ips:
+                    if ip in t['servers']:
+                        continue
+                    if someone_at(ip, t['q']):  # (another program's by now: not taken from under it)
+                        continue
+                    try:
+                        srv = ThroughServer((ip, t['q']), type('ThroughTo', (Through,), {'to': t['to'], 'slots': t['slots'], 'live': t['live'], 'used': t}))
+                    except OSError:
+                        continue
+                    t['servers'][ip] = srv
+                    threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+    def ports_taken(self):
+        """The ports that are the deck's own, or in use for a page it passes on: none of them is taken for another."""
+        return {int(self.cfg.get('port') or 0), int(self.cfg.get('https_port', 7443))} | {x['q'] for x in self.throughs.values()} | {x['front'] for x in self.throughs.values() if x.get('front')}
+
+    def through_open(self, to):
+        """The port a page is passed on by, listened on from now on: it, or None when none could be taken. TO: the
+        page (see way_to)."""
+        key = way_key(to)
+        with self.relay_lock:
+            t = self.throughs.get(key)
+            if not t:
+                if len(self.throughs) >= RELAYS_MAX:  # (a dozen at most: the one longest unused makes way)
+                    old = min(self.throughs, key=lambda k: self.throughs[k].get('at') or self.throughs[k].get('made') or 0)
+                    if self.throughs[old].get('front') and (DRY or not front_off(self.throughs[old]['q'], self.throughs[old]['front'])):
+                        return None
+                    self.through_close(old)
+                taken = self.ports_taken()
+                for q in [k + to[2] % 10000 for k in (20000, 30000, 40000, 50000)] + [20000 + (to[2] * 7 + i * 131) % 40000 for i in range(8)]:
+                    if q in taken:
+                        continue
+                    try:  # (free on this machine's own address: the same number is then asked for on the others)
+                        with socket.socket() as probe:
+                            probe.bind(('127.0.0.1', q))
+                    except OSError:
+                        continue
+                    t = self.throughs[key] = {'q': q, 'to': to, 'front': 0, 'made': time.time(), 'at': time.time(), 'servers': {}, 'slots': threading.BoundedSemaphore(THROUGH_AT_ONCE), 'live': set()}
+                    break
+                if not t:
+                    return None
+                try:
+                    relays_write(self.throughs)
+                except OSError:
+                    pass  # (not kept: passed on until the deck is started again)
+            self.through_keep()
+            return t['q'] if t['servers'] else None
+
+    def through_close(self, key):
+        """A page is passed on no longer: nothing listens for it from now on, whatever becomes of the note of it."""
+        with self.relay_lock:
+            t = self.throughs.pop(key, None)
+            try:
+                if t:
+                    relays_write(self.throughs)
+            except OSError:
+                pass
+        for srv in (t or {}).get('servers', {}).values():
+            threading.Thread(target=lambda s=srv: (s.shutdown(), s.server_close()), daemon=True).start()
+        for sock in list((t or {}).get('live') or ()):  # (… and what is under way by it ends with it: an answer kept open, a socket)
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        return t
+
+    def origin_of(self, origin):
+        """The deck's address as a browser has it, when it is one the deck is reached by: ('https', its tailnet name),
+        or ('http', a name or address it listens under, the address its listener for that is bound on); else None."""
+        try:
+            o = urllib.parse.urlsplit(origin if isinstance(origin, str) else '')
+            o.port
+        except ValueError:
+            return None
+        host = (o.hostname or '').lower()
+        if o.scheme not in ('http', 'https') or not host or o.username or o.password or o.path not in ('', '/') or o.query or o.fragment:
+            return None
+        tailnet = self.cfg.get('tailnet', True) and not DRY
+        name = tailnet_self()[0] if tailnet and tailscale() else None
+        if o.scheme == 'https':  # (https is what tailscale serve makes, under this machine's name)
+            return ('https', name, '127.0.0.1') if name and host == name else None
+        if host in ('127.0.0.1', 'localhost'):
+            return ('http', host, '127.0.0.1')
+        ips = [ip for ip in _tailnet.get('ips') or [] if '.' in ip] if tailnet else []
+        if host in ips:
+            return ('http', host, host)
+        return ('http', host, ips[0]) if ips and name and host in (name, name.split('.')[0]) else None
+
+    def web_way(self, url, origin=''):
+        """For a page the deck may pass on (see way_to: of this machine or its network), the address by which a
+        browser that reached the deck at ORIGIN gets it; {} for any other address, and for the deck itself. {'through':
+        that address, 'mine': whether this deck passes it on itself (else it is a way the person set up with
+        tailscale serve)}; or {'relay': 'can'} when there is none yet and the deck may make one; or {'relay': 'no'}
+        (the browser came by an address the deck is not reached by)."""
+        to = way_to(url)
+        if not to or self.is_deck(url):
+            return {}
+        at = self.origin_of(origin)
+        if not at:
+            return {'relay': 'no'}
+        u, t = urllib.parse.urlsplit(url.strip()), self.throughs.get(way_key(to))
+        there = lambda scheme, port, mine: {'through': urllib.parse.urlunsplit((scheme, f'{at[1]}:{port}', u.path or '/', u.query, u.fragment)), 'mine': mine}
+        if at[0] == 'https':  # (the page must come by https too: by tailscale serve, in front of the deck's own passing on, or straight to the page as the person set it up themselves)
+            ways = serve_ways(serve_config())[0]
+            if t and t['servers'] and ways.get(t['q']):
+                return there('https', ways[t['q']], True)
+            loop = to[0] == 'http' and to[1] in ('127.0.0.1', 'localhost', '[::1]')
+            return there('https', ways[to[2]], False) if loop and ways.get(to[2]) else {'relay': 'can'}
+        return there('http', t['q'], True) if t and at[2] in t['servers'] else {'relay': 'can'}
+
+    def web_relay(self, url, on=True, origin=''):
+        """A page of this machine or its network is passed on to the browser that reached the deck at ORIGIN, or no
+        longer is. Never the deck itself; no more than a dozen. Tailscale is asked for something only where the deck
+        is reached by https, which it makes: to stand in front of the one port more. Nothing of Tailscale's is taken
+        for free unless it said so just now, and only what this deck asked of it is ever taken away again."""
+        to, no = way_to(url), lambda zh, en: (False, tx(zh, en))
+        if not to or self.is_deck(url):
+            return no('只有这台电脑上、或者它所在网络里的页面才转', 'Only a page of this machine, or of the network it stands in, is passed on')
+        key = way_key(to)
+        if not on:
+            with self.relay_lock:
+                t = self.throughs.get(key)
+                if t and t.get('front') and not DRY and not front_off(t['q'], t['front']):
+                    return no('没有停成：现在问不到 Tailscale，它那一层还在。过一会儿再停', 'Not stopped: Tailscale could not be asked just now, and what it stands in front of is still there. Stop it again in a moment')
+                self.through_close(key)
+            return True, ''
+        at = self.origin_of(origin)
+        if not at:  # (nothing is begun that cannot be finished)
+            return no('这个浏览器打开 Sturnus 用的地址，Sturnus 自己不在上面听：它转不过去', 'Sturnus does not listen at the address this browser reached it by: it cannot pass the page on there')
+        with self.relay_lock:  # (one at a time, from the look at what is there to the making of what is not)
+            had = key in self.throughs
+            undo = lambda *why: (None if had else self.through_close(key), no(*why) if len(why) == 2 else (False, why[0]))[1]
+            q = self.through_open(to)
+            if not q:
+                return undo(f'没有转成：Sturnus 最多转 {RELAYS_MAX} 个页面，或者没有空着的端口。先停掉用不着的', f'Not passed on: Sturnus passes on {RELAYS_MAX} pages at most, or no port was free. Stop those not needed first')
+            if at[0] == 'https' and not self.web_way(url, origin).get('through'):  # (reached by https: the one port more needs https in front of it)
+                ts = tailscale()
+                cfg = serve_config(True) if ts and not DRY else None
+                if cfg is None:
+                    return undo('这个 Sturnus 是经 https 打开的，页面也得走 https，这要 Tailscale 来做，而现在问不到它', 'This Sturnus was opened by https, so the page needs https too; Tailscale makes that, and could not be asked just now')
+                used = serve_ways(cfg)[1]
+                q2 = next((c for c in ([to[2]] if to[2] >= 1024 else []) + [k + to[2] % 10000 for k in (50000, 40000, 30000)] if c not in used and c not in self.ports_taken()), None)
+                if q2 is None:
+                    return undo('没有空着的端口可以用', 'No port is free for it')
+                r = run([*ts, 'serve', '--bg', f'--https={q2}', f'http://127.0.0.1:{q}'], timeout=30)
+                _serve['at'] = 0
+                if r.returncode != 0:
+                    why = (r.stderr or r.stdout).strip()[-200:]
+                    hint = tx('；先运行一次 sudo tailscale set --operator=$USER', '; run sudo tailscale set --operator=$USER once') if 'denied' in why.lower() else ''
+                    return undo(tx(f'没有转成：{why}{hint}', f'Not passed on: {why}{hint}'))
+                self.throughs[key]['front'] = q2
+                try:
+                    relays_write(self.throughs)
+                except OSError:
+                    pass
+            way = self.web_way(url, origin)
+            return (True, {'msg': '', **way}) if way.get('through') else undo('没有转成：Sturnus 在这个地址上没有听起来', 'Not passed on: Sturnus could not listen at that address')
 
     def is_near(self, url):
         """Whether an address is of this machine or of the network it stands in (what a session built and runs here):
@@ -4789,9 +4964,7 @@ class Deck:
             ip = ipaddress.ip_address(host)
         except ValueError:
             return False
-        if ip.version == 6 and ip.ipv4_mapped:  # (an address of the old kind written as one of the new: judged as what it is)
-            ip = ip.ipv4_mapped
-        return ip.is_loopback or ip.is_link_local or any(ip in n for n in NEAR_NETS)
+        return near_ip(ip)
 
     def show_page(self, r, ss=None, now=None):
         """A web page a session wants in front of the person (`amail show`): kept as a page of the matter it belongs
@@ -5041,6 +5214,8 @@ class Deck:
                 return False, tx('找不到这句话的判断了，或者话已经变了：再说一遍', 'The reading of these words is gone, or the words changed: say them again')
         if do == 'tell':  # (said at the line, no matter named: the bot's reading of it)
             return self.secretary_tell(b.get('text'))
+        if do == 'relay':  # (a page of this machine handed on to the tailnet, so that another device can show it; or no longer)
+            return self.web_relay(b.get('url'), b.get('on') is not False, b.get('from') if isinstance(b.get('from'), str) else '') if isinstance(b.get('url'), str) else (False, tx('不认识的操作', 'Unknown action'))
         if do == 'next':  # (the step named for words that fit no matter, taken by the person)
             return self.next_go(b)
         if do == 'ask':  # (asked outright: answered from the record)
@@ -6829,6 +7004,171 @@ def serve_https(cfg, on=True):
     return f'https://{name}:{port}'
 
 
+# ---------- a page of this machine or its network, passed on to a browser on another device ----------
+# A page a session runs on this machine's loopback (http://127.0.0.1:3000) is that only to a browser on this machine: to
+# a browser elsewhere the same address is that other device. A page of the network this machine stands in may not be
+# reachable from there at all, a plain http one is refused inside a deck opened by https, and one with a certificate of
+# its own making is refused outright. For such a browser the deck passes the page on itself: beside its own port it
+# listens on one more for each such page, on the addresses it listens on itself, and hands what comes in there to the
+# page, for the one signed in to the deck and nobody else. A port of its own, and not a path under the deck's own
+# address: a page runs scripts, and one under the deck's address could act as the person; by another port it is another
+# site to the browser. Whoever reaches the deck by plain http reaches these ports the same way. Where the deck is
+# reached by https, the browser wants https for the page too, and https here is made by `tailscale serve`: it is then
+# asked to stand in front of that one port as well. Only what is of this machine or of its network is passed on, and
+# that is looked at again at every connection: what is out on the web, a browser reaches by itself.
+RELAYS = os.path.join(os.path.dirname(CONF), 'relays.json')  # (the pages passed on: {scheme://host:port of the page: {q: the port it is passed on by, front: the https port tailscale serve stands on for it (0: none), made}})
+RELAYS_MAX = 12
+THROUGH_IDLE = 900    # (seconds a connection that is passed on may stay silent: a page that keeps an answer open says something more often than that)
+THROUGH_AT_ONCE = 48  # (connections one page is passed on by at one time: a browser opens six)
+THROUGH_WAIT = 60     # (seconds a page has to begin its answer, and either side to take what it is sent)
+_serve = {'at': 0, 'cfg': None}
+_near = {}
+
+
+def serve_config(fresh=False):
+    """What `tailscale serve` hands on from this machine, as Tailscale itself says it ({} with nothing handed on);
+    None when it could not be asked (no Tailscale, or it did not answer): nothing is then known, and nothing may be
+    taken for free. Asked again every half minute."""
+    if fresh or time.time() - _serve['at'] > 30:
+        ts, cfg = tailscale(), None
+        r = run([*ts, 'serve', 'status', '--json'], timeout=8) if ts else None
+        if r is not None and r.returncode == 0:
+            try:
+                cfg = json.loads(r.stdout) if r.stdout.strip() else {}
+            except ValueError:
+                cfg = None
+        _serve.update(at=time.time(), cfg=cfg if isinstance(cfg, dict) else None)
+    return _serve['cfg']
+
+
+def serve_ways(cfg):
+    """Of what `tailscale serve` hands on: ({a port of this machine's loopback: the https port of the tailnet that
+    leads to it, whole}, every tailnet port in use). Only what leads to the whole of a plain http service on the
+    loopback counts as a way to it."""
+    cfg = cfg if isinstance(cfg, dict) else {}
+    tcp, ways, used = cfg.get('TCP') if isinstance(cfg.get('TCP'), dict) else {}, {}, set()
+    for port in tcp:
+        if re.fullmatch(r'[0-9]{1,5}', str(port)):
+            used.add(int(port))
+    for hostport, w in (cfg.get('Web') if isinstance(cfg.get('Web'), dict) else {}).items():
+        q = str(hostport).rsplit(':', 1)[-1]
+        at = ((w or {}).get('Handlers') or {}).get('/') if isinstance(w, dict) and isinstance(w.get('Handlers'), dict) else None
+        m = re.fullmatch(r'http://(?:127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|localhost|\[::1\]):([0-9]{1,5})/?', str((at or {}).get('Proxy') or '')) if isinstance(at, dict) else None
+        if m and re.fullmatch(r'[0-9]{1,5}', q) and isinstance(tcp.get(q), dict) and tcp[q].get('HTTPS'):
+            ways.setdefault(int(m.group(1)), int(q))
+    return ways, used
+
+
+def near_ip(ip):
+    """Whether an address is of this machine or of the network it stands in: its own loopback, link-local, a private
+    network, the tailnet. (An address of the old kind written as one of the new is judged as what it is.)"""
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    return ip.is_loopback or ip.is_link_local or any(ip in n for n in NEAR_NETS)
+
+
+def near_addrs(host, port):
+    """The addresses a host is at that are of this machine or its network: for a name, looked up now (and none of
+    them, when any of what it is at is out on the web: such a name is not of here). [(family, address)]."""
+    h = host.strip('[]')
+    try:
+        ip = ipaddress.ip_address(h)
+        return [(socket.AF_INET6 if ip.version == 6 else socket.AF_INET, h)] if near_ip(ip) else []
+    except ValueError:
+        pass
+    if re.fullmatch(r'[0-9a-fx.:]+', h):  # (a number that is no address as an address is written: not looked up as a name, which would read it as one)
+        return []
+    if h == 'localhost' or h.endswith('.localhost'):
+        return [(socket.AF_INET, '127.0.0.1'), (socket.AF_INET6, '::1')]
+    try:
+        got = [(fam, addr[0].split('%')[0]) for fam, _, _, _, addr in socket.getaddrinfo(h, port, type=socket.SOCK_STREAM)]
+    except (OSError, UnicodeError):
+        return []
+    return got if got and all(near_ip(ipaddress.ip_address(a)) for _, a in got) else []
+
+
+def way_to(url):
+    """For a page the deck may pass on to a browser elsewhere: (scheme, host as it is written, port), else None. An
+    http or https address of this machine's loopback or of the network it stands in; a name counts when all it is at
+    is of that kind (looked up, and remembered for a minute)."""
+    url = MT.Matters.web_address(url)
+    if not url:
+        return None
+    u = urllib.parse.urlsplit(url)
+    host, port = (u.hostname or '').lower(), u.port or (443 if u.scheme == 'https' else 80)
+    if not re.fullmatch(r'[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?|[0-9a-f:.]{2,45}', host):
+        return None
+    if re.fullmatch(r'[0-9a-fx.:]+', host):  # (written as a number: only as an address is written, not in the other ways a number can stand for one)
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return None
+    at = (f'[{host}]' if ':' in host else host, port)
+    hit = _near.get(at)
+    if not hit or time.time() - hit[0] > 60:
+        if len(_near) > 200:
+            _near.clear()
+        hit = _near[at] = (time.time(), bool(near_addrs(*at)))
+    return (u.scheme, *at) if hit[1] else None
+
+
+def way_key(t):
+    return f'{t[0]}://{t[1]}:{t[2]}'
+
+
+def relays_read():
+    """The pages passed on, as they were kept: only what is such a page (see way_to: the file is anybody's to write
+    who runs as this user), by a port that can be one, a dozen at most. Whatever else stands there is not read."""
+    try:
+        if os.path.getsize(RELAYS) > 65536:
+            return {}
+        with open(RELAYS) as f:
+            d = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return {}
+    out = {}
+    for k, v in (d.items() if isinstance(d, dict) else []):
+        m = re.fullmatch(r'(https?)://([a-z0-9.-]{1,253}|\[[0-9a-f:.]{2,45}\]):([0-9]{1,5})', str(k))
+        num = lambda x: isinstance(x, int) and not isinstance(x, bool)
+        if not m or not isinstance(v, dict) or not num(v.get('q')) or not 1024 <= v['q'] <= 65535 or not num(v.get('front', 0)) or not 0 <= v.get('front', 0) <= 65535 or not 0 < int(m.group(3)) <= 65535:
+            continue
+        out[k] = {'q': v['q'], 'front': v.get('front', 0), 'made': v['made'] if isinstance(v.get('made'), (int, float)) and not isinstance(v.get('made'), bool) else 0, 'to': (m.group(1), m.group(2), int(m.group(3)))}
+        if len(out) >= RELAYS_MAX:
+            break
+    return out
+
+
+def relays_write(d):
+    os.makedirs(os.path.dirname(RELAYS), exist_ok=True)
+    tmp = f'{RELAYS}.{os.getpid()}.tmp'
+    with open(tmp, 'w') as f:
+        json.dump({k: {'q': v['q'], 'front': v.get('front', 0), 'made': v.get('made', 0)} for k, v in d.items()}, f)
+    os.replace(tmp, RELAYS)
+
+
+def front_off(q, front):
+    """What this deck asked of Tailscale for a page it passes on is taken away again: the https port FRONT, if it
+    still leads to the deck's own port Q. Whether nothing of the deck's is left there (one that leads elsewhere by now
+    is the person's own, and is left alone). False: it is still there, as Tailscale could not be asked or said no."""
+    ts = tailscale()
+    cfg = serve_config(True) if ts else None
+    if cfg is None:
+        return False
+    if serve_ways(cfg)[0].get(q) != front:
+        return True
+    ok = run([*ts, 'serve', f'--https={front}', 'off'], timeout=20).returncode == 0
+    _serve['at'] = 0
+    return ok
+
+
+def relays_off():
+    """What this deck asked of Tailscale for the pages it passes on is taken away again (the deck is being removed)."""
+    mine = relays_read()
+    left = {k: v for k, v in mine.items() if v.get('front') and not front_off(v['q'], v['front'])}
+    if mine:
+        relays_write(left)
+
+
 def bind_tailnet(port):
     """Listen on this machine's Tailscale address too: only the tailnet reaches it; who comes in is checked per request.
     ponytail: bound to the address at start (it only changes when the node is re-registered)."""
@@ -6938,6 +7278,9 @@ def term_bridge(rfile, conn, loc, cols, rows):
         threading.Thread(target=os.waitpid, args=(pid, 0), daemon=True).start()
 
 
+ACCESS_ = None  # (who is signed in: made when the deck starts to serve)
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -6964,6 +7307,31 @@ class Handler(BaseHTTPRequestHandler):
     def cookie(self, name):
         m = re.search(rf'(?:^|;\s*){name}=([^;]+)', self.headers.get('Cookie') or '')
         return m.group(1) if m else ''
+
+    def signed(self):
+        """The sign-in a request carries, when it carries one that holds: among everything it sends under that name,
+        the first few of them. A browser keeps cookies by a machine's name, not by its port: another page of the same
+        name (a tool the person runs, a page the deck passes on) can put one of the same name before the real one, and
+        one that does not hold is passed over, not taken for "not signed in"."""
+        said = [m.group(1) for line in (self.headers.get_all('Cookie') or []) for m in re.finditer(r'(?:^|;\s*)deck=([^;]+)', line)]
+        return next((v for v in said[:8] if ACCESS_ and ACCESS_.check(v)), '')
+
+    def own_origin(self):
+        """Whether what a browser says a request comes from (`Origin`) is this deck's own address, to the port: the
+        address the request itself was made to. A request that says nothing of it (a program; a browser going to a
+        page) is not judged by it. Another port of the same machine is another page's: a tool the person runs there,
+        a page the deck passes on; the browser sends the deck's sign-in with what such a page asks for, and for a
+        socket it says nothing else of where the asking comes from."""
+        said = self.headers.get('Origin')
+        if said is None:
+            return True
+        try:
+            o = urllib.parse.urlsplit(said.strip())
+            mine = urllib.parse.urlsplit('//' + (self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or '').strip())
+            usual = 443 if o.scheme == 'https' else 80
+            return o.scheme in ('http', 'https') and bool(o.hostname) and (o.hostname.lower(), o.port or usual) == ((mine.hostname or '').lower(), mine.port or usual)
+        except ValueError:
+            return False
 
     def who(self):
         """'本机'; or, from the tailnet (straight to this machine's Tailscale address, or through tailscale serve), the
@@ -6998,11 +7366,11 @@ class Handler(BaseHTTPRequestHandler):
         # (what a browser says of where a request comes from: one that another page made, of this site or another, is
         # not the deck's own page asking, though the browser sends the sign-in with it. A program that is no browser
         # says nothing of it, and is known by its key)
-        if bare.startswith('/api/') and (self.headers.get('Sec-Fetch-Site') or 'none').lower() not in ('same-origin', 'none'):
+        if bare.startswith('/api/') and ((self.headers.get('Sec-Fetch-Site') or 'none').lower() not in ('same-origin', 'none') or not self.own_origin()):
             self.send_json({'ok': False, 'msg': 'forbidden'}, 403)
             return False
         auth = self.headers.get('Authorization') or ''
-        if (ACCESS_.check(self.cookie('deck')) or (auth.startswith('Bearer ') and ACCESS_.device(auth[7:].strip()))
+        if (self.signed() or (auth.startswith('Bearer ') and ACCESS_.device(auth[7:].strip()))
                 or (self.command == 'GET' and OPEN.match(bare)) or (self.command == 'POST' and bare in ('/api/login', '/api/app/pair'))):
             return True
         if self.command == 'GET' and bare in ('/', '/index.html'):
@@ -7035,9 +7403,8 @@ class Handler(BaseHTTPRequestHandler):
             g, z = arg('group'), DECK.state['groups'].get(arg('group'))
             pane = arg('pane') if re.fullmatch(r'%\d+' if (z or {}).get('mux') == 'tmux' else r'\d+', arg('pane')) else None
             loc = z and {'mux': z['mux'], 'session': g, 'pane': pane, 'sock': z.get('sock')}
-        host = (self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or '').rsplit(':', 1)[0]
-        origin = urlparse(self.headers.get('Origin') or '').hostname or ''
-        if (self.headers.get('Upgrade') or '').lower() != 'websocket' or not self.headers.get('Sec-WebSocket-Key') or origin != host.strip('[]'):
+        # (only the deck's own page opens a terminal: the browser says where the asking comes from, and it must be this very address, to the port)
+        if (self.headers.get('Upgrade') or '').lower() != 'websocket' or not self.headers.get('Sec-WebSocket-Key') or not self.headers.get('Origin') or not self.own_origin():
             return self.send_json({'ok': False, 'msg': 'forbidden'}, 403)
         if not loc:
             return self.send_json({'ok': False, 'msg': tx('不在 Zellij 或 tmux 里', 'Not in Zellij or tmux')}, 404)
@@ -7173,7 +7540,10 @@ class Handler(BaseHTTPRequestHandler):
                 elif u.path == '/api/ask':
                     out = M.ask(q.get('id') or '')
                 elif u.path == '/api/web':  # (a page the person wants shown inside: whether it is there, and lets itself be shown inside another page)
-                    out = web_probe(q.get('url') or '', q.get('from') or '')
+                    out, way = web_probe(q.get('url') or '', q.get('from') or ''), DECK.web_way(q.get('url') or '', q.get('from') or '')
+                    if out.get('why') == 'cert' and way:  # (a page of here with a certificate of its own making: the deck can pass it on, and says whether it answers and lets itself be shown)
+                        out = {**web_probe(q.get('url') or '', q.get('from') or '', verify=False), 'cert': 'own'}
+                    out = {**out, **way}
                 elif u.path == '/api/model':
                     out = M.model(tasks)
                 else:
@@ -7322,9 +7692,9 @@ class Handler(BaseHTTPRequestHandler):
             DECK.note(tx(f'新登录：{self.via}', f'New sign-in: {self.via}'), True)
             return self.send_json({'ok': True}, cookie=f'deck={sid}; HttpOnly; SameSite=Strict; Path=/; Max-Age={30 * DAY}{secure}')
         if what == 'access':  # (the signed-in browsers: list, sign one out, or this one)
-            if not ACCESS_.check(self.cookie('deck')):  # (a browser's settings: a phone's key manages no access)
+            if not self.signed():  # (a browser's settings: a phone's key manages no access)
                 return self.send_json({'ok': False, 'msg': 'forbidden'}, 403)
-            mine = Access.key(self.cookie('deck'))
+            mine = Access.key(self.signed())
             if body.get('do') == 'pair':  # (a code for a phone, and the link a camera opens the app with)
                 code = ACCESS_.pair_code()
                 url, link = pair_link(DECK.cfg, code)
@@ -7370,7 +7740,250 @@ def serve():
     print(f'sturnus {VERSION} on http://{cfg["host"]}:{cfg["port"]}', flush=True)
     if cfg.get('tailnet', True) and tailscale():
         threading.Thread(target=bind_tailnet, args=(int(cfg['port']),), daemon=True).start()
+    threading.Thread(target=through_loop, daemon=True).start()
     srv.serve_forever()
+
+
+def through_loop():
+    """The pages passed on are listened for from the start, and on a tailnet address as soon as there is one."""
+    while True:
+        try:
+            DECK.through_keep()
+        except Exception:
+            pass
+        time.sleep(30)
+
+
+class ThroughServer(ThreadingHTTPServer):
+    """The listener of one page that is passed on, on one address: so many connections at a time and no more (a
+    connection is a thread, whoever it is from), each a thread that ends with the deck."""
+    daemon_threads = True
+
+    def __init__(self, *a):
+        self.room = threading.BoundedSemaphore(THROUGH_AT_ONCE * 2)
+        super().__init__(*a)
+
+    def process_request(self, request, client_address):
+        if not self.room.acquire(blocking=False):
+            return self.shutdown_request(request)
+        super().process_request(request, client_address)
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.room.release()
+
+
+def someone_at(ip, port):
+    """Whether something listens at an address already: asked by going there, as the address may be another program's
+    by another name of it (every address of the machine at once), which the taking of it would not notice."""
+    try:
+        socket.create_connection((ip, port), timeout=.3).close()
+        return True
+    except OSError:
+        return False
+
+
+def through_connect(scheme, host, port):
+    """A connection to a page that is passed on: to an address of this machine or its network and no other (a name
+    is looked up now, whatever it was at before). Its certificate, where it has one, is not asked about: a page of
+    here has one of its own making. OSError when there is none to connect to."""
+    last = OSError('not of this machine or its network')
+    for fam, addr in near_addrs(host, port)[:4]:
+        try:
+            up = socket.create_connection((addr, port), timeout=5)
+        except OSError as e:
+            last = e
+            continue
+        if scheme != 'https':
+            return up
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+            name = host.strip('[]')
+            return ctx.wrap_socket(up, server_hostname=None if re.fullmatch(r'[0-9a-f:.]+', name) else name)
+        except (OSError, ssl.SSLError) as e:
+            up.close()
+            last = OSError(str(e))
+    raise last
+
+
+class Through(Handler):
+    """One page passed on (see RELAYS): a request of the one signed in to the deck is handed to the page as it
+    stands, and what the page answers goes back as it is given, piece by piece, so a page that keeps an answer open,
+    or talks over a socket of its own, works as on this machine. Who comes in is checked as the deck checks it (this
+    machine or the owner's own devices, by a name of this machine, with the deck's sign-in), and anyone else gets
+    nothing of the page. The deck's own sign-in is not handed on with the rest. One request to a connection; a
+    connection that says nothing is closed; so many at a time and no more."""
+    to = ('http', '127.0.0.1', 0)
+    slots = threading.BoundedSemaphore(THROUGH_AT_ONCE)
+    live, used = None, None  # (what is under way by this page's passing on, to be ended with it; and the note of the page, where its last use is written)
+    timeout = 15  # (seconds a connection may say nothing while its request is said)
+
+    def refuse(self, code, text):
+        data = text.encode()
+        self.send_response(code)
+        self.send_header('Content-Type', 'text/plain; charset=utf-8')
+        self.send_header('Content-Length', str(len(data)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('Connection', 'close')
+        BaseHTTPRequestHandler.end_headers(self)
+        if self.command != 'HEAD':
+            self.wfile.write(data)
+
+    def pass_on(self):
+        self.close_connection = True
+        if self.who() is None or not self.signed():
+            return self.refuse(401, tx('先在这个浏览器里登录 Sturnus。', 'Sign in to Sturnus in this browser first.'))
+        if self.used is not None:
+            self.used['at'] = time.time()
+        if not self.slots.acquire(blocking=False):
+            return self.refuse(503, tx('这个页面同时开的连接太多了，稍后再试。', 'Too many connections to this page at once: try again in a moment.'))
+        try:
+            self.carry()
+        except (OSError, ValueError, ssl.SSLError):
+            pass
+        finally:
+            self.slots.release()
+
+    def carry(self):
+        scheme, host, port = self.to
+        at = host if port == (443 if scheme == 'https' else 80) else f'{host}:{port}'  # (the page's own address, as it stands in a request to it)
+        flat = lambda v: ' '.join(str(v).replace('\r', ' ').replace('\n', ' ').split())
+        seen = re.compile('https?://' + re.escape(flat(self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or '')) + r'(?=/|$)', re.I)  # (this passing-on address as the browser has it, by http or, through a front, by https)
+        upgrade = flat(self.headers.get('Upgrade') or '') if 'upgrade' in (self.headers.get('Connection') or '').lower() else ''
+        coded = [x.strip().lower() for line in (self.headers.get_all('Transfer-Encoding') or []) for x in line.split(',') if x.strip()]
+        chunked, lengths = coded == ['chunked'], self.headers.get_all('Content-Length') or []
+        if (not re.fullmatch(r'/[\x21-\x7e]*', self.path or '') or (coded and not chunked) or len(lengths) > 1 or (lengths and not re.fullmatch(r'[0-9]{1,15}', lengths[0].strip()))
+                or (upgrade and not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~/-]+", upgrade))):
+            return self.refuse(400, 'bad request')
+        n = int(lengths[0]) if lengths and not chunked else 0
+        head = [f'{self.command} {self.path} HTTP/1.1', f'Host: {at}']
+        for k, v in self.headers.items():
+            low, v = k.lower(), flat(v)
+            # (not handed on: what is of this one connection; and who the tailnet says is asking, which is the deck's to know and not a page's)
+            if (low in ('host', 'connection', 'keep-alive', 'proxy-connection', 'upgrade', 'te', 'expect', 'trailer', 'forwarded', 'x-real-ip') or low.startswith(('tailscale-', 'x-forwarded-')) or (low == 'content-length' and chunked)
+                    or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", k)):
+                continue
+            if low == 'cookie':  # (the deck's own sign-in stays with the deck)
+                v = '; '.join(c for c in (x.strip() for x in v.split(';')) if c and not re.match(r'deck\s*=', c, re.I))
+                if not v:
+                    continue
+            if low in ('origin', 'referer') and seen.match(v):  # (to the page it is its own address that asks, as on this machine)
+                v = seen.sub(f'{scheme}://{at}', v, 1)
+            head.append(f'{k}: {v}')
+        head += ['Connection: Upgrade', f'Upgrade: {upgrade}'] if upgrade else ['Connection: close']
+        try:
+            up = through_connect(scheme, host, port)
+        except OSError:
+            return self.refuse(502, tx('这个页面的服务现在没有起来，或者它不在这台电脑和它的网络里。', 'What serves this page is not up now, or it is not of this machine and its network.'))
+        both = (up, self.connection)
+        if self.live is not None:
+            self.live.update(both)
+        try:
+            up.settimeout(THROUGH_WAIT)
+            self.connection.settimeout(THROUGH_WAIT)
+            up.sendall(('\r\n'.join(head) + '\r\n\r\n').encode('latin-1', 'replace'))
+            while n > 0:  # (what was sent with the request: so much, and no more of what the browser says goes to the page unread)
+                piece = self.rfile.read(min(n, 65536))
+                if not piece:
+                    return
+                up.sendall(piece)
+                n -= len(piece)
+            while chunked:  # (… or piece by piece, each with its length before it, to the piece of no length and the blank line after it)
+                line = self.rfile.readline(1026)
+                size = int(line.split(b';')[0], 16) if re.fullmatch(rb'[0-9A-Fa-f]{1,12}(;[\x20-\x7e]*)?\r\n', line) else -1
+                if size < 0:
+                    return
+                up.sendall(b'%x\r\n' % size)
+                if size == 0:  # (what is said after the last piece is not handed on: the end is written anew)
+                    for _ in range(64):
+                        if self.rfile.readline(8194) in (b'\r\n', b'\n', b''):
+                            break
+                    up.sendall(b'\r\n')
+                    break
+                left = size
+                while left > 0:
+                    piece = self.rfile.read(min(left, 65536))
+                    if not piece:
+                        return
+                    up.sendall(piece)
+                    left -= len(piece)
+                if self.rfile.read(2) != b'\r\n':
+                    return
+                up.sendall(b'\r\n')
+            # (the head of what it answers: read whole, so that an address of its own it sends the browser to is one the browser can reach, and nothing passes for the deck's sign-in. An answer before the answer, as "go on", is handed on and the next head read)
+            loop = '127\\.0\\.0\\.1|localhost|\\[::1\\]|' if host in ('127.0.0.1', 'localhost', '[::1]') else ''
+            own = re.compile(scheme + '://(?:' + loop + re.escape(host) + ')' + ('(?::' + str(port) + ')?' if port == (443 if scheme == 'https' else 80) else ':' + str(port)) + r'(?=/|\?|#|$)', re.I)
+            buf, tunnel, said, ends = b'', False, False, re.compile(rb'\r?\n\r?\n')
+            while True:
+                while not ends.search(buf) and len(buf) < 262144:
+                    try:
+                        piece = up.recv(65536)
+                    except socket.timeout:
+                        return None if said else self.refuse(504, tx('这个页面的服务没有在一分钟里回答。', 'What serves this page did not answer within a minute.'))
+                    if not piece:
+                        break
+                    buf += piece
+                end = ends.search(buf)
+                if not end or end.end() > 262144:  # (a head that does not end, or is longer than a head is: nothing of it is handed on unread, as what it says is what a browser acts on)
+                    return None if said else self.refuse(502, tx('这个页面的服务没有答完，或者答得不像样。', 'What serves this page did not finish its answer, or answered what is no answer.'))
+                top, rest = buf[:end.start()], buf[end.end():]
+                lines = [x.rstrip('\r') for x in top.decode('latin-1').split('\n')]
+                status = lines[0].split(' ')[1:2]
+                tunnel, before, out = status == ['101'], bool(status) and re.fullmatch(r'1[0-9][0-9]', status[0]) is not None and status != ['101'], [lines[0]]
+                for line in lines[1:]:
+                    k, _, v = line.partition(':')
+                    low, v = k.strip().lower(), v.strip()
+                    # (the deck's sign-in is the deck's to set: nothing a page sets is taken for it, however it is written)
+                    if (low in ('connection', 'keep-alive') and not tunnel) or (low == 'set-cookie' and re.match(r'=?\s*deck\s*(=|;|$)', v, re.I)):
+                        continue
+                    if low == 'location' and own.match(v):
+                        line = f'{k}: {own.sub("", v, 1) or "/"}'
+                    out.append(line)
+                if not tunnel and not before:
+                    out.append('Connection: close')
+                self.connection.sendall(('\r\n'.join(out) + '\r\n\r\n').encode('latin-1'))
+                said = True
+                if not before:
+                    break
+                buf = rest
+            if rest:
+                self.connection.sendall(rest)
+            # (… and the rest as it comes. A socket of the page's own: both ways, until either side is done)
+            if tunnel:
+                self.connection.setblocking(False)
+                try:
+                    early = self.rfile.read1(65536) or b''
+                except (BlockingIOError, OSError):
+                    early = b''
+                self.connection.settimeout(THROUGH_WAIT)
+                if early:
+                    up.sendall(early)
+            while True:
+                ready = [up] if getattr(up, 'pending', lambda: 0)() else select.select([up, self.connection], [], [], THROUGH_IDLE)[0]
+                if not ready:
+                    break
+                if up in ready:
+                    try:
+                        piece = up.recv(65536)
+                    except ssl.SSLWantReadError:
+                        continue
+                    if not piece:
+                        break
+                    self.connection.sendall(piece)
+                if self.connection in ready:
+                    piece = self.connection.recv(65536)
+                    if not piece or not tunnel:  # (the browser is gone; or says more on a connection that was for one request: not passed on unread)
+                        break
+                    up.sendall(piece)
+        finally:
+            if self.live is not None:
+                self.live.difference_update(both)
+            up.close()
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = pass_on
 
 
 # ---------- installing ----------
@@ -7587,6 +8200,7 @@ def uninstall(purge, with_service=True):
     if with_service:
         service('stop')
         serve_https(config(), on=False)
+        relays_off()
     if os.path.exists(UNIT):
         os.remove(UNIT)
         if with_service:
