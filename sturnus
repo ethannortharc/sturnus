@@ -1018,6 +1018,7 @@ def codex_convs(known):
     return out
 
 
+SHOWS_A_LOOK = 20  # (pages sessions asked to have shown, taken up at one look of the loop: the rest wait for the next)
 REST_EVERY = float(os.environ.get('STURNUS_REST_EVERY') or 600)  # (seconds between looks for sessions that have rested long enough)
 PLAN_REST = float(os.environ.get('STURNUS_PLAN_REST') or 1800)  # (seconds a session the clock started rests before its terminal is stopped)
 
@@ -3019,6 +3020,7 @@ class Deck:
         self.matters = MT.Matters(self.book, key_of=lambda root: A.key_of('p', os.path.join(root, '.git')))
         self.matters_tasks_at, self.matters_tasks_got = 0, []
         self.matter_lock = threading.Lock()
+        self.shows = []  # (the web pages sessions asked to have shown, the latest last: what the bot's page puts on the desk as cards)
         self.matters.settle()
         self.remembered = MT.Remembered()
         # (a team on a matter: its agents are sessions of the deck's own, started, told and ended as any other is)
@@ -3747,6 +3749,36 @@ class Deck:
                 self.wake_for(name, now)
         if len(self.waking) > 400:
             self.waking = {n: w for n, w in self.waking.items() if now - w['try'] < 3600}
+        # (a web page a session wants in front of the person: on their desk, as a card. Written by any session: each file
+        # is small or not read, is gone once looked at whatever was in it, and no more than a few are taken at one look)
+        todo = []
+        for f in sorted(glob.glob(A.path('shows', '*.json'))):
+            if os.path.islink(f) or not os.path.isfile(f):  # (not a file of its own: never opened; taken away where that can be done)
+                try:
+                    os.remove(f)
+                except OSError:
+                    pass
+                continue
+            todo.append(f)
+            if len(todo) >= SHOWS_A_LOOK:
+                break
+        for f in todo:
+            r = None
+            try:
+                if os.path.getsize(f) <= 8192:
+                    with open(f, encoding='utf-8') as fh:
+                        r = json.loads(fh.read(8193))
+            except Exception:  # (not JSON, not text, nested without end, taken by another a moment ago)
+                r = None
+            try:
+                os.remove(f)
+            except OSError:
+                pass
+            if isinstance(r, dict):
+                try:
+                    self.show_page(r, ss)
+                except Exception as e:
+                    self.note(tx(f'一条会话要放到台面上的页面没有放成：{e!r}', f'A page a session wanted on the desk was not put there: {e!r}'), False)
         for f in sorted(glob.glob(A.path('route', '*.json'))):  # (a note to all: to the sessions it concerns)
             r = A.get(f)
             os.remove(f)
@@ -4725,6 +4757,78 @@ class Deck:
             self.matters_tasks_at = time.time()
         return self.matters_tasks_got
 
+    def is_deck(self, url):
+        """Whether an address is this deck's own, by any of its names: this machine (by name, or any address that is
+        its own loopback), the address it listens on, its tailnet addresses and name; on its own port, or the tailnet's
+        https. Such a page is never shown inside the deck: it could act as the person. (The deck also forbids being
+        framed in every answer it gives: this is the first of two refusals.)"""
+        try:
+            u = urllib.parse.urlsplit(str(url or ''))
+            host = (u.hostname or '').lower().rstrip('.')
+            names = {'localhost', str(self.cfg.get('host') or '').lower(), *(_tailnet.get('ips') or []), str(_tailnet.get('name') or '').rstrip('.').lower()} - {''}
+            try:
+                ip = ipaddress.ip_address(host)
+                here = (ip.ipv4_mapped or ip if ip.version == 6 else ip).is_loopback
+            except ValueError:
+                here = False
+            return (here or host in names) and (u.port or (443 if u.scheme == 'https' else 80)) in (int(self.cfg.get('port') or 0), 443)
+        except ValueError:
+            return False
+
+    def is_near(self, url):
+        """Whether an address is of this machine or of the network it stands in (what a session built and runs here):
+        this machine by a name of its own, or an address that is no public one. What is out on the web is not, and
+        neither is a name that only looks near: when in doubt, it is far."""
+        try:
+            host = (urllib.parse.urlsplit(str(url or '')).hostname or '').lower()
+        except ValueError:
+            return False
+        if host in {'localhost', str(_tailnet.get('name') or '').rstrip('.').lower()} - {''} or host.endswith('.localhost'):
+            return True
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            return False
+        if ip.version == 6 and ip.ipv4_mapped:  # (an address of the old kind written as one of the new: judged as what it is)
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or ip.is_link_local or any(ip in n for n in NEAR_NETS)
+
+    def show_page(self, r, ss=None, now=None):
+        """A web page a session wants in front of the person (`amail show`): kept as a page of the matter it belongs
+        to, and told to the bot's page, which puts it on the desk as a card. The matter: the one named; else the
+        repository of the folder the session stood in, the one that has this address (or one beside it) already, or
+        where the session's last words went; never one the person put away. With none found, the page is shown all the
+        same, as nobody's. A session adds pages and moves its own: what the person gave a matter it does not change
+        (`Matters.product_set`). What was noted of it, or None for what is no address to show (not http or https, or
+        this deck itself). Every text of it is kept as text that can be sent: what cannot be written is left out."""
+        M, now = self.matters, now or time.time()
+        text = lambda v, most: ''.join(ch for ch in (v if isinstance(v, str) else '') if ord(ch) >= 32 and ord(ch) != 127 and not 0xD800 <= ord(ch) <= 0xDFFF)[:most]
+        url, name, frm = M.web_address(r.get('url')), M.page_name(r.get('name')), text(r.get('from'), 80)
+        if not url or name is None or len(url) > 1992 or self.is_deck(url):
+            return None
+        u, rows, s = urllib.parse.urlsplit(url), M.rows(), (ss or {}).get(frm) or {}
+        there = lambda mid: bool(mid) and mid in rows and not rows[mid]['hidden']
+        mid = M.named(text(r.get('for'), 80), rows) if r.get('for') else None
+        if not there(mid):  # (the repository of the folder the session stood in: before an address seen before, as a port is used by one thing, then by another)
+            root = M.roots.of(text(r.get('cwd'), 4096) or text(s.get('cwd'), 4096))
+            mid = root and M.real(rows, M.mid('repo', root))
+        if not there(mid):
+            with M.book.read() as c:  # (a page some matter has already, or one beside it: the same host and port)
+                had = [x['matter'] for x in c.execute('SELECT matter, url FROM pages ORDER BY (url = ?) DESC, at DESC', (url,)) if x['url'] == url or urllib.parse.urlsplit(x['url']).netloc.lower() == u.netloc.lower()]
+            mid = next((M.real(rows, m) for m in had if there(M.real(rows, m))), None)
+        if not there(mid):
+            kid = next((kid for kid, k in list(self.kept.items()) if s.get('id') and k.get('live') == s['id']), '')
+            mid = M.of_kept(kid) if kid else ''
+        near = self.is_near(url)
+        now = max(now, max((x['at'] for x in self.shows), default=0) + .001)  # (each at a moment of its own: the page tells those it has seen from those it has not by it)
+        kept_it = there(mid) and M.product_set(mid, url, name, by=frm or 'a session', now=now, ask=not near)
+        if kept_it:  # (the name the page has now: one it had already, or one of its own beside the person's)
+            name = next((x['name'] for x in M.product(mid)['pages'] if x['url'] == url), name)
+        ev = {'id': 'w-' + hashlib.sha1(f'{now}\x1f{url}'.encode()).hexdigest()[:10], 'at': now, 'url': url, 'name': name, 'matter': mid if kept_it else '',
+              'from': frm, 'title': text(s.get('title'), 80), 'near': near}
+        self.shows = [x for x in self.shows if x['url'] != url and now - x['at'] < 43200][-11:] + [ev]
+        return ev
+
     def matter_say(self, mid, text, exact=False):
         """Words for a matter: they go to the session that works on it. The one at work or idle in a terminal gets them
         as typed; with none running, the one that worked on it last and whose folder is still there goes on with them;
@@ -4770,6 +4874,10 @@ class Deck:
         ONLY (on its own page, or picked): then only words that ask with a verb count (「打开产品页面」; 「产品」 alone may
         be an answer to its agent), and a card a matter has is that matter's."""
         M = self.matters
+        page = M.page_named(text, own=only if own else '', verb=own)  # (a page of a matter by the name it was given: 「打开 quelea 的控制台」)
+        if page and (not only or page[0] == only):
+            M.ask_add(str(text).strip(), 'show', page[0], 'product', 'shown')
+            return True, {'kind': 'show', 'card': 'product', 'span': 'day', 'matter': page[0], 'page': page[1], 'why': ''}
         hit = M.card_named(text, own=only if own else '', verb=own)
         if not hit or (only and hit[1] not in ('', only)):  # (ONLY: the matter the words were about to be sent to; a page of another is not what they name)
             return None
@@ -4805,12 +4913,12 @@ class Deck:
             failed = tx('总结模型的来源带着工具（Pi、Codex），不让它读你的话：在设置里换成 Claude Code 或 API', 'the summary model’s source runs with tools (Pi, Codex) and is not given your words: choose Claude Code or an API in the settings')
         else:
             try:
-                j = M.judge_read(ask_model(M.judge_prompt(text, cards), self.cfg, 'summary', timeout=60), {c['id'] for c in cards})
+                j = M.judge_read(ask_model(M.judge_prompt(text, cards), self.cfg, 'summary', timeout=60), {c['id'] for c in cards}, M.pages_of())
             except Exception as e:
                 failed = f'{type(e).__name__}: {e}'[:160]
         if j['kind'] == 'show':  # (something that is there already, called up: the page opens it, and nothing more is asked of a model)
             M.ask_add(text, 'show', j['matter'], f"{j['card']}:{j['span']}" if j['card'] == 'review' else j['card'], 'shown')
-            return True, {'kind': 'show', 'card': j['card'], 'span': j['span'], 'matter': j['matter'], 'why': j['why']}
+            return True, {'kind': 'show', 'card': j['card'], 'span': j['span'], 'matter': j['matter'], 'page': j.get('page') or '', 'why': j['why']}
         if j['kind'] == 'say':
             return True, {'kind': 'say', 'judged': M.ask_add(text, 'say', j['matter'], j['why'], 'judged'), 'matter': j['matter'], 'why': j['why']}
         if j['kind'] == 'ask':
@@ -4947,16 +5055,17 @@ class Deck:
         if do in ('team', 'team_stop', 'team_merge', 'team_clear'):
             return self.team_act(b)
         if do == 'product':  # (the page a matter's product is; never this deck's own address: a page of the deck inside the deck could act as the person)
-            url = str(b.get('url') or '').strip()
-            try:
-                u = urllib.parse.urlsplit(url)
-                # (this deck by any of its names: this machine, the address it listens on, its tailnet addresses and name; on its own port, or the tailnet's https)
-                names = {'localhost', '127.0.0.1', '::1', str(self.cfg.get('host') or ''), *(_tailnet.get('ips') or []), str(_tailnet.get('name') or '').rstrip('.').lower()} - {''}
-                mine = (u.hostname or '').lower() in names and (u.port or (443 if u.scheme == 'https' else 80)) in (int(self.cfg.get('port') or 0), 443)
-            except ValueError:
-                mine = False
-            ok = not mine and M.product_set(mid, url)
-            return ok, '' if ok else tx('这个地址用不了：要一个完整的 http 或 https 网址，不带用户名密码，也不能是 Sturnus 自己', 'This address cannot be used: a whole http or https address is needed, with no name and password in it, and not Sturnus itself')
+            url, name, was = b.get('url'), b.get('name', ''), b.get('was')
+            if not isinstance(url, str) or not isinstance(name, str) or not (was is None or isinstance(was, str)):  # (only text: nothing else is read as an address, a name, or "none")
+                return False, tx('不认识的操作', 'Unknown action')
+            if M.page_name(name) is None:
+                return False, tx(f'名字用不了：一行，最多 {MT.PAGE_NAME_MAX} 个字', f'This name cannot be used: one line, {MT.PAGE_NAME_MAX} characters at most')
+            ok = not self.is_deck(url) and M.product_set(mid, url, name, was=was)
+            return ok, '' if ok else tx(f'没有改成。地址要是一个完整的 http 或 https 网址，不带用户名密码，也不能是 Sturnus 自己；名字和地址不能和这件事的另一个页面相同；一件事最多 {MT.PAGES_MAX} 个页面',
+                                        f'Not changed. The address must be a whole http or https address, with no name and password in it, and not Sturnus itself; a name and an address cannot be those of another page of this matter; a matter has {MT.PAGES_MAX} pages at most')
+        if do == 'product_ok':  # (a page a session put there, of an address out on the web: the person says it may be opened)
+            ok = isinstance(b.get('name'), str) and M.product_ok(mid, b.get('name'))
+            return ok, '' if ok else tx('没有这个页面', 'No such page')
         if do == 'note':  # (a remark on the product, at a spot of what was in view or on the whole)
             try:
                 nid = M.note_add(mid, b.get('text'), b.get('url'), b.get('x'), b.get('y'), b.get('w'), b.get('h'))
@@ -5017,10 +5126,10 @@ class Deck:
                 return shown
             # (words the page took to be for a matter only because they name it, that begin by asking to have something
             # opened or shown, and are no page's name by the rule: read by the bot first, which may know what is meant
-            # (「打开 quelea 的控制台」: its product), rather than typed into a session unread. What the reading does not
+            # (「打开 quelea 的管理端」: its product), rather than typed into a session unread. What the reading does not
             # make a page, a question or words for a matter goes on to the matter named, as before)
             look = ' '.join(str(b.get('text') or '').lower().split())
-            if named and not jid and len(look) <= 80 and MT.LOOK_RE.match(look):
+            if named and not jid and len(look) <= 80 and MT.look_asked(look):
                 read = self.secretary_tell(b.get('text'), keep=False)
                 if read:
                     return read
@@ -6668,6 +6777,8 @@ def tailnet_self():
 
 
 TAILNET = [ipaddress.ip_network('100.64.0.0/10'), ipaddress.ip_network('fd7a:115c:a1e0::/48')]
+# (the addresses of a network one stands in, and of a tailnet: named outright, as what a library calls private differs by its version)
+NEAR_NETS = [ipaddress.ip_network(n) for n in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16', 'fc00::/7')] + TAILNET
 _whois = {}
 
 
@@ -7025,6 +7136,7 @@ class Handler(BaseHTTPRequestHandler):
                 if u.path == '/api/desk':
                     out = M.desk(live, tasks)
                     rows = M.rows()  # (the teams under way: what the page shows as going on)
+                    out['shows'] = [x for x in DECK.shows if time.time() - x['at'] < 43200]  # (the pages sessions asked to have shown: the page puts those it has not yet seen on the desk)
                     out['teams'] = [{'id': j['id'], 'matter': M.real(rows, j['matter']), 'goal': j['goal'][:300], 'state': j['state'], 'np': j['np'], 'nm': j['nm'], 'made': j['made']} for j in DECK.teams.jobs() if j['state'] in TM.LIVE]
                 elif u.path == '/api/matter':
                     out = M.view(q.get('id') or '', live, tasks)

@@ -33,6 +33,11 @@
                               what you say again replaces what was there; --now where it stands, --next where to pick up
   amail task done ID [--now T] [--result T] / amail task drop ID [--now WHY]    only the person deletes one
   amail task leave ID         you are no longer on it; the task stays
+  amail show URL [--name NAME] [--for MATTER]
+                              put a web page in front of the person: sturnus opens it in a card on their desk, to be
+                              used there, and keeps it as a page of the matter it belongs to (what you built and run, a
+                              console, a demo). NAME: what the person will call it (「控制台」, "admin"); MATTER: the
+                              matter's name, when the folder you are in does not say it
   amail lock [REPO] [--branch B] [--note T] / unlock [REPO] [--force] / locks
                               a push lock on REPO's branch (default main) that the git pre-push hook honours
   amail whoami / amail rename NEW     my name on the board (a Codex window's default is codex-<end of its id>)
@@ -501,6 +506,28 @@ def sent_text(to, sent, kind):
     if e.get('kind') != 'codex' and not (e.get('tmux') or e.get('zellij')):
         return f'sent to {to} ({st or "idle"}): sturnus wakes it if it can type into its terminal (it is in no Zellij or tmux pane amail knows of); else it reads this at its next turn'
     return f'sent to {to} ({st or "idle"}): sturnus wakes it now'
+
+
+def show(me, url, name='', matter='', cwd=None):
+    """A web page put in front of the person: handed to sturnus, which opens it in a card on their desk and keeps it
+    as a page of the matter it belongs to (the one named; else the repository of the folder this is run in, the one
+    that has the address already, or where my last words went). The text to print. ValueError: no address a browser
+    takes, or no name."""
+    url, name = str(url or '').strip(), ' '.join(str(name or '').split())
+    try:
+        u = urllib.parse.urlsplit(url)
+        u.port
+    except ValueError:
+        u = None
+    if not u or not re.match(r'https?://', url) or not u.hostname or u.username or u.password or len(url) > 1992 or re.search(r'[\s<>"\'`\\]', url):
+        raise ValueError('show: a whole http or https address is needed, with no name and password in it (amail show http://127.0.0.1:3000/ --name console)')
+    if len(name) > 40 or re.search(r'[<>"`\\\x00-\x1f]', name):
+        raise ValueError('show: a name is one line of at most 40 characters')
+    put(path('shows', f'{time.time():.3f}-{os.getpid()}.json'), {'from': me, 'url': url, 'name': name, 'for': ' '.join(str(matter or '').split())[:80], 'cwd': cwd or os.getcwd(), 'at': time.time()})
+    if not deck():
+        return f'noted, but sturnus is not running, so nothing shows it: {url}'
+    return (f'handed to sturnus: {url}{f" as “{name}”" if name else ""} opens in a card on the person\'s desk (within a few seconds, once the address answers and '
+            f'lets itself be shown inside another page) and is kept as a page of its matter. They ask for it again by its name.')
 
 
 def wake_mail(me, to):
@@ -1288,7 +1315,9 @@ def on_event(kind, ev, p):
                  f'amail status (NAME: its report). To be told when another session stops or gets somewhere: amail wait NAME '
                  f'[--until "what"]. Those waiting on you are told when you stop; no DONE notes needed. The person: send user. '
                  f'Your project has a channel every session on it reads: amail post "..." tells them all (what you changed, '
-                 f'what they should know); its posts reach you here.' + task_intro(me, e.get('cwd')))
+                 f'what they should know); its posts reach you here. When the person wants to see a web page you built or '
+                 f'run (its interface, a console, a demo), do not open a browser: amail show URL [--name NAME] puts it on '
+                 f'their desk, in a card they use there.' + task_intro(me, e.get('cwd')))
     if not mails and not intro and not items:
         return None
     text = '\n'.join(x for x in [intro, mails and mail_text(me, mails), items and news_text(me, items)] if x)
@@ -1713,6 +1742,23 @@ def selftest():
         assert [m['kind'] for m in take('codex-456789', peek=True)] == ['fyi'] and take('codex-456789', peek=True, urgent=True) == []
         assert wake_mail('lead', 'codex-456789') == 1 and wake_mail('lead', 'codex-456789') == 0 and wake_mail('other', 'codex-456789') == 0
         got = take('codex-456789', peek=True, urgent=True)
+        # a web page put in front of the person: handed over as a file sturnus takes up; what is no address is refused
+        assert 'do not open a browser: amail show URL' in ev('codex', 'SessionStart', session_id='sess-codex-show-01')['hookSpecificOutput']['additionalContext']
+        assert 'sturnus is not running' in show('lead', ' http://127.0.0.1:3000/app ', ' the   console ', 'The App', cwd='/work/app')
+        got_show = [get(os.path.join(HOME, 'shows', f)) for f in os.listdir(os.path.join(HOME, 'shows'))]
+        assert [(x['from'], x['url'], x['name'], x['for'], x['cwd']) for x in got_show] == [('lead', 'http://127.0.0.1:3000/app', 'the console', 'The App', '/work/app')], got_show
+        for bad in ('javascript:alert(1)', 'file:///etc/passwd', 'https://', 'https://u:p@x.example/', 'http://x.example:99999/', 'http://a b', 'x.example', ''):
+            try:
+                show('lead', bad)
+                raise AssertionError(f'taken as an address: {bad!r}')
+            except ValueError:
+                pass
+        try:
+            show('lead', 'http://x.example/', 'n' * 41)
+            raise AssertionError('a name too long was taken')
+        except ValueError:
+            pass
+        assert len(os.listdir(os.path.join(HOME, 'shows'))) == 1
         assert [m['kind'] for m in got] == ['wake'] and 'for you to act on now' in mail_text('codex-456789', got)
         assert take('codex-456789', ids={'no-such'}) == [] and len(take('codex-456789', ids={got[0]['id']})) == 1 and not take('codex-456789')
         ev('codex', 'PreToolUse', tool_name='Bash')
@@ -2732,6 +2778,16 @@ def main(argv):
         else:
             sent = send(me, a[0], ' '.join(words), kind)
             print(sent_text(a[0], sent, kind_of(' '.join(words), kind)))
+        return 0
+    if c == 'show':
+        opt = lambda k: a[a.index(k) + 1] if k in a and a.index(k) + 1 < len(a) else ''
+        rest = [x for i, x in enumerate(a) if x not in ('--name', '--for') and (i == 0 or a[i - 1] not in ('--name', '--for'))]
+        if len(rest) != 1:
+            sys.exit('usage: amail show URL [--name NAME] [--for MATTER]')
+        try:
+            print(show(me, rest[0], opt('--name'), opt('--for')))
+        except ValueError as e:
+            sys.exit(f'amail: {e}')
         return 0
     if c == 'wake':
         if not a:

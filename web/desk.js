@@ -93,7 +93,7 @@ async function dkGet(path) {
 async function dkLoad(force) {
   if (DK.busy || document.hidden || (!force && Date.now() - DK.at < 4000)) return;
   DK.busy = true;
-  try { const d = await dkGet('/api/desk'); if (d) { DK.d = d; DK.err = ''; } else DK.err = 'x'; } catch (e) { DK.err = e.message; }
+  try { const d = await dkGet('/api/desk'); if (d) { DK.d = d; DK.err = ''; dkShows(d.shows, d.now); } else DK.err = 'x'; } catch (e) { DK.err = e.message; }
   DK.at = Date.now(); DK.busy = false;
   if (dkOn()) render();
 }
@@ -495,7 +495,8 @@ async function dkSend() {
   if (j.ok && desk) dkFlockRelease();
   if (j.ok && j.kind === 'show') {
     const to = dkCardHref(j.card, j.matter, j.span), key = desk ? dkCardKey(to) : '';
-    toast(tt(`调出了：${dkCardSay(j.card, j.matter, j.span)}`, `Called up: ${dkCardSay(j.card, j.matter, j.span)}`));
+    if (j.card === 'product' && j.matter) { if (j.page) dkProdPick(dkProdState(j.matter), j.page); dkLoadProd(j.matter, true); }  // (the page of it that was named; the pages are read anew: one may have come since)
+    toast(tt(`调出了：${dkCardSay(j.card, j.matter, j.span)}${j.page ? ' · ' + j.page : ''}`, `Called up: ${dkCardSay(j.card, j.matter, j.span)}${j.page ? ' · ' + j.page : ''}`));
     if (key) dkPush(key, '', line); else if (location.hash !== to) location.hash = to;
   }
   if (j.ok) {
@@ -843,14 +844,17 @@ async function dkWebProbe(url, force) {
   c.at = Date.now(); c.busy = false;
   if (dkOn()) render();
 }
-function dkWebMount(body, url, more = '') {
-  const bar = dkProdBar(url), c = dkWebState(url), v = c.v, k = JSON.stringify(['web', url, bar, v && [v.ok, v.why], more, LANG]);
-  if (!bar) dkWebProbe(url);
+// (ASK: this address is not to be loaded yet, with the words and the buttons that say why: nothing is asked of it, not
+// even whether it answers. Whether that is so is not this function's to remember: it is told every time)
+function dkWebMount(body, url, more = '', lead = '', ask = '') {
+  const bar = dkProdBar(url), c = dkWebState(url), v = c.v, k = JSON.stringify(['web', url, bar, v && [v.ok, v.why], more, lead, ask, LANG]);
+  if (!bar && !ask) dkWebProbe(url);
   if (body._sig === k) return;
   body._sig = k;
+  if (ask) return void (body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span title="${esc(url)}">${esc(url)}</span>${more}</div><div class="dk-webwait ask">${ask}</div></div>`);
   const why = bar || (!v || v.ok ? '' : v.why === 'down' ? tt('这个地址现在连不上：那边的服务可能还没起来。起来了这里自己会显示。', 'Nothing answers at this address now: what serves it may not be up yet. It is shown here by itself once it is.')
     : v.why === 'framing' ? tt('这个网站不让别的页面把它嵌进来。用「新窗口打开」。', 'This site does not let itself be shown inside another page. Open it in a new window.') : tt('这不是一个完整的网址。', 'This is not a whole address.'));
-  body.innerHTML = `<div class="dk-cprod"><div class="u"><span title="${esc(url)}">${esc(url)}</span><button type="button" class="dk-lnk" data-dk-webre="${esc(url)}">${tt('刷新', 'Reload')}</button><a class="dk-lnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>${more}</div>
+  body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span title="${esc(url)}">${esc(url)}</span><button type="button" class="dk-lnk" data-dk-webre="${esc(url)}">${tt('刷新', 'Reload')}</button><a class="dk-lnk" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>${more}</div>
     ${why ? `<div class="dk-webwait${v && v.why === 'down' ? ' down' : ''}"><i class="dk-ping" aria-hidden="true"></i><p>${why}</p></div>` : !v ? `<div class="dk-webwait"><p>${tt('在看这个地址能不能打开……', 'Seeing whether this address can be opened…')}</p></div>`
       : `<iframe title="${esc(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" loading="eager" src="${esc(url)}"></iframe>`}</div>`;
 }
@@ -860,7 +864,7 @@ function dkWebMount(body, url, more = '') {
 // on top, in full; those under it show their tabs, as folders in a drawer do, and a tab taken hold of is the top one. A
 // card closed is gone from the desk and still where it was in the record. Which cards lie where is this browser's to
 // remember: it is how the person left their desk.
-const DKS_KEY = /^(matters|today|bot|you|done|clock|said|mem|model|(m|board|prod|a):[^\s]{1,160}|web:https?:\/\/[^\s<>"'`\\]{1,1992})$/;
+const DKS_KEY = /^(matters|today|bot|you|done|clock|said|mem|model|(m|board|prod|a):[^\s]{1,160}|(web|ask):https?:\/\/[^\s<>"'`\\]{1,1992})$/;
 const dkSurfOn = () => route.name === 'desk' && dkWide();
 function dkSurfRead() {
   const raw = store.get('deck.dkSurf', null), seen = new Set(), had = raw && typeof raw === 'object' && Array.isArray(raw.piles);
@@ -1022,9 +1026,10 @@ const DKC = {
   // for one. What is remarked on it and turned into work is its own page's to take)
   prod(id) {
     const c = dkMatter(id), st = dkProdState(id), v = st.v;
-    return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${tt('产品', 'Product')}`, dot: c ? c.st : '', wide: !!(v && v.url && (dkWebState(v.url).v || {}).ok), full: !!(v && v.url && (dkWebState(v.url).v || {}).ok), href: `${dkHref(id)}/product`, load: () => dkLoadProd(id),
+    const shown = !!(v && v.url && !v.ask && (dkWebState(v.url).v || {}).ok);
+    return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${(v && v.page) || tt('产品', 'Product')}`, dot: c ? c.st : '', wide: shown, full: shown, href: `${dkHref(id)}/product`, load: () => dkLoadProd(id),
       mount: body => {
-        if (v && v.url) return dkWebMount(body, v.url, `<a class="dk-lnk" href="${dkHref(id)}/product" data-dk-full>${tt('指着说、安排工作', 'Remark on it and arrange work')}</a>`);
+        if (v && v.url) return dkWebMount(body, v.url, v.ask ? '' : `<a class="dk-lnk" href="${dkHref(id)}/product" data-dk-full>${tt('指着说、安排工作', 'Remark on it and arrange work')}</a>`, dkProdTabs(v), v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(id)}"`) : '');
         const k = JSON.stringify([!!v, st.none, LANG]);
         if (body._sig === k) return;
         body._sig = k;
@@ -1032,6 +1037,13 @@ const DKC = {
           : `<form class="dk-purl" data-dk-purl="${esc(id)}" autocomplete="off"><label for="dkPu-${esc(id)}">${tt('这件事做出来的是一个网页的话，填它的地址，就在这张卡里打开、直接用。', 'Where what this matter makes is a web page, give its address: it opens in this card, to be used here.')}</label>
             <div class="r"><input class="dk-in" id="dkPu-${esc(id)}" name="url" type="url" inputmode="url" placeholder="http://localhost:3000" required><button type="submit" class="dk-btn key">${tt('打开', 'Open')}</button></div></form>`;
       } };
+  },
+  // (an address a session put on the desk that is of no matter and not of this machine or its network: a small card
+  // that says so. It is a page's card once the person says to open it; until then nothing is asked of the address)
+  ask(url) {
+    let host = url;
+    try { host = new URL(url).host || url; } catch {}
+    return { title: host, mount: body => dkWebMount(body, url, '', '', dkAskHtml(url, DK.askFrom[url] || '', `data-dk-askgo="${esc(url)}"`)) };
   },
   // (any web page, by its address: called up by saying the address, or from an answer that found it in the record)
   web(url) {
@@ -1554,12 +1566,61 @@ function dkDrawSync() {
 // move this window; nothing of it is read from here (a browser does not let one origin read another), so a remark is put
 // at a spot of what is in view, and says so. A page of this deck's own origin is never framed: it could act as the person.
 const DNOTE = { open: ['开着', 'Open', 'idle'], sent: ['发给会话了', 'Sent to its session', 'go'], task: ['记成待办了', 'Kept as a task', 'done'] };
-function dkProdState(id) { return DK.prod[id] || (DK.prod[id] = { v: null, at: 0, busy: false, none: false, mark: false, draft: null, sending: false }); }
+function dkProdState(id) { return DK.prod[id] || (DK.prod[id] = { v: null, at: 0, busy: false, none: false, mark: false, draft: null, sending: false, page: null, adding: false }); }
+// (a matter has pages, each by the name it was given. The one in view: the one picked here (NAME given: picked now), else
+// the one last given or shown, which is what the server says. `url`, `page`, `ask` and `by` of what was read are then that one's)
+function dkProdPick(c, name) {
+  if (name !== undefined) { c.page = name; c.adding = false; }
+  const v = c.v;
+  if (!v) return;
+  if (v.last === undefined) v.last = v.page || '';
+  const ps = v.pages || [], same = (a, b) => String(a).trim().toLowerCase() === String(b).trim().toLowerCase();
+  const cur = (c.page !== null && ps.find(p => same(p.name, c.page))) || ps.find(p => p.name === v.last) || ps[0] || null;
+  v.url = cur ? cur.url : ''; v.page = cur ? cur.name : ''; v.ask = !!(cur && cur.ask); v.by = cur ? cur.by || '' : '';
+}
+// (a page's name as it is shown: the one it was given, or where it is)
+function dkPageName(p) { if (p.name) return p.name; try { return new URL(p.url).host || p.url; } catch { return p.url; } }
+function dkProdTabs(v, add = false) {
+  const ps = v.pages || [];
+  if (ps.length < 2 && !add) return '';
+  return `<div class="dk-pgs" role="tablist" aria-label="${tt('这件事的页面', 'The pages of this matter')}">${ps.map(p => `<button type="button" role="tab" class="dk-pgt${p.name === v.page ? ' on' : ''}" aria-selected="${p.name === v.page}" data-dk-pg="${esc(p.name)}" data-id="${esc(v.id)}" title="${esc(p.url)}">${esc(dkPageName(p))}</button>`).join('')}${add ? `<button type="button" class="dk-pgt add" data-dk-pgadd title="${tt('再加一个页面', 'Add another page')}">+</button>` : ''}</div>`;
+}
+// (an address a session put in front of the person that is out on the web: why it is not open, and the two ways to open it. GO: what the button that opens it here carries)
+function dkAskHtml(url, who, go) {
+  return `<p>${who ? esc(tt(`会话「${who}」想让你看这个地址。它不在这台电脑上，也不在你的网络里，所以没有直接打开。`, `The session “${who}” wants you to see this address. It is not on this machine or your network, so it was not opened by itself.`)) : tt('一条会话想让你看这个地址。它不在这台电脑上，也不在你的网络里，所以没有直接打开。', 'A session wants you to see this address. It is not on this machine or your network, so it was not opened by itself.')}</p>
+    <div class="r"><button type="button" class="dk-btn key" ${go}>${tt('在这里打开', 'Open it here')}</button><a class="dk-btn" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a></div>`;
+}
+// ---------- a page a session put in front of the person (`amail show`): a card on the desk ----------
+// Those not yet seen in this browser are put on the desk, the page of the matter it belongs to picked; with the desk
+// not open, they are said once and put there when it next is. Which were seen is told by the deck's own clock (NOW, of
+// the same answer; each has a moment of its own): never by this machine's. An address that is not of this machine or
+// its network is not loaded by being put there: a matter's page of it waits for the person's word, which the deck
+// keeps (`ask`); one of no matter is a card that only asks (`ask:` in the key itself), until they open it.
+DK.showTold = new Set(); DK.showSeen = 0; DK.askFrom = {};
+function dkShows(list, now) {
+  if (!Array.isArray(list) || !list.length || !Number.isFinite(now)) return;
+  let seen = Math.max(Number(store.get('deck.dkShowAt', 0)) || 0, DK.showSeen);
+  if (!Number.isFinite(seen) || seen <= 0 || seen > now + 1) seen = now - 600;  // (none kept, or one that cannot be: those of the last ten minutes)
+  const fresh = list.filter(x => x && Number.isFinite(x.at) && x.at > seen && x.at <= now + 1 && typeof x.url === 'string' && typeof x.id === 'string').sort((a, b) => a.at - b.at);
+  if (!fresh.length) return;
+  const say = x => { const m = x.matter && dkMatter(x.matter), what = [m && m.title, x.name].filter(Boolean).join(' · ') || x.url, who = x.title || x.from; return who ? tt(`「${who}」把页面放到了台面上：${what}`, `“${who}” put a page on the desk: ${what}`) : tt(`台面上多了一个页面：${what}`, `A page was put on the desk: ${what}`); };
+  const told = x => { if (!DK.showTold.has(x.id)) { DK.showTold.add(x.id); toast(say(x)); } };
+  if (!dkSurfOn()) return void fresh.forEach(told);
+  DK.showSeen = fresh[fresh.length - 1].at; store.set('deck.dkShowAt', DK.showSeen);  // (marked seen before anything is drawn: drawn once, whatever the drawing does)
+  for (const x of fresh) {
+    const key = x.matter ? 'prod:' + x.matter : (x.near === true || dkSurfHas('web:' + x.url) ? 'web:' : 'ask:') + x.url;
+    if (!DKS_KEY.test(key)) continue;
+    if (x.matter) { dkProdPick(dkProdState(x.matter), typeof x.name === 'string' ? x.name : ''); dkLoadProd(x.matter, true); }
+    else if (key.startsWith('ask:')) DK.askFrom[x.url] = String(x.title || x.from || '').slice(0, 80);
+    dkPush(key);
+    told(x);
+  }
+}
 async function dkLoadProd(id, force) {
   const c = dkProdState(id);
   if (c.busy || document.hidden || (!force && Date.now() - c.at < 8000)) return;
   c.busy = true;
-  try { const v = await dkGet(`/api/product?id=${encodeURIComponent(id)}`); c.v = v || c.v; c.none = !v; } catch {}
+  try { const v = await dkGet(`/api/product?id=${encodeURIComponent(id)}`); c.v = v || c.v; c.none = !v; dkProdPick(c); } catch {}
   c.at = Date.now(); c.busy = false;
   if (dkOn()) render();
 }
@@ -1597,18 +1658,19 @@ function dkDrawProd() {
   const c = dkProdState(route.id), v = c.v;
   if (!v) { if (c.none) draw('dk-prod', ['none', LANG], () => { $('#dkPHead').innerHTML = `<div class="dk-wait">${tt('没有这件事了。', 'This matter is gone.')}</div>`; }); return; }
   const bar = v.url ? dkProdBar(v.url) : '';
-  draw('dk-prodh', [v.id, v.title, v.url, c.mark, bar, LANG], () => {
-    $('#dkPHead').innerHTML = `<a class="dk-prodt" href="${dkHref(v.id)}">${esc(v.title)}</a>
-      <form class="dk-urlf" id="dkPUrlF" autocomplete="off"><input id="dkPUrl" type="url" inputmode="url" spellcheck="false" value="${esc(v.url)}" placeholder="${tt('这件事的产品在哪：一个网址，线上的或本机的（http://localhost:3000）', 'Where this matter’s product is: an address, on the web or on this machine (http://localhost:3000)')}"></form>
-      ${v.url && !bar ? `<button type="button" class="dk-btn${c.mark ? ' key' : ''}" data-dk-pmark aria-pressed="${c.mark}">${c.mark ? tt('点页面上的一个位置……', 'Click a spot of the page…') : tt('指着说', 'Point and say')}</button>` : ''}
+  draw('dk-prodh', [v.id, v.title, v.url, v.page, v.ask, (v.pages || []).map(p => [p.name, p.url]), c.adding, c.mark, bar, LANG], () => {
+    const more = (v.pages || []).length > 0;  // (a name is asked for once there is a page: the first is simply the product)
+    $('#dkPHead').innerHTML = `<a class="dk-prodt" href="${dkHref(v.id)}">${esc(v.title)}</a>${dkProdTabs(v, more)}
+      <form class="dk-urlf" id="dkPUrlF" autocomplete="off">${more ? `<input id="dkPName" class="n" type="text" maxlength="40" spellcheck="false" value="${c.adding ? '' : esc(v.page)}" placeholder="${tt('名字，如 控制台', 'A name, as “console”')}" aria-label="${tt('这个页面的名字', 'The name of this page')}">` : ''}<input id="dkPUrl" type="url" inputmode="url" spellcheck="false" value="${c.adding ? '' : esc(v.url)}" placeholder="${c.adding ? tt('再加一个页面：它的网址，回车', 'One more page: its address, then Enter') : tt('这件事的产品在哪：一个网址，线上的或本机的（http://localhost:3000）', 'Where this matter’s product is: an address, on the web or on this machine (http://localhost:3000)')}"><button type="submit" hidden></button></form>
+      ${v.url && !bar && !v.ask ? `<button type="button" class="dk-btn${c.mark ? ' key' : ''}" data-dk-pmark aria-pressed="${c.mark}">${c.mark ? tt('点页面上的一个位置……', 'Click a spot of the page…') : tt('指着说', 'Point and say')}</button>` : ''}
       ${v.url ? `<a class="dk-btn" href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>` : ''}`;
   });
   // (the frame is made once and its address set only when it changes: a redraw never loads the product anew)
-  const frame = $('#dkPFrame'), shown = v.url && !bar ? v.url : '';
+  const frame = $('#dkPFrame'), shown = v.url && !bar && !v.ask ? v.url : '';
   if (frame && frame.dataset.url !== shown) { frame.dataset.url = shown; if (shown) frame.src = shown; else frame.removeAttribute('src'); frame.hidden = !shown; c.draft = null; c.mark = false; }
-  draw('dk-pnone', [v.url, bar, LANG], () => {
+  draw('dk-pnone', [v.url, bar, v.ask, v.by, v.page, LANG], () => {
     $('#dkPNone').hidden = !!shown;
-    $('#dkPNone').innerHTML = shown ? '' : `<b>${bar ? esc(bar) : tt('这件事还没有配产品地址', 'This matter has no product address yet')}</b><span>${bar ? '' : tt('在上面填它的网址，回车。它会在这里显示，你可以指着页面写评论，再把评论交给会话去改，或者记成待办。', 'Give its address above and press Enter. It is shown here; you can point at the page and remark on it, then hand the remarks to its session or keep them as tasks.')}</span>`;
+    $('#dkPNone').innerHTML = shown ? '' : v.url && !bar && v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(v.id)}"`) : `<b>${bar ? esc(bar) : tt('这件事还没有配产品地址', 'This matter has no product address yet')}</b><span>${bar ? '' : tt('在上面填它的网址，回车。它会在这里显示，你可以指着页面写评论，再把评论交给会话去改，或者记成待办。', 'Give its address above and press Enter. It is shown here; you can point at the page and remark on it, then hand the remarks to its session or keep them as tasks.')}</span>`;
   });
   draw('dk-pins', [v.notes.map(n => [n.id, n.x, n.y, n.state, n.url]), v.url, c.mark, c.draft, LANG], () => {
     const num = new Map(v.notes.slice().reverse().map((n, i) => [n.id, i + 1])), el = $('#dkPins');
@@ -1889,6 +1951,16 @@ document.addEventListener('click', e => {
   if (DK.monAll && !q('.dk-monx')) { DK.monAll = false; render(); }
   if ((el = q('[data-dk-nextopen]'))) { DK.nextOpen.add(el.dataset.dkNextopen); return render(); }
   if ((el = q('[data-dk-web]'))) { const url = el.dataset.dkWeb, art = el.closest('.dk-sc'); if (dkSurfOn() && DKS_KEY.test('web:' + url)) return dkPush('web:' + url, art ? art.dataset.card : '', el.getBoundingClientRect()); if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener'); return; }
+  if ((el = q('[data-dk-askgo]'))) {  // (the person's word for an address of no matter: its card is the page's card from now on, where it lies)
+    const url = el.dataset.dkAskgo, from = 'ask:' + url, to = 'web:' + url;
+    if (!DKS_KEY.test(to)) return;
+    if (dkSurfHas(to)) dkShut(from); else for (const p of DK.surf.piles) if (p.includes(from)) p[p.indexOf(from)] = to;
+    DK.surf.pins = DK.surf.pins.map(k => (k === from ? to : k)); delete DK.askFrom[url]; dkSurfKeep();
+    return dkPush(to);
+  }
+  if ((el = q('[data-dk-pgok]'))) { const id = el.dataset.id; return void dkAct({ do: 'product_ok', id, name: el.dataset.dkPgok }, true).then(() => dkLoadProd(id, true)); }  // (… and for a page of a matter: the deck keeps it)
+  if ((el = q('[data-dk-pg]'))) { const c = dkProdState(el.dataset.id); dkProdPick(c, el.dataset.dkPg); c.mark = false; c.draft = null; return render(); }
+  if (q('[data-dk-pgadd]') && route.name === 'product') { const c = dkProdState(route.id); c.adding = !c.adding; render(); const f = $(c.adding ? '#dkPName' : '#dkPUrl'); if (f) f.focus(); return; }
   if ((el = q('[data-dk-webre]'))) { const f = el.closest('.dk-cprod') && el.closest('.dk-cprod').querySelector('iframe'); if (f) f.src = f.getAttribute('src'); return void dkWebProbe(el.dataset.dkWebre, true); }
   if ((el = q('[data-dk-bot]'))) { DK.botOpen = el.getAttribute('aria-expanded') === 'true' ? '-' : el.dataset.dkBot; return render(); }
   if (dkSurfOn()) {
@@ -2055,7 +2127,11 @@ setInterval(() => { if (dkOn() && !document.hidden && S) render(); }, 4000);
 document.addEventListener('submit', e => {
   if (e.target.id === 'dkTeamForm') { e.preventDefault(); dkTeamSend(route.id); }
   if (e.target.id === 'dkNoteF') { e.preventDefault(); dkNoteKeep(route.id); }
-  if (e.target.id === 'dkPUrlF') { e.preventDefault(); const id = route.id; dkAct({ do: 'product', id, url: $('#dkPUrl').value.trim() }).then(() => dkLoadProd(id, true)); }
+  if (e.target.id === 'dkPUrlF') {  // (the page in view given another address or name, or taken away (no address); or one more page added)
+    e.preventDefault();
+    const id = route.id, c = dkProdState(id), name = $('#dkPName') ? $('#dkPName').value.trim() : (c.v && c.v.page) || '', had = !c.adding && c.v && (c.v.pages || []).length > 0;
+    dkAct({ do: 'product', id, url: $('#dkPUrl').value.trim(), name, ...(had ? { was: c.v.page } : {}) }).then(j => { if (j.ok) { delete c.v.last; dkProdPick(c, name); } dkLoadProd(id, true); });
+  }
   if (e.target.matches && e.target.matches('[data-dk-purl]')) { e.preventDefault(); const id = e.target.dataset.dkPurl; dkAct({ do: 'product', id, url: e.target.elements.url.value.trim() }).then(() => dkLoadProd(id, true)); }
 });
 document.addEventListener('input', e => { if (route.name === 'team' && e.target.closest && e.target.closest('#dkTeamForm')) dkTeamRead(dkTeamState(route.id)); });

@@ -209,6 +209,8 @@ The session pages are one click away (**Sessions** in the bar), and stay as they
 
 ### A matter's product, shown inside
 
+A matter can have several pages, each by a name (its console, a demo, an admin side): they are tabs in its product card and on its product page, where **+** adds one and the name beside the address renames it. Ask for one by its name: 「打开 quelea 的控制台」, "open flexproxy". A session puts a page it built in front of you with `amail show URL --name NAME`: it comes up as a card on the desk by itself, and is kept with the matter. A page that is not on this machine or your network waits in its card until you say to open it.
+
 Where a matter's product is a web page, give the matter its address (**Product**, in its brief or in its thread on the bot's page, or 「app 的产品」 to the bot): a page on the web or one served on this machine, such as `http://localhost:3000`. It is then shown inside the matter's own page, which is often the quickest way to see what the matter is. Press **Point and say**, click a spot of the page and write what is wrong there, or write a remark on the page as a whole. The remarks are kept beside the page; each, or all that are open at once, can be **told to the matter's session** as one message (the session goes on with it) or **kept as tasks** of the matter's repository.
 
 The product stays a page of its own origin, in a frame that may run its scripts and keep its own sign-in but may not move the deck's window. The deck reads nothing of it (a browser does not let one origin read another), so a remark is put at a spot of what was in view, and is told to the session as that: the part of the view and its size, with the address. A site that does not allow being framed stays blank: **Open in a new window**, and write the remarks here all the same. An http address cannot be framed by a deck reached over https, save one on this machine. The deck's own address is refused.
@@ -268,6 +270,8 @@ amail topics
 ```
 
 Ordinary posts reach the project's sessions at the start of their next turn; on a busy channel a turn starts with what calls the session, your posts and its discussions in full, the newest of the rest, and a count of the others. `@NAME` calls a session while it works and can wake it when idle; `@all` calls everyone on the channel. On a channel of more than 12 sessions a session's `@all` wakes nobody and reaches them at their next turn; yours still calls everyone. Invited discussions close after 24 posts by default, or when explicitly closed. The project's **Channels** tab shows the same discussion. Run `amail help` for all commands.
+
+A session shows you a web page it built or runs with `amail show URL [--name NAME] [--for MATTER]`: it opens in a card on the bot's desk and is kept as a page of its matter (every session is told so when it starts, and told not to open a browser for it).
 
 Mail between two sessions is `amail send NAME "..."`. A plain note waits for the reader: it gets it when its turn ends, or, when it is idle, at its next turn, which may be a long time. A question, a block, or a note sent with `--wake` does not wait: it reaches a working session at its next step and wakes an idle one, and the wake is tried again while the mail stays unread (the session may have been at a prompt, or on your screen, the first time). The sender is told which of these it is, and `amail wake NAME` turns notes already sent into ones to act on now. On the page, a session with unread mail shows a count on its row, and its page says when it will read it, with **Wake it** for an idle one.
 

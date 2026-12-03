@@ -921,7 +921,7 @@ class Way(unittest.TestCase):
                          [('product', app, 'day'), ('product', app, 'day'), ('product', app, 'day'), ('board', app, 'day'), ('brief', app, 'day'), ('product', app, 'day'), ('said', '', 'day')])
         for words in ('产品', '界面', '看板', '同步', '页面', 'page', '打开产品页面看看报错', '打开文件'):
             self.assertIsNone(own(words), words)
-        self.assertEqual([bool(M.LOOK_RE.match(t)) for t in ('打开 app 的控制台看看', '那就调出 app 的日志', 'open the app console', 'app 的测试挂了，看看', '看看 app 为什么挂了', '重新打开一下 app')], [True, True, True, False, False, False])
+        self.assertEqual([M.look_asked(t) for t in ('打开 app 的控制台看看', '那就调出 app 的日志', 'open the app console', 'app 的测试挂了，看看', '看看 app 为什么挂了', '重新打开一下 app')], [True, True, True, False, False, False])
         lib = h.m.add('Portal')  # (a matter merged into another is still named by the title it had, and its card is the other's)
         h.m.set(lib, into=app)
         rows = h.m.rows()
@@ -971,6 +971,117 @@ class Way(unittest.TestCase):
             c.executemany("INSERT INTO notes (id, matter, text, at, state) VALUES (?, ?, 'older and done', ?, 'sent')", [(f'n-x{i}', app, self.now + i) for i in range(300)])
         self.assertEqual((h.m.product(app)['notes'][0]['state'], b in [n['id'] for n in h.m.product(app)['notes']], h.m.product_set(app, ''), h.m.product(app)['url']), ('open', True, True, ''))
         self.assertEqual(h.m.card_named('app 的产品', h.m.rows()), ('product', app, 'day'))
+
+    def test_a_matter_has_several_pages_each_by_its_name_and_words_call_one_up_by_it(self):
+        h = self.h
+        h.m.index()
+        app, lib = h.mid('app'), h.m.add('Library')
+        pages = lambda mid=app: [(p['name'], p['url']) for p in h.m.product(mid)['pages']]
+        by = lambda mid=app: [(p['name'], p['by'], p['ask']) for p in h.m.product(mid)['pages']]
+        put = lambda url, name='', **k: h.m.product_set(app, url, name, **k)
+        # ---- the person's own: the first has no name; a page added by a name; the one last given or shown is the one in view
+        self.assertEqual((put('http://127.0.0.1:8790/', now=1), put('http://127.0.0.1:22090/', 'flexproxy', now=2), h.m.product(app)['page'], put('http://127.0.0.1:8790/', now=3), h.m.product(app)['page'], h.m.product(app)['url'], pages()),
+                         (True, True, 'flexproxy', True, '', 'http://127.0.0.1:8790/', [('', 'http://127.0.0.1:8790/'), ('flexproxy', 'http://127.0.0.1:22090/')]))
+        self.assertEqual((put('http://127.0.0.1:1/', 'a', now=5), put('http://127.0.0.1:2/', 'b', now=5), h.m.product(app)['page']), (True, True, 'b'))  # (two given at one moment: the later made)
+        put('', 'a'), put('', 'b')
+        # (a name said again, in other letters or of another width, with another address: the page is now there; an address given again by another name: that page has the name now)
+        self.assertEqual((put('http://127.0.0.1:22091/', 'ＦlexProxy'), pages()[1], put('http://127.0.0.1:22091/', 'proxy'), pages()[1], put('http://127.0.0.1:8790/', 'proxy'), pages()),
+                         (True, ('ＦlexProxy', 'http://127.0.0.1:22091/'), True, ('proxy', 'http://127.0.0.1:22091/'), False, [('', 'http://127.0.0.1:8790/'), ('proxy', 'http://127.0.0.1:22091/')]))
+        # (changed by the name it had: its name, its address, or both, in its place. Not when it is gone, and not into the name or the address of another page: nothing else is touched in its stead)
+        self.assertEqual((put('http://127.0.0.1:8790/', '控制台', was=''), put('http://127.0.0.1:8791/', '控制台', was='控制台'), pages()), (True, True, [('控制台', 'http://127.0.0.1:8791/'), ('proxy', 'http://127.0.0.1:22091/')]))
+        self.assertEqual([put('http://127.0.0.1:8791/', 'proxy', was='控制台'), put('http://127.0.0.1:22091/', '控制台', was='控制台'), put('http://x.example/', 'x', was='gone'), put('', was='gone'), put('', '控制台', was='gone'), put('http://x.example/', '控制台', was=7)], [False] * 6)
+        self.assertEqual(pages(), [('控制台', 'http://127.0.0.1:8791/'), ('proxy', 'http://127.0.0.1:22091/')])
+        # (taken away: by the name it has; one that is not there: nothing to do)
+        self.assertEqual((put('', 'nope'), put('', was='proxy'), pages(), put('', '控制台'), pages(), h.m.product(app)['url'], h.m.product(app)['page']), (True, True, [('控制台', 'http://127.0.0.1:8791/')], True, [], '', ''))
+        # (only text is an address or a name: nothing else is read as one, or as "none")
+        put('http://127.0.0.1:8790/')
+        self.assertEqual([h.m.product_set(app, u, n) for u, n in ((False, ''), (None, ''), (0, ''), ([], ''), ('http://x.example/', 7), ('http://x.example/', ['a']), ('http://x.example/\ud800', ''), ('http://x.example/', 'a\ud800'),
+                                                                 ('http://x.example/', 'n' * 41), ('http://x.example/', 'a<b'), ('http://x.example/', 'a"b'), ('http://x.example/', 'two\x00lines'), ('ftp://x.example/', 'x'), ('HTTP://x.example/', 'x'))]
+                         + [h.m.product_set('m-none', 'http://x.example/', 'x'), pages() == [('', 'http://127.0.0.1:8790/')]], [False] * 15 + [True])
+        self.assertEqual((h.m.page_name('  the   console '), h.m.page_name(None), h.m.page_name(7), h.m.page_name('x' * 40) == 'x' * 40), ('the console', '', None, True))
+        # (no more pages than a matter has)
+        self.assertEqual(([put(f'http://127.0.0.1:{3000 + i}/', f'p{i}') for i in range(12)], len(pages())), ([True] * 11 + [False], 12))
+        for i in range(11):
+            self.assertTrue(put('', f'p{i}'))
+        self.assertEqual(pages(), [('', 'http://127.0.0.1:8790/')])
+        # ---- a session's: it adds pages and moves its own; what the person gave it does not change
+        show = lambda url, name='', ask=False, who='agent-1', **k: h.m.product_set(app, url, name, by=who, ask=ask, **k)
+        # (the person's page with no name may be given one; the name they gave is theirs, and so is the address)
+        self.assertEqual((show('http://127.0.0.1:8790/', '控制台'), pages(), by()), (True, [('控制台', 'http://127.0.0.1:8790/')], [('控制台', '', False)]))
+        self.assertEqual((show('http://127.0.0.1:8790/', 'other name'), show('http://127.0.0.1:9999/', '控制台'), pages(), by()),
+                         (True, True, [('控制台', 'http://127.0.0.1:8790/'), ('控制台 2', 'http://127.0.0.1:9999/')], [('控制台', '', False), ('控制台 2', 'agent-1', False)]))  # (shown under a name of theirs: kept beside it, under a name of its own)
+        # (its own, and another session's: moved to another address, given a name where it had none; out on the web: not to be opened until the person says)
+        self.assertEqual((show('https://docs.example/a', 'docs', ask=True), show('https://docs.example/b', 'docs', ask=True, who='agent-2'), show('http://127.0.0.1:5173/'), show('http://127.0.0.1:5173/', 'dev'), by()[2:]),
+                         (True, True, True, True, [('docs', 'agent-2', True), ('dev', 'agent-1', False)]))
+        # (shown again: the page it is, as it stands; the person's word that it may be opened stays theirs, and what they give themselves needs none)
+        self.assertEqual((h.m.product_ok(app, 'DOCS'), h.m.product_ok(app, 'nope'), h.m.product_ok('m-none', 'docs'), h.m.product_ok(app, 7), show('https://docs.example/b', 'docs', ask=True), by()[2]), (True, False, False, False, True, ('docs', 'agent-2', False)))
+        self.assertEqual((show('https://far.example/', 'far', ask=True), by()[-1], put('https://far.example/'), by()[-1]), (True, ('far', 'agent-1', True), True, ('far', '', False)))
+        self.assertEqual((show('https://far.example/', 'far', who='\ud800bad\x00 name' * 20), len(by()), h.m.product_set(app, 'http://x.example/', 'p', by='a'), h.m.product_set(app, '', 'p', by='a')), (True, 5, True, True))
+        for n in ('控制台 2', 'docs', 'dev', 'far', '控制台'):
+            put('', n)
+        self.assertEqual(pages(), [])
+        # (the one page a matter had before it could have several is the first of its pages, taken over once)
+        with h.book.tx() as c:
+            c.execute("INSERT INTO products (matter, url, at) VALUES (?, 'http://localhost:3000', 9)", (lib,))
+        again = M.Matters(h.book, roots=h.m.roots)
+        self.assertEqual((pages(lib), again.product(lib)['url'], M.Matters(h.book, roots=h.m.roots).product_set(lib, ''), M.Matters(h.book, roots=h.m.roots).product(lib)['pages']), ([('', 'http://localhost:3000')], 'http://localhost:3000', True, []))
+        # (a matter merged into another: its pages are that one's, to see, to change and to call up; one of a name the other has already stays behind it)
+        old = h.m.add('Old App')
+        h.m.product_set(old, 'http://127.0.0.1:7001/', 'legacy'), h.m.product_set(old, 'http://127.0.0.1:7002/', 'shared'), put('http://127.0.0.1:7003/', 'shared'), h.m.set(old, into=app)
+        self.assertEqual((pages(), pages(old), h.m.page_named('打开 legacy'), put('http://127.0.0.1:7009/', 'legacy 2', was='legacy'), pages(), put('', 'legacy 2'), put('', 'shared'), pages()),
+                         ([('legacy', 'http://127.0.0.1:7001/'), ('shared', 'http://127.0.0.1:7003/')], [('legacy', 'http://127.0.0.1:7001/'), ('shared', 'http://127.0.0.1:7003/')], (app, 'legacy'), True,
+                          [('legacy 2', 'http://127.0.0.1:7009/'), ('shared', 'http://127.0.0.1:7003/')], True, True, [('shared', 'http://127.0.0.1:7002/')]))
+        put('', 'shared'), h.m.set(old, hidden=True)
+        # ---- called up by name
+        put('http://127.0.0.1:8790/', '控制台'), put('http://127.0.0.1:22090/', 'flexproxy'), h.m.product_set(lib, 'http://127.0.0.1:9000/', 'Reading Room'), h.m.product_set(lib, 'http://127.0.0.1:9001/')
+        self.assertEqual(h.m.pages_of(), {app: ['控制台', 'flexproxy'], lib: ['Reading Room']})
+        named = lambda t, **k: h.m.page_named(t, **k)
+        for t in ('打开 app 的控制台', '打开app的控制台', '把 app 的控制台调出来吧', 'app 控制台', '打开控制台，需要在这里打开', 'open the 控制台 of app'):
+            self.assertEqual(named(t), (app, '控制台'), t)
+        for t in ('app flexproxy', '打开 flexproxy', '把 flexproxy 调出来', '打开flexproxy我看看效果怎么样', 'show me flexproxy', '打开 app 的 flexproxy 页面'):
+            self.assertEqual(named(t), (app, 'flexproxy'), t)
+        # (the bare name with no matter beside it is no request: a page has the name a session gave it, which may be any word)
+        self.assertEqual([named(t) for t in ('flexproxy', '控制台', 'reading room', 'flexproxy 页面')], [None] * 4)
+        self.assertEqual((named('open the reading room'), named('Library 的 reading room'), named('打开 app 的 reading room')), ((lib, 'Reading Room'), (lib, 'Reading Room'), None))  # (a page of another matter than the one named is not what the words name)
+        # (heard a little wrong, as speech put into writing is: still that page when the words ask to see it, and it is near no other)
+        self.assertEqual((named('打开flexyproxy我看看效果怎么样'), named('open flex-proxy'), named('open flex-proxy here'), named('flexyproxy'), named('打开 proxy')), ((app, 'flexproxy'), (app, 'flexproxy'), (app, 'flexproxy'), None, None))
+        h.m.product_set(lib, 'http://127.0.0.1:9002/', 'flexproxi')
+        self.assertEqual((named('打开 flexyproxy'), named('打开 flexproxy'), named('打开 flexproxi')), (None, (app, 'flexproxy'), (lib, 'flexproxi')))  # (near two: neither)
+        self.assertEqual((named('打开 app 的 flexyproxy'), named('打开 library 的 flexyproxy')), ((app, 'flexproxy'), (lib, 'flexproxi')))  # (… unless the matter is named: only its pages count)
+        # (said to a matter itself, words are its agent's unless they are plainly a page: no name is guessed there; and a verb of Latin letters stands by itself)
+        h.m.product_set(app, 'http://127.0.0.1:9100/', 'api'), h.m.product_set(app, 'http://127.0.0.1:9101/', 'configs')
+        self.assertEqual([named(t, own=app, verb=True) for t in ('open config', 'openapi', 'open api', 'open configs', '打开flexyproxy')], [None, None, (app, 'api'), (app, 'configs'), None])
+        self.assertEqual([named(t) for t in ('openapi', 'open config', 'showapi')], [None, (app, 'configs'), None])
+        h.m.product_set(app, '', 'api'), h.m.product_set(app, '', 'configs')
+        # (anything more in the words, and they are words like any other)
+        for t in ('打开 flexproxy 然后把按钮改成蓝色', 'flexproxy 的界面太丑了改一下', 'open flexproxy and fix the bug', '控制台报错了', 'app 的控制台报错了', '打开 app', 'x' * 61, ''):
+            self.assertIsNone(named(t), t)
+        # (a name two matters' pages have is neither's by itself, and each one's with its matter named or said to it)
+        h.m.product_set(lib, 'http://127.0.0.1:9003/', '控制台')
+        self.assertEqual((named('打开控制台'), named('打开 app 的控制台'), named('打开 library 的控制台'), named('打开控制台', own=lib), named('打开控制台', own=app, verb=True)), (None, (app, '控制台'), (lib, '控制台'), (lib, '控制台'), (app, '控制台')))
+        # (said to a matter itself: only with a verb, as an answer to its agent may be the name alone)
+        self.assertEqual((named('flexproxy', own=app, verb=True), named('打开 flexproxy', own=app, verb=True), named('把flexproxy调出来', own=app, verb=True), named('打开 app 的 flexproxy', own=app, verb=True)), (None, (app, 'flexproxy'), (app, 'flexproxy'), (app, 'flexproxy')))
+        # (the thing that was built, by more of the words people have for it; with no page of that name, the matter's product)
+        h.m.product_set(app, '', '控制台'), h.m.product_set(lib, '', '控制台')
+        self.assertEqual([h.m.card_named(t) for t in ('打开 app 的控制台', 'app console', '把 app 的演示调出来', 'open the app dashboard', '打开 app 前端我看看', '控制台', 'openthe app console', 'showme the app board')],
+                         [('product', app, 'day')] * 5 + [None] * 3)
+        # (the lead-in is taken off word by word: words made of nothing but such words, or a great many of them before something else, cost no time)
+        began = time.time()
+        for t in ('那就' * 30, ('那就好的' * 15), ('好的好' * 20), ('在这里这里' * 12), ('那 就 好 ' * 15)[:60], '打开' + '看' * 58, '把' * 59 + 'x', ('那就那么那就好的好现在直接麻烦请帮我给我让我我想我要再在这里' * 2)[:59] + 'x', '吧' * 60, 'please ' * 8 + 'x'):
+            self.assertEqual((h.m.card_named(t[:60]), h.m.page_named(t[:60]), M.look_asked(t[:60])), (None, None, t.startswith('打开')), t)
+        self.assertLess(time.time() - began, 1)
+        self.assertEqual((M.card_leads('那就把看板'), h.m.card_named('好的那就帮我把 app 的看板打开吧'), M.look_asked('那就请直接打开 app 的日志'), M.look_asked('pleaseopen x')), (['看板', '把看板', '就把看板', '那就把看板'], ('board', app, 'day'), True, False))
+        # (the judge is told each matter's pages, and may name one of them: by a name the matter has, in whatever letters)
+        prompt = h.m.judge_prompt('打开那个代理的页面', [{'id': app, 'title': 'app', 'st': 'idle', 'last': 'x'}, {'id': lib, 'title': 'Library', 'st': 'idle', 'last': ''}])
+        self.assertIn(f'{app} | app | idle | x | flexproxy\n{lib} | Library | idle |  | Reading Room, flexproxi', prompt)
+        read = lambda page, mid=app, card='product': h.m.judge_read(json.dumps({'kind': 'show', 'card': card, 'matter': mid, 'page': page}), {app, lib}, h.m.pages_of()).get('page')
+        self.assertEqual([read('FlexProxy'), read(' flexproxy '), read('reading room'), read('nope'), read(7), read('flexproxy', card='board'), read('Reading Room', lib)], ['flexproxy', 'flexproxy', '', '', '', '', 'Reading Room'])
+        self.assertNotIn('page', h.m.judge_read(json.dumps({'kind': 'say', 'matter': app, 'page': 'flexproxy'}), {app}, h.m.pages_of()))
+        # (the matter a session's words go to now: where the last of them went)
+        k = h.session('talk', at=self.now - 500)
+        with h.book.tx() as c:
+            c.executemany("INSERT OR REPLACE INTO went (kept, seg, n, matter, how, at) VALUES (?, 1, ?, ?, 'steps', ?)", [(k, 1, lib, 10), (k, 2, app, 20), (k, 3, '', 30)])
+        self.assertEqual((h.m.of_kept(k), h.m.of_kept('k-none'), h.m.of_kept(None)), (app, '', ''))
 
     def test_an_answer_s_blocks_are_taken_only_as_what_there_are_templates_for(self):
         m = self.h.m

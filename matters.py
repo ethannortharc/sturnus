@@ -26,17 +26,21 @@ A word of theirs goes to a matter by the first of these that holds (how):
   talk    the session never touched one: the session itself is the matter
 """
 import contextlib
+import difflib
 import fcntl
+import functools
 import glob
 import hashlib
 import json
 import os
 import re
+import sqlite3
 import stat
 import subprocess
 import tempfile
 import threading
 import time
+import unicodedata
 import urllib.parse
 from collections import Counter
 from datetime import datetime, time as clock, timedelta
@@ -56,10 +60,16 @@ CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, text TEXT NOT NULL, at REA
     why TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, final TEXT NOT NULL DEFAULT '', answer TEXT NOT NULL DEFAULT '', sources TEXT NOT NULL DEFAULT '', done REAL);
 CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, matter TEXT NOT NULL, at REAL NOT NULL, qs TEXT NOT NULL, done REAL, result TEXT);
 CREATE TABLE IF NOT EXISTS products (matter TEXT PRIMARY KEY, url TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS pages (matter TEXT NOT NULL, name TEXT NOT NULL DEFAULT '', url TEXT NOT NULL, made REAL NOT NULL, at REAL NOT NULL, by TEXT NOT NULL DEFAULT '',
+    ask INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (matter, name));
 CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, matter TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', x REAL, y REAL, w INTEGER, h INTEGER, text TEXT NOT NULL, at REAL NOT NULL,
     state TEXT NOT NULL DEFAULT 'open', done REAL);
 '''
-# products: the page a matter's product is, where it is one on the web (shown inside the matter's page when asked for).
+# pages: the web pages a matter's product is (shown inside, on the desk or on the matter's page, when asked for): what was
+# built and runs, a console, a demo. Several to a matter, each by the name it was given ('' for the one with none); `at` is
+# when it was last given or shown (the latest is the one shown when none is named), `by` the session that put it there
+# ('' the person), `ask` 1 for an address out on the web that a session put there and the person has not yet said to
+# open (it is not loaded, on any page, until they do). products: where the one page of a matter was kept before it could have several (taken over once).
 # notes: what the person remarked on that page, each at a spot of what they saw (x, y as parts of a view w by h; none:
 # on the page as a whole). state open -> sent (told to the matter's session) | task (kept as a task) | dropped.
 # checks: the questions of a sync as the person was shown them, each with the answer the record gave then (qs), and,
@@ -76,33 +86,87 @@ CARD_WORDS = {'board': ('看板', 'board'), 'sync': ('对齐', '同步', '对一
               'review': ('简报', '回顾', '日报', '周报', '月报', 'briefing', 'briefings', 'brief', 'report', 'reports'), 'mem': ('记住的', '记忆', '记住了什么', 'remembered', 'memory'),
               'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals'), 'team': ('派一队', '队伍', 'team'),
               # (what a person calls the thing that was built when they want it in front of them: its page, its interface)
-              'product': ('产品', '产品页', '界面', '页面', '网页', '网站', 'product', 'page', 'web page', 'site', 'website', 'interface', 'ui')}
+              'product': ('产品', '产品页', '界面', '页面', '网页', '网站', '控制台', '前端', '演示', 'product', 'page', 'web page', 'site', 'website', 'interface', 'ui',
+                          'console', 'dashboard', 'demo', 'frontend')}
 CARD_SPANS = {'周报': 'week', '月报': 'month'}
 CARD_OF = {w: (card, CARD_SPANS.get(w, 'day')) for card, ws in CARD_WORDS.items() for w in ws}
 # A card's name as people say it out loud: a few words before that only ask (「那就」「帮我」, then perhaps a verb that
 # asks to see: 「打开」 "show me"), the name (with 「页面」 or 「界面」 after it, as in 「看板页面」), and after it at most a
 # particle (「吧」) and where it is to be shown (「，需要在这里打开」 "here"). Nothing else: one word more, and these are words
 # like any other.
-CARD_ASK = r"(?:(?:那就|那么|那|就|好的|好|现在|直接|麻烦|请|帮我|给我|让我|我想|我要|再|在这里|在这儿|在这边|这里|这儿|把|please)[\s,，]*)*"
-CARD_VERB = r"看看|看一下|看下|看|打开|调出来|调出|显示|展示|show\s+me|show|open"
+# The lead-in is taken off word by word, not by a pattern: a pattern of these words, any of them any number of times,
+# takes a time that doubles with every word when the rest does not fit.
+ASK_WORDS = sorted(('那就', '那么', '那', '就', '好的', '好', '现在', '直接', '麻烦', '请', '帮我', '给我', '让我', '我想', '我要', '再', '在这里', '在这儿', '在这边', '这里', '这儿', '把', 'please'), key=len, reverse=True)
+# (a verb of Latin letters stands by itself: "open api", never "openapi")
+CARD_VERB = r"看看|看一下|看下|看|打开|调出来|调出|显示|展示|(?:show\s+me|show|open)(?=\s)"
 CARD_HERE = (r"(?:[，,]?\s*(?:需要|想要|要|就|想)?\s*(?:直接)?\s*(?:放?[在到])?\s*(?:这里|这儿|这边|这|桌面|台面|卡片|bot|here|on\s+the\s+desk)\s*(?:上面|里面|上|里)?"
              r"\s*(?:打开|显示|展示|呈现|看|开)?\s*(?:吧|就行|就好)?)?")
-CARD_RE = re.compile(r"^" + CARD_ASK + r"\s*(?P<verb>" + CARD_VERB + r")?\s*(?:一下)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?(?P<word>"
-                     + '|'.join(re.escape(w) for w in sorted(CARD_OF, key=len, reverse=True)) + r")\s*(?:页面|界面|页)?\s*(?:of)?\s*(?P<after>打开|调出来|调出|显示出来|显示|展示出来|展示)?\s*(?:吧|一下|看看|看一下|呗|啊|嘛)?\s*" + CARD_HERE + r"\s*[。.!！]?$")
+# (… and that they want to see it, said once more: 「我看看效果怎么样」 "let me see")
+CARD_SEE = r"(?:[，,]?\s*(?:让我|给我|我)?\s*(?:看看|看一下|看下|瞧瞧)\s*(?:运行)?(?:效果|样子)?\s*(?:怎么样|如何)?|[，,]?\s*(?:and\s+)?let\s+me\s+(?:see|look))?"
+
+
+def card_leads(low):
+    """What is left of (lowered, single-spaced) words as the lead-in that only asks is taken off them, word by word:
+    every text left on the way, the shortest first. All of them, as a name may begin with such a word (「好的」 is a
+    lead-in, and the beginning of 「好的例子」). Counted in a time that grows with the length of the words, no faster."""
+    n, seen, todo = len(low), {0}, [0]
+    while todo:
+        i = todo.pop()
+        for w in ASK_WORDS:
+            if low.startswith(w, i) and (not w.isascii() or i + len(w) == n or low[i + len(w)] in ' ,，'):
+                j = i + len(w)
+                while j < n and low[j] in ' ,，':
+                    j += 1
+                if j not in seen:
+                    seen.add(j)
+                    todo.append(j)
+    return [low[i:] for i in sorted(seen, reverse=True)]
+
+
+@functools.lru_cache(maxsize=8)
+def _pages_re(names):
+    return card_re(names)
+
+
+def card_re(words):
+    """The rule above, after the lead-in, for a set of names: a card's own names, or the names the pages of the matters were given."""
+    return re.compile(r"^\s*(?P<verb>" + CARD_VERB + r")?\s*(?:一下)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?(?P<word>" + (words if isinstance(words, str) else '|'.join(re.escape(w) for w in sorted(words, key=len, reverse=True)))
+                      + r")\s*(?:页面|界面|页)?\s*(?:of)?\s*(?P<after>打开|调出来|调出|显示出来|显示|展示出来|展示)?\s*(?:吧|一下|看看|看一下|呗|啊|嘛)?\s*" + CARD_HERE + CARD_SEE + r"\s*[。.!！]?$")
+
+
+def card_match(rule, low):
+    """The words as a name by a rule, with whatever lead-in they have: the match, or None."""
+    for rest in card_leads(low):
+        m = rule.match(rest)
+        if m:
+            return m
+    return None
+
+
+CARD_RE = card_re(CARD_OF)
+# (a name that is none of those known, where a name would stand: what a page's name is taken from when it was heard a little wrong)
+CARD_ANY = card_re(r"[a-z0-9][a-z0-9._-]{3,38}[a-z0-9]")
+PAGE_NAME_MAX, PAGES_MAX = 40, 12  # (a page's name; the pages one matter may have)
 # (words that begin by asking to have something opened or shown: when they are no card's name by the rule above, they
 # are still worth a reading before they are typed into a session)
-LOOK_RE = re.compile(r"^" + CARD_ASK + r"\s*(?:打开|调出来|调出|显示|展示|show\s+me|show|open)")
+LOOK_VERB = re.compile(r"\s*(?:打开|调出来|调出|显示|展示|(?:show\s+me|show|open)(?=\s))")
+
+
+def look_asked(low):
+    return any(LOOK_VERB.match(rest) for rest in card_leads(low))
+
+
 MATTER_CARDS = ('brief', 'board', 'sync', 'team', 'product')  # (the cards that can be one matter's)
 CARDS = {'product': True, 'team': True, 'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
 JUDGE = '''You sort one thing a person just said at their desk. They run several pieces of work ("matters") with coding agents. Decide what it is:
 
 - "show": they want to LOOK at something that is already there, not to have anything done or explained. Name the card:
-  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "product" (one matter's product itself: its interface, its page, its site, the thing that was built shown inside: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
+  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "product" (one matter's product itself: its interface, its page, its site, its console, a running demo, the thing that was built shown inside: needs a matter; when they mean one of the pages listed for it, also give "page": that name as it is listed. Words that ask to open or see one of the listed pages mean this, even when its name is a little off, as speech put into writing often is), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
 - "say": words for the agent that works on ONE of the matters below: an instruction, an answer, a correction, a go-ahead. Name that matter by its id.
 - "ask": a question about what happened, what was decided or where something stands, that reading the record answers, with no agent doing new work.
 - "idea": anything else: a thought, a preference, something for later. Also words for a matter when you cannot tell which one: words sent to the wrong agent cannot be taken back, so when in doubt it is "idea".
 
-Matters (id | name | how it stands | what the person last said in it):
+Matters (id | name | how it stands | what the person last said in it | the web pages of what it built, by the names they were given):
 {matters}
 
 Where the person's earlier words went in the end (theirs to decide: follow them):
@@ -112,7 +176,7 @@ What they said now:
 <<<{text}>>>
 
 Answer with one JSON object and nothing else:
-{{"kind": "show" | "say" | "ask" | "idea", "card": "<for show: one of the cards>", "span": "<for show review: day | week | month>", "matter": "<an id from the list, or empty>", "why": "<a few words, in the language they wrote in>", "terms": ["<for ask: one to four short exact phrases likely to stand in the record, in the record's own languages>"], "days": <for ask: how many days back to look, 1 to 90>}}'''
+{{"kind": "show" | "say" | "ask" | "idea", "card": "<for show: one of the cards>", "span": "<for show review: day | week | month>", "page": "<for show product: one of the matter's listed pages, or empty>", "matter": "<an id from the list, or empty>", "why": "<a few words, in the language they wrote in>", "terms": ["<for ask: one to four short exact phrases likely to stand in the record, in the record's own languages>"], "days": <for ask: how many days back to look, 1 to 90>}}'''
 ANSWER = '''Answer the person's question from the material below, read from the record of their work with coding agents. Use only what is there, and say plainly what the record does not show. Short: the answer first, then a few points if they are needed. After each statement put the source it rests on, as [S3]. Write in the language of the question.
 
 Question:
@@ -723,6 +787,9 @@ class Matters:
             for col in ('next', 'went', 'found'):  # (a record from before a step was named for what fits no matter, where words went was kept with them, and what was found for them was kept beside what was used)
                 if col not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:
                     c.execute(f"ALTER TABLE asks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
+            # (a record from before a matter could have several pages: its one page is the first of them, with no name)
+            c.execute("INSERT OR IGNORE INTO pages (matter, name, url, made, at) SELECT matter, '', url, at, at FROM products")
+            c.execute('DELETE FROM products')
 
     # ---------- the index: where each word went ----------
 
@@ -989,7 +1056,7 @@ class Matters:
         if not low or len(low) > 60:
             return None
         mine = lambda m: ('brief' if CARD_OF[m.group('word')][0] == 'review' and m.group('word') in ('简报', 'brief') else CARD_OF[m.group('word')][0], CARD_OF[m.group('word')][1])
-        whole = CARD_RE.match(low)
+        whole = card_match(CARD_RE, low)
         if whole:
             if verb and not (whole.group('verb') or whole.group('after')):
                 return None
@@ -999,11 +1066,72 @@ class Matters:
             return None if CARDS.get(card) else (card, '', span)  # (a card that only a matter has, named with no matter: no page's name)
         rows = rows if rows is not None else self.rows()
         at = self._named_at(low, rows)
-        rest = at and CARD_RE.match(' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()))
+        rest = at and card_match(CARD_RE, ' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()))
         if not rest or (verb and not (rest.group('verb') or rest.group('after'))):
             return None
         card, span = mine(rest)
         return (card, at[0], span) if card in MATTER_CARDS else None  # (a page that is no matter's, with a matter named beside it, is not a page's name alone)
+
+    def pages_of(self, rows=None):
+        """The pages that were given a name, by matter: {matter: [name, ...]}, in the order they were made. A matter
+        merged into another: its pages are that one's."""
+        rows = rows if rows is not None else self.rows()
+        with self.book.read() as c:
+            got = c.execute("SELECT matter, name FROM pages WHERE name != '' ORDER BY made, name").fetchall()
+        out = {}
+        for r in got:
+            mid = self.real(rows, r['matter'])
+            if mid in rows and not rows[mid]['hidden'] and r['name'] not in out.setdefault(mid, []):
+                out[mid].append(r['name'])
+        return out
+
+    def page_named(self, text, rows=None, own='', verb=False):
+        """The page of a matter a few words name outright, by the name it was given (「打开 quelea 的控制台」, 「把
+        flexproxy 调出来」): (matter, name), or None. Counted as a card's name is: the whole of the words, with at most
+        the one matter it is a page of named beside it. With no matter named, the name must be the page of one matter
+        alone (OWN: of that matter, when it has one of the name), and the words must ask to see it with a verb: a
+        page has the name a session gave it, which may be any word, and the word alone is no request. A name of Latin
+        letters heard a little wrong (「打开 flexyproxy」 for flexproxy) is still that page, when the words ask with a
+        verb and it is near no other. VERB: only words that ask with a verb count, a matter named or not."""
+        low = ' '.join(str(text or '').lower().split())
+        if not low or len(low) > 60:
+            return None
+        rows = rows if rows is not None else self.rows()
+        by = {}  # (a name as it is said -> {matter: the name as it was given})
+        for mid, names in self.pages_of(rows).items():
+            for n in names:
+                by.setdefault(' '.join(n.lower().split()), {}).setdefault(mid, n)
+        if not by:
+            return None
+        rule = _pages_re(tuple(sorted(by)))
+
+        def hit(words, only='', asking=verb):
+            m = card_match(rule, words)
+            asked = bool(m and (m.group('verb') or m.group('after')))
+            name = m.group('word') if m else None
+            if not m and not own:  # (no page's name as it stands: one heard a little wrong, where the words ask to see it. Not in words said to a matter itself: those are its agent's unless they are plainly a page)
+                m = card_match(CARD_ANY, words)
+                asked = bool(m and (m.group('verb') or m.group('after')))
+                near = sorted(((difflib.SequenceMatcher(None, m.group('word'), n).ratio(), n) for n in by if n.isascii() and len(n) >= 5 and (not only or only in by[n])), reverse=True) if asked else []
+                name = near[0][1] if near and near[0][0] >= 0.84 and (len(near) < 2 or near[1][0] < 0.84) else None
+            if not name or (asking and not asked):
+                return None
+            of = by[name]
+            return (only, of[only]) if only in of else None if only else next(iter(of.items())) if len(of) == 1 else None
+
+        whole = hit(low, own, True) or (hit(low, '', True) if own else None)  # (said to a matter: its own page of the name first, then the page of the name wherever it is; the caller knows whose pages count)
+        if whole:
+            return whole
+        at = self._named_at(low, rows)
+        return hit(' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()), at[0]) if at else None
+
+    def of_kept(self, kid):
+        """The matter a session's words go to now: where the last of them went. '' when none of them went to a matter."""
+        with self.book.read() as c:
+            r = c.execute("SELECT matter FROM went WHERE kept = ? AND matter != '' ORDER BY at DESC, seg DESC, n DESC LIMIT 1", (str(kid or ''),)).fetchone()
+            rows = self.rows(c)
+        mid = self.real(rows, r['matter']) if r else ''
+        return mid if mid in rows else ''
 
     # ---------- what is read ----------
 
@@ -1496,7 +1624,8 @@ class Matters:
     def judge_prompt(self, text, cards, now=None):
         now = now or time.time()
         by = {m['id']: m for m in self._titles_now()}
-        lines = [f"{c['id']} | {c['title']} | {c['st']} | {clip(c.get('last') or c.get('text'), 90)}" for c in cards]
+        pages = self.pages_of()
+        lines = [f"{c['id']} | {c['title']} | {c['st']} | {clip(c.get('last') or c.get('text'), 90)} | {', '.join(pages.get(c['id']) or []) or '-'}" for c in cards]
         ex = [f"- <<<{t}>>> -> {f'matter {mid} ({name})' if mid else 'kept as an idea'}{' (the person changed it to this)' if st == 'changed' else ''}" for t, mid, name, st in self.learned(by)]
         return JUDGE.format(matters='\n'.join(lines) or '(none yet)', examples='\n'.join(ex) or '(none yet)', text=str(text)[:READ_MAX])
 
@@ -1535,9 +1664,9 @@ class Matters:
             i = s.find('{', i + 1)
         return None
 
-    def judge_read(self, reply, ids):
+    def judge_read(self, reply, ids, pages=None):
         """A judging as it may be acted on: a matter is named only by an id that was in the list, and without one words
-        are never 'say'."""
+        are never 'say'. A page is named only by a name the matter's pages have (PAGES: {matter: [name]})."""
         j = self._json(reply) or {}
         kind = j.get('kind') if j.get('kind') in ('show', 'say', 'ask', 'idea') else 'idea'
         matter = j.get('matter') if isinstance(j.get('matter'), str) and j.get('matter') in ids else ''
@@ -1550,8 +1679,10 @@ class Matters:
         days = j.get('days') if isinstance(j.get('days'), (int, float)) and not isinstance(j.get('days'), bool) else 7
         if kind == 'show' and card not in MATTER_CARDS:
             matter = ''  # (a page that is no matter's is nobody's: it is not said to be the one the reading named beside it)
+        said = ' '.join(j.get('page').lower().split()) if isinstance(j.get('page'), str) else ''
+        page = next((n for n in (pages or {}).get(matter) or [] if ' '.join(n.lower().split()) == said), '') if kind == 'show' and card == 'product' and said else ''
         return {'kind': kind, 'matter': matter, 'why': clip(j.get('why') if isinstance(j.get('why'), str) else '', 120), 'terms': terms, 'days': int(min(90, max(1, days))),
-                **({'card': card, 'span': j.get('span') if j.get('span') in ('day', 'week', 'month') else 'day'} if kind == 'show' else {})}
+                **({'card': card, 'span': j.get('span') if j.get('span') in ('day', 'week', 'month') else 'day', 'page': page} if kind == 'show' else {})}
 
     def material(self, terms, days, matter, tasks, now=None, room=14000):
         """What a question is answered from, read from the record: where its words occur in what was said (each turn
@@ -1694,43 +1825,140 @@ class Matters:
 
     # ---------- a matter's product, where it is a page, and what the person remarks on it ----------
 
-    def product_set(self, mid, url):
-        """The page a matter's product is ('' for none): whether it was taken. A whole http or https address, of some
-        host, with no name and password in it (it is kept and shown as it is)."""
+    @staticmethod
+    def page_name(name):
+        """A page's name as it is kept: one line of at most forty characters, or None for what is no name (not text,
+        longer, or with what a line does not hold). '' is the name of the page that was given none."""
+        if name is None:
+            return ''
+        if not isinstance(name, str):
+            return None
+        n = ' '.join(name.split())
+        return None if len(n) > PAGE_NAME_MAX or any(ord(ch) < 32 or ord(ch) == 127 or 0xD800 <= ord(ch) <= 0xDFFF or ch in '<>"`\\' for ch in n) else n
+
+    @staticmethod
+    def _name_key(name):
+        """What two names of a page are the same by: letters of either case and width, and spaces however many."""
+        return ' '.join(unicodedata.normalize('NFKC', str(name)).casefold().split())
+
+    @staticmethod
+    def web_address(url):
+        """A whole http or https address a browser takes, of some host, with no name and password in it: it (as it
+        is kept and shown), or None."""
+        if not isinstance(url, str):
+            return None
+        url = url.strip()
+        try:
+            url.encode('utf-8')
+            u = urllib.parse.urlsplit(url)
+            u.port  # (a port that is none is no address a browser takes)
+        except (ValueError, UnicodeError):
+            return None
+        return url if WEB.fullmatch(url) and u.scheme in ('http', 'https') and u.hostname and not u.username and not u.password else None
+
+    def _pages(self, c, rows, mid):
+        """The pages of a matter and of those merged into it, its own first, as they were made: (all of them, {name
+        as it is told apart: the one that has it})."""
+        family = [mid] + [m for m in rows if m != mid and self.real(rows, m) == mid]
+        got = [dict(r) for r in c.execute(f"SELECT * FROM pages WHERE matter IN ({','.join('?' * len(family))}) ORDER BY (matter = ?) DESC, made, name", (*family, mid))]
+        have = {}
+        for r in got:
+            have.setdefault(self._name_key(r['name']), r)
+        return got, have
+
+    def product_set(self, mid, url, name='', was=None, by='', now=None, ask=False):
+        """A page of a matter's product given, by its name ('' for the one with no name), or taken away (no address):
+        whether it was. The address: see `web_address`.
+        WAS (the person changes a page that is there, by the name it had): its name, its address, or both; refused
+        when that page is gone, or when another page has the new name or the new address.
+        With no WAS, the person gives a page: a name is one page's (said again with another address, the page is now
+        there), and an address is one page's (given another name, that page has it now, unless the name is another's).
+        BY (a session shows a page): it adds pages and moves its own and other sessions'. What the person gave it does
+        not change: their page keeps its address and the name they gave it (one of theirs with no name may be given
+        one), and a page shown under a name of theirs is kept beside it under a name of its own. ASK: the address is out
+        on the web, and is not to be loaded until the person says so."""
         rows = self.rows()
-        mid, url = self.real(rows, mid), str(url or '').strip()
-        if mid not in rows:
+        mid, changing = self.real(rows, mid), was is not None
+        name, was = self.page_name(name), self.page_name(was) if changing else None
+        if mid not in rows or not isinstance(url, str) or name is None or (changing and was is None):
             return False
-        if url:
-            try:
-                u = urllib.parse.urlsplit(url)
-                u.port  # (a port that is none is no address a browser takes)
-            except ValueError:
-                return False
-            if not WEB.fullmatch(url) or u.scheme not in ('http', 'https') or not u.hostname or u.username or u.password:
-                return False
-        with self.book.tx() as c:
-            if url:
-                c.execute('INSERT OR REPLACE INTO products (matter, url, at) VALUES (?, ?, ?)', (mid, url, time.time()))
-            else:
-                c.execute('DELETE FROM products WHERE matter = ?', (mid,))
+        url = url.strip()
+        if url and self.web_address(url) is None:
+            return False
+        by, now, key = ''.join(ch for ch in str(by or '') if ord(ch) >= 32 and not 0xD800 <= ord(ch) <= 0xDFFF)[:80], now or time.time(), self._name_key
+        same_row = lambda a, b: bool(a and b) and (a['matter'], a['name']) == (b['matter'], b['name'])
+        try:
+            with self.book.tx() as c:
+                got, have = self._pages(c, rows, mid)
+                put = lambda r, **f: c.execute('UPDATE pages SET name = ?, url = ?, at = ?, by = ?, ask = ? WHERE matter = ? AND name = ?',
+                                               (f.get('name', r['name']), f.get('url', r['url']), now, f.get('by', r['by']), f.get('ask', r['ask']), r['matter'], r['name']))
+                old = have.get(key(was)) if changing else None
+                if changing and not old:
+                    return False  # (the page that was to be changed is there no more: nothing else is touched in its place)
+                if not url:
+                    gone = old if changing else have.get(key(name))
+                    if gone:
+                        c.execute('DELETE FROM pages WHERE matter = ? AND name = ?', (gone['matter'], gone['name']))
+                    return True
+                same, named = next((r for r in got if r['url'] == url), None), have.get(key(name))
+                if changing:
+                    if (named and not same_row(named, old)) or (same and not same_row(same, old)):
+                        return False  # (another page has the name, or the address)
+                    put(old, name=name, url=url, by='', ask=0)
+                    return True
+                if by and same:  # (a session shows an address that is a page already: shown again; one with no name may be given one)
+                    put(same, **({'name': name} if name and not same['name'] and not named else {}))
+                    return True
+                if by and named and not named['by']:  # (… under a name the person gave another page: kept beside it, under a name of its own)
+                    name = next((n for n in (f'{name} {i}' for i in range(2, 10)) if len(n) <= PAGE_NAME_MAX and key(n) not in have), None)
+                    if name is None:
+                        return False
+                    named = None
+                if not by and same:  # (the person gives an address that is a page already: it is theirs now, by the name they say)
+                    if name and key(same['name']) != key(name) and named:
+                        return False
+                    put(same, by='', ask=0, **({'name': name} if name else {}))
+                    return True
+                if named:  # (the page of that name is now there)
+                    put(named, name=name, url=url, by=by, ask=1 if by and ask else 0)
+                    return True
+                if len(got) >= PAGES_MAX:
+                    return False
+                c.execute('INSERT INTO pages (matter, name, url, made, at, by, ask) VALUES (?, ?, ?, ?, ?, ?, ?)', (mid, name, url, now, now, by, 1 if by and ask else 0))
+        except sqlite3.IntegrityError:  # (two at once gave one name: the second is not taken)
+            return False
         return True
 
+    def product_ok(self, mid, name):
+        """The person says a page a session put there, of an address out on the web, may be opened: whether there is
+        such a page."""
+        rows = self.rows()
+        mid, name = self.real(rows, mid), self.page_name(name)
+        if mid not in rows or name is None:
+            return False
+        with self.book.tx() as c:
+            r = self._pages(c, rows, mid)[1].get(self._name_key(name))
+            if r:
+                c.execute('UPDATE pages SET ask = 0 WHERE matter = ? AND name = ?', (r['matter'], r['name']))
+        return bool(r)
+
     def product(self, mid):
-        """A matter's product and what was remarked on it: {id, title, url, repo, notes: [...]}, the notes the newest first,
-        those dropped left out."""
+        """A matter's product and what was remarked on it: {id, title, pages: [{name, url, at, by, ask}] (as they
+        were made; those of matters merged into it with them), page (the name of the one last given or shown), url
+        (its address, '' with none), repo, notes: [...]}, the notes the newest first, those dropped left out."""
         rows = self.rows()
         mid = self.real(rows, mid)
         m = rows.get(mid)
         if not m:
             return None
         with self.book.read() as c:
-            p = c.execute('SELECT url FROM products WHERE matter = ?', (mid,)).fetchone()
+            pages = [{'name': r['name'], 'url': r['url'], 'at': r['at'], 'by': r['by'], 'ask': bool(r['ask'])} for r in sorted(self._pages(c, rows, mid)[1].values(), key=lambda r: (r['made'], r['name']))]
             # (those still to be dealt with first: what was dealt with long ago does not push them off the page)
             notes = [dict(r) for r in c.execute("SELECT * FROM notes WHERE matter = ? AND state != 'dropped' ORDER BY (state IN ('open', 'sending')) DESC, at DESC LIMIT 300", (mid,))]
             for n in notes:
                 n['state'] = 'open' if n['state'] == 'sending' else n['state']  # (in hand this moment: still open, as far as the page is told)
-        return {'id': mid, 'title': m['title'] or os.path.basename(m['key']), 'url': p['url'] if p else '', 'repo': m['kind'] == 'repo', 'notes': notes}
+        cur = max(enumerate(pages), key=lambda x: (x[1]['at'], x[0]))[1] if pages else None  # (two given at one moment: the later made)
+        return {'id': mid, 'title': m['title'] or os.path.basename(m['key']), 'pages': pages, 'page': cur['name'] if cur else '', 'url': cur['url'] if cur else '', 'repo': m['kind'] == 'repo', 'notes': notes}
 
     def note_add(self, mid, text, url='', x=None, y=None, w=None, h=None, now=None):
         """A remark on a matter's product, at a spot of what was in view or on the whole: its id, or None. One too long is

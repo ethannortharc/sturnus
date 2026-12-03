@@ -556,7 +556,7 @@ class TeamOnAMatter(unittest.TestCase):
     def test_remarks_on_a_product_become_one_message_to_its_session_or_tasks_of_its_repository(self):
         d, M = self.d, self.M
         d.card_called = lambda text, only='': None
-        d.matter_act = types.MethodType(S.Deck.matter_act, d)
+        d.matter_act, d.is_deck = types.MethodType(S.Deck.matter_act, d), types.MethodType(S.Deck.is_deck, d)
         d.cfg = {'host': '127.0.0.1', 'port': 7788}
         said, tasks = [], []
         sends = {'ok': True}
@@ -701,6 +701,109 @@ class Secretary(unittest.TestCase):
                                                                                                  ('The Library 的看板', {'named': True}), ('Go sync The App', {'named': True}))], [(True, went)] * 6)
         self.assertEqual([t for _, t in self.said], ['看板', '同步', '同步', 'the board looks wrong, fix it', 'The Library 的看板', 'Go sync The App'])
 
+    def test_a_page_of_a_matter_is_called_up_by_the_name_it_was_given(self):
+        self.model = lambda role, prompt: self.fail('a model was asked')
+        act = lambda **b: self.d.matter_act(b)
+        # (the pages of a matter: given by name, renamed by the name they had, never the deck itself, never a name that is none)
+        self.d.cfg, self.d.is_deck = {'port': 7788}, types.MethodType(S.Deck.is_deck, self.d)
+        self.assertEqual([act(do='product', id=self.mid, url=u, **k)[0] for u, k in (('http://127.0.0.1:8790/', {'name': 'console'}), ('http://127.0.0.1:22090/', {'name': 'flexproxy'}), ('http://127.0.0.1:22091/', {'name': 'proxy', 'was': 'flexproxy'}),
+                                                                                    ('http://127.0.0.1:7788/', {'name': 'deck'}), ('http://localhost:7788/#/desk', {}), ('http://127.0.0.9:7788/', {}), ('http://x.example/', {'name': 'n' * 41}), ('http://x.example/', {'name': 7}),
+                                                                                    (False, {'name': 'console'}), (None, {'name': 'console'}), ('', {'name': 'console', 'was': 7}), ('http://127.0.0.1:8790/', {'name': 'proxy', 'was': 'console'}), ('http://x.example/', {'name': 'x', 'was': 'gone'}))],
+                         [True, True, True] + [False] * 10)  # (never the deck itself; only text is a name, an address, or "none"; not into another page's name; not a page that is gone)
+        self.assertEqual([(p['name'], p['url']) for p in self.M.product(self.mid)['pages']], [('console', 'http://127.0.0.1:8790/'), ('proxy', 'http://127.0.0.1:22091/')])
+        self.assertIn('40', act(do='product', id=self.mid, url='http://x.example/', name='n' * 41)[1])
+        # (a page a session put there, out on the web: opened on any page only after the person's word, which is kept here)
+        self.M.product_set(self.mid, 'https://docs.example/', 'docs', by='agent-1', ask=True)
+        asks = lambda: [p['ask'] for p in self.M.product(self.mid)['pages'] if p['name'] == 'docs']
+        self.assertEqual((asks(), act(do='product_ok', id=self.mid, name=7)[0], act(do='product_ok', id=self.mid, name='nope')[0], act(do='product_ok', id='m-none', name='docs')[0], asks(), act(do='product_ok', id=self.mid, name='docs')[0], asks()),
+                         ([True], False, False, False, [True], True, [False]))
+        self.assertTrue(act(do='product', id=self.mid, url='', name='docs', was='docs')[0])
+        # (words that are nothing but a page's name, at the bot's line: that page of that matter, with no model asked and nothing typed)
+        for text, b in (('打开 proxy', {'do': 'tell'}), ('the app proxy', {'do': 'say', 'id': self.mid, 'named': True}), ('打开 The App 的 console', {'do': 'say', 'id': self.mid, 'named': True}), ('把 console 调出来，需要在这里打开', {'do': 'tell'})):
+            ok, r = act(text=text, **b)
+            self.assertEqual((ok, r['kind'], r['card'], r['matter'], r['page'], self.said), (True, 'show', 'product', self.mid, 'console' if 'console' in text else 'proxy', []), text)
+        # (the thing that was built by another of its names, with a matter named: its product, the page last given or shown)
+        ok, r = act(do='say', id=self.mid, text='打开 The App 的控制台', named=True)
+        self.assertEqual((r['kind'], r['card'], r['matter'], r.get('page'), self.said), ('show', 'product', self.mid, None, []))
+        # (said to the matter itself, on its page or picked: with a verb, its page; the bare name is for its agent. A page of another matter is not what words said to this one name)
+        self.assertEqual((act(do='say', id=self.mid, text='打开 proxy')[1]['page'], act(do='say', id=self.mid, text='proxy')[1], act(do='say', id=self.other, text='打开 proxy')[1], [t for _, t in self.said]),
+                         ('proxy', {'how': 'type', 'session': 's'}, {'how': 'type', 'session': 's'}, ['proxy', '打开 proxy']))
+        self.assertEqual([a['why'] for a in self.M.asks(0, 'show')], ['product'] * 6)  # (each is in the record of what was said, as shown)
+        # (a model that reads the words is told the pages, and may name one of them)
+        seen = []
+        self.model = lambda role, prompt: (seen.append(prompt), json.dumps({'kind': 'show', 'card': 'product', 'matter': self.mid, 'page': 'Proxy', 'why': 'the proxy they built'}))[1]
+        ok, r = act(do='tell', text='那个代理做得怎么样了，打开我看一眼')
+        self.assertEqual((r['kind'], r['matter'], r['page'], f'{self.mid} | The App | idle |  | console, proxy' in seen[0]), ('show', self.mid, 'proxy', True))
+
+    def test_a_page_a_session_shows_is_kept_with_its_matter_and_told_to_the_desk(self):
+        d, M = self.d, self.M
+        d.cfg, d.kept, d.shows = {'port': 7788}, {'k-1': {'live': 'claude:agent-1'}}, []
+        for name in ('show_page', 'is_deck', 'is_near'):
+            setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
+        ss = {'agent-1': {'id': 'claude:agent-1', 'name': 'agent-1', 'title': 'Building the app', 'cwd': '/nowhere'}}
+        show = lambda now, frm='agent-1', **r: d.show_page({'from': frm, **r}, ss, now)
+        pages = lambda mid: [(p['name'], p['url'], p['by']) for p in M.product(mid)['pages']]
+        # (the matter named: kept as its page, by the session that showed it, and noted for the desk)
+        ev = show(100, url=' http://127.0.0.1:8790/ ', name=' the  console ', **{'for': 'the app'})
+        self.assertEqual((ev['matter'], ev['name'], ev['url'], ev['from'], ev['title'], ev['near'], ev['at'], pages(self.mid)),
+                         (self.mid, 'the console', 'http://127.0.0.1:8790/', 'agent-1', 'Building the app', True, 100, [('the console', 'http://127.0.0.1:8790/', 'agent-1')]))
+        # (shown again with no name and no matter: the page it is, by the name it has; another page at the same host and port: the same matter's)
+        self.assertEqual([(e['matter'], e['name']) for e in (show(101, url='http://127.0.0.1:8790/'), show(102, url='http://127.0.0.1:8790/admin', name='admin'))], [(self.mid, 'the console'), (self.mid, 'admin')])
+        # (the repository of the folder the session stood in comes before an address seen before: a port is used by one thing, then by another)
+        repo = f'{self.dir}/lib'
+        os.makedirs(f'{repo}/src'), subprocess.run(['git', 'init', '-q', '-b', 'main', repo], check=True)
+        temp, S.MT.TEMP = S.MT.TEMP, ()  # (the module's notion of a temporary folder, set aside: this test lives in one)
+        self.addCleanup(setattr, S.MT, 'TEMP', temp)
+        M.roots.cache, M.roots.at = {}, time.time()
+        with self.book.tx() as c:
+            lib = M._matter(c, 'repo', M.roots.of(repo), 'lib', 1)
+        self.assertEqual(M.roots.of(f'{repo}/src'), M.roots.of(repo))
+        self.assertEqual([(e['matter'], e['name']) for e in (show(103, url='http://127.0.0.1:8790/', name='lib docs', cwd=f'{repo}/src'), show(104, url='http://localhost:5173/', cwd=repo))], [(lib, 'lib docs'), (lib, '')])
+        # (… then where the session's last words went; and with nothing to say whose it is, it is shown all the same, kept nowhere)
+        with self.book.tx() as c:
+            c.execute("INSERT INTO went (kept, seg, n, matter, how, at) VALUES ('k-1', 1, 1, ?, 'steps', 5)", (self.other,))
+        before = sum(len(M.product(m)['pages']) for m in (self.mid, self.other, lib))
+        ev, far, lone = show(105, url='http://10.0.0.7:9000/x', name='staging'), show(106, url='https://docs.example/guide', name='guide'), show(107, frm='agent-9', url='https://elsewhere.example/x')
+        self.assertEqual(((ev['matter'], ev['near']), (far['matter'], far['near']), (lone['matter'], lone['near'], lone['title']), sum(len(M.product(m)['pages']) for m in (self.mid, self.other, lib)) - before),
+                         ((self.other, True), (self.other, False), ('', False, ''), 2))
+        # (out on the web: kept as a page that waits for the person's word; near: not)
+        self.assertEqual([(p['name'], p['ask']) for p in M.product(self.other)['pages']], [('staging', False), ('guide', True)])
+        # (what the person gave a matter, a session does not change: their page keeps its address and its name, and a page shown under their name lies beside it)
+        mine = M.add('Mine')
+        M.product_set(mine, 'http://127.0.0.1:6001/', 'home', now=1), M.product_set(mine, 'http://127.0.0.1:6002/', now=2)
+        evs = [show(110 + i, url=u, name=n, **{'for': 'mine'}) for i, (u, n) in enumerate((('http://127.0.0.1:6009/', 'home'), ('http://127.0.0.1:6001/', 'renamed'), ('http://127.0.0.1:6002/', 'second')))]
+        self.assertEqual(([(e['matter'], e['name']) for e in evs], pages(mine)), ([(mine, 'home 2'), (mine, 'home'), (mine, 'second')], [('home', 'http://127.0.0.1:6001/', ''), ('second', 'http://127.0.0.1:6002/', ''), ('home 2', 'http://127.0.0.1:6009/', 'agent-1')]))
+        # (a matter the person put away is nobody's to show a page in: not by its name, not by an address it has)
+        M.set(mine, hidden=True)
+        self.assertEqual([show(120 + i, frm='agent-9', url=u, **k)['matter'] for i, (u, k) in enumerate((('http://127.0.0.1:6001/x', {}), ('http://127.0.0.1:6050/', {'for': 'mine'})))], ['', ''])
+        self.assertEqual(len(pages(mine)), 3)
+        M.set(mine, hidden=False)
+        # (two at one moment: each at a moment of its own, by which the page tells the seen from the new)
+        a, b = show(130, url='http://127.0.0.1:6100/'), show(130, url='http://127.0.0.1:6101/')
+        self.assertEqual((a['at'], b['at'] > a['at'], b['at'] - a['at'] < 1), (130, True, True))
+        # (what cannot be written is left out of what is noted: the desk is told of it in text that can always be sent)
+        ss['bad\x00'] = {'id': 'x', 'title': 'ti\ud800tle\x07', 'cwd': 7}
+        ev = d.show_page({'from': 'bad\x00\udfff', 'url': 'http://127.0.0.1:6200/', 'name': 'ok', 'for': 9, 'cwd': ['x']}, ss, 140)
+        self.assertEqual((ev['from'], ev['title'], ev['matter'], json.loads(json.dumps(d.shows, ensure_ascii=False).encode('utf-8'))[-1]['id']), ('bad', '', '', ev['id']))
+        ss['bad'] = {'id': 'x', 'title': 'ti\ud800tle\x07', 'cwd': 7}
+        self.assertEqual(d.show_page({'from': 'bad', 'url': 'http://127.0.0.1:6201/'}, ss, 141)['title'], 'title')
+        del d.shows[:]
+        for i, u in enumerate(('http://127.0.0.1:8790/admin', 'http://127.0.0.1:8790/', 'http://localhost:5173/', 'http://10.0.0.7:9000/x', 'https://docs.example/guide', 'https://elsewhere.example/x')):
+            show(150 + i, frm='agent-9' if 'elsewhere' in u else 'agent-1', url=u)
+        # (what is no address to show: not of the web, with a name and password in it, this deck itself by any name of it, a name that is none, what is not text)
+        self.assertEqual([show(160, url=u, **k) for u, k in (('javascript:alert(1)', {}), ('file:///etc/passwd', {}), ('http://u:p@x.example/', {}), ('http://127.0.0.1:7788/#/desk', {}), ('http://localhost:7788', {}), ('http://localhost.:7788/', {}),
+                                                              ('http://127.0.0.2:7788/', {}), ('http://[::1]:7788/', {}), ('http://x.example:99999/', {}), ('HTTP://x.example/', {}), ('http://x.example/\ud800', {}), (7, {}), (None, {}),
+                                                              ('http://x.example/', {'name': 'n' * 41}), ('http://x.example/', {'name': 7}), ('', {}), ('http://x.example/' + 'a' * 2000, {}))], [None] * 17)
+        # (what the desk is told: each address once, the latest last, no more than a dozen)
+        self.assertEqual(([e['url'] for e in d.shows], [e['at'] for e in d.shows]), (['http://127.0.0.1:8790/admin', 'http://127.0.0.1:8790/', 'http://localhost:5173/', 'http://10.0.0.7:9000/x', 'https://docs.example/guide', 'https://elsewhere.example/x'], [150, 151, 152, 153, 154, 155]))
+        for i in range(20):
+            show(200 + i, url=f'http://127.0.0.1:{4000 + i}/')
+        self.assertEqual((len(d.shows), d.shows[-1]['url'], len({e['id'] for e in d.shows})), (12, 'http://127.0.0.1:4019/', 12))
+        self.assertEqual(len(show(50000, url='http://127.0.0.1:4019/') and d.shows), 1)  # (those of half a day ago are let go)
+        # (which addresses are near: this machine and the network it stands in. Not what is out on the web, in whatever way it is written, nor a name that only looks near)
+        self.assertEqual([d.is_near(u) for u in ('http://localhost:3000', 'http://app.localhost/', 'http://127.0.0.1:1', 'http://[::1]:8080/', 'http://192.168.1.4/', 'http://100.64.3.2:8790/', 'http://169.254.1.1/', 'http://[::ffff:127.0.0.1]/', 'http://[fd00::1]/',
+                                                 'https://example.com/', 'http://8.8.8.8/', 'http://[::ffff:8.8.8.8]/', 'http://[2001:4860:4860::8888]/', 'http://192.0.2.1/', 'http://localhost.example.com/', 'http://2130706433/', 'http://[::1', 'nonsense')], [True] * 9 + [False] * 9)
+
     def test_what_was_built_is_put_in_front_of_the_person_when_they_ask_to_see_it(self):
         self.model = lambda role, prompt: self.fail('a model was asked')
         say = lambda text, **f: self.d.matter_act({'do': 'say', 'id': self.mid, 'text': text, **f})
@@ -721,9 +824,9 @@ class Secretary(unittest.TestCase):
             seen.append(role)
             return self.reply
         self.model = model
-        self.reply = json.dumps({'kind': 'show', 'card': 'product', 'matter': self.mid, 'why': 'its console is what was built'})
-        ok, r = say('打开 The App 的控制台', named=True)
-        self.assertEqual((r['kind'], r['card'], r['matter'], self.said, seen), ('show', 'product', self.mid, [], ['summary']))
+        self.reply = json.dumps({'kind': 'show', 'card': 'product', 'matter': self.mid, 'why': 'its admin side is what was built'})
+        ok, r = say('打开 The App 的管理端', named=True)
+        self.assertEqual((r['kind'], r['card'], r['matter'], r['page'], self.said, seen), ('show', 'product', self.mid, '', [], ['summary']))
         self.reply = json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'an order'})
         ok, r = say('打开 The App 的调试开关', named=True)
         self.assertEqual((r['kind'], r['matter'], bool(r['judged']), self.said), ('say', self.mid, True, []))
@@ -1088,8 +1191,8 @@ class OverHttp(unittest.TestCase):
         key = self.call('/api/app/pair', {'code': self.code(), 'device': 'x'})[1]['key']
         st, d = self.call('/api/desk', key=key)
         self.assertEqual(st, 200, d)
-        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'decided_n', 'asks', 'fresh', 'fresh_n', 'spaces', 'ideas', 'teams'})
-        self.assertEqual(d['teams'], [])  # (the teams under way: none)
+        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'decided_n', 'asks', 'fresh', 'fresh_n', 'spaces', 'ideas', 'teams', 'shows'})
+        self.assertEqual((d['teams'], d['shows']), ([], []))  # (the teams under way, the pages sessions put in front of the person: none)
         self.assertEqual([self.call(u)[0] for u in ('/api/desk', '/api/matter?id=m-none', '/api/model', '/api/words', '/api/matter/turn?kept=x&seg=1&n=1')], [401] * 5)
         self.assertEqual([self.call(u, key=key)[0] for u in ('/api/matter?id=m-none', '/api/matter/turn?kept=x&seg=1&n=1', '/api/matter/turn?kept=x&seg=a&n=1',
                                                              '/api/matter/part?id=m-none&p=t:x', '/api/matter/commit?id=m-none&h=abc1234', '/api/matter/nothing')], [404] * 6)
@@ -1124,6 +1227,24 @@ class OverHttp(unittest.TestCase):
                          [200, 200, 403, 403, 403, 403])
         st, pr = self.call(f'/api/product?id={m["matter"]}', key=key)  # (a matter's product and what was remarked on it)
         self.assertEqual((st, pr['url'], pr['notes'], pr['repo'], self.call(f'/api/product?id={m["matter"]}')[0], self.call('/api/product?id=m-none', key=key)[0]), (200, '', [], False, 401, 404))
+        # (its pages, each by a name; what a session shows is taken up at the deck's next look and told to the desk)
+        self.assertEqual([self.call('/api/matter', {'do': 'product', 'id': m['matter'], 'url': u, 'name': n}, key=key)[1]['ok'] for u, n in (('http://127.0.0.1:3000/', 'app'), ('http://127.0.0.1:3001/', 'admin'), (f'http://127.0.0.1:{self.port}/', 'deck'))], [True, True, False])
+        pr = self.call(f'/api/product?id={m["matter"]}', key=key)[1]
+        self.assertEqual(([(p['name'], p['url']) for p in pr['pages']], pr['page'], pr['url']), ([('app', 'http://127.0.0.1:3000/'), ('admin', 'http://127.0.0.1:3001/')], 'admin', 'http://127.0.0.1:3001/'))
+        os.makedirs(f'{self.dir}/mail/shows', exist_ok=True)  # (as `amail show` leaves it)
+        with open(f'{self.dir}/mail/shows/1.json.tmp', 'w') as f:
+            json.dump({'from': 'agent-x', 'url': 'http://127.0.0.1:3000/', 'name': '', 'for': '', 'cwd': '/nowhere', 'at': time.time()}, f)
+        os.replace(f'{self.dir}/mail/shows/1.json.tmp', f'{self.dir}/mail/shows/1.json')
+        shows = []
+        for _ in range(60):
+            shows = self.call('/api/desk', key=key)[1]['shows']
+            if shows:
+                break
+            time.sleep(.25)
+        self.assertEqual(([(e['matter'], e['name'], e['url'], e['near'], e['from']) for e in shows], self.call(f'/api/product?id={m["matter"]}', key=key)[1]['page'], os.listdir(f'{self.dir}/mail/shows')),
+                         ([(m['matter'], 'app', 'http://127.0.0.1:3000/', True, 'agent-x')], 'app', []))
+        self.assertEqual([self.call('/api/matter', {'do': 'product', 'id': m['matter'], 'url': '', 'name': n, 'was': n}, key=key)[1]['ok'] for n in ('app', 'admin', 'admin')], [True, True, False])
+        self.assertEqual(self.call(f'/api/product?id={m["matter"]}', key=key)[1]['pages'], [])
         st, tm = self.call(f'/api/team?matter={m["matter"]}', key=key)  # (the teams of a matter, and what a team can be made by)
         self.assertEqual((st, tm['teams'], sorted(tm['workflows']), self.call(f'/api/team?matter={m["matter"]}')[0], self.call('/api/team?id=t-none', key=key)[0], self.call('/api/team?matter=m-none', key=key)[0]), (200, [], ['build'], 401, 404, 404))
         self.assertEqual(self.call('/api/matter', {'do': 'team', 'id': m['matter'], 'goal': 'g', 'n': 2, 'check': 'true'}, key=key)[1]['ok'], False)  # (a matter with no repository)
@@ -1912,6 +2033,41 @@ class Waking(unittest.TestCase):
     def row(name, state='idle', kind='claude', loc=PANE, **more):
         return {'id': f'{kind}:{name}', 'name': name, 'kind': kind, 'state': state, 'session': f'conv-{name}', 'loc': loc, 'prompting': state == 'waiting', **more}
 
+    def test_what_sessions_leave_to_be_shown_is_read_with_care_and_never_stops_the_look(self):
+        d, shown, routed = self.deck(self.row('wk-idle')), [], []
+        d.show_page = lambda r, ss: (shown.append(r.get('url')), {}['boom'] if str(r.get('url')).endswith('/boom') else None)[1]
+        d.route = lambda r, ss: (routed.append(r['text']), [])[1]
+        home = os.path.dirname(S.A.path('shows', 'x'))
+        shutil.rmtree(home, ignore_errors=True), os.makedirs(home)
+        self.addCleanup(shutil.rmtree, home, True)
+        def put(name, data):
+            with open(os.path.join(home, name), 'wb') as f:
+                f.write(data)
+        ok = lambda u: json.dumps({'from': 'a', 'url': u}).encode()
+        put('01.json', ok('http://127.0.0.1:1/'))
+        put('02.json', b'[' * 100000 + b']' * 100000)  # (nested without end)
+        for i, junk in enumerate((b'[1, 2]', b'"text"', b'7', b'true', b'null', b'not json', b'\xff\xfe\x00', b'')):
+            put(f'03-{i}.json', junk)
+        put('04.json', ok('http://127.0.0.1:1/' + 'a' * 9000))  # (more than a request to show a page is: not read)
+        os.mkdir(os.path.join(home, '05.json'))                 # (not a file)
+        with open(os.path.join(home, 'elsewhere.txt'), 'wb') as f:
+            f.write(ok('http://127.0.0.1:1/linked'))
+        os.symlink(os.path.join(home, 'elsewhere.txt'), os.path.join(home, '06.json'))  # (a file by way of another name: not opened)
+        put('07.json', ok('http://127.0.0.1:1/boom'))           # (one that taking up fails on)
+        put('08.json', ok('http://127.0.0.1:2/'))
+        S.A.put(S.A.path('route', 'r1.json'), {'from': 'x', 'text': 'to all'})
+        d.mind()
+        self.assertEqual((shown, routed, sorted(os.listdir(home)), len(d.notes)), (['http://127.0.0.1:1/', 'http://127.0.0.1:1/boom', 'http://127.0.0.1:2/'], ['to all'], ['05.json', 'elsewhere.txt'], 1))
+        d.mind()  # (the next look: nothing of it again, and nothing in its way)
+        self.assertEqual((len(shown), len(d.notes)), (3, 1))
+        del shown[:]
+        for i in range(45):  # (a great many at once: so many at a look, the rest at the next)
+            put(f'm{i:02}.json', ok(f'http://127.0.0.1:{3000 + i}/'))
+        d.mind()
+        self.assertEqual((len(shown), shown[0], len(os.listdir(home)) - 2), (S.SHOWS_A_LOOK, 'http://127.0.0.1:3000/', 45 - S.SHOWS_A_LOOK))
+        d.mind(), d.mind()
+        self.assertEqual((len(shown), len(os.listdir(home)) - 2), (45, 0))
+
     def test_who_is_woken_and_why_not(self):
         d = self.deck(self.row('wk-idle'), self.row('wk-busy', 'working'), self.row('wk-menu', 'waiting'), self.row('wk-far', loc=None), self.row('wk-left', 'ended'))
         why = lambda n, **k: d.wake_how(n, **k)
@@ -2312,6 +2468,81 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['next'], out['next2']), ('#/m/m-a/p/t%3A1', '#/k/k-new'))
         self.assertEqual((out['shut'][1], out['shut'][0].count('dk-pullb'), out['open']), (0, 0, [True, 1, True]))
 
+    def test_a_matter_s_pages_are_tabs_and_what_a_session_shows_is_put_on_the_desk(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        part = (desk[desk.index('// (ASK: this address is not to be loaded yet'):desk.index('// ---------- the surface:')] + desk[desk.index('const DKS_KEY = '):desk.index('const dkSurfOn = ')]
+                + desk[desk.index('function dkProdState(id)'):desk.index('async function dkLoadProd(id, force)')])
+        js = r"""
+const out = {}, kept = {}, toasts = [], pushed = [], loads = [], probes = [], onDesk = new Set();
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let keeps = true;
+const store = { get: (k, d) => (k in kept ? JSON.parse(kept[k]) : d), set: (k, v) => { if (keeps) kept[k] = JSON.stringify(v); } };
+let LANG = 'en', desk = true, bar = '';
+const tt = (zh, en) => en, DK = { prod: {}, web: {} }, toast = t => toasts.push(t), dkPush = k => { pushed.push(k); onDesk.add(k); }, dkLoadProd = (id, force) => loads.push([id, force]), dkSurfHas = k => onDesk.has(k);
+const dkSurfOn = () => desk, dkMatter = id => (id === 'm-1' ? { id, title: 'App' } : null), dkProdBar = () => bar, dkWebState = url => DK.web[url] || (DK.web[url] = { v: null }), dkWebProbe = url => probes.push(url);
+""" + part + r"""
+// ---- which page of a matter is in view
+const c = dkProdState('m-1');
+c.v = { id: 'm-1', pages: [{ name: 'console', url: 'http://127.0.0.1:8790/', by: '' }, { name: '', url: 'http://127.0.0.1:3000/x' }, { name: 'Flex <b>', url: 'http://127.0.0.1:22090/' }, { name: 'docs', url: 'https://docs.example/', by: 'agent-1', ask: true }], page: '', url: 'http://127.0.0.1:3000/x' };
+dkProdPick(c); out.first = [c.v.page, c.v.url, c.v.ask];                          // (none picked here: the one the server says, the last given or shown)
+dkProdPick(c, 'CONSOLE '); out.picked = [c.v.page, c.v.url, c.page];               // (picked by name, in whatever letters)
+dkProdPick(c, 'docs'); out.waits = [c.v.page, c.v.url, c.v.ask, c.v.by];            // (one that waits for the person's word: said so, with who put it there)
+dkProdPick(c, 'console'); c.v = { id: 'm-1', pages: c.v.pages, page: 'Flex <b>', url: 'http://127.0.0.1:22090/' }; dkProdPick(c); out.stays = [c.v.page, c.v.url];  // (read anew, another shown since: what was picked here stays in view)
+c.v = { id: 'm-1', pages: c.v.pages.slice(1), page: 'Flex <b>', url: 'http://127.0.0.1:22090/' }; dkProdPick(c); out.gone = [c.v.page, c.v.url];  // (the one picked is no more: the server's)
+c.v = { id: 'm-1', pages: [], page: '', url: '' }; dkProdPick(c); out.none = [c.v.page, c.v.url, c.v.ask];
+c.adding = true; dkProdPick(c, ''); out.added = [c.page, c.adding];
+dkProdPick(dkProdState('m-9'), 'x'); out.unread = dkProdState('m-9').page;          // (not read yet: picked all the same, for when it is)
+const v3 = { id: 'm-1', pages: [{ name: 'console', url: 'http://127.0.0.1:8790/' }, { name: '', url: 'http://127.0.0.1:3000/x' }, { name: 'Flex <b>', url: 'http://127.0.0.1:22090/"' }], page: '' };
+const tabs = dkProdTabs(v3);
+out.tabs = [(tabs.match(/data-dk-pg="[^"]*"/g) || []), (tabs.match(/class="dk-pgt[^"]*"/g) || []), tabs.includes('>127.0.0.1:3000<'), tabs.includes('Flex &lt;b&gt;'), /<b>|22090\/""/.test(tabs), tabs.includes('data-dk-pgadd')];
+out.one = [dkProdTabs({ id: 'm-1', pages: v3.pages.slice(0, 1), page: 'console' }), dkProdTabs({ id: 'm-1', pages: [], page: '' }), dkProdTabs({ id: 'm-1', pages: v3.pages.slice(0, 1), page: 'console' }, true).includes('data-dk-pgadd')];
+// ---- what sessions show: on the desk as cards, each once, told apart by the deck's own clock
+const now = 5000000, ev = (id, at, more) => ({ id, at, url: 'http://127.0.0.1:8790/', name: 'console', matter: 'm-1', from: 'agent-1', title: 'Building the app', near: true, ...more });
+dkShows(undefined, now); dkShows([], now); dkShows('x', now); dkShows([ev('w-0', now - 5)], undefined); dkShows([ev('w-0', now - 5)], NaN); out.nothing = [pushed.length, toasts.length];
+dkShows([ev('w-old', now - 3600), ev('w-ahead', now + 500), { id: 'w-x', at: 'soon', url: 'http://x.example/' }, null], now); out.old = [pushed.length, toasts.length, 'deck.dkShowAt' in kept];  // (from long before this browser first looked, or from no moment the deck has had: not put there)
+dkShows([ev('w-2', now - 20, { url: 'https://docs.example/guide', name: 'guide', matter: '', near: false }), ev('w-1', now - 30), ev('w-3', now - 10, { url: 'http://127.0.0.1:9000/', name: '', matter: '' }),
+         ev('w-4', now - 8, { url: 'https://far.example/', name: 'far', near: false }), ev('w-5', now - 6, { url: 'https://odd.example/', name: '', matter: '', near: 'yes' })], now);
+out.shown = [pushed.slice(), toasts.slice(0, 2), dkProdState('m-1').page, loads.slice(), { ...DK.askFrom }, JSON.parse(kept['deck.dkShowAt']) === now - 6];
+dkShows([ev('w-1', now - 30), ev('w-2', now - 20)], now + 4); out.again = [pushed.length, toasts.length];  // (seen: told again at the next look, not put there again)
+// (the browser's own clock is nobody's measure, and what it kept may be anything: a mark that cannot be is as none)
+pushed.length = 0; kept['deck.dkShowAt'] = '"Infinity"'; DK.showSeen = 0; dkShows([ev('w-6', now)], now + 4); kept['deck.dkShowAt'] = JSON.stringify(now + 99999); DK.showSeen = 0; dkShows([ev('w-7', now + 1)], now + 5);
+out.marks = [pushed.slice(), JSON.parse(kept['deck.dkShowAt']) === now + 1];
+// (a browser that keeps nothing: still each once, while the page is open)
+pushed.length = 0; keeps = false; delete kept['deck.dkShowAt']; DK.showSeen = 0; dkShows([ev('w-8', now + 2)], now + 6); dkShows([ev('w-8', now + 2)], now + 10); out.unkept = pushed.slice(); keeps = true;
+desk = false; pushed.length = 0; toasts.length = 0;
+dkShows([ev('w-9', now + 7, { name: '', title: '' })], now + 8); dkShows([ev('w-9', now + 7, { name: '', title: '' })], now + 12);
+out.away = [pushed.slice(), toasts.slice(), DK.showSeen === now + 2];  // (the desk not open: said once, and still to be put there)
+desk = true; onDesk.add('web:https://seen.example/');
+dkShows([ev('w-9', now + 7, { name: '', title: '' }), ev('w-10', now + 8, { url: 'javascript:alert(1)', matter: '' }), ev('w-11', now + 9, { url: 7 }), ev('w-12', now + 9.5, { url: 'https://seen.example/', matter: '', near: false })], now + 12);
+out.back = [pushed.slice(), toasts.length, dkProdState('m-1').page, DK.showSeen === now + 9.5];
+// ---- an address out on the web, put there by a session: nothing is asked of it until the person says
+const body = { innerHTML: '' }, ask = dkAskHtml('https://docs.example/guide?a=1&b="2"', 'Build <b>ing', 'data-dk-askgo="x"');
+out.askHtml = [ask.includes('Build &lt;b&gt;ing'), /<b>ing|b="2"/.test(ask), ask.includes('data-dk-askgo="x"'), ask.includes('href="https://docs.example/guide?a=1&amp;b=&quot;2&quot;"'), dkAskHtml('http://x.example/', '', '').includes('A session wants')];
+probes.length = 0; dkWebMount(body, 'https://docs.example/guide', '<a>more</a>', '<i>lead</i>', ask);
+out.asked = [body.innerHTML.includes('<iframe'), body.innerHTML.includes('data-dk-askgo'), body.innerHTML.includes('<i>lead</i>'), probes.length];
+dkWebState('https://docs.example/guide').v = { ok: true }; dkWebMount(body, 'https://docs.example/guide', '', '<i>lead</i>', ask); out.still = [body.innerHTML.includes('<iframe'), probes.length];  // (known to answer: still not loaded while it waits)
+dkWebMount(body, 'https://docs.example/guide', '', '<i>lead</i>');
+out.opened = [body.innerHTML.includes('<iframe'), body.innerHTML.includes('data-dk-askgo'), body.innerHTML.indexOf('<i>lead</i>') < body.innerHTML.indexOf('docs.example'), probes.slice()];
+out.keys = ['ask:https://docs.example/a', 'web:https://docs.example/a', 'ask:javascript:x', 'ask:https://a b', 'ask:'].map(k => DKS_KEY.test(k));
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        out = json.loads(r.stdout)
+        self.assertEqual((out['first'], out['picked'], out['waits'], out['stays'], out['gone'], out['none'], out['added'], out['unread']),
+                         (['', 'http://127.0.0.1:3000/x', False], ['console', 'http://127.0.0.1:8790/', 'CONSOLE '], ['docs', 'https://docs.example/', True, 'agent-1'], ['console', 'http://127.0.0.1:8790/'], ['Flex <b>', 'http://127.0.0.1:22090/'], ['', '', False], ['', False], 'x'))
+        self.assertEqual(out['tabs'], [['data-dk-pg="console"', 'data-dk-pg=""', 'data-dk-pg="Flex &lt;b&gt;"'], ['class="dk-pgt"', 'class="dk-pgt on"', 'class="dk-pgt"'], True, True, False, False])
+        self.assertEqual(out['one'], ['', '', True])  # (one page, or none: no tabs in a card; on the product's own page there is the one to add another by)
+        self.assertEqual((out['nothing'], out['old']), ([0, 0], [0, 0, False]))
+        # (a matter's page: its product card, whatever the address, as the deck keeps whether it may be opened. Of no matter: a page's card when near, or one the person opened before; else a card that only asks. Near is only what the deck says outright)
+        self.assertEqual(out['shown'], [['prod:m-1', 'ask:https://docs.example/guide', 'web:http://127.0.0.1:9000/', 'prod:m-1', 'ask:https://odd.example/'], ['“Building the app” put a page on the desk: App · console', '“Building the app” put a page on the desk: guide'],
+                                        'far', [['m-1', True], ['m-1', True]], {'https://docs.example/guide': 'Building the app', 'https://odd.example/': 'Building the app'}, True])
+        self.assertEqual((out['again'], out['marks'], out['unkept']), ([5, 5], [['prod:m-1', 'prod:m-1'], True], ['prod:m-1']))
+        self.assertEqual((out['away'], out['back']), ([[], ['“agent-1” put a page on the desk: App'], True], [['prod:m-1', 'web:https://seen.example/'], 2, '', True]))
+        self.assertEqual((out['askHtml'], out['asked'], out['still'], out['opened']), ([True, False, True, True, True], [False, True, True, 0], [False, 0], [True, False, True, ['https://docs.example/guide']]))
+        self.assertEqual(out['keys'], [True, True, False, False, False])
+
     def test_the_desk_s_piles_and_the_line_drawn_for_each_thing_said(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()
@@ -2557,6 +2788,7 @@ const DK = { pend: null, draft: '', picked: false, to: null, sending: false, sen
 const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {}, dkPush = (...a) => pushed.push(a.slice(0, 2)), dkCardKey = h => (/product$/.test(h) ? 'prod:m-1' : ''), dkCardHref = (c, m) => '#/m/' + m + '/' + c, dkCardSay = c => c, dkOwn = () => '', dkFlockRelease = () => {}, pushed = [];
 let desk = false; const dkSurfOn = () => desk, DKS_KEY = /^(bot|m:\S+|web:https?:\/\/[^\s<>"'`\\]{1,1992})$/;
 const store = { get: (k, d) => d }, dkLineTo = () => (DK.picked ? DK.to : null);
+const picks = [], dkProdState = id => id, dkProdPick = (c, name) => picks.push([c, name]), dkLoadProd = (id, force) => picks.push(['load', id, force]);
 const dkAct = async b => { sent.push(b); return reply(b); };
 ''' + strip + send + r'''
 const wait = () => new Promise(r => setTimeout(r, 0));
@@ -2601,6 +2833,10 @@ const run = async ms => { for (let t = 0; t < ms; t += 250) { now += 250; tick()
   // words that name a matter, read by the bot before they go: a page comes up, or they are shown first. Neither is "typed into its session"
   DK.pend = null; DK.picked = true; DK.to = 'm-1'; DK.sent.length = 0;
   out.namedShow = [await say('open the m-1 page', { ok: true, kind: 'show', card: 'product', matter: 'm-1', span: 'day' }), DK.sent.length];
+  // … a page of it by the name it was given: that one is picked before the card comes up, and the pages are read anew
+  picks.length = 0; toasts.length = 0; DK.picked = false;
+  out.pageShow = [await say('open the console', { ok: true, kind: 'show', card: 'product', matter: 'm-1', span: 'day', page: 'console' }), picks.slice(), toasts.slice()];
+  picks.length = 0; out.plainShow = [await say('the product', { ok: true, kind: 'show', card: 'product', matter: 'm-1', span: 'day', page: '' }), picks.slice()];
   DK.picked = true; DK.to = 'm-1'; out.namedSay = [await say('open the m-1 switch', { ok: true, kind: 'say', judged: 'a-10', matter: 'm-1', why: '' }), DK.sent.length, DK.pend && DK.pend.id];
   DK.pend = null; DK.picked = true; DK.to = 'm-1'; out.namedSent = [await say('do it', { ok: true, how: 'type', kept: 'k1', session: 'S' }), DK.sent.length];
   console.log(JSON.stringify(out));
@@ -2616,6 +2852,8 @@ const run = async ms => { for (let t = 0; t < ms; t += 250) { now += 250; tick()
         self.assertEqual(out['addrKept'], [['idea'], ['bot'], ''])  # (kept by the person's own pick: kept, and not opened as a page)
         self.assertEqual(out['cards'], [[['tell'], ['bot'], ''], [['tell'], ['bot'], ''], [['tell'], ['m:m-1'], ''], [['tell'], ['bot'], ''], 'a-8'])
         self.assertEqual((out['namedShow'], out['namedSay'], out['namedSent']), ([[['say'], ['prod:m-1'], ''], 0], [[['say'], ['m:m-1'], ''], 0, 'a-10'], [[['say'], ['m:m-1'], ''], 1]))
+        self.assertEqual(out['pageShow'], [[['tell'], ['prod:m-1'], ''], [['m-1', 'console'], ['load', 'm-1', True]], ['Called up: product · console']])
+        self.assertEqual(out['plainShow'][1], [['load', 'm-1', True]])  # (no page named: the one in view stays)
         self.assertEqual((out['stale'], out['once']), (0, [['say', 'm-2', 'a-3']]))
         self.assertEqual((out['keepFailed'], out['sendFailed']), (['fourth', None], ['fifth', None]))
         self.assertEqual((out['picked'], out['read'], out['blocked']), (['idea'], [['tell'], 'a-6'], [1, 'and this meanwhile', True]))

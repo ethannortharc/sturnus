@@ -845,6 +845,20 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 .dk-cprod .u { flex: none; display: flex; align-items: center; gap: 14px; padding: 2px 20px 10px; font-size: 12px; color: var(--dk-mut); }
 .dk-cprod .u span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dk-cprod iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
+/* (the pages of a matter, a tab each: in the card's own line, before the address) */
+.dk-pgs { flex: none; display: flex; align-items: center; gap: 2px; max-width: 60%; overflow-x: auto; scrollbar-width: none; padding: 2px; border-radius: 9px; background: color-mix(in srgb, var(--dk-ink) 6%, transparent); }
+.dk-pgs::-webkit-scrollbar { display: none; }
+.dk-pgt { flex: none; max-width: 160px; height: 22px; padding: 0 9px; border: 0; border-radius: 7px; background: none; color: var(--dk-mut); font: inherit; font-size: 12px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer; transition: background .18s, color .18s; }
+.dk-pgt:hover { color: var(--dk-ink); }
+.dk-pgt.on { background: var(--dk-panel); color: var(--dk-ink); font-weight: 600; box-shadow: 0 1px 2px color-mix(in srgb, var(--dk-ink) 14%, transparent); }
+.dk-pgt.add { padding: 0 7px; font-size: 14px; }
+.dk-pgt:focus-visible { outline: 1.5px solid color-mix(in srgb, var(--dk-ink) 40%, transparent); outline-offset: 1px; }
+.dk-prodh .dk-pgs { max-width: 46%; }
+.dk-urlf { gap: 6px; }
+.dk-urlf input.n { flex: 0 1 132px; font-family: inherit; font-size: 13px; }
+.dk-webwait.ask .r { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.dk-prodx .r { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 12px; }
+.dk-prodx p { max-width: 460px; font-size: 13px; line-height: 21px; }
 /* ---------- what became of words: a line drawn from the words to their end ---------- */
 .dk-trace { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-direction: column; }
 .dk-trace li { position: relative; display: flex; gap: 14px; padding-bottom: 18px; }
