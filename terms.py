@@ -491,7 +491,8 @@ def type_in(loc, text, enter, attached=True):
             return False, 'detached'
     if enter:
         time.sleep(.15)  # (a TUI takes pasted text, then the key)
-        plugin(loc['session'], f'enter {loc["pane"]}')
+        if plugin(loc['session'], f'enter {loc["pane"]}').returncode != 0:
+            return False, 'failed'  # (typed and not sent: it is not said to have gone)
     return True, ''
 
 

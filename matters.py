@@ -37,6 +37,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import urllib.parse
 from collections import Counter
 from datetime import datetime, time as clock, timedelta
 
@@ -54,7 +55,13 @@ CREATE TABLE IF NOT EXISTS ideas (id TEXT PRIMARY KEY, text TEXT NOT NULL, at RE
 CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, text TEXT NOT NULL, at REAL NOT NULL, kind TEXT NOT NULL, matter TEXT NOT NULL DEFAULT '',
     why TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, final TEXT NOT NULL DEFAULT '', answer TEXT NOT NULL DEFAULT '', sources TEXT NOT NULL DEFAULT '', done REAL);
 CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, matter TEXT NOT NULL, at REAL NOT NULL, qs TEXT NOT NULL, done REAL, result TEXT);
+CREATE TABLE IF NOT EXISTS products (matter TEXT PRIMARY KEY, url TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, matter TEXT NOT NULL, url TEXT NOT NULL DEFAULT '', x REAL, y REAL, w INTEGER, h INTEGER, text TEXT NOT NULL, at REAL NOT NULL,
+    state TEXT NOT NULL DEFAULT 'open', done REAL);
 '''
+# products: the page a matter's product is, where it is one on the web (shown inside the matter's page when asked for).
+# notes: what the person remarked on that page, each at a spot of what they saw (x, y as parts of a view w by h; none:
+# on the page as a whole). state open -> sent (told to the matter's session) | task (kept as a task) | dropped.
 # checks: the questions of a sync as the person was shown them, each with the answer the record gave then (qs), and,
 # once answered, how their answers stood against it (result). Answered once: what is told is told of what was seen.
 # asks: what the person said at the line and named no matter, as the bot took it. kind 'say' (judged to be for
@@ -67,17 +74,17 @@ CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, matter TEXT NOT NULL, at
 # be the name: nothing is cut out of the middle of them, and a word more makes them words like any other.
 CARD_WORDS = {'board': ('看板', 'board'), 'sync': ('对齐', '同步', '对一下', 'align', 'alignment', 'sync'), 'said': ('说过的', '我说过的', '我说过什么', '说过什么', 'said', 'what i said'),
               'review': ('简报', '回顾', '日报', '周报', '月报', 'briefing', 'briefings', 'brief', 'report', 'reports'), 'mem': ('记住的', '记忆', '记住了什么', 'remembered', 'memory'),
-              'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals'), 'team': ('派一队', '队伍', 'team')}
+              'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals'), 'team': ('派一队', '队伍', 'team'), 'product': ('产品', 'product')}
 CARD_SPANS = {'周报': 'week', '月报': 'month'}
 CARD_OF = {w: (card, CARD_SPANS.get(w, 'day')) for card, ws in CARD_WORDS.items() for w in ws}
 CARD_RE = re.compile(r"^(?:请|帮我|给我|让我)?\s*(?:看看|看一下|看下|看|打开|调出|显示|please\s+show\s+me|show\s+me|show|open)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?("
                      + '|'.join(re.escape(w) for w in sorted(CARD_OF, key=len, reverse=True)) + r")\s*(?:of)?\s*[。.!！]?$")
-MATTER_CARDS = ('brief', 'board', 'sync', 'team')  # (the cards that can be one matter's)
-CARDS = {'team': True, 'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
+MATTER_CARDS = ('brief', 'board', 'sync', 'team', 'product')  # (the cards that can be one matter's)
+CARDS = {'product': True, 'team': True, 'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
 JUDGE = '''You sort one thing a person just said at their desk. They run several pieces of work ("matters") with coding agents. Decide what it is:
 
 - "show": they want to LOOK at something that is already there, not to have anything done or explained. Name the card:
-  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
+  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "product" (one matter's product itself, the web page it is, shown inside: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
 - "say": words for the agent that works on ONE of the matters below: an instruction, an answer, a correction, a go-ahead. Name that matter by its id.
 - "ask": a question about what happened, what was decided or where something stands, that reading the record answers, with no agent doing new work.
 - "idea": anything else: a thought, a preference, something for later. Also words for a matter when you cannot tell which one: words sent to the wrong agent cannot be taken back, so when in doubt it is "idea".
@@ -112,7 +119,9 @@ WALK_REST = 25      # (a session whose record grew is gone through again after t
 PATH_END = r'''/[^\s'"`()<>|;&,*?\\$]+'''
 TEMP = ('/tmp/', '/private/tmp/', '/private/var/', '/var/folders/', '/var/tmp/')
 IDEA_MAX = 20000   # (characters of one thing thrown in: a longer one is refused whole, never cut)
-READ_MAX = 4000    # (characters a model is given to read of what was said: what is longer is not judged by its beginning)
+READ_MAX = 4000
+NOTE_MAX = 2000
+WEB = re.compile(r'https?://[^\s<>"\'`\\]{1,2000}')    # (characters a model is given to read of what was said: what is longer is not judged by its beginning)
 # (a step that names a file by a path from where the session works: the file tools, and a patch's file lines)
 REL = re.compile(r'''(?:Read|Edit|Write|MultiEdit|NotebookEdit|StrReplace|Glob|LS)\((?![/~])([^\s()'"`<>|;&,*?\\$]+)''')
 PATCH = re.compile(r'\*\*\* (?:Update|Add|Delete) File: (?![/~])(\S+)')
@@ -1227,6 +1236,7 @@ class Matters:
         with self.book.tx() as c:
             c.execute("UPDATE asks SET state = 'failed', answer = 'interrupted', done = ? WHERE kind = 'ask' AND state = 'answering'", (time.time(),))
             c.execute("UPDATE asks SET state = 'judged' WHERE kind = 'say' AND state = 'sending'")
+            c.execute("UPDATE notes SET state = 'open' WHERE state = 'sending'")  # (remarks taken in hand and never told: open again)
 
     def ask(self, aid):
         with self.book.read() as c:
@@ -1402,6 +1412,107 @@ class Matters:
         used = (j or {}).get('used')
         marks = set(re.findall(r'\[(S\d{1,3})\]', text)) | {u for u in (used if isinstance(used, list) else []) if isinstance(u, str)}
         return text[:12000], [x for x in src if x['id'] in marks]
+
+    # ---------- a matter's product, where it is a page, and what the person remarks on it ----------
+
+    def product_set(self, mid, url):
+        """The page a matter's product is ('' for none): whether it was taken. A whole http or https address, of some
+        host, with no name and password in it (it is kept and shown as it is)."""
+        rows = self.rows()
+        mid, url = self.real(rows, mid), str(url or '').strip()
+        if mid not in rows:
+            return False
+        if url:
+            try:
+                u = urllib.parse.urlsplit(url)
+                u.port  # (a port that is none is no address a browser takes)
+            except ValueError:
+                return False
+            if not WEB.fullmatch(url) or u.scheme not in ('http', 'https') or not u.hostname or u.username or u.password:
+                return False
+        with self.book.tx() as c:
+            if url:
+                c.execute('INSERT OR REPLACE INTO products (matter, url, at) VALUES (?, ?, ?)', (mid, url, time.time()))
+            else:
+                c.execute('DELETE FROM products WHERE matter = ?', (mid,))
+        return True
+
+    def product(self, mid):
+        """A matter's product and what was remarked on it: {id, title, url, repo, notes: [...]}, the notes the newest first,
+        those dropped left out."""
+        rows = self.rows()
+        mid = self.real(rows, mid)
+        m = rows.get(mid)
+        if not m:
+            return None
+        with self.book.read() as c:
+            p = c.execute('SELECT url FROM products WHERE matter = ?', (mid,)).fetchone()
+            # (those still to be dealt with first: what was dealt with long ago does not push them off the page)
+            notes = [dict(r) for r in c.execute("SELECT * FROM notes WHERE matter = ? AND state != 'dropped' ORDER BY (state IN ('open', 'sending')) DESC, at DESC LIMIT 300", (mid,))]
+            for n in notes:
+                n['state'] = 'open' if n['state'] == 'sending' else n['state']  # (in hand this moment: still open, as far as the page is told)
+        return {'id': mid, 'title': m['title'] or os.path.basename(m['key']), 'url': p['url'] if p else '', 'repo': m['kind'] == 'repo', 'notes': notes}
+
+    def note_add(self, mid, text, url='', x=None, y=None, w=None, h=None, now=None):
+        """A remark on a matter's product, at a spot of what was in view or on the whole: its id, or None. One too long is
+        refused (ValueError), not cut short."""
+        rows = self.rows()
+        mid, text = self.real(rows, mid), str(text or '').strip()
+        if mid not in rows or not text:
+            return None
+        if len(text) > NOTE_MAX:
+            raise ValueError('long')
+        part = lambda v: float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v <= 1 else None
+        size = lambda v: int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 20000 else None
+        x, y = part(x), part(y)
+        if x is None or y is None:
+            x = y = None
+        now = now or time.time()
+        nid = 'n-' + hashlib.sha1(f'{now}\x1f{os.urandom(4).hex()}'.encode()).hexdigest()[:10]
+        with self.book.tx() as c:
+            c.execute('INSERT INTO notes (id, matter, url, x, y, w, h, text, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                      (nid, mid, str(url) if WEB.fullmatch(str(url or '')) else '', x, y, size(w), size(h), text, now))
+        return nid
+
+    def note_set(self, mid, nid, state):
+        """A remark of a matter dropped, or one that was dropped taken up again: whether it was. Nothing else is set
+        this way: one that went to a session or became a task stays what it is."""
+        rows = self.rows()
+        mid, frm = self.real(rows, mid), {'dropped': 'open', 'open': 'dropped'}.get(state)
+        if mid not in rows or not frm or not isinstance(nid, str):
+            return False
+        with self.book.tx() as c:
+            return c.execute('UPDATE notes SET state = ?, done = ? WHERE id = ? AND matter = ? AND state = ?', (state, None if state == 'open' else time.time(), nid, mid, frm)).rowcount > 0
+
+    def notes_take(self, mid, nids):
+        """The open remarks named, of one matter, taken in hand to be told or kept as tasks: (the matter as it now is,
+        the remarks the oldest first, the words for its session). Taken once: asked for again, by another page or
+        after a failure that was no failure, they are not there to take. Where a remark was put is said as parts of
+        what was in view: the page inside cannot be read from here."""
+        rows = self.rows()
+        mid = self.real(rows, mid)
+        want = list(dict.fromkeys(n for n in nids if isinstance(n, str))) if isinstance(nids, list) else []
+        if mid not in rows or not want:
+            return mid, [], ''
+        with self.book.tx() as c:
+            notes = [dict(r) for r in c.execute(f"SELECT * FROM notes WHERE matter = ? AND state = 'open' AND id IN ({','.join('?' * len(want))}) ORDER BY at", (mid, *want))]
+            for n in notes:
+                c.execute("UPDATE notes SET state = 'sending' WHERE id = ? AND state = 'open'", (n['id'],))
+        if not notes:
+            return mid, [], ''
+        where = lambda n: '' if n['x'] is None else f" [at {round(n['x'] * 100)}% from the left, {round(n['y'] * 100)}% from the top of a view {n['w'] or '?'}x{n['h'] or '?'}]"
+        urls = list(dict.fromkeys(n['url'] for n in notes if n['url']))
+        head = f"Remarks on the product as it is shown at {urls[0]}" if len(urls) == 1 else 'Remarks on the product'
+        page = lambda n: f" ({n['url']})" if len(urls) > 1 and n['url'] else ''
+        lines = [f"{i}.{where(n)}{page(n)} {n['text']}" for i, n in enumerate(notes, 1)]
+        return mid, notes, head + (':\n' if len(notes) > 1 else ': ') + ('\n'.join(lines) if len(notes) > 1 else lines[0][3:])
+
+    def notes_went(self, nids, state):
+        """What became of remarks that were taken in hand: sent, task, or open again (they did not go)."""
+        if state not in ('sent', 'task', 'open'):
+            return 0
+        with self.book.tx() as c:
+            return sum(c.execute("UPDATE notes SET state = ?, done = ? WHERE id = ? AND state = 'sending'", (state, None if state == 'open' else time.time(), n)).rowcount for n in nids)
 
     # ---------- a sync on a matter: what happened, what was thrown in, a check of the person's picture, what is open ----------
 

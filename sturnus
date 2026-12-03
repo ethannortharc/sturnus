@@ -23,7 +23,7 @@ is (its Zellij session and pane), what they say to each other. Jump to one, writ
                                    terminal first and goes on with its conversation
   sturnus status | open | serve | version
 """
-import base64, calendar, contextlib, difflib, fcntl, functools, ipaddress, glob, hashlib, hmac, importlib.machinery, importlib.util, json, os, plistlib, pty, re, resource, secrets, shutil, signal, socket, sqlite3, struct, subprocess, sys, termios, threading, time, urllib.error, urllib.request
+import base64, calendar, contextlib, difflib, fcntl, functools, ipaddress, glob, hashlib, hmac, importlib.machinery, importlib.util, json, os, plistlib, pty, re, resource, secrets, shutil, signal, socket, sqlite3, struct, subprocess, sys, termios, threading, time, urllib.error, urllib.parse, urllib.request
 from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -4581,7 +4581,7 @@ class Deck:
             self.matters_tasks_at = time.time()
         return self.matters_tasks_got
 
-    def matter_say(self, mid, text):
+    def matter_say(self, mid, text, exact=False):
         """Words for a matter: they go to the session that works on it. The one at work or idle in a terminal gets them
         as typed; with none running, the one that worked on it last and whose folder is still there goes on with them;
         with none at all, a new one begins in the matter's folder. One sending at a time, and by where every word
@@ -4594,6 +4594,8 @@ class Deck:
             v = self.matters.view(mid, live, [], fresh=True)
             if not v:
                 return False, tx('没有这件事', 'No such matter')
+            if exact and v['id'] != mid:  # (EXACT: for this very matter. One merged into another meanwhile is not that one any more)
+                return False, tx('这件事刚被并进了别的事，这次没有发：到那件事里再发', 'This matter was merged into another just now: nothing was sent. Send it from there')
             ss = [x for x in v['sessions'] if not x['archived']]
             at_prompt = next((x for x in ss if x['st'] == 'prompt'), None)
             run = next((x for x in ss if x['st'] in ('working', 'idle', 'unseen') and (live.get(x['kept']) or {}).get('live')), None)
@@ -4710,6 +4712,52 @@ class Deck:
             return True, {'kind': 'ask', 'ask': aid}
         if do in ('team', 'team_stop', 'team_merge', 'team_clear'):
             return self.team_act(b)
+        if do == 'product':  # (the page a matter's product is; never this deck's own address: a page of the deck inside the deck could act as the person)
+            url = str(b.get('url') or '').strip()
+            try:
+                u = urllib.parse.urlsplit(url)
+                # (this deck by any of its names: this machine, the address it listens on, its tailnet addresses and name; on its own port, or the tailnet's https)
+                names = {'localhost', '127.0.0.1', '::1', str(self.cfg.get('host') or ''), *(_tailnet.get('ips') or []), str(_tailnet.get('name') or '').rstrip('.').lower()} - {''}
+                mine = (u.hostname or '').lower() in names and (u.port or (443 if u.scheme == 'https' else 80)) in (int(self.cfg.get('port') or 0), 443)
+            except ValueError:
+                mine = False
+            ok = not mine and M.product_set(mid, url)
+            return ok, '' if ok else tx('这个地址用不了：要一个完整的 http 或 https 网址，不带用户名密码，也不能是 Sturnus 自己', 'This address cannot be used: a whole http or https address is needed, with no name and password in it, and not Sturnus itself')
+        if do == 'note':  # (a remark on the product, at a spot of what was in view or on the whole)
+            try:
+                nid = M.note_add(mid, b.get('text'), b.get('url'), b.get('x'), b.get('y'), b.get('w'), b.get('h'))
+            except ValueError:
+                return False, tx(f'太长了（最多 {MT.NOTE_MAX:,} 字）', f'Too long ({MT.NOTE_MAX:,} characters at most)')
+            return (True, {'note': nid}) if nid else (False, tx('先写点什么', 'Write something first'))
+        if do == 'note_set':  # (a remark of this matter dropped, or one that was dropped taken up again)
+            ok = M.note_set(mid, str(b.get('note') or ''), 'dropped' if b.get('state') == 'dropped' else 'open' if b.get('state') == 'open' else '')
+            return ok, '' if ok else tx('没有这一条，或者它已经发出去了', 'No such remark, or it has gone already')
+        if do == 'note_send':  # (remarks turned into work: told to the matter's session as one message, or kept as tasks of its repository)
+            how = b.get('how')
+            if how not in ('say', 'task'):  # (said outright: nothing is typed into a session because a word was missing)
+                return False, tx('未知操作', 'Unknown action')
+            # (taken in hand first, for the matter as it is at this moment: two pages cannot both send them, and what is
+            # told goes to that matter or not at all)
+            real, notes, text = M.notes_take(mid, b.get('notes'))
+            if not notes:
+                return False, tx('没有可以发的评论（可能已经发出去了）', 'There is no remark to send (they may have gone already)')
+            ids, went = [n['id'] for n in notes], 'open'
+            try:
+                if how == 'task':
+                    m = M.rows().get(real) or {}
+                    scope = self.scope_at(m['key']) if m.get('kind') == 'repo' and os.path.isdir(m.get('key') or '') else None
+                    if not scope:
+                        return False, tx('这件事没有仓库，记不成待办：发给它的会话，或者先收着', 'This matter has no repository to keep tasks for: send them to its session instead')
+                    # (the whole remark is kept with the task; two remarks that only begin alike are two tasks)
+                    made = {A.task_do({'do': 'add', 'who': 'person', 'scope': scope[0], 'scope_name': scope[1], 'now': n['text'][:300],
+                                       'title': n['text'] if len(n['text']) <= 110 else f"{K.line(n['text'], 100)} #{n['id'][-4:]}"}) for n in notes}
+                    self.matters_tasks_at, went = 0, 'task'
+                    return True, {'msg': tx(f'记成了 {len(made)} 条待办', f'Kept as {len(made)} tasks'), 'n': len(made)}
+                ok, r = self.matter_say(real, text, exact=True)
+                went = 'sent' if ok else 'open'
+                return ok, ({**(r if isinstance(r, dict) else {'msg': r}), 'n': len(notes)} if ok else r)
+            finally:
+                M.notes_went(ids, went)
         if do == 'check':  # (the person's answers at a sync, set against the record)
             out = M.check(mid, b.get('check'), b.get('answers'), self.matters_live(), self.matters_tasks())
             return (True, out) if out else (False, tx('这几题变了，或者一题都没答', 'These questions have changed, or none was answered'))
@@ -6538,7 +6586,10 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def end_headers(self):
-        self.send_header('X-Frame-Options', 'SAMEORIGIN')
+        # (never inside a frame, its own included: a page of the deck inside the deck's product frame, reached by a
+        # redirect from another site, would be a page of this origin in a frame that runs scripts)
+        self.send_header('X-Frame-Options', 'DENY')
+        self.send_header('Content-Security-Policy', "frame-ancestors 'none'")
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Referrer-Policy', 'no-referrer')
         super().end_headers()
@@ -6712,7 +6763,7 @@ class Handler(BaseHTTPRequestHandler):
                 key = RV.key_at(span, time.time())
             DECK.reviews.open(span, key)  # (opened: asked for. Switched off, only nothing is written unasked)
             return self.send_json(DECK.reviews.view(span, key))
-        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem', '/api/sync', '/api/team')):  # (the matters: how things stand, one opened, a thread pulled further)
+        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem', '/api/sync', '/api/team', '/api/product')):  # (the matters: how things stand, one opened, a thread pulled further)
             from urllib.parse import urlparse, parse_qs
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -6737,6 +6788,8 @@ class Handler(BaseHTTPRequestHandler):
                     out = {'words': M.words(since=since, until=until, matter=q.get('matter') or None, limit=min(num('limit') or 200, 1000), live=live),
                            'shown': [{'show': a['id'], 'text': a['text'], 'at': a['at'], 'matter': a['matter'], 'card': a['why']} for a in M.asks(since, 'show')],
                            'ideas': M.ideas(state=None), 'asks': M.asks(since, 'ask') + [a for a in M.asks(0, 'say') if a['state'] == 'judged'], 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
+                elif u.path == '/api/product':  # (a matter's product: the page it is, and what was remarked on it)
+                    out = M.product(q.get('id') or '')
                 elif u.path == '/api/team':  # (one team's job: its pieces, its log; or with a matter, the teams of it)
                     T = DECK.teams
                     if q.get('id'):

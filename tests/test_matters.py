@@ -922,6 +922,43 @@ class Way(unittest.TestCase):
         d = h.m.desk({k: {'st': 'unseen', 'replied': self.now - i} for i, k in enumerate(ks)}, tasks, self.now)
         self.assertEqual((len(d['fresh']), d['fresh_n'], len(d['decided']), d['decided_n']), (12, 13, 8, 9))
 
+    def test_a_matter_s_product_is_a_whole_web_address_and_what_is_remarked_on_it_is_kept(self):
+        h = self.h
+        h.m.index()
+        app = h.mid('app')
+        ok = lambda u: h.m.product_set(app, u)
+        self.assertEqual([ok(u) for u in ('https://app.example/x?y=1#z', 'http://localhost:3000', ' http://127.0.0.1:8080/a ')], [True] * 3)
+        self.assertEqual(h.m.product(app)['url'], 'http://127.0.0.1:8080/a')
+        # (not an address of the web, not whole, or with a name and password in it: left as it was)
+        self.assertEqual([ok(u) for u in ('javascript:alert(1)', 'data:text/html,x', 'file:///etc/passwd', 'ftp://x.example', 'https://', 'https://a b', 'https://u:p@app.example/', '//app.example', 'app.example', 'https://x.example/' + 'a' * 2001)], [False] * 10)
+        self.assertEqual((h.m.product(app)['url'], h.m.product_set('m-none', 'https://app.example'), h.m.product('m-none')), ('http://127.0.0.1:8080/a', False, None))
+        a = h.m.note_add(app, ' the button is too small ', 'http://127.0.0.1:8080/a', .344, .12, 1200, 800, now=self.now - 30)
+        b = h.m.note_add(app, 'on the whole: too busy', 'javascript:x', 2, .5, -1, 'wide', now=self.now - 20)  # (a spot that is none, an address that is none: a remark on the whole)
+        self.assertEqual([h.m.note_add(app, ''), h.m.note_add('m-none', 'x')], [None, None])
+        with self.assertRaises(ValueError):
+            h.m.note_add(app, 'x' * (M.NOTE_MAX + 1))  # (too long: refused, not cut short)
+        notes = {n['id']: n for n in h.m.product(app)['notes']}
+        self.assertEqual(((notes[a]['text'], notes[a]['x'], notes[a]['w']), (notes[b]['url'], notes[b]['x'], notes[b]['y'], notes[b]['w'])), (('the button is too small', .344, 1200), ('', None, None, None)))
+        self.assertEqual([ok(u) for u in ('https://app.example:99999/x', 'http://[::1')], [False, False])  # (an address a browser would not take)
+        long = 'https://app.example/?q=' + 'a' * 1970
+        self.assertEqual((ok(long), h.m.product(h.m.real(h.m.rows(), app))['url'] == long, h.m.note_add(app, 'on a long address', long) is not None, h.m.product(app)['notes'][0]['url'] == long), (True, True, True, True))  # (kept whole, in the remark too)
+        other = h.m.add('Another')
+        real, said, text = h.m.notes_take(app, [b, a, 'n-none', 7, a])
+        self.assertEqual((real, [n['id'] for n in said], text), (app, [a, b], 'Remarks on the product as it is shown at http://127.0.0.1:8080/a:\n1. [at 34% from the left, 12% from the top of a view 1200x800] the button is too small\n2. on the whole: too busy'))
+        # (taken once: another page asking for the same, or the same asked again, gets nothing; to the page they are still open meanwhile)
+        self.assertEqual((h.m.notes_take(app, [a, b])[1], [n['state'] for n in h.m.product(app)['notes'] if n['id'] in (a, b)], h.m.note_set(app, a, 'dropped')), ([], ['open', 'open'], False))
+        self.assertEqual((h.m.notes_went([a], 'sent'), h.m.notes_went([b], 'open'), h.m.notes_went([a], 'open'), h.m.notes_went([a], 'gone')), (1, 1, 0, 0))  # (one went, one did not and is open again)
+        self.assertEqual((h.m.notes_take(app, [a])[1], h.m.notes_take(other, [b])[1], h.m.notes_take(app, [])[1], h.m.notes_take(app, 'x')[1]), ([], [], [], []))  # (what went is not told again; a remark is told only for its own matter)
+        self.assertEqual(h.m.notes_take(app, [b])[2], 'Remarks on the product: on the whole: too busy')
+        h.m.settle()  # (the deck started again with remarks in hand: open again)
+        # (dropped and taken up again, by its own matter only; one that went stays what it is)
+        self.assertEqual((h.m.note_set(other, b, 'dropped'), h.m.note_set(app, b, 'dropped'), h.m.note_set(app, b, 'dropped'), h.m.note_set(app, b, 'open'), h.m.note_set(app, a, 'open'), h.m.note_set(app, a, 'dropped'), h.m.note_set(app, b, 'sent')),
+                         (False, True, False, True, False, False, False))
+        with h.book.tx() as c:  # (three hundred dealt with since: the one still open is on the page all the same)
+            c.executemany("INSERT INTO notes (id, matter, text, at, state) VALUES (?, ?, 'older and done', ?, 'sent')", [(f'n-x{i}', app, self.now + i) for i in range(300)])
+        self.assertEqual((h.m.product(app)['notes'][0]['state'], b in [n['id'] for n in h.m.product(app)['notes']], h.m.product_set(app, ''), h.m.product(app)['url']), ('open', True, True, ''))
+        self.assertEqual(h.m.card_named('app 的产品', h.m.rows()), ('product', app, 'day'))
+
     def test_how_the_back_is_organised_with_what_is_in_it(self):
         h = self.h
         h.m.index()

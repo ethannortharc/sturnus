@@ -205,6 +205,12 @@ Where a word goes is counted, not guessed: the repository whose files its turn's
 
 The session pages are one click away (**Sessions** in the bar), and stay as they were. There are three looks, chosen in Settings → Display, for the desk and the session pages alike: glass (the default), paper (the look the session pages always had, with its own choice of colours), blocks; and there you can also have Sturnus open on the sessions instead. A phone keeps the pages it has.
 
+### A matter's product, shown inside
+
+Where a matter's product is a web page, give the matter its address (**Product**, in its brief or in its thread on the bot's page, or 「app 的产品」 to the bot): a page on the web or one served on this machine, such as `http://localhost:3000`. It is then shown inside the matter's own page, which is often the quickest way to see what the matter is. Press **Point and say**, click a spot of the page and write what is wrong there, or write a remark on the page as a whole. The remarks are kept beside the page; each, or all that are open at once, can be **told to the matter's session** as one message (the session goes on with it) or **kept as tasks** of the matter's repository.
+
+The product stays a page of its own origin, in a frame that may run its scripts and keep its own sign-in but may not move the deck's window. The deck reads nothing of it (a browser does not let one origin read another), so a remark is put at a spot of what was in view, and is told to the session as that: the part of the view and its size, with the address. A site that does not allow being framed stays blank: **Open in a new window**, and write the remarks here all the same. An http address cannot be framed by a deck reached over https, save one on this machine. The deck's own address is refused.
+
 ### A team on a matter
 
 A goal too large for one session can be handed to several. On a matter that has a repository, **A team** (in its brief, in its thread on the bot's page, or 「app 派一队」 to the bot) takes a goal in your own words, a head count, and the command every merge must pass (the agents are Claude Code sessions for now). Then:

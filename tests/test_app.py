@@ -470,12 +470,12 @@ class AccessFile(unittest.TestCase):
 class Sending(unittest.TestCase):
     """Words for a matter go to one session, the right one (Deck.matter_say), the deck's other parts stood in for."""
 
-    def deck(self, sessions, folder='', kept=None, live=None, launch=(True, {'msg': 'started'})):
+    def deck(self, sessions, folder='', kept=None, live=None, launch=(True, {'msg': 'started'}), now='m-1'):
         d = types.SimpleNamespace(matter_lock=threading.Lock(), cfg={}, kept=kept or {}, calls=[])
         d.matters_live = lambda: live or {}
         def view(mid, lv, tasks, fresh=False):
             d.calls.append(('view', fresh, d.matter_lock.locked()))
-            return {'sessions': sessions, 'folder': folder} if mid == 'm-1' else None
+            return {'id': now, 'sessions': sessions, 'folder': folder} if mid == 'm-1' else None
         d.matters = types.SimpleNamespace(view=view)
         d.act = lambda what, body: (d.calls.append((what, body['id'], body['text'])), (True, {'how': 'type'}))[1]
         d.launch = lambda kid, prompt='': (d.calls.append(('launch', kid, prompt)), launch)[1]
@@ -491,6 +491,9 @@ class Sending(unittest.TestCase):
         ok, r = S.Deck.matter_say(d, 'm-1', 'x')
         self.assertEqual((ok, r['kept'], len(d.calls)), (False, 's-ask', 1))  # (one stopped at a prompt would take the words for its answer)
         self.assertEqual([S.Deck.matter_say(self.deck([]), m, t)[0] for m, t in (('m-none', 'x'), ('m-1', '  '))], [False, False])
+        # (words meant for this very matter, and it was merged into another a moment ago: not typed into that one's session)
+        d = self.deck([row('s-run', 'idle')], live={'s-run': {'live': 'claude:1'}}, now='m-2')
+        self.assertEqual((S.Deck.matter_say(d, 'm-1', 'for the first only', exact=True)[0], [c[0] for c in d.calls], S.Deck.matter_say(d, 'm-1', 'wherever it now is')[0]), (False, ['view'], True))
 
     def test_with_none_running_the_last_one_that_can_goes_on_else_a_new_one_begins(self):
         row = lambda kid, st='stopped': {'kept': kid, 'title': kid, 'st': st, 'archived': False}
@@ -548,6 +551,39 @@ class TeamOnAMatter(unittest.TestCase):
         self.live['k1'] = {'st': 'working', 'live': 'claude:1'}
         self.d.kept['k1']['live'] = 'claude:1'
         self.assertEqual((act({'do': 'team_stop', 'team': r['team']})[0], self.stopped, self.d.teams.job(r['team'])['state']), (True, [('claude:1', 'k1')], 'stopped'))
+
+    def test_remarks_on_a_product_become_one_message_to_its_session_or_tasks_of_its_repository(self):
+        d, M = self.d, self.M
+        d.card_called = lambda text, only='': None
+        d.matter_act = types.MethodType(S.Deck.matter_act, d)
+        d.cfg = {'host': '127.0.0.1', 'port': 7788}
+        said, tasks = [], []
+        sends = {'ok': True}
+        d.matter_say = lambda mid, text, exact=False: (said.append((mid, text, exact)), (sends['ok'], {'session': 's', 'kept': 'k1'} if sends['ok'] else 'nobody there'))[1]
+        d.scope_at = lambda folder: ('p-app', 'app')
+        d.matters_tasks_at = 9
+        was, S.A.task_do = S.A.task_do, lambda op: (tasks.append(op), f"t-{len(tasks)}")[1]
+        try:
+            act = lambda **b: d.matter_act({'id': self.mid, **b})
+            self.assertEqual([act(do='product', url=u)[0] for u in ('http://127.0.0.1:7788/', 'http://localhost:7788/#/desk', 'javascript:x', 'http://localhost:3000/')], [False, False, False, True])  # (never this deck's own address)
+            a, b = (act(do='note', text=t, url='http://localhost:3000/', x=.5, y=.5, w=900, h=600)[1]['note'] for t in ('first remark', 'second remark'))
+            self.assertEqual((act(do='note', text=' ')[0], act(do='note', text='x' * 2001)[0], act(do='note_send', notes=[], how='say')[0], act(do='note_send', notes=[a])[0], act(do='note_send', notes=[a], how='sya')[0], said), (False, False, False, False, False, []))  # (how they go is said outright)
+            sends['ok'] = False  # (nobody there to tell: they did not go, and are open again)
+            self.assertEqual((act(do='note_send', notes=[a, b], how='say')[0], [n['state'] for n in M.product(self.mid)['notes']]), (False, ['open', 'open']))
+            sends['ok'] = True
+            ok, r = act(do='note_send', notes=[a, b], how='say')
+            self.assertEqual((ok, r['n'], said[-1][0], said[-1][2], said[-1][1].count('remark'), [n['state'] for n in M.product(self.mid)['notes']]), (True, 2, self.mid, True, 2, ['sent', 'sent']))  # (for this very matter)
+            self.assertEqual((act(do='note_send', notes=[a], how='say')[0], len(said)), (False, 2))  # (told once: not told again)
+            c1 = act(do='note', text='a third')[1]['note']
+            long = 'the same beginning ' * 8
+            c2, c3 = (act(do='note', text=long + t)[1]['note'] for t in ('and one end', 'and another end'))
+            ok, r = act(do='note_send', notes=[c1, c2, c3], how='task')
+            self.assertEqual((ok, r['n'], len({t['title'] for t in tasks}), tasks[0]['title'], tasks[1]['now'].endswith('and one end'), d.matters_tasks_at, {n['state'] for n in M.product(self.mid)['notes'][:3]}), (True, 3, 3, 'a third', True, 0, {'task'}))  # (two that only begin alike are two tasks, each with all of its words)
+            e = d.matter_act({'id': self.talk, 'do': 'note', 'text': 'on a matter with no repository'})[1]['note']
+            self.assertEqual((d.matter_act({'id': self.talk, 'do': 'note_send', 'notes': [e], 'how': 'task'})[0], M.product(self.talk)['notes'][0]['state']), (False, 'open'))  # (no repository to keep tasks for: it stays open)
+            self.assertEqual((act(do='note_set', note=a, state='dropped')[0], act(do='note_set', note=a, state='open')[0], act(do='note_set', note=e, state='dropped')[0], d.matter_act({'id': self.talk, 'do': 'note_set', 'note': e, 'state': 'dropped'})[0], M.product(self.talk)['notes']), (False, False, False, True, []))
+        finally:
+            S.A.task_do = was
 
     def test_how_a_team_s_session_stands_is_what_the_agent_itself_said(self):
         d, now = self.d, time.time()
@@ -868,6 +904,10 @@ class OverHttp(unittest.TestCase):
         st, sy = self.call(f'/api/sync?id={m["matter"]}', key=key)  # (a sync on it: nothing happened, nothing to check)
         self.assertEqual((st, sy['title'], sy['said_n'], sy['checks'], self.call(f'/api/sync?id={m["matter"]}')[0], self.call('/api/sync?id=m-none', key=key)[0]), (200, 'Moving house', 0, [], 401, 404))
         self.assertEqual((sy['check'], sy['result'], sy['tags_n'], sy['commits_n']), ('', None, 0, 0))
+        with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/login.html', timeout=20) as r:  # (the deck is never shown inside a frame, its own included)
+            self.assertEqual((r.headers['X-Frame-Options'], r.headers['Content-Security-Policy']), ('DENY', "frame-ancestors 'none'"))
+        st, pr = self.call(f'/api/product?id={m["matter"]}', key=key)  # (a matter's product and what was remarked on it)
+        self.assertEqual((st, pr['url'], pr['notes'], pr['repo'], self.call(f'/api/product?id={m["matter"]}')[0], self.call('/api/product?id=m-none', key=key)[0]), (200, '', [], False, 401, 404))
         st, tm = self.call(f'/api/team?matter={m["matter"]}', key=key)  # (the teams of a matter, and what a team can be made by)
         self.assertEqual((st, tm['teams'], sorted(tm['workflows']), self.call(f'/api/team?matter={m["matter"]}')[0], self.call('/api/team?id=t-none', key=key)[0], self.call('/api/team?matter=m-none', key=key)[0]), (200, [], ['build'], 401, 404, 404))
         self.assertEqual(self.call('/api/matter', {'do': 'team', 'id': m['matter'], 'goal': 'g', 'n': 2, 'check': 'true'}, key=key)[1]['ok'], False)  # (a matter with no repository)
