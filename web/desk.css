@@ -619,7 +619,8 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-tlog span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 /* ---------- what is going on now: a band that moves while something does ---------- */
-.dk-bot { flex-direction: column; align-items: stretch; gap: 12px; }
+/* (a column from its top: centred, what is taller than the window would lose its beginning) */
+.dk-bot { flex-direction: column; justify-content: flex-start; align-items: stretch; gap: 12px; }
 .dk-bot > .dk-botc { align-self: center; width: 100%; }
 .dk-liveband { flex: none; align-self: center; width: 100%; max-width: 1640px; }
 .dk-liveband[hidden] { display: none; }
@@ -656,3 +657,57 @@ a.dk-live:hover { transform: translateY(-1px); box-shadow: var(--dk-panel-shade)
 @media (max-width: 1039px) { .dk-bot { display: flex; overflow: auto; } .dk-bot > .dk-botc { flex: none; } .dk-liveband { max-width: 776px; padding: 0 8px; box-sizing: border-box; } }
 .dk-pill i.dk-ping { min-width: 0; width: 7px; height: 7px; padding: 0; background: var(--c); }
 .dk-lives { -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 48px), transparent); }
+/* ---------- on a phone: the three ways in across the top, one column, the line at the foot ---------- */
+html.phone.dk-on .bar, html.phone.dk-on .rail, html.phone.dk-on .side { display: none !important; }
+html.phone.dk-on .shell { padding: 0; }
+html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
+.dk.ph { padding: 8px 8px max(8px, env(safe-area-inset-bottom)); gap: 8px; font-size: 14px; }
+.dk.ph .dk-bar { height: 46px; gap: 6px; padding: 0 6px; }
+.dk.ph .dk-brand b, .dk.ph .dk-bar-r .dk-ib[data-dk-find] { display: none; }
+.dk.ph .dk-tabs { flex: 1; }
+.dk.ph .dk-tabs a { flex: 1; justify-content: center; padding: 0 6px; }
+.dk.ph .dk-here { display: none; }
+.dk.ph .dk-bar .sp { display: none; }
+.dk.ph .dk-pill { padding: 0 9px; gap: 5px; }
+.dk.ph .dk-botc { gap: 22px; }
+.dk.ph .dk-botl { gap: 22px; padding: 12px 6px 0; }
+.dk.ph .dk-says h1 { font-size: 21px; line-height: 29px; }
+.dk.ph .dk-aux { margin: 0 0 16px; }
+.dk.ph .dk-auxh { padding: 14px 10px 6px 16px; }
+.dk.ph .dk-auxb { padding: 2px 16px 16px; }
+.dk.ph .dk-page > .dk-panel { padding: 12px 12px; }
+.dk.ph .dk-ph .hint { flex-basis: 100%; white-space: normal; }
+.dk.ph .dk-pullh { gap: 10px; padding: 8px 12px; min-height: 46px; }
+.dk.ph .dk-ths > .dk-pull > .dk-pullh { padding-inline: 2px; }
+.dk.ph .dk-pullh b { max-width: 60%; }
+.dk.ph .dk-pull.mt > .dk-pullh { flex-wrap: wrap; row-gap: 0; }
+.dk.ph .dk-pull.mt > .dk-pullh .t { flex-basis: 100%; order: 5; padding-left: 18px; font-size: 12.5px; }
+.dk.ph .dk-pull.mt > .dk-pullh time { margin-left: auto; }
+.dk.ph .dk-pull.mt > .dk-pullh .chev { margin-left: 0; }
+.dk.ph .dk-pullb { padding: 2px 12px 14px 30px; }
+.dk.ph .dk-line { min-height: 54px; gap: 6px; padding: 6px 6px 6px 8px; }
+.dk.ph .dk-to { max-width: 34vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk.ph #dkSay { min-width: 0; font-size: 16px; }
+.dk.ph .dk-decr { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; }
+.dk.ph .dk-decr > .dk-chip, .dk.ph .dk-decr > .by { grid-column: 1 / -1; justify-self: start; }
+.dk.ph .dk-decr > small { grid-column: 1 / -1; }
+.dk.ph .dk-nums.wide { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.dk.ph .dk-q .os { flex-direction: column; align-items: stretch; }
+.dk.ph .dk-pick .dk-chip { max-width: 100%; }
+.dk.ph .dk-m { display: flex; flex-direction: column; overflow: auto; }
+.dk.ph .dk-m > * { flex: none; max-height: none; overflow: visible; }
+.dk.ph .dk-brief { order: -1; }
+.dk.ph .dk-tform .row { flex-direction: column; }
+.dk.ph .dk-tform .grow { flex: none; }
+.dk.ph .dk-more { flex-wrap: wrap; }
+.dk.ph .dk-tools { grid-template-columns: minmax(0, 1fr); }
+.dk.ph .dk-tools div { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 48px; }
+.dk.ph .dk-rules2, .dk.ph .dk-rules, .dk.ph .dk-band .cs { grid-template-columns: minmax(0, 1fr); }
+.dk.ph .dk-liveband { padding: 0; }
+.dk.ph .dk-live { width: min(78vw, 300px); }
+.dk.ph .dk-al > .dk-sync { padding: 14px 14px 16px; margin: 0 0 16px; }
+.dk.ph .dk-all { padding: 12px 6px 0; gap: 22px; }
+.dk.ph .dk-decr.two { grid-template-columns: minmax(0, 1fr) auto; }
+/* (the page on how the back is organised is a wide table: on a phone it is moved sideways inside its panel) */
+.dk.ph .dk-model { overflow-x: auto; }
+.dk.ph .dk-model > * { min-width: 680px; }

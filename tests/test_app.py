@@ -1731,7 +1731,7 @@ class Page(unittest.TestCase):
         js = ('const window = {}, location = { hash: "" }, K2 = { parseRoute: () => ({ name: "inside" }) };\nlet narrow = false; const phone = () => narrow;\n' + route + bar +
               '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8"));'
               '\nconst at = (h, n) => { location.hash = h; narrow = !!n; return window.parseRoute(); };'
-              '\nconsole.log(JSON.stringify({ routes: a.routes.map(h => at(h)), phone: at("#/desk", true), bars: a.bars.map(([b, ships]) => dkBar(b, ships)) }));')
+              '\nconsole.log(JSON.stringify({ routes: a.routes.map(h => at(h)), phone: [at("#/desk", true), at("#/m/m-1/team", true), at("#/align", true), at("#/model", true)], bars: a.bars.map(([b, ships]) => dkBar(b, ships)) }));')
         r = subprocess.run(['node', '-e', js], input=json.dumps({'routes': ['#/desk', '#/m/m-1', '#/m/m-1/board', '#/m/m-1/w/s-9.1.42', '#/m/m-1/p/t%3At-5', '#/m/m-1/c/a58577c', '#/board', '#/said', '#/model', '#/', '#/k/s-9', '#/m/m-1/x/y'],
                                                                 'bars': [[[], True], [[['wait', 1], ['done', 1], ['out', 30]], True], [[['done', 3]], False]]}), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
@@ -1739,7 +1739,8 @@ class Page(unittest.TestCase):
         self.assertEqual([(x['name'], x.get('id'), x.get('tab'), x.get('sel')) for x in out['routes']],
                          [('desk', None, None, None), ('matter', 'm-1', 'tree', None), ('matter', 'm-1', 'board', None), ('matter', 'm-1', 'tree', ['w', 's-9.1.42']), ('matter', 'm-1', 'tree', ['p', 't:t-5']),
                           ('matter', 'm-1', 'tree', ['c', 'a58577c']), ('matter', '', 'board', None), ('said', None, None, None), ('model', None, None, None), ('inside', None, None, None), ('inside', None, None, None), ('inside', None, None, None)])
-        self.assertEqual(out['phone']['name'], 'inside', 'a phone keeps the pages it has')
+        # (a phone has this frame's pages too)
+        self.assertEqual([x['name'] for x in out['phone']], ['desk', 'team', 'sync', 'model'])
         self.assertEqual(out['bars'][0], '')
         stops = re.findall(r'var\(--dk-g-(\w+)\) (\d+)% (\d+)%', out['bars'][1])
         self.assertEqual(([s[0] for s in stops], stops[0][1], stops[-1][2]), (['wait', 'done', 'out'], '0', '100'))
@@ -1827,7 +1828,7 @@ let route = { name: 'desk' };
 const card = (id, f) => ({ id, title: id.toUpperCase(), active: true, words: 0, synced: 0, said_at: 0, ...f });
 const els = { '#dkSync': { dataset: { mid: 'm-shown' } } }, $ = q => els[q] || null, kHref = k => '#/k/' + k.id, dkHref = id => '#/m/' + id;
 const DK = { th: new Set(), align: '', aligned: new Set(), m: {}, d: { now: 1000000, cards: [card('m-a', { said_at: 500 }), card('m-b', { said_at: 900 }), card('m-c', { active: false, said_at: 950 })] } };
-const dkMatter = id => DK.d.cards.find(c => c.id === id);
+const dkMatter = id => DK.d.cards.find(c => c.id === id), dkK = id => '#/k/' + id;
 ''' + tabs + due + thread + pick + nxt + r'''
 const out = {}, names = h => [...h.matchAll(/<a href="([^"]+)" class="(on)?"[^>]*>([^<]+)/g)].map(m => [m[1], m[3], !!m[2]]);
 out.three = names(dkTabs());
@@ -1877,12 +1878,16 @@ console.log(JSON.stringify(out));
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()
         build = desk[desk.index('window.build = function () {'):desk.index('function dkSidePatch()')]
-        js = ('const window = {}, built = [], document = { documentElement: { classList: { toggle: () => {} } } };\nlet narrow = true, route = { name: "matter", id: "m-1" };\n'
-              'const phone = () => narrow, dkOn = () => !phone() && ["desk", "matter", "said", "model", "review"].includes(route.name), parseRoute = () => ({ name: "home" }), K2 = { build: () => built.push(route.name) };\n'
-              + build + '\nwindow.build(); const first = [route.name, ...built]; route = { name: "session", id: "x" }; window.build(); console.log(JSON.stringify([first, route.name, built]));')
+        on = next(l for l in desk.split('\n') if l.startswith('const DKP = ')) + '\n' + next(l for l in desk.split('\n') if l.startswith('const dkOn = '))
+        js = ('const window = {}, built = [], document = { documentElement: { classList: { toggle: () => {} } } }, sig = {}, DK = {}, closeOverlays = () => {};\nlet narrow = true, route = { name: "desk" };\n'
+              'const phone = () => narrow, parseRoute = () => ({ name: "home" }), K2 = { build: () => built.push(route.name) }, dkBuildDesk = () => built.push("desk as this frame has it"), dkBuildMatter = () => built.push("matter as this frame has it");\n'
+              + on + '\n' + build + '\nwindow.build(); route = { name: "session", id: "x" }; window.build(); route = { name: "review" }; window.build(); route = { name: "matter", id: "m-1" }; window.build();'
+              'const ph = ["desk", "matter", "said", "answer", "mem", "sync", "team", "model", "review"].map(n => { route = { name: n }; return dkOn(); }); narrow = false; const wide = ["model", "review"].map(n => { route = { name: n }; return dkOn(); });'
+              'console.log(JSON.stringify([built, ph, wide]));')
         r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
-        self.assertEqual(json.loads(r.stdout), [['home', 'home'], 'session', ['home', 'session']])  # (a page that is not the desk's keeps the address it has)
+        # (a phone has this frame's pages, built by it; a session's page and the reports are the phone's own, built as they were)
+        self.assertEqual(json.loads(r.stdout), [['desk as this frame has it', 'session', 'review', 'matter as this frame has it'], [True] * 8 + [False], [True, True]])
 
     def test_judged_words_go_only_in_front_of_the_person_and_only_the_words_a_control_was_drawn_for(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
@@ -1896,7 +1901,7 @@ const sent = [], toasts = []; let reply = b => ({ ok: true });
 const els = { '#dkLine': { insertAdjacentHTML(pos, html) { els['#dkPend'] = { dataset: { pid: /data-pid="([^"]*)"/.exec(html)[1] }, n: { textContent: '' }, remove() { delete els['#dkPend']; }, querySelector() { return this.n; }, contains: () => false }; } }, '#dkSay': { value: '' } };
 const $ = s => els[s] || null;
 const document = { hidden: false, focus: true, hasFocus() { return this.focus; } };
-const route = { name: 'said' }, kHref = k => '#/k/' + k.id, dkDrawLive = () => {};
+const route = { name: 'said' }, kHref = k => '#/k/' + k.id, dkK = id => '#/k/' + id, dkDrawLive = () => {};
 const DK = { pend: null, draft: '', picked: false, to: null, sending: false, sent: [], d: { cards: [{ id: 'm-1', title: 'App', active: true }, { id: 'm-2', title: 'Lib', active: true }] }, m: {} };
 const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {};
 const store = { get: (k, d) => d }, dkLineTo = () => (DK.picked ? DK.to : null);
