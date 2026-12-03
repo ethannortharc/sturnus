@@ -616,7 +616,13 @@ class Secretary(unittest.TestCase):
         self.said, self.model, self.asked = [], None, []
         d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, matters_live=lambda: {}, matters_tasks=lambda: [])
         d.matter_say = lambda mid, text: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's'}))[1]
-        for name in ('secretary_tell', 'secretary_answer', 'card_called', 'matter_act', 'reads'):
+        self.live = lambda mid, text: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's', 'kept': 'k-live'}))[1]  # (as the deck answers: with the session they went to)
+        self.space = self.book.space_add('Work', [self.dir, f'{self.dir}/gone', f'{self.dir}/spaced '])  # (a workspace of three folders: one there, one gone, one whose name ends in a space)
+        os.makedirs(f'{self.dir}/spaced '), os.makedirs(f'{self.dir}/spaced')
+        # (what the page was last told of the workspaces may be old: it is not what a folder is checked against)
+        d.book, d.state, self.begun = self.book, {'spaces': [{'id': 'w1', 'archived': 0, 'places': [{'path': '/etc', 'there': True}, {'path': self.dir, 'there': True}]}]}, []
+        d.new_session = lambda b: (self.begun.append((b['cwd'], b['prompt'])), (True, {'msg': 'opened', 'kept': 'k-new', 'marker': 'm'}))[1]
+        for name in ('secretary_tell', 'secretary_answer', 'secretary_work', 'next_go', 'card_called', 'matter_act', 'reads'):
             setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
         self.was, S.ask_model = S.ask_model, lambda prompt, cfg, role='summary', **kw: (self.asked.append((role, prompt)), self.model(role, prompt))[1]
 
@@ -732,14 +738,14 @@ class Secretary(unittest.TestCase):
         self.assertEqual((ok, r['kind']), (True, 'ask'))
         v = self.wait(r['ask'])
         self.assertEqual((v['state'], '记录' in v['answer'] or 'record' in v['answer'], v['sources'], len(self.asked)), ('answered', True, [], 1))  # (nothing in the record bears on it: said so, and no second call made)
+        self.assertEqual((v['next']['do'], v['next']['state'], v['next']['prompt'], self.said), ('start', 'open', 'what was done yesterday', []))
+        self.assertEqual([(w.get('ask'), w['st']) for w in self.M.desk({}, [])['today']], [(r['ask'], 'next')])  # (… and it is listed as waiting on the person, not as answered)  # (… and that is not where it ends: a session can be put to finding out, by the person's word)
+        self.assertEqual((self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': 'go', 'place': self.dir})[0], self.begun), (True, [(self.dir, 'what was done yesterday')]))
         self.d.matters_tasks = lambda: [{'id': 't-1', 'scope': 'p-x', 'title': 'Reports', 'status': 'done', 'now': 'merged yesterday', 'at': time.time(), 'decisions': [], 'sessions': []}]
         ok, r = self.d.matter_act({'do': 'ask', 'text': 'what was done yesterday'})
         v = self.wait(r['ask'])
         self.assertEqual((v['state'], v['answer'], [x['kind'] for x in v['sources']], self.asked[-1][0]), ('answered', 'It is done [S1].', ['task'], 'assist'))
         self.assertIn('merged yesterday', self.asked[-1][1])
-        self.model = lambda role, prompt: json.dumps({'kind': 'idea', 'matter': '', 'why': 'a thought'})
-        ok, r = self.d.matter_act({'do': 'tell', 'text': 'a first page of everything said'})
-        self.assertEqual((ok, r['kind'], r['msg'], [i['text'] for i in self.M.ideas()]), (True, 'idea', '收着了', ['a first page of everything said']))
         def broken(role, prompt):
             raise RuntimeError('exit 1')
         self.model = broken
@@ -748,6 +754,148 @@ class Secretary(unittest.TestCase):
         ok, r = self.d.matter_act({'do': 'ask', 'text': 'and now'})
         self.assertEqual(self.wait(r['ask'])['state'], 'failed')
         self.assertEqual([self.d.matter_act({'do': 'tell', 'text': t})[0] for t in ('', 'x' * 20001)], [False, False])
+
+    def test_words_that_fit_no_matter_are_worked_out_and_end_in_a_step_the_person_takes(self):
+        self.d.matters_tasks = lambda: [{'id': 't-1', 'scope': 'p-x', 'title': 'Reports', 'status': 'doing', 'now': 'a page of what was said', 'at': time.time(), 'decisions': [], 'sessions': []}]
+        nx = {'do': 'start', 'matter': self.mid, 'prompt': 'Add a first page of everything said, as the reports do.', 'why': 'new work'}
+        def model(role, prompt):
+            if role == 'summary':
+                return json.dumps({'kind': 'idea', 'matter': '', 'why': 'fits none', 'terms': ['Reports']})
+            return json.dumps({'answer': 'It bears on the reports [S1].', 'used': ['S1'], 'next': nx})
+        self.model, self.d.matter_say = model, self.live
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'a first page of everything said'})
+        self.assertEqual((ok, r['kind'], self.M.ideas()), (True, 'work', []))  # (not put away as a thought and left)
+        v = self.wait(r['ask'])
+        self.assertEqual((v['state'], v['answer'], [x['kind'] for x in v['sources']], v['next']), ('answered', 'It bears on the reports [S1].', ['task'], {**nx, 'state': 'open', 'idea': ''}))
+        self.assertEqual((self.asked[-1][0], 'a page of what was said' in self.asked[-1][1], f'{self.mid} | The App' in self.asked[-1][1], self.said, self.begun), ('assist', True, True, [], []))  # (worked out from the record and the matters; nothing begun by a model's word)
+        today = lambda: [(w.get('work') or w.get('idea'), w['st']) for w in self.M.desk({}, [])['today']]
+        self.assertEqual(today(), [(r['ask'], 'next')])
+        # (the step taken: the words, made whole, go to the matter's session; once)
+        took = [self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': 'go'}) for _ in range(2)]
+        self.assertEqual(([t[0] for t in took], self.said, took[0][1]['kept']), ([True, False], [(self.mid, nx['prompt'])], 'k-live'))
+        got = self.M.ask(r['ask'])['next']
+        self.assertEqual((got['state'], got['do'], got['kept'], got['session'], got['how'], today()), ('done', 'say', 'k-live', 's', 'type', [(r['ask'], 'handed')]))
+        self.assertEqual([self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': h})[0] for h in ('keep', 'drop', 'go', 'what')], [False] * 4)  # (handed on: not kept or dropped after that, nor sent again)
+
+    def test_the_step_can_be_kept_dropped_changed_or_begun_in_a_folder(self):
+        def model(role, prompt):
+            if role == 'summary':
+                return json.dumps({'kind': 'idea', 'matter': '', 'why': ''})
+            return json.dumps({'answer': 'Nothing in the record bears on it.', 'next': self.nx})
+        self.model, self.d.matter_say = model, self.live
+        tell = lambda text: self.wait(self.d.matter_act({'do': 'tell', 'text': text})[1]['ask'])
+        today = lambda: sorted((w.get('work') or w.get('idea'), w['st']) for w in self.M.desk({}, [])['today'])
+        # (a thought, by the model's reading: among the ideas at once, with the matter it bears on, and one line for it, not two)
+        self.nx = {'do': 'keep', 'matter': self.other, 'why': 'a preference'}
+        a = tell('I like the quiet look better')
+        self.assertEqual((a['next']['state'], a['next']['prompt'], [(i['id'] == a['next']['idea'], i['matter'], i['text']) for i in self.M.ideas()], today()), ('kept', '', [(True, self.other, 'I like the quiet look better')], [(a['id'], 'idea')]))
+        # (… and still theirs to have done after all: in a folder of a workspace, with their own words when none were written for it)
+        self.assertEqual(self.d.matter_act({'do': 'next', 'ask': a['id'], 'how': 'go', 'place': f'{self.dir}/gone'})[0], False)  # (a folder that is not there, or none of a workspace's)
+        self.assertEqual((self.d.matter_act({'do': 'next', 'ask': a['id'], 'how': 'go', 'place': '/etc'})[0], self.M.ask(a['id'])['next']['state'], self.begun), (False, 'kept', []))
+        ok, r = self.d.matter_act({'do': 'next', 'ask': a['id'], 'how': 'go', 'place': self.dir})
+        got = self.M.ask(a['id'])['next']
+        self.assertEqual((ok, self.begun, got['state'], got['do'], got['kept'], got['how'], self.M.ideas(state=None)[0]['state']), (True, [(self.dir, 'I like the quiet look better')], 'done', 'start', 'k-new', 'start', 'used'))
+        # (a step to begin, with no matter named: not gone until a place is; then to another matter, in other words, by the person's say)
+        self.nx = {'do': 'start', 'matter': 'm-nowhere', 'prompt': 'Look into the cache.'}
+        b = tell('the cache again')
+        self.assertEqual((b['next']['matter'], self.d.matter_act({'do': 'next', 'ask': b['id'], 'how': 'go'})[0], self.M.ask(b['id'])['next']['state'], self.said), ('', False, 'open', []))
+        ok, r = self.d.matter_act({'do': 'next', 'ask': b['id'], 'how': 'go', 'matter': self.other, 'text': 'Look into the cache of the library.'})
+        self.assertEqual((ok, self.said, self.M.ask(b['id'])['next']['matter']), (True, [(self.other, 'Look into the cache of the library.')], self.other))
+        # (kept by the person: a thought from then on; dropped: gone from what is open)
+        self.nx = {'do': 'start', 'matter': '', 'prompt': 'x'}
+        c, e = tell('maybe a dark look'), tell('never mind this')
+        self.assertEqual((self.d.matter_act({'do': 'next', 'ask': c['id'], 'how': 'keep'})[0], self.d.matter_act({'do': 'next', 'ask': e['id'], 'how': 'drop'})[0]), (True, True))
+        self.assertEqual((self.M.ask(c['id'])['next']['state'], self.M.ask(e['id'])['next']['state'], [i['text'] for i in self.M.ideas()], dict(today())[c['id']], dict(today())[e['id']]),
+                         ('kept', 'dropped', ['maybe a dark look'], 'idea', 'dropped'))
+        # (sending that fails leaves the step open, to be taken again)
+        self.d.matter_say = lambda mid, text: (False, {'msg': 'stopped at a prompt', 'kept': 'k-live'})
+        f = tell('and this one')
+        self.assertEqual((self.d.matter_act({'do': 'next', 'ask': f['id'], 'how': 'go', 'matter': self.mid})[0], self.M.ask(f['id'])['next']['state']), (False, 'open'))
+
+    def test_words_go_once_whatever_fails_after_and_only_into_a_folder_that_is_a_workspace_s(self):
+        def model(role, prompt):
+            if role == 'summary':
+                return json.dumps({'kind': 'idea', 'matter': '', 'why': ''})
+            return json.dumps({'answer': 'x', 'next': {'do': 'start', 'matter': self.mid, 'prompt': 'Do it.'}})
+        self.model, self.d.matter_say = model, self.live
+        tell = lambda text: self.wait(self.d.matter_act({'do': 'tell', 'text': text})[1]['ask'])
+        nx = lambda a: self.M.ask(a['id'])['next']
+        go = lambda a, **kw: self.d.matter_act({'do': 'next', 'ask': a['id'], 'how': 'go', **kw})
+        # (the session's title cannot be read after it began: the words have gone all the same, and the step says so)
+        a = tell('one')
+        self.d.book = types.SimpleNamespace(get=lambda kid: 1 / 0, spaces=self.book.spaces)
+        self.assertEqual((go(a, place=self.dir)[0], nx(a)['state'], nx(a)['kept'], self.begun, go(a)[0]), (True, 'done', 'k-new', [(self.dir, 'Do it.')], False))
+        self.d.book = self.book
+        # (the sending itself failed in the middle: whether they went is not known. The step is theirs again and says so)
+        b = tell('two')
+        def broke(mid, text):
+            self.said.append((mid, text))
+            raise OSError('the terminal went away')
+        self.d.matter_say = broke
+        with self.assertRaises(OSError):
+            go(b)
+        self.assertEqual((nx(b)['state'], nx(b)['maybe'] > 0, len(self.said)), ('open', True, 1))
+        # (what became of a step could not be written: it is not in hand for ever, and when taken again it says the words may have gone)
+        self.d.matter_say = self.live
+        c = tell('three')
+        self.assertEqual((self.M.next_take(c['id'], now=1000)['state'], self.M.next_take(c['id'], now=1500), nx(c)['state']), ('open', None, 'going'))
+        again = self.M.next_take(c['id'], now=1700)
+        self.assertEqual((again['state'], again['maybe'], self.M.next_set(c['id'], again, state='open', maybe=again['maybe'])), ('open', 1000, True))
+        # (words the person emptied are not replaced by the ones they took out; words of their own are the ones that go)
+        e = tell('four')
+        self.assertEqual((go(e, text='   ')[0], go(e, text='')[0], nx(e)['state'], go(e, text=' My own words. ')[0], self.said[-1]), (False, False, 'open', True, (self.mid, 'My own words.')))
+        # (a folder: one of a workspace's as the record has it now, named exactly, and there)
+        f, begun = tell('five'), len(self.begun)
+        for place in ('/etc', f'{self.dir}/', f'{self.dir}/../{os.path.basename(self.dir)}', f'{self.dir}/gone', f'{self.dir}/spaced ', f'{self.dir}/spaced', ' ' + self.dir, ['x'], 7):
+            self.assertEqual((go(f, place=place)[0], nx(f)['state'], len(self.begun)), (False, 'open', begun), place)  # ('/etc' is in what the page was last told, and in no workspace)
+        self.book.space_set(self.space, archived=True)
+        self.assertEqual((go(f, place=self.dir)[0], len(self.begun)), (False, begun))  # (a workspace put away a moment ago: its folders are not offered any more, whatever the page still shows)
+        self.book.space_set(self.space, archived=False)
+        self.assertEqual((go(f, place=self.dir)[0], self.begun[-1]), (True, (self.dir, 'Do it.')))
+        # (the thought a step is kept as is one thought: dropped, then kept again, it is open again; used elsewhere, the sentence stands as used)
+        self.model = lambda role, prompt: json.dumps({'kind': 'idea', 'matter': '', 'why': ''}) if role == 'summary' else json.dumps({'answer': 'x', 'next': {'do': 'keep', 'matter': self.mid}})
+        g = tell('a thought')
+        iid = nx(g)['idea']
+        state = lambda: next(i['state'] for i in self.M.ideas(state=None) if i['id'] == iid)
+        st = lambda: next(w['st'] for w in self.M.desk({}, [])['today'] if w.get('work') == g['id'])
+        self.d.matter_act({'do': 'next', 'ask': g['id'], 'how': 'drop'})
+        dropped = (state(), st())
+        self.d.matter_act({'do': 'next', 'ask': g['id'], 'how': 'keep'})
+        self.assertEqual((dropped, state(), st(), nx(g)['idea'] == iid, len(self.M.ideas(state=None))), (('dropped', 'dropped'), 'open', 'idea', True, 1))
+        self.M.idea_set(iid, state='used', used='became a part')
+        self.assertEqual(st(), 'used')
+        # (the word a sentence became: said in the session it went to, the same words, at the handing on or after; and a sentence stands as that word stands)
+        step = {'state': 'done', 'kept': 'k1', 'prompt': 'go  on\nwith it', 'at': 1000}
+        words = [{'kept': 'k1', 'text': 'go on with it', 'at': 400, 'st': 'cut'}, {'kept': 'k2', 'text': 'go on with it', 'at': 1001, 'st': 'cut'}, {'kept': 'k1', 'text': 'go on with it', 'at': 1300, 'st': 'done'}, {'kept': 'k1', 'text': 'go on with it', 'at': 990, 'st': 'go'}]
+        self.assertEqual((self.M.became(step, words)['at'], self.M.became(step, words[:2]), self.M.became({**step, 'state': 'open'}, words), self.M.work_st({'state': 'answered', 'kind': 'work', 'next': step}, words[3]), self.M.work_st({'state': 'answered', 'kind': 'work', 'next': step})),
+                         (990, None, None, 'go', 'handed'))
+
+    def test_what_is_not_worked_out_still_has_its_step_and_sent_words_say_where_they_went(self):
+        def model(role, prompt):
+            if role == 'summary':
+                return json.dumps({'kind': 'idea', 'matter': self.mid, 'why': ''})
+            raise RuntimeError('exit 1')
+        self.model = model
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'tidy the settings page'})
+        v = self.wait(r['ask'])
+        self.assertEqual((v['state'], 'exit 1' in v['answer'], v['next']), ('failed', True, {'do': 'start', 'matter': self.mid, 'prompt': 'tidy the settings page', 'why': '', 'state': 'open', 'idea': ''}))
+        self.assertEqual((self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': 'go'})[0], self.said), (True, [(self.mid, 'tidy the settings page')]))
+        # (the deck stopped while words were being worked out, or with a step in hand: neither is where they end)
+        a, b = self.M.ask_add('worked on when it stopped', 'work', self.mid, '', 'answering', now=10), self.M.ask_add('in hand when it stopped', 'work', '', '', 'answering', now=11)
+        self.M.ask_set(b, 'answered', answer='x', sources=[], next=self.M.next_of({'do': 'start', 'prompt': 'p'}, 't'), frm=('answering',))
+        self.assertEqual(self.M.next_take(b)['state'], 'open')
+        self.M.settle()
+        self.assertEqual((self.M.ask(a)['state'], self.M.ask(a)['next']['do'], self.M.ask(a)['next']['matter'], self.M.ask(a)['next']['prompt'], self.M.ask(b)['next']['state']), ('failed', 'start', self.mid, 'worked on when it stopped', 'open'))
+        # (… and whether the words in hand went before it stopped is not known: the step says so, and they do not go again unknown to the person)
+        self.assertEqual((self.M.ask(b)['next']['maybe'] > 0, 'maybe' in self.M.ask(a)['next']), (True, False))
+        # (words read as being for a matter, once sent: the session they went to is kept with them)
+        self.model = lambda role, prompt: json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'x'})
+        self.d.matter_say = lambda mid, text: (True, {'how': 'start', 'session': 'The App · 2', 'kept': 'k-7'})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'go on with it'})
+        self.assertEqual(self.M.ask(r['judged'])['went'], {})
+        self.d.matter_act({'do': 'say', 'id': self.mid, 'text': 'go on with it', 'judged': r['judged']})
+        w = self.M.ask(r['judged'])['went']
+        self.assertEqual((w['kept'], w['session'], w['how'], w['at'] > 0, self.M.asks(0, 'say')[0]['went']['kept']), ('k-7', 'The App · 2', 'start', True, 'k-7'))
 
 
 def free_port():
@@ -895,7 +1043,7 @@ class OverHttp(unittest.TestCase):
         self.assertTrue(self.call('/api/matter', {'do': 'idea_set', 'idea': j['idea'], 'matter': m['matter']}, key=key)[1]['ok'])
         self.assertEqual([i['id'] for i in self.call(f'/api/matter?id={m["matter"]}', key=key)[1]['ideas']], [j['idea']])
         st, w = self.call('/api/words?since=0', key=key)
-        self.assertEqual((st, set(w), [x['title'] for x in w['matters']]), (200, {'words', 'ideas', 'asks', 'shown', 'matters'}, ['Moving house']))
+        self.assertEqual((st, set(w), [x['title'] for x in w['matters']]), (200, {'words', 'ideas', 'asks', 'work', 'unsaid', 'shown', 'matters'}, ['Moving house']))
         st, j = self.call('/api/matter', {'do': 'say', 'id': m['matter'], 'text': 'pack the books'}, key=key)  # (no session works on it and it has no folder: nothing to send to)
         self.assertEqual((st, j['ok']), (200, False))
         st, j = self.call('/api/matter', {'do': 'tell', 'text': 'said with no model to read it'}, key=key)  # (this deck's model cannot be reached: kept, and said so)
@@ -1958,7 +2106,8 @@ const out = {}, names = h => [...h.matchAll(/<a href="([^"]+)" class="(on)?"[^>]
 out.three = names(dkTabs());
 route = { name: 'sync', id: '' }; out.align = names(dkTabs()).filter(x => x[2]).map(x => x[1]);
 route = { name: 'matter', id: 'm-a', tab: 'board' }; out.crumb = [names(dkTabs()).some(x => x[2]), /class="dk-here">([^<]*)/.exec(dkTabs())[1]];
-route = { name: 'mem' }; out.mem = /class="dk-here">([^<]*)/.exec(dkTabs())[1];
+route = { name: 'mem' }; out.mem = [names(dkTabs()).filter(x => x[2]).map(x => x[1]), dkTabs().includes('dk-here'), names(dkIntelNav())];
+route = { name: 'answer' }; out.ans = /class="dk-here">([^<]*)/.exec(dkTabs())[1];
 route = { name: 'review' }; out.review = [names(dkTabs()).filter(x => x[2]).map(x => x[1]), dkTabs().includes('dk-here'), dkTabs().includes('dk-due')];
 // the matter aligned on: the one the address names; else the one most due; else the one last said in among those that move
 route = { name: 'sync', id: '' }; out.last = dkSyncId();
@@ -1980,16 +2129,154 @@ console.log(JSON.stringify(out));
         r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-900:])
         out = json.loads(r.stdout)
-        self.assertEqual(out['three'], [['#/desk', 'Bot', True], ['#/review', '简报', False], ['#/align', '对齐', False]])
-        self.assertEqual((out['align'], out['crumb'], out['mem'], out['review']), (['对齐'], [False, 'M-A · 看板'], '记住的', [['简报'], False, False]))  # (a page that is none of the three says where it is)
+        self.assertEqual(out['three'], [['#/desk', 'Bot', True], ['#/review', '简报', False], ['#/said', '情报', False]])
+        self.assertEqual((out['align'], out['crumb'], out['ans'], out['review']), (['情报'], [False, 'M-A · 看板'], '一句话的去向', [['简报'], False, False]))  # (a page that is none of the three says where it is)
+        # (the third way in is what the deck knows, in four pages: what became of what was said, aligning, what is remembered, the back)
+        self.assertEqual(out['mem'], [['情报'], False, [['#/said', '落实', False], ['#/align', '对齐', False], ['#/mem', '记住的', True], ['#/model', '后台', False]]])
         self.assertEqual((out['last'], out['due'], out['kept'], out['gone'], out['left'], out['named']), ('m-b', ['m-a', True], 'm-a', 'm-z', '', ['m-b', 'm-shown']))
         self.assertEqual((out['next'], out['next2']), ('#/m/m-a/p/t%3A1', '#/k/k-new'))
         self.assertEqual((out['shut'][1], out['shut'][0].count('dk-pullb'), out['open']), (0, 0, [True, 1, True]))
 
+    def test_the_desk_s_piles_and_the_line_drawn_for_each_thing_said(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        part = desk[desk.index('// ---------- what became of words said to the bot'):desk.index('// (the piles as they lie.')] + desk[desk.index('const DLEDGER = {'):desk.index('function dkBuildSaid() {')]
+        js = r'''
+const IN = JSON.parse(require("fs").readFileSync(0, "utf8")), out = {};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let saved = null, innerWidth = 900, LANG = 'zh', drawn = 0;
+const tt = (zh, en) => zh, store = { get: (k, d) => (k === 'deck.dkSurf' ? saved : d), set: (k, v) => { if (k === 'deck.dkSurf') saved = JSON.parse(JSON.stringify(v)); } };
+const DK = { d: IN.d, asks: {}, sent: [], rest: new Set(), m: {}, was: 0, came: 0 }, S = IN.S, route = { name: 'desk' }, sig = {}, I = { chev: '' }, DI = { x: '', out: '', split: '' };
+const dkWide = () => true, dkOn = () => true, render = () => { drawn++; }, $ = () => null, toast = () => {}, dkMatter = id => DK.d.cards.find(c => c.id === id), dkK = id => '#/k/' + id, dkHref = id => '#/m/' + encodeURIComponent(id);
+const attention = s => s.state === 'waiting', DWST = { done: ['做完了', 'Done', 'done'], go: ['在做', 'Under way', 'go'] }, dkCardSay = c => 'card ' + c, dkCardHref = c => '#/' + c, dkSrcHref = x => '#/src/' + x.id, dkSrcSay = x => 'said ' + x.id;
+const dkAnsMd = t => '<p>' + esc(t) + '</p>', dkBlocksHtml = () => '', dkTicks = () => '0s', dkClock = () => '12:00', dkDot = st => '<i class="dk-dot st-' + st + '"></i>', dkDur = () => '1h', dkThreadHtml = () => '', dkBoardHtml = () => '', dkWordRow = () => '';
+const dkProdState = () => ({}), dkProdBar = () => '', dkLoadM = () => {}, dkLoadProd = () => {}, dkAskLoad = () => {}, dkLoadSaid = () => {}, dkLoadMem = () => {}, dkDrawSaid = () => {}, dkDrawMem = () => {}, dkDrawModel = () => {}, dkGet = async () => null, dkAct = async () => ({}), dkAdTask = () => '', dkWhen = () => '';
+''' + part + r'''
+const piles = () => JSON.parse(JSON.stringify([DK.surf.piles, DK.surf.on]));
+out.first = piles();
+// what a browser kept, whatever it is: only cards that can be, each once, and the words of the lines that are there
+saved = IN.kept; DK.surf = dkSurfRead(); out.read = [piles(), Object.keys(DK.surf.says)];
+saved = { piles: 'x', on: 'y' }; DK.surf = dkSurfRead(); out.odd = piles();
+saved = { piles: [] }; DK.surf = dkSurfRead(); out.cleared = piles();
+// put on, pulled to the right, stacked where there is no room, brought to the top
+saved = null; DK.surf = dkSurfRead();
+dkPush('m:app', 'matters'); out.pulled = piles();
+dkPush('board:app', 'm:app'); out.stacked = piles();
+innerWidth = 1400; dkPush('prod:app', 'm:app'); out.room = piles();
+dkPush('today'); out.front = piles();
+dkPush('nope'); dkPush('m:a b'); out.bad = piles();
+DK.surf.on = 0; dkPush('clock'); out.onPile = piles();
+dkShut('today'); dkShut('prod:app'); out.shut = piles();
+dkMove('board:app', 'new'); out.alone = piles();
+dkMove('m:app', 2); out.moved = piles();
+dkMove('clock', 0); out.same = piles();
+out.keptAs = [saved.piles, saved.on, drawn > 8];
+{ const was = JSON.stringify(DK.surf);
+  DK.surf = { piles: [['m:a1', 'm:a2'], ...[3, 4, 5, 6, 7, 8, 9].map(i => ['m:b' + i])], on: 0, says: {}, n: 0 }; dkMove('m:a2', 'new'); out.eight = [dkSurfHas('m:a2'), DK.surf.piles.length, DK.surf.piles[0].length];
+  DK.surf = { piles: [['m:x'], Array.from({ length: 24 }, (_, i) => 'm:c' + i)], on: 0, says: {}, n: 0 }; dkMove('m:x', 1); out.full = [dkSurfHas('m:x'), DK.surf.piles[1].length];
+  DK.surf.on = 1; dkPush('m:new'); out.fed = [DK.surf.piles[1].length, dkSurfHas('m:c0'), dkSurfHas('m:c1'), dkSurfHas('m:new')];
+  saved = { piles: [['matters'], ['today']], on: 0.5 }; DK.surf = dkSurfRead(); out.half = piles(); dkPush('clock'); out.halfPush = DK.surf.piles;
+  DK.surf = JSON.parse(was); dkSurfKeep(); }
+DK.surf.says['7'] = { text: 'said <b>', at: 5, to: 'app', kept: 'k1', session: 'App · 1', how: 'type' }; dkPush('s:7'); out.says = Object.keys(saved.says); dkShut('s:7'); out.saysGone = Object.keys(saved.says);
+out.keys = ['#/a/a-12ab34cd', '#/m/app', '#/m/a%20b/board', '#/m/app/product', '#/m/app/team', '#/m/app/p/t%3A1', '#/said', '#/mem', '#/model', '#/board', '#/k/k1', '#/review', 'https://x.example/#/m/app'].map(dkCardKey);
+// the line drawn for words, and how they stand in a word
+const rows = IN.rows, line = v => dkTraceSteps(v).map(x => [x.st, x.label]);
+out.fates = rows.map(dkFate);
+out.lines = rows.map(line);
+const html = rows.map(v => dkTraceHtml('a:' + v.id, dkTraceSteps(v)));
+out.safe = html.every(h => !/<img|<script/.test(h)) && html.join('').includes('&lt;img src=x onerror=alert(1)&gt;');
+out.form = [/<textarea[^>]*data-dk-nexttext[^>]*>Do the &lt;thing&gt;<\/textarea>/.test(html[3]), /<option value="m:app" selected>/.test(html[3]), /<option value="p:\/w\/code">Work · ~\/code<\/option>/.test(html[3]), html[3].includes('/w/gone'), (html[3].match(/data-dk-next="/g) || []).length];
+out.again = [/data-dk-nextopen="a-kept"/.test(html[5]), (DK.nextOpen.add('a-kept'), dkTraceSteps(rows[5]).map(x => x.st).join()), /data-dk-next="keep"/.test(dkTraceHtml('k', dkTraceSteps(rows[5])))];
+DK.traceN = {}; dkTraceHtml('t', [1, 2].map(i => ({ st: 'idle', label: 'l', text: '', more: '' })));
+out.grown = (dkTraceHtml('t', [1, 2, 3].map(i => ({ st: 'idle', label: 'l', text: '', more: '' }))).match(/ new/g) || []).length;
+DK.asks['a-work'] = { v: rows[3] };
+out.ledger = IN.said.map(w => dkRowFate(w, IN.words, IN.ideas));
+// which word a sentence became: by when it was handed on, not by its words alone
+out.word = [dkWordIn(IN.alike, 'k1', 'same  words', 1000).n, dkWordIn(IN.alike, 'k1', 'same words', 0).n, dkWordIn(IN.alike, 'k1', 'same words', 5000), dkWordIn(IN.alike, 'k9', 'same words', 0)];
+out.step = [dkStepFate({ state: 'done', kept: 'k1', prompt: 'same words', at: 1000 }, 'answered', IN.alike, []), dkStepFate({ state: 'done', kept: 'k1', prompt: 'same words', at: 1500 }, 'answered', IN.alike, [])];
+out.cards = ['a:a-work', 's:9', 'm:gone', 'clock', 'matters'].map(k => { const c = dkCard(k); return [c.title, c.dot, String(c.n), c.href, c.wide]; });
+console.log(JSON.stringify(out));'''
+        row = lambda **kw: dict({'id': 'a-x', 'text': 'words', 'at': 100, 'kind': 'work', 'matter': '', 'why': '', 'state': 'answered', 'final': '', 'answer': '', 'sources': [], 'blocks': [], 'next': None, 'went': {}}, **kw)
+        bad = '<img src=x onerror=alert(1)>'
+        rows = [row(id='a-show', kind='show', why='board', matter='app', state='shown'),
+                row(id='a-held', kind='say', matter='app', why=bad, state='judged', text=bad),
+                row(id='a-sent', kind='say', matter='app', state='sent', final='app', went={'kept': 'k1', 'session': 'App · 1', 'how': 'type', 'at': 120}),
+                row(id='a-work', text=bad, answer='It bears on ' + bad + ' [S1]', sources=[{'id': 'S1', 'kind': 'task'}], next={'do': 'start', 'matter': 'app', 'prompt': 'Do the <thing>', 'why': bad, 'state': 'open', 'idea': ''}),
+                row(id='a-ask', kind='ask', state='answering'),
+                row(id='a-kept', next={'do': 'keep', 'matter': 'app', 'prompt': '', 'why': 'a preference', 'state': 'kept', 'idea': 'i-1'}),
+                row(id='a-done', next={'do': 'start', 'matter': 'app', 'prompt': 'go on', 'why': '', 'state': 'done', 'idea': '', 'kept': 'k2', 'session': 'New', 'how': 'start', 'at': 130}),
+                row(id='a-fail', state='failed', answer='RuntimeError: exit 1', next={'do': 'start', 'matter': '', 'prompt': 'words', 'why': '', 'state': 'open', 'idea': ''}),
+                row(id='a-none', kind='ask', answer='Nothing in the record.'), row(id='a-drop', kind='say', matter='app', state='dropped')]
+        r = subprocess.run(['node', '-e', js], input=json.dumps({
+            'd': {'now': 1000, 'cards': [{'id': 'app', 'title': 'The App', 'st': 'go', 'active': True, 'at': 990}], 'today': [{'kept': 'k2', 'text': 'go on', 'st': 'cut', 'steps': 0, 'matter': 'app', 'seg': 1, 'n': 1, 'at': 50}, {'kept': 'k2', 'text': 'go on', 'st': 'done', 'steps': 3, 'matter': 'app', 'seg': 1, 'n': 2, 'at': 131}], 'asks': [], 'fresh': []},
+            'S': {'kept': [{'id': 'k1', 'live': 's1'}, {'id': 'k2', 'live': None}], 'sessions': [{'id': 's1', 'state': 'working', 'summary': 'reading the code', 'since': 900}],
+                  'spaces': [{'name': 'Work', 'archived': 0, 'places': [{'path': '/w/code', 'show': '~/code', 'there': True}, {'path': '/w/gone', 'show': '~/gone', 'there': False}]}], 'plans': [], 'addons': []},
+            'kept': {'piles': [['matters', 'matters', 'nope', 7, 'm:x y', 'a:a-1'], 'x', [], ['s:1', 's:9']], 'on': 99, 'says': {'1': {'text': 't'}, '5': {'text': 'not on the desk'}, '9': {'text': 3}}, 'n': 9},
+            'rows': rows, 'ideas': [{'id': 'i-used', 'state': 'used'}, {'id': 'i-gone', 'state': 'dropped'}, {'id': 'i-open', 'state': 'open'}],
+            'alike': [{'kept': 'k1', 'text': 'same words', 'at': 500, 'st': 'cut', 'n': 1}, {'kept': 'k1', 'text': 'same words', 'at': 1010, 'st': 'go', 'n': 2}, {'kept': 'k1', 'text': 'same words', 'at': 1600, 'st': 'done', 'n': 3}, {'kept': 'k1', 'idea': 'i', 'text': 'same words', 'at': 1005, 'n': 4}],
+            'words': [{'kept': 'k2', 'text': 'go  on', 'st': 'done'}, {'kept': 'k3', 'text': 'still at it', 'st': 'go'}, {'kept': 'k4', 'text': 'broke', 'st': 'cut'}],
+            'said': [{'kept': 'k', 'st': 'done'}, {'kept': 'k', 'st': 'go'}, {'kept': 'k', 'st': 'cut'}, {'kept': 'k', 'st': 'none'}, {'kept': 'k', 'st': 'on'}, {'held': 'a-1', 'st': 'held'}, {'show': 'a-2', 'st': 'shown'},
+                     {'ask': 'a-3', 'st': 'asking'}, {'ask': 'a-4', 'st': 'failed'}, {'ask': 'a-5', 'st': 'asked'}, {'idea': 'i-1', 'st': 'idea'}, {'idea': 'i-2', 'st': 'used'}, {'idea': 'i-3', 'st': 'dropped'},
+                     {'work': 'a-6', 'state': 'answering'}, {'work': 'a-7', 'state': 'answered', 'next': {'state': 'open'}}, {'work': 'a-8', 'state': 'answered', 'next': {'state': 'kept'}}, {'work': 'a-9', 'state': 'failed', 'next': None},
+                     {'work': 'a-10', 'state': 'answered', 'next': {'state': 'done', 'kept': 'k2', 'prompt': 'go on'}}, {'work': 'a-11', 'state': 'answered', 'next': {'state': 'done', 'kept': 'k3', 'prompt': 'still at it'}},
+                     {'work': 'a-12', 'state': 'answered', 'next': {'state': 'done', 'kept': 'k4', 'prompt': 'broke'}}, {'work': 'a-13', 'state': 'answered', 'next': {'state': 'done', 'kept': 'k9', 'prompt': 'not seen yet'}}, {'work': 'a-14', 'state': 'answered', 'next': {'state': 'dropped'}},
+                     {'ask': 'a-15', 'st': 'asked', 'state': 'answered', 'next': {'state': 'open'}}, {'ask': 'a-16', 'st': 'asked', 'state': 'answered', 'next': {'state': 'kept', 'idea': 'i-used'}}, {'gone': 'a-17', 'st': 'dropped'},
+                     {'work': 'a-18', 'state': 'answered', 'next': {'state': 'kept', 'idea': 'i-gone'}}, {'work': 'a-19', 'state': 'answered', 'next': {'state': 'dropped', 'idea': 'i-open'}}]}),
+            capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-900:])
+        out = json.loads(r.stdout)
+        self.assertEqual((out['first'], out['read'], out['odd'], out['cleared']), ([[['matters'], ['today']], 1], [[[['matters', 'a:a-1'], ['s:1']], 1], ['1']], [[['matters'], ['today']], 1], [[], 0]))  # (a desk the person cleared stays cleared)
+        self.assertEqual((out['pulled'], out['stacked'], out['room']), ([[['matters'], ['today', 'm:app']], 1], [[['matters'], ['today', 'm:app', 'board:app']], 1], [[['matters'], ['today', 'm:app', 'board:app'], ['prod:app']], 2]))
+        self.assertEqual((out['front'], out['bad'] == out['front'], out['onPile']), ([[['matters'], ['m:app', 'board:app', 'today'], ['prod:app']], 1], True, [[['matters', 'clock'], ['m:app', 'board:app', 'today'], ['prod:app']], 0]))
+        self.assertEqual((out['shut'], out['alone'], out['moved'], out['same']), ([[['matters', 'clock'], ['m:app', 'board:app']], 0], [[['matters', 'clock'], ['m:app'], ['board:app']], 2], [[['matters', 'clock'], ['board:app', 'm:app']], 1], [[['matters', 'clock'], ['board:app', 'm:app']], 1]))
+        # (nothing falls off the desk by a move: no ninth pile is made out of a card of a pile, a full pile takes no more by hand; a pile fed a twenty-fifth card lets its bottom one go, as a reload would)
+        self.assertEqual((out['eight'], out['full'], out['fed']), ([True, 8, 2], [True, 24], [24, False, True, True]))
+        self.assertEqual((out['half'], out['halfPush']), ([[['matters'], ['today']], 0], [['matters', 'clock'], ['today']]))  # (what the browser kept is read as a whole number)
+        self.assertEqual((out['keptAs'], out['says'], out['saysGone']), ([[['matters', 'clock'], ['board:app', 'm:app']], 1, True], ['7'], []))
+        self.assertEqual(out['keys'], ['a:a-12ab34cd', 'm:app', 'board:a b', 'prod:app', '', '', 'said', 'mem', 'model', 'board:app', '', '', 'm:app'])
+        self.assertEqual(out['fates'], ['found', 'you', 'done', 'you', 'go', 'kept', 'done', 'you', 'found', 'off'])
+        self.assertEqual([[s for s, _ in l] for l in out['lines']], [['said', 'done'], ['said', 'idle', 'you'], ['said', 'idle', 'done', 'go'], ['said', 'idle', 'done', 'you'], ['said', 'idle', 'go'], ['said', 'idle', 'idle', 'idea'],
+                                                                     ['said', 'idle', 'idle', 'done', 'done'], ['said', 'idle', 'you', 'you'], ['said', 'idle', 'idle'], ['said', 'idle', 'idle']])
+        self.assertEqual((out['lines'][2][3][1], out['lines'][6][4][1], out['lines'][3][2][1]), ('会话在干活', '做完了', '连到了 1 条记录'))  # (the line goes on into the session the words went to, and ends where its turn ended)
+        self.assertEqual((out['safe'], out['form'], out['again'], out['grown']), (True, [True, True, True, False, 3], [True, 'said,idle,idle,you', False], 1))
+        # (whether each thing said was carried out: a sentence handed on stands as the words it became stand in their session)
+        self.assertEqual(out['ledger'], ['done', 'go', 'failed', 'failed', 'done', 'you', 'done', 'go', 'failed', 'done', 'kept', 'done', 'off', 'go', 'you', 'kept', 'failed', 'done', 'go', 'failed', 'done', 'off',
+                                         'you', 'done', 'off', 'off', 'kept'])  # (a question the record had nothing on waits on the person; words cancelled are dropped; a thought stands as it stands now)
+        self.assertEqual((out['word'], out['step']), ([2, 1, None, None], ['go', 'done']))  # (words alike said in the session before the handing on are other words)
+        self.assertEqual(out['cards'], [[bad, 'you', '等你定', '#/a/a-work', False], ['一句话', '', '', '', False], ['一件事', '', '', '', False], ['定时', '', '', '#/plans', False], ['事', '', '1', '', False]])
+
+    def test_an_answer_s_text_is_drawn_whatever_it_is_and_its_own_links_are_not_links(self):
+        with open(os.path.join(HERE, 'web', 'app.js')) as f:
+            app = f.read()
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        js = (app[app.index('const esc ='):].split('\n', 1)[0] + '\n' + app[app.index('// Markdown, as agents write it'):app.index('const clock = ts')] + '\nconst dkSrcHref = x => "#/src/" + x.id, dkSrcSay = x => "said " + x.id;\n'
+              + desk[desk.index('function dkAnsMd(text, by) {'):desk.index('// ---------- an answer\'s blocks')]
+              + '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(a.map(t => dkAnsMd(t, { S1: { id: "S1" } }))));'
+              # (an answer is read again and again while its card lies there: what cannot be made into markup must not throw each time)
+              + desk[desk.index('async function dkAskLoad(id, force) {'):desk.index('function dkAnsHtml(id, closable) {')]
+              + '''
+const DK = { asks: {} }, document = { hidden: false }, dkOn = () => false, waits = [];
+let n = 0; const dkGet = () => new Promise(done => waits.push(() => done({ id: 'a-1', state: 'answered', next: { state: ++n > 1 ? 'done' : 'open' } })));
+(async () => {
+  dkAskLoad('a-1');                           // (a reading under way …)
+  dkAskLoad('a-1', true);                     // (… when the step is taken: asked for again, at once)
+  waits.shift()(); await new Promise(r => setTimeout(r, 5));
+  const mid = [waits.length, DK.asks['a-1'].v.next.state];
+  waits.shift()(); await new Promise(r => setTimeout(r, 5));
+  console.log(JSON.stringify([mid, DK.asks['a-1'].v.next.state, n]));
+})();''')
+        r = subprocess.run(['node', '-e', js], input=json.dumps(['>' * 11500 + 'a', 'See [the page](https://x.example/a?b=1&c=2) and [mail](mailto:a@x.example) and <https://y.example> [S1] [S9].', '[one\ntwo](https://z.example)', 'plain [S1]']), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-900:])
+        md, again = [json.loads(l) for l in r.stdout.strip().split('\n')]
+        self.assertTrue(all('<a ' not in h.replace('<a class="dk-srcm"', '') for h in md), md[1:])  # (no link of the answer's own is a link; a source's mark is)
+        self.assertEqual((md[0].count('&gt;') > 11000, 'https://x.example/a?b=1&amp;c=2' in md[1], md[1].count('class="dk-srcm"'), md[3].count('class="dk-srcm"')), (True, True, 1, 1))
+        self.assertEqual(again, [[1, 'open'], 'done', 2])  # (what was read before the step was taken is not what stays for half a minute)
+
     def test_an_answer_s_blocks_are_drawn_by_the_page_s_own_templates(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()
-        blocks = desk[desk.index('function dkBlocksHtml(blocks, by) {'):desk.index('async function dkAskLoad(id) {')]
+        blocks = desk[desk.index('function dkBlocksHtml(blocks, by) {'):desk.index('async function dkAskLoad(id, force) {')]
         js = ('const esc = x => String(x).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"), dkSrcHref = x => "#/src/" + x.id, dkSrcSay = x => "said " + x.id;\n' + blocks +
               '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(a.map(b => dkBlocksHtml([b], { S1: { id: "S1" } }))));')
         bad = '<img src=x onerror=alert(1)>"'
@@ -2046,7 +2333,7 @@ const $ = s => els[s] || null;
 const document = { hidden: false, focus: true, hasFocus() { return this.focus; } };
 const route = { name: 'said' }, kHref = k => '#/k/' + k.id, dkK = id => '#/k/' + id, dkDrawLive = () => {};
 const DK = { pend: null, draft: '', picked: false, to: null, sending: false, sent: [], d: { cards: [{ id: 'm-1', title: 'App', active: true }, { id: 'm-2', title: 'Lib', active: true }] }, m: {} };
-const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {};
+const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {}, dkSurfOn = () => false, dkPush = () => {}, dkCardKey = () => '';
 const store = { get: (k, d) => d }, dkLineTo = () => (DK.picked ? DK.to : null);
 const dkAct = async b => { sent.push(b); return reply(b); };
 ''' + strip + send + r'''

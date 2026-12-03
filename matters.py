@@ -118,6 +118,33 @@ Answer with one JSON object and nothing else: {{"answer": "<Markdown, with marks
 - {{"kind": "choices", "question": "…", "options": ["…", "…"]}}: when the question could mean several things, or one next question is plainly the one to ask: what the person may ask next, each a whole question in their own words (4 at most)
 Give a block only when the material carries every entry of it. None is better than one that is padded.'''
 
+# Words that fit no matter, are no question and name no page used to be kept and left there. Nothing said to the bot is
+# left lying: the record is looked through for what they connect to, and one step that carries them out is named. The
+# step is the person's to take: nothing begins by a model's word alone.
+WORK = '''A person said something at their desk to the assistant that looks after their work with coding agents. It was not plainly for one of their pieces of work ("matters"), not a question, and not a page to show. Nothing said there is left lying: work out what it connects to, and the one step that carries it out.
+
+What they said:
+<<<{text}>>>
+
+Their matters (id | name | how it stands | what they last said in it):
+{matters}
+
+What the record holds that may bear on it (each piece begins with its mark):
+{material}
+
+Answer with one JSON object and nothing else:
+{{"answer": "<Markdown, one to four short lines, in the language they wrote in: what in the record this connects to, each statement followed by the mark it rests on, as [S2]. Say plainly when nothing in the record bears on it>", "used": ["S2"], "blocks": [], "next": {{"do": "start" | "say" | "keep", "matter": "<an id from the list, or empty>", "prompt": "<for start and say: what to tell the agent, in the person's language: their own words, made whole with what the record shows, adding nothing they did not ask for>", "why": "<a few words, in their language>"}}}}
+
+"next" is the one step that carries it out:
+- "say": the record makes plain which matter's agent it is for after all: name that matter.
+- "start": it is work to be done, or something to find out, that no running work covers: an agent is to begin on it. Name the matter whose folder it belongs in; leave the matter empty when it belongs in none of them.
+- "keep": it asks for nothing to be done: a thought, a preference, a remark. It stays kept as said.
+Between doing and keeping, when in doubt it is "start": the person decides before anything begins.
+
+''' + ANSWER[ANSWER.index('"blocks" may stay empty.'):]
+NEXT_DO = ('start', 'say', 'keep')
+NEXT_STATES = ('open', 'going', 'done', 'kept', 'dropped')
+
 # Words that say nothing of what a question is about: left out when the words to look the record up by are picked.
 ASK_NOISE = set('what when where which who whom whose why how did does do done was were is are be been have has had the a an of to in on at for with about from by and or but not '
                 'we you i they it this that these those our your my their there here any all some much many so then than just also can could should would will shall may might '
@@ -678,6 +705,9 @@ class Matters:
                     c.execute(s)
             if 'blocks' not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:  # (a record from before answers carried blocks)
                 c.execute("ALTER TABLE asks ADD COLUMN blocks TEXT NOT NULL DEFAULT ''")
+            for col in ('next', 'went'):  # (a record from before a step was named for what fits no matter, and where words went was kept with them)
+                if col not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:
+                    c.execute(f"ALTER TABLE asks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
     # ---------- the index: where each word went ----------
 
@@ -1085,14 +1115,23 @@ class Matters:
         since = day_start(now)
         words = self.words(since=since, limit=80, g=g, live=live)
         ideas = [i for i in self.ideas(state=None, limit=60) if i['at'] >= since]
+        # (a question the record had nothing on stands as the step offered for it stands)
         asked = [{'ask': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged',
-                  'st': {'answering': 'asking', 'answered': 'asked', 'failed': 'failed'}.get(a['state'], 'asked')} for a in self.asks(since, 'ask')]
+                  'st': self.work_st(a) if a['next'] and a['state'] != 'answering' else {'answering': 'asking', 'answered': 'asked', 'failed': 'failed'}.get(a['state'], 'asked')} for a in self.asks(since, 'ask')]
         asked += [{'show': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'card': a['why'], 'st': 'shown'} for a in self.asks(since, 'show')]
         # (words read as being for a matter and not sent yet: a page closed meanwhile must not be where they end)
         asked += [{'held': a['id'], 'text': a['text'], 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'why': a['why'], 'st': 'held'}
                   for a in self.asks(0, 'say') if a['state'] == 'judged']
+        # (words that fit no matter, being worked out or with their step named: one line each, and not a second one for the thought they were kept as)
+        # (… nor a second one for the words they became in the session they were handed to: the sentence stands as those stand)
+        work, by_idea = self.asks(since, 'work'), {i['id']: i for i in self.ideas(state=None, limit=400)}
+        gone = {a['id']: self.became(a['next'], words) for a in work}
+        words = [w for w in words if not any(w is x for x in gone.values())]
+        asked += [{'work': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, (a['next'] or {}).get('matter') or a['matter']) if ((a['next'] or {}).get('matter') or a['matter']) else '', 'how': 'judged',
+                   'st': self.work_st(a, gone[a['id']], by_idea.get((a['next'] or {}).get('idea')))} for a in work]
+        mine = {(a['next'] or {}).get('idea') for a in work} - {'', None}
         today = sorted(words + asked + [{'idea': i['id'], 'text': clip(i['text'], 300), 'at': i['at'], 'matter': self.real(rows, i['matter']) if i['matter'] else '',
-                                         'how': i['how'], 'st': 'idea' if i['state'] == 'open' else i['state'], 'used': i['used']} for i in ideas], key=lambda w: -(w['at'] or 0))
+                                         'how': i['how'], 'st': 'idea' if i['state'] == 'open' else i['state'], 'used': i['used']} for i in ideas if i['id'] not in mine], key=lambda w: -(w['at'] or 0))
         # (decided without the person since yesterday: the tasks' own notes of decisions, by an agent)
         decided, scope_of = [], {self.key_of(m['key']): m['id'] for m in rows.values() if m['kind'] == 'repo'}
         for t in tasks:
@@ -1255,13 +1294,13 @@ class Matters:
             c.execute('INSERT OR REPLACE INTO asks (id, text, at, kind, matter, why, state) VALUES (?, ?, ?, ?, ?, ?, ?)', (aid, str(text)[:IDEA_MAX], now, kind, matter or '', clip(why, 120), state))
         return aid
 
-    def ask_set(self, aid, state, final=None, answer=None, sources=None, frm=('judged', 'sending', 'answering'), kind=None, blocks=None):
+    def ask_set(self, aid, state, final=None, answer=None, sources=None, frm=('judged', 'sending', 'answering'), kind=None, blocks=None, next=None):
         """What became of it: taken from one of the states FRM only (and of KIND, when named), in one step, so that two
         who try the same thing do not both do it. One that has its end keeps it."""
         with self.book.tx() as c:
-            q = f"UPDATE asks SET state = ?, final = COALESCE(?, final), answer = COALESCE(?, answer), sources = COALESCE(?, sources), blocks = COALESCE(?, blocks), done = ? WHERE id = ? AND state IN ({','.join('?' * len(frm))})"
+            q = f"UPDATE asks SET state = ?, final = COALESCE(?, final), answer = COALESCE(?, answer), sources = COALESCE(?, sources), blocks = COALESCE(?, blocks), next = COALESCE(?, next), done = ? WHERE id = ? AND state IN ({','.join('?' * len(frm))})"
             args = [state, final, answer, json.dumps(sources, ensure_ascii=False) if sources is not None else None, json.dumps(blocks, ensure_ascii=False) if blocks is not None else None,
-                    None if state in ('judged', 'sending', 'answering') else time.time(), aid, *frm]
+                    json.dumps(next, ensure_ascii=False) if next is not None else None, None if state in ('judged', 'sending', 'answering') else time.time(), aid, *frm]
             if kind:
                 q, args = q + ' AND kind = ?', args + [kind]
             return c.execute(q, args).rowcount > 0
@@ -1275,6 +1314,13 @@ class Matters:
         when the deck stopped has none; words taken in hand and not sent are judged words again."""
         with self.book.tx() as c:
             c.execute("UPDATE asks SET state = 'failed', answer = 'interrupted', done = ? WHERE kind = 'ask' AND state = 'answering'", (time.time(),))
+            # (words being worked out when the deck stopped: not worked out, and the step still theirs to take; a step taken in hand and not carried out is open again)
+            for r in c.execute("SELECT id, text, matter, kind, state, next FROM asks WHERE kind IN ('work', 'ask') AND (state = 'answering' OR next LIKE '%\"going\"%')").fetchall():
+                nx = self.next_read(r['next'])
+                if r['kind'] == 'work' and r['state'] == 'answering':
+                    c.execute("UPDATE asks SET state = 'failed', answer = 'interrupted', next = ?, done = ? WHERE id = ?", (json.dumps(self.next_of(None, r['text'], r['matter']), ensure_ascii=False), time.time(), r['id']))
+                elif nx and nx['state'] == 'going':  # (whether the words went before the deck stopped is not known: the step is the person's again, and says so)
+                    c.execute('UPDATE asks SET next = ? WHERE id = ?', (json.dumps({**nx, 'state': 'open', 'maybe': nx.get('taken') or time.time()}, ensure_ascii=False), r['id']))
             c.execute("UPDATE asks SET state = 'judged' WHERE kind = 'say' AND state = 'sending'")
             c.execute("UPDATE notes SET state = 'open' WHERE state = 'sending'")  # (remarks taken in hand and never told: open again)
 
@@ -1288,14 +1334,120 @@ class Matters:
             blocks = self.blocks_read(json.loads(r['blocks'] or '[]'), {x['id'] for x in sources})
         except (ValueError, TypeError):
             sources, blocks = [], []
-        return {**dict(r), 'sources': sources, 'blocks': blocks}
+        return {**dict(r), 'sources': sources, 'blocks': blocks, 'next': self.next_read(r['next']), 'went': self.went_read(r['went'])}
 
     def asks(self, since=0, kind=None, limit=100):
         with self.book.read() as c:
-            q, args = 'SELECT id, text, at, kind, matter, why, state, final, done FROM asks WHERE at >= ?', [since]
+            q, args = 'SELECT id, text, at, kind, matter, why, state, final, done, next, went FROM asks WHERE at >= ?', [since]
             if kind:
                 q, args = q + ' AND kind = ?', args + [kind]
-            return [dict(r) for r in c.execute(q + ' ORDER BY at DESC LIMIT ?', (*args, limit))]
+            return [{**dict(r), 'next': self.next_read(r['next']), 'went': self.went_read(r['went'])} for r in c.execute(q + ' ORDER BY at DESC LIMIT ?', (*args, limit))]
+
+    # ---------- the step that carries out words that fit no matter, and where words went ----------
+
+    @staticmethod
+    def work_st(a, word=None, idea=None):
+        """How words that fit no matter stand, in a word: being worked out, their step waiting on the person, handed on
+        (and then as the WORD they became in the session stands), kept as a thought (and then as that IDEA stands: it
+        may have been used or dropped elsewhere since), dropped, or not worked out."""
+        nx = a.get('next') or {}
+        if a['state'] == 'answering':
+            return 'asking'
+        if nx.get('state') == 'done' and word and word.get('st') in ('go', 'done', 'cut', 'none'):
+            return word['st']
+        if nx.get('state') in ('kept', 'dropped') and idea:
+            return {'open': 'idea', 'used': 'used', 'dropped': 'dropped'}.get(idea.get('state'), 'idea')
+        return {'open': 'next', 'going': 'go', 'done': 'handed', 'kept': 'idea', 'dropped': 'dropped'}.get(nx.get('state'), 'failed' if a['state'] == 'failed' else 'asked' if a['kind'] == 'ask' else 'idea')
+
+    @staticmethod
+    def became(nx, words):
+        """The word in a session that a step's words became once handed on: said in that session, the same words, at
+        the handing on or after it; of several, the first. None when it is not among WORDS (yet)."""
+        if not nx or nx.get('state') != 'done' or not nx.get('kept'):
+            return None
+        same = lambda t: re.sub(r'\s+', ' ', str(t or '')).strip()[:200]
+        want, at = same(nx.get('prompt')), (nx.get('at') or 0) - 30
+        got = [w for w in words if w.get('kept') == nx['kept'] and same(w.get('text')) == want and (w.get('at') or 0) >= at]
+        return min(got, key=lambda w: w.get('at') or 0) if got else None
+
+    @staticmethod
+    def _plain(v, n):
+        return clip(str(v if isinstance(v, (str, int, float)) and not isinstance(v, bool) else '').encode('utf-8', 'ignore').decode('utf-8'), n)
+
+    def next_of(self, nx, text, matter='', ids=None):
+        """The step as it is kept: what a model named (NX), made sure of. One that cannot be read is the offer to begin on
+        the words as they were said: an offer does nothing until the person takes it."""
+        nx = nx if isinstance(nx, dict) else {}
+        do = nx.get('do') if nx.get('do') in NEXT_DO else 'start'
+        mid = nx.get('matter') if isinstance(nx.get('matter'), str) and (ids is None or nx.get('matter') in ids) else ''
+        if nx.get('do') not in NEXT_DO:
+            mid = matter if ids is None or matter in ids else ''
+        if do == 'say' and not mid:
+            do = 'start'
+        prompt = str(nx.get('prompt') if isinstance(nx.get('prompt'), str) else '').encode('utf-8', 'ignore').decode('utf-8').strip()[:READ_MAX * 2]
+        return {'do': do, 'matter': mid, 'prompt': '' if do == 'keep' else (prompt or str(text).strip()[:READ_MAX * 2]), 'why': self._plain(nx.get('why'), 120), 'state': 'kept' if do == 'keep' else 'open'}
+
+    def next_read(self, raw):
+        try:
+            nx = json.loads(raw) if raw else None
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(nx, dict) or nx.get('do') not in NEXT_DO or nx.get('state') not in NEXT_STATES:
+            return None
+        return {'do': nx['do'], 'matter': self._plain(nx.get('matter'), 60), 'prompt': str(nx.get('prompt') or '') if isinstance(nx.get('prompt'), str) else '', 'why': self._plain(nx.get('why'), 120),
+                'state': nx['state'], 'idea': self._plain(nx.get('idea'), 40), **self.went_read(nx),
+                **{k: nx[k] for k in ('taken', 'maybe') if isinstance(nx.get(k), (int, float)) and not isinstance(nx.get(k), bool) and nx[k] > 0}}
+
+    def went_read(self, raw):
+        """Where words went: the session that got them, how, and when. {} when they went nowhere yet."""
+        try:
+            w = (json.loads(raw) if raw else None) if isinstance(raw, str) else raw
+        except (ValueError, TypeError):
+            return {}
+        if not isinstance(w, dict) or not isinstance(w.get('kept'), str) or not w.get('kept'):
+            return {}
+        return {'kept': self._plain(w['kept'], 60), 'session': self._plain(w.get('session'), 120), 'how': 'start' if w.get('how') == 'start' else 'type',
+                'at': w['at'] if isinstance(w.get('at'), (int, float)) and not isinstance(w.get('at'), bool) else 0}
+
+    def ask_went(self, aid, r, now=None):
+        """Kept with judged words once they are sent: the session they went to."""
+        w = self.went_read({**(r if isinstance(r, dict) else {}), 'at': now or time.time()})
+        if w:
+            with self.book.tx() as c:
+                c.execute('UPDATE asks SET went = ? WHERE id = ?', (json.dumps(w, ensure_ascii=False), aid))
+        return w
+
+    def next_take(self, aid, now=None):
+        """Take the step in hand to carry it out or to settle it: once, and only while it is not carried out. The step
+        as it was, or None. One that has been in hand for ten minutes was never put down (what became of it could not
+        be written): it is the person's again, and says that its words may have gone."""
+        now = now or time.time()
+        with self.book.tx() as c:
+            r = c.execute("SELECT next FROM asks WHERE id = ? AND kind IN ('work', 'ask') AND state IN ('answered', 'failed')", (aid,)).fetchone()
+            nx = self.next_read(r['next']) if r else None
+            if nx and nx['state'] == 'going' and now - nx.get('taken', now) > 600:
+                nx = {**nx, 'state': 'open', 'maybe': nx['taken']}
+            if not nx or nx['state'] not in ('open', 'kept', 'dropped'):
+                return None
+            c.execute('UPDATE asks SET next = ? WHERE id = ?', (json.dumps({**nx, 'state': 'going', 'taken': now}, ensure_ascii=False), aid))
+            return nx
+
+    def next_set(self, aid, nx, **change):
+        """What became of the step taken in hand (NX as it was taken): only one in hand is changed."""
+        with self.book.tx() as c:
+            r = c.execute('SELECT next FROM asks WHERE id = ?', (aid,)).fetchone()
+            cur = self.next_read(r['next']) if r else None
+            if not cur or cur['state'] != 'going':
+                return False
+            c.execute('UPDATE asks SET next = ? WHERE id = ?', (json.dumps({**nx, **change}, ensure_ascii=False), aid))
+            return True
+
+    def work_read(self, reply, src, text, matter, ids):
+        """What a model worked out of words that fit no matter: what they connect to (text, sources, blocks, as an answer
+        is read) and the step that carries them out."""
+        j = self._json(reply, 200000)
+        answer, used, blocks = self.answer_read(reply, src)
+        return answer, used, blocks, self.next_of((j or {}).get('next'), text, matter, ids)
 
     def learned(self, rows, n=8):
         """Where the person's judged words went in the end, the ones they changed first: what the next judging is told.

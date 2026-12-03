@@ -4670,7 +4670,10 @@ class Deck:
         - words for a matter: not sent. The page is told which matter and why, shows it, and sends them a few seconds
           later unless the person changes it (words typed into a session cannot be taken back);
         - a question about the record: answered from the record by a second call, with no session woken;
-        - anything else, or a reading that failed: kept as an idea, as said. Nothing said is ever lost here."""
+        - anything else: not left lying. A second call looks through the record for what the words connect to and names
+          the one step that carries them out (begin on them, send them to a matter after all, or keep them as a
+          thought). The step is the person's to take;
+        - a reading that failed, or no model that may read the words: kept as an idea, as said. Nothing said is ever lost here."""
         text = (text or '').strip()
         if not text:
             return False, tx('先写点什么', 'Write something first')
@@ -4701,9 +4704,87 @@ class Deck:
             aid = M.ask_add(text, 'ask', j['matter'], j['why'], 'answering')
             threading.Thread(target=self.secretary_answer, args=(aid, text, j), daemon=True).start()
             return True, {'kind': 'ask', 'ask': aid}
+        if not failed and self.reads('assist'):
+            aid = M.ask_add(text, 'work', j['matter'], j['why'], 'answering')
+            threading.Thread(target=self.secretary_work, args=(aid, text, j, cards), daemon=True).start()
+            return True, {'kind': 'work', 'ask': aid, 'matter': j['matter']}
         iid = M.idea_add(text, j['matter'], 'judged' if j['matter'] else '')
         return True, {'kind': 'idea', 'idea': iid, 'matter': j['matter'],
                       'msg': tx(f'没让模型判断（{failed}），先收着了', f'Not read by a model ({failed}): kept') if failed else tx('收着了', 'Kept')}
+
+    def secretary_work(self, aid, text, j, cards):
+        """Words that fit no matter, worked out: what in the record they connect to, and the one step that carries them
+        out. Nothing is begun here: the step is kept with the words, for the person to take. Words a model finds ask for
+        nothing are kept as a thought at once, with the matter they bear on."""
+        M, only, ids = self.matters, dict(frm=('answering',), kind='work'), {c['id'] for c in cards}
+        try:
+            material, src = M.material(j.get('terms') or MT.terms_of(text), max(int(j.get('days') or 0), 30), j.get('matter') or '', self.matters_tasks())
+            lines = [f"{c['id']} | {c['title']} | {c['st']} | {MT.clip(c.get('last') or c.get('text'), 90)}" for c in cards]
+            reply = ask_model(MT.WORK.format(text=text[:MT.READ_MAX], matters='\n'.join(lines) or '(none yet)', material=material or '(nothing in the record matched)'), self.cfg, 'assist', timeout=180)
+            answer, used, blocks, nx = M.work_read(reply, src, text, j.get('matter') or '', ids)
+            if nx['do'] == 'keep':  # (a thought: among the ideas, where the matter it bears on finds it)
+                nx['idea'] = M.idea_add(text, nx['matter'], 'judged' if nx['matter'] else '') or ''
+            M.ask_set(aid, 'answered', answer=answer, sources=used, blocks=blocks, next=nx, **only)
+        except Exception as e:  # (not worked out: said so, and the offer to begin on the words as they were said)
+            M.ask_set(aid, 'failed', answer=f'{type(e).__name__}: {e}'[:300], sources=[], next=M.next_of(None, text, j.get('matter') or '', ids), **only)
+
+    def next_go(self, b):
+        """The step named for words that fit no matter, taken by the person: carried out ('go': the words go to the
+        matter's session, or a session begins on them, in the matter's folder or in a folder of a workspace), kept as a
+        thought, or dropped. Taken in hand once; one that did not go is open again."""
+        M, aid, how = self.matters, str(b.get('ask') or ''), b.get('how')
+        if how not in ('go', 'keep', 'drop'):
+            return False, tx('不认识的操作', 'Unknown action')
+        row = M.ask(aid)
+        nx = row and M.next_take(aid)
+        if not nx:
+            return False, tx('这一步已经做过了，或者没有这句话', 'This step was taken already, or there are no such words')
+        after = {'state': nx['state']}  # (as it was, unless it goes)
+        try:
+            if how != 'go':
+                # (the thought it is kept as is the one it was kept as before, open again; dropped, that one is dropped)
+                iid = nx.get('idea') or (M.idea_add(row['text'], nx['matter'], 'judged' if nx['matter'] else '') if how == 'keep' else '') or ''
+                if iid:
+                    M.idea_set(iid, state='open' if how == 'keep' else 'dropped')
+                after = {'state': 'kept' if how == 'keep' else 'dropped', 'idea': iid}
+                return True, {'msg': tx('记着了', 'Kept') if how == 'keep' else tx('放下了', 'Dropped')}
+            rows = M.rows()
+            mid = M.real(rows, str(b.get('matter') or '')) if b.get('matter') else '' if b.get('place') else M.real(rows, nx['matter']) if nx['matter'] else ''
+            place = b.get('place') if isinstance(b.get('place'), str) else ''
+            # (the words for the agent: the person's when they wrote any, else the ones named for the step. Words they
+            # emptied are not replaced by the ones they took out)
+            if b.get('text') is not None and not str(b['text']).strip():
+                return False, tx('先写要交给它的话', 'Write what it is to be told first')
+            prompt = (str(b.get('text') or '').strip() or nx['prompt'] or row['text']).strip()
+            if len(prompt) > MT.IDEA_MAX:
+                return False, tx('太长了', 'Too long')
+            if mid and mid in rows:
+                go = lambda: self.matter_say(mid, prompt)
+            # (a folder of a workspace as the record has it this moment, not as the page was last told, and named as
+            # it is: what a session is begun in is this very folder, and no other that only reads like it)
+            elif place and place == place.strip() and place in {p['path'] for sp in self.book.spaces() if not sp['archived'] for p in sp['places'] if os.path.isdir(p['path'])}:
+                go = lambda: self.new_session({'kind': self.cfg.get('new_kind') or 'claude', 'cwd': place, 'prompt': prompt})
+            else:
+                return False, tx('选一件事，或者一个文件夹，在那里做', 'Pick a matter, or a folder, to do it in')
+            try:
+                ok, r = go()
+            except Exception:  # (whether they went is not known: the step is theirs again, and says so)
+                after = {'state': 'open', 'maybe': time.time()}
+                raise
+            if ok:  # (gone: said so before anything else is done, so that nothing after this can have them go again)
+                r = r if isinstance(r, dict) else {'msg': r}
+                how_ = 'start' if (not mid or r.get('how') == 'start') else 'type'
+                r = {**r, 'how': how_}
+                after = {'state': 'done', 'do': 'start' if how_ == 'start' else 'say', 'matter': mid, 'prompt': prompt, 'kept': r.get('kept') or '', 'session': r.get('session') or '', 'how': how_, 'at': time.time()}
+                try:
+                    after['session'] = after['session'] or ((self.book.get(r['kept']) or {}).get('title') if r.get('kept') else '') or ''
+                    if nx.get('idea'):
+                        M.idea_set(nx['idea'], state='used', matter=mid or None, used=after['session'])
+                except Exception:
+                    pass
+            return ok, r
+        finally:
+            M.next_set(aid, nx, **after)
 
     def secretary_answer(self, aid, text, j):
         """A question answered from the record: what it is answered from is gathered here, a model writes the answer from
@@ -4713,8 +4794,9 @@ class Deck:
             if not self.reads('assist'):
                 raise RuntimeError(tx('辅助模型的来源带着工具（Pi、Codex），不让它读记录：在设置里换成 Claude Code 或 API', 'the assistant model’s source runs with tools (Pi, Codex) and is not given the record: choose Claude Code or an API in the settings'))
             material, src = M.material(j.get('terms') or [], j.get('days') or 7, j.get('matter') or '', self.matters_tasks())
-            if not material:
-                M.ask_set(aid, 'answered', answer=tx('记录里没有找到和这个问题有关的内容。', 'Nothing in the record was found for this question.'), sources=[], **only)
+            if not material:  # (not where it ends: the offer to have a session find out)
+                M.ask_set(aid, 'answered', answer=tx('记录里没有找到和这个问题有关的内容。可以让一条会话去查。', 'Nothing in the record was found for this question. A session can find out.'), sources=[],
+                          next=M.next_of({'do': 'start', 'matter': j.get('matter') or '', 'why': tx('记录里没有', 'not in the record')}, text, j.get('matter') or ''), **only)
                 return
             answer, used, blocks = M.answer_read(ask_model(MT.ANSWER.format(q=text[:MT.READ_MAX], material=material), self.cfg, 'assist', timeout=180), src)
             M.ask_set(aid, 'answered', answer=answer, sources=used, blocks=blocks, **only)
@@ -4734,6 +4816,8 @@ class Deck:
                 return False, tx('找不到这句话的判断了，或者话已经变了：再说一遍', 'The reading of these words is gone, or the words changed: say them again')
         if do == 'tell':  # (said at the line, no matter named: the bot's reading of it)
             return self.secretary_tell(b.get('text'))
+        if do == 'next':  # (the step named for words that fit no matter, taken by the person)
+            return self.next_go(b)
         if do == 'ask':  # (asked outright: answered from the record)
             text = str(b.get('text') or '').strip()
             if not text:
@@ -4822,6 +4906,8 @@ class Deck:
                 if jid:  # (where they went in the end is what the next judging learns from; not gone: judged words again)
                     rows = M.rows()
                     M.ask_set(jid, ('sent' if M.real(rows, judged['matter']) == M.real(rows, mid) else 'changed') if ok else 'judged', final=mid if ok else None, frm=('sending',), kind='say')
+                    if ok:
+                        M.ask_went(jid, r)  # (the session they went to: what the page follows them by)
             return ok, r
         if do == 'idea':  # (thrown in: kept as said; it names a matter when it names exactly one)
             text = str(b.get('text') or '').strip()
@@ -6819,8 +6905,9 @@ class Handler(BaseHTTPRequestHandler):
                     since = float(q['since']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('since') or '') else 0
                     until = float(q['until']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('until') or '') else None
                     out = {'words': M.words(since=since, until=until, matter=q.get('matter') or None, limit=min(num('limit') or 200, 1000), live=live),
-                           'shown': [{'show': a['id'], 'text': a['text'], 'at': a['at'], 'matter': a['matter'], 'card': a['why']} for a in M.asks(since, 'show')],
-                           'ideas': M.ideas(state=None), 'asks': M.asks(since, 'ask') + [a for a in M.asks(0, 'say') if a['state'] == 'judged'], 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
+                           'shown': [{'show': a['id'], 'text': a['text'], 'at': a['at'], 'matter': a['matter'], 'card': a['why']} for a in M.asks(since, 'show', limit=1000)],
+                           'ideas': M.ideas(state=None), 'asks': M.asks(since, 'ask', limit=1000) + [a for a in M.asks(0, 'say') if a['state'] == 'judged'], 'work': M.asks(since, 'work', limit=1000),
+                           'unsaid': [a for a in M.asks(since, 'say', limit=1000) if a['state'] == 'dropped'], 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
                 elif u.path == '/api/product':  # (a matter's product: the page it is, and what was remarked on it)
                     out = M.product(q.get('id') or '')
                 elif u.path == '/api/team':  # (one team's job: its pieces, its log; or with a matter, the teams of it)
