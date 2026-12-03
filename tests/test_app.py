@@ -1925,6 +1925,47 @@ class Relay(unittest.TestCase):
         late.through_keep()
         self.assertEqual((late.throughs['http://127.0.0.1:8790']['servers'], late.web_way('http://127.0.0.1:8790/', 'http://127.0.0.1:7788')), ({}, {'relay': 'can'}))
 
+    def test_a_page_that_lets_the_deck_show_it_lets_this_deck_by_whichever_address_a_browser_has_for_it(self):
+        S._tailnet['name'], S._tailnet['ips'] = self.HOST, ['100.64.0.9']
+        self.addCleanup(S._tailnet.pop, 'name', None)
+        owns = S.deck_origins(7788, 7443)
+        self.assertEqual(owns, ['http://127.0.0.1:7788', 'http://localhost:7788', f'http://{self.HOST}:7788', 'http://box:7788', 'http://100.64.0.9:7788', f'https://{self.HOST}:7443'])
+        now, page = f'https://{self.HOST}:7443', 'http://127.0.0.1:22090'
+        passed = lambda v: S.frame_passed(v, owns, page, now)
+        # (it names the deck by an address of the deck's own, and not by the one this browser has: that one is added. Nothing else of what it says is touched)
+        mine = 'frame-ancestors http://127.0.0.1:7788 http://localhost:7788'
+        self.assertEqual((passed(mine), passed(f"default-src 'self'; {mine}; img-src *"), passed(f"script-src 'none', {mine} ;report-uri /r")),
+                         (f'{mine} {now}', f"default-src 'self'; {mine} {now}; img-src *", f"script-src 'none', {mine} {now};report-uri /r"))
+        # (it lets this browser's address in already, lets nobody in, only itself, or somebody who is not the deck: as it says)
+        for v in (f'frame-ancestors {now}', 'frame-ancestors *', "frame-ancestors 'none'", "frame-ancestors 'self'", 'frame-ancestors https://other.example http://127.0.0.1:9999', "default-src 'self'", 'frame-ancestors', '',
+                  f"frame-ancestors 'none', {mine}".split(',')[0]):
+            self.assertEqual(passed(v), v, v)
+        self.assertEqual(passed(f"frame-ancestors 'none', {mine}"), f"frame-ancestors 'none', {mine} {now}")  # (two policies: each is its own, and the one that lets nobody in still does)
+        self.assertEqual(S.frame_passed(mine, owns, page, 'https://evil.example'), f'{mine} https://evil.example')  # (NOW is the deck's own word for itself, never what a browser says: see deck_now)
+        # (the probe says both: whether it lets the address asked from in, and, for a page the deck may pass on, whether it lets the deck in by any of its addresses)
+        port, got, go = self.page()
+        q = lambda v: urllib.parse.quote(v, safe='')
+        url = lambda v: f'http://127.0.0.1:{port}/framed/{q(v)}'
+        self.assertEqual([(lambda r: (r['ok'], r.get('why'), r.get('own')))(S.web_probe(url(v), o, owns=w)) for v, o, w in ((mine, now, owns), (mine, 'http://127.0.0.1:7788', owns), (mine, now, ()), ("frame-ancestors 'none'", now, owns),
+                                                                                                                         ('frame-ancestors https://other.example', now, owns), (f'frame-ancestors {now}', now, owns))],
+                         [(False, 'framing', True), (True, '', None), (False, 'framing', None), (False, 'framing', None), (False, 'framing', None), (True, '', None)])
+        # (… and what is passed on says it in the address the browser has for the deck: by https through tailscale serve, by plain http to a name of the machine; with what else the page says left as it is)
+        t = self.through(('http', '127.0.0.1', port), deck=(7788, 7443))
+        via = {'Cookie': 'deck=good', 'X-Forwarded-For': '100.64.0.7', 'X-Forwarded-Host': f'{self.HOST}:22090', 'X-Forwarded-Proto': 'https', 'Tailscale-User-Login': 'me@example.invalid'}
+        def csp(path, headers, host):
+            c = http.client.HTTPConnection('127.0.0.1', t, timeout=5)
+            c.request('GET', path, headers={'Host': host, **headers})
+            r = c.getresponse()
+            r.read()
+            c.close()
+            return r.msg.get_all('Content-Security-Policy'), r.getheader('X-Frame-Options')
+        self.assertEqual(csp(f'/framed/{q(mine)}', via, f'{self.HOST}:22090'), ([f'{mine} {now}', "default-src 'self'"], 'DENY'))
+        self.assertEqual(csp(f'/framed/{q(mine)}', {'Cookie': 'deck=good'}, f'127.0.0.1:{t}')[0], [mine, "default-src 'self'"])  # (asked by the address it names already)
+        self.assertEqual(csp(f'/framed/{q(mine)}', {'Cookie': 'deck=good'}, f'localhost:{t}')[0], [mine, "default-src 'self'"])
+        only = 'frame-ancestors http://127.0.0.1:7788'
+        self.assertEqual(csp(f'/framed/{q(only)}', {'Cookie': 'deck=good'}, f'localhost:{t}')[0], [f'{only} http://localhost:7788', "default-src 'self'"])
+        self.assertEqual(csp(f"/framed/{q('frame-ancestors https://other.example')}", via, f'{self.HOST}:22090')[0], ['frame-ancestors https://other.example', "default-src 'self'"])  # (it does not let the deck in: it is not made to)
+
     def test_what_is_under_way_ends_with_the_passing_on(self):
         port, got, go = self.page()
         self.addCleanup(go.set)
@@ -2018,6 +2059,8 @@ class Relay(unittest.TestCase):
                     c.sendall(b'HTTP/1.1 302 Found\nSet-Cookie: deck=lf; Path=/\nSet-Cookie: =deck=nameless\nSet-Cookie: Deck; Path=/\nSet-Cookie: app=2\nLocation: http://127.0.0.1:%d/lf2\nContent-Length: 0\n\n' % port)
                 elif path == '/trunc':
                     c.sendall(b'HTTP/1.1 200 OK\r\nSet-Cookie: deck=cut; Path=/\r\n')
+                elif path.startswith('/framed'):
+                    say('200 OK', [f'Content-Security-Policy: {urllib.parse.unquote(path[8:])}', "Content-Security-Policy: default-src 'self'", 'X-Frame-Options: DENY', 'Content-Length: 2'], b'ok')
                 elif path == '/silent':
                     go.wait(5)
                 elif path == '/ws':
@@ -3068,6 +3111,7 @@ let LANG = 'en', desk = true, bar = '';
 const tt = (zh, en) => en, DK = { prod: {}, web: {} }, toast = t => toasts.push(t), dkPush = k => { pushed.push(k); onDesk.add(k); }, dkLoadProd = (id, force) => loads.push([id, force]), dkSurfHas = k => onDesk.has(k);
 const dkSurfOn = () => desk, dkMatter = id => (id === 'm-1' ? { id, title: 'App' } : null), dkProdBar = () => bar, dkWebState = url => DK.web[url] || (DK.web[url] = { v: null }), dkWebProbe = url => probes.push(url);
 const dkFar = () => false, dkWebSrc = url => url, dkRelayHtml = () => '', dkWebOut = url => url;
+const DI = new Proxy({}, { get: (_, k) => `<svg data-i="${String(k)}"></svg>` });
 """ + part + r"""
 // ---- which page of a matter is in view
 const c = dkProdState('m-1');
@@ -3140,6 +3184,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 let LANG = 'en', location = { hostname: 'box.example-net.ts.net', origin: 'https://box.example-net.ts.net:7443', protocol: 'https:' };
 let answer = {}, act = () => ({ ok: true });
 const tt = (zh, en) => en, DK = {}, document = { hidden: false }, dkOn = () => false, render = () => {};
+const DI = new Proxy({}, { get: (_, k) => `<svg data-i="${String(k)}"></svg>` });
 const store = { get: (k, d) => (k in kept ? JSON.parse(kept[k]) : d), set: (k, v) => { kept[k] = JSON.stringify(v); } };
 const dkGet = async u => { asked.push(decodeURIComponent(u)); return answer; }, dkAct = async b => { acts.push(b); return act(b); };
 """ + part + r"""
@@ -3178,6 +3223,18 @@ dkWebState(third).v = { ok: false, why: 'down', through: 'https://box.example-ne
 out.odd = ['http://box.example-net.ts.net:8790/', 'javascript:alert(1)', 'https://x.example/"><img>', 'https://other.invalid:8790/', 'https://box.example-net.ts.net:7443/app', 'https://box.example-net.ts.net.evil.example:8790/', 7, null, ''].map(t => { dkWebState(third).v = { ok: true, through: t }; return dkWebSrc(third); });
 dkWebState(local).v = { ok: true, through, mine: true };
 asked.length = 0; out.ask = [draw(local, '', '', '<p>asks first</p>'), asked.length];                                           // (one that waits for the person's word: nothing loaded or asked)
+// ---- a page made for this deck says who may show it inside by the deck's address as it knows it: by the deck's passing on, that is this deck
+const fp = 'http://127.0.0.1:22090/';
+dkWebState(fp).v = { ok: false, why: 'framing', own: true, through: 'https://box.example-net.ts.net:22090/', mine: true };
+out.own = [dkWebOk(fp), draw(fp)[0], /does not let itself be shown/.test(body.innerHTML)];
+dkWebState(fp).v = { ok: false, why: 'framing', through: 'https://box.example-net.ts.net:22090/', mine: true }; out.notOwn = [dkWebOk(fp), draw(fp)[0], /does not let itself be shown/.test(body.innerHTML)];
+dkWebState(fp).v = { ok: false, why: 'framing', own: true, relay: 'no' }; out.ownNoWay = dkWebOk(fp);
+// ---- the bar: the address, and what can be done as buttons that say what they are to one who points at them or cannot see them
+dkWebState(fp).v = { ok: true, through: 'https://box.example-net.ts.net:22090/', mine: true };
+draw(fp, '<a class="dk-ib" title="more">m</a>', '<div class="dk-pgs">tabs</div>');
+const bar = /<div class="u">([\s\S]*?)<\/div>\s*<iframe/.exec(body.innerHTML)[1];
+out.bar = [bar.indexOf('dk-pgs') < bar.indexOf('class="a"') && bar.indexOf('class="a"') < bar.indexOf('class="acts"'), (bar.match(/<(?:button|a)[^>]*>/g) || []).map(t => [/title="([^"]*)"/.exec(t)[1], (/aria-label="([^"]*)"/.exec(t) || [])[1] || '']),
+           (bar.match(/data-i="[a-z]+"/g) || []), /class="thru"/.test(bar), />passed on by Sturnus</.test(bar)];
 // ---- an address that is no page of the deck's machine: as it was
 dkWebState('https://docs.example/').v = { ok: true }; out.plain = [dkWebSrc('https://docs.example/'), dkProdBar('https://docs.example/'), draw('https://docs.example/')];
 out.mixed = [/itself cannot be shown/.test(dkProdBar('https://box.example-net.ts.net:7443/#/desk')), /not a whole address/.test(dkProdBar('nonsense'))];
@@ -3225,8 +3282,72 @@ console.log(JSON.stringify(out));
         self.assertEqual(out['lan'], [['http://192.168.1.5:3000/app'], 'https://box.example-net.ts.net:3000/app', ['https://box.example-net.ts.net:3000/app', False, True, 'https://box.example-net.ts.net:3000/app']])
         self.assertEqual(out['web'], [0, '', True, ['', False, False, 'http://old.example/'], 'http://old.example/', ''])
         self.assertEqual((out['cert0'], out['cert'], out['certNo'], out['certWeb']), (False, [True, ['https://10.0.0.5:8443/'], 'https://box.example-net.ts.net:8443/'], True, [False, True, False]))
+        self.assertEqual((out['own'], out['notOwn'], out['ownNoWay']), ([True, 'https://box.example-net.ts.net:22090/', False], [False, '', True], False))
+        self.assertEqual(out['bar'], [True, [['Stop passing it on', 'Stop passing it on'], ['Reload', 'Reload'], ['Open in a new window', 'Open in a new window'], ['more', '']], ['data-i="way"', 'data-i="x"', 'data-i="again"', 'data-i="win"'], True, True])
         self.assertEqual((out['http'], out['httpOdd'], out['httpLan']), ([True, 'http://box:28790/console?x=1', '', ['http://box:28790/console?x=1', False, True, 'http://box:28790/console?x=1']], [''] * 6, [False, False]))
         self.assertEqual(out['home'], [False, local, '', '', [local, False, False, local], 0])
+
+    def test_the_murmuration_behind_the_desk_runs_only_while_it_is_seen_and_answers_to_what_goes_on(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        part = desk[desk.index('// ---------- the flock: a murmuration behind the desk'):desk.index('// (while a step is looking through the record, a bird comes down')]
+        js = r"""
+const out = {}, frames = [];
+let now = 1000, onDesk = true, still = false, kept = true;
+const performance = { now: () => now }, requestAnimationFrame = f => { frames.push(f); return frames.length; };
+const calls = { clear: 0, fill: 0, image: 0, stroke: 0, arc: 0 };
+const ctx = () => ({ setTransform() {}, clearRect() { calls.clear++; }, beginPath() {}, rect() {}, fill() { calls.fill++; }, moveTo() {}, lineTo() {}, stroke() { calls.stroke++; }, arc() { calls.arc++; }, drawImage() { calls.image++; },
+  createRadialGradient: () => ({ addColorStop() {} }), fillRect() {}, set globalAlpha(v) { if (!(v >= 0 && v <= 1)) throw new Error('alpha ' + v); } });
+const canvas = (w, h, g) => ({ clientWidth: w, clientHeight: h, width: 0, height: 0, hidden: false, isConnected: true, getContext: () => g, getBoundingClientRect: () => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h }) });
+let cv = canvas(1500, 900, ctx()), top = canvas(1500, 900, ctx());
+const els = { '#dkFlock': cv, '#dkFlockTop': top, '#dkLine': { getBoundingClientRect: () => ({ left: 400, top: 860, width: 700, height: 50 }) } };
+const $ = s => els[s] || null, window = { devicePixelRatio: 2 }, store = { get: (k, d) => (k === 'deck.flock' ? kept : d) }, dkStill = () => still, dkSurfOn = () => onDesk;
+const getComputedStyle = () => ({ color: 'rgb(20, 20, 30)', getPropertyValue: () => ' #3d68c8' });
+const document = { hidden: false, querySelector: s => (s === '.dk-sky' ? { getBoundingClientRect: () => ({ top: 10, bottom: 108, height: 98 }) } : s === '#dkTop h1' ? { getBoundingClientRect: () => ({ left: 20, top: 60, right: 460, width: 440, height: 30 }) } : null),
+  createElement: () => canvas(40, 40, ctx()) };
+""" + part + r"""
+const run = n => { for (let i = 0; i < n; i++) { const f = frames.shift(); if (!f) return i; now += 16; f(); } return n; };
+const sane = () => FL.P.every(o => Number.isFinite(o.x) && Number.isFinite(o.y) && Number.isFinite(o.vx) && Number.isFinite(o.vy)) && FL.D.every(o => Number.isFinite(o.x) && Number.isFinite(o.y));
+dkFlockStart(); dkFlockStart();
+out.started = [frames.length, cv.hidden, top.hidden];                                    // (begun once, however often it is asked for)
+run(400);
+out.idle = [FL.P.length > 800 && FL.P.length <= 2700, cv.width, sane(), frames.length, calls.fill > 0, calls.image > 0, Math.round(FL.sky), !!FL.calm];
+const idle = FL.P.length, spreadIdle = Math.max(...FL.P.map(o => o.y)) - Math.min(...FL.P.map(o => o.y));
+// (the more goes on, the more of them, and the closer)
+FL.energy = 6; run(900);
+out.busy = [FL.P.length > idle, sane()];
+// (within the desk: none has flown off)
+out.kept = FL.P.filter(o => o.x < -400 || o.x > 1900 || o.y < -400 || o.y > 1300).length;
+// (let go at the line: a few rise above the cards and are of the cloud soon; come down to a step: there, a ring, and gone)
+const before = FL.P.length;
+dkFlockRelease(); out.released = [FL.D.length, FL.D.every(o => o.vy < 0)];
+run(260); out.joined = [FL.D.length, sane()];
+const step = { isConnected: true, getBoundingClientRect: () => ({ left: 700, top: 500, width: 10, height: 10 }) };
+for (let i = 0; i < 40; i++) dkFlockDive(step);
+out.diving = [FL.D.length, FL.D.every(o => o.to && o.to.x === 705 && o.to.y === 505)];
+run(8); out.rings0 = calls.arc > 0;
+run(500); out.landed = [FL.D.length, FL.rings.length, sane()];
+dkFlockDive({ isConnected: false, getBoundingClientRect: () => ({}) }); dkFlockDive(null); out.noStep = FL.D.length;
+// (not seen: nothing is drawn; not on the desk, switched off, or one who asked for less motion: it stops, and starts again when asked)
+calls.clear = 0; document.hidden = true; run(30); out.hidden = [calls.clear, frames.length]; document.hidden = false;
+onDesk = false; run(3); out.off = [frames.length, FL.cv]; onDesk = true;
+dkFlockStart(); out.again = frames.length; run(5);
+kept = false; dkFlockStart(); out.switchedOff = [cv.hidden, top.hidden]; run(3); out.stopped = frames.length; kept = true;
+still = true; dkFlockStart(); out.less = cv.hidden; still = false;
+// (a browser that gives no surface to draw on; one with no second sheet: no error, and no frames asked for without end)
+frames.length = 0; FL.cv = null; FL.raf = 0;
+els['#dkFlock'] = canvas(800, 600, null); dkFlockStart(); out.noSurface = [frames.length, els['#dkFlock'].hidden];
+els['#dkFlock'] = canvas(800, 600, ctx()); delete els['#dkFlockTop']; dkFlockStart(); run(120); dkFlockRelease(); run(200); out.oneSheet = [FL.P.length > 0, FL.D.length, sane()];
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        out = json.loads(r.stdout)
+        self.assertEqual((out['started'], out['idle']), ([1, False, False], [True, 3000, True, 1, True, True, 108, True]))  # (the sheet at the screen's own fineness, no finer than twice; the open sky measured down to where the cards begin)
+        self.assertEqual((out['busy'], out['kept']), ([True, True], 0))
+        self.assertEqual((out['released'], out['joined'], out['diving'], out['rings0'], out['landed'], out['noStep']), ([7, True], [0, True], [25, True], True, [0, 0, True], 0))
+        self.assertEqual((out['hidden'], out['off'], out['again'], out['switchedOff'], out['stopped'], out['less']), ([0, 1], [0, None], 1, [True, True], 0, True))
+        self.assertEqual((out['noSurface'], out['oneSheet']), ([0, True], [True, 0, True]))
 
     def test_the_desk_s_piles_and_the_line_drawn_for_each_thing_said(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:

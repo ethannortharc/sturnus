@@ -1491,7 +1491,35 @@ def frame_ok(headers, origin, target):
     return 'deny' not in xfo and ('sameorigin' not in xfo or origin == target)
 
 
-def web_ask(url, origin, conns, verify=True):
+def frame_passed(value, owns, target, now):
+    """A Content-Security-Policy as a page gives it, for a browser that gets the page by the deck's passing on. A page
+    says who may show it inside by address (`frame-ancestors`), and one made for this deck names the deck by the
+    addresses it knows it by; the browser elsewhere has the deck by another. Where a policy lets the deck in by an
+    address of the deck's own (OWNS) and not by the one this browser has for it (NOW), that one is added: the deck is
+    the same deck by whichever of its addresses. A page that does not let the deck in at all is not made to. TARGET:
+    the page's own origin."""
+    out = []
+    for policy in str(value).split(','):
+        ds = policy.split(';')
+        for i, d in enumerate(ds):
+            t = d.split()
+            if t and t[0].lower() == 'frame-ancestors':
+                if not any(frame_source_ok(x, now, target) for x in t[1:]) and any(frame_source_ok(x, o, target) for x in t[1:] for o in owns):
+                    ds[i] = d.rstrip() + ' ' + now
+                break  # (the first of its name in a policy is the one that counts)
+        out.append(';'.join(ds))
+    return ','.join(out)
+
+
+def deck_origins(port, https_port):
+    """The addresses a browser may have this deck by: this machine's own, and, on the tailnet, its name and addresses
+    by plain http, and its name by https."""
+    name = str(_tailnet.get('name') or '').rstrip('.').lower()
+    hosts = ['127.0.0.1', 'localhost'] + [h for h in (name, name.split('.')[0]) if h] + [ip for ip in _tailnet.get('ips') or [] if '.' in ip]
+    return [f'http://{h}:{port}' for h in dict.fromkeys(hosts)] + ([f'https://{name}:{https_port}'] + ([f'https://{name}'] if https_port == 443 else []) if name else [])
+
+
+def web_ask(url, origin, conns, verify=True, owns=()):
     """The page at an address, asked for as a browser would ask for it, and no more of it read than its headers. A
     reply that sends on elsewhere is followed by hand, a few times, and only to http and https."""
     for _ in range(4):
@@ -1521,11 +1549,12 @@ def web_ask(url, origin, conns, verify=True):
             continue
         here = f'{u.scheme}://{u.netloc}'
         ok = frame_ok(h, origin, here)
-        return {'ok': ok, 'why': '' if ok else 'framing', 'status': status}
+        # (OWNS: it lets the deck in by another of the deck's addresses than the one asked from: so it does, for a browser that gets it by the deck's passing on)
+        return {'ok': ok, 'why': '' if ok else 'framing', 'status': status, **({'own': True} if not ok and any(frame_ok(h, o, here) for o in owns) else {})}
     return {'ok': False, 'why': 'down', 'msg': 'redirects'}  # (sent on and on: no page is come to)
 
 
-def web_probe(url, origin='', verify=True):
+def web_probe(url, origin='', verify=True, owns=()):
     """Whether a web page can be shown inside this deck's page: it answers, and it does not refuse to be framed by a
     page of the deck's origin. It is asked for once (and where it sends on, there, a few times), its headers are read
     and nothing of its body, and nothing of it is handed on but this. All of it takes five seconds at most: one that
@@ -1537,7 +1566,7 @@ def web_probe(url, origin='', verify=True):
 
     def work():
         try:
-            out.update(web_ask(url, origin if isinstance(origin, str) else '', conns, verify))
+            out.update(web_ask(url, origin if isinstance(origin, str) else '', conns, verify, owns))
         except ssl.SSLCertVerificationError:  # (it answers, with a certificate a browser does not take)
             out.update({'ok': False, 'why': 'cert'})
         except Exception as e:
@@ -4798,7 +4827,7 @@ class Deck:
                     if someone_at(ip, t['q']):  # (another program's by now: not taken from under it)
                         continue
                     try:
-                        srv = ThroughServer((ip, t['q']), type('ThroughTo', (Through,), {'to': t['to'], 'slots': t['slots'], 'live': t['live'], 'used': t}))
+                        srv = ThroughServer((ip, t['q']), type('ThroughTo', (Through,), {'to': t['to'], 'slots': t['slots'], 'live': t['live'], 'used': t, 'deck': (int(self.cfg.get('port') or 0), int(self.cfg.get('https_port', 7443)))}))
                     except OSError:
                         continue
                     t['servers'][ip] = srv
@@ -7540,9 +7569,11 @@ class Handler(BaseHTTPRequestHandler):
                 elif u.path == '/api/ask':
                     out = M.ask(q.get('id') or '')
                 elif u.path == '/api/web':  # (a page the person wants shown inside: whether it is there, and lets itself be shown inside another page)
-                    out, way = web_probe(q.get('url') or '', q.get('from') or ''), DECK.web_way(q.get('url') or '', q.get('from') or '')
+                    way = DECK.web_way(q.get('url') or '', q.get('from') or '')
+                    owns = deck_origins(int(DECK.cfg.get('port') or 0), int(DECK.cfg.get('https_port', 7443))) if way else ()  # (a page the deck may pass on: also whether it lets the deck in by any address of the deck's)
+                    out = web_probe(q.get('url') or '', q.get('from') or '', owns=owns)
                     if out.get('why') == 'cert' and way:  # (a page of here with a certificate of its own making: the deck can pass it on, and says whether it answers and lets itself be shown)
-                        out = {**web_probe(q.get('url') or '', q.get('from') or '', verify=False), 'cert': 'own'}
+                        out = {**web_probe(q.get('url') or '', q.get('from') or '', verify=False, owns=owns), 'cert': 'own'}
                     out = {**out, **way}
                 elif u.path == '/api/model':
                     out = M.model(tasks)
@@ -7819,6 +7850,7 @@ class Through(Handler):
     to = ('http', '127.0.0.1', 0)
     slots = threading.BoundedSemaphore(THROUGH_AT_ONCE)
     live, used = None, None  # (what is under way by this page's passing on, to be ended with it; and the note of the page, where its last use is written)
+    deck = (0, 7443)         # (the deck's own port, and the one its https is on: by them the deck's own addresses are known)
     timeout = 15  # (seconds a connection may say nothing while its request is said)
 
     def refuse(self, code, text):
@@ -7831,6 +7863,13 @@ class Through(Handler):
         BaseHTTPRequestHandler.end_headers(self)
         if self.command != 'HEAD':
             self.wfile.write(data)
+
+    def deck_now(self):
+        """The deck's own address as the browser that asks has it: the name it asked by, on the deck's port (by https,
+        through tailscale serve, the port that stands on)."""
+        host = urllib.parse.urlsplit('//' + (self.headers.get('X-Forwarded-Host') or self.headers.get('Host') or '')).hostname or ''
+        host = f'[{host}]' if ':' in host else host.lower()
+        return f'https://{host}:{self.deck[1]}' if getattr(self, 'https', False) else f'http://{host}:{self.deck[0]}'
 
     def pass_on(self):
         self.close_connection = True
@@ -7941,6 +7980,8 @@ class Through(Handler):
                         continue
                     if low == 'location' and own.match(v):
                         line = f'{k}: {own.sub("", v, 1) or "/"}'
+                    if low == 'content-security-policy' and 'frame-ancestors' in v.lower():  # (who may show it inside: the deck, by the address this browser has for it, where the page lets the deck in by another)
+                        line = f'{k}: {frame_passed(v, deck_origins(*self.deck), f"{scheme}://{at}", self.deck_now())}'
                     out.append(line)
                 if not tunnel and not before:
                     out.append('Connection: close')

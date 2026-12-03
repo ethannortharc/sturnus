@@ -38,6 +38,9 @@ const DI = {
   out: '<svg viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M8 5H5.5A1.5 1.5 0 0 0 4 6.5v8A1.5 1.5 0 0 0 5.5 16h8a1.5 1.5 0 0 0 1.5-1.5V12"/></svg>',
   pin: '<svg viewBox="0 0 20 20"><path d="M7.5 3.5h5l-.6 4.2 2.6 2.8H5.500l2.600-2.800zM10 10.500v6"/></svg>',
   split: '<svg viewBox="0 0 20 20"><rect x="3.5" y="5.5" width="8" height="10" rx="1.8"/><path d="M8.5 5.5V5A1.5 1.5 0 0 1 10 3.5h5A1.5 1.5 0 0 1 16.500 5v7a1.5 1.5 0 0 1-1.5 1.5h-.5"/></svg>',
+  again: '<svg viewBox="0 0 20 20"><path d="M15.5 10a5.5 5.5 0 1 1-1.700-3.970M15.500 4v3.200h-3.200"/></svg>',
+  win: '<svg viewBox="0 0 20 20"><rect x="3.5" y="4.5" width="13" height="11" rx="2"/><path d="M3.5 8h13M6 6.300h.01M8 6.300h.01"/></svg>',
+  way: '<svg viewBox="0 0 20 20"><path d="M3.5 7.500h10M11 5l2.500 2.500L11 10M16.500 12.500h-10M9 10l-2.500 2.500L9 15"/></svg>',
 };
 // (the pages of this frame. On a phone they are the same, in one column; only the reports keep the phone's own page)
 const DKP = ['desk', 'matter', 'said', 'answer', 'mem', 'sync', 'team', 'model', 'product'];
@@ -196,7 +199,7 @@ function dkDrawLive() {
   const items = dkLiveItems(), next = dkNextByClock();
   FL.energy = items.filter(x => x.k !== 'sent').length;
   if (items.length <= 4) DK.monAll = false;
-  draw('dk-live', [items.map(x => [x.key, x.label, x.title, x.line, x.st]), next && [next.at, next.name], !!DK.monAll, LANG], () => { el.innerHTML = dkLiveHtml(items, next); el.hidden = !items.length && !next; FL.home = null; });  // (the free sky is measured anew: the flock keeps off what is written there)
+  draw('dk-live', [items.map(x => [x.key, x.label, x.title, x.line, x.st]), next && [next.at, next.name], !!DK.monAll, LANG], () => { el.innerHTML = dkLiveHtml(items, next); el.hidden = !items.length && !next; });
 }
 // (time that runs is seen to run: once a second, without drawing anything else again)
 setInterval(() => {
@@ -525,7 +528,7 @@ const DKW = matchMedia('(min-width: 1040px)');
 const dkWide = () => !phone() && DKW.matches;
 DKW.addEventListener('change', () => { if (S && route.name === 'desk') { build(); render(); } });  // (the desk in a wide window is another page than the column of a narrow one)
 function dkBuildDesk() {
-  if (dkWide()) return void ($('#view').innerHTML = dkFrame(`<div class="dk-cmd"><canvas class="dk-flock" id="dkFlock" aria-hidden="true"></canvas>
+  if (dkWide()) return void ($('#view').innerHTML = dkFrame(`<div class="dk-cmd"><canvas class="dk-flock" id="dkFlock" aria-hidden="true"></canvas><canvas class="dk-flock top" id="dkFlockTop" aria-hidden="true"></canvas>
     <header class="dk-sky"><div class="dk-says" id="dkTop" aria-label="Bot"></div><div class="dk-liveband" id="dkLive" hidden></div></header>
     <div class="dk-surf" id="dkSurf" aria-label="${tt('台面', 'The desk')}"></div><nav class="dk-dock" id="dkDock" aria-label="${tt('可以调出来的', 'What can be called up')}"></nav></div>`));
   $('#view').innerHTML = dkFrame(`<div class="dk-bot"><div class="dk-liveband" id="dkLive" hidden></div><div class="dk-botc"><div class="dk-botl" id="dkBot"><header class="dk-says" id="dkHero" aria-label="Bot"></header>
@@ -726,54 +729,86 @@ async function dkNextDo(el) {
   dkAskLoad(id, true); render();
 }
 
-// ---------- the flock: starlings over the desk ----------
-// Sturnus is the starling, and starlings fly as one. Over the desk a small flock keeps to the sky above the piles: slow
-// and loose while nothing goes on, quicker and closer the more sessions are at work. What is said at the line is let go
-// as a few birds that join it; while the bot looks through the record for words, birds come down, one after another, to
-// the step that is looking. It is drawn on one canvas that takes no click, in the ink of the page, and not at all for
-// one who asked their machine for less motion or switched it off (Settings → Display).
-const FL = { cv: null, cx: null, w: 0, h: 0, birds: [], home: null, raf: 0, f: 0, energy: 0, ink: '#000', extra: 0 };
+// ---------- the flock: a murmuration behind the desk ----------
+// Sturnus is the starling, and starlings fly as one: thousands that turn together, a cloud that folds, thins and
+// darkens as a wave runs through it. That is drawn behind the desk: not birds one by one but the cloud they make, some
+// hundreds of specks in the page's own ink, each faint, dark where they are many. It moves behind the cards (they
+// cover it, which is what gives the desk its depth) and shows in the sky above them and in the gaps between. A few
+// clouds wander on slow paths of their own, meet, pass birds to one another and part; a wave runs along each.
+// It answers to what goes on: slow and loose while nothing does, quicker, closer and more the more sessions are at
+// work. What is said at the line is let go as a few birds that rise and join it; while the bot looks through the
+// record for words, birds come down, one after another, to the step that is looking, and a ring opens where each
+// lands. Those few are drawn above the cards, in the colour of work under way. No click is taken; nothing is drawn
+// for one who asked their machine for less motion or switched it off (Settings → Display).
+const FL = { cv: null, cx: null, top: null, tx: null, w: 0, h: 0, P: [], L: [], D: [], rings: [], calm: null, sky: 120, soft: null, raf: 0, f: 0, energy: 0, ink: '#000', go: '#36c', extra: 0, fit: 1, slow: 0, last: 0, dirty: false };
 const dkFlockOn = () => !dkStill() && store.get('deck.flock', true);
 function dkFlockStart() {
-  const cv = $('#dkFlock');
-  if (!cv || !dkFlockOn()) { if (cv) cv.hidden = true; return; }
-  cv.hidden = false;
-  if (FL.cv !== cv) { FL.cv = cv; FL.cx = cv.getContext('2d'); FL.birds = []; FL.home = null; FL.w = 0; }
-  if (!FL.cx) { FL.cv = null; cv.hidden = true; return; }  // (a browser that gives no surface to draw on: no flock)
+  const cv = $('#dkFlock'), top = $('#dkFlockTop');
+  if (!cv || !dkFlockOn()) { if (cv) cv.hidden = true; if (top) top.hidden = true; return; }
+  cv.hidden = false; if (top) top.hidden = false;
+  if (FL.cv !== cv) { FL.cv = cv; FL.cx = cv.getContext('2d'); FL.top = top || null; FL.tx = top ? top.getContext('2d') : null; FL.P = []; FL.D = []; FL.rings = []; FL.L = []; FL.w = 0; }
+  if (!FL.cx) { FL.cv = null; cv.hidden = true; if (top) top.hidden = true; return; }  // (a browser that gives no surface to draw on: no flock)
   if (!FL.raf) FL.raf = requestAnimationFrame(dkFlockTick);
 }
 function dkFlockFit() {
-  const cv = FL.cv, dpr = Math.min(2, window.devicePixelRatio || 1);
-  FL.w = cv.clientWidth; FL.h = cv.clientHeight;
-  cv.width = Math.round(FL.w * dpr); cv.height = Math.round(FL.h * dpr);
-  FL.cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  FL.ink = getComputedStyle(cv).color;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  FL.w = FL.cv.clientWidth; FL.h = FL.cv.clientHeight;
+  for (const [c, g] of [[FL.cv, FL.cx], [FL.top, FL.tx]]) if (c && g) { c.width = Math.round(FL.w * dpr); c.height = Math.round(FL.h * dpr); g.setTransform(dpr, 0, 0, dpr, 0, 0); }
+  dkFlockInk();
 }
-// (the part of the sky that is free: right of the sentence, left of what is going on)
-function dkFlockHome() {
-  const sky = document.querySelector('.dk-sky'), h1 = document.querySelector('#dkTop h1'), live = $('#dkLive');
-  if (!sky) return null;
-  const b = FL.cv.getBoundingClientRect(), k = sky.getBoundingClientRect();
-  let x0 = (h1 ? h1.getBoundingClientRect().right : k.left) + 48, x1 = live && !live.hidden && live.offsetWidth ? live.getBoundingClientRect().left - 28 : k.right - 16;
-  if (x1 - x0 < 240) { x0 = k.left + k.width * .34; x1 = k.right - 16; }
-  return { x0: x0 - b.left, x1: x1 - b.left, y0: k.top - b.top + 6, y1: k.bottom - b.top - 16 };
+function dkFlockInk() {
+  const st = getComputedStyle(FL.cv), was = FL.ink;
+  FL.ink = st.color; FL.go = st.getPropertyValue('--dk-go').trim() || FL.ink;
+  // (the soft mark of a speck: where many lie on one another the cloud is dark, as a real one is. Made once for the ink of the page)
+  if ((!FL.soft || was !== FL.ink) && typeof document.createElement === 'function') {
+    const c = document.createElement('canvas'), g = c.getContext && c.getContext('2d');
+    if (g) {
+      c.width = c.height = 40;
+      const grad = g.createRadialGradient(20, 20, 0, 20, 20, 20);
+      grad.addColorStop(0, FL.ink); grad.addColorStop(1, 'transparent');
+      g.globalAlpha = 1; g.fillStyle = grad; g.fillRect(0, 0, 40, 40);
+      g.globalCompositeOperation = 'destination-in';
+      const fade = g.createRadialGradient(20, 20, 0, 20, 20, 20);
+      fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(.5, 'rgba(0,0,0,.35)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = fade; g.fillRect(0, 0, 40, 40);
+      FL.soft = c;
+    }
+  }
+  const sky = document.querySelector('.dk-sky'), k = sky && sky.getBoundingClientRect();
+  FL.sky = k && k.height ? Math.max(70, k.bottom - FL.cv.getBoundingClientRect().top) : 120;  // (how deep the open sky is, above the cards)
+  // (what is written in the sky is read through the cloud: there it is drawn fainter)
+  const h1 = document.querySelector('#dkTop h1'), b = FL.cv.getBoundingClientRect(), r = h1 && h1.getBoundingClientRect();
+  FL.calm = r && r.width ? { x: r.left - b.left - 18, y: r.top - b.top - 26, w: r.width + 36, h: r.height + 40 } : null;
 }
-const dkFlockBird = (x, y, vx = 0, vy = 0) => ({ x, y, vx: vx || (Math.random() - .5) * .8, vy: vy || (Math.random() - .5) * .5, to: null, life: 0 });
-// (what was said is let go at the line: a few birds rise from it and join the flock)
+// (a cloud's centre: a slow path of its own over the whole desk, more of its time high in the sky than down among the cards)
+function dkFlockLead(l, t) {
+  const at = tt => {
+    const x = FL.w * (l.cx + l.rx * Math.sin(tt * l.a + l.p) * Math.cos(tt * l.b + l.q));
+    if (l.low) return [x, FL.h * (.62 + .26 * Math.sin(tt * l.c + l.r))];
+    const dip = Math.max(0, Math.sin(tt * l.c * .37 + l.r) - .82) / .18;  // (now and then: down behind the cards, and up again)
+    return [x, FL.sky * (.5 + .3 * Math.sin(tt * l.c + l.r)) + dip * dip * FL.h * .5];
+  };
+  const [x, y] = at(t), [x2, y2] = at(t + 400), d = Math.hypot(x2 - x, y2 - y) || 1;
+  l.x = x; l.y = y; l.hx = (x2 - x) / d; l.hy = (y2 - y) / d;
+}
+const dkFlockBird = (k, x, y, vx = 0, vy = 0) => { const a = Math.random() * 6.283, r = Math.pow(Math.random(), .78); return { k, x, y, vx, vy, u: Math.cos(a) * r, v: Math.sin(a) * r, s: Math.random(), far: Math.random() < .42, life: 0 }; };
+// (what was said is let go at the line: a few birds rise from it, above the cards, and join the cloud)
 function dkFlockRelease() {
   const line = $('#dkLine');
   if (!FL.cv || !FL.raf || !line) return;
   const b = FL.cv.getBoundingClientRect(), r = line.getBoundingClientRect();
-  for (let i = 0; i < 6; i++) FL.birds.push(dkFlockBird(r.left - b.left + r.width * (.25 + Math.random() * .5), r.top - b.top, (Math.random() - .5) * 2.4, -3.2 - Math.random() * 2.2));
-  FL.extra = Math.min(18, FL.extra + 6);
+  for (let i = 0; i < 7; i++) FL.D.push({ x: r.left - b.left + r.width * (.2 + Math.random() * .6), y: r.top - b.top, vx: (Math.random() - .5) * 2.6, vy: -3.4 - Math.random() * 2.4, to: null, trail: [], life: 0 });
+  FL.extra = Math.min(40, FL.extra + 10);
 }
-// (a bird comes down to a place on the page: the one nearest it that is not on its way already)
+// (a bird comes down to a place on the page: the one of the cloud nearest it)
 function dkFlockDive(el) {
-  if (!FL.cv || !FL.raf || !el || !el.isConnected) return;
+  if (!FL.cv || !FL.raf || !el || !el.isConnected || FL.D.length > 24) return;
   const b = FL.cv.getBoundingClientRect(), r = el.getBoundingClientRect(), to = { x: r.left - b.left + r.width / 2, y: r.top - b.top + r.height / 2 };
-  let best = null, d2 = Infinity;
-  for (const o of FL.birds) if (!o.to) { const d = (o.x - to.x) ** 2 + (o.y - to.y) ** 2; if (d < d2) { d2 = d; best = o; } }
-  if (best) best.to = to;
+  let best = -1, d2 = Infinity;
+  for (let i = 0; i < FL.P.length; i += 3) { const o = FL.P[i], d = (o.x - to.x) ** 2 + (o.y - to.y) ** 2; if (d < d2) { d2 = d; best = i; } }
+  if (best < 0) return;
+  const o = FL.P.splice(best, 1)[0];
+  FL.D.push({ x: o.x, y: o.y, vx: o.vx, vy: o.vy, to, trail: [], life: 0 });
 }
 function dkFlockTick() {
   FL.raf = 0;
@@ -782,54 +817,104 @@ function dkFlockTick() {
   FL.raf = requestAnimationFrame(dkFlockTick);
   FL.f++;
   if (document.hidden) return;
-  const diving = FL.birds.some(o => o.to || o.life < 60);
-  if (!diving && !FL.energy && FL.f % 2) return;  // (nothing going on: half the pace is enough for a slow flock)
+  const busy = Math.min(6, FL.energy), lively = busy || FL.D.length || FL.rings.length;
+  if (!lively && FL.f % 2) return;  // (nothing going on: half the pace is enough for a slow cloud)
   if (cv.clientWidth !== FL.w || cv.clientHeight !== FL.h) dkFlockFit();
-  if (!FL.home || FL.f % 45 === 0) { FL.home = dkFlockHome(); FL.ink = getComputedStyle(cv).color; }
-  const H = FL.home, B = FL.birds;
-  if (!H || !FL.w) return;
-  const busy = Math.min(6, FL.energy), want = Math.round(30 + 11 * busy + FL.extra), vmax = .5 + .24 * busy, t = performance.now();
-  if (FL.f % 240 === 0 && FL.extra) FL.extra--;
-  while (B.length < want) B.push(dkFlockBird(H.x0 + Math.random() * (H.x1 - H.x0), H.y0 + Math.random() * (H.y1 - H.y0)));
-  if (B.length > want && FL.f % 12 === 0) { const i = B.findIndex(o => !o.to && o.life > 120); if (i >= 0) B.splice(i, 1); }
-  // (the flock is drawn to a point that wanders through the free sky: that is what gives it its turning shapes)
-  const cx = (H.x0 + H.x1) / 2 + (H.x1 - H.x0) * .36 * Math.sin(t * .00021 + 1.3) * Math.cos(t * .00013), cy = (H.y0 + H.y1) / 2 + (H.y1 - H.y0) * .3 * Math.sin(t * .00037);
-  for (let i = 0; i < B.length; i++) {
-    const o = B[i];
+  if (FL.f % 60 === 1) dkFlockInk();
+  if (!FL.w || !FL.h) return;
+  const t = performance.now(), P = FL.P, D = FL.D, tight = busy / 6;
+  if (!FL.L.length) for (let i = 0; i < 3; i++) FL.L.push({ a: .000052 + i * .000021, b: .000029 + i * .000012, c: .00011 + i * .000037, p: i * 2.1 + Math.random(), q: i * 1.3 + Math.random(), r: i * 2.9 + Math.random() * 2, ph: i * 2,
+    cx: [.36, .66, .5][i], rx: [.3, .3, .44][i], low: i === 2 });
+  for (const l of FL.L) dkFlockLead(l, t * (1 + .5 * tight));
+  // (how many: by the room there is, and by how much goes on)
+  const want = Math.round(Math.max(900, Math.min(2600, FL.w * FL.h / 620)) * (.8 + .2 * tight) * FL.fit) + FL.extra * 3;
+  // (a machine that cannot keep up gets a thinner cloud, not a slower page)
+  if (FL.last) { FL.slow = FL.slow * .95 + (t - FL.last > 60 ? 1 : 0) * .05; if (FL.slow > .4 && FL.fit > .35) { FL.fit *= .85; FL.slow = 0; } }
+  FL.last = t;
+  if (FL.f % 300 === 0 && FL.extra) FL.extra--;
+  for (let i = 0; i < 30 && P.length < want; i++) { const k = Math.random() < .8 ? Math.floor(Math.random() * 2) : 2, l = FL.L[k]; P.push(dkFlockBird(k, l.x + (Math.random() - .5) * 260, l.y + (Math.random() - .5) * 90)); }
+  if (P.length > want + 12) P.splice(Math.floor(Math.random() * P.length), 6);
+  // (the cloud: each speck keeps a place of its own in its cloud, long along the way the cloud is going; the air it flies in
+  // turns slowly, which folds the cloud; and it is never still in its place)
+  const R = (112 - 26 * tight) * Math.min(1.3, Math.max(.7, FL.w / 1300)), pull = .0046 + .0036 * tight, flow = .1 + .14 * tight, turn = .0013 + .001 * tight, cs = Math.cos(turn), sn = Math.sin(turn);
+  for (let i = 0; i < P.length; i++) {
+    const o = P[i], l = FL.L[o.k];
     o.life++;
-    if (o.to) {  // (on its way down: straight, fast, gone when it is there)
-      const dx = o.to.x - o.x, dy = o.to.y - o.y, d = Math.hypot(dx, dy) || 1;
-      if (d < 9) { B.splice(i--, 1); continue; }
-      o.vx += (dx / d * 7.5 - o.vx) * .12; o.vy += (dy / d * 7.5 - o.vy) * .12;
-    } else {
-      let ax = 0, ay = 0, mx = 0, my = 0, n = 0, sx = 0, sy = 0;
-      for (let k = 0; k < B.length; k++) {
-        if (k === i || B[k].to) continue;
-        const p = B[k], dx = p.x - o.x, dy = p.y - o.y, d2 = dx * dx + dy * dy;
-        if (d2 > 3600) continue;
-        n++; ax += p.vx; ay += p.vy; mx += dx; my += dy;
-        if (d2 < 150) { sx -= dx; sy -= dy; }
-      }
-      if (n) { o.vx += (ax / n - o.vx) * .045 + mx / n * .0016 + sx * .028; o.vy += (ay / n - o.vy) * .045 + my / n * .0016 + sy * .028; }
-      o.vx += (cx - o.x) * .00042; o.vy += (cy - o.y) * .0011;
-      if (o.x < H.x0) o.vx += .05 + (H.x0 - o.x) * .014; else if (o.x > H.x1) o.vx -= .05 + (o.x - H.x1) * .014;
-      if (o.y < H.y0) o.vy += .07 + (H.y0 - o.y) * .012; else if (o.y > H.y1) o.vy -= .07 + (o.y - H.y1) * .012;
-      const v = Math.hypot(o.vx, o.vy) || 1, lim = o.life < 60 ? 6 : vmax, low = vmax * .45;  // (one just let go is still quick)
-      if (v > lim) { o.vx *= lim / v * .96 + .04; o.vy *= lim / v * .96 + .04; } else if (v < low) { o.vx *= low / v; o.vy *= low / v; }
+    const u = o.u * cs - o.v * sn, v = o.u * sn + o.v * cs;
+    o.u = u; o.v = v;
+    // (its place: far along the way the cloud goes, close across it, and the whole of it bending as a wave runs down its length)
+    const along = u * R * (l.low ? 2.1 : 2.9), across = v * R * (l.low ? .7 : .3) + Math.sin(u * 2.6 - t * .0011 + l.ph) * R * .22;
+    const tx = l.x + along * l.hx - across * l.hy, ty = l.y + along * l.hy + across * l.hx;
+    const a = Math.sin(o.x * .0061 + t * .00031) * 1.6 + Math.cos(o.y * .0074 - t * .00027) * 1.8 + Math.sin((o.x + o.y) * .0033 + t * .00019);
+    o.vx = (o.vx + (tx - o.x) * pull + Math.cos(a) * flow) * .93;
+    o.vy = (o.vy + (ty - o.y) * pull + Math.sin(a) * flow) * .93;
+    o.x += o.vx; o.y += o.vy;
+  }
+  // (clouds that meet pass birds to one another)
+  for (let n = Math.max(1, P.length >> 8); n > 0 && P.length; n--) {
+    const o = P[Math.floor(Math.random() * P.length)], k = Math.floor(Math.random() * FL.L.length), l = FL.L[k];
+    if (k !== o.k && (o.x - l.x) ** 2 + (o.y - l.y) ** 2 < R * R * 1.6) o.k = k;
+  }
+  // ---- the cloud is drawn: specks by how near they are and where the wave through their cloud stands, a few strokes for all of them
+  const g = FL.cx, calm = FL.calm, B = [[], [], [], [], [], [], [], []];
+  for (const o of P) {
+    const l = FL.L[o.k], wave = .5 + .5 * Math.sin(o.u * 3.4 - t * .0027 + l.ph + o.s * .9);
+    let lvl = Math.min(3, Math.floor(wave * 2.6 + o.s * 1.4));
+    if (o.life < 50) lvl = Math.min(lvl, Math.floor(o.life / 17));
+    if (calm && o.x > calm.x && o.x < calm.x + calm.w && o.y > calm.y && o.y < calm.y + calm.h) lvl = 0;
+    B[(o.far ? 0 : 4) + lvl].push(o);
+  }
+  g.clearRect(0, 0, FL.w, FL.h);
+  if (FL.soft) for (let b = 1; b < 8; b++) {  // (the body: soft, and dark only where many are, and where the wave stands high)
+    if (b === 4) continue;
+    g.globalAlpha = [0, .012, .02, .03, 0, .016, .027, .04][b];
+    for (let i = b % 3; i < B[b].length; i += 3) { const o = B[b][i]; g.drawImage(FL.soft, o.x - 20, o.y - 20); }
+  }
+  // (… and the birds: specks, each no more than a point, a few sizes of them, drawn a kind at a time)
+  g.fillStyle = FL.ink;
+  const alpha = [.07, .13, .2, .28, .12, .24, .36, .5];
+  for (let b = 0; b < 8; b++) {
+    if (!B[b].length) continue;
+    const size = b > 3 ? 1.55 : 1.05, half = size / 2;
+    g.globalAlpha = alpha[b] * (.85 + .15 * tight);
+    g.beginPath();
+    for (const o of B[b]) g.rect(o.x - half, o.y - half, size + Math.abs(o.vx) * .35, size + Math.abs(o.vy) * .35);
+    g.fill();
+  }
+  g.globalAlpha = 1;
+  // ---- the few that are on an errand, above the cards: let go at the line, or coming down to a step that is looking
+  const x = FL.tx;
+  if (!x) { for (const o of D.splice(0)) P.push(dkFlockBird(0, o.x, o.y, o.vx, o.vy)); return; }
+  for (let i = 0; i < D.length; i++) {
+    const o = D[i];
+    o.life++;
+    o.trail.push(o.x, o.y); if (o.trail.length > 18) o.trail.splice(0, 2);
+    if (o.to) {  // (on its way down: straight, quickening, gone when it is there, where a ring opens)
+      const dx = o.to.x - o.x, dy = o.to.y - o.y, d = Math.hypot(dx, dy) || 1, sp = Math.min(11, 3.5 + o.life * .22);
+      if (d < 10 || o.life > 400) { FL.rings.push({ x: o.to.x, y: o.to.y, n: 0 }); D.splice(i--, 1); continue; }
+      o.vx += (dx / d * sp - o.vx) * .14; o.vy += (dy / d * sp - o.vy) * .14;
+    } else {  // (let go: it rises, slows, and is one of the cloud once it is up in the sky)
+      const l = FL.L[i % 2];
+      o.vx += (l.x - o.x) * .0009; o.vy += (l.y - o.y) * .0011; o.vx *= .985; o.vy *= .985;
+      if (o.life > 46 && (o.y < FL.sky * 1.4 || o.life > 160)) { P.push(dkFlockBird(i % 2, o.x, o.y, o.vx, o.vy)); D.splice(i--, 1); continue; }
     }
     o.x += o.vx; o.y += o.vy;
   }
-  const g = FL.cx;
-  g.clearRect(0, 0, FL.w, FL.h);
-  g.strokeStyle = FL.ink; g.lineCap = 'round';
-  for (const o of B) {
-    const v = Math.hypot(o.vx, o.vy) || 1, len = o.to ? 9 : 3.2 + Math.min(2.4, v);
-    const off = !o.to && (o.x > H.x1 + 8 || o.x < H.x0 - 8 || o.y > H.y1 + 12);  // (one that is over what is written, on its way back, is hardly drawn)
-    g.globalAlpha = o.to ? .5 : Math.min(.42, o.life / 90 * .42) * (off ? .22 : 1);
-    g.lineWidth = o.to ? 1.5 : 1.35;
-    g.beginPath(); g.moveTo(o.x, o.y); g.lineTo(o.x - o.vx / v * len, o.y - o.vy / v * len); g.stroke();
+  if (!D.length && !FL.rings.length) { if (FL.dirty) { x.clearRect(0, 0, FL.w, FL.h); FL.dirty = false; } return; }  // (nothing on an errand: the sheet above the cards is clear, and is left alone)
+  x.clearRect(0, 0, FL.w, FL.h); FL.dirty = true;
+  x.strokeStyle = FL.go; x.fillStyle = FL.go; x.lineCap = 'round'; x.lineJoin = 'round';
+  for (const o of D) {
+    const n = o.trail.length;
+    for (let j = 2; j < n; j += 2) { x.globalAlpha = .5 * (j / n) * Math.min(1, o.life / 10); x.lineWidth = .6 + 1.3 * (j / n); x.beginPath(); x.moveTo(o.trail[j - 2], o.trail[j - 1]); x.lineTo(o.trail[j], o.trail[j + 1]); x.stroke(); }
+    x.globalAlpha = .85; x.beginPath(); x.arc(o.x, o.y, 1.5, 0, 6.283); x.fill();
   }
-  g.globalAlpha = 1;
+  for (let i = 0; i < FL.rings.length; i++) {
+    const r = FL.rings[i];
+    if (++r.n > 26) { FL.rings.splice(i--, 1); continue; }
+    const k = r.n / 26;
+    x.globalAlpha = .42 * (1 - k) * (1 - k); x.lineWidth = 1.2; x.beginPath(); x.arc(r.x, r.y, 3 + 15 * (1 - (1 - k) * (1 - k)), 0, 6.283); x.stroke();
+  }
+  x.globalAlpha = 1;
 }
 // (while a step is looking through the record, a bird comes down to it every little while)
 setInterval(() => { if (FL.raf && !document.hidden) for (const nd of document.querySelectorAll('#dkSurf .dk-sc:not([hidden]) .dk-trace li.seek .nd')) dkFlockDive(nd); }, 420);
@@ -862,17 +947,22 @@ async function dkRelay(url, on) {
 }
 // (ASK: this address is not to be loaded yet, with the words and the buttons that say why: nothing is asked of it, not
 // even whether it answers. Whether that is so is not this function's to remember: it is told every time)
+// (whether a page answers and lets itself be shown here: as the deck found it for this browser's address for the deck; or,
+// for a page that comes by the deck's passing on, for any address of the deck's, as the passing on says who the deck is)
+function dkWebOk(url) { const v = dkWebState(url).v; return !!(v && (v.ok || (v.own && dkFar(url) && dkWebSrc(url)))); }
 function dkWebMount(body, url, more = '', lead = '', ask = '') {
-  const bar = dkProdBar(url), src = dkWebSrc(url), far = dkFar(url), c = dkWebState(url), v = c.v, k = JSON.stringify(['web', url, bar, src, v && [v.ok, v.why, v.relay, v.mine], c.relaying, c.tried, more, lead, ask, LANG]);
+  const bar = dkProdBar(url), src = dkWebSrc(url), far = dkFar(url), c = dkWebState(url), v = c.v, k = JSON.stringify(['web', url, bar, src, v && [v.ok, v.own, v.why, v.relay, v.mine], c.relaying, c.tried, more, lead, ask, LANG]);
   if ((!bar || far) && !ask) dkWebProbe(url);  // (a page of the deck's machine seen from elsewhere: asked about all the same, as the answer says by which way it comes)
   if (body._sig === k) return;
   body._sig = k;
-  if (ask) return void (body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span title="${esc(url)}">${esc(url)}</span>${more}</div><div class="dk-webwait ask">${ask}</div></div>`);
-  const why = bar || (!v || v.ok ? '' : v.why === 'down' ? tt('这个地址现在连不上：那边的服务可能还没起来。起来了这里自己会显示。', 'Nothing answers at this address now: what serves it may not be up yet. It is shown here by itself once it is.')
+  if (ask) return void (body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span class="a" title="${esc(url)}">${esc(url)}</span><span class="acts">${more}</span></div><div class="dk-webwait ask">${ask}</div></div>`);
+  const why = bar || (!v || dkWebOk(url) ? '' : v.why === 'down' ? tt('这个地址现在连不上：那边的服务可能还没起来。起来了这里自己会显示。', 'Nothing answers at this address now: what serves it may not be up yet. It is shown here by itself once it is.')
     : v.why === 'framing' ? tt('这个网站不让别的页面把它嵌进来。用「新窗口打开」。', 'This site does not let itself be shown inside another page. Open it in a new window.')
     : v.why === 'cert' ? tt('这个网站的证书浏览器不认，这里显示不了。用「新窗口打开」。', 'A browser does not take this site’s certificate, so it cannot be shown here. Open it in a new window.') : tt('这不是一个完整的网址。', 'This is not a whole address.'));
-  const way = far && src ? `<i class="thru" title="${esc(src)}">${v && v.mine ? tt('经 Sturnus 转过来', 'passed on by Sturnus') : tt('经 Tailscale', 'by way of Tailscale')}</i>${v && v.mine ? `<button type="button" class="dk-lnk" data-dk-relayoff="${esc(url)}">${tt('不再转', 'Stop passing it on')}</button>` : ''}` : '';
-  body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span title="${esc(url)}">${esc(url)}</span>${way}<button type="button" class="dk-lnk" data-dk-webre="${esc(url)}">${tt('刷新', 'Reload')}</button>${dkWebOut(url) ? `<a class="dk-lnk" href="${esc(dkWebOut(url))}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>` : ''}${more}</div>
+  const out = dkWebOut(url), tip = (zh, en) => `title="${tt(zh, en)}" aria-label="${tt(zh, en)}"`;
+  // (passed on: said by a small mark, which is also where it is stopped; then again, and in a window of its own. In a narrow card the mark keeps its sign and loses its words)
+  const way = far && src ? `<span class="thru${v && v.mine ? '' : ' theirs'}" title="${esc(src)}">${DI.way}<i>${v && v.mine ? tt('经 Sturnus 转过来', 'passed on by Sturnus') : tt('经 Tailscale', 'by way of Tailscale')}</i>${v && v.mine ? `<button type="button" data-dk-relayoff="${esc(url)}" ${tip('不再转', 'Stop passing it on')}>${DI.x}</button>` : ''}</span>` : '';
+  body.innerHTML = `<div class="dk-cprod"><div class="u">${lead}<span class="a" title="${esc(url)}">${esc(url)}</span><span class="acts">${way}<button type="button" class="dk-ib" data-dk-webre="${esc(url)}" ${tip('刷新', 'Reload')}>${DI.again}</button>${out ? `<a class="dk-ib" href="${esc(out)}" target="_blank" rel="noopener noreferrer" ${tip('新窗口打开', 'Open in a new window')}>${DI.win}</a>` : ''}${more}</span></div>
     ${why ? `<div class="dk-webwait${v && v.why === 'down' && !bar ? ' down' : ''}"><i class="dk-ping" aria-hidden="true"></i><p>${bar ? esc(why) : why}</p>${bar ? dkRelayHtml(url) : ''}</div>` : !v ? `<div class="dk-webwait"><p>${tt('在看这个地址能不能打开……', 'Seeing whether this address can be opened…')}</p></div>`
       : `<iframe title="${esc(url)}" sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads" referrerpolicy="no-referrer" loading="eager" src="${esc(src)}"></iframe>`}</div>`;
 }
@@ -1044,10 +1134,10 @@ const DKC = {
   // for one. What is remarked on it and turned into work is its own page's to take)
   prod(id) {
     const c = dkMatter(id), st = dkProdState(id), v = st.v;
-    const shown = !!(v && v.url && !v.ask && (dkWebState(v.url).v || {}).ok) && !dkProdBar(v.url);
+    const shown = !!(v && v.url && !v.ask && dkWebOk(v.url)) && !dkProdBar(v.url);
     return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${(v && v.page) || tt('产品', 'Product')}`, dot: c ? c.st : '', wide: shown, full: shown, href: `${dkHref(id)}/product`, load: () => dkLoadProd(id),
       mount: body => {
-        if (v && v.url) return dkWebMount(body, v.url, v.ask ? '' : `<a class="dk-lnk" href="${dkHref(id)}/product" data-dk-full>${tt('指着说、安排工作', 'Remark on it and arrange work')}</a>`, dkProdTabs(v), v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(id)}"`) : '');
+        if (v && v.url) return dkWebMount(body, v.url, v.ask ? '' : `<a class="dk-ib" href="${dkHref(id)}/product" data-dk-full title="${tt('指着说、安排工作', 'Remark on it and arrange work')}" aria-label="${tt('指着说、安排工作', 'Remark on it and arrange work')}">${DI.pin}</a>`, dkProdTabs(v), v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(id)}"`) : '');
         const k = JSON.stringify([!!v, st.none, LANG]);
         if (body._sig === k) return;
         body._sig = k;
@@ -1067,7 +1157,7 @@ const DKC = {
   web(url) {
     let host = url;
     try { host = new URL(url).host || url; } catch {}
-    const v = dkWebState(url).v, shown = !!(v && v.ok) && !dkProdBar(url);  // (a page that cannot be shown yet says why in a small card: it takes the room of a page once it is one)
+    const shown = dkWebOk(url) && !dkProdBar(url);  // (a page that cannot be shown yet says why in a small card: it takes the room of a page once it is one)
     return { title: host, wide: shown, full: shown, mount: body => dkWebMount(body, url) };
   },
   a(id) {
@@ -1994,7 +2084,7 @@ document.addEventListener('click', e => {
   if ((el = q('[data-dk-look]'))) { store.set('deck.look', el.dataset.dkLook); applyLook(); document.querySelectorAll('.dk-look-opt').forEach(x => x.remove()); return drawSettings(); }
   if ((el = q('[data-dk-first]'))) { store.set('deck.first', el.dataset.dkFirst); document.querySelectorAll('.dk-look-opt').forEach(x => x.remove()); return drawSettings(); }
   if ((el = q('[data-dk-judge]'))) { store.set('deck.judge', el.dataset.dkJudge === '1'); document.querySelectorAll('.dk-look-opt').forEach(x => x.remove()); return drawSettings(); }
-  if ((el = q('[data-dk-flock]'))) { store.set('deck.flock', el.dataset.dkFlock === '1'); const cv = $('#dkFlock'); if (cv) { cv.hidden = !dkFlockOn(); if (FL.cx && FL.w) FL.cx.clearRect(0, 0, FL.w, FL.h); } dkFlockStart(); document.querySelectorAll('.dk-look-opt').forEach(x => x.remove()); return drawSettings(); }
+  if ((el = q('[data-dk-flock]'))) { store.set('deck.flock', el.dataset.dkFlock === '1'); for (const [c, g] of [[$('#dkFlock'), FL.cx], [$('#dkFlockTop'), FL.tx]]) if (c) { c.hidden = !dkFlockOn(); if (g && FL.w) g.clearRect(0, 0, FL.w, FL.h); } dkFlockStart(); document.querySelectorAll('.dk-look-opt').forEach(x => x.remove()); return drawSettings(); }
   if (!dkOn()) return;
   if (q('[data-dk-find]')) return $('#searchBtn').click();
   if ((el = q('[data-dk-next]'))) return void dkNextDo(el);

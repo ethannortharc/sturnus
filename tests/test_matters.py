@@ -987,6 +987,8 @@ class Way(unittest.TestCase):
         # (a name said again, in other letters or of another width, with another address: the page is now there; an address given again by another name: that page has the name now)
         self.assertEqual((put('http://127.0.0.1:22091/', 'ＦlexProxy'), pages()[1], put('http://127.0.0.1:22091/', 'proxy'), pages()[1], put('http://127.0.0.1:8790/', 'proxy'), pages()),
                          (True, ('ＦlexProxy', 'http://127.0.0.1:22091/'), True, ('proxy', 'http://127.0.0.1:22091/'), False, [('', 'http://127.0.0.1:8790/'), ('proxy', 'http://127.0.0.1:22091/')]))
+        # (an address with and without the stroke after its host is one address: said again that way, it is the page it is)
+        self.assertEqual((put('http://127.0.0.1:8790', '控制台台'), pages()[0], put('http://127.0.0.1:8790/', ''), put('http://127.0.0.1:8790', by='agent-1'), len(pages()), put('http://127.0.0.1:8790/', '', was='控制台台')), (True, ('控制台台', 'http://127.0.0.1:8790/'), True, True, 2, True))
         # (changed by the name it had: its name, its address, or both, in its place. Not when it is gone, and not into the name or the address of another page: nothing else is touched in its stead)
         self.assertEqual((put('http://127.0.0.1:8790/', '控制台', was=''), put('http://127.0.0.1:8791/', '控制台', was='控制台'), pages()), (True, True, [('控制台', 'http://127.0.0.1:8791/'), ('proxy', 'http://127.0.0.1:22091/')]))
         self.assertEqual([put('http://127.0.0.1:8791/', 'proxy', was='控制台'), put('http://127.0.0.1:22091/', '控制台', was='控制台'), put('http://x.example/', 'x', was='gone'), put('', was='gone'), put('', '控制台', was='gone'), put('http://x.example/', '控制台', was=7)], [False] * 6)
@@ -1040,6 +1042,10 @@ class Way(unittest.TestCase):
             self.assertEqual(named(t), (app, '控制台'), t)
         for t in ('app flexproxy', '打开 flexproxy', '把 flexproxy 调出来', '打开flexproxy我看看效果怎么样', 'show me flexproxy', '打开 app 的 flexproxy 页面'):
             self.assertEqual(named(t), (app, 'flexproxy'), t)
+        # (… with what kind of thing it is said after its name, and the small words people put before and after a wish)
+        for t in ('打开flexproxy控制台', '打开 flexproxy 的界面', 'open flexproxy console', '把 flexproxy 页面调出来', '同时打开flexproxy控制台呢', '打开 app 的 flexproxy 控制台', '顺便把 flexproxy 的页面打开吧'):
+            self.assertEqual(named(t), (app, 'flexproxy'), t)
+        self.assertEqual([named(t) for t in ('打开 flexproxy 控制台然后改一下', 'flexproxy 控制台报错了', '打开 flexproxy 控制台的日志')], [None] * 3)
         # (the bare name with no matter beside it is no request: a page has the name a session gave it, which may be any word)
         self.assertEqual([named(t) for t in ('flexproxy', '控制台', 'reading room', 'flexproxy 页面')], [None] * 4)
         self.assertEqual((named('open the reading room'), named('Library 的 reading room'), named('打开 app 的 reading room')), ((lib, 'Reading Room'), (lib, 'Reading Room'), None))  # (a page of another matter than the one named is not what the words name)

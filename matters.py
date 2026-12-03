@@ -96,7 +96,7 @@ CARD_OF = {w: (card, CARD_SPANS.get(w, 'day')) for card, ws in CARD_WORDS.items(
 # like any other.
 # The lead-in is taken off word by word, not by a pattern: a pattern of these words, any of them any number of times,
 # takes a time that doubles with every word when the rest does not fit.
-ASK_WORDS = sorted(('那就', '那么', '那', '就', '好的', '好', '现在', '直接', '麻烦', '请', '帮我', '给我', '让我', '我想', '我要', '再', '在这里', '在这儿', '在这边', '这里', '这儿', '把', 'please'), key=len, reverse=True)
+ASK_WORDS = sorted(('那就', '那么', '那', '就', '好的', '好', '现在', '直接', '麻烦', '请', '帮我', '给我', '让我', '我想', '我要', '再', '在这里', '在这儿', '在这边', '这里', '这儿', '把', '同时', '顺便', '另外', '也', '还有', 'please'), key=len, reverse=True)
 # (a verb of Latin letters stands by itself: "open api", never "openapi")
 CARD_VERB = r"看看|看一下|看下|看|打开|调出来|调出|显示|展示|(?:show\s+me|show|open)(?=\s)"
 CARD_HERE = (r"(?:[，,]?\s*(?:需要|想要|要|就|想)?\s*(?:直接)?\s*(?:放?[在到])?\s*(?:这里|这儿|这边|这|桌面|台面|卡片|bot|here|on\s+the\s+desk)\s*(?:上面|里面|上|里)?"
@@ -125,13 +125,15 @@ def card_leads(low):
 
 @functools.lru_cache(maxsize=8)
 def _pages_re(names):
-    return card_re(names)
+    # (a page's name, and after it perhaps what kind of thing it is: 「flexproxy 控制台」「flexproxy 的界面」 "flexproxy console")
+    return card_re(names, r"(?:\s*的)?\s*(?:" + '|'.join(re.escape(w) for w in sorted(CARD_WORDS['product'], key=len, reverse=True)) + r"|页)?")
 
 
-def card_re(words):
-    """The rule above, after the lead-in, for a set of names: a card's own names, or the names the pages of the matters were given."""
+def card_re(words, kind=r"(?:页面|界面|页)?"):
+    """The rule above, after the lead-in, for a set of names: a card's own names, or the names the pages of the matters
+    were given. KIND: what may stand right after a name, saying what kind of thing it is."""
     return re.compile(r"^\s*(?P<verb>" + CARD_VERB + r")?\s*(?:一下)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?(?P<word>" + (words if isinstance(words, str) else '|'.join(re.escape(w) for w in sorted(words, key=len, reverse=True)))
-                      + r")\s*(?:页面|界面|页)?\s*(?:of)?\s*(?P<after>打开|调出来|调出|显示出来|显示|展示出来|展示)?\s*(?:吧|一下|看看|看一下|呗|啊|嘛)?\s*" + CARD_HERE + CARD_SEE + r"\s*[。.!！]?$")
+                      + r")\s*" + kind + r"\s*(?:of)?\s*(?P<after>打开|调出来|调出|显示出来|显示|展示出来|展示)?\s*(?:吧|一下|看看|看一下|呗|啊|嘛|呢)?\s*" + CARD_HERE + CARD_SEE + r"\s*[。.!！]?$")
 
 
 def card_match(rule, low):
@@ -1900,7 +1902,8 @@ class Matters:
                     if gone:
                         c.execute('DELETE FROM pages WHERE matter = ? AND name = ?', (gone['matter'], gone['name']))
                     return True
-                same, named = next((r for r in got if r['url'] == url), None), have.get(key(name))
+                bare = lambda x: x[:-1] if x.endswith('/') and x.count('/') == 3 else x  # (http://host:port and http://host:port/ are one address)
+                same, named = next((r for r in got if bare(r['url']) == bare(url)), None), have.get(key(name))
                 if changing:
                     if (named and not same_row(named, old)) or (same and not same_row(same, old)):
                         return False  # (another page has the name, or the address)
