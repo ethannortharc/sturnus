@@ -756,18 +756,11 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk-cmd { position: relative; isolation: isolate; flex: 1; min-height: 0; width: 100%; max-width: 1880px; align-self: center; display: flex; flex-direction: column; gap: 10px; }
 /* (the desk has a grain: a surface, not a screen colour) */
 .dk-cmd::before { content: ''; position: absolute; inset: -12px; z-index: -1; pointer-events: none; opacity: .55; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
-/* (the murmuration is behind the desk: the cards cover it, and it shows in the sky and between them. The few birds on an
-   errand are drawn on a second sheet above everything. Neither takes a click) */
+/* (the flock flies behind the desk: the cards cover it, and it shows in the sky and between them. The few birds on an
+   errand are drawn on a second sheet above everything. Neither takes a click; both are the page's ink and no colour) */
 .dk-flock { position: absolute; inset: -12px; z-index: -1; width: calc(100% + 24px); height: calc(100% + 24px); pointer-events: none; color: var(--dk-ink); }
 .dk-flock.top { z-index: 4; }
 .dk-flock[hidden] { display: none; }
-/* (… and behind it the air has light in it: two soft glows that drift, in the page's own colours, hardly there) */
-.dk-cmd::after { content: ''; position: absolute; inset: -6% -4% 22% -4%; z-index: -2; pointer-events: none; opacity: .9;
-  background: radial-gradient(38% 58% at 20% 26%, color-mix(in srgb, var(--dk-go) 10%, transparent), transparent 72%), radial-gradient(34% 52% at 78% 14%, color-mix(in srgb, var(--dk-ink) 7%, transparent), transparent 74%),
-    radial-gradient(30% 44% at 55% 62%, color-mix(in srgb, var(--dk-go) 5%, transparent), transparent 76%);
-  filter: blur(26px); animation: dk-air 84s ease-in-out infinite alternate; }
-@keyframes dk-air { from { transform: translate3d(-2.5%, -1.5%, 0) scale(1); } 50% { transform: translate3d(2%, 2.5%, 0) scale(1.06); } to { transform: translate3d(3.5%, -1%, 0) scale(1.02); } }
-@media (prefers-reduced-motion: reduce) { .dk-cmd::after { animation: none; } }
 .dk-cmd .dk-liveband { max-width: none; }
 /* (the sky: how things stand on the left, what is going on on the right, the flock between) */
 .dk-sky { flex: none; display: flex; align-items: center; gap: 28px; min-height: 86px; padding: 2px 8px 0; }
@@ -864,8 +857,8 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 @container webcard (max-width: 470px) { .dk-cprod .u .thru i { display: none; } .dk-cprod .u .thru { padding: 0 2px 0 5px; } .dk-cprod .u .dk-pgs { max-width: 46%; } }
 @container webcard (max-width: 330px) { .dk-cprod .u .a { display: none; } .dk-cprod .u .dk-pgs { max-width: none; flex: 1 1 0; min-width: 0; } .dk-cprod .u { padding-left: 14px; } }
 .dk-cprod iframe { flex: 1; min-height: 0; width: 100%; border: 0; background: #fff; }
-.dk-cprod .u .thru { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; margin-right: 3px; padding: 0 3px 0 7px; border-radius: 11px; background: color-mix(in srgb, var(--dk-go) 11%, transparent); color: var(--dk-go-ink); font-size: 11px; white-space: nowrap; }
-.dk-cprod .u .thru.theirs { padding-right: 8px; background: color-mix(in srgb, var(--dk-ink) 7%, transparent); color: var(--dk-mut); }
+.dk-cprod .u .thru { flex: none; display: inline-flex; align-items: center; gap: 4px; height: 22px; margin-right: 3px; padding: 0 3px 0 7px; border-radius: 11px; background: color-mix(in srgb, var(--dk-ink) 6%, transparent); color: var(--dk-mut); font-size: 11px; white-space: nowrap; }
+.dk-cprod .u .thru.theirs { padding-right: 8px; }
 .dk-cprod .u .thru svg { width: 13px; height: 13px; flex: none; }
 .dk-cprod .u .thru i { font-style: normal; }
 .dk-cprod .u .thru button { flex: none; display: grid; place-items: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; opacity: .6; cursor: pointer; }

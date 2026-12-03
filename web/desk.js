@@ -729,24 +729,25 @@ async function dkNextDo(el) {
   dkAskLoad(id, true); render();
 }
 
-// ---------- the flock: a murmuration behind the desk ----------
-// Sturnus is the starling, and starlings fly as one: thousands that turn together, a cloud that folds, thins and
-// darkens as a wave runs through it. That is drawn behind the desk: not birds one by one but the cloud they make, some
-// hundreds of specks in the page's own ink, each faint, dark where they are many. It moves behind the cards (they
-// cover it, which is what gives the desk its depth) and shows in the sky above them and in the gaps between. A few
-// clouds wander on slow paths of their own, meet, pass birds to one another and part; a wave runs along each.
-// It answers to what goes on: slow and loose while nothing does, quicker, closer and more the more sessions are at
-// work. What is said at the line is let go as a few birds that rise and join it; while the bot looks through the
-// record for words, birds come down, one after another, to the step that is looking, and a ring opens where each
-// lands. Those few are drawn above the cards, in the colour of work under way. No click is taken; nothing is drawn
-// for one who asked their machine for less motion or switched it off (Settings → Display).
-const FL = { cv: null, cx: null, top: null, tx: null, w: 0, h: 0, P: [], L: [], D: [], rings: [], calm: null, sky: 120, soft: null, raf: 0, f: 0, energy: 0, ink: '#000', go: '#36c', extra: 0, fit: 1, slow: 0, last: 0, dirty: false };
+// ---------- the flock: starlings in flight behind the desk ----------
+// Sturnus is the starling, and starlings fly as one. Behind the desk a flock is in flight: a few hundred birds, each
+// drawn as the stroke of its own way through the air, long where it is fast and gone where it has been, so that what is
+// seen is the flight itself: bands of strokes that sweep across the sky, bank, fold over one another and part. In the
+// page's own ink and nothing else: no colour, no shade, no light of its own. It flies behind the cards (they cover it)
+// and is seen in the sky above them and in the gaps between. It answers to what goes on: an easy cruise while nothing
+// does, faster, closer and more of them the more sessions are at work; it swerves round the pointer when that moves
+// through the open sky. What is said at the line is let go as a few birds that rise and join it, and the flock
+// quickens for a moment; while the bot looks through the record for words, birds come down, one after another, to the
+// step that is looking, and a ring opens where each lands (those few are drawn above the cards). No click is taken;
+// nothing is drawn for one who asked their machine for less motion or switched it off (Settings → Display).
+const FL = { cv: null, cx: null, top: null, tx: null, w: 0, h: 0, P: [], L: [], D: [], rings: [], calm: null, sky: 120, raf: 0, f: 0, energy: 0, ink: '#000', extra: 0, kick: 0, fit: 1, slow: 0, last: 0, dirty: false, px: -1e4, py: -1e4, pt: 0 };
+const FL_TAIL = 16;  // (the places a bird's stroke goes back through: where it was at each of its last few moments)
 const dkFlockOn = () => !dkStill() && store.get('deck.flock', true);
 function dkFlockStart() {
   const cv = $('#dkFlock'), top = $('#dkFlockTop');
   if (!cv || !dkFlockOn()) { if (cv) cv.hidden = true; if (top) top.hidden = true; return; }
   cv.hidden = false; if (top) top.hidden = false;
-  if (FL.cv !== cv) { FL.cv = cv; FL.cx = cv.getContext('2d'); FL.top = top || null; FL.tx = top ? top.getContext('2d') : null; FL.P = []; FL.D = []; FL.rings = []; FL.L = []; FL.w = 0; }
+  if (FL.cv !== cv) { FL.cv = cv; FL.cx = cv.getContext('2d'); FL.top = top || null; FL.tx = top ? top.getContext('2d') : null; FL.P = []; FL.D = []; FL.rings = []; FL.L = []; FL.w = 0; FL.last = 0; }
   if (!FL.cx) { FL.cv = null; cv.hidden = true; if (top) top.hidden = true; return; }  // (a browser that gives no surface to draw on: no flock)
   if (!FL.raf) FL.raf = requestAnimationFrame(dkFlockTick);
 }
@@ -757,59 +758,44 @@ function dkFlockFit() {
   dkFlockInk();
 }
 function dkFlockInk() {
-  const st = getComputedStyle(FL.cv), was = FL.ink;
-  FL.ink = st.color; FL.go = st.getPropertyValue('--dk-go').trim() || FL.ink;
-  // (the soft mark of a speck: where many lie on one another the cloud is dark, as a real one is. Made once for the ink of the page)
-  if ((!FL.soft || was !== FL.ink) && typeof document.createElement === 'function') {
-    const c = document.createElement('canvas'), g = c.getContext && c.getContext('2d');
-    if (g) {
-      c.width = c.height = 40;
-      const grad = g.createRadialGradient(20, 20, 0, 20, 20, 20);
-      grad.addColorStop(0, FL.ink); grad.addColorStop(1, 'transparent');
-      g.globalAlpha = 1; g.fillStyle = grad; g.fillRect(0, 0, 40, 40);
-      g.globalCompositeOperation = 'destination-in';
-      const fade = g.createRadialGradient(20, 20, 0, 20, 20, 20);
-      fade.addColorStop(0, 'rgba(0,0,0,1)'); fade.addColorStop(.5, 'rgba(0,0,0,.35)'); fade.addColorStop(1, 'rgba(0,0,0,0)');
-      g.fillStyle = fade; g.fillRect(0, 0, 40, 40);
-      FL.soft = c;
-    }
-  }
-  const sky = document.querySelector('.dk-sky'), k = sky && sky.getBoundingClientRect();
-  FL.sky = k && k.height ? Math.max(70, k.bottom - FL.cv.getBoundingClientRect().top) : 120;  // (how deep the open sky is, above the cards)
-  // (what is written in the sky is read through the cloud: there it is drawn fainter)
-  const h1 = document.querySelector('#dkTop h1'), b = FL.cv.getBoundingClientRect(), r = h1 && h1.getBoundingClientRect();
-  FL.calm = r && r.width ? { x: r.left - b.left - 18, y: r.top - b.top - 26, w: r.width + 36, h: r.height + 40 } : null;
+  FL.ink = getComputedStyle(FL.cv).color;
+  // (what is written in the sky is read through the flock: there it is drawn fainter)
+  const b = FL.cv.getBoundingClientRect(), h1 = document.querySelector('#dkTop h1'), r = h1 && h1.getBoundingClientRect(), sky = document.querySelector('.dk-sky'), k = sky && sky.getBoundingClientRect();
+  FL.calm = r && r.width ? { x: r.left - b.left - 14, y: r.top - b.top - 22, w: r.width + 28, h: r.height + 34 } : null;
+  FL.sky = k && k.height ? Math.max(70, k.bottom - b.top) : 120;  // (how deep the open sky is, above the cards)
 }
-// (a cloud's centre: a slow path of its own over the whole desk, more of its time high in the sky than down among the cards)
+// (a flock's way: wide sweeps from one side of the desk to the other and out past its edge, where it turns unseen and comes
+// back: what is seen of it is always in full flight. High in the sky, and now and then down behind the cards and up again)
 function dkFlockLead(l, t) {
   const at = tt => {
-    const x = FL.w * (l.cx + l.rx * Math.sin(tt * l.a + l.p) * Math.cos(tt * l.b + l.q));
-    if (l.low) return [x, FL.h * (.62 + .26 * Math.sin(tt * l.c + l.r))];
-    const dip = Math.max(0, Math.sin(tt * l.c * .37 + l.r) - .82) / .18;  // (now and then: down behind the cards, and up again)
-    return [x, FL.sky * (.5 + .3 * Math.sin(tt * l.c + l.r)) + dip * dip * FL.h * .5];
+    const dip = Math.max(0, Math.sin(tt * l.c * .29 + l.r) - .8) / .2;
+    return [FL.w * (.5 + l.rx * Math.sin(tt * l.a + l.p) * (.82 + .18 * Math.cos(tt * l.b + l.q))), FL.sky * (.52 + .3 * Math.sin(tt * l.c + l.r)) + dip * dip * FL.h * .46];
   };
-  const [x, y] = at(t), [x2, y2] = at(t + 400), d = Math.hypot(x2 - x, y2 - y) || 1;
-  l.x = x; l.y = y; l.hx = (x2 - x) / d; l.hy = (y2 - y) / d;
+  const [x, y] = at(t), [x2, y2] = at(t + 16), dx = x2 - x, dy = y2 - y, d = Math.hypot(dx, dy) || 1;
+  l.x = x; l.y = y; l.vx = dx; l.vy = dy;                                      // (how far it goes in one frame)
+  l.hx += (dx / d - l.hx) * .08; l.hy += (dy / d - l.hy) * .08;                // (the way it heads: turned smoothly, as a flock banks)
 }
-const dkFlockBird = (k, x, y, vx = 0, vy = 0) => { const a = Math.random() * 6.283, r = Math.pow(Math.random(), .78); return { k, x, y, vx, vy, u: Math.cos(a) * r, v: Math.sin(a) * r, s: Math.random(), far: Math.random() < .42, life: 0 }; };
-// (what was said is let go at the line: a few birds rise from it, above the cards, and join the cloud)
+const dkFlockBird = (k, x, y, vx = 0, vy = 0) => { const a = Math.random() * 6.283, r = Math.pow(Math.random(), .7), tail = new Float32Array(FL_TAIL * 2); for (let i = 0; i < FL_TAIL; i++) { tail[i * 2] = x; tail[i * 2 + 1] = y; } return { k, x, y, vx, vy, u: Math.cos(a) * r, v: Math.sin(a) * r, s: Math.random(), tail, n: 0, life: 0 }; };
+// (what was said is let go at the line: a few birds rise from it, above the cards, and join the flock, which quickens for a moment)
 function dkFlockRelease() {
   const line = $('#dkLine');
   if (!FL.cv || !FL.raf || !line) return;
   const b = FL.cv.getBoundingClientRect(), r = line.getBoundingClientRect();
   for (let i = 0; i < 7; i++) FL.D.push({ x: r.left - b.left + r.width * (.2 + Math.random() * .6), y: r.top - b.top, vx: (Math.random() - .5) * 2.6, vy: -3.4 - Math.random() * 2.4, to: null, trail: [], life: 0 });
-  FL.extra = Math.min(40, FL.extra + 10);
+  FL.extra = Math.min(40, FL.extra + 10); FL.kick = 1;
 }
-// (a bird comes down to a place on the page: the one of the cloud nearest it)
+// (a bird comes down to a place on the page: the one of the flock nearest it)
 function dkFlockDive(el) {
   if (!FL.cv || !FL.raf || !el || !el.isConnected || FL.D.length > 24) return;
   const b = FL.cv.getBoundingClientRect(), r = el.getBoundingClientRect(), to = { x: r.left - b.left + r.width / 2, y: r.top - b.top + r.height / 2 };
   let best = -1, d2 = Infinity;
-  for (let i = 0; i < FL.P.length; i += 3) { const o = FL.P[i], d = (o.x - to.x) ** 2 + (o.y - to.y) ** 2; if (d < d2) { d2 = d; best = i; } }
+  for (let i = 0; i < FL.P.length; i++) { const o = FL.P[i], d = (o.x - to.x) ** 2 + (o.y - to.y) ** 2; if (d < d2) { d2 = d; best = i; } }
   if (best < 0) return;
   const o = FL.P.splice(best, 1)[0];
   FL.D.push({ x: o.x, y: o.y, vx: o.vx, vy: o.vy, to, trail: [], life: 0 });
 }
+// (the pointer moving through the open sky: the flock swerves round it)
+document.addEventListener('mousemove', e => { if (!FL.raf || !FL.cv) return; const b = FL.cv.getBoundingClientRect(); FL.px = e.clientX - b.left; FL.py = e.clientY - b.top; FL.pt = performance.now(); }, { passive: true });
 function dkFlockTick() {
   FL.raf = 0;
   const cv = FL.cv;
@@ -817,69 +803,62 @@ function dkFlockTick() {
   FL.raf = requestAnimationFrame(dkFlockTick);
   FL.f++;
   if (document.hidden) return;
-  const busy = Math.min(6, FL.energy), lively = busy || FL.D.length || FL.rings.length;
-  if (!lively && FL.f % 2) return;  // (nothing going on: half the pace is enough for a slow cloud)
   if (cv.clientWidth !== FL.w || cv.clientHeight !== FL.h) dkFlockFit();
   if (FL.f % 60 === 1) dkFlockInk();
   if (!FL.w || !FL.h) return;
-  const t = performance.now(), P = FL.P, D = FL.D, tight = busy / 6;
-  if (!FL.L.length) for (let i = 0; i < 3; i++) FL.L.push({ a: .000052 + i * .000021, b: .000029 + i * .000012, c: .00011 + i * .000037, p: i * 2.1 + Math.random(), q: i * 1.3 + Math.random(), r: i * 2.9 + Math.random() * 2, ph: i * 2,
-    cx: [.36, .66, .5][i], rx: [.3, .3, .44][i], low: i === 2 });
-  for (const l of FL.L) dkFlockLead(l, t * (1 + .5 * tight));
-  // (how many: by the room there is, and by how much goes on)
-  const want = Math.round(Math.max(900, Math.min(2600, FL.w * FL.h / 620)) * (.8 + .2 * tight) * FL.fit) + FL.extra * 3;
-  // (a machine that cannot keep up gets a thinner cloud, not a slower page)
+  const t = performance.now(), P = FL.P, D = FL.D, busy = Math.min(6, FL.energy), tight = busy / 6;
+  FL.kick *= .985;
+  const pace = .72 + .5 * tight + .55 * FL.kick;  // (how fast its time runs: an easy cruise, quicker with work, quickest just after something was said)
+  FL.clock = (FL.clock || t) + (FL.last ? Math.min(50, t - FL.last) : 16) * pace;
+  // (a machine that cannot keep up gets fewer birds, not a slower page)
   if (FL.last) { FL.slow = FL.slow * .95 + (t - FL.last > 60 ? 1 : 0) * .05; if (FL.slow > .4 && FL.fit > .35) { FL.fit *= .85; FL.slow = 0; } }
   FL.last = t;
+  if (!FL.L.length) for (let i = 0; i < 2; i++) FL.L.push({ a: .00047 + i * .00013, b: .00019 + i * .00007, c: .00061 + i * .00023, p: i * 2.6 + Math.random(), q: i * 1.3 + Math.random(), r: i * 2.9 + Math.random() * 2, rx: .74 - i * .07, ph: i * 2, x: 0, y: 0, vx: 0, vy: 0, hx: 1, hy: 0 });
+  for (const l of FL.L) dkFlockLead(l, FL.clock);
+  // (how many: by the room there is, and by how much goes on)
+  const want = Math.round(Math.max(240, Math.min(640, FL.w / 2.7)) * (.74 + .26 * tight) * FL.fit) + FL.extra * 2;
   if (FL.f % 300 === 0 && FL.extra) FL.extra--;
-  for (let i = 0; i < 30 && P.length < want; i++) { const k = Math.random() < .8 ? Math.floor(Math.random() * 2) : 2, l = FL.L[k]; P.push(dkFlockBird(k, l.x + (Math.random() - .5) * 260, l.y + (Math.random() - .5) * 90)); }
-  if (P.length > want + 12) P.splice(Math.floor(Math.random() * P.length), 6);
-  // (the cloud: each speck keeps a place of its own in its cloud, long along the way the cloud is going; the air it flies in
-  // turns slowly, which folds the cloud; and it is never still in its place)
-  const R = (112 - 26 * tight) * Math.min(1.3, Math.max(.7, FL.w / 1300)), pull = .0046 + .0036 * tight, flow = .1 + .14 * tight, turn = .0013 + .001 * tight, cs = Math.cos(turn), sn = Math.sin(turn);
+  for (let i = 0; i < 6 && P.length < want; i++) { const k = Math.floor(Math.random() * FL.L.length), l = FL.L[k]; P.push(dkFlockBird(k, l.x - l.hx * 260 * Math.random() + (Math.random() - .5) * 80, l.y - l.hy * 80 * Math.random() + (Math.random() - .5) * 60, l.vx, l.vy)); }
+  if (P.length > want + 6) P.splice(Math.floor(Math.random() * P.length), 3);
+  // (each bird has a place of its own in its flock: far along the way the flock goes and close across it, the whole band
+  // bending as a wave runs down its length. It flies with the flock and for its place in it; the air turns it a little;
+  // and where the pointer has just moved it swerves round)
+  const R = (118 - 34 * tight) * Math.min(1.3, Math.max(.72, FL.w / 1300)), pull = .012 + .01 * tight, flow = .09 + .05 * tight, turn = .0021 * pace, cs = Math.cos(turn), sn = Math.sin(turn);
+  const near = t - FL.pt < 1500, tc = FL.clock;
   for (let i = 0; i < P.length; i++) {
     const o = P[i], l = FL.L[o.k];
     o.life++;
     const u = o.u * cs - o.v * sn, v = o.u * sn + o.v * cs;
     o.u = u; o.v = v;
-    // (its place: far along the way the cloud goes, close across it, and the whole of it bending as a wave runs down its length)
-    const along = u * R * (l.low ? 2.1 : 2.9), across = v * R * (l.low ? .7 : .3) + Math.sin(u * 2.6 - t * .0011 + l.ph) * R * .22;
+    const along = u * R * 2.7, across = v * R * .3 + Math.sin(u * 2.4 - tc * .0016 + l.ph) * R * .26;
     const tx = l.x + along * l.hx - across * l.hy, ty = l.y + along * l.hy + across * l.hx;
-    const a = Math.sin(o.x * .0061 + t * .00031) * 1.6 + Math.cos(o.y * .0074 - t * .00027) * 1.8 + Math.sin((o.x + o.y) * .0033 + t * .00019);
-    o.vx = (o.vx + (tx - o.x) * pull + Math.cos(a) * flow) * .93;
-    o.vy = (o.vy + (ty - o.y) * pull + Math.sin(a) * flow) * .93;
+    const a = Math.sin(o.x * .0058 + tc * .00042) * 1.6 + Math.cos(o.y * .0071 - tc * .00033) * 1.8 + o.s * 6.283;
+    let ax = (tx - o.x) * pull + Math.cos(a) * flow, ay = (ty - o.y) * pull + Math.sin(a) * flow;
+    if (near) { const dx = o.x - FL.px, dy = o.y - FL.py, d2 = dx * dx + dy * dy; if (d2 < 19600 && d2 > 1) { const d = Math.sqrt(d2), f = (1 - d / 140) * 1.5; ax += (dx / d - dy / d * .8) * f; ay += (dy / d + dx / d * .8) * f; } }
+    // (it keeps the flock's own speed and heading, and the rest is what it adds of its own)
+    o.vx += (l.vx * pace - o.vx) * .09 + ax; o.vy += (l.vy * pace - o.vy) * .09 + ay;
+    o.vx *= .965; o.vy *= .965;
     o.x += o.vx; o.y += o.vy;
+    o.n = (o.n + 1) % FL_TAIL; o.tail[o.n * 2] = o.x; o.tail[o.n * 2 + 1] = o.y;
   }
-  // (clouds that meet pass birds to one another)
-  for (let n = Math.max(1, P.length >> 8); n > 0 && P.length; n--) {
+  // (flocks that meet pass birds to one another)
+  for (let n = Math.max(1, P.length >> 7); n > 0 && P.length; n--) {
     const o = P[Math.floor(Math.random() * P.length)], k = Math.floor(Math.random() * FL.L.length), l = FL.L[k];
-    if (k !== o.k && (o.x - l.x) ** 2 + (o.y - l.y) ** 2 < R * R * 1.6) o.k = k;
+    if (k !== o.k && (o.x - l.x) ** 2 + (o.y - l.y) ** 2 < R * R * 2.2) o.k = k;
   }
-  // ---- the cloud is drawn: specks by how near they are and where the wave through their cloud stands, a few strokes for all of them
-  const g = FL.cx, calm = FL.calm, B = [[], [], [], [], [], [], [], []];
-  for (const o of P) {
-    const l = FL.L[o.k], wave = .5 + .5 * Math.sin(o.u * 3.4 - t * .0027 + l.ph + o.s * .9);
-    let lvl = Math.min(3, Math.floor(wave * 2.6 + o.s * 1.4));
-    if (o.life < 50) lvl = Math.min(lvl, Math.floor(o.life / 17));
-    if (calm && o.x > calm.x && o.x < calm.x + calm.w && o.y > calm.y && o.y < calm.y + calm.h) lvl = 0;
-    B[(o.far ? 0 : 4) + lvl].push(o);
-  }
+  // ---- the flight is drawn: each bird's stroke in three parts, the part it has just flown the darkest and widest, all birds' parts of a kind in one go
+  const g = FL.cx, calm = FL.calm;
   g.clearRect(0, 0, FL.w, FL.h);
-  if (FL.soft) for (let b = 1; b < 8; b++) {  // (the body: soft, and dark only where many are, and where the wave stands high)
-    if (b === 4) continue;
-    g.globalAlpha = [0, .012, .02, .03, 0, .016, .027, .04][b];
-    for (let i = b % 3; i < B[b].length; i += 3) { const o = B[b][i]; g.drawImage(FL.soft, o.x - 20, o.y - 20); }
-  }
-  // (… and the birds: specks, each no more than a point, a few sizes of them, drawn a kind at a time)
-  g.fillStyle = FL.ink;
-  const alpha = [.07, .13, .2, .28, .12, .24, .36, .5];
-  for (let b = 0; b < 8; b++) {
-    if (!B[b].length) continue;
-    const size = b > 3 ? 1.55 : 1.05, half = size / 2;
-    g.globalAlpha = alpha[b] * (.85 + .15 * tight);
+  g.strokeStyle = FL.ink; g.lineCap = 'round'; g.lineJoin = 'round';
+  const cut = [[FL_TAIL - 1, 10, .055, .75], [10, 4, .15, 1], [4, 0, .4, 1.4]];  // (from how many moments ago to how many; how dark; how wide)
+  for (const [from, to, alpha, width] of cut) {
+    g.globalAlpha = alpha * (.8 + .2 * tight); g.lineWidth = width;
     g.beginPath();
-    for (const o of B[b]) g.rect(o.x - half, o.y - half, size + Math.abs(o.vx) * .35, size + Math.abs(o.vy) * .35);
-    g.fill();
+    for (const o of P) {
+      if (o.life < FL_TAIL || (to < 10 && calm && o.x > calm.x && o.x < calm.x + calm.w && o.y > calm.y && o.y < calm.y + calm.h)) continue;  // (over what is written: only the faintest of its stroke)
+      for (let j = from; j >= to; j--) { const q = ((o.n - j) % FL_TAIL + FL_TAIL) % FL_TAIL * 2; if (j === from) g.moveTo(o.tail[q], o.tail[q + 1]); else g.lineTo(o.tail[q], o.tail[q + 1]); }
+    }
+    g.stroke();
   }
   g.globalAlpha = 1;
   // ---- the few that are on an errand, above the cards: let go at the line, or coming down to a step that is looking
@@ -888,31 +867,31 @@ function dkFlockTick() {
   for (let i = 0; i < D.length; i++) {
     const o = D[i];
     o.life++;
-    o.trail.push(o.x, o.y); if (o.trail.length > 18) o.trail.splice(0, 2);
+    o.trail.push(o.x, o.y); if (o.trail.length > 22) o.trail.splice(0, 2);
     if (o.to) {  // (on its way down: straight, quickening, gone when it is there, where a ring opens)
-      const dx = o.to.x - o.x, dy = o.to.y - o.y, d = Math.hypot(dx, dy) || 1, sp = Math.min(11, 3.5 + o.life * .22);
+      const dx = o.to.x - o.x, dy = o.to.y - o.y, d = Math.hypot(dx, dy) || 1, sp = Math.min(12, 4 + o.life * .24);
       if (d < 10 || o.life > 400) { FL.rings.push({ x: o.to.x, y: o.to.y, n: 0 }); D.splice(i--, 1); continue; }
       o.vx += (dx / d * sp - o.vx) * .14; o.vy += (dy / d * sp - o.vy) * .14;
-    } else {  // (let go: it rises, slows, and is one of the cloud once it is up in the sky)
-      const l = FL.L[i % 2];
+    } else {  // (let go: it rises, slows, and is one of the flock once it is up in the sky)
+      const l = FL.L[i % FL.L.length];
       o.vx += (l.x - o.x) * .0009; o.vy += (l.y - o.y) * .0011; o.vx *= .985; o.vy *= .985;
-      if (o.life > 46 && (o.y < FL.sky * 1.4 || o.life > 160)) { P.push(dkFlockBird(i % 2, o.x, o.y, o.vx, o.vy)); D.splice(i--, 1); continue; }
+      if (o.life > 46 && (o.y < FL.sky * 1.4 || o.life > 160)) { P.push(dkFlockBird(i % FL.L.length, o.x, o.y, o.vx, o.vy)); D.splice(i--, 1); continue; }
     }
     o.x += o.vx; o.y += o.vy;
   }
   if (!D.length && !FL.rings.length) { if (FL.dirty) { x.clearRect(0, 0, FL.w, FL.h); FL.dirty = false; } return; }  // (nothing on an errand: the sheet above the cards is clear, and is left alone)
   x.clearRect(0, 0, FL.w, FL.h); FL.dirty = true;
-  x.strokeStyle = FL.go; x.fillStyle = FL.go; x.lineCap = 'round'; x.lineJoin = 'round';
+  x.strokeStyle = FL.ink; x.fillStyle = FL.ink; x.lineCap = 'round'; x.lineJoin = 'round';
   for (const o of D) {
     const n = o.trail.length;
-    for (let j = 2; j < n; j += 2) { x.globalAlpha = .5 * (j / n) * Math.min(1, o.life / 10); x.lineWidth = .6 + 1.3 * (j / n); x.beginPath(); x.moveTo(o.trail[j - 2], o.trail[j - 1]); x.lineTo(o.trail[j], o.trail[j + 1]); x.stroke(); }
-    x.globalAlpha = .85; x.beginPath(); x.arc(o.x, o.y, 1.5, 0, 6.283); x.fill();
+    for (let j = 2; j < n; j += 2) { x.globalAlpha = .55 * (j / n) * Math.min(1, o.life / 10); x.lineWidth = .6 + 1.2 * (j / n); x.beginPath(); x.moveTo(o.trail[j - 2], o.trail[j - 1]); x.lineTo(o.trail[j], o.trail[j + 1]); x.stroke(); }
+    x.globalAlpha = .8; x.beginPath(); x.arc(o.x, o.y, 1.4, 0, 6.283); x.fill();
   }
   for (let i = 0; i < FL.rings.length; i++) {
     const r = FL.rings[i];
-    if (++r.n > 26) { FL.rings.splice(i--, 1); continue; }
-    const k = r.n / 26;
-    x.globalAlpha = .42 * (1 - k) * (1 - k); x.lineWidth = 1.2; x.beginPath(); x.arc(r.x, r.y, 3 + 15 * (1 - (1 - k) * (1 - k)), 0, 6.283); x.stroke();
+    if (++r.n > 28) { FL.rings.splice(i--, 1); continue; }
+    const k = r.n / 28;
+    x.globalAlpha = .4 * (1 - k) * (1 - k); x.lineWidth = 1.1; x.beginPath(); x.arc(r.x, r.y, 3 + 16 * (1 - (1 - k) * (1 - k)), 0, 6.283); x.stroke();
   }
   x.globalAlpha = 1;
 }

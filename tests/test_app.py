@@ -3287,50 +3287,57 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['http'], out['httpOdd'], out['httpLan']), ([True, 'http://box:28790/console?x=1', '', ['http://box:28790/console?x=1', False, True, 'http://box:28790/console?x=1']], [''] * 6, [False, False]))
         self.assertEqual(out['home'], [False, local, '', '', [local, False, False, local], 0])
 
-    def test_the_murmuration_behind_the_desk_runs_only_while_it_is_seen_and_answers_to_what_goes_on(self):
+    def test_the_flock_behind_the_desk_flies_only_while_it_is_seen_and_answers_to_what_goes_on(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()
-        part = desk[desk.index('// ---------- the flock: a murmuration behind the desk'):desk.index('// (while a step is looking through the record, a bird comes down')]
+        part = desk[desk.index('// ---------- the flock: starlings in flight behind the desk'):desk.index('// (while a step is looking through the record, a bird comes down')]
         js = r"""
-const out = {}, frames = [];
+const out = {}, frames = [], heard = {};
 let now = 1000, onDesk = true, still = false, kept = true;
 const performance = { now: () => now }, requestAnimationFrame = f => { frames.push(f); return frames.length; };
-const calls = { clear: 0, fill: 0, image: 0, stroke: 0, arc: 0 };
+const calls = { clear: 0, fill: 0, image: 0, stroke: 0, arc: 0, styles: new Set() };
 const ctx = () => ({ setTransform() {}, clearRect() { calls.clear++; }, beginPath() {}, rect() {}, fill() { calls.fill++; }, moveTo() {}, lineTo() {}, stroke() { calls.stroke++; }, arc() { calls.arc++; }, drawImage() { calls.image++; },
-  createRadialGradient: () => ({ addColorStop() {} }), fillRect() {}, set globalAlpha(v) { if (!(v >= 0 && v <= 1)) throw new Error('alpha ' + v); } });
+  set strokeStyle(v) { calls.styles.add(v); }, set fillStyle(v) { calls.styles.add(v); }, set globalAlpha(v) { if (!(v >= 0 && v <= 1)) throw new Error('alpha ' + v); } });
 const canvas = (w, h, g) => ({ clientWidth: w, clientHeight: h, width: 0, height: 0, hidden: false, isConnected: true, getContext: () => g, getBoundingClientRect: () => ({ left: 0, top: 0, right: w, bottom: h, width: w, height: h }) });
 let cv = canvas(1500, 900, ctx()), top = canvas(1500, 900, ctx());
 const els = { '#dkFlock': cv, '#dkFlockTop': top, '#dkLine': { getBoundingClientRect: () => ({ left: 400, top: 860, width: 700, height: 50 }) } };
 const $ = s => els[s] || null, window = { devicePixelRatio: 2 }, store = { get: (k, d) => (k === 'deck.flock' ? kept : d) }, dkStill = () => still, dkSurfOn = () => onDesk;
-const getComputedStyle = () => ({ color: 'rgb(20, 20, 30)', getPropertyValue: () => ' #3d68c8' });
-const document = { hidden: false, querySelector: s => (s === '.dk-sky' ? { getBoundingClientRect: () => ({ top: 10, bottom: 108, height: 98 }) } : s === '#dkTop h1' ? { getBoundingClientRect: () => ({ left: 20, top: 60, right: 460, width: 440, height: 30 }) } : null),
-  createElement: () => canvas(40, 40, ctx()) };
+const getComputedStyle = () => ({ color: 'rgb(20, 20, 30)' });
+const document = { hidden: false, addEventListener: (n, f) => { heard[n] = f; }, querySelector: s => (s === '.dk-sky' ? { getBoundingClientRect: () => ({ top: 10, bottom: 108, height: 98 }) } : s === '#dkTop h1' ? { getBoundingClientRect: () => ({ left: 20, top: 60, right: 460, width: 440, height: 30 }) } : null) };
 """ + part + r"""
 const run = n => { for (let i = 0; i < n; i++) { const f = frames.shift(); if (!f) return i; now += 16; f(); } return n; };
-const sane = () => FL.P.every(o => Number.isFinite(o.x) && Number.isFinite(o.y) && Number.isFinite(o.vx) && Number.isFinite(o.vy)) && FL.D.every(o => Number.isFinite(o.x) && Number.isFinite(o.y));
+const sane = () => FL.P.every(o => Number.isFinite(o.x) && Number.isFinite(o.y) && Number.isFinite(o.vx) && Number.isFinite(o.vy) && o.tail.every(Number.isFinite)) && FL.D.every(o => Number.isFinite(o.x) && Number.isFinite(o.y));
+const speed = () => FL.P.reduce((s, o) => s + Math.hypot(o.vx, o.vy), 0) / FL.P.length;
 dkFlockStart(); dkFlockStart();
 out.started = [frames.length, cv.hidden, top.hidden];                                    // (begun once, however often it is asked for)
-run(400);
-out.idle = [FL.P.length > 800 && FL.P.length <= 2700, cv.width, sane(), frames.length, calls.fill > 0, calls.image > 0, Math.round(FL.sky), !!FL.calm];
-const idle = FL.P.length, spreadIdle = Math.max(...FL.P.map(o => o.y)) - Math.min(...FL.P.map(o => o.y));
-// (the more goes on, the more of them, and the closer)
+run(500);
+out.idle = [FL.P.length >= 240 && FL.P.length <= 700, cv.width, sane(), frames.length, calls.stroke > 0, calls.image, Math.round(FL.sky), !!FL.calm, [...calls.styles]];
+const idle = FL.P.length, cruise = speed();
+out.flying = cruise > .8;                                                                // (in flight, not hanging in the air)
+// (the more goes on, the more of them, and the faster)
 FL.energy = 6; run(900);
-out.busy = [FL.P.length > idle, sane()];
-// (within the desk: none has flown off)
-out.kept = FL.P.filter(o => o.x < -400 || o.x > 1900 || o.y < -400 || o.y > 1300).length;
-// (let go at the line: a few rise above the cards and are of the cloud soon; come down to a step: there, a ring, and gone)
-const before = FL.P.length;
-dkFlockRelease(); out.released = [FL.D.length, FL.D.every(o => o.vy < 0)];
-run(260); out.joined = [FL.D.length, sane()];
+out.busy = [FL.P.length > idle, speed() > cruise, sane()];
+// (they stay about the desk: out past its edge to turn, and back)
+out.kept = FL.P.filter(o => o.x < -1500 || o.x > 3000 || o.y < -600 || o.y > 1500).length;
+// (the pointer moving through the sky: the flock swerves round it)
+FL.energy = 0; run(200);
+const l = FL.L[0], close = () => FL.P.filter(o => (o.x - FL.px) ** 2 + (o.y - FL.py) ** 2 < 70 * 70).length;
+heard.mousemove({ clientX: l.x, clientY: l.y }); const before = close();
+for (let i = 0; i < 45; i++) { heard.mousemove({ clientX: FL.L[0].x, clientY: FL.L[0].y }); run(1); }
+out.swerved = [before > 6, close() < before * .7];
+// (let go at the line: a few rise above the cards and are of the flock soon, which quickens for a moment; come down to a step: there, a ring, and gone)
+dkFlockRelease(); out.released = [FL.D.length, FL.D.every(o => o.vy < 0), FL.kick];
+run(260); out.joined = [FL.D.length, FL.kick < .1, sane()];
 const step = { isConnected: true, getBoundingClientRect: () => ({ left: 700, top: 500, width: 10, height: 10 }) };
 for (let i = 0; i < 40; i++) dkFlockDive(step);
 out.diving = [FL.D.length, FL.D.every(o => o.to && o.to.x === 705 && o.to.y === 505)];
-run(8); out.rings0 = calls.arc > 0;
+run(8); out.heads = calls.arc > 0;
 run(500); out.landed = [FL.D.length, FL.rings.length, sane()];
 dkFlockDive({ isConnected: false, getBoundingClientRect: () => ({}) }); dkFlockDive(null); out.noStep = FL.D.length;
 // (not seen: nothing is drawn; not on the desk, switched off, or one who asked for less motion: it stops, and starts again when asked)
 calls.clear = 0; document.hidden = true; run(30); out.hidden = [calls.clear, frames.length]; document.hidden = false;
 onDesk = false; run(3); out.off = [frames.length, FL.cv]; onDesk = true;
+heard.mousemove({ clientX: 5, clientY: 5 });                                             // (the pointer moves while there is no flock: nothing)
 dkFlockStart(); out.again = frames.length; run(5);
 kept = false; dkFlockStart(); out.switchedOff = [cv.hidden, top.hidden]; run(3); out.stopped = frames.length; kept = true;
 still = true; dkFlockStart(); out.less = cv.hidden; still = false;
@@ -3343,9 +3350,10 @@ console.log(JSON.stringify(out));
         r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=120)
         self.assertEqual(r.returncode, 0, r.stderr[-1500:])
         out = json.loads(r.stdout)
-        self.assertEqual((out['started'], out['idle']), ([1, False, False], [True, 3000, True, 1, True, True, 108, True]))  # (the sheet at the screen's own fineness, no finer than twice; the open sky measured down to where the cards begin)
-        self.assertEqual((out['busy'], out['kept']), ([True, True], 0))
-        self.assertEqual((out['released'], out['joined'], out['diving'], out['rings0'], out['landed'], out['noStep']), ([7, True], [0, True], [25, True], True, [0, 0, True], 0))
+        # (drawn as strokes, in the page's own ink and no other colour, with no picture laid under it)
+        self.assertEqual((out['started'], out['idle'], out['flying']), ([1, False, False], [True, 3000, True, 1, True, 0, 108, True, ['rgb(20, 20, 30)']], True))
+        self.assertEqual((out['busy'], out['kept'], out['swerved']), ([True, True, True], 0, [True, True]))
+        self.assertEqual((out['released'], out['joined'], out['diving'], out['heads'], out['landed'], out['noStep']), ([7, True, 1], [0, True, True], [25, True], True, [0, 0, True], 0))
         self.assertEqual((out['hidden'], out['off'], out['again'], out['switchedOff'], out['stopped'], out['less']), ([0, 1], [0, None], 1, [True, True], 0, True))
         self.assertEqual((out['noSurface'], out['oneSheet']), ([0, True], [True, 0, True]))
 
