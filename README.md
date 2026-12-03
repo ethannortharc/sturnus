@@ -203,6 +203,17 @@ Where a word goes is counted, not guessed: the repository whose files its turn's
 
 The session pages are one click away (**Sessions** in the bar), and stay as they were. There are three looks, chosen in Settings → Display, for the desk and the session pages alike: glass (the default), paper (the look the session pages always had, with its own choice of colours), blocks; and there you can also have Sturnus open on the sessions instead. A phone keeps the pages it has.
 
+### A team on a matter
+
+A goal too large for one session can be handed to several. On a matter that has a repository, **A team** (in its brief, in its thread on the bot's page, or 「app 派一队」 to the bot) takes a goal in your own words, a head count, and the command every merge must pass (the agents are Claude Code sessions for now). Then:
+
+1. one session reads the repository and splits the goal into pieces, saying which piece needs which;
+2. as many sessions as the head count take a piece each, every one in a worktree and on a branch of its own;
+3. when a piece's session ends its turn, the commit it stands on is merged into the team's branch without a commit, your check is run on the merged tree, and that tree is committed only if the check passed and left it as it was. What does not (nothing committed, a conflict, a failing check) goes back to its session with the reason, twice at most;
+4. when every piece is in, one session tries the result against the goal; what it finds missing becomes one more round of pieces.
+
+Every agent of a team is a session like any other: you can read it, answer it and take it over. Nothing is ever written to your main branch: **Bring it into the main branch** is yours to press, and it only moves the branch the team began from forward, to the last commit the deck itself checked (if that branch moved meanwhile, or another is checked out, the merge is left to you). A team works only in worktrees it made itself; a folder that stands in its way is left alone. A team really starts that many agent sessions, on your allowance. The way a team works is a file (`teams/workflows/build.json`) and each step's instructions are a file (`teams/skills/*.md`); copies of your own under `~/.config/sturnus/teams/` come first.
+
 ## Tasks that outlast the sessions
 
 A session is temporary; what it was working toward is not. Each project and workspace keeps a list of tasks, as lists and cards on the **Tasks** page, on the project's page and on the workspace dashboard. Each says where it stands, where to pick it up, what was settled, what came out of it, and which sessions worked on it. A task shows as under way while a session works on it, and as ready to pick up once that session ends.

@@ -67,17 +67,17 @@ CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, matter TEXT NOT NULL, at
 # be the name: nothing is cut out of the middle of them, and a word more makes them words like any other.
 CARD_WORDS = {'board': ('看板', 'board'), 'sync': ('对齐', '同步', '对一下', 'align', 'alignment', 'sync'), 'said': ('说过的', '我说过的', '我说过什么', '说过什么', 'said', 'what i said'),
               'review': ('简报', '回顾', '日报', '周报', '月报', 'briefing', 'briefings', 'brief', 'report', 'reports'), 'mem': ('记住的', '记忆', '记住了什么', 'remembered', 'memory'),
-              'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals')}
+              'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals'), 'team': ('派一队', '队伍', 'team')}
 CARD_SPANS = {'周报': 'week', '月报': 'month'}
 CARD_OF = {w: (card, CARD_SPANS.get(w, 'day')) for card, ws in CARD_WORDS.items() for w in ws}
 CARD_RE = re.compile(r"^(?:请|帮我|给我|让我)?\s*(?:看看|看一下|看下|看|打开|调出|显示|please\s+show\s+me|show\s+me|show|open)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?("
                      + '|'.join(re.escape(w) for w in sorted(CARD_OF, key=len, reverse=True)) + r")\s*(?:of)?\s*[。.!！]?$")
-MATTER_CARDS = ('brief', 'board', 'sync')  # (the cards that can be one matter's)
-CARDS = {'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
+MATTER_CARDS = ('brief', 'board', 'sync', 'team')  # (the cards that can be one matter's)
+CARDS = {'team': True, 'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
 JUDGE = '''You sort one thing a person just said at their desk. They run several pieces of work ("matters") with coding agents. Decide what it is:
 
 - "show": they want to LOOK at something that is already there, not to have anything done or explained. Name the card:
-  "brief" (how one matter stands: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
+  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
 - "say": words for the agent that works on ONE of the matters below: an instruction, an answer, a correction, a go-ahead. Name that matter by its id.
 - "ask": a question about what happened, what was decided or where something stands, that reading the record answers, with no agent doing new work.
 - "idea": anything else: a thought, a preference, something for later. Also words for a matter when you cannot tell which one: words sent to the wrong agent cannot be taken back, so when in doubt it is "idea".
@@ -893,8 +893,8 @@ class Matters:
         if not low or len(low) > 60:
             return None
         whole = CARD_RE.match(low)
-        if whole:
-            return (*CARD_OF[whole.group(1)][:1], '', CARD_OF[whole.group(1)][1])
+        if whole:  # (a card that only a matter has, named with no matter: no page's name)
+            return None if CARDS.get(CARD_OF[whole.group(1)][0]) else (CARD_OF[whole.group(1)][0], '', CARD_OF[whole.group(1)][1])
         rows = rows if rows is not None else self.rows()
         at = self._named_at(low, rows)
         rest = at and CARD_RE.match(' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()))

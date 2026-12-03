@@ -1,0 +1,10 @@
+{
+  "name": "写代码：标准",
+  "name_en": "Build: standard",
+  "about": "规划 → 分头在各自的 worktree 里实现 → 合并前跑检查 → 验收 → 一轮补做",
+  "about_en": "Plan, then pieces each in a worktree of its own, checks before each merge, acceptance, one round of fixes",
+  "skills": {"plan": "plan.md", "piece": "piece.md", "back": "back.md", "accept": "accept.md"},
+  "max_pieces": 12,
+  "tries": 2,
+  "rounds": 1
+}

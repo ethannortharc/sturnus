@@ -201,6 +201,17 @@ def load_matters():
 MT = load_matters()
 
 
+def load_teams():
+    """A team on a matter: a goal split into pieces, each done by a session in a worktree of its own (teams.py)."""
+    loader = importlib.machinery.SourceFileLoader('teams', os.path.join(APP, 'teams.py'))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader('teams', loader))
+    loader.exec_module(m)
+    return m
+
+
+TM = load_teams()
+
+
 @functools.cache
 def boot_time():
     """When this machine started: a terminal from before then ended with the restart."""
@@ -2868,6 +2879,10 @@ class Deck:
         self.matter_lock = threading.Lock()
         self.matters.settle()
         self.remembered = MT.Remembered()
+        # (a team on a matter: its agents are sessions of the deck's own, started, told and ended as any other is)
+        self.team_began, self.team_seen, self.teams_at = {}, set(), 0
+        self.teams = TM.Teams(self.book, self.team_start, self.team_say, self.team_standing, self.team_stop,
+                              home=os.path.join(os.path.dirname(self.book.path), 'teams'), own=os.path.join(os.path.dirname(CONF), 'teams'))
         self.kept, self.wants, self.items = {}, {}, {}  # (the sessions as the page lists them; (pid, when it started) -> the session it was started for; conversation file -> its items as last read)
         self.metas = {}  # (session -> (when read, its file as it was, the model it runs on): read again when the file has grown)
         # (the accounts the agents are signed in to: as last read, when; a Claude Code process -> its sign-in's folder; the
@@ -3277,11 +3292,85 @@ class Deck:
 
     def loop(self):
         while True:
+            seen = False
             try:
                 self.collect()
+                seen = True
             except Exception as e:
                 self.note(tx(f'收集出错：{e!r}', f'Collecting failed: {e!r}'), False)
+            try:  # (the teams under way moved on by what their sessions did since: every few seconds, and only after a look at the sessions that went well: without one, every session would seem gone)
+                if seen and time.time() - self.teams_at > 6:
+                    self.teams_at = time.time()
+                    self.teams.tick()
+            except Exception as e:
+                self.note(tx(f'队伍推进出错：{e!r}', f'Moving the teams on failed: {e!r}'), False)
             time.sleep(2)
+
+    # ---------- a team's sessions: started, told, looked at and ended through the deck ----------
+
+    def team_start(self, kind, cwd, prompt, title):
+        """A session for a step of a team's job, in the folder given: its id, or None."""
+        ok, r = self.new_session({'kind': kind, 'cwd': cwd, 'prompt': prompt, 'title': title})
+        kid = r.get('kept') if ok and isinstance(r, dict) else None
+        if kid:
+            self.team_began[kid] = time.time()
+        return kid
+
+    def team_say(self, kid, text):
+        live = (self.matters_live().get(kid) or {}).get('live')
+        return bool(live) and bool(self.act('say', {'id': live, 'text': text})[0])
+
+    def team_standing(self, kid):
+        """How a team's session stands, and when its last turn ended: ('working' | 'prompt' | 'idle' | 'stopped' |
+        'gone', time). One just started and not yet seen in its terminal is at work (for two minutes: then it never
+        came up); a turn has ended when the agent said so (its own end-of-turn), not when it was merely seen at rest."""
+        if kid not in self.kept:
+            return 'gone', 0
+        l = self.matters_live().get(kid) or {}
+        if l.get('live'):
+            self.team_seen.add(kid)
+        elif kid not in self.team_seen and time.time() - self.team_began.get(kid, 0) < 120:
+            return 'working', 0
+        # (with no window of its own it is stopped, whatever else is known of it: a reply nobody read does not make it rest)
+        st = (l.get('st') or 'stopped') if l.get('live') else 'stopped'
+        return ('idle' if st == 'unseen' else st), (l.get('replied') or 0)
+
+    def team_stop(self, kid):
+        k = self.kept.get(kid) or {}
+        s = self.find(k.get('live')) if k.get('live') else None
+        if s:
+            self.stop(s, kid)
+
+    def team_act(self, b):
+        """What the person does with a team: put one on a matter (a goal, a head count, an agent, the check every
+        merge must pass), stop it, bring its branch into the main branch, tidy it away."""
+        do, T = b.get('do'), self.teams
+        if do == 'team':
+            rows = self.matters.rows()
+            m = rows.get(self.matters.real(rows, str(b.get('id') or '')))
+            if not m or m['kind'] != 'repo' or not os.path.isdir(m['key']):
+                return False, tx('这件事没有仓库，派不了队', 'This matter has no repository: a team cannot be put on it')
+            # (Claude Code for now: the one agent of which the deck knows for certain both when a turn of its own has ended
+            # and which window is its own to end; a Codex thread is matched to a window by folder and time)
+            jid, why = T.new(m['key'], b.get('goal'), b.get('n'), 'claude', b.get('check'), matter=m['id'])
+            if not jid:
+                return False, {'goal': tx('先写清楚要做成什么', 'Say what is to be done first'), 'check': tx('要给一条检查命令：每次合并前都在合并后的代码上跑它', 'A check command is needed: it is run on the merged tree before each merge'),
+                               'n': tx('人数是 1 到 8', 'The head count is 1 to 8'), 'busy': tx('这个仓库已经有一队在做了，先等它完或停掉它', 'A team is at work on this repository already: wait for it, or stop it'),
+                               'repo': tx('这个仓库还没有提交', 'This repository has no commit yet'), 'detached': tx('主工作区没有检出任何分支（游离的 HEAD）：先检出一个分支', 'The main checkout is on no branch (a detached HEAD): check a branch out first'),
+                               'goal_long': tx(f'目标太长了（最多 {TM.GOAL_MAX:,} 字）', f'The goal is too long ({TM.GOAL_MAX:,} characters at most)'), 'check_long': tx(f'检查命令太长了（最多 {TM.CHECK_MAX:,} 字）：放进一个脚本里', f'The check is too long ({TM.CHECK_MAX:,} characters at most): put it in a script'),
+                               'branch': tx('队伍的分支或文件夹已经被占了，再试一次', 'The team’s branch or folder is taken: try again'),
+                               'submodules': tx('这个仓库有子模块：队伍的检查看不到子模块里的内容，现在还不支持', 'This repository has submodules: a team’s check would not see what is in them. Not supported yet')}.get(why) or tx(f'没派成：{why}', f'The team could not be made: {why}')
+            return True, {'team': jid}
+        jid = str(b.get('team') or '')
+        if do == 'team_stop':
+            return (True, '') if T.stop(jid) else (False, tx('它已经不在跑了', 'It is not running any more'))
+        if do == 'team_merge':
+            ok, why = T.merge(jid)
+            return ok, '' if ok else {'state': tx('做完、还没合过的队才能合', 'Only a team that is done and not yet brought in can be'), 'branch': tx('主工作区现在不在这一队出发的那个分支上：先切回去', 'The main checkout is not on the branch this team began from: switch back to it first'), 'dirty': tx('主工作区里有没提交的改动，先处理掉', 'The main checkout has uncommitted changes: deal with them first'),
+                                     'moved': tx('主分支在这期间往前走了：这里不替你做合并，在仓库里自己合', 'The main branch has moved meanwhile: no merge is made for you here; merge it in the repository')}.get(why, why)
+        if do == 'team_clear':
+            return (True, '') if T.clear(jid) else (False, tx('还在跑的队清不了', 'A team still at work cannot be tidied away'))
+        return False, tx('未知操作', 'Unknown action')
 
     # ---------- amail, with what the deck knows ----------
 
@@ -4619,6 +4708,8 @@ class Deck:
             aid = M.ask_add(text, 'ask', '', '', 'answering')
             threading.Thread(target=self.secretary_answer, args=(aid, text, {'terms': [w for w in re.split(r'[\s，。？?、,]+', text) if len(w) >= 3][:4], 'days': 30, 'matter': mid}), daemon=True).start()
             return True, {'kind': 'ask', 'ask': aid}
+        if do in ('team', 'team_stop', 'team_merge', 'team_clear'):
+            return self.team_act(b)
         if do == 'check':  # (the person's answers at a sync, set against the record)
             out = M.check(mid, b.get('check'), b.get('answers'), self.matters_live(), self.matters_tasks())
             return (True, out) if out else (False, tx('这几题变了，或者一题都没答', 'These questions have changed, or none was answered'))
@@ -6621,7 +6712,7 @@ class Handler(BaseHTTPRequestHandler):
                 key = RV.key_at(span, time.time())
             DECK.reviews.open(span, key)  # (opened: asked for. Switched off, only nothing is written unasked)
             return self.send_json(DECK.reviews.view(span, key))
-        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem', '/api/sync')):  # (the matters: how things stand, one opened, a thread pulled further)
+        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem', '/api/sync', '/api/team')):  # (the matters: how things stand, one opened, a thread pulled further)
             from urllib.parse import urlparse, parse_qs
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -6644,6 +6735,17 @@ class Handler(BaseHTTPRequestHandler):
                     out = {'words': M.words(since=since, until=until, matter=q.get('matter') or None, limit=min(num('limit') or 200, 1000), live=live),
                            'shown': [{'show': a['id'], 'text': a['text'], 'at': a['at'], 'matter': a['matter'], 'card': a['why']} for a in M.asks(since, 'show')],
                            'ideas': M.ideas(state=None), 'asks': M.asks(since, 'ask') + [a for a in M.asks(0, 'say') if a['state'] == 'judged'], 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
+                elif u.path == '/api/team':  # (one team's job: its pieces, its log; or with a matter, the teams of it)
+                    T = DECK.teams
+                    if q.get('id'):
+                        out = T.job(q['id'])
+                        if out:
+                            live = DECK.matters_live()
+                            out = {**{k: v for k, v in out.items() if k not in ('check_',)}, 'sessions': {sid: {'for': what, 'st': (live.get(sid) or {}).get('st') or 'stopped'} for sid, what in T.sessions(q['id']).items()}}
+                    else:
+                        rows = M.rows()
+                        mid = M.real(rows, q.get('matter') or '')
+                        out = {'teams': [j for j in T.jobs() if M.real(rows, j['matter']) == mid][:20], 'workflows': T.workflows()} if mid in rows else None
                 elif u.path == '/api/sync':
                     out = M.sync(q.get('id') or '', live, tasks, check=q.get('check') or '')
                 elif u.path == '/api/mem':
@@ -6935,7 +7037,7 @@ def service(do):
     return r
 
 
-FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'review.py', 'matters.py', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
+FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'review.py', 'matters.py', 'teams.py', 'teams', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
 
 
 def move_into(old, new):

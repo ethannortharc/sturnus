@@ -507,6 +507,65 @@ class Sending(unittest.TestCase):
         self.assertEqual(S.Deck.matter_say(self.deck([row('s-new')], folder=f'{here}/gone', kept=kept), 'm-1', 'x')[0], False)
 
 
+class TeamOnAMatter(unittest.TestCase):
+    """The deck's side of a team (Deck.team_*): what a session of a team is to the deck, and what the person can do with
+    one. No session is started: the deck's own ways of starting, telling and ending one are stand-ins here."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='sturnus-team-'))
+        self.repo = f'{self.dir}/app'
+        os.makedirs(self.repo)
+        for a in (['init', '-q', '-b', 'main'], ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'base']):
+            subprocess.run(['git', '-C', self.repo, *a], check=True, capture_output=True)
+        self.book = S.K.Book(f'{self.dir}/sessions.db')
+        self.M = S.MT.Matters(self.book, roots=S.MT.Roots(self.dir))
+        self.mid, self.talk = self.M.mid('repo', self.repo), self.M.add('Moving house')
+        with self.book.tx() as c:
+            c.execute("INSERT INTO matters (id, kind, key, title, made) VALUES (?, 'repo', ?, 'App', ?)", (self.mid, self.repo, time.time()))
+        self.live, self.started, self.said, self.stopped = {}, [], [], []
+        d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, kept={}, team_began={}, team_seen=set(), matters_live=lambda: self.live, find=lambda i: {'id': i})
+        d.new_session = lambda b: (self.started.append(b), d.kept.setdefault(f'k{len(self.started)}', {}), (True, {'kept': f'k{len(self.started)}'}))[2]
+        d.act = lambda what, b: (self.said.append((what, b)), (True, ''))[1]
+        d.stop = lambda s, kid: self.stopped.append((s['id'], kid))
+        for name in ('team_start', 'team_say', 'team_standing', 'team_stop', 'team_act'):
+            setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
+        d.teams = S.TM.Teams(self.book, d.team_start, d.team_say, d.team_standing, d.team_stop, home=f'{self.dir}/jobs')
+
+    def tearDown(self):
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def test_a_team_is_put_on_a_matter_that_has_a_repository_and_its_agents_are_sessions_of_the_deck(self):
+        act = self.d.team_act
+        self.assertEqual([act({'do': 'team', 'id': i, **f})[0] for i, f in ((self.talk, {'goal': 'g', 'n': 2, 'check': 'true'}), ('m-none', {'goal': 'g', 'n': 2, 'check': 'true'}),
+                                                                        (self.mid, {'goal': 'g', 'n': 2}), (self.mid, {'goal': '', 'n': 2, 'check': 'true'}), (self.mid, {'goal': 'g', 'n': '2', 'check': 'true'}))], [False] * 5)
+        self.assertEqual(self.started, [])  # (nothing was started for what could not be a team)
+        ok, r = act({'do': 'team', 'id': self.mid, 'goal': 'add a thing', 'n': 2, 'kind': 'bash', 'check': 'true'})
+        j = self.d.teams.job(r['team'])
+        self.assertEqual((ok, j['state'], j['matter'], j['kind'], self.started[0]['kind'], self.started[0]['cwd'], 'add a thing' in self.started[0]['prompt']),
+                         (True, 'planning', self.mid, 'claude', 'claude', f"{self.repo}/.claude/worktrees/{j['branch']}-plan", True))  # (Claude Code, whatever agent is asked for: the one whose turns and windows the deck knows for certain)
+        self.assertEqual(act({'do': 'team', 'id': self.mid, 'goal': 'another', 'n': 1, 'check': 'true'})[0], False)  # (one team at a time on a repository)
+        self.assertEqual((act({'do': 'team_merge', 'team': r['team']})[0], act({'do': 'team_clear', 'team': r['team']})[0], act({'do': 'team_stop', 'team': 't-none'})[0], act({'do': 'team_x'})[0]), (False, False, False, False))
+        self.live['k1'] = {'st': 'working', 'live': 'claude:1'}
+        self.d.kept['k1']['live'] = 'claude:1'
+        self.assertEqual((act({'do': 'team_stop', 'team': r['team']})[0], self.stopped, self.d.teams.job(r['team'])['state']), (True, [('claude:1', 'k1')], 'stopped'))
+
+    def test_how_a_team_s_session_stands_is_what_the_agent_itself_said(self):
+        d, now = self.d, time.time()
+        self.assertEqual(d.team_standing('k-none'), ('gone', 0))
+        kid = d.team_start('claude', self.repo, 'do it', 'a step')
+        self.assertEqual(d.team_standing(kid), ('working', 0))  # (started a moment ago, not yet seen in its terminal: at work, not stopped)
+        self.live[kid] = {'st': 'idle', 'live': 'claude:1', 'replied': None}
+        self.assertEqual(d.team_standing(kid), ('idle', 0))  # (seen at rest before it has said anything: no turn of its has ended)
+        self.live[kid] = {'st': 'unseen', 'live': 'claude:1', 'replied': now}
+        self.assertEqual(d.team_standing(kid), ('idle', now))  # (its turn ended when it said so)
+        self.assertEqual((d.team_say(kid, 'again'), self.said), (True, [('say', {'id': 'claude:1', 'text': 'again'})]))
+        self.live[kid] = {'st': 'unseen', 'replied': now}  # (its window is gone, and its last reply was never read: stopped, not at rest)
+        self.assertEqual((d.team_standing(kid), d.team_say(kid, 'more'), len(self.said)), (('stopped', now), False, 1))  # (seen once and gone since: stopped, and nothing can be said to it)
+        late = d.team_start('claude', self.repo, 'do it', 'another')
+        d.team_began[late] = now - 300
+        self.assertEqual(d.team_standing(late)[0], 'stopped')  # (never came up in two minutes)
+
+
 class Secretary(unittest.TestCase):
     """What is said at the line and names no matter (Deck.secretary_tell and what the page then sends), with a real
     record and a model that is a function here."""
@@ -808,6 +867,9 @@ class OverHttp(unittest.TestCase):
         st, sy = self.call(f'/api/sync?id={m["matter"]}', key=key)  # (a sync on it: nothing happened, nothing to check)
         self.assertEqual((st, sy['title'], sy['said_n'], sy['checks'], self.call(f'/api/sync?id={m["matter"]}')[0], self.call('/api/sync?id=m-none', key=key)[0]), (200, 'Moving house', 0, [], 401, 404))
         self.assertEqual((sy['check'], sy['result'], sy['tags_n'], sy['commits_n']), ('', None, 0, 0))
+        st, tm = self.call(f'/api/team?matter={m["matter"]}', key=key)  # (the teams of a matter, and what a team can be made by)
+        self.assertEqual((st, tm['teams'], sorted(tm['workflows']), self.call(f'/api/team?matter={m["matter"]}')[0], self.call('/api/team?id=t-none', key=key)[0], self.call('/api/team?matter=m-none', key=key)[0]), (200, [], ['build'], 401, 404, 404))
+        self.assertEqual(self.call('/api/matter', {'do': 'team', 'id': m['matter'], 'goal': 'g', 'n': 2, 'check': 'true'}, key=key)[1]['ok'], False)  # (a matter with no repository)
         self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'check', 'id': m['matter'], 'check': 'abcdefabcdef', 'answers': {'q0': 'no'}}, {'do': 'check', 'id': m['matter']}, {'do': 'synced', 'id': m['matter'], 'at': sy['now']},
                                                                                    {'do': 'synced', 'id': m['matter'], 'at': 'x'}, {'do': 'check', 'id': 'm-none', 'answers': {}}, {'do': 'synced', 'id': 'm-none'})],
                          [False, False, True, True, False, False])  # (no such check; the time a page was read, or none; no such matter)
