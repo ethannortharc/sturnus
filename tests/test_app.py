@@ -777,6 +777,28 @@ class Secretary(unittest.TestCase):
         self.assertEqual((got['state'], got['do'], got['kept'], got['session'], got['how'], today()), ('done', 'say', 'k-live', 's', 'type', [(r['ask'], 'handed')]))
         self.assertEqual([self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': h})[0] for h in ('keep', 'drop', 'go', 'what')], [False] * 4)  # (handed on: not kept or dropped after that, nor sent again)
 
+    def test_what_was_found_is_seen_while_it_is_read_and_a_page_is_named_only_from_the_record(self):
+        self.d.matters_tasks = lambda: [{'id': 't-1', 'scope': 'p-x', 'title': 'Proxy', 'status': 'doing', 'now': 'the demo runs at http://127.0.0.1:22090/ once started', 'at': time.time(), 'decisions': [], 'sessions': []},
+                                        {'id': 't-2', 'scope': 'p-x', 'title': 'Proxy docs', 'status': 'done', 'now': 'written', 'at': time.time(), 'decisions': [], 'sessions': []}]
+        seen = []
+        def model(role, prompt):
+            if role == 'summary':
+                return json.dumps({'kind': 'idea', 'matter': '', 'why': '', 'terms': ['Proxy']})
+            seen.append(self.M.ask(self.M.asks(0, 'work')[0]['id']))  # (as the page would read it while the model is still reading)
+            return json.dumps({'answer': 'It runs there [S1].', 'used': ['S1'], 'next': {'do': 'start', 'matter': self.mid, 'prompt': 'Start it.'},
+                               'blocks': [{'kind': 'page', 'title': 'its interface', 'url': 'http://127.0.0.1:22090/'}, {'kind': 'page', 'url': 'http://127.0.0.1:1/'}, {'kind': 'page', 'url': 'https://made.up.example/'}]})
+        self.model = model
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'start the proxy and show me its interface'})
+        v = self.wait(r['ask'])
+        self.assertEqual(([x['id'] for x in seen[0]['found']], seen[0]['state'], seen[0]['sources']), (['S1', 'S2'], 'answering', []))
+        self.assertEqual(([x['id'] for x in v['found']], [x['id'] for x in v['sources']], v['blocks']), (['S1', 'S2'], ['S1'], [{'kind': 'page', 'title': 'its interface', 'url': 'http://127.0.0.1:22090/'}]))  # (what was read stays beside what was used; an address the record does not hold is not a page to open)
+        self.assertEqual(self.M.ask_found(r['ask'], [{'id': 'S9'}]), False)  # (once answered, what was found is what it was)
+        read = lambda bs, text=None: [b.get('url') for b in S.MT.Matters.blocks_read(bs, (), text)]
+        self.assertEqual((read([{'kind': 'page', 'url': u} for u in ('javascript:alert(1)', 'http://a.example/x y', 'ftp://a.example/', 7, 'http://' + 'a' * 2100, 'http://a.example/x')]), read([{'kind': 'page', 'url': 'http://a.example/x'}], 'see http://b.example/')), (['http://a.example/x'], []))
+        text = 'It runs at http://127.0.0.1:1234/app. See (http://b.example/docs), or https://c.example/go?to=http://d.example/x，还有 http://e.example/页。'
+        self.assertEqual([read([{'kind': 'page', 'url': u}], text) for u in ('http://127.0.0.1:1234/app', 'http://127.0.0.1:1234/', 'http://127.0.0.1:1234/app.', 'http://b.example/docs', 'http://b.example/docs)', 'http://d.example/x', 'https://c.example/go?to=http://d.example/x', 'http://e.example/页')],
+                         [['http://127.0.0.1:1234/app'], [], [], ['http://b.example/docs'], [], [], ['https://c.example/go?to=http://d.example/x'], ['http://e.example/页']])  # (not a part of a longer one, not one named inside another, not with the sentence's full stop)
+
     def test_the_step_can_be_kept_dropped_changed_or_begun_in_a_folder(self):
         def model(role, prompt):
             if role == 'summary':
@@ -951,8 +973,8 @@ class OverHttp(unittest.TestCase):
             cls.deck.kill()
         cls.log.close()
 
-    def call(self, path, body=None, key=None, deck_header=True):
-        h = {'Content-Type': 'application/json', **({'X-Deck': '1'} if deck_header else {}), **({'Authorization': f'Bearer {key}'} if key else {})}
+    def call(self, path, body=None, key=None, deck_header=True, site=None):
+        h = {'Content-Type': 'application/json', **({'X-Deck': '1'} if deck_header else {}), **({'Authorization': f'Bearer {key}'} if key else {}), **({'Sec-Fetch-Site': site} if site else {})}
         req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', json.dumps(body).encode() if body is not None else None, h)
         try:
             with urllib.request.urlopen(req, timeout=40) as r:
@@ -1055,6 +1077,10 @@ class OverHttp(unittest.TestCase):
         self.assertEqual((sy['check'], sy['result'], sy['tags_n'], sy['commits_n']), ('', None, 0, 0))
         with urllib.request.urlopen(f'http://127.0.0.1:{self.port}/login.html', timeout=20) as r:  # (the deck is never shown inside a frame, its own included)
             self.assertEqual((r.headers['X-Frame-Options'], r.headers['Content-Security-Policy']), ('DENY', "frame-ancestors 'none'"))
+        self.assertEqual((self.call('/api/web?url=javascript:alert(1)', key=key), self.call('/api/web?url=http://127.0.0.1:1/')[0]), ((200, {'ok': False, 'why': 'address'}), 401))  # (whether an address can be shown inside: asked only by one signed in)
+        # (a request another page made, of this site (another port of this machine, as a page shown in a card is) or of another: not the deck's own page asking, whatever sign-in the browser sends with it)
+        self.assertEqual([self.call('/api/desk', key=key, site=x)[0] for x in ('same-origin', 'none', 'same-site', 'cross-site')] + [self.call('/api/matter', {'do': 'ask', 'text': 'x'}, key=key, site='same-site')[0], self.call('/api/web?url=http://127.0.0.1:1/', key=key, site='same-site')[0]],
+                         [200, 200, 403, 403, 403, 403])
         st, pr = self.call(f'/api/product?id={m["matter"]}', key=key)  # (a matter's product and what was remarked on it)
         self.assertEqual((st, pr['url'], pr['notes'], pr['repo'], self.call(f'/api/product?id={m["matter"]}')[0], self.call('/api/product?id=m-none', key=key)[0]), (200, '', [], False, 401, 404))
         st, tm = self.call(f'/api/team?matter={m["matter"]}', key=key)  # (the teams of a matter, and what a team can be made by)
@@ -1459,6 +1485,109 @@ class Voice(unittest.TestCase):
         ok, msg = S.Deck.act(d, 'voice_test', body(model='whisper-1'))  # (a model it has not: the ones it has, though the address had no /v1)
         self.assertEqual((ok, msg['models']), (False, ['Qwen3-ASR-1.7B-bf16', 'whisper-large-v3-turbo']))
         self.assertEqual(d.cfg['voice']['url'], at)  # (a test keeps nothing: the address stays as the person typed it)
+
+
+class Web(unittest.TestCase):
+    """Whether a web page can be shown inside the deck's page (web_probe): it answers, and does not refuse to be framed."""
+
+    def serve(self, headers, code=200):
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(code)
+                for k, v in headers:
+                    self.send_header(k, v)
+                self.send_header('Content-Length', '2')
+                self.end_headers()
+                self.wfile.write(b'ok')
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return f'http://127.0.0.1:{srv.server_address[1]}/'
+
+    def test_a_page_that_answers_and_lets_itself_be_framed_can_be_shown(self):
+        deck = 'http://127.0.0.1:7788'
+        why = lambda headers, code=200, origin=deck: (lambda r: (r['ok'], r['why']))(S.web_probe(self.serve(headers, code), origin))
+        self.assertEqual([why(h) for h in ([], [('X-Frame-Options', 'DENY')], [('X-Frame-Options', 'sameorigin')], [('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'")],
+                                           [('Content-Security-Policy', "frame-ancestors 'self'")], [('Content-Security-Policy', f'frame-ancestors {deck} https://x.example')],
+                                           [('Content-Security-Policy', 'frame-ancestors *')], [('Content-Security-Policy', 'frame-ancestors http:')], [('Content-Security-Policy', "default-src 'self'")])],
+                         [(True, ''), (False, 'framing'), (False, 'framing'), (False, 'framing'), (False, 'framing'), (True, ''), (True, ''), (True, ''), (True, '')])
+        self.assertEqual((why([], 404), why([('X-Frame-Options', 'DENY')], 500)), ((True, ''), (False, 'framing')))  # (a page of its own for the trouble can be shown as well)
+        # (every policy that names who may frame it must let the deck in; one that does stands over X-Frame-Options; the words in another directive's value are not a directive)
+        self.assertEqual([why(h) for h in ([('Content-Security-Policy', 'frame-ancestors *'), ('Content-Security-Policy', "frame-ancestors 'none'")], [('Content-Security-Policy', "frame-ancestors *, frame-ancestors 'none'")],
+                                           [('Content-Security-Policy', 'frame-ancestors http://127.0.0.1:*')], [('Content-Security-Policy', 'frame-ancestors 127.0.0.1:7788')], [('Content-Security-Policy', 'frame-ancestors 127.0.0.1:9')],
+                                           [('Content-Security-Policy', 'frame-ancestors http://127.0.0.1')], [('Content-Security-Policy', 'frame-ancestors *.0.0.1:7788 https://x.example')],
+                                           [('X-Frame-Options', 'DENY'), ('Content-Security-Policy', f'frame-ancestors {deck}')], [('Content-Security-Policy', "default-src 'self'; report-uri /frame-ancestors 'none'")],
+                                           [('Content-Security-Policy', 'frame-ancestors')], [('Content-Security-Policy', "FRAME-ANCESTORS 'NONE'")])],
+                         [(False, 'framing'), (False, 'framing'), (True, ''), (True, ''), (False, 'framing'), (False, 'framing'), (False, 'framing'), (True, ''), (True, ''), (False, 'framing'), (False, 'framing')])
+        own = self.serve([('X-Frame-Options', 'SAMEORIGIN'), ('Content-Security-Policy', "frame-ancestors 'self'")])
+        self.assertEqual((S.web_probe(own, own.rstrip('/'))['ok'], S.web_probe(own, deck)['ok']), (True, False))  # (a page of its own origin may show it)
+        gone = self.serve([])
+        port = int(gone.rsplit(':', 1)[1].strip('/'))
+        self.doCleanups()
+        self.assertEqual((S.web_probe(gone, deck)['why'], [S.web_probe(u, deck)['why'] for u in ('', 'javascript:alert(1)', 'file:///etc/passwd', 'http://x y/', 'http://' + 'a' * 700, None, 7)]), ('down', ['address'] * 7))
+
+
+    def test_an_address_is_given_its_time_and_no_more_and_is_followed_only_to_a_page(self):
+        seen, deck = [], 'http://127.0.0.1:7788'
+        test = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                seen.append(self.path)
+                if self.path == '/slow':  # (its headers come a little at a time, for ever)
+                    self.wfile.write(b'HTTP/1.1 200 OK\r\n')
+                    try:
+                        for i in range(200):
+                            self.wfile.write(f'X-{i}: y\r\n'.encode())
+                            self.wfile.flush()
+                            time.sleep(.25)
+                    except OSError:
+                        test.shut.append(1)
+                    return
+                to = {'/loop': '/loop', '/on': '/page', '/away': 'ftp://x.example/file', '/far': '/far2', '/far2': '/far3', '/far3': '/far4', '/far4': '/far5', '/body': '/page'}.get(self.path)
+                self.send_response(302 if to else 200)
+                if to:
+                    self.send_header('Location', to)
+                if self.path == '/page':
+                    self.send_header('X-Frame-Options', 'DENY')
+                self.end_headers()
+                if self.path == '/body':  # (a reply that sends on, with a body that never ends: none of it is waited for)
+                    try:
+                        for _ in range(4000):
+                            self.wfile.write(b'x' * 65536)
+                            time.sleep(.01)
+                    except OSError:
+                        pass
+        self.shut = []
+        srv = http.server.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        srv.daemon_threads = True
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        at = f'http://127.0.0.1:{srv.server_address[1]}'
+        probe = lambda path: (lambda r: (r['ok'], r['why'], r.get('msg', '')))(S.web_probe(at + path, deck))
+        self.assertEqual((probe('/loop'), probe('/far'), probe('/on'), probe('/away')), ((False, 'down', 'redirects'), (False, 'down', 'redirects'), (False, 'framing', ''), (False, 'address', '')))  # (sent on for ever is no page; sent on to a page, it is that page's word that counts; not sent on to what is no web page)
+        self.assertEqual(seen.count('/loop'), 4)
+        t = time.time()
+        self.assertEqual((probe('/body'), time.time() - t < 3), ((False, 'framing', ''), True))
+        del seen[:]
+        self.assertEqual((probe('/应用/页?q=中文&x=1%20y'), seen), ((True, '', ''), ['/%E5%BA%94%E7%94%A8/%E9%A1%B5?q=%E4%B8%AD%E6%96%87&x=1%20y']))  # (asked for as a browser asks for it)
+        was, S.WEB_SECONDS = S.WEB_SECONDS, 1
+        try:
+            t = time.time()
+            self.assertEqual((probe('/slow'), time.time() - t < 2.5), ((False, 'down', 'slow'), True))
+        finally:
+            S.WEB_SECONDS = was
+        for _ in range(40):  # (and what was waited on is let go of: the other end sees it shut)
+            if self.shut:
+                break
+            time.sleep(.1)
+        self.assertEqual(self.shut, [1])
 
 
 class Models(unittest.TestCase):
@@ -2096,7 +2225,8 @@ const base = { id: 'm-1', title: 'App', now: 500, last: 0, check: 'aaaaaaaaaaaa'
         pick = desk[desk.index('function dkSyncId() {'):desk.index('function dkBuildSync() {')]
         js = r'''
 const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), tt = (zh, en) => zh, I = { chev: '>' };
-let route = { name: 'desk' };
+let route = { name: 'desk' }, inside = '#/k/s-1/chat';
+const S = { kept: [{ live: 's1' }, { live: null }, { live: 's2', archived: true }], sessions: [{ id: 's1', state: 'waiting' }, { id: 's2', state: 'working' }] }, attention = s => s.state === 'waiting', store = { get: (k, d) => (k === 'deck.inside' ? inside : d) };
 const card = (id, f) => ({ id, title: id.toUpperCase(), active: true, words: 0, synced: 0, said_at: 0, ...f });
 const els = { '#dkSync': { dataset: { mid: 'm-shown' } } }, $ = q => els[q] || null, kHref = k => '#/k/' + k.id, dkHref = id => '#/m/' + id;
 const DK = { th: new Set(), align: '', aligned: new Set(), m: {}, d: { now: 1000000, cards: [card('m-a', { said_at: 500 }), card('m-b', { said_at: 900 }), card('m-c', { active: false, said_at: 950 })] } };
@@ -2108,6 +2238,9 @@ route = { name: 'sync', id: '' }; out.align = names(dkTabs()).filter(x => x[2]).
 route = { name: 'matter', id: 'm-a', tab: 'board' }; out.crumb = [names(dkTabs()).some(x => x[2]), /class="dk-here">([^<]*)/.exec(dkTabs())[1]];
 route = { name: 'mem' }; out.mem = [names(dkTabs()).filter(x => x[2]).map(x => x[1]), dkTabs().includes('dk-here'), names(dkIntelNav())];
 route = { name: 'answer' }; out.ans = /class="dk-here">([^<]*)/.exec(dkTabs())[1];
+// the way across to the sessions: where the person last was there, with how many run and how many wait; what is kept of it is read strictly
+route = { name: 'desk' }; const tab = () => /<a href="([^"]*)" class="in"[^>]*>([^<]*)<b>(\d+)<\/b>(?:<i class="st-you">(\d+)<\/i>)?/.exec(dkTabs()).slice(1);
+out.inside = [tab(), ...['#/desk', '#/m/m-1', '#/said', '#/review/day', 'javascript:alert(1)', '#/"><img>', 7, '#/' + 'x'.repeat(500), '#/tasks', '#/w/w-1', '#/s/claude%3Aabc/term'].map(h => { inside = h; return dkInside(); })];
 route = { name: 'review' }; out.review = [names(dkTabs()).filter(x => x[2]).map(x => x[1]), dkTabs().includes('dk-here'), dkTabs().includes('dk-due')];
 // the matter aligned on: the one the address names; else the one most due; else the one last said in among those that move
 route = { name: 'sync', id: '' }; out.last = dkSyncId();
@@ -2130,6 +2263,7 @@ console.log(JSON.stringify(out));
         self.assertEqual(r.returncode, 0, r.stderr[-900:])
         out = json.loads(r.stdout)
         self.assertEqual(out['three'], [['#/desk', 'Bot', True], ['#/review', '简报', False], ['#/said', '情报', False]])
+        self.assertEqual(out['inside'], [['#/k/s-1/chat', '会话', '1', '1'], '#/', '#/', '#/', '#/', '#/', '#/"&gt;&lt;img&gt;'.replace('&gt;', '>').replace('&lt;', '<') if False else '#/"><img>', '#/', '#/', '#/tasks', '#/w/w-1', '#/s/claude%3Aabc/term'])
         self.assertEqual((out['align'], out['crumb'], out['ans'], out['review']), (['情报'], [False, 'M-A · 看板'], '一句话的去向', [['简报'], False, False]))  # (a page that is none of the three says where it is)
         # (the third way in is what the deck knows, in four pages: what became of what was said, aligning, what is remembered, the back)
         self.assertEqual(out['mem'], [['情报'], False, [['#/said', '落实', False], ['#/align', '对齐', False], ['#/mem', '记住的', True], ['#/model', '后台', False]]])
@@ -2148,18 +2282,18 @@ let saved = null, innerWidth = 900, LANG = 'zh', drawn = 0;
 const tt = (zh, en) => zh, store = { get: (k, d) => (k === 'deck.dkSurf' ? saved : d), set: (k, v) => { if (k === 'deck.dkSurf') saved = JSON.parse(JSON.stringify(v)); } };
 const DK = { d: IN.d, asks: {}, sent: [], rest: new Set(), m: {}, was: 0, came: 0 }, S = IN.S, route = { name: 'desk' }, sig = {}, I = { chev: '' }, DI = { x: '', out: '', split: '' };
 const dkWide = () => true, dkOn = () => true, render = () => { drawn++; }, $ = () => null, toast = () => {}, dkMatter = id => DK.d.cards.find(c => c.id === id), dkK = id => '#/k/' + id, dkHref = id => '#/m/' + encodeURIComponent(id);
-const attention = s => s.state === 'waiting', DWST = { done: ['做完了', 'Done', 'done'], go: ['在做', 'Under way', 'go'] }, dkCardSay = c => 'card ' + c, dkCardHref = c => '#/' + c, dkSrcHref = x => '#/src/' + x.id, dkSrcSay = x => 'said ' + x.id;
-const dkAnsMd = t => '<p>' + esc(t) + '</p>', dkBlocksHtml = () => '', dkTicks = () => '0s', dkClock = () => '12:00', dkDot = st => '<i class="dk-dot st-' + st + '"></i>', dkDur = () => '1h', dkThreadHtml = () => '', dkBoardHtml = () => '', dkWordRow = () => '';
-const dkProdState = () => ({}), dkProdBar = () => '', dkLoadM = () => {}, dkLoadProd = () => {}, dkAskLoad = () => {}, dkLoadSaid = () => {}, dkLoadMem = () => {}, dkDrawSaid = () => {}, dkDrawMem = () => {}, dkDrawModel = () => {}, dkGet = async () => null, dkAct = async () => ({}), dkAdTask = () => '', dkWhen = () => '';
+const attention = s => s.state === 'waiting', DWST = { done: ['做完了', 'Done', 'done'], go: ['在做', 'Under way', 'go'], none: ['没有回音', 'No answer', 'idle'], next: ['下一步等你定', 'Next step is yours', 'you'], asked: ['答了', 'Answered', 'idle'], idea: ['收着了', 'Kept', 'idea'] }, dkCardSay = c => 'card ' + c, dkCardHref = c => '#/' + c, dkSrcHref = x => '#/src/' + x.id, dkSrcSay = x => 'said ' + x.id;
+const dkAnsMd = t => '<p>' + esc(t) + '</p>', dkBlocksHtml = () => '', dkTicks = () => '0s', dkClock = () => '12:00', dkDot = st => '<i class="dk-dot st-' + st + '"></i>', dkDur = () => '1h', dkThreadHtml = c => (c.last ? '<div class="dk-thq">last</div>' : '') + '<div class="dk-acts"></div>', dkBoardHtml = () => '', dkWordRow = () => 'WORD', dkChip = (st, t) => '<span class="dk-chip st-' + st + '">' + t + '</span>', dkStill = () => true, setInterval = () => 0;
+const document = { addEventListener() {}, activeElement: null }, dkProdState = () => ({}), dkProdBar = () => '', dkLoadM = () => {}, dkLoadProd = () => {}, dkAskLoad = () => {}, dkLoadSaid = () => {}, dkLoadMem = () => {}, dkDrawSaid = () => {}, dkDrawMem = () => {}, dkDrawModel = () => {}, dkGet = async () => null, dkAct = async () => ({}), dkAdTask = () => '', dkWhen = () => '';
 ''' + part + r'''
-const piles = () => JSON.parse(JSON.stringify([DK.surf.piles, DK.surf.on]));
+const piles = () => JSON.parse(JSON.stringify([DK.surf.piles, DK.surf.on])), card0 = (id, st) => ({ id, title: id, st, active: true, at: 1 });
 out.first = piles();
 // what a browser kept, whatever it is: only cards that can be, each once, and the words of the lines that are there
-saved = IN.kept; DK.surf = dkSurfRead(); out.read = [piles(), Object.keys(DK.surf.says)];
+saved = IN.kept; DK.surf = dkSurfRead(); out.read = piles();
 saved = { piles: 'x', on: 'y' }; DK.surf = dkSurfRead(); out.odd = piles();
 saved = { piles: [] }; DK.surf = dkSurfRead(); out.cleared = piles();
 // put on, pulled to the right, stacked where there is no room, brought to the top
-saved = null; DK.surf = dkSurfRead();
+saved = { piles: [['matters'], ['today']], on: 1 }; DK.surf = dkSurfRead();
 dkPush('m:app', 'matters'); out.pulled = piles();
 dkPush('board:app', 'm:app'); out.stacked = piles();
 innerWidth = 1400; dkPush('prod:app', 'm:app'); out.room = piles();
@@ -2172,12 +2306,16 @@ dkMove('m:app', 2); out.moved = piles();
 dkMove('clock', 0); out.same = piles();
 out.keptAs = [saved.piles, saved.on, drawn > 8];
 { const was = JSON.stringify(DK.surf);
-  DK.surf = { piles: [['m:a1', 'm:a2'], ...[3, 4, 5, 6, 7, 8, 9].map(i => ['m:b' + i])], on: 0, says: {}, n: 0 }; dkMove('m:a2', 'new'); out.eight = [dkSurfHas('m:a2'), DK.surf.piles.length, DK.surf.piles[0].length];
-  DK.surf = { piles: [['m:x'], Array.from({ length: 24 }, (_, i) => 'm:c' + i)], on: 0, says: {}, n: 0 }; dkMove('m:x', 1); out.full = [dkSurfHas('m:x'), DK.surf.piles[1].length];
+  DK.surf = { piles: [['m:a1', 'm:a2'], ...[3, 4, 5, 6, 7, 8, 9].map(i => ['m:b' + i])], on: 0, pins: [] }; dkMove('m:a2', 'new'); out.eight = [dkSurfHas('m:a2'), DK.surf.piles.length, DK.surf.piles[0].length];
+  DK.surf = { piles: [['m:x'], Array.from({ length: 24 }, (_, i) => 'm:c' + i)], on: 0, pins: [] }; dkMove('m:x', 1); out.full = [dkSurfHas('m:x'), DK.surf.piles[1].length];
   DK.surf.on = 1; dkPush('m:new'); out.fed = [DK.surf.piles[1].length, dkSurfHas('m:c0'), dkSurfHas('m:c1'), dkSurfHas('m:new')];
   saved = { piles: [['matters'], ['today']], on: 0.5 }; DK.surf = dkSurfRead(); out.half = piles(); dkPush('clock'); out.halfPush = DK.surf.piles;
   DK.surf = JSON.parse(was); dkSurfKeep(); }
-DK.surf.says['7'] = { text: 'said <b>', at: 5, to: 'app', kept: 'k1', session: 'App · 1', how: 'type' }; dkPush('s:7'); out.says = Object.keys(saved.says); dkShut('s:7'); out.saysGone = Object.keys(saved.says);
+// a web page is a card by its address, and only an http(s) address with nothing odd in it is one
+for (const k of ['web:http://127.0.0.1:22090/', 'web:https://x.example/a?b=1&c=2', 'web:javascript:alert(1)', 'web:https://x.example/a b', 'web:https://x.example/"><img>', 'web:ftp://x.example/', 's:7']) dkPush(k);
+out.web = DK.surf.piles.flat().filter(k => /^(web|s):/.test(k)); for (const k of out.web) dkShut(k);
+out.webCard = (c => [c.title, c.wide, c.full, typeof c.mount])(dkCard('web:http://127.0.0.1:22090/'));
+DK.web['http://127.0.0.1:22090/'] = { v: { ok: true, why: '' } }; out.webShown = (c => [c.wide, c.full])(dkCard('web:http://127.0.0.1:22090/'));
 out.keys = ['#/a/a-12ab34cd', '#/m/app', '#/m/a%20b/board', '#/m/app/product', '#/m/app/team', '#/m/app/p/t%3A1', '#/said', '#/mem', '#/model', '#/board', '#/k/k1', '#/review', 'https://x.example/#/m/app'].map(dkCardKey);
 // the line drawn for words, and how they stand in a word
 const rows = IN.rows, line = v => dkTraceSteps(v).map(x => [x.st, x.label]);
@@ -2194,7 +2332,42 @@ out.ledger = IN.said.map(w => dkRowFate(w, IN.words, IN.ideas));
 // which word a sentence became: by when it was handed on, not by its words alone
 out.word = [dkWordIn(IN.alike, 'k1', 'same  words', 1000).n, dkWordIn(IN.alike, 'k1', 'same words', 0).n, dkWordIn(IN.alike, 'k1', 'same words', 5000), dkWordIn(IN.alike, 'k9', 'same words', 0)];
 out.step = [dkStepFate({ state: 'done', kept: 'k1', prompt: 'same words', at: 1000 }, 'answered', IN.alike, []), dkStepFate({ state: 'done', kept: 'k1', prompt: 'same words', at: 1500 }, 'answered', IN.alike, [])];
-out.cards = ['a:a-work', 's:9', 'm:gone', 'clock', 'matters'].map(k => { const c = dkCard(k); return [c.title, c.dot, String(c.n), c.href, c.wide]; });
+out.cards = ['a:a-work', 'm:gone', 'clock', 'matters'].map(k => { const c = dkCard(k); return [c.title, c.dot, String(c.n), c.href, c.wide]; });
+// what was found for words: leaves while they are read (each with something running along its branch), the ones used once the answer is there
+const seek = { id: 'a-seek', kind: 'work', state: 'answering', text: 't', at: 1, found: Array.from({ length: 12 }, (_, i) => ({ id: 'S' + (i + 1), kind: 'review', key: i ? 'd' + i : IN.bad })), sources: [] };
+const l1 = dkLeaves(seek, true), l2 = dkLeaves(seek, true), l3 = dkLeaves({ ...seek, state: 'answered', sources: seek.found.slice(2, 5) }, false);
+out.leaves = [(l1.match(/class="dk-leaf new"/g) || []).length, (l1.match(/<animateMotion/g) || []).length, l1.includes('还有 4 条'), (l2.match(/ new"/g) || []).length, (l3.match(/class="dk-leaf"/g) || []).length, l3.includes('<animateMotion'), l3.includes('另外读了 9 条，没用上'), /<img|<script/.test(l1), dkLeaves({ id: 'x', found: [], sources: [] }, true)];
+out.seek = dkTraceSteps(seek).map(x => [x.st, !!x.seek, x.label]).pop();
+// the card of what was said to the bot: a line for each, the latest question open with its line; a matter's card holds what was said to it today
+DK.d.today = [{ work: 'a-work', text: IN.bad, st: 'next', at: 300 }, { show: 'a-s', text: 'the board', st: 'shown', card: 'board', matter: 'app', at: 200 }, { ask: 'a-ask', text: 'why', st: 'asked', at: 100 }, { idea: 'i-1', text: 'a thought', st: 'idea', matter: '', at: 90 },
+  { kept: 'k1', seg: 1, n: 1, text: 'go on <b>', st: 'on', matter: 'app', at: 80 }, { held: 'a-h', text: 'held words', st: 'held', matter: 'app', at: 70 }, { idea: 'i-2', text: 'for the app', st: 'idea', matter: 'app', at: 60 }];
+const bot = () => dkCard('bot').html(), opened = h => (h.match(/class="dk-be on"/g) || []).length;
+DK.botOpen = ''; const b1 = bot();
+out.bot = [dkCard('bot').n, (b1.match(/class="dk-be/g) || []).length, opened(b1), /data-dk-bot="a-work" aria-expanded="true"/.test(b1), b1.includes('下一步，等你定'), /<img/.test(b1), b1.includes('data-dk-nexttext')];
+DK.botOpen = 'a-ask'; out.botPick = [/data-dk-bot="a-ask" aria-expanded="true"/.test(bot()), /data-dk-bot="a-work" aria-expanded="false"/.test(bot())];
+DK.botOpen = '-'; out.botShut = opened(bot());
+{ const was = DK.d.today;  // (the eighth sentence picked: it is the one open, and the list runs as far as it)
+  DK.d.today = Array.from({ length: 9 }, (_, i) => ({ ask: 'a-q' + i, text: 'q' + i, st: 'asked', at: 900 - i }));
+  DK.botOpen = 'a-q7'; const b = bot(); out.botFar = [(b.match(/class="dk-be/g) || []).length, /data-dk-bot="a-q7" aria-expanded="true"/.test(b), opened(b), b.includes('更早的 1 句')];
+  DK.botOpen = ''; out.botNear = [(bot().match(/class="dk-be/g) || []).length, /data-dk-bot="a-q0" aria-expanded="true"/.test(bot())];
+  DK.d.today = was; }
+// an answer's leaves are the sources it names, also one beyond what was kept as found
+const cut = dkLeaves({ id: 'a-cut', found: seek.found.slice(0, 3), sources: [{ id: 'S42', kind: 'review', key: 'late' }, seek.found[1]] }, false);
+out.cut = [(cut.match(/class="dk-leaf"/g) || []).length, cut.includes('另外读了 2 条，没用上')];
+// cards that pass take themselves off once used up and left alone; a pinned one, or one moved by hand, stays; the others stand
+const before = JSON.stringify(DK.d);
+DK.surf = { piles: [['matters', 'bot', 'm:app', 'm:idle', 'a:a-done', 'a:a-work', 'you', 'done', 'web:http://x.example/'], ['m:pinned']], on: 0, pins: ['m:pinned'] };
+DK.d.cards = [card0('app', 'go'), card0('idle', 'idle'), card0('pinned', 'idle')]; DK.d.asks = []; DK.d.fresh = [{}]; DK.d.fresh_n = 1; DK.d.today = [];
+DK.asks['a-done'] = { v: rows[9] }; DK.asks['a-work'] = { v: rows[3] };
+out.done = DK.surf.piles.flat().filter(dkCardDone);
+out.tidy = [dkTidy(1000), dkTidy(1000 + 179999), dkTidy(1000 + 180000)];
+DK.touch['m:idle'] = 1000 + 170000; out.touched = dkTidy(1000 + 180000);
+DK.d.today = [{ matter: 'idle', held: 'a-h', st: 'held' }]; out.busy = [dkCardDone('m:idle'), dkTidy(1000 + 400000)]; DK.d.today = [];
+out.anew = [dkTidy(2000000), dkTidy(2000000 + 180000)];   // (used up anew: its three minutes begin anew)
+dkMove('you', 1); out.movedPin = [DK.surf.pins, dkTidy(9000000)];
+DK.d = JSON.parse(before);
+DK.d.cards[0].last = 'x'; const mc = dkCard('m:app').html();
+out.thread = [mc.includes('今天说给它的<span>3</span>'), (mc.match(/WORD/g) || []).length, mc.includes('dk-thq')];
 console.log(JSON.stringify(out));'''
         row = lambda **kw: dict({'id': 'a-x', 'text': 'words', 'at': 100, 'kind': 'work', 'matter': '', 'why': '', 'state': 'answered', 'final': '', 'answer': '', 'sources': [], 'blocks': [], 'next': None, 'went': {}}, **kw)
         bad = '<img src=x onerror=alert(1)>'
@@ -2211,7 +2384,7 @@ console.log(JSON.stringify(out));'''
             'd': {'now': 1000, 'cards': [{'id': 'app', 'title': 'The App', 'st': 'go', 'active': True, 'at': 990}], 'today': [{'kept': 'k2', 'text': 'go on', 'st': 'cut', 'steps': 0, 'matter': 'app', 'seg': 1, 'n': 1, 'at': 50}, {'kept': 'k2', 'text': 'go on', 'st': 'done', 'steps': 3, 'matter': 'app', 'seg': 1, 'n': 2, 'at': 131}], 'asks': [], 'fresh': []},
             'S': {'kept': [{'id': 'k1', 'live': 's1'}, {'id': 'k2', 'live': None}], 'sessions': [{'id': 's1', 'state': 'working', 'summary': 'reading the code', 'since': 900}],
                   'spaces': [{'name': 'Work', 'archived': 0, 'places': [{'path': '/w/code', 'show': '~/code', 'there': True}, {'path': '/w/gone', 'show': '~/gone', 'there': False}]}], 'plans': [], 'addons': []},
-            'kept': {'piles': [['matters', 'matters', 'nope', 7, 'm:x y', 'a:a-1'], 'x', [], ['s:1', 's:9']], 'on': 99, 'says': {'1': {'text': 't'}, '5': {'text': 'not on the desk'}, '9': {'text': 3}}, 'n': 9},
+            'kept': {'piles': [['matters', 'matters', 'nope', 7, 'm:x y', 'a:a-1'], 'x', [], ['s:1', 's:9']], 'on': 99, 'says': {'1': {'text': 't'}}, 'n': 9}, 'bad': bad,
             'rows': rows, 'ideas': [{'id': 'i-used', 'state': 'used'}, {'id': 'i-gone', 'state': 'dropped'}, {'id': 'i-open', 'state': 'open'}],
             'alike': [{'kept': 'k1', 'text': 'same words', 'at': 500, 'st': 'cut', 'n': 1}, {'kept': 'k1', 'text': 'same words', 'at': 1010, 'st': 'go', 'n': 2}, {'kept': 'k1', 'text': 'same words', 'at': 1600, 'st': 'done', 'n': 3}, {'kept': 'k1', 'idea': 'i', 'text': 'same words', 'at': 1005, 'n': 4}],
             'words': [{'kept': 'k2', 'text': 'go  on', 'st': 'done'}, {'kept': 'k3', 'text': 'still at it', 'st': 'go'}, {'kept': 'k4', 'text': 'broke', 'st': 'cut'}],
@@ -2225,14 +2398,14 @@ console.log(JSON.stringify(out));'''
             capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-900:])
         out = json.loads(r.stdout)
-        self.assertEqual((out['first'], out['read'], out['odd'], out['cleared']), ([[['matters'], ['today']], 1], [[[['matters', 'a:a-1'], ['s:1']], 1], ['1']], [[['matters'], ['today']], 1], [[], 0]))  # (a desk the person cleared stays cleared)
+        self.assertEqual((out['first'], out['read'], out['odd'], out['cleared']), ([[['matters'], ['bot'], ['today']], 1], [[['matters', 'a:a-1']], 0], [[['matters'], ['bot'], ['today']], 1], [[], 0]))  # (a card for each sentence, as a browser may still hold from before, is none now; a desk the person cleared stays cleared)
         self.assertEqual((out['pulled'], out['stacked'], out['room']), ([[['matters'], ['today', 'm:app']], 1], [[['matters'], ['today', 'm:app', 'board:app']], 1], [[['matters'], ['today', 'm:app', 'board:app'], ['prod:app']], 2]))
         self.assertEqual((out['front'], out['bad'] == out['front'], out['onPile']), ([[['matters'], ['m:app', 'board:app', 'today'], ['prod:app']], 1], True, [[['matters', 'clock'], ['m:app', 'board:app', 'today'], ['prod:app']], 0]))
         self.assertEqual((out['shut'], out['alone'], out['moved'], out['same']), ([[['matters', 'clock'], ['m:app', 'board:app']], 0], [[['matters', 'clock'], ['m:app'], ['board:app']], 2], [[['matters', 'clock'], ['board:app', 'm:app']], 1], [[['matters', 'clock'], ['board:app', 'm:app']], 1]))
         # (nothing falls off the desk by a move: no ninth pile is made out of a card of a pile, a full pile takes no more by hand; a pile fed a twenty-fifth card lets its bottom one go, as a reload would)
         self.assertEqual((out['eight'], out['full'], out['fed']), ([True, 8, 2], [True, 24], [24, False, True, True]))
         self.assertEqual((out['half'], out['halfPush']), ([[['matters'], ['today']], 0], [['matters', 'clock'], ['today']]))  # (what the browser kept is read as a whole number)
-        self.assertEqual((out['keptAs'], out['says'], out['saysGone']), ([[['matters', 'clock'], ['board:app', 'm:app']], 1, True], ['7'], []))
+        self.assertEqual((out['keptAs'], out['web'], out['webCard'], out['webShown']), ([[['matters', 'clock'], ['board:app', 'm:app']], 1, True], ['web:http://127.0.0.1:22090/', 'web:https://x.example/a?b=1&c=2'], ['127.0.0.1:22090', False, False, 'function'], [True, True]))
         self.assertEqual(out['keys'], ['a:a-12ab34cd', 'm:app', 'board:a b', 'prod:app', '', '', 'said', 'mem', 'model', 'board:app', '', '', 'm:app'])
         self.assertEqual(out['fates'], ['found', 'you', 'done', 'you', 'go', 'kept', 'done', 'you', 'found', 'off'])
         self.assertEqual([[s for s, _ in l] for l in out['lines']], [['said', 'done'], ['said', 'idle', 'you'], ['said', 'idle', 'done', 'go'], ['said', 'idle', 'done', 'you'], ['said', 'idle', 'go'], ['said', 'idle', 'idle', 'idea'],
@@ -2243,7 +2416,14 @@ console.log(JSON.stringify(out));'''
         self.assertEqual(out['ledger'], ['done', 'go', 'failed', 'failed', 'done', 'you', 'done', 'go', 'failed', 'done', 'kept', 'done', 'off', 'go', 'you', 'kept', 'failed', 'done', 'go', 'failed', 'done', 'off',
                                          'you', 'done', 'off', 'off', 'kept'])  # (a question the record had nothing on waits on the person; words cancelled are dropped; a thought stands as it stands now)
         self.assertEqual((out['word'], out['step']), ([2, 1, None, None], ['go', 'done']))  # (words alike said in the session before the handing on are other words)
-        self.assertEqual(out['cards'], [[bad, 'you', '等你定', '#/a/a-work', False], ['一句话', '', '', '', False], ['一件事', '', '', '', False], ['定时', '', '', '#/plans', False], ['事', '', '1', '', False]])
+        self.assertEqual(out['cards'], [[bad, 'you', '等你定', '#/a/a-work', False], ['一件事', '', '', '', False], ['定时', '', '', '#/plans', False], ['事', '', '1', '', False]])
+        self.assertEqual((out['leaves'], out['seek']), ([8, 8, True, 0, 3, False, True, False, ''], ['go', True, '找到 12 条可能相关的，在读']))  # (leaves come in once, not again at each drawing)
+        self.assertEqual((out['bot'], out['botPick'], out['botShut'], out['thread']), ([4, 4, 1, True, True, False, True], [True, True], 0, [True, 3, False]))
+        self.assertEqual((out['botFar'], out['botNear'], out['cut']), ([8, True, 1, True], [6, True], [2, True]))
+        # (used up: an idle matter, a sentence that has its end, an empty list. Not: a matter under way, a sentence whose step waits on the person, a list with something on it, and any card that stands)
+        self.assertEqual(out['done'], ['m:idle', 'a:a-done', 'you', 'm:pinned'])
+        self.assertEqual((out['tidy'], out['touched'], out['busy'], out['anew']), ([[], [], ['m:idle', 'a:a-done', 'you']], ['a:a-done', 'you'], [False, ['a:a-done', 'you']], [['a:a-done', 'you'], ['m:idle', 'a:a-done', 'you']]))  # (the matter that had something under way meanwhile begins its three minutes anew)
+        self.assertEqual(out['movedPin'], [['m:pinned', 'you'], ['m:idle', 'a:a-done']])  # (put somewhere by hand: it stays)
 
     def test_an_answer_s_text_is_drawn_whatever_it_is_and_its_own_links_are_not_links(self):
         with open(os.path.join(HERE, 'web', 'app.js')) as f:
@@ -2333,7 +2513,8 @@ const $ = s => els[s] || null;
 const document = { hidden: false, focus: true, hasFocus() { return this.focus; } };
 const route = { name: 'said' }, kHref = k => '#/k/' + k.id, dkK = id => '#/k/' + id, dkDrawLive = () => {};
 const DK = { pend: null, draft: '', picked: false, to: null, sending: false, sent: [], d: { cards: [{ id: 'm-1', title: 'App', active: true }, { id: 'm-2', title: 'Lib', active: true }] }, m: {} };
-const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {}, dkSurfOn = () => false, dkPush = () => {}, dkCardKey = () => '';
+const esc = x => String(x), tt = (zh, en) => en, toast = (t, ok) => toasts.push(t), dkMatter = id => DK.d.cards.find(c => c.id === id), dkDrawLine = () => {}, dkAnsOpen = () => {}, dkPush = (...a) => pushed.push(a.slice(0, 2)), dkCardKey = () => '', dkOwn = () => '', dkFlockRelease = () => {}, pushed = [];
+let desk = false; const dkSurfOn = () => desk, DKS_KEY = /^(bot|m:\S+|web:https?:\/\/[^\s<>"'`\\]{1,1992})$/;
 const store = { get: (k, d) => d }, dkLineTo = () => (DK.picked ? DK.to : null);
 const dkAct = async b => { sent.push(b); return reply(b); };
 ''' + strip + send + r'''
@@ -2369,6 +2550,13 @@ const run = async ms => { for (let t = 0; t < ms; t += 250) { now += 250; tick()
   // the line written over while the first words were out, and they did not go: they come back
   DK.pend = null; sent.length = 0; reply = async b => { els['#dkSay'].value = 'written meanwhile'; DK.draft = 'written meanwhile'; return { ok: false }; };
   els['#dkSay'].value = 'first words'; await dkSend(); out.back = els['#dkSay'].value;
+  // on the desk: words that are nothing but an address are that page, in a card, and nothing is sent; which card other words bring
+  desk = true; els['#dkLine'] = { getBoundingClientRect: () => ({}) }; DK.pend = null; DK.picked = false; DK.to = null; DK.surf = { n: 0, says: {} };
+  const say = async (text, ans) => { sent.length = 0; pushed.length = 0; reply = () => ans || { ok: true }; els['#dkSay'].value = text; DK.draft = text; await dkSend(); return [sent.map(b => b.do), pushed.map(a => a[0]), els['#dkSay'].value]; };
+  out.addr = [await say('http://127.0.0.1:17302/m-1'), await say('打开 HTTP://x.example/A?b=1'), await say('open https://x.example/a b'), await say('http://x.example/"><img>', { ok: true, kind: 'work', ask: 'a-9' })];
+  DK.picked = true; DK.to = null; out.addrKept = await say('http://127.0.0.1:17302/', { ok: true, idea: 'i-1', matter: '' }); DK.picked = false;
+  DK.pend = null; out.cards = [await say('a question', { ok: true, kind: 'ask', ask: 'a-7' }), await say('fits none', { ok: true, kind: 'work', ask: 'a-8' }), await say('for it', { ok: true, kind: 'say', judged: 'a-6', matter: 'm-1', why: '' })];
+  DK.pend = null; out.cards.push(await say('a thought', { ok: true, kind: 'idea', idea: 'i-2', matter: '' }), DK.botOpen);
   console.log(JSON.stringify(out));
 })();
 '''
@@ -2377,6 +2565,10 @@ const run = async ms => { for (let t = 0; t < ms; t += 250) { now += 250; tick()
         out = json.loads(r.stdout)
         self.assertEqual((out['hidden'], out['unfocused'], out['soon'], out['gone']), (0, 0, 0, [['say', 'm-1', 'a-1']]))
         self.assertEqual((out['held'], out['released']), (0, 1))
+        # (an address that holds a matter's name is still an address; its scheme is read whatever its case; one that is no address is words like any other)
+        self.assertEqual(out['addr'], [[[], ['web:http://127.0.0.1:17302/m-1'], ''], [[], ['web:http://x.example/A?b=1'], ''], [['tell'], [], ''], [['tell'], ['bot'], '']])
+        self.assertEqual(out['addrKept'], [['idea'], ['bot'], ''])  # (kept by the person's own pick: kept, and not opened as a page)
+        self.assertEqual(out['cards'], [[['tell'], ['bot'], ''], [['tell'], ['bot'], ''], [['tell'], ['m:m-1'], ''], [['tell'], ['bot'], ''], 'a-8'])
         self.assertEqual((out['stale'], out['once']), (0, [['say', 'm-2', 'a-3']]))
         self.assertEqual((out['keepFailed'], out['sendFailed']), (['fourth', None], ['fifth', None]))
         self.assertEqual((out['picked'], out['read'], out['blocked']), (['idea'], [['tell'], 'a-6'], [1, 'and this meanwhile', True]))

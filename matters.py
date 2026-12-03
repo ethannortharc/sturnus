@@ -116,6 +116,7 @@ Answer with one JSON object and nothing else: {{"answer": "<Markdown, with marks
 - {{"kind": "timeline", "title": "…", "items": [{{"when": "…", "text": "…", "s": "S2"}}]}}: what happened, in order (20 at most)
 - {{"kind": "list", "title": "…", "items": [{{"text": "…", "note": "…", "s": "S1"}}]}}: separate points, such as what is open or what was decided (20 at most)
 - {{"kind": "choices", "question": "…", "options": ["…", "…"]}}: when the question could mean several things, or one next question is plainly the one to ask: what the person may ask next, each a whole question in their own words (4 at most)
+- {{"kind": "page", "title": "…", "url": "http://…"}}: when what they ask for is to see a web page (the interface of what was built, a running demo, a site) and the material gives its address: that address, exactly as it stands in the material (one at most; never an address the material does not hold)
 Give a block only when the material carries every entry of it. None is better than one that is padded.'''
 
 # Words that fit no matter, are no question and name no page used to be kept and left there. Nothing said to the bot is
@@ -143,6 +144,7 @@ Between doing and keeping, when in doubt it is "start": the person decides befor
 
 ''' + ANSWER[ANSWER.index('"blocks" may stay empty.'):]
 NEXT_DO = ('start', 'say', 'keep')
+FOUND_MAX = 40  # (pieces of the record kept as found for one sentence)
 NEXT_STATES = ('open', 'going', 'done', 'kept', 'dropped')
 
 # Words that say nothing of what a question is about: left out when the words to look the record up by are picked.
@@ -705,7 +707,7 @@ class Matters:
                     c.execute(s)
             if 'blocks' not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:  # (a record from before answers carried blocks)
                 c.execute("ALTER TABLE asks ADD COLUMN blocks TEXT NOT NULL DEFAULT ''")
-            for col in ('next', 'went'):  # (a record from before a step was named for what fits no matter, and where words went was kept with them)
+            for col in ('next', 'went', 'found'):  # (a record from before a step was named for what fits no matter, where words went was kept with them, and what was found for them was kept beside what was used)
                 if col not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:
                     c.execute(f"ALTER TABLE asks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
 
@@ -1334,7 +1336,17 @@ class Matters:
             blocks = self.blocks_read(json.loads(r['blocks'] or '[]'), {x['id'] for x in sources})
         except (ValueError, TypeError):
             sources, blocks = [], []
-        return {**dict(r), 'sources': sources, 'blocks': blocks, 'next': self.next_read(r['next']), 'went': self.went_read(r['went'])}
+        try:  # (what was found in the record for these words, before a model read it: the page shows the looking as it goes)
+            found = [x for x in json.loads(r['found'] or '[]') if isinstance(x, dict) and isinstance(x.get('id'), str)][:FOUND_MAX]
+        except (ValueError, TypeError):
+            found = []
+        return {**dict(r), 'sources': sources, 'blocks': blocks, 'found': found, 'next': self.next_read(r['next']), 'went': self.went_read(r['went'])}
+
+    def ask_found(self, aid, src):
+        """What the record was found to hold for these words, kept while they are still being read: the pieces handed to
+        the model, each as a source is kept. It stays beside what the answer then names as used."""
+        with self.book.tx() as c:
+            return c.execute("UPDATE asks SET found = ? WHERE id = ? AND state = 'answering'", (json.dumps(list(src)[:FOUND_MAX], ensure_ascii=False), aid)).rowcount > 0
 
     def asks(self, since=0, kind=None, limit=100):
         with self.book.read() as c:
@@ -1442,11 +1454,11 @@ class Matters:
             c.execute('UPDATE asks SET next = ? WHERE id = ?', (json.dumps({**nx, **change}, ensure_ascii=False), aid))
             return True
 
-    def work_read(self, reply, src, text, matter, ids):
+    def work_read(self, reply, src, text, matter, ids, material=None):
         """What a model worked out of words that fit no matter: what they connect to (text, sources, blocks, as an answer
         is read) and the step that carries them out."""
         j = self._json(reply, 200000)
-        answer, used, blocks = self.answer_read(reply, src)
+        answer, used, blocks = self.answer_read(reply, src, material)
         return answer, used, blocks, self.next_of((j or {}).get('next'), text, matter, ids)
 
     def learned(self, rows, n=8):
@@ -1603,9 +1615,11 @@ class Matters:
         return '\n\n'.join(out), src
 
     @staticmethod
-    def blocks_read(blocks, ids=()):
+    def blocks_read(blocks, ids=(), text=None):
         """The blocks an answer carries, as the page may show them: only the kinds there are templates for, every entry
-        text of a fitting length, a source's mark only when it is one that was handed in; what is empty is left out."""
+        text of a fitting length, a source's mark only when it is one that was handed in; what is empty is left out. A
+        page to open is a whole http(s) address, and, when the TEXT a model was given is at hand, one that stands in
+        it: an address is found in the record, not made up."""
         # (text as it can be kept and shown: a number is its figures, nought too; half a character is no character)
         s = lambda v, n: clip(str(v).encode('utf-8', 'ignore').decode('utf-8'), n) if isinstance(v, (str, int, float)) and not isinstance(v, bool) else ''
         mark = lambda v: v if isinstance(v, str) and v in ids else ''
@@ -1631,13 +1645,20 @@ class Matters:
             elif kind == 'choices':
                 opts = list(dict.fromkeys(o for o in (s(o, 160) for o in (b.get('options') if isinstance(b.get('options'), list) else [])[:40]) if o))[:4]
                 got = opts and {'kind': kind, 'question': s(b.get('question'), 160), 'options': opts}  # (one next question that is plainly the one to ask is a choice too)
+            elif kind == 'page':
+                url = b.get('url') if isinstance(b.get('url'), str) else ''
+                # (an address that stands in the text by itself, as it is written there: not a part of a longer one, not one
+                # that is only named inside another, and without the full stop or bracket that follows it in a sentence)
+                there = None if text is None else {re.split('[，。；：！？、（）【】「」『』《》“”‘’]', m.group(0))[0].rstrip('.,;:!?)]}>') for m in WEB.finditer(text)}  # (in a Chinese sentence an address ends where its punctuation begins)
+                got = (bool(WEB.fullmatch(url)) and (there is None or url in there) and not any(o['kind'] == 'page' for o in out)
+                       and {'kind': kind, 'title': title, 'url': url})
             else:
                 got = None
             if got and len(out) < BLOCK_MAX:
                 out.append(got)
         return out
 
-    def answer_read(self, reply, src):
+    def answer_read(self, reply, src, material=None):
         """An answer as the page shows it: its text, the sources it names (those that were handed to it), and the blocks
         it carries."""
         j = self._json(reply, 200000)  # (an answer with full blocks is long)
@@ -1645,7 +1666,7 @@ class Matters:
             raise ValueError('the answer came as something that could not be read')  # (not shown as it came: braces and quotes are no answer)
         text = (j.get('answer') if j and isinstance(j.get('answer'), str) else str(reply or '').strip()).encode('utf-8', 'ignore').decode('utf-8')
         used = (j or {}).get('used')
-        blocks = self.blocks_read((j or {}).get('blocks'), {x['id'] for x in src})
+        blocks = self.blocks_read((j or {}).get('blocks'), {x['id'] for x in src}, material)
         marks = set(re.findall(r'\[(S\d{1,3})\]', text)) | {u for u in (used if isinstance(used, list) else []) if isinstance(u, str)} \
             | {x['s'] for b in blocks for x in b.get('items') or [] if x.get('s')}
         return text[:12000], [x for x in src if x['id'] in marks], blocks

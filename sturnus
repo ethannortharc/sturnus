@@ -24,6 +24,7 @@ is (its Zellij session and pane), what they say to each other. Jump to one, writ
   sturnus status | open | serve | version
 """
 import base64, calendar, contextlib, difflib, fcntl, functools, ipaddress, glob, hashlib, hmac, importlib.machinery, importlib.util, json, os, plistlib, pty, re, resource, secrets, shutil, signal, socket, sqlite3, struct, subprocess, sys, termios, threading, time, urllib.error, urllib.parse, urllib.request
+import http.client
 from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -1435,6 +1436,116 @@ def http_json(url, data=None, headers=None, method=None, timeout=90):
             return json.loads(r.read() or b'{}')
     except urllib.error.HTTPError as e:
         raise RuntimeError(f'{e.code}: {e.read().decode("utf-8", "replace")[:240]}')
+
+
+WEB_SECONDS = 5  # (all the time an address is given to answer in, whatever it sends and however slowly)
+
+
+def frame_source_ok(src, origin, target):
+    """Whether one source of a `frame-ancestors` list lets a page of ORIGIN in (TARGET: the origin of the page that
+    sent the list): 'none', 'self', *, a scheme (`https:`), or a host with an optional scheme, a `*.` before it, and a
+    port or `:*`. A path after the host is not looked at."""
+    low, o = src.strip().lower(), urllib.parse.urlsplit(origin)
+    if low == "'none'" or not o.scheme or not o.hostname:
+        return False
+    if low == "'self'":
+        return origin == target
+    if low == '*':
+        return True
+    if re.fullmatch(r'[a-z][a-z0-9+.-]*:', low):
+        return low[:-1] == o.scheme or (low == 'http:' and o.scheme == 'https')
+    m = re.fullmatch(r'(?:([a-z][a-z0-9+.-]*)://)?(\*|\*\.[^:/*]+|\[[0-9a-f:.]+\]|[^:/*\[\]]+)(?::(\*|\d{1,5}))?(?:/.*)?', low)
+    if not m:
+        return False
+    scheme, host, port = m.groups()
+    if scheme and scheme != o.scheme and not (scheme == 'http' and o.scheme == 'https'):
+        return False
+    mine = o.hostname.lower()
+    if host.startswith('*.') and re.fullmatch(r'[0-9.]+|.*:.*', mine):
+        return False  # (a number is no name with parts before it: an address by number is matched whole)
+    if host != '*' and not (mine.endswith(host[1:]) and mine != host[2:] if host.startswith('*.') else host.strip('[]') == mine):
+        return False
+    try:
+        at = o.port or (443 if o.scheme == 'https' else 80)
+    except ValueError:
+        return False
+    return port == '*' or at == (int(port) if port else 443 if (scheme or o.scheme) == 'https' else 80)
+
+
+def frame_ok(headers, origin, target):
+    """Whether a response lets a page of ORIGIN show it inside. Every Content-Security-Policy it carries that names
+    who may frame it (`frame-ancestors`, as a directive of its own) must let the origin in, as a browser holds to all
+    of them; where one does, X-Frame-Options is not looked at any more, as a browser does not. With none: not DENY,
+    and SAMEORIGIN only for a page of the same origin."""
+    lists = []
+    for policy in (p for v in (headers.get_all('Content-Security-Policy') or []) for p in v.split(',')):
+        for d in policy.split(';'):
+            t = d.split()
+            if t and t[0].lower() == 'frame-ancestors':
+                lists.append(t[1:])
+                break  # (the first of its name in a policy is the one that counts)
+    if lists:
+        return all(any(frame_source_ok(x, origin, target) for x in srcs) for srcs in lists)
+    xfo = [x.strip().lower() for v in (headers.get_all('X-Frame-Options') or []) for x in v.split(',')]
+    return 'deny' not in xfo and ('sameorigin' not in xfo or origin == target)
+
+
+def web_ask(url, origin, conns):
+    """The page at an address, asked for as a browser would ask for it, and no more of it read than its headers. A
+    reply that sends on elsewhere is followed by hand, a few times, and only to http and https."""
+    for _ in range(4):
+        u = urllib.parse.urlsplit(url)
+        try:
+            host, port = (u.hostname or '').encode('idna').decode(), u.port
+        except (ValueError, UnicodeError):
+            return {'ok': False, 'why': 'address'}
+        if u.scheme not in ('http', 'https') or not host:
+            return {'ok': False, 'why': 'address'}
+        conn = (http.client.HTTPSConnection if u.scheme == 'https' else http.client.HTTPConnection)(host, port, timeout=3)
+        conns.append(conn)
+        # (an address is sent as a browser sends it: what is not plain in its path and query is written as its bytes)
+        path = urllib.parse.quote(u.path or '/', safe="/%:@!$&'()*+,;=~-._") + ('?' + urllib.parse.quote(u.query, safe="/%:@!$&'()*+,;=~-._?") if u.query else '')
+        try:
+            conn.request('GET', path, headers={'User-Agent': 'sturnus', 'Accept': 'text/html,*/*;q=0.8', 'Connection': 'close'})
+            r = conn.getresponse()
+            status, h = r.status, r.msg
+        finally:
+            conn.close()  # (nothing of the body is read, whatever it is)
+        if status in (301, 302, 303, 307, 308) and h.get('Location'):
+            url = urllib.parse.urljoin(url, h.get('Location'))
+            continue
+        here = f'{u.scheme}://{u.netloc}'
+        ok = frame_ok(h, origin, here)
+        return {'ok': ok, 'why': '' if ok else 'framing', 'status': status}
+    return {'ok': False, 'why': 'down', 'msg': 'redirects'}  # (sent on and on: no page is come to)
+
+
+def web_probe(url, origin=''):
+    """Whether a web page can be shown inside this deck's page: it answers, and it does not refuse to be framed by a
+    page of the deck's origin. It is asked for once (and where it sends on, there, a few times), its headers are read
+    and nothing of its body, and nothing of it is handed on but this. All of it takes five seconds at most: one that
+    is slower than that is as good as down. {ok, why}: why is 'address' (not a whole http or https address), 'down'
+    (nothing answers there, or not in time), 'framing', or ''."""
+    if not isinstance(url, str) or not MT.WEB.fullmatch(url):
+        return {'ok': False, 'why': 'address'}
+    out, conns, done = {}, [], threading.Event()
+
+    def work():
+        try:
+            out.update(web_ask(url, origin if isinstance(origin, str) else '', conns))
+        except Exception as e:
+            out.update({'ok': False, 'why': 'down', 'msg': type(e).__name__})
+        done.set()
+    threading.Thread(target=work, daemon=True).start()
+    if not done.wait(WEB_SECONDS):  # (too slow: what it is still waiting on is shut under it, so that nothing is left waiting)
+        for c in list(conns):
+            try:
+                if c.sock:
+                    c.sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+        return {'ok': False, 'why': 'down', 'msg': 'slow'}
+    return dict(out)
 
 
 def multipart(fields, audio, ctype):
@@ -4719,9 +4830,10 @@ class Deck:
         M, only, ids = self.matters, dict(frm=('answering',), kind='work'), {c['id'] for c in cards}
         try:
             material, src = M.material(j.get('terms') or MT.terms_of(text), max(int(j.get('days') or 0), 30), j.get('matter') or '', self.matters_tasks())
+            M.ask_found(aid, src)  # (seen on the page while the model reads them)
             lines = [f"{c['id']} | {c['title']} | {c['st']} | {MT.clip(c.get('last') or c.get('text'), 90)}" for c in cards]
             reply = ask_model(MT.WORK.format(text=text[:MT.READ_MAX], matters='\n'.join(lines) or '(none yet)', material=material or '(nothing in the record matched)'), self.cfg, 'assist', timeout=180)
-            answer, used, blocks, nx = M.work_read(reply, src, text, j.get('matter') or '', ids)
+            answer, used, blocks, nx = M.work_read(reply, src, text, j.get('matter') or '', ids, material)
             if nx['do'] == 'keep':  # (a thought: among the ideas, where the matter it bears on finds it)
                 nx['idea'] = M.idea_add(text, nx['matter'], 'judged' if nx['matter'] else '') or ''
             M.ask_set(aid, 'answered', answer=answer, sources=used, blocks=blocks, next=nx, **only)
@@ -4794,11 +4906,12 @@ class Deck:
             if not self.reads('assist'):
                 raise RuntimeError(tx('辅助模型的来源带着工具（Pi、Codex），不让它读记录：在设置里换成 Claude Code 或 API', 'the assistant model’s source runs with tools (Pi, Codex) and is not given the record: choose Claude Code or an API in the settings'))
             material, src = M.material(j.get('terms') or [], j.get('days') or 7, j.get('matter') or '', self.matters_tasks())
+            M.ask_found(aid, src)  # (seen on the page while the model reads them)
             if not material:  # (not where it ends: the offer to have a session find out)
                 M.ask_set(aid, 'answered', answer=tx('记录里没有找到和这个问题有关的内容。可以让一条会话去查。', 'Nothing in the record was found for this question. A session can find out.'), sources=[],
                           next=M.next_of({'do': 'start', 'matter': j.get('matter') or '', 'why': tx('记录里没有', 'not in the record')}, text, j.get('matter') or ''), **only)
                 return
-            answer, used, blocks = M.answer_read(ask_model(MT.ANSWER.format(q=text[:MT.READ_MAX], material=material), self.cfg, 'assist', timeout=180), src)
+            answer, used, blocks = M.answer_read(ask_model(MT.ANSWER.format(q=text[:MT.READ_MAX], material=material), self.cfg, 'assist', timeout=180), src, material)
             M.ask_set(aid, 'answered', answer=answer, sources=used, blocks=blocks, **only)
         except Exception as e:
             M.ask_set(aid, 'failed', answer=f'{type(e).__name__}: {e}'[:300], sources=[], **only)
@@ -6757,6 +6870,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'ok': False, 'msg': 'forbidden'}, 403)
             return False
         bare = self.path.split('?')[0]
+        # (what a browser says of where a request comes from: one that another page made, of this site or another, is
+        # not the deck's own page asking, though the browser sends the sign-in with it. A program that is no browser
+        # says nothing of it, and is known by its key)
+        if bare.startswith('/api/') and (self.headers.get('Sec-Fetch-Site') or 'none').lower() not in ('same-origin', 'none'):
+            self.send_json({'ok': False, 'msg': 'forbidden'}, 403)
+            return False
         auth = self.headers.get('Authorization') or ''
         if (ACCESS_.check(self.cookie('deck')) or (auth.startswith('Bearer ') and ACCESS_.device(auth[7:].strip()))
                 or (self.command == 'GET' and OPEN.match(bare)) or (self.command == 'POST' and bare in ('/api/login', '/api/app/pair'))):
@@ -6882,7 +7001,7 @@ class Handler(BaseHTTPRequestHandler):
                 key = RV.key_at(span, time.time())
             DECK.reviews.open(span, key)  # (opened: asked for. Switched off, only nothing is written unasked)
             return self.send_json(DECK.reviews.view(span, key))
-        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem', '/api/sync', '/api/team', '/api/product')):  # (the matters: how things stand, one opened, a thread pulled further)
+        if self.path.startswith(('/api/desk', '/api/matter', '/api/words', '/api/model', '/api/ask', '/api/mem', '/api/sync', '/api/team', '/api/product', '/api/web')):  # (the matters: how things stand, one opened, a thread pulled further)
             from urllib.parse import urlparse, parse_qs
             u = urlparse(self.path)
             q = {k: v[0] for k, v in parse_qs(u.query).items()}
@@ -6927,6 +7046,8 @@ class Handler(BaseHTTPRequestHandler):
                     out = M.remembered(tasks, DECK.remembered)
                 elif u.path == '/api/ask':
                     out = M.ask(q.get('id') or '')
+                elif u.path == '/api/web':  # (a page the person wants shown inside: whether it is there, and lets itself be shown inside another page)
+                    out = web_probe(q.get('url') or '', q.get('from') or '')
                 elif u.path == '/api/model':
                     out = M.model(tasks)
                 else:

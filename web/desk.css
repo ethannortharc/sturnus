@@ -770,24 +770,40 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk-blk.ask .os { display: flex; flex-wrap: wrap; gap: 8px; }
 
 /* ---------- the bot's desk in a wide window: one line to speak at, and what is called up lying in piles of cards ---------- */
-.dk-cmd { flex: 1; min-height: 0; width: 100%; max-width: 1880px; align-self: center; display: flex; flex-direction: column; gap: 12px; }
+.dk-cmd { position: relative; isolation: isolate; flex: 1; min-height: 0; width: 100%; max-width: 1880px; align-self: center; display: flex; flex-direction: column; gap: 10px; }
+/* (the desk has a grain: a surface, not a screen colour) */
+.dk-cmd::before { content: ''; position: absolute; inset: -12px; z-index: -1; pointer-events: none; opacity: .55; background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='180' height='180'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 .07 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
+/* (the flock flies over everything on the desk and takes no click) */
+.dk-flock { position: absolute; inset: 0; z-index: 4; width: 100%; height: 100%; pointer-events: none; color: var(--dk-ink); }
+.dk-flock[hidden] { display: none; }
 .dk-cmd .dk-liveband { max-width: none; }
-.dk-cmdh { flex: none; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 12px 28px; padding: clamp(2px, 1.4vh, 14px) 6px 0; }
-.dk-cmdh .dk-says { flex: 1 1 360px; min-width: 0; }
-.dk-cmdh .dk-says h1 { margin-top: 6px; font-size: clamp(20px, 1.75vw, 26px); }
-.dk-shelf { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; }
-.dk-shelf .l { margin-right: 4px; font-size: 11.5px; font-weight: 600; letter-spacing: .09em; color: var(--dk-faint); }
+/* (the sky: how things stand on the left, what is going on on the right, the flock between) */
+.dk-sky { flex: none; display: flex; align-items: center; gap: 28px; min-height: 86px; padding: 2px 8px 0; }
+.dk-sky .dk-says { flex: 0 1 auto; min-width: 0; }
+.dk-sky .dk-says h1 { width: fit-content; max-width: 100%; margin-top: 6px; font-size: clamp(20px, 1.75vw, 26px); }
+.dk-sky .dk-liveband { flex: 0 1 48%; min-width: 0; margin-left: auto; align-self: center; }
+.dk-sky .dk-lives { justify-content: flex-end; padding-bottom: 2px; }
+/* (the dock: what can be called up, in one row above the line) */
+.dk-dock { flex: none; align-self: center; display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; max-width: 100%; padding: 0 8px; }
+.dk-dock .sep { width: 1px; height: 14px; margin: 0 5px; background: color-mix(in srgb, var(--dk-mut) 28%, transparent); }
+.dk-dock:empty { display: none; }
+
+
+
 .dk-call { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--dk-hair); background: none; color: var(--dk-mut); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; transition: background .12s, color .12s, border-color .12s; }
 .dk-call:hover { color: var(--dk-ink); background: color-mix(in srgb, var(--dk-track) 60%, transparent); }
 .dk-call.on { color: var(--dk-ink); border-color: transparent; background: var(--dk-panel); box-shadow: var(--dk-on-shade); }
 .dk-call b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--dk-faint); }
 .dk-call .dk-dot { width: 7px; height: 7px; box-shadow: none; }
-.dk-surf { flex: 1; min-height: 0; display: flex; gap: 14px; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 10px; scrollbar-width: thin; scrollbar-color: transparent transparent; scroll-snap-type: x proximity; }
+.dk-surf { flex: 1; min-height: 0; display: flex; align-items: flex-start; gap: 16px; overflow-x: auto; overflow-y: hidden; padding: 2px 2px 12px; scrollbar-width: thin; scrollbar-color: transparent transparent; scroll-snap-type: x proximity; }
 .dk-surf:hover { scrollbar-color: color-mix(in srgb, var(--dk-idle) 70%, transparent) transparent; }
 .dk-surf0 { flex: 1; display: grid; place-items: center; padding: 24px; font-size: 14px; color: var(--dk-faint); text-align: center; }
 /* (a pile: the tabs of the cards under the top one, then the top one in full) */
-.dk-pile { flex: 1 1 0; min-width: 360px; min-height: 0; display: flex; flex-direction: column; scroll-snap-align: start; }
-.dk-pile.wide { flex: 2.1 1 0; min-width: min(620px, 92%); }
+/* (a card is as tall as what it holds, up to the height of the desk; only one that is a page of its own fills its pile) */
+.dk-pile { flex: 1 1 0; min-width: 340px; max-width: 560px; max-height: 100%; min-height: 0; display: flex; flex-direction: column; scroll-snap-align: start; }
+.dk-pile.full { align-self: stretch; }
+.dk-pile.full > .dk-sc { flex: 1 1 auto; }
+.dk-pile.wide { flex: 2.1 1 0; min-width: min(620px, 92%); max-width: 1180px; }
 .dk-ptabs { flex: none; display: flex; flex-direction: column; }
 .dk-ptab { --d: 1; position: relative; display: flex; align-items: center; gap: 2px; height: 31px; margin: 0 calc(8px + var(--d) * 9px) -9px; padding: 0 4px 9px 13px; border-radius: 14px 14px 0 0; background: color-mix(in srgb, var(--dk-panel) 82%, transparent); border: var(--dk-panel-line); border-bottom: 0; box-shadow: 0 -8px 18px -14px rgba(40, 50, 80, .5); opacity: calc(1 - var(--d) * .08); transition: transform .16s cubic-bezier(.2, .8, .2, 1), opacity .16s; }
 .dk-ptab:hover, .dk-ptab:focus-within { opacity: 1; transform: translateY(-4px); }
@@ -801,9 +817,9 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk-ptab .x:hover { background: var(--dk-track); color: var(--dk-ink); }
 button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size: 12px; color: var(--dk-faint); cursor: pointer; }
 .dk-ptabs > button.dk-ptab.more:last-child { --d: 0; }
-.dk-sc { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; border-radius: var(--dk-r-panel); background: var(--dk-panel); border: var(--dk-panel-line); box-shadow: var(--dk-panel-shade); overflow: hidden; }
+.dk-sc { position: relative; flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; border-radius: var(--dk-r-panel); background: var(--dk-panel); border: var(--dk-panel-line); box-shadow: var(--dk-panel-shade), 0 1px 2px color-mix(in srgb, var(--dk-ink) 6%, transparent); overflow: hidden; will-change: transform; }
 .dk-sc[hidden] { display: none; }
-.dk-pile.on > .dk-sc { box-shadow: var(--dk-panel-shade), 0 0 0 1.5px color-mix(in srgb, var(--dk-ink) 13%, transparent); }
+.dk-pile.on > .dk-sc { box-shadow: var(--dk-panel-shade), 0 1px 2px color-mix(in srgb, var(--dk-ink) 6%, transparent), 0 0 0 1.5px color-mix(in srgb, var(--dk-ink) 11%, transparent); }
 .dk-sch { flex: none; display: flex; align-items: center; gap: 10px; min-height: 36px; padding: 12px 10px 8px 20px; cursor: grab; }
 .dk-sch:active { cursor: grabbing; }
 .dk-sch h2 { min-width: 0; font-size: 15.5px; line-height: 24px; font-weight: 650; letter-spacing: -.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -812,10 +828,10 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 .dk-sch .dk-ib { flex: none; width: 28px; height: 28px; opacity: .5; transition: opacity .12s; }
 .dk-sch .dk-ib svg { width: 15px; height: 15px; }
 .dk-sc:hover .dk-sch .dk-ib, .dk-sch .dk-ib:focus-visible { opacity: 1; }
-.dk-scb { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 20px 20px; scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.dk-scb { flex: 1 1 auto; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 12px; padding: 4px 20px 18px; scrollbar-width: thin; scrollbar-color: transparent transparent; }
 .dk-scb:hover { scrollbar-color: color-mix(in srgb, var(--dk-idle) 70%, transparent) transparent; }
-.dk-sc.in { animation: dk-sc-in .44s cubic-bezier(.2, .85, .25, 1) both; }
-@keyframes dk-sc-in { from { opacity: 0; transform: translateY(28px) scale(.965); } to { opacity: 1; transform: none; } }
+
+
 .dk-pile.drop { display: none; flex: 0 0 190px; min-width: 190px; align-items: center; justify-content: center; padding: 12px; border-radius: var(--dk-r-panel); border: 1.5px dashed color-mix(in srgb, var(--dk-mut) 45%, transparent); font-size: 13px; color: var(--dk-mut); text-align: center; }
 .dk-surf.moving .dk-pile.drop { display: flex; }
 .dk-surf.moving .dk-pile.over > .dk-sc:not([hidden]), .dk-surf.moving .dk-pile.drop.over { outline: 2px solid color-mix(in srgb, var(--dk-ink) 45%, transparent); outline-offset: 2px; }
@@ -840,8 +856,9 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 .dk-clk .dk-dot { width: 7px; height: 7px; }
 .dk-cboard { flex: 1; min-height: 300px; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(190px, 1fr); gap: 10px; overflow-x: auto; scrollbar-width: thin; }
 .dk-cboard .dk-colm { border-radius: 14px; background: none; border: 1px solid var(--dk-hair); box-shadow: none; }
-.dk-sc.own.k-prod .dk-scb { display: flex; padding: 0; gap: 0; overflow: hidden; }
+.dk-sc.own.k-prod .dk-scb, .dk-sc.own.k-web .dk-scb { display: flex; padding: 0; gap: 0; overflow: hidden; }
 .dk-sc.k-prod .dk-scb > .dk-none, .dk-sc.k-prod .dk-scb > .dk-wait { padding: 14px 20px; }
+.dk-pile:not(.full) > .dk-sc.k-prod .dk-scb { display: block; }
 .dk-cprod { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .dk-cprod .u { flex: none; display: flex; align-items: center; gap: 14px; padding: 2px 20px 10px; font-size: 12px; color: var(--dk-mut); }
 .dk-cprod .u span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -889,3 +906,75 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 .dk-fate b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--dk-faint); }
 .dk-fate.on { color: var(--dk-ink); border-color: transparent; background: color-mix(in srgb, var(--dk-track) 85%, transparent); }
 .dk-fate .dk-dot { width: 7px; height: 7px; box-shadow: none; }
+
+/* ---------- what was found for words: leaves on the step that looks, each joined to the line by a branch ---------- */
+.dk-fan { flex: 1 1 100%; min-width: 0; display: flex; flex-direction: column; margin: 0 0 2px; }
+.dk-leaf { position: relative; display: flex; align-items: center; gap: 8px; height: 32px; min-width: 0; padding: 0 10px 0 2px; border-radius: 9px; font-size: 12.5px; color: var(--dk-mut); }
+.dk-leaf:hover { color: var(--dk-ink); background: color-mix(in srgb, var(--dk-track) 55%, transparent); }
+.dk-leaf svg.w { position: absolute; left: -22px; top: 0; width: 24px; height: 32px; overflow: visible; stroke: color-mix(in srgb, var(--c, var(--dk-idle)) 62%, transparent); stroke-width: 1.5; }
+.dk-leaf svg.w path { stroke-dasharray: 1; stroke-dashoffset: 0; }
+.dk-leaf svg.w circle { fill: var(--c, var(--dk-go)); stroke: none; }
+.dk-leaf i { flex: none; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; font-style: normal; font-size: 10.5px; font-weight: 600; font-variant-numeric: tabular-nums; background: color-mix(in srgb, var(--c, var(--dk-idle)) 15%, transparent); color: var(--ci, var(--dk-mut)); }
+.dk-leaf span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-leaf.new { animation: dk-leaf .46s cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i) * 85ms); }
+.dk-leaf.new svg.w path { animation: dk-wire .5s ease-out both; animation-delay: calc(var(--i) * 85ms); }
+.dk-fan.reading .dk-leaf i { animation: dk-read 1.5s ease-in-out infinite; animation-delay: calc(var(--i) * 130ms); }
+.dk-leafmore { display: flex; align-items: center; height: 26px; padding-left: 2px; font-size: 12px; color: var(--dk-faint); }
+@keyframes dk-leaf { from { opacity: 0; transform: translateX(-12px); } to { opacity: 1; transform: none; } }
+@keyframes dk-wire { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes dk-read { 50% { background: color-mix(in srgb, var(--c, var(--dk-go)) 36%, transparent); } }
+.dk-trace li.last:has(.dk-fan)::before { display: block; bottom: 10px; }
+.dk-trace li.seek .nd { box-shadow: 0 0 0 4px color-mix(in srgb, var(--c, var(--dk-go)) 15%, transparent), 0 0 18px 2px color-mix(in srgb, var(--c, var(--dk-go)) 28%, transparent); }
+/* ---------- what was said, in a card: to a matter (a line each, in order), to the bot (a line each, one of them open) ---------- */
+.dk-thr { display: flex; flex-direction: column; min-width: 0; }
+.dk-thrh { display: flex; align-items: baseline; gap: 8px; padding-top: 2px; font-size: 12px; font-weight: 600; color: var(--dk-faint); }
+.dk-thrh span { font-weight: 500; font-variant-numeric: tabular-nums; }
+.dk-thr > .dk-word { padding: 9px 0; }
+.dk-thr > .dk-thrh + .dk-word { border-top: 0; }
+.dk-thr > .dk-lnk { align-self: flex-start; margin-top: 4px; color: var(--dk-mut) !important; }
+.dk-be { border-top: 1px solid var(--dk-hair); }
+.dk-be:first-child { border-top: 0; }
+.dk-be .h { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 7px 0; border: 0; background: none; color: inherit; font: inherit; font-size: 13.5px; line-height: 21px; text-align: left; cursor: pointer; }
+.dk-be .h .dk-dot { width: 8px; height: 8px; }
+.dk-be .h .t { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-be .h time { flex: none; font-size: 12px; color: var(--dk-faint); font-variant-numeric: tabular-nums; }
+.dk-be .h .dk-chip { flex: none; height: 20px; padding: 0 8px; font-size: 11.5px; line-height: 20px; }
+.dk-be .h:hover .t { color: var(--dk-go-ink); }
+.dk-be.on .h { align-items: flex-start; padding-bottom: 4px; }
+.dk-be.on .h .dk-dot { margin-top: 8px; }
+.dk-be.on .h .t { white-space: normal; overflow-wrap: anywhere; font-size: 15.5px; line-height: 24px; font-weight: 600; letter-spacing: -.005em; }
+.dk-be.on .h .dk-chip, .dk-be.on .h time { margin-top: 2px; }
+/* (the open one's line is drawn on a sheet of its own, dotted as a drawing board is) */
+.dk-be .bd { margin: 4px 0 14px; padding: 16px 14px 12px 16px; border-radius: 16px; background-color: color-mix(in srgb, var(--dk-track) 30%, transparent); background-image: radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--dk-ink) 11%, transparent) 1px, transparent 1.4px); background-size: 16px 16px; }
+.dk-be .bd > .dk-trace { margin-top: 0; }
+.dk-sc.k-bot .dk-scb > .dk-thr > .dk-lnk { margin-top: 8px; }
+/* ---------- a web page in a card ---------- */
+.dk-webwait { flex: 1; min-height: 220px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; padding: 32px; text-align: center; font-size: 13.5px; line-height: 22px; color: var(--dk-mut); }
+.dk-webwait p { max-width: 380px; }
+.dk-webwait .dk-ping { display: none; }
+.dk-webwait.down .dk-ping { display: block; position: relative; width: 9px; height: 9px; border-radius: 50%; background: var(--dk-go); }
+.dk-webwait.down .dk-ping::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid var(--dk-go); animation: dk-ping 1.6s ease-out infinite; }
+.dk-cprod .u button.dk-lnk { border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
+.dk-purl { display: flex; flex-direction: column; gap: 10px; padding: 14px 20px 18px; font-size: 13.5px; line-height: 21px; color: var(--dk-mut); }
+.dk-purl .r { display: flex; gap: 8px; }
+.dk-purl input { flex: 1; min-width: 0; height: 32px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dk-hair); background: color-mix(in srgb, var(--dk-track) 35%, transparent); color: var(--dk-ink); font: inherit; font-size: 13.5px; }
+.dk-purl input:focus-visible { outline: none; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dk-ink) 26%, transparent); }
+.dk-blk.dk-open { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.dk-blk.dk-open small { flex: 1 1 100%; font-size: 12px; color: var(--dk-mut); }
+/* (tabs of a pile spread a little under the hand, as a hand fans a pile out) */
+.dk-ptabs:hover .dk-ptab { margin-bottom: -6px; }
+.dk-ptab { transition: transform .16s cubic-bezier(.2, .8, .2, 1), opacity .16s, margin-bottom .2s cubic-bezier(.2, .8, .2, 1); }
+@media (prefers-reduced-motion: reduce) { .dk-leaf.new, .dk-leaf.new svg.w path, .dk-fan.reading .dk-leaf i, .dk-webwait.down .dk-ping::after { animation: none !important; } .dk-leaf svg.w circle { display: none; } .dk-flock { display: none; } }
+
+/* ---------- the way between the bot's side and the sessions: at the same place on both ---------- */
+.dk-tabs .sep { flex: none; align-self: center; width: 1px; height: 16px; margin: 0 5px; background: color-mix(in srgb, var(--dk-mut) 30%, transparent); }
+.dk-tabs a.in { gap: 7px; }
+.dk-tabs a.in b { font-weight: 600; font-variant-numeric: tabular-nums; color: var(--dk-mut); }
+.dk-tabs a.in i { font-style: normal; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; background: var(--dk-you-tint); color: var(--dk-you-ink); }
+.dk-swap { display: flex; margin: 2px 10px 8px; padding: 3px; border-radius: 999px; background: color-mix(in srgb, currentColor 9%, transparent); font-size: 13px; }
+.dk-swap > * { flex: 1; display: flex; align-items: center; justify-content: center; height: 28px; border-radius: 999px; white-space: nowrap; color: inherit; text-decoration: none; }
+.dk-swap a { opacity: .72; }
+.dk-swap a:hover { opacity: 1; background: color-mix(in srgb, currentColor 7%, transparent); }
+.dk-swap .on { font-weight: 600; background: var(--dk-on, #fff); box-shadow: var(--dk-on-shade, 0 1px 3px rgba(40, 50, 80, .22)); }
+/* (a card that passes says so by its pin: on, it stays) */
+.dk-sch .dk-ib.pin.on { opacity: 1; color: var(--dk-ink); background: var(--dk-track); }
