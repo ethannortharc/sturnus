@@ -262,9 +262,11 @@ function dkDrawBar() {
     if (nav) { nav.hidden = !DKI[route.name]; nav.innerHTML = nav.hidden ? '' : dkIntelNav(); }
   });
   const run = dkLiveItems().filter(x => x.k !== 'sent').length;
-  draw('dk-barr', [live, need, run, LANG], () => {
+  const dark = document.documentElement.dataset.theme === 'dark';
+  draw('dk-barr', [live, need, run, dark, LANG], () => {
     $('#dkBarR').innerHTML = `${run ? `<a class="dk-pill live" href="#/desk" title="${tt('正在进行的：会话、队伍、bot 和定时任务。点开看', 'What is going on: sessions, teams, the bot and tasks by the clock')}"><i class="dk-ping"></i><b>${run}</b>${tt('在跑', 'running')}</a>` : ''}
       <button type="button" class="dk-ib" data-dk-find title="${tt('搜索（/）', 'Search (/)')}" aria-label="${tt('搜索', 'Search')}">${DI.find}</button>
+      <button type="button" class="dk-ib" data-dk-theme title="${dark ? tt('换成浅色', 'Switch to light') : tt('换成深色', 'Switch to dark')}" aria-label="${dark ? tt('换成浅色', 'Switch to light') : tt('换成深色', 'Switch to dark')}" aria-pressed="${dark}">${dark ? I.moon : I.sun}</button>
       <button type="button" class="dk-ib" data-dk-set title="${tt('设置', 'Settings')}" aria-label="${tt('设置', 'Settings')}">${DI.gear}</button>`;
   });
   dkDrawLine();
@@ -2168,6 +2170,7 @@ document.addEventListener('click', e => {
       if (route.name === 'answer') location.hash = `#/a/${j.ask}`; else if (dkSurfOn()) { DK.botOpen = j.ask; dkLoad(true); dkPush('bot', from === 'bot' ? '' : from); } else dkAnsOpen(j.ask);
     });
   }
+  if (q('[data-dk-theme]')) { store.set('deck.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); applyTheme(); return render(); }
   if (q('[data-dk-set]')) return $('#settingsBtn').click();
   if (q('#dkTo')) { DK.menu = !DK.menu; return dkDrawLine(); }
   if ((el = q('[data-dk-to]'))) { DK.picked = true; DK.to = el.dataset.dkTo || null; DK.pickN = (DK.pickN || 0) + 1; DK.menu = false; dkDrawLine(); return $('#dkSay').focus(); }

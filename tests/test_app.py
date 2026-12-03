@@ -3497,6 +3497,30 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['hidden'], out['off'], out['again'], out['switchedOff'], out['stopped'], out['less']), ([0, 1], [0, None], 1, [True, True], 0, True))
         self.assertEqual((out['noSurface'], out['oneSheet']), ([0, True], [True, 0, True]))
 
+    def test_the_bot_s_bar_switches_between_light_and_dark_at_one_press(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        line = next(l for l in desk.splitlines() if l.strip().startswith("if (q('[data-dk-theme]'))"))
+        js = r"""
+const out = [], kept = {}, document = { documentElement: { dataset: { theme: 'light' } } };
+let system = 'light', drawn = 0;
+const store = { get: (k, d) => (k in kept ? kept[k] : d), set: (k, v) => { kept[k] = v; } }, render = () => { drawn++; }, q = s => s === '[data-dk-theme]';
+const applyTheme = () => { const th = store.get('deck.theme', 'auto'); document.documentElement.dataset.theme = th === 'auto' ? system : th; };
+const press = () => { """ + line.strip() + r""" };
+press(); out.push([kept['deck.theme'], document.documentElement.dataset.theme]);
+press(); out.push([kept['deck.theme'], document.documentElement.dataset.theme]);
+// (following the system, which is dark: one press gives the other of what is showing, not the next of three choices)
+kept['deck.theme'] = 'auto'; system = 'dark'; applyTheme();
+press(); out.push([kept['deck.theme'], document.documentElement.dataset.theme, drawn]);
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-800:])
+        self.assertEqual(json.loads(r.stdout), [['dark', 'dark'], ['light', 'light'], ['light', 'light', 3]])
+        # (in the bar of every page of the frame, saying what a press will do, with the mark of what shows now)
+        self.assertIn('data-dk-theme title="${dark ? tt(' + "'换成浅色', 'Switch to light') : tt('换成深色', 'Switch to dark')}" + '"', desk)
+        self.assertIn("draw('dk-barr', [live, need, run, dark, LANG]", desk)
+
     def test_the_terminals_and_processes_card_lists_every_backend_with_its_sessions(self):
         """Where the sessions run: every Zellij and tmux group with what is in its panes, and the sessions in no
         terminal with what runs them. A window that only looks at a session another app runs is told of as that."""

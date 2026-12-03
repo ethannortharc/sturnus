@@ -229,6 +229,8 @@ Replace the example endpoint and model. If using `key_env`, make that variable a
 
 **The three looks** (`deck.look` in the browser's storage, `html[data-look]`: glass, paper, block) are sets of tones in `web/desk.css` for the desk's frame (`--dk-*`) and, beside them, for the session pages (`--chrome`, `--canvas`, `--panel`…). In the look of blocks nothing but the tone holds a layer apart (no shade, no line round a panel), so the steps are kept wide and a test holds them: lightness (L\*) of the ground 89, a panel, the bar and the line 96, a card on a panel 100 with a hairline of 87 (in the dark 4, 12, 17 and 23); the session pages' frame is that ground and their sheet that panel. What lies on the ground itself (the dock's chips, the nav of the intel pages) has rules of its own there, a panel's hairline not being seen on the ground.
 
+**Light and dark** are switched at one press in the bar of the Bot's pages (`data-dk-theme`: the other of what is showing, kept as `deck.theme`); following the system stays a choice in the settings. 
+
 **Settings → Display** controls the browser's English/Chinese interface, theme, page colors (warm grey by default, cool grey, or a frame that stays dark), workspace marks, and pane titles. Interface language is saved in the browser; `work_lang` controls future model-generated content separately.
 
 ### Data sent to providers
