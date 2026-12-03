@@ -547,8 +547,10 @@ html.phone .rv-h h1 { font-size: 20px; }
 .rv-keys span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
 .rv-keys i { flex: none; width: 8px; height: 8px; border-radius: 2px; } .rv-keys small { color: var(--faint); font-variant-numeric: tabular-nums; }
 .rv .c0 { background: var(--ink-2); } .rv .c1 { background: var(--review); } .rv .c2 { background: var(--ok); } .rv .c3 { background: var(--warn); } .rv .c4 { background: var(--claude-ink); } .rv .c5 { background: var(--faint); }
-.rv-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; align-items: start; }
-.rv-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+/* (the blocks of a report flow down columns, each under the one before: a short block beside a long one leaves no hole) */
+.rv-grid { columns: 2; column-gap: 14px; }
+.rv-grid.three { columns: 3; }
+.rv-grid > * { break-inside: avoid; margin: 0 0 14px; }
 .rv-sec { min-width: 0; padding: 14px 16px 8px; border-radius: var(--r-card); border: 1px solid var(--hair); background: var(--panel); box-shadow: var(--shadow-1); }
 .rv-sec h3 { display: flex; align-items: center; gap: 8px; margin: 0 0 4px; font-size: 12.5px; font-weight: 650; color: var(--muted); letter-spacing: .01em; }
 .rv-sec h3 i { font: 600 11px/1 var(--font-mono); font-style: normal; color: var(--faint); }
@@ -600,7 +602,7 @@ a.rv-s:hover { color: var(--ink) !important; border-color: color-mix(in srgb, va
 .rv-f p.use { margin-top: 3px; color: var(--muted); }
 .rv-foot { display: flex; align-items: center; gap: 14px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hair); font-size: 12px; line-height: 1.6; color: var(--faint); }
 .rv-foot span { flex: 1; min-width: 0; } .rv-foot .btn { flex: none; height: 28px; padding: 0 11px; font-size: 12px; }
-@media (max-width: 1080px) { .rv-grid, .rv-grid.three { grid-template-columns: minmax(0, 1fr); } .rv-t { grid-template-columns: minmax(0, 1fr); gap: 10px; } }
+@media (max-width: 1080px) { .rv-grid, .rv-grid.three { columns: 1; } .rv-t { grid-template-columns: minmax(0, 1fr); gap: 10px; } }
 /* (on the first page: the last finished day, week and month in a line each) */
 .rv-lines { display: grid; border-radius: var(--r-card); border: 1px solid var(--hair); background: var(--panel); box-shadow: var(--shadow-1); overflow: hidden; }
 .rv-line { display: grid; grid-template-columns: 38px 104px minmax(0, 1fr); gap: 10px; align-items: baseline; padding: 11px 14px; font-size: 13px; color: var(--ink-2) !important; }

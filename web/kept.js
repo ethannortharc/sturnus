@@ -1112,7 +1112,7 @@ async function rvLoad(span, key) {
     render();
   } catch {}
 }
-const rvKey = () => route.key || ((S.review || {})[route.span] || {}).key || '';  // (no span named: the last one that is finished)
+const rvKey = () => route.key || (((S || {}).review || {})[route.span] || {}).key || '';  // (no span named: the last one that is finished)
 function kBuildReview() {
   $('#view').innerHTML = `<div class="rv"><div class="rv-top" id="rvTop"></div><div id="rvBody"></div></div>`;
   RV.v = null;
