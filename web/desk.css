@@ -484,3 +484,49 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
   .dk-tabs a { padding: 0 10px; }
 }
 @media (prefers-reduced-motion: reduce) { .dk-card { transition: none; } .dk-card:hover { transform: none; } }
+
+/* ---------- three ways in: the bot's page (one sentence, threads to pull), briefings, aligning ---------- */
+.dk-tabs a { gap: 6px; }
+.dk-due { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--dk-idea, var(--dk-you)); }
+.dk-crumb { display: flex; align-items: center; min-width: 0; max-width: 320px; height: 30px; padding: 0 12px 0 10px; font-size: 13px; font-weight: 600; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-crumb::before { content: '›'; margin-right: 8px; opacity: .6; }
+.dk-bot { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; align-items: center; gap: 12px; padding-bottom: 4px; }
+.dk-bot > * { flex: none; width: 100%; max-width: 920px; }
+.dk-bot > .dk-panel { padding: 14px 18px; }
+.dk-says { padding: 20px 22px; border-radius: var(--dk-r-panel); background: var(--dk-hero); border: var(--dk-panel-line); box-shadow: var(--dk-panel-shade); color: var(--dk-hero-ink); }
+.dk-says .k { font-size: 12px; font-weight: 600; letter-spacing: .04em; opacity: .7; }
+.dk-says h1 { margin-top: 8px; font-size: 24px; line-height: 32px; font-weight: 700; letter-spacing: -.01em; overflow-wrap: anywhere; }
+.dk-ths { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+.dk-says .dk-pull { border-radius: 14px; background: var(--dk-card); border: var(--dk-card-line); color: var(--dk-ink); }
+.dk-pullh { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 12px; border: 0; border-radius: 12px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; cursor: pointer; }
+.dk-pullh:hover { background: var(--dk-track); }
+.dk-pullh b { flex: none; max-width: 46%; font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-pullh .t { flex: 1; min-width: 0; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-pullh .n { flex: none; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 20px; text-align: center; background: var(--ct, var(--dk-idle-tint)); color: var(--ci, var(--dk-idle-ink)); }
+.dk-pullh time { flex: none; font-size: 12px; color: var(--dk-mut); font-variant-numeric: tabular-nums; }
+.dk-pullh .chev { flex: none; margin-left: auto; display: flex; color: var(--dk-mut); transition: transform .15s; }
+.dk-pullh .t + time + .chev, .dk-pullh .t + .chev { margin-left: 0; }
+.dk-pull.on > .dk-pullh .chev { transform: rotate(90deg); }
+.dk-pullh .chev svg { width: 14px; height: 14px; }
+.dk-sync .dk-pull { border-radius: 14px; background: var(--dk-card); border: var(--dk-card-line); }
+.dk-sync .dk-pullb { padding-left: 12px; }
+.dk-pick .dk-lnk { margin-left: 4px; }
+.dk-pull.mt { border-top: 1px solid var(--dk-hair); }
+.dk-pull.mt.rest > .dk-pullh b { font-weight: 500; color: var(--dk-mut); }
+.dk-pull.mt.on { margin: 4px 0; border: var(--dk-card-line); border-radius: 14px; background: var(--dk-card); }
+.dk-pullh.more { border-top: 1px solid var(--dk-hair); border-radius: 0; color: var(--dk-mut); }
+.dk-pullb { display: flex; flex-direction: column; gap: 8px; padding: 2px 12px 12px 31px; min-width: 0; }
+.dk-thl { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; min-width: 0; }
+.dk-thl .dk-way { flex: 1 1 160px; max-width: 320px; }
+.dk-thl small { font-size: 12px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.dk-thq { font-size: 13px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dk-thp { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 0; font-size: 13px; line-height: 19px; }
+.dk-thp .w { flex: 1; min-width: 0; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dk-thp:hover .w { color: var(--dk-go-ink); }
+.dk-thp.more { color: var(--dk-mut); font-size: 12px; }
+.dk-threads .dk-scope { padding: 10px 2px 4px; }
+.dk-today > .dk-lnk { margin-top: 8px; }
+.dk-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 4px 0 14px; padding-top: 12px; border-top: 1px solid var(--dk-hair); }
+.dk-pick .dk-chip { height: 26px; padding: 0 11px; font-size: 12px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; }
+.dk-pick .dk-chip.on { background: var(--dk-go-tint); color: var(--dk-go-ink); box-shadow: inset 0 0 0 1.5px var(--dk-go); }
+@media (prefers-reduced-motion: reduce) { .dk-pullh .chev { transition: none; } }

@@ -897,6 +897,31 @@ class Way(unittest.TestCase):
         v = h.m.sync(app, live, tasks, now)
         self.assertEqual((sorted(i['id'] for i in v['ideas']), v['ideas_n']), (sorted([mine, old, loose]), 3))
 
+    def test_a_page_s_name_is_only_ever_the_whole_of_what_was_said(self):
+        h = self.h
+        h.m.index()
+        app, rows = h.mid('app'), h.m.rows()
+        named = lambda text: h.m.card_named(text, rows)
+        self.assertEqual([named(t) for t in ('看板', ' 打开 看板。', '给我看看记住的', 'Show me the board.', '周报', 'the back', '简报')],
+                         [('board', '', 'day'), ('board', '', 'day'), ('mem', '', 'day'), ('board', '', 'day'), ('review', '', 'week'), ('model', '', 'day'), ('review', '', 'day')])
+        self.assertEqual([named(t) for t in ('app 的看板', 'show me the board of app', "Show me app’s board", 'app 简报', '对齐 app')],
+                         [('board', app, 'day'), ('board', app, 'day'), ('board', app, 'day'), ('brief', app, 'day'), ('sync', app, 'day')])
+        # (words for an agent, however short: an answer to its question, an order, a name that only begins as the matter's does)
+        for words in ('同步的', '去同步一下', 'Go sync app', 'Report to me', 'app: open appBoard', '帮我把看板重做一下', '看板上那个按钮坏了', 'back', 'app 周报', 'the board is broken', 'app', '', 'x' * 61):
+            self.assertIsNone(named(words), words)
+        lib = h.m.add('Portal')  # (a matter merged into another is still named by the title it had, and its card is the other's)
+        h.m.set(lib, into=app)
+        rows = h.m.rows()
+        self.assertEqual(h.m.card_named('show me the board of Portal', rows), ('board', app, 'day'))
+        self.assertEqual(h.m.judge_read(json.dumps({'kind': 'show', 'card': 'review', 'span': 'week', 'matter': app}), {app})['matter'], '')  # (a page that is no matter's is not said to be one's)
+
+    def test_the_desk_s_numbers_are_how_many_there_are(self):
+        h = self.h
+        ks = [h.session(f'done {i}', at=self.now - 50) for i in range(13)]
+        tasks = [{**self.tasks[4], 'decisions': [{'what': f'decided {i}', 'by': 'agent', 'at': self.now - 100 - i} for i in range(9)]}]
+        d = h.m.desk({k: {'st': 'unseen', 'replied': self.now - i} for i, k in enumerate(ks)}, tasks, self.now)
+        self.assertEqual((len(d['fresh']), d['fresh_n'], len(d['decided']), d['decided_n']), (12, 13, 8, 9))
+
     def test_how_the_back_is_organised_with_what_is_in_it(self):
         h = self.h
         h.m.index()
@@ -942,6 +967,13 @@ class Secretary(unittest.TestCase):
         j = m.judge_read('{"kind": "ask", "matter": "m-2", "why": "a question {with braces}", "terms": ["yearly report", "x", 7, "' + 'y' * 80 + '"], "days": 4000}', ids)
         self.assertEqual((j['kind'], j['matter'], j['terms'][0], len(j['terms']), len(j['terms'][1]), j['days']), ('ask', 'm-2', 'yearly report', 2, 40, 90))
         self.assertEqual(m.judge_read('{"kind": "ask", "days": true}', ids)['days'], 7)
+        show = lambda **j: (lambda r: (r['kind'], r.get('card'), r.get('span'), r['matter']))(m.judge_read(json.dumps({'kind': 'show', **j}), ids))
+        self.assertEqual(show(card='board', matter='m-1'), ('show', 'board', 'day', 'm-1'))  # (a card that is a matter's, and the matter)
+        self.assertEqual(show(card='review', span='week'), ('show', 'review', 'week', ''))
+        self.assertEqual(show(card='review', span='century')[2], 'day')
+        self.assertEqual([show(**j)[0] for j in ({'card': 'brief'}, {'card': 'brief', 'matter': 'm-9'}, {'card': 'rm -rf'}, {})], ['ask'] * 4)  # (no such card, or a matter's card with no matter: answered from the record instead)
+        self.assertEqual((show(card='board'), show(card='sync', matter='m-9')), (('show', 'board', 'day', ''), ('show', 'sync', 'day', '')))  # (the board of all; aligning on the one most due)
+        self.assertNotIn('card', m.judge_read('{"kind": "say", "matter": "m-1", "card": "board"}', ids))
         t = time.time()
         self.assertEqual((m.judge_read('{' * 30000, ids)['kind'], m._json('{"a": "a brace } in words", "b": {"c": 1}} and more')), ('idea', {'a': 'a brace } in words', 'b': {'c': 1}}))
         self.assertLess(time.time() - t, 2)  # (a reply that is nothing but braces costs no time)
@@ -1021,6 +1053,10 @@ class Secretary(unittest.TestCase):
         b = m.ask_add('and yesterday', 'ask', '', '', 'answering', now=self.now - 30)
         m.ask_set(b, 'failed', answer='TimeoutExpired', sources=[])
         self.assertEqual([(x['id'], x['state']) for x in m.asks(self.now - 100, 'ask')], [(b, 'failed'), (a, 'answered')])
+        s = m.ask_add('show me the board of the app', 'show', h.mid('app'), 'board', 'shown', now=self.now - 20)  # (a card called up is on the desk too, and leads to it again)
+        w = next(w for w in m.desk({}, [], self.now)['today'] if w.get('show') == s)
+        self.assertEqual((w['st'], w['card'], w['matter']), ('shown', 'board', h.mid('app')))
+        self.assertEqual(h.m.model([])['concepts'][13]['n'], len(M.CARDS))
         held = m.ask_add('change the navigation', 'say', h.mid('app'), 'about the app\'s page', now=self.now - 86400 * 3)  # (read days ago, and the page was closed before it went)
         w = next(w for w in m.desk({}, [], self.now)['today'] if w.get('held') == held)
         self.assertEqual((w['st'], w['text'], w['matter'], w['why']), ('held', 'change the navigation', h.mid('app'), "about the app's page"))

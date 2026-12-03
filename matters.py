@@ -57,11 +57,27 @@ CREATE TABLE IF NOT EXISTS checks (id TEXT PRIMARY KEY, matter TEXT NOT NULL, at
 '''
 # checks: the questions of a sync as the person was shown them, each with the answer the record gave then (qs), and,
 # once answered, how their answers stood against it (result). Answered once: what is told is told of what was seen.
-# asks: what the person said at the line and named no matter, as the secretary took it. kind 'say' (judged to be for
+# asks: what the person said at the line and named no matter, as the bot took it. kind 'say' (judged to be for
 # a matter: state judged -> sent | changed (the person sent it elsewhere) | kept | dropped; final = where it went),
 # 'ask' (a question answered from the record: answering -> answered | failed).
+# The cards the bot can call up by name: (card, whether it is a matter's). Each is a page or a view that is
+# there already and fills itself from the record: calling one up costs the one reading and nothing more.
+# A card's own names, as a person says them. Words that are such a name and nothing else (with a lead-in that only
+# asks, and at most one matter's name) are that card, and no model is asked what they mean. The whole of the words must
+# be the name: nothing is cut out of the middle of them, and a word more makes them words like any other.
+CARD_WORDS = {'board': ('看板', 'board'), 'sync': ('对齐', '同步', '对一下', 'align', 'alignment', 'sync'), 'said': ('说过的', '我说过的', '我说过什么', '说过什么', 'said', 'what i said'),
+              'review': ('简报', '回顾', '日报', '周报', '月报', 'briefing', 'briefings', 'brief', 'report', 'reports'), 'mem': ('记住的', '记忆', '记住了什么', 'remembered', 'memory'),
+              'model': ('后台', '后台怎么组织', 'the back'), 'desk': ('桌面', 'bot', 'desk'), 'sessions': ('会话', '终端', 'sessions', 'terminals')}
+CARD_SPANS = {'周报': 'week', '月报': 'month'}
+CARD_OF = {w: (card, CARD_SPANS.get(w, 'day')) for card, ws in CARD_WORDS.items() for w in ws}
+CARD_RE = re.compile(r"^(?:请|帮我|给我|让我)?\s*(?:看看|看一下|看下|看|打开|调出|显示|please\s+show\s+me|show\s+me|show|open)?\s*(?:['’]s\s+|的\s*)?(?:the\s+)?("
+                     + '|'.join(re.escape(w) for w in sorted(CARD_OF, key=len, reverse=True)) + r")\s*(?:of)?\s*[。.!！]?$")
+MATTER_CARDS = ('brief', 'board', 'sync')  # (the cards that can be one matter's)
+CARDS = {'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
 JUDGE = '''You sort one thing a person just said at their desk. They run several pieces of work ("matters") with coding agents. Decide what it is:
 
+- "show": they want to LOOK at something that is already there, not to have anything done or explained. Name the card:
+  "brief" (how one matter stands: needs a matter), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
 - "say": words for the agent that works on ONE of the matters below: an instruction, an answer, a correction, a go-ahead. Name that matter by its id.
 - "ask": a question about what happened, what was decided or where something stands, that reading the record answers, with no agent doing new work.
 - "idea": anything else: a thought, a preference, something for later. Also words for a matter when you cannot tell which one: words sent to the wrong agent cannot be taken back, so when in doubt it is "idea".
@@ -76,7 +92,7 @@ What they said now:
 <<<{text}>>>
 
 Answer with one JSON object and nothing else:
-{{"kind": "say" | "ask" | "idea", "matter": "<an id from the list, or empty>", "why": "<a few words, in the language they wrote in>", "terms": ["<for ask: one to four short exact phrases likely to stand in the record, in the record's own languages>"], "days": <for ask: how many days back to look, 1 to 90>}}'''
+{{"kind": "show" | "say" | "ask" | "idea", "card": "<for show: one of the cards>", "span": "<for show review: day | week | month>", "matter": "<an id from the list, or empty>", "why": "<a few words, in the language they wrote in>", "terms": ["<for ask: one to four short exact phrases likely to stand in the record, in the record's own languages>"], "days": <for ask: how many days back to look, 1 to 90>}}'''
 ANSWER = '''Answer the person's question from the material below, read from the record of their work with coding agents. Use only what is there, and say plainly what the record does not show. Short: the answer first, then a few points if they are needed. After each statement put the source it rests on, as [S3]. Write in the language of the question.
 
 Question:
@@ -851,6 +867,43 @@ class Matters:
                 hits.add(self.real(rows, m['id']))
         return hits.pop() if len(hits) == 1 else None
 
+    def _named_at(self, low, rows):
+        """As `named`, with where in the (lowered) words the name stands: (matter, start, end), or None: none named, or
+        more than one. A matter merged into another is still named by the title it had."""
+        hits = {}
+        for m in rows.values():
+            t = (m['title'] or '').lower()
+            if m['hidden'] or len(t) < 3:
+                continue
+            if t.isascii():
+                r = re.search(r'(?<![a-z0-9_-])' + re.escape(t) + r'(?![a-z0-9_-])', low)
+                span = r.span() if r else None
+            else:
+                span = (low.find(t), low.find(t) + len(t)) if t in low else None
+            if span:
+                hits.setdefault(self.real(rows, m['id']), span)
+        return (*hits.popitem(),) if len(hits) == 1 else None
+
+    def card_named(self, text, rows=None):
+        """The card a few words name outright, with nothing else said: (card, matter, span), or None. Counted, not read.
+        The words as they stand are a card's name (after a lead-in that only asks: "show me", 「打开」); or they are that
+        once the one matter they name is taken out of them, whole, where it stands, and the card is one a matter has.
+        Anything more in them, and they are words like any other."""
+        low = ' '.join(str(text or '').lower().split())
+        if not low or len(low) > 60:
+            return None
+        whole = CARD_RE.match(low)
+        if whole:
+            return (*CARD_OF[whole.group(1)][:1], '', CARD_OF[whole.group(1)][1])
+        rows = rows if rows is not None else self.rows()
+        at = self._named_at(low, rows)
+        rest = at and CARD_RE.match(' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()))
+        if not rest:
+            return None
+        card, span = CARD_OF[rest.group(1)]
+        card = 'brief' if card == 'review' and rest.group(1) in ('简报', 'brief') else card
+        return (card, at[0], span) if card in MATTER_CARDS else None  # (a page that is no matter's, with a matter named beside it, is not a page's name alone)
+
     # ---------- what is read ----------
 
     def _titles(self, c, rows):
@@ -986,6 +1039,7 @@ class Matters:
         ideas = [i for i in self.ideas(state=None, limit=60) if i['at'] >= since]
         asked = [{'ask': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged',
                   'st': {'answering': 'asking', 'answered': 'asked', 'failed': 'failed'}.get(a['state'], 'asked')} for a in self.asks(since, 'ask')]
+        asked += [{'show': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'card': a['why'], 'st': 'shown'} for a in self.asks(since, 'show')]
         # (words read as being for a matter and not sent yet: a page closed meanwhile must not be where they end)
         asked += [{'held': a['id'], 'text': a['text'], 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'why': a['why'], 'st': 'held'}
                   for a in self.asks(0, 'say') if a['state'] == 'judged']
@@ -1007,7 +1061,7 @@ class Matters:
                        key=lambda x: -x['at'])
         with self.book.read() as c:
             spoke = c.execute("SELECT MAX(at) m FROM said WHERE who = 'user'").fetchone()['m'] or 0
-        return {'now': now, 'spoke': spoke, 'cards': cards, 'today': today, 'decided': decided[:8], 'asks': asks, 'fresh': fresh[:12],
+        return {'now': now, 'spoke': spoke, 'cards': cards, 'today': today, 'decided': decided[:8], 'decided_n': len(decided), 'asks': asks, 'fresh': fresh[:12], 'fresh_n': len(fresh),
                 'spaces': [{'id': sp['id'], 'name': sp['name']} for sp in g['spaces'] if not sp.get('archived')],
                 'ideas': len(self.ideas(limit=500))}
 
@@ -1144,7 +1198,7 @@ class Matters:
         m = rows.get(self.real(rows, mid))
         return self.repo.show(m['key'], h) if m and m['kind'] == 'repo' else None
 
-    # ---------- the secretary: what was said at the line and named no matter ----------
+    # ---------- the bot: what was said at the line and named no matter ----------
 
     def ask_add(self, text, kind, matter='', why='', state='judged', now=None):
         now = now or time.time()
@@ -1245,13 +1299,19 @@ class Matters:
         """A judging as it may be acted on: a matter is named only by an id that was in the list, and without one words
         are never 'say'."""
         j = self._json(reply) or {}
-        kind = j.get('kind') if j.get('kind') in ('say', 'ask', 'idea') else 'idea'
+        kind = j.get('kind') if j.get('kind') in ('show', 'say', 'ask', 'idea') else 'idea'
         matter = j.get('matter') if isinstance(j.get('matter'), str) and j.get('matter') in ids else ''
         if kind == 'say' and not matter:
             kind = 'idea'
+        card = j.get('card') if isinstance(j.get('card'), str) and j.get('card') in CARDS else ''
+        if kind == 'show' and (not card or (CARDS[card] and not matter)):
+            kind = 'ask'  # (asked to be shown something no card is for: the nearest thing is to answer from the record)
         terms = [clip(t, 40) for t in (j.get('terms') if isinstance(j.get('terms'), list) else []) if isinstance(t, str) and len(t.strip()) >= 2][:4]
         days = j.get('days') if isinstance(j.get('days'), (int, float)) and not isinstance(j.get('days'), bool) else 7
-        return {'kind': kind, 'matter': matter, 'why': clip(j.get('why') if isinstance(j.get('why'), str) else '', 120), 'terms': terms, 'days': int(min(90, max(1, days)))}
+        if kind == 'show' and card not in MATTER_CARDS:
+            matter = ''  # (a page that is no matter's is nobody's: it is not said to be the one the reading named beside it)
+        return {'kind': kind, 'matter': matter, 'why': clip(j.get('why') if isinstance(j.get('why'), str) else '', 120), 'terms': terms, 'days': int(min(90, max(1, days))),
+                **({'card': card, 'span': j.get('span') if j.get('span') in ('day', 'week', 'month') else 'day'} if kind == 'show' else {})}
 
     def material(self, terms, days, matter, tasks, now=None, room=14000):
         """What a question is answered from, read from the record: where its words occur in what was said (each turn
@@ -1507,7 +1567,7 @@ class Matters:
 
     def remembered(self, tasks, rem, now=None):
         """The page of what is remembered: the rules the agents carry (memory files, standing instructions), what was
-        decided (the tasks' own notes), what the secretary learned from where the person sent their words, the skills,
+        decided (the tasks' own notes), what the bot learned from where the person sent their words, the skills,
         and the tools used in the last thirty days."""
         now = now or time.time()
         g = self.gather(now)
@@ -1536,7 +1596,7 @@ class Matters:
                 'skills': rem.skills([m['key'] for m in rows.values() if m['kind'] == 'repo' and not m['hidden']]), 'tools': tools_used(self.book, now - 30 * 86400)}
 
     def forget(self, aid):
-        """One thing the secretary learned from where the person sent their words, taken back out."""
+        """One thing the bot learned from where the person sent their words, taken back out."""
         with self.book.tx() as c:
             return c.execute("DELETE FROM asks WHERE id = ? AND kind = 'say' AND state IN ('sent', 'changed', 'kept')", (aid,)).rowcount > 0
 
@@ -1552,6 +1612,7 @@ class Matters:
                  'step': one("SELECT COUNT(*) FROM said WHERE who = 'tool'"), 'review': one('SELECT COUNT(*) FROM reviews'),
                  'check': one('SELECT COUNT(*) FROM checks WHERE done IS NOT NULL')}
         n['rule'] = sum(len(t.get('decisions') or []) for t in tasks)
+        n['card'] = len(CARDS)
         n['part'] = sum(1 for t in tasks if t.get('status') != 'dropped')
         ties = []
         for a, verb, b, known, where in TIES:

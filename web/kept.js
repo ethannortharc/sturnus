@@ -190,7 +190,7 @@ function kDrawSide() {
     need, bNew, bCalls, tNeed, qReady, rvNew, off, S.version, Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme], () => {
     held = kSideHold(kSideList());
     const at = route.name, more = ['talk', 'reports', 'queue', 'plans'], plans = (S.plans || []).filter(x => x.live).length;
-    const rvSay = rvNew ? tt('回顾：有新写好的报告', 'Looking back: a new report') : tt('回顾：日报、周报、月报、年报', 'Looking back: the day, the week, the month, the year');
+    const rvSay = rvNew ? tt('简报：有新写好的报告', 'Briefings: a new report') : tt('简报：日报、周报、月报、年报', 'Briefings: the day, the week, the month, the year');
     const here = at === 'space' ? route.key : at === 'session' ? ((kOf(route.kept) || {}).space || '~none') : '';
     const none = kept.filter(k => !kSpace(k.space) || kSpace(k.space).archived);
     // (the workspaces in the order chosen for sessions: the one with the latest, or the newest, session first; by name; or those that need the person, then those at work)
@@ -296,7 +296,7 @@ function kDrawHome() {
   const rv = S.review || {}, rows = ['day', 'week', 'month'].filter(x => rv[x]).map(x => [x, rv[x]]);
   draw('knrv', [rows, LANG], () => {  // (the last finished day, week and month in a line each: the way into the reports)
     $('#knRv').hidden = !rows.length;
-    $('#knRv').innerHTML = rows.length ? `<div class="h-title"><h2>${tt('回顾', 'Looking back')}</h2><a class="lnk" href="#/review">${tt('全部', 'All')}</a></div>
+    $('#knRv').innerHTML = rows.length ? `<div class="h-title"><h2>${tt('简报', 'Briefings')}</h2><a class="lnk" href="#/review">${tt('全部', 'All')}</a></div>
       <div class="rv-lines">${rows.map(([x, r]) => `<a class="rv-line" href="#/review/${x}/${r.key}"><span class="k">${tt(...RSPAN[x])}</span><span class="d">${esc(rvName(x, r.key))}</span><span class="t">${esc(r.head)}</span></a>`).join('')}</div>` : '';
   });
   if (KN.space === null || (KN.space && !spaces.some(w => w.id === KN.space))) KN.space = (spaces.slice().sort((a, b) => b.live - a.live || b.n - a.n)[0] || { id: '' }).id;  // (not picked yet: the busiest one)
@@ -1173,7 +1173,7 @@ function kDrawReview() {
   draw('rv-top', [span, key, v && [v.before, v.after, v.keys], busy, rv.left, LANG, cnt], () => {
     const ks = v ? v.keys : [], i = Math.max(0, ks.findIndex(x => x.key === key)), from = Math.max(0, Math.min(i - Math.floor(cnt / 2), ks.length - cnt)), win = ks.slice(from, from + cnt);
     const arrow = (k, d) => `<a class="ks-ib${k ? '' : ' off'}" ${k ? `href="#/review/${span}/${k}"` : 'aria-disabled="true"'} title="${d < 0 ? tt('前一份', 'The one before') : tt('后一份', 'The one after')}" aria-label="${d < 0 ? tt('前一份', 'The one before') : tt('后一份', 'The one after')}"><span class="chev ${d < 0 ? 'l' : 'r'}">${I.chev}</span></a>`;
-    $('#rvTop').innerHTML = `<div class="rv-bar1"><h2>${tt('回顾', 'Looking back')}</h2><div class="seg">${Object.keys(RSPAN).map(x => `<a class="${x === span ? 'on' : ''}" href="#/review/${x}">${tt(...RSPAN[x])}</a>`).join('')}</div><span class="sp"></span>
+    $('#rvTop').innerHTML = `<div class="rv-bar1"><h2>${tt('简报', 'Briefings')}</h2><div class="seg">${Object.keys(RSPAN).map(x => `<a class="${x === span ? 'on' : ''}" href="#/review/${x}">${tt(...RSPAN[x])}</a>`).join('')}</div><span class="sp"></span>
         ${busy ? `<span class="rv-busy"><i class="spin"></i>${busy[0] === 'look' ? tt(`正在找外面的新东西：${rvName('week', busy[1])}`, `Looking outside: ${rvName('week', busy[1])}`) : tt(`正在写${RSPAN[busy[0]][0]}：${rvName(busy[0], busy[1])}`, `Writing the ${RSPAN[busy[0]][1].toLowerCase()}: ${rvName(busy[0], busy[1])}`)}</span>` : rv.left ? `<span class="rv-busy">${tt(`还有 ${rv.left} 份等着写`, `${rv.left} more to write`)}</span>` : ''}</div>
       <div class="rv-strip">${arrow(v && v.before, -1)}<div class="rv-ps">${win.map(x => `<a class="rv-p${x.key === key ? ' on' : ''}${x.made ? '' : ' no'}" href="#/review/${span}/${x.key}" title="${esc(x.head || rvName(span, x.key))}">${esc(rvName(span, x.key, true))}${span === 'day' ? `<small>${tt('日一二三四五六'[rvDays(span, x.key)[0].getDay()], RWD[rvDays(span, x.key)[0].getDay()])}</small>` : ''}</a>`).join('')}</div>${arrow(v && v.after, 1)}</div>`;
   });
@@ -1196,7 +1196,7 @@ function kDrawReview() {
 window.drawRail = function () { if (phone()) OLD.drawRail(); };
 window.drawSide = function () { if (phone()) OLD.drawSide(); };
 window.build = function () {
-  if (phone() && route.name === 'review') { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>${tt('回顾', 'Looking back')}</b>`; return kBuildReview(); }
+  if (phone() && route.name === 'review') { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>${tt('简报', 'Briefings')}</b>`; return kBuildReview(); }
   if (phone()) return OLD.build();
   closeOverlays();
   const r = route;

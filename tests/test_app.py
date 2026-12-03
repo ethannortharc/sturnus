@@ -520,7 +520,7 @@ class Secretary(unittest.TestCase):
         self.said, self.model, self.asked = [], None, []
         d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, matters_live=lambda: {}, matters_tasks=lambda: [])
         d.matter_say = lambda mid, text: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's'}))[1]
-        for name in ('secretary_tell', 'secretary_answer', 'matter_act', 'reads'):
+        for name in ('secretary_tell', 'secretary_answer', 'card_called', 'matter_act', 'reads'):
             setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
         self.was, S.ask_model = S.ask_model, lambda prompt, cfg, role='summary', **kw: (self.asked.append((role, prompt)), self.model(role, prompt))[1]
 
@@ -582,6 +582,36 @@ class Secretary(unittest.TestCase):
             self.assertEqual(d.matters_tasks(), ['as it is now'])  # (a page that marks a part done sees it done on its next reading)
         finally:
             S.A.tasks_query = was
+
+    def test_a_page_s_own_name_brings_it_up_with_no_model_asked(self):
+        self.model = lambda role, prompt: self.fail('a model was asked')
+        for text, want in (('看板', ('board', '', 'day')), ('show me the board of The App', ('board', self.mid, 'day')), ('The App 的简报', ('brief', self.mid, 'day')), ('周报', ('review', '', 'week')),
+                           ('给我看看记住的', ('mem', '', 'day')), ('对齐 The Library', ('sync', self.other, 'day')), ('Bot', ('desk', '', 'day'))):
+            ok, r = self.d.matter_act({'do': 'tell', 'text': text})
+            self.assertEqual((ok, r['kind'], (r['card'], r['matter'], r['span'])), (True, 'show', want), text)
+        # (words the page sends to a matter only because they name it, and that are a page's name and no more: that page)
+        ok, r = self.d.matter_act({'do': 'say', 'id': self.mid, 'text': 'The App 的看板', 'named': True})
+        self.assertEqual((r['kind'], r['card'], r['matter'], self.said, self.asked), ('show', 'board', self.mid, [], []))
+        self.assertEqual((len(self.M.asks(0, 'show')), self.M.asks(0, 'show')[0]['why']), (8, 'board'))
+        # (on a matter's own page, or sent to the one picked, words are for its session whatever they are: 「同步」 answers an agent's question too)
+        went = {'how': 'type', 'session': 's'}
+        self.assertEqual([self.d.matter_act({'do': 'say', 'id': self.mid, 'text': t, **f}) for t, f in (('看板', {}), ('同步', {}), ('同步', {'named': 'yes'}), ('the board looks wrong, fix it', {'named': True}),
+                                                                                                 ('The Library 的看板', {'named': True}), ('Go sync The App', {'named': True}))], [(True, went)] * 6)
+        self.assertEqual([t for _, t in self.said], ['看板', '同步', '同步', 'the board looks wrong, fix it', 'The Library 的看板', 'Go sync The App'])
+
+    def test_a_card_called_up_costs_one_reading_and_sends_nothing(self):
+        self.model = lambda role, prompt: json.dumps({'kind': 'show', 'card': 'board', 'matter': self.mid, 'why': 'wants to look'})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'how do the parts of the app stand, as a picture'})
+        self.assertEqual((ok, r['kind'], r['card'], r['matter'], len(self.asked), self.said), (True, 'show', 'board', self.mid, 1, []))
+        self.assertIn('"board" (the parts by stage', self.asked[0][1])  # (the reading is told which cards there are)
+        self.assertEqual([(a['kind'], a['state'], a['why']) for a in self.M.asks(0, 'show')], [('show', 'shown', 'board')])
+        self.model = lambda role, prompt: json.dumps({'kind': 'show', 'card': 'review', 'span': 'week'})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'what did last week come to'})
+        self.assertEqual((r['kind'], r['card'], r['span'], self.M.asks(0, 'show')[0]['why']), ('show', 'review', 'week', 'review:week'))
+        self.model = lambda role, prompt: json.dumps({'kind': 'show', 'card': 'brief'}) if role == 'summary' else json.dumps({'answer': 'x', 'used': []})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'how does it stand'})  # (which matter's? none named: answered from the record instead)
+        self.assertEqual(r['kind'], 'ask')
+        self.wait(r['ask'])
 
     def test_what_a_model_is_not_given_to_read(self):
         self.model = lambda role, prompt: json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'x'})
@@ -751,7 +781,7 @@ class OverHttp(unittest.TestCase):
         key = self.call('/api/app/pair', {'code': self.code(), 'device': 'x'})[1]['key']
         st, d = self.call('/api/desk', key=key)
         self.assertEqual(st, 200, d)
-        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'asks', 'fresh', 'spaces', 'ideas'})
+        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'decided_n', 'asks', 'fresh', 'fresh_n', 'spaces', 'ideas'})
         self.assertEqual([self.call(u)[0] for u in ('/api/desk', '/api/matter?id=m-none', '/api/model', '/api/words', '/api/matter/turn?kept=x&seg=1&n=1')], [401] * 5)
         self.assertEqual([self.call(u, key=key)[0] for u in ('/api/matter?id=m-none', '/api/matter/turn?kept=x&seg=1&n=1', '/api/matter/turn?kept=x&seg=a&n=1',
                                                              '/api/matter/part?id=m-none&p=t:x', '/api/matter/commit?id=m-none&h=abc1234', '/api/matter/nothing')], [404] * 6)
@@ -768,7 +798,7 @@ class OverHttp(unittest.TestCase):
         self.assertTrue(self.call('/api/matter', {'do': 'idea_set', 'idea': j['idea'], 'matter': m['matter']}, key=key)[1]['ok'])
         self.assertEqual([i['id'] for i in self.call(f'/api/matter?id={m["matter"]}', key=key)[1]['ideas']], [j['idea']])
         st, w = self.call('/api/words?since=0', key=key)
-        self.assertEqual((st, set(w), [x['title'] for x in w['matters']]), (200, {'words', 'ideas', 'asks', 'matters'}, ['Moving house']))
+        self.assertEqual((st, set(w), [x['title'] for x in w['matters']]), (200, {'words', 'ideas', 'asks', 'shown', 'matters'}, ['Moving house']))
         st, j = self.call('/api/matter', {'do': 'say', 'id': m['matter'], 'text': 'pack the books'}, key=key)  # (no session works on it and it has no folder: nothing to send to)
         self.assertEqual((st, j['ok']), (200, False))
         st, j = self.call('/api/matter', {'do': 'tell', 'text': 'said with no model to read it'}, key=key)  # (this deck's model cannot be reached: kept, and said so)
@@ -1717,6 +1747,65 @@ const base = { id: 'm-1', title: 'App', now: 500, last: 0, check: 'aaaaaaaaaaaa'
         self.assertEqual(out['again'], [2, 502])
         self.assertEqual(out['says'], [False, False, True, True, False])
         self.assertEqual(out['many'], [True, True, True, 1, True, False])
+    def test_three_ways_in_and_a_thread_to_pull_for_the_rest(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        tabs = desk[desk.index('function dkCrumb() {'):desk.index('function dkFrame(body) {')]
+        due = desk[desk.index('function dkDues() {'):desk.index('// (the line: what is said goes to the matter')]
+        nxt = desk[desk.index('function dkNextOf(v) {'):desk.index('function dkBriefHtml(v) {')]
+        thread = desk[desk.index('function dkThread(key, head, body'):desk.index('function dkThreadHtml(c) {')]
+        pick = desk[desk.index('function dkSyncId() {'):desk.index('function dkBuildSync() {')]
+        js = r'''
+const esc = x => String(x).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'), tt = (zh, en) => zh, I = { chev: '>' };
+let route = { name: 'desk' };
+const card = (id, f) => ({ id, title: id.toUpperCase(), active: true, words: 0, synced: 0, said_at: 0, ...f });
+const els = { '#dkSync': { dataset: { mid: 'm-shown' } } }, $ = q => els[q] || null, kHref = k => '#/k/' + k.id, dkHref = id => '#/m/' + id;
+const DK = { th: new Set(), align: '', aligned: new Set(), m: {}, d: { now: 1000000, cards: [card('m-a', { said_at: 500 }), card('m-b', { said_at: 900 }), card('m-c', { active: false, said_at: 950 })] } };
+const dkMatter = id => DK.d.cards.find(c => c.id === id);
+''' + tabs + due + thread + pick + nxt + r'''
+const out = {}, names = h => [...h.matchAll(/<a href="([^"]+)" class="(on)?"[^>]*>([^<]+)/g)].map(m => [m[1], m[3], !!m[2]]);
+out.three = names(dkTabs());
+route = { name: 'sync', id: '' }; out.align = names(dkTabs()).filter(x => x[2]).map(x => x[1]);
+route = { name: 'matter', id: 'm-a', tab: 'board' }; out.crumb = [names(dkTabs()).some(x => x[2]), /class="dk-crumb">([^<]*)/.exec(dkTabs())[1]];
+route = { name: 'mem' }; out.mem = /class="dk-crumb">([^<]*)/.exec(dkTabs())[1];
+route = { name: 'review' }; out.review = [names(dkTabs()).filter(x => x[2]).map(x => x[1]), dkTabs().includes('dk-crumb'), dkTabs().includes('dk-due')];
+// the matter aligned on: the one the address names; else the one most due; else the one last said in among those that move
+route = { name: 'sync', id: '' }; out.last = dkSyncId();
+DK.align = ''; DK.d.cards[0] = card('m-a', { said_at: 800, words: 12 }); out.due = [dkSyncId(), dkTabs().includes('dk-due')];
+DK.d.cards[1] = card('m-b', { said_at: 990, words: 30 }); out.kept = dkSyncId();  // (the page stays on the one it picked while that one is there)
+DK.d.cards = [card('m-z', {})]; out.gone = dkSyncId();
+DK.aligned.add('m-z'); DK.align = ''; out.left = dkSyncId();  // (gone through on this visit, and nothing else due: nothing is picked again)
+route = { name: 'sync', id: 'm-b' }; out.named = [dkSyncId(), dkSyncShown()];  // (and a button acts on the matter the page shows, whatever is picked meanwhile)
+// the next step of a matter is never a session that was put away
+const v = { id: 'm-a', ships: false, ahead: [], open: [{ id: 't:1', title: 'still to do' }], sessions: [{ st: 'unseen', archived: true, kept: 'k-old', title: 'old' }, { st: 'working', archived: true, kept: 'k-old2' }] };
+out.next = dkNextOf(v)[3]; v.sessions.push({ st: 'unseen', archived: false, kept: 'k-new', line: 'done' }); out.next2 = dkNextOf(v)[3];
+// a thread: one line; pulled, it gives what is on it, and only then
+let made = 0; const body = () => { made++; return '<i>inside</i>'; };
+out.shut = [dkThread('m:x <b>', 'head', body), made];
+DK.th.add('m:x <b>'); const html = dkThread('m:x <b>', 'head', body);
+out.open = [html.includes('<div class="dk-pullb"><i>inside</i></div>'), made, html.includes('data-dk-th="m:x &lt;b&gt;" aria-expanded="true"')];
+console.log(JSON.stringify(out));
+'''
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-900:])
+        out = json.loads(r.stdout)
+        self.assertEqual(out['three'], [['#/desk', 'Bot', True], ['#/review', '简报', False], ['#/align', '对齐', False]])
+        self.assertEqual((out['align'], out['crumb'], out['mem'], out['review']), (['对齐'], [False, 'M-A · 看板'], '记住的', [['简报'], False, False]))  # (a page that is none of the three says where it is)
+        self.assertEqual((out['last'], out['due'], out['kept'], out['gone'], out['left'], out['named']), ('m-b', ['m-a', True], 'm-a', 'm-z', '', ['m-b', 'm-shown']))
+        self.assertEqual((out['next'], out['next2']), ('#/m/m-a/p/t%3A1', '#/k/k-new'))
+        self.assertEqual((out['shut'][1], out['shut'][0].count('dk-pullb'), out['open']), (0, 0, [True, 1, True]))
+
+    def test_a_card_called_up_leads_to_a_page_that_is_there(self):
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        cards = desk[desk.index('const DCARD = {'):desk.index('// ---------- words the bot took to be for a matter')]
+        js = ('const tt = (zh, en) => zh, dkMatter = id => (id === "m-1" ? { title: "应用 <b>" } : null);\n' + cards +
+              '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(a.map(x => [dkCardHref(...x), dkCardSay(...x)])));')
+        r = subprocess.run(['node', '-e', js], input=json.dumps([['board', 'm-1', ''], ['brief', 'm/1 ?', ''], ['sync', 'm-1', ''], ['review', '', 'week'], ['review', '', 'javascript:x'], ['said', '', ''],
+                                                                 ['mem', '', ''], ['sessions', '', ''], ['nonsense', 'm-1', ''], ['board', '', ''], ['sync', '', ''], ['review', 'm-1', 'week']]), capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-600:])
+        self.assertEqual(json.loads(r.stdout), [['#/m/m-1/board', '应用 <b> 的看板'], ['#/m/m%2F1%20%3F', '简报'], ['#/sync/m-1', '应用 <b> 的对齐'], ['#/review/week', '简报（周报）'], ['#/review/day', '简报'],
+                                                ['#/said', '说过的'], ['#/mem', '记住的'], ['#/', '会话'], ['#/desk', 'Bot'], ['#/board', '看板'], ['#/align', '对齐'], ['#/review/week', '简报（周报）']])  # (an address of this page, whatever was named; names are text, escaped where they are shown)
 
     def test_a_window_made_narrow_on_a_page_of_the_desk_is_built_as_a_phone_reads_its_address(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
@@ -1732,7 +1821,7 @@ const base = { id: 'm-1', title: 'App', now: 500, last: 0, check: 'aaaaaaaaaaaa'
     def test_judged_words_go_only_in_front_of_the_person_and_only_the_words_a_control_was_drawn_for(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()
-        strip = desk[desk.index('// ---------- words the secretary took to be for a matter'):desk.index('// ---------- a question answered from the record')]
+        strip = desk[desk.index('// ---------- words the bot took to be for a matter'):desk.index('// ---------- a question answered from the record')]
         send = desk[desk.index('async function dkSend() {'):desk.index('// ---------- the desk ----------')]
         js = r'''
 let now = 100000; Date.now = () => now;

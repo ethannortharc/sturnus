@@ -1372,7 +1372,7 @@ def launch_session(book, cfg, kid, prompt='', group='', prefer='', taken=(), kin
 SECRETS = os.path.join(os.path.dirname(CONF), 'secrets.json')
 MODEL_DEFAULT = {'summary': {'source': 'claude', 'model': 'haiku'}, 'assist': {'source': 'claude', 'model': 'sonnet'},
                  'report': {'source': 'claude', 'model': 'sonnet'}}  # (report: the days', weeks', months' and years' reports — few, long, and read closely)
-ROLES = {'summary': ('总结模型', 'summary'), 'assist': ('辅助模型', 'assistant'), 'report': ('回顾模型', 'review')}
+ROLES = {'summary': ('总结模型', 'summary'), 'assist': ('辅助模型', 'assistant'), 'report': ('简报模型', 'briefing')}
 SOURCES = {'claude': 'Claude Code', 'codex': 'Codex', 'pi': 'pi', 'api': 'OpenAI 兼容接口'}
 
 
@@ -1562,7 +1562,7 @@ def ask_model(prompt, cfg, role='summary', m=None, key=None, timeout=None, searc
     prompt += WORK_LANG.get(cfg.get('work_lang') or 'zh', '')
     m = m or model_for(cfg, role)
     if search and m['source'] != 'claude':
-        raise RuntimeError(tx('这个来源的模型不能只带搜索工具运行：把回顾模型换成 Claude Code 才有「外面的新东西」', 'A model from this source cannot be run with the web search alone: the look outside needs Claude Code as the review model'))
+        raise RuntimeError(tx('这个来源的模型不能只带搜索工具运行：把简报模型换成 Claude Code 才有「外面的新东西」', 'A model from this source cannot be run with the web search alone: the look outside needs Claude Code as the briefing model'))
     env = {**os.environ, 'AMAIL_SKIP': '1'}
     os.makedirs(CACHE, exist_ok=True)
     if m['source'] == 'api':
@@ -4072,7 +4072,7 @@ class Deck:
             if span not in RV.SPANS or not RV.days(span, key) or RV.bounds(span, key)[0] > time.time():
                 return False, tx('没有这段时间', 'No such span')
             if how == 'look' and (span != 'week' or not can_search(self.cfg)):
-                return False, tx('只有周报有「外面的新东西」，并且回顾模型要用 Claude Code', 'Only a week has a look outside, and it needs Claude Code as the review model')
+                return False, tx('只有周报有「外面的新东西」，并且简报模型要用 Claude Code', 'Only a week has a look outside, and it needs Claude Code as the briefing model')
             if not self.reviews.has(span, key):
                 return False, tx('这段时间没有记录', 'Nothing was said in this span')
             self.reviews.want(span, key, how)
@@ -4529,8 +4529,19 @@ class Deck:
         no tools (Claude Code as it is called here, or a plain model address). Pi and Codex come with a shell."""
         return model_for(self.cfg, role).get('source') in ('claude', 'api')
 
+    def card_called(self, text, only=''):
+        """Words that are nothing but the name of something there is to see (「看板」, "show me the board of the app"):
+        that page, at once and with no model asked. None: they are not that."""
+        M = self.matters
+        hit = M.card_named(text)
+        if not hit or (only and hit[1] not in ('', only)):  # (ONLY: the matter the words were about to be sent to; a page of another is not what they name)
+            return None
+        card, mid, span = hit
+        M.ask_add(str(text).strip(), 'show', mid, f'{card}:{span}' if card == 'review' else card, 'shown')
+        return True, {'kind': 'show', 'card': card, 'span': span, 'matter': mid, 'why': ''}
+
     def secretary_tell(self, text):
-        """What was said at the line and named no matter, taken as the secretary takes it. A model reads it once (it is
+        """What was said at the line and named no matter, taken as the bot takes it. A model reads it once (it is
         told the matters, how they stand, and where the person's earlier words went in the end):
         - words for a matter: not sent. The page is told which matter and why, shows it, and sends them a few seconds
           later unless the person changes it (words typed into a session cannot be taken back);
@@ -4542,6 +4553,9 @@ class Deck:
         M = self.matters
         if len(text) > MT.IDEA_MAX:
             return False, tx(f'太长了（{len(text):,} 字，最多 {MT.IDEA_MAX:,}），没有保存。分成几条，或者放进文件里', f'Too long ({len(text):,} characters, {MT.IDEA_MAX:,} at most): not kept. Split it, or put it in a file')
+        shown = self.card_called(text)
+        if shown:
+            return shown
         tasks = self.matters_tasks()
         cards = [c for c in M.desk(self.matters_live(), tasks)['cards'] if c['active']][:40]
         j, failed = {'kind': 'idea', 'matter': '', 'why': '', 'terms': [], 'days': 7}, ''
@@ -4554,6 +4568,9 @@ class Deck:
                 j = M.judge_read(ask_model(M.judge_prompt(text, cards), self.cfg, 'summary', timeout=60), {c['id'] for c in cards})
             except Exception as e:
                 failed = f'{type(e).__name__}: {e}'[:160]
+        if j['kind'] == 'show':  # (something that is there already, called up: the page opens it, and nothing more is asked of a model)
+            M.ask_add(text, 'show', j['matter'], f"{j['card']}:{j['span']}" if j['card'] == 'review' else j['card'], 'shown')
+            return True, {'kind': 'show', 'card': j['card'], 'span': j['span'], 'matter': j['matter'], 'why': j['why']}
         if j['kind'] == 'say':
             return True, {'kind': 'say', 'judged': M.ask_add(text, 'say', j['matter'], j['why'], 'judged'), 'matter': j['matter'], 'why': j['why']}
         if j['kind'] == 'ask':
@@ -4591,7 +4608,7 @@ class Deck:
             judged = M.ask(jid)
             if not judged or judged['kind'] != 'say' or (do != 'unsay' and judged['text'] != str(b.get('text') or '').strip()):
                 return False, tx('找不到这句话的判断了，或者话已经变了：再说一遍', 'The reading of these words is gone, or the words changed: say them again')
-        if do == 'tell':  # (said at the line, no matter named: the secretary's reading of it)
+        if do == 'tell':  # (said at the line, no matter named: the bot's reading of it)
             return self.secretary_tell(b.get('text'))
         if do == 'ask':  # (asked outright: answered from the record)
             text = str(b.get('text') or '').strip()
@@ -4618,6 +4635,12 @@ class Deck:
             ok = bool(jid) and M.ask_set(jid, 'dropped', frm=('judged',), kind='say')
             return ok, '' if ok else tx('这句话已经发出或处理过了', 'These words have gone or were dealt with already')
         if do == 'say':
+            # (words the page took to be for a matter only because they name it, and that are a page's name and nothing
+            # more ("the board of the app"): that page. On a matter's own page, or sent to one the person picked, words
+            # are words for its session, whatever they are: an answer of one word to an agent's question is "sync" too)
+            shown = self.card_called(b.get('text'), M.real(M.rows(), mid)) if b.get('named') is True and not jid else None
+            if shown:
+                return shown
             if jid and not M.ask_claim(jid):  # (taken in hand once: a second sending of the same words finds them gone)
                 return False, tx('这句话已经发出或处理过了', 'These words have gone or were dealt with already')
             ok, r = False, ''
@@ -6619,6 +6642,7 @@ class Handler(BaseHTTPRequestHandler):
                     since = float(q['since']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('since') or '') else 0
                     until = float(q['until']) if re.fullmatch(r'\d{1,12}(\.\d+)?', q.get('until') or '') else None
                     out = {'words': M.words(since=since, until=until, matter=q.get('matter') or None, limit=min(num('limit') or 200, 1000), live=live),
+                           'shown': [{'show': a['id'], 'text': a['text'], 'at': a['at'], 'matter': a['matter'], 'card': a['why']} for a in M.asks(since, 'show')],
                            'ideas': M.ideas(state=None), 'asks': M.asks(since, 'ask') + [a for a in M.asks(0, 'say') if a['state'] == 'judged'], 'matters': [{'id': m['id'], 'title': m['title'] or os.path.basename(m['key']), 'into': m['into_'], 'hidden': bool(m['hidden'])} for m in M._titles_now()]}
                 elif u.path == '/api/sync':
                     out = M.sync(q.get('id') or '', live, tasks, check=q.get('check') or '')
