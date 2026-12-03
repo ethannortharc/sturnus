@@ -63,26 +63,27 @@
 }
 /* (blocks: no shade and no line holds a layer apart here, only its tone, so the tones stand well apart. Lightness
    (L*) of the ground 89, of a panel, the bar and the line 96, of a card on a panel 100 with a hairline of 87; what is
-   quiet on a panel 92, a track 91, what is chosen in a track 86 and blue. The ground was 98 once, two steps from a
+   quiet on a panel 92, a track 91, what is chosen in a track 84. The key colour is a slate, the ground's own blue-grey gone dark, and what is chosen
+   has the same faint blue: a blue of full strength (#415f91 once) stood out of these greys as too blue. The ground was 98 once, two steps from a
    panel: the blocks could not be told from what they lay on) */
 :root[data-look="block"] {
   --dk-field: #dbdfea; --dk-font: "Roboto", "Inter", -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --dk-ink: #191c20; --dk-mut: #43474e; --dk-hair: #d8dbe6;
   --dk-bar: #f3f3fa; --dk-bar-line: 1px solid transparent; --dk-bar-shade: none; --dk-blur: none;
   --dk-panel: #f3f3fa; --dk-panel-line: 1px solid transparent; --dk-panel-shade: 0 0 0 0 transparent;
-  --dk-hero: #d6e3ff; --dk-hero-ink: #0f2a52;
+  --dk-hero: #dfe5f1; --dk-hero-ink: #1f2a3d;
   --dk-card: #fff; --dk-card-line: 1px solid #d8dbe6; --dk-card-shade: 0 0 0 0 transparent;
   --dk-still: #e6e9f2; --dk-still-line: 1px solid transparent;
-  --dk-track: #e2e4ec; --dk-on: #c8d8fa; --dk-on-shade: none;
-  --dk-key: #415f91; --dk-on-key: #fff; --dk-key-shade: 0 1px 3px rgba(0, 0, 0, .2);
+  --dk-track: #e2e4ec; --dk-on: #cbd2e2; --dk-on-shade: none;
+  --dk-key: #465268; --dk-on-key: #fff; --dk-key-shade: 0 1px 3px rgba(0, 0, 0, .2);
   --dk-r-bar: 16px; --dk-r-panel: 28px; --dk-r-card: 16px; --dk-r-ctl: 20px; --dk-r-line: 28px;
 }
 /* (in the dark: the ground 4, a panel 12, a card on it 17 with a hairline of 23, what is quiet on a panel 8) */
 :root[data-look="block"][data-theme="dark"] {
   --dk-field: #0c0e13; --dk-ink: #e2e2e9; --dk-mut: #c4c6d0; --dk-hair: #33363c;
-  --dk-bar: #1d2024; --dk-panel: #1d2024; --dk-hero: #284777; --dk-hero-ink: #d6e3ff;
+  --dk-bar: #1d2024; --dk-panel: #1d2024; --dk-hero: #333e52; --dk-hero-ink: #dbe2f0;
   --dk-card: #282a2f; --dk-card-line: 1px solid #33363c; --dk-still: #15181d;
-  --dk-track: #33353a; --dk-on: #3e4759; --dk-key: #aac7ff; --dk-on-key: #0a305f; --dk-key-shade: none;
+  --dk-track: #33353a; --dk-on: #3e4759; --dk-key: #bac5d8; --dk-on-key: #1b2536; --dk-key-shade: none;
 }
 
 /* ---------- the session pages in the same look ----------
@@ -113,14 +114,14 @@ html[data-look="block"]:not(.phone) {
   --ink: #191c20; --ink-2: #33373d; --muted: #43474e; --faint: #74777f;
   --hair: #d8dbe6; --hair-2: #e4e7ef;
   --sheet-edge: transparent; --sheet-shadow: none;
-  --accent: #415f91; --accent-soft: #d6e3ff; --accent-ink: #ffffff;
+  --accent: #465268; --accent-soft: #d5dbe9; --accent-ink: #ffffff;
   --shadow-1: none; --r-card: 16px; --r-ctl: 20px;
 }
 html[data-look="block"][data-theme="dark"]:not(.phone) {
   --chrome: #0c0e13; --canvas: #1d2024; --panel: #282a2f; --panel-2: #33353a; --sunk: #15181d;
   --ink: #e2e2e9; --ink-2: #c8cad3; --muted: #c4c6d0; --faint: #8e9099;
   --hair: #33363c; --hair-2: #2a2d32;
-  --accent: #aac7ff; --accent-soft: #284777; --accent-ink: #0a305f;
+  --accent: #bac5d8; --accent-soft: #333e52; --accent-ink: #1b2536;
 }
 html[data-look="block"]:not(.phone) .view { border-radius: var(--dk-r-panel); }
 html[data-look="block"]:not(.phone) .ks-new { background: var(--accent); color: var(--accent-ink) !important; box-shadow: none; }
@@ -478,7 +479,7 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-look-prev[data-look="block"] { background: #dbdfea; }
 .dk-look-prev[data-look="block"] i:nth-child(1) { background: #f3f3fa; }
 .dk-look-prev[data-look="block"] i:nth-child(2) { background: #f3f3fa; border-radius: 10px; box-shadow: none; }
-.dk-look-prev[data-look="block"] i:nth-child(3) { background: #415f91; border-radius: 8px; }
+.dk-look-prev[data-look="block"] i:nth-child(3) { background: #465268; border-radius: 8px; }
 .ks-chip.dk-back { font-weight: 600; }
 
 @media (max-width: 1180px) {

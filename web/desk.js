@@ -13,7 +13,7 @@ const DK = { d: null, at: 0, busy: false, err: '', came: Date.now() / 1000, was:
 DK.th = new Set(); DK.align = ''; DK.aligned = new Set(); DK.team = {}; DK.prod = {};  // (the threads pulled on the bot's page; the matter the aligning page picked and those gone through on a visit; the teams' pages)
 const DLOOK = { glass: ['玻璃', 'Glass'], paper: ['纸面', 'Paper'], block: ['色块', 'Blocks'] };
 const DLOOK_SAY = { glass: ['框架半透明、有高光，正文在接近不透明的底上', 'A translucent frame with highlights; text on a nearly solid ground'], paper: ['暖灰底，平，细线分隔', 'Warm grey, flat, hairlines'],
-  block: ['靠色块分层，圆角大，主色是蓝', 'Layers by blocks of colour, large corners, blue as the key colour'] };
+  block: ['靠色块分层，圆角大，主色是蓝灰', 'Layers by blocks of colour, large corners, a slate blue-grey as the key colour'] };
 // (one look for every page. Paper is the look the session pages always had, in the colours chosen for them; glass and
 // blocks bring colours of their own, so under those the pages' own choice of colours rests)
 function applyLook() {

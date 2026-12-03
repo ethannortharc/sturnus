@@ -3322,6 +3322,18 @@ console.log(JSON.stringify(out));
         for name, t, own in (('light', day, tokens('html[data-look="block"]:not(.phone)')), ('dark', night, tokens('html[data-look="block"][data-theme="dark"]:not(.phone)'))):
             self.assertEqual((own['--chrome'], own['--canvas']), (t['--dk-field'], t['--dk-panel']), name)
             self.assertGreaterEqual(light(own['--panel']) - light(own['--canvas']), 3.5, name)
+        # (the key colour and what is chosen are a slate, of the ground's own faint blue: a blue of full strength stood
+        # out of these greys as too blue. How far a colour is from grey: its widest channel less its narrowest)
+        def strength(colour):
+            colour = colour.strip()
+            colour = '#' + ''.join(c * 2 for c in colour[1:]) if len(colour) == 4 else colour
+            v = [int(colour[i:i + 2], 16) for i in (1, 3, 5)]
+            return (max(v) - min(v)) / 255
+        for name, t, own in (('light', day, tokens('html[data-look="block"]:not(.phone)')), ('dark', night, tokens('html[data-look="block"][data-theme="dark"]:not(.phone)'))):
+            for k, colour in (('key', t['--dk-key']), ('on', t['--dk-on']), ('hero', t['--dk-hero']), ('accent', own['--accent']), ('accent-soft', own['--accent-soft'])):
+                self.assertLessEqual(strength(colour), .15, (name, k, colour))
+            self.assertEqual(own['--accent'], t['--dk-key'], name)  # (one key colour, on the desk and on the session pages)
+        self.assertGreater(strength('#415f91'), .3)                 # (what it was)
         # (what lies on the ground itself: a hairline made for a panel is not seen there)
         self.assertIn(':root[data-look="block"] .dk-call:not(.on) { border-color: color-mix(in srgb, var(--dk-mut) 22%, transparent); }', css)
         self.assertIn(':root[data-look="block"] .dk-intel { background: var(--dk-panel); }', css)
