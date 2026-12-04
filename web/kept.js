@@ -658,7 +658,8 @@ function kSent(k, text, how, state = 'sent') {
 const kSpan = n => (n < 60 ? tt(`${n} 秒`, `${n}s`) : n < 3600 ? tt(`${Math.floor(n / 60)} 分 ${n % 60} 秒`, `${Math.floor(n / 60)}m ${n % 60}s`) : tt(`${Math.floor(n / 3600)} 小时 ${Math.floor(n % 3600 / 60)} 分`, `${Math.floor(n / 3600)}h ${Math.floor(n % 3600 / 60)}m`));
 const kWorking = s => !!s && !s.starting && s.state === 'working';
 function kWorkHtml(s) {
-  if (!kWorking(s)) return '';
+  // (idle, with what it left running in the background said under the conversation: so a turn that is over is not taken for one going on)
+  if (!kWorking(s)) return s && s.bg && s.bg.length && s.state === 'idle' ? `<div class="kwork kbg" role="status"><b>${tt('后台在跑', 'Running in the background')}</b>${s.bg.map(c => `<span class="tool" title="${esc(c)}">${esc(c)}</span>`).join('')}</div>` : '';
   const tool = s.tool && (s.tool_at || 0) > (s.tool_end || 0) ? toolName(s.tool) : '';
   return `<div class="kwork" role="status"><i class="kspin"></i><b>${tt('工作中', 'Working')}</b><span id="kWorkT" data-since="${s.since || 0}"></span>${tool ? `<span class="tool">${esc(tool)}</span>` : ''}</div>`;
 }
@@ -668,7 +669,7 @@ function kChatPaint(k, stick) {
   const pg = kPage(k.id), full = (KV.full[k.id] || {}).kept || {}, items = pg.items || [], pend = kPending(k), s = kLive(k);
   if (!pg.items && !pend.length) return;  // (not read yet, and nothing to show meanwhile: the line that says so stays)
   draw('kc', [k.id, items.length, items.length && items[items.length - 1].text.slice(0, 60), picsCount(items), (full.terms || []).map(t => [t.n, t.ended, t.why]), (full.segs || []).length, k.live, pend.map(p => [p.n, p.state, p.how]),
-    kWorking(s) && [s.since, s.tool, (s.tool_at || 0) > (s.tool_end || 0)], pg.more, pg.moreBusy, pg.n, LANG], () => {
+    kWorking(s) && [s.since, s.tool, (s.tool_at || 0) > (s.tool_end || 0)], !kWorking(s) && s && s.state === 'idle' && (s.bg || []).join('\n'), pg.more, pg.moreBusy, pg.n, LANG], () => {
     const sess = $('#sess'), first = sig.kcFirst !== k.id, atEnd = sess.scrollHeight - sess.scrollTop - sess.clientHeight < 80;
     // (what is shown is the last of it: the words before are a click away, and where the session begins is said once it is reached)
     const top = !items.length ? '' : pg.more ? `<div class="kmore">${pg.moreBusy ? `<span class="hint"><i class="kspin sm"></i>${tt('正在读更早的对话……', 'Reading earlier words…')}</span>` : `<button class="btn" data-kearlier>${tt('显示更早的对话', 'Show earlier words')}</button>`}</div>`

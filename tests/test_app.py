@@ -1939,6 +1939,43 @@ class ZellijMade(unittest.TestCase):
         self.assertEqual(a[a.index('-e'):a.index('--')], ('-e', 'COLORTERM=truecolor', '-e', 'AMAIL_NAME=x'))  # (tmux gives its panes their TERM itself)
 
 
+class LeftRunning(unittest.TestCase):
+    """A Claude Code session whose turn is over and that left a command or a Monitor running in the background is idle,
+    not at work: Claude Code says 'shell' for it, and its own word for work is 'busy' (2026-12-04: a session that had
+    started a server seven hours before was listed as working all that time)."""
+
+    def setUp(self):
+        self.reg = tempfile.mkdtemp(dir=TMP)
+        was = S.A.CLAUDE_SESSIONS
+        S.A.CLAUDE_SESSIONS = self.reg
+        self.addCleanup(lambda: setattr(S.A, 'CLAUDE_SESSIONS', was))
+
+    def put(self, status):
+        ms = int(time.time() * 1000)
+        with open(os.path.join(self.reg, f'{os.getpid()}.json'), 'w') as f:
+            json.dump({'pid': os.getpid(), 'sessionId': 'c-left', 'cwd': TMP, 'name': 'left-running', 'status': status, 'kind': 'interactive',
+                       'entrypoint': 'cli', 'updatedAt': ms, 'statusUpdatedAt': ms}, f)
+
+    def test_shell_is_idle_with_something_left_running(self):
+        for status, state, bg in (('busy', 'working', False), ('shell', 'idle', True), ('idle', 'idle', False), ('waiting', 'waiting', False)):
+            self.put(status)
+            e = S.A.rows()['left-running']
+            self.assertEqual((e['state'], bool(e.get('bg'))), (state, bg), status)
+
+    def test_what_was_left_running_is_named(self):
+        sh = '/bin/zsh -c source /u/.claude/shell-snapshots/snapshot-zsh-1-a.sh 2>/dev/null || true && eval {} < /dev/null && pwd -P >| /tmp/claude-1-cwd'
+        quoted = "'tail -f log | grep --line-buffered '\\''ERR'\\'''"  # (a quote inside, as the shell is given it)
+        procs = {11: ('zsh', 500, 0, sh.format("'cd ~/p/wb && pnpm start > /tmp/wb.log 2>&1'").split()),
+                 12: ('zsh', 500, 0, sh.format(quoted).split()),
+                 13: ('node', 500, 0, ['npm', 'exec', '@playwright/mcp@latest']),  # (an MCP server it runs: not left by a turn)
+                 14: ('zsh', 501, 0, sh.format("'sleep 60'").split()),  # (another's)
+                 15: ('zsh', 500, 0, ['/bin/zsh', '-l'])}  # (a shell that is no command of its)
+        with unittest.mock.patch.object(S.T.A, 'pids', lambda: list(procs)), unittest.mock.patch.object(S.T.A, 'proc', lambda p: procs[p][:3]), \
+                unittest.mock.patch.object(S.T.A, 'proc_args', lambda p: procs[p][3]):
+            self.assertEqual(S.T.bg_shells([500]), {500: ['cd ~/p/wb && pnpm start > /tmp/wb.log 2>&1', "tail -f log | grep --line-buffered 'ERR'"]})
+            self.assertEqual(S.T.bg_shells([]), {})
+
+
 class ZellijTyped(unittest.TestCase):
     """Words for a session go into its Zellij pane by the command line, by the pane's id: no terminal needs to be attached
     and nothing needs the person's leave (the plugin needed both; 2026-12-03, a group the deck had made in the background)."""

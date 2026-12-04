@@ -125,6 +125,30 @@ def procs():
     return out
 
 
+BG_CMD = re.compile(r"\beval '((?:[^']|'\\'')*)'")
+
+
+def bg_shells(parents):
+    """What Claude Code sessions left running in the background (a command, a Monitor) once their turn was over: {its
+    process: [the command as it was given, ...]}, for the processes PARENTS. Each is a shell of its own under the agent,
+    started from one of Claude Code's shell snapshots; an MCP server it runs is not one of them."""
+    want, out = {int(p) for p in parents if p}, {}
+    if not want:
+        return out
+    for pid in A.pids():
+        p = A.proc(pid)
+        if not p or p[1] not in want or p[0] not in ('zsh', 'bash', 'sh'):
+            continue
+        args = A.proc_args(pid) or []
+        line = ' '.join(args)
+        if '/shell-snapshots/' not in line:
+            continue
+        m = BG_CMD.search(line)
+        cmd = ' '.join((m.group(1).replace("'\\''", "'") if m else args[-1] if args else '').split())
+        out.setdefault(p[1], []).append(cmd[:200])
+    return out
+
+
 # A group is a Zellij session (its name) or a tmux session ("tmux:<name>"); an agent's place is a pane in it:
 # {'mux': 'zellij' | 'tmux', 'session': <group>, 'pane': <id>, 'sock': <tmux server socket>}.
 

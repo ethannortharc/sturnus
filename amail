@@ -994,10 +994,15 @@ def rows():
     b = board()
     for s in claude_sessions():  # (Claude Code keeps its own: busy / idle, always current)
         e = b.setdefault(s['name'], {'name': s['name'], 'kind': 'claude', 'session': s.get('sessionId')})
-        # (Claude Code's own word: idle; busy or shell (running a command) is work; a prompt waiting on the person, waiting)
-        st = {'idle': 'idle', 'waiting': 'waiting', 'permission': 'waiting'}.get(s.get('status'), 'working')
+        # (Claude Code's own word: busy is work; a prompt waiting on the person, waiting; idle is idle, and so is shell:
+        # its turn is over and what goes on is only a command or a Monitor it left running in the background)
+        st = {'idle': 'idle', 'shell': 'idle', 'waiting': 'waiting', 'permission': 'waiting'}.get(s.get('status'), 'working')
         if e.get('state') != st:
             e['state'], e['since'] = st, (s.get('statusUpdatedAt') or 0) / 1000
+        if s.get('status') == 'shell':
+            e['bg'] = True
+        else:
+            e.pop('bg', None)
         e.update(cwd=e.get('cwd') or s.get('cwd'), pid=s.get('pid'), at=max(e.get('at') or 0, (s.get('updatedAt') or 0) / 1000))
     live = {s['name'] for s in claude_sessions()}
     for e in b.values():
@@ -1066,6 +1071,8 @@ def status_text(only=None):
         line = f'{e["name"]:<22} {e.get("kind", "?"):<6} {st:<7} {ago(e.get("since") or e.get("at") or 0):>6}'
         if st == 'working' and e.get('tool'):
             line += f'  in {e["tool"]} {ago(e.get("tool_at") or 0)}'
+        elif e.get('bg'):
+            line += '  (something it started still runs in the background)'
         elif e.get('at'):
             line += f'  last seen {ago(e["at"])} ago'
         if e.get('unread'):

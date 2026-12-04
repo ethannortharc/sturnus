@@ -142,7 +142,9 @@ terminal it runs in and the agent's own conversation.
   The list stays where you scrolled it: it does not move when the page updates, when you open a session or when you
   fold a group. It moves by itself only to bring into sight the row of a session you opened from somewhere else.
 - **A session's mark says how it stands.** At work, the mark keeps its agent's color, a green ring turns around it,
-  and its row says Working. At rest it goes pale; stopped, only a dashed outline is left. One stopped at a prompt
+  and its row says Working. At rest it goes pale; stopped, only a dashed outline is left. A Claude Code session whose
+  turn is over but that left a command or a Monitor running in the background is at rest, not at work: its row says
+  Idle · running in the background, and its page names what runs. One stopped at a prompt
   for your answer keeps its color and carries a `!` badge. One that has replied and is not read yet has its name
   in a firmer weight and a small dot at the right.
 - **What you send shows at once.** Enter sends. Words sent from a session's page are under its conversation before

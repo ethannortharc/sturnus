@@ -127,10 +127,10 @@ def load_terms():
 T = load_terms()
 (procs, environ, place_of, place_from, WEB_TMUX, TMUX, env_of, cwd_of, zellij_clients, zellij_sessions, zj, zellij_server, ROOM, raise_file_limit,
  zellij_room, zellij_marked, focused, focus_in, NAME, kdl, marked, plugin_v, clients_of, plugin, rename_pane, ask_grant, in_view, origin_of, go_to, jump, term_argv,
- pane_screen, zellij_bring) = (
+ pane_screen, zellij_bring, bg_shells) = (
     T.procs, T.environ, T.place_of, T.place_from, T.WEB_TMUX, T.TMUX, T.env_of, T.cwd_of, T.zellij_clients, T.zellij_sessions, T.zj, T.zellij_server,
     T.ROOM, T.raise_file_limit, T.zellij_room, T.zellij_marked, T.focused, T.focus_in, T.NAME, T.kdl, T.marked, T.plugin_v, T.clients_of, T.plugin,
-    T.rename_pane, T.ask_grant, T.in_view, T.origin_of, T.go_to, T.jump, T.term_argv, T.pane_screen, T.zellij_bring)
+    T.rename_pane, T.ask_grant, T.in_view, T.origin_of, T.go_to, T.jump, T.term_argv, T.pane_screen, T.zellij_bring, T.bg_shells)
 
 
 # ---------- the sessions that last, and their workspaces (kept.py) ----------
@@ -3191,6 +3191,11 @@ class Deck:
                 if codex_others_file(s):
                     s['transcript'] = None  # (a sub-agent's file, left in its entry: its own is found by its id)
             sessions.append(s)
+        # (a Claude Code session whose turn is over and that left a command or a Monitor running: idle, and what it left)
+        left = bg_shells(s['pid'] for s in sessions if s.get('cc_status') == 'shell')
+        for s in sessions:
+            if s.get('cc_status') == 'shell':
+                s['bg'] = left.get(s['pid']) or [tx('后台还有在跑的', 'something still runs in the background')]
         # Codex windows: the TUI processes, each showing one thread (by its resume id, else by its folder)
         tuis = []
         for p in ps:
