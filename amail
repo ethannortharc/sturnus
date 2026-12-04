@@ -114,7 +114,9 @@ def statusline(argv):
         # (what this session has cost so far, as Claude Code itself counts it at list price: an estimate, and for a
         # subscription what the same work would cost by the API. Noted by session and by day, so that what a sign-in
         # spends in a day can be told: costs/claude-<session>.json. Written only when the figure has moved by a cent;
-        # a figure that went down began anew (/clear, a conversation gone on with), and all of it is new)
+        # a figure that went down began anew (/clear, a conversation gone on with), and all of it is new. A session
+        # heard of for the first time may have run for weeks: what it has cost up to now is where the counting starts,
+        # and none of it is today's)
         cost, sid = d.get('cost') if isinstance(d.get('cost'), dict) else {}, d.get('session_id')
         total = cost.get('total_cost_usd')
         if (isinstance(sid, str) and 6 <= len(sid) <= 80 and sid.replace('-', '').replace('_', '').isalnum()
@@ -130,7 +132,7 @@ def statusline(argv):
             if was is None or abs(total - was) >= 0.01:
                 day = time.strftime('%Y-%m-%d', time.localtime(now))
                 days = {k: float(v) for k, v in (old.get('days') if isinstance(old.get('days'), dict) else {}).items() if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
-                days[day] = round(days.get(day, 0.0) + (total - was if was is not None and total >= was else total), 4)
+                days[day] = round(days.get(day, 0.0) + (0.0 if was is None else total - was if total >= was else total), 4)
                 os.makedirs(os.path.dirname(f), exist_ok=True)
                 tmp = f'{f}.{os.getpid()}.tmp'
                 with open(tmp, 'w') as o:
@@ -1956,14 +1958,14 @@ def selftest():
                                                       input=json.dumps({'session_id': sid, 'cost': {'total_cost_usd': usd}, **more})).stdout
         cost_of = lambda sid: get(os.path.join(HOME, 'costs', f'claude-{sid}.json'))
         today = time.strftime('%Y-%m-%d')
-        assert tap('sess-cost-0001', 1.25) == 'mine\n' and (cost_of('sess-cost-0001')['total'], cost_of('sess-cost-0001')['days']) == (1.25, {today: 1.25})
+        assert tap('sess-cost-0001', 1.25) == 'mine\n' and (cost_of('sess-cost-0001')['total'], cost_of('sess-cost-0001')['days']) == (1.25, {today: 0.0})  # (heard of for the first time: where the counting starts, none of it today's)
         first = cost_of('sess-cost-0001')['at']
         tap('sess-cost-0001', 1.254)                                             # (moved by less than a cent: not written again)
         assert cost_of('sess-cost-0001')['at'] == first
         tap('sess-cost-0001', 2.0)
-        assert cost_of('sess-cost-0001')['days'] == {today: 2.0}
+        assert cost_of('sess-cost-0001')['days'] == {today: 0.75}
         tap('sess-cost-0001', 0.5)                                               # (begun anew: all of it is new spending)
-        assert (cost_of('sess-cost-0001')['total'], cost_of('sess-cost-0001')['days']) == (0.5, {today: 2.5})
+        assert (cost_of('sess-cost-0001')['total'], cost_of('sess-cost-0001')['days']) == (0.5, {today: 1.25})
         for sid, usd in (('../../x', 1.0), ('ok-session-2', 'much'), ('ok-session-2', True), ('ok-session-2', -1), ('short', 1.0), (7, 1.0)):
             assert tap(sid, usd) == 'mine\n'                                    # (the status line runs whatever it is handed)
         assert os.listdir(os.path.join(HOME, 'costs')) == ['claude-sess-cost-0001.json'], os.listdir(os.path.join(HOME, 'costs'))
