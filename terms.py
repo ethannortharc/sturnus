@@ -196,9 +196,35 @@ def zellij_clients(ps):
     return sorted(out, key=lambda c: -c['start'])
 
 
-def zellij_sessions():
-    r = run(['zellij', 'list-sessions', '-n'], timeout=5)
-    return [l.split()[0] for l in r.stdout.splitlines() if l.strip() and 'EXITED' not in l] if r.returncode == 0 else []
+_zj_ours = {}  # ((pid, when it started) of a Zellij server -> whether it is of this deck's Zellij: the same socket folder)
+
+
+def zellij_sessions(ps=None):
+    """The Zellij sessions that are running, the oldest first: read from the processes, not asked of Zellij. Each
+    session has a server (`zellij --server <its socket>`, the socket named after the session); one whose server is
+    gone is no session (one that only waits to be resurrected has none).
+    Why not `zellij list-sessions`: it connects to every server to see whether it answers. That is a client of every
+    session every two seconds, killed after five when the machine is slow, and then a list that comes back empty
+    takes every group off the page for a round. (It was first thought to have ended a Zellij server on 2026-12-03;
+    measured since, a client that is gone before it is taken does not do that: see docs/operations.md.)
+    Only the servers of this deck's own Zellij count: those under the socket folder its environment names, or, when
+    it names none, those that were started with none named either."""
+    here = os.environ.get('ZELLIJ_SOCKET_DIR') or ''
+    out = []
+    for p in sorted(procs() if ps is None else ps, key=lambda p: p.get('start') or 0):
+        a = p['args']
+        if p['comm'] != 'zellij' or len(a) < 3 or a[1] != '--server':
+            continue
+        key = (p['pid'], p.get('start'))
+        if key not in _zj_ours:
+            if len(_zj_ours) > 500:
+                _zj_ours.clear()
+            _zj_ours[key] = (os.path.realpath(a[2]).startswith(os.path.realpath(here) + os.sep) if here
+                             else not (environ(p['pid']).get('ZELLIJ_SOCKET_DIR') or ''))
+        name = os.path.basename(a[2])
+        if _zj_ours[key] and name and name not in out:
+            out.append(name)
+    return out
 
 
 def zj(session, *args, timeout=5):

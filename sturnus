@@ -3380,7 +3380,7 @@ class Deck:
             self.note(tx(f'会话记录现在读写不了：{e}', f'The record of sessions cannot be read or written just now: {e}'), False)
         clients, tclients = zellij_clients(ps), TMUX.clients()
         zs = {}
-        for n in zellij_sessions():
+        for n in zellij_sessions(ps):  # (from the processes just read: no Zellij server is connected to for it)
             zs[n] = {'name': n, 'mux': 'zellij', 'clients': [c for c in clients if c['session'] == n]}
         for n, sock in TMUX.sessions():
             zs[n] = {'name': n[5:], 'mux': 'tmux', 'sock': sock, 'clients': [c for c in tclients if c['session'] == n]}
@@ -7425,9 +7425,39 @@ def term_bridge(rfile, conn, loc, cols, rows):
 ACCESS_ = None  # (who is signed in: made when the deck starts to serve)
 
 
+NEXT_WAIT = 75           # (seconds a connection may stay open with nothing asked on it: a browser's spare connection, or one kept for its next request)
+ANSWER_WAIT = 3600       # (seconds one piece of a request's body may take to come, and one answer to be sent: a large file over a slow link)
+TERM_WAIT = 14 * 86400   # (seconds a terminal in the browser may stay open with nothing typed)
+
+
 class Handler(BaseHTTPRequestHandler):
+    # Every read on a connection has a time limit, and so waits for the data with poll() before it reads; none sleeps
+    # inside the socket itself. That is what keeps the deck answering when its listening socket has been put into the
+    # state macOS calls draining (a descriptor of it closed while a thread waited in a call on it: 2026-12-03, on the
+    # deck and, the same evening, on a Zellij server, which that state ends). Every connection such a socket takes
+    # inherits the state, and a read that sleeps in one fails at once with "bad file descriptor": a connection that
+    # had not yet said its request was dropped, and with it every terminal in the browser the moment it was opened
+    # (its first read waits for a key). The socket stays so until the program is started again; with a limit on the
+    # read, nothing of it shows.
+    timeout = NEXT_WAIT
+
     def log_message(self, *a):
         pass
+
+    def handle_one_request(self):
+        try:
+            self.connection.settimeout(self.timeout)  # (for the wait for a request: the one before may have set a longer one)
+        except OSError:
+            pass
+        super().handle_one_request()
+
+    def parse_request(self):
+        ok = super().parse_request()
+        try:
+            self.connection.settimeout(ANSWER_WAIT)   # (asked: from here on it is the request's body and its answer)
+        except OSError:
+            pass
+        return ok
 
     def end_headers(self):
         # (never inside a frame, its own included: a page of the deck inside the deck's product frame, reached by a
@@ -7635,6 +7665,7 @@ class Handler(BaseHTTPRequestHandler):
                 pass
             return
         size = lambda k, d: max(10, min(1000, int((q.get(k) or [d])[0]) if str((q.get(k) or [d])[0]).isdigit() else d))
+        self.connection.settimeout(TERM_WAIT)  # (a terminal waits for keys as long as it is open; still a limit, so the wait is poll's: see Handler)
         term_bridge(self.rfile, self.connection, loc, size('cols', 120), size('rows', 36))
 
     def do_GET(self):

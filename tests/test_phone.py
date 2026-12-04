@@ -10,6 +10,9 @@ import os
 import tempfile
 import threading
 import unittest
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import standin  # noqa: E402,F401  (no test starts the real Zellij: see standin.py)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix='sturnus-phone-')

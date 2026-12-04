@@ -5,6 +5,7 @@
 The pairing and view tests run on a temporary folder. The HTTP tests start one trial deck of this checkout on a spare
 port with its own config, cache, mailbox and an empty Claude registry; it is stopped by its PID."""
 import base64
+import errno
 import http.server
 import importlib.machinery
 import importlib.util
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import select
 import socket
 import ssl
 import struct
@@ -25,6 +27,9 @@ import unittest
 import unittest.mock
 import urllib.error
 import urllib.request
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import standin  # noqa: E402,F401  (no test starts the real Zellij: see standin.py)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 TMP = tempfile.mkdtemp(prefix='sturnus-app-')
@@ -1106,7 +1111,7 @@ class OverHttp(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = tempfile.mkdtemp(prefix='sturnus-app-http-')
-        for d in ('conf', 'cache', 'mail', 'none'):
+        for d in ('conf', 'cache', 'mail', 'none', 'home'):
             os.makedirs(f'{cls.dir}/{d}')
         cls.port = free_port()
         with open(f'{cls.dir}/conf/config.json', 'w') as f:
@@ -1115,7 +1120,11 @@ class OverHttp(unittest.TestCase):
                        'review': {'on': False}}, f)
         cls.env = {**os.environ, 'STURNUS_CONF': f'{cls.dir}/conf/config.json', 'STURNUS_CACHE': f'{cls.dir}/cache',
                    'AMAIL_HOME': f'{cls.dir}/mail', 'STURNUS_TASKS': f'{cls.dir}/tasks.db', 'AMAIL_CLAUDE_SESSIONS': f'{cls.dir}/none',
-                   'STURNUS_DRY': '1'}
+                   'STURNUS_DRY': '1',
+                   # (a home of its own: the deck reads the agents' records under ~ (.claude, .codex), and with the person's it
+                   # learnt his sessions and walked their folders: ones the system guards, ~/Documents, made a request wait
+                   # for his leave, and put the question on his screen)
+                   'HOME': f'{cls.dir}/home'}
         # (a session in the record before the deck starts, with a picture a step showed its agent)
         cls.shot = png(320, 200)
         with open(f'{cls.dir}/pic.jsonl', 'w') as f:
@@ -1159,6 +1168,13 @@ class OverHttp(unittest.TestCase):
     def code(self):
         out = subprocess.run([sys.executable, os.path.join(HERE, 'sturnus'), 'pair'], env=self.env, capture_output=True, text=True).stdout
         return next(l.split()[1] for l in out.splitlines() if l.startswith('code:'))
+
+    def test_a_connection_that_has_not_said_its_request_yet_is_kept(self):
+        c = socket.create_connection(('127.0.0.1', self.port), timeout=10)
+        self.addCleanup(c.close)
+        self.assertEqual(select.select([c], [], [], 1.2)[0], [])                  # (still open, and nothing said to it)
+        c.sendall(b'GET /login.html HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n')
+        self.assertEqual(c.recv(200).split(b'\r\n')[0].split(b' ')[1], b'200')
 
     def test_pair_then_read_and_answer_with_the_key(self):
         st, j = self.call('/api/app/pair', {'code': self.code(), 'device': 'Test iPhone'})
@@ -1587,6 +1603,189 @@ class Family(unittest.TestCase):
         self.assertEqual((asked(), asked('--model', 'gpt-x'), asked('resume', 'abc'), asked('-C', '/r', 'fix the bug')), (None, None, 'resume', 'fix the bug'))
         self.assertNotIn(asked('-C', '/r', 'fix the bug'), S.CODEX_NOT_TUI)
         self.assertEqual(S.codex_sub({'thread_source': 'guardian_review'}), {'parent': None, 'role': S.tx('子 agent', 'sub-agent')})
+
+
+class ListenerMarked(unittest.TestCase):
+    """The deck goes on answering when its listening socket is in the state macOS calls draining. A descriptor of the
+    socket closed while a thread waits in accept() on it puts it there: that accept fails with "connection aborted"
+    (what ended a Zellij server on 2026-12-03), the socket stays open, and every connection it takes from then on fails
+    a read that sleeps in it with "bad file descriptor". The deck was in that state the same evening: a connection
+    that had not said its request yet was dropped, and a terminal in the browser the moment it opened. No read of the
+    deck's sleeps in a socket now: each has a time limit, so each waits with poll() first."""
+
+    def serve(self, **more):
+        errs = []
+        hello = lambda h: (h.send_response(200), h.send_header('Content-Length', '2'), h.end_headers(), h.wfile.write(b'ok'))
+        H = type('H', (S.Handler,), {'do_GET': hello, **more})
+        srv = S.ThreadingHTTPServer(('127.0.0.1', 0), H)
+        srv.daemon_threads = True
+        srv.handle_error = lambda request, client_address: errs.append(sys.exc_info()[1])
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (srv.shutdown(), srv.server_close()))
+        return srv, H, errs
+
+    def silent(self, srv, wait=1.0):
+        """Whether a connection that says nothing is still open after a while."""
+        c = socket.create_connection(srv.server_address, timeout=5)
+        try:
+            return select.select([c], [], [], wait)[0] == []
+        finally:
+            c.close()
+
+    def quick(self, srv, n):
+        got = []
+        for _ in range(n):
+            c = http.client.HTTPConnection(*srv.server_address, timeout=5)
+            try:
+                c.request('GET', '/')
+                got.append(c.getresponse().read())
+            except OSError as e:
+                got.append(e)
+            finally:
+                c.close()
+        return got
+
+    def mark(self, srv):
+        """Put a server's listening socket into that state, the way it comes about; what the waiting accept said."""
+        twin, said = os.dup(srv.socket.fileno()), []
+
+        def wait():
+            s = socket.socket(fileno=twin)
+            try:
+                s.setblocking(True)
+                s.accept()
+                said.append('took a connection')
+            except OSError as e:
+                said.append(e.errno)
+            finally:
+                s.detach()  # (the descriptor is closed below, by its number: never a second time by this object)
+        t = threading.Thread(target=wait, daemon=True)
+        t.start()
+        time.sleep(.3)
+        os.close(twin)
+        t.join(5)
+        return said
+
+    def test_every_read_of_the_deck_has_a_time_limit(self):
+        self.assertTrue(0 < S.NEXT_WAIT <= 300 and S.Handler.timeout == S.NEXT_WAIT)
+        self.assertTrue(S.NEXT_WAIT < S.ANSWER_WAIT < S.TERM_WAIT < 2_147_483)   # (a limit poll() can be given: milliseconds in an int)
+        self.assertTrue(0 < S.Through.timeout <= 60)
+        srv, H, errs = self.serve()
+        self.assertTrue(self.silent(srv))
+        c = socket.create_connection(srv.server_address, timeout=5)
+        self.addCleanup(c.close)
+        time.sleep(.6)
+        c.sendall(b'GET / HTTP/1.1\r\nHost: x\r\n\r\n')                         # (said late: answered all the same)
+        self.assertIn(b' 200 ', c.recv(500).split(b'\r\n')[0])
+        self.assertEqual((set(self.quick(srv, 20)), errs), ({b'ok'}, []))
+        # (one that says nothing for longer than it may is closed, quietly: no error of the server's)
+        srv2, _, errs2 = self.serve(timeout=.4)
+        self.assertFalse(self.silent(srv2, 2))
+        self.assertEqual(errs2, [])
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'the state is one of macOS')
+    def test_a_listening_socket_marked_as_draining_still_serves(self):
+        srv, H, errs = self.serve()
+        self.assertEqual(self.mark(srv), [errno.ECONNABORTED])                    # (the accept that waited: the error a Zellij server ends on)
+        # (the state is there: a handler whose first read sleeps in the socket, as the deck's did, loses the connection at once)
+        H.timeout = None
+        bitten = not self.silent(srv)
+        time.sleep(.2)
+        if not bitten:
+            self.skipTest('this system does not mark the connections of such a socket')
+        self.assertEqual([getattr(e, 'errno', e) for e in errs], [errno.EBADF])
+        del errs[:]
+        del H.timeout                                                              # (and the deck's own way, as its handler has it: nothing of it shows)
+        self.assertTrue(self.silent(srv))
+        c = socket.create_connection(srv.server_address, timeout=5)
+        self.addCleanup(c.close)
+        time.sleep(.6)
+        c.sendall(b'GET / HTTP/1.1\r\nHost: x\r\n\r\n')
+        self.assertIn(b' 200 ', c.recv(500).split(b'\r\n')[0])
+        self.assertEqual((set(self.quick(srv, 60)), errs), ({b'ok'}, []))
+
+    def test_a_terminal_in_the_browser_outlives_the_wait_for_a_request(self):
+        was = (S.term_argv, getattr(S, 'DECK', None))
+        S.term_argv = lambda loc: ['/bin/cat']                                     # (what the terminal runs, for the test: it says back what it is sent)
+        S.DECK = types.SimpleNamespace(state={'groups': {'tmux:t': {'mux': 'tmux', 'sock': '/nowhere'}}})
+        bridge, limits = S.term_bridge, []
+        S.term_bridge = lambda rfile, conn, *a: (limits.append(conn.gettimeout()), bridge(rfile, conn, *a))[1]
+        self.addCleanup(lambda: (setattr(S, 'term_argv', was[0]), setattr(S, 'DECK', was[1]), setattr(S, 'term_bridge', bridge)))
+        srv, H, errs = self.serve(gate=lambda h: True, timeout=.5, do_GET=S.Handler.do_GET)
+        port = srv.server_address[1]
+        c = socket.create_connection(srv.server_address, timeout=8)
+        self.addCleanup(c.close)
+        c.sendall((f'GET /api/term?group=tmux:t&cols=80&rows=24 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nUpgrade: websocket\r\n'
+                   'Connection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n').encode())
+        head = b''
+        while b'\r\n\r\n' not in head:
+            head += c.recv(4096)
+        self.assertEqual(head.split(b' ')[1], b'101')
+        time.sleep(1.6)                                                            # (nothing typed for three times the wait for a request)
+        mask, word = os.urandom(4), b'sturnus-here\n'
+        c.sendall(bytes([0x82, 0x80 | len(word)]) + mask + bytes(x ^ mask[i % 4] for i, x in enumerate(word)))
+        got, end = head.split(b'\r\n\r\n', 1)[1], time.time() + 6
+        while b'sturnus-here' not in got and time.time() < end:
+            if select.select([c], [], [], .3)[0]:
+                more = c.recv(4096)
+                if not more:
+                    break
+                got += more
+        self.assertIn(b'sturnus-here', got)                                        # (the terminal was still there, and answered)
+        self.assertEqual(limits, [S.TERM_WAIT])                                    # (it waits for keys for days, and still with a limit: the wait is poll's)
+        self.assertEqual(errs, [])
+
+
+class ZellijAsked(unittest.TestCase):
+    """The deck asks which Zellij sessions run every two seconds. It reads that from the processes, and starts no
+    client of Zellij for it."""
+
+    def setUp(self):
+        self.was = (S.T.environ, S.T.run, S.T.procs, os.environ.get('ZELLIJ_SOCKET_DIR'), dict(S.T._zj_ours))
+        S.T._zj_ours.clear()
+        self.ran = []
+        S.T.run = lambda argv, **kw: (self.ran.append(argv), subprocess.CompletedProcess(argv, 1, '', ''))[1]
+
+    def tearDown(self):
+        S.T.environ, S.T.run, S.T.procs = self.was[:3]
+        os.environ.pop('ZELLIJ_SOCKET_DIR', None) if self.was[3] is None else os.environ.__setitem__('ZELLIJ_SOCKET_DIR', self.was[3])
+        S.T._zj_ours.clear()
+        S.T._zj_ours.update(self.was[4])
+
+    def test_the_sessions_are_read_from_the_servers_among_the_processes_and_no_client_is_started(self):
+        srv = lambda pid, path, start: {'pid': pid, 'comm': 'zellij', 'args': ['/opt/bin/zellij', '--server', path], 'start': start}
+        ps = [srv(30, '/tmp/zellij-501/contract_version_1/software', 300), srv(10, '/tmp/zellij-501/contract_version_1/game', 100), srv(20, '/trial/zj/contract_version_1/trial-one', 200),
+              {'pid': 40, 'comm': 'zellij', 'args': ['zellij', 'attach', 'software'], 'start': 400},      # (a terminal attached to one: no server)
+              {'pid': 41, 'comm': 'zellij', 'args': ['zellij', '--session', 'game', 'action', 'list-panes'], 'start': 401},
+              {'pid': 42, 'comm': 'zellij', 'args': ['zellij'], 'start': 402}, {'pid': 43, 'comm': 'zellij', 'args': ['zellij', '--server'], 'start': 403},
+              {'pid': 50, 'comm': 'claude', 'args': ['claude', '--server', '/tmp/zellij-501/contract_version_1/not-one'], 'start': 500}]
+        envs = {20: {'ZELLIJ_SOCKET_DIR': '/trial/zj'}}
+        asked = []
+        S.T.environ = lambda pid: (asked.append(pid), envs.get(pid, {}))[1]
+        os.environ.pop('ZELLIJ_SOCKET_DIR', None)
+        self.assertEqual(S.T.zellij_sessions(ps), ['game', 'software'])          # (the oldest first; a server of another Zellij, started under a socket folder of its own, is not this deck's)
+        self.assertEqual((S.T.zellij_sessions(ps), sorted(asked)), (['game', 'software'], [10, 20, 30]))  # (whose it is, is asked of a server once)
+        S.T.procs = lambda: ps[:2]
+        self.assertEqual(S.T.zellij_sessions(), ['game', 'software'])            # (asked with no list of processes: it reads them)
+        self.assertEqual(S.T.zellij_sessions(ps[:1] + [srv(31, '/tmp/zellij-501/contract_version_1/software', 900)]), ['software'])  # (one session, however many servers bear its name)
+        self.assertEqual((S.T.zellij_sessions([]), self.ran), ([], []))          # (and nothing of Zellij was run for any of it)
+        # (a deck that names a socket folder of its own, as one tried out beside the installed one does: only what is under it)
+        S.T._zj_ours.clear()
+        os.environ['ZELLIJ_SOCKET_DIR'] = '/trial/zj'
+        self.assertEqual(S.T.zellij_sessions(ps), ['trial-one'])
+        os.environ['ZELLIJ_SOCKET_DIR'] = '/trial/z'                              # (a folder whose name only begins the same is another)
+        S.T._zj_ours.clear()
+        self.assertEqual(S.T.zellij_sessions(ps), [])
+        with open(os.path.join(HERE, 'terms.py')) as f:
+            terms = f.read()
+        self.assertNotIn("'list-sessions', '-n'", terms)                         # (the query that connected to every server is gone)
+        with open(os.path.join(HERE, 'sturnus')) as f:
+            self.assertIn('for n in zellij_sessions(ps):', f.read())
+
+    def test_no_test_starts_the_real_zellij(self):
+        exe = shutil.which('zellij')
+        self.assertTrue(exe and 'sturnus-standin-' in exe, exe)                  # (the stand-in is the one found, by the tests and by what they start)
+        self.assertEqual((subprocess.run(['zellij', 'list-sessions'], capture_output=True).returncode, os.environ.get('ZELLIJ_SESSION_NAME')), (1, None))
 
 
 class Unreported(unittest.TestCase):

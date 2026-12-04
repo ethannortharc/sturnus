@@ -21,6 +21,9 @@ import time
 import unittest
 import urllib.error
 import urllib.request
+import os as _os, sys as _sys
+_sys.path.insert(0, _os.path.dirname(_os.path.abspath(__file__)))
+import standin  # noqa: E402,F401  (no test starts the real Zellij: see standin.py)
 
 HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 AGENT = os.path.join(HERE, 'tests', 'fake_agent.py')
@@ -40,7 +43,7 @@ class Sessions(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dir = os.path.realpath(tempfile.mkdtemp(prefix='st-', dir='/tmp'))  # (short: a tmux socket's path has a limit)
-        for d in ('conf', 'cache', 'mail', 'reg', 'tm', 'zj', 'fake', 'proj', 'elsewhere'):
+        for d in ('conf', 'cache', 'mail', 'reg', 'tm', 'zj', 'fake', 'proj', 'elsewhere', 'home'):
             os.makedirs(f'{cls.dir}/{d}')
         cls.port = free_port()
         with open(f'{cls.dir}/conf/config.json', 'w') as f:
@@ -62,7 +65,8 @@ class Sessions(unittest.TestCase):
         cls.env = {**keep, 'STURNUS_CONF': f'{cls.dir}/conf/config.json', 'STURNUS_CACHE': f'{cls.dir}/cache', 'AMAIL_HOME': f'{cls.dir}/mail',
                    'STURNUS_TASKS': f'{cls.dir}/tasks.db', 'AMAIL_CLAUDE_SESSIONS': f'{cls.dir}/reg', 'TMUX_TMPDIR': f'{cls.dir}/tm',
                    'FAKE_HOME': f'{cls.dir}/fake', 'FAKE_AMAIL': os.path.join(HERE, 'amail'), 'STURNUS_QUIET': '3', 'STURNUS_REST_EVERY': '2',
-                   'ZELLIJ_SOCKET_DIR': f'{cls.dir}/zj'}  # (no Zellij session of the person's can be reached from here, whatever a test starts)
+                   'ZELLIJ_SOCKET_DIR': f'{cls.dir}/zj',  # (no Zellij session of the person's can be reached from here, whatever a test starts)
+                   'HOME': f'{cls.dir}/home'}     # (nor his agents' records under ~, nor the folders his sessions work in)
         cls.log = open(f'{cls.dir}/deck.log', 'w')
         cls.deck = subprocess.Popen([sys.executable, os.path.join(HERE, 'sturnus'), 'serve'], env=cls.env, stdout=cls.log, stderr=cls.log)
         for _ in range(120):
