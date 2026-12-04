@@ -2524,7 +2524,7 @@ function modelBlock(role, title, what) {
   const m = (S.models || {})[role] || { source: 'claude' };
   const src = (MB[role] && MB[role].source) || m.source;
   return `<div class="mblock" data-role="${role}"><h4>${title}</h4><div class="what">${what} · ${t('现在：{m}', { m: esc(mlabel(m.label)) })}</div>
-    <div class="f-row"><label>${t('运行在')}</label><div class="seg">${[['claude', 'Claude Code'], ['codex', 'Codex'], ['pi', 'pi'], ['api', 'API']].map(([k, l]) => `<button type="button" data-src="${k}" class="${src === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+    <div class="f-row"><label>${t('运行在')}</label><div class="seg">${[['claude', 'Claude Code'], ['codex', 'Codex'], ['pi', 'pi'], ['api', 'API']].filter(([k]) => !m.sources || m.sources.includes(k)).map(([k, l]) => `<button type="button" data-src="${k}" class="${src === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
     <div class="f-row"><label>${t('模型')}</label><input class="field" data-f="model" list="ml-${role}" value="${esc(src === m.source ? m.model : (MODEL_HINTS[src] || [''])[0])}" placeholder="${src === 'codex' || src === 'pi' ? t('留空用它自己的默认模型') : t('模型名')}"><datalist id="ml-${role}">${(MODEL_HINTS[src] || []).filter(Boolean).map(x => `<option value="${x}">`).join('')}</datalist></div>
     ${src === 'api' ? `<div class="f-row"><label>${t('接口地址')}</label><input class="field" data-f="url" value="${esc(m.url || '')}" placeholder="https://api.example.com/v1"></div>
       <div class="f-row"><label>API Key</label><input class="field" data-f="key" type="password" value="${esc(m.key || '')}" placeholder="${t('只存在本机（权限 600）')}"></div>` : ''}
@@ -2561,6 +2561,7 @@ function drawSettings() {
   $('#settingsBody').innerHTML = {
     models: `<h3>${t('助手与模型')}</h3>
       <div class="opt"><div><h4>${t('agent 的工作语言')}</h4><p>${t('总结、简报、助手的回答、帮你起草的话用哪种语言写。已经写好的，等它们下次更新时换过来。')}</p></div><div class="seg">${[['zh', '中文'], ['en', 'English']].map(([k, l]) => `<button data-work-lang="${k}" class="${(S.work_lang || 'zh') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><p class="lead">${t('可以用本机装的任何 agent 运行时（Claude Code、Codex、pi，用它们自己的登录），也可以接一个 API。保存后马上生效。')}</p>
+      ${modelBlock('bot', 'bot', tt('读你在桌面上说的话：先用 Sturnus 的工具查（所有事情和它们各是什么、网页和在跑的服务、会话、记录、你定下的规则），再决定打开什么、发给谁、怎么答。它只拿到 Sturnus 的工具，自带的终端、文件和网络工具都关掉，所以只能选能关掉的 agent', 'Reads what you say at the desk: it first looks things up with Sturnus’s tools (every matter and what it is, pages and running servers, sessions, the record, what you settled), then decides what to open, where words go, how to answer. It gets Sturnus’s tools alone, its own terminal, file and web tools off, so only agents whose tools can be taken away are offered'))}
       ${modelBlock('assist', t('助手 agent'), t('替你看排队的事还要不要做、发给谁；帮你起草回复'))}
       ${modelBlock('summary', t('总结模型'), t('给每个会话起任务名、写进展、判断要不要你处理、记下决定（用小而快的模型就好）'))}
       ${modelBlock('report', tt('简报模型', 'Briefing model'), tt('写日报、周报、月报、年报：一天一篇，篇幅长，值得用好一点的模型', 'Writes the reports of days, weeks, months and years: one a day, long, worth a better model'))}

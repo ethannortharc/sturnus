@@ -816,7 +816,7 @@ class Matters:
                     c.execute(s)
             if 'blocks' not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:  # (a record from before answers carried blocks)
                 c.execute("ALTER TABLE asks ADD COLUMN blocks TEXT NOT NULL DEFAULT ''")
-            for col in ('next', 'went', 'found'):  # (a record from before a step was named for what fits no matter, where words went was kept with them, and what was found for them was kept beside what was used)
+            for col in ('next', 'went', 'found', 'looked'):  # (a record from before a step was named for what fits no matter, where words went was kept with them, what was found for them was kept beside what was used, and what the bot looked at was kept)
                 if col not in [r[1] for r in c.execute('PRAGMA table_info(asks)')]:
                     c.execute(f"ALTER TABLE asks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''")
             # (a record from before a matter could have several pages: its one page is the first of them, with no name)
@@ -1334,9 +1334,10 @@ class Matters:
         # (a question the record had nothing on stands as the step offered for it stands)
         asked = [{'ask': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged',
                   'st': self.work_st(a) if a['next'] and a['state'] != 'answering' else {'answering': 'asking', 'answered': 'asked', 'failed': 'failed'}.get(a['state'], 'asked')} for a in self.asks(since, 'ask')]
-        asked += [{'show': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'card': a['why'], 'st': 'shown'} for a in self.asks(since, 'show')]
+        asked += [{'show': a['id'], 'text': clip(a['text'], 300), 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'card': a['why'], 'st': 'shown',
+                   **({'looked': a['looked']} if a.get('looked') else {})} for a in self.asks(since, 'show')]
         # (words read as being for a matter and not sent yet: a page closed meanwhile must not be where they end)
-        asked += [{'held': a['id'], 'text': a['text'], 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'why': a['why'], 'st': 'held'}
+        asked += [{'held': a['id'], 'text': a['text'], 'at': a['at'], 'matter': self.real(rows, a['matter']) if a['matter'] else '', 'how': 'judged', 'why': a['why'], 'st': 'held', **({'looked': a['looked']} if a.get('looked') else {})}
                   for a in self.asks(0, 'say') if a['state'] == 'judged']
         # (words that fit no matter, being worked out or with their step named: one line each, and not a second one for the thought they were kept as)
         # (… nor a second one for the words they became in the session they were handed to: the sentence stands as those stand)
@@ -1506,12 +1507,26 @@ class Matters:
 
     # ---------- the bot: what was said at the line and named no matter ----------
 
-    def ask_add(self, text, kind, matter='', why='', state='judged', now=None):
+    def ask_add(self, text, kind, matter='', why='', state='judged', now=None, looked=None):
+        """LOOKED: what the bot looked at before it decided, and what it said to the person ({steps: [{tool, arg}], note})."""
         now = now or time.time()
         aid = 'a-' + hashlib.sha1(f'{now}\x1f{text}'.encode()).hexdigest()[:10]
         with self.book.tx() as c:
-            c.execute('INSERT OR REPLACE INTO asks (id, text, at, kind, matter, why, state) VALUES (?, ?, ?, ?, ?, ?, ?)', (aid, str(text)[:IDEA_MAX], now, kind, matter or '', clip(why, 120), state))
+            c.execute('INSERT OR REPLACE INTO asks (id, text, at, kind, matter, why, state, looked) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                      (aid, str(text)[:IDEA_MAX], now, kind, matter or '', clip(why, 120), state, json.dumps(looked, ensure_ascii=False) if looked else ''))
         return aid
+
+    @staticmethod
+    def looked_read(raw):
+        """What the bot looked at for some words, as it was kept: {steps: [{tool, arg}], note}, or None."""
+        try:
+            v = json.loads(raw or 'null')
+        except (ValueError, TypeError):
+            return None
+        if not isinstance(v, dict):
+            return None
+        steps = [{'tool': clip(x.get('tool'), 20), 'arg': clip(x.get('arg'), 80)} for x in v.get('steps') or [] if isinstance(x, dict) and isinstance(x.get('tool'), str)][:12]
+        return {'steps': steps, 'note': clip(v.get('note'), 300) if isinstance(v.get('note'), str) else ''}
 
     def ask_set(self, aid, state, final=None, answer=None, sources=None, frm=('judged', 'sending', 'answering'), kind=None, blocks=None, next=None):
         """What became of it: taken from one of the states FRM only (and of KIND, when named), in one step, so that two
@@ -1557,7 +1572,7 @@ class Matters:
             found = [x for x in json.loads(r['found'] or '[]') if isinstance(x, dict) and isinstance(x.get('id'), str)][:FOUND_MAX]
         except (ValueError, TypeError):
             found = []
-        return {**dict(r), 'sources': sources, 'blocks': blocks, 'found': found, 'next': self.next_read(r['next']), 'went': self.went_read(r['went'])}
+        return {**dict(r), 'sources': sources, 'blocks': blocks, 'found': found, 'next': self.next_read(r['next']), 'went': self.went_read(r['went']), 'looked': self.looked_read(r['looked'])}
 
     def ask_found(self, aid, src):
         """What the record was found to hold for these words, kept while they are still being read: the pieces handed to
@@ -1567,10 +1582,11 @@ class Matters:
 
     def asks(self, since=0, kind=None, limit=100):
         with self.book.read() as c:
-            q, args = 'SELECT id, text, at, kind, matter, why, state, final, done, next, went FROM asks WHERE at >= ?', [since]
+            q, args = 'SELECT id, text, at, kind, matter, why, state, final, done, next, went, looked FROM asks WHERE at >= ?', [since]
             if kind:
                 q, args = q + ' AND kind = ?', args + [kind]
-            return [{**dict(r), 'next': self.next_read(r['next']), 'went': self.went_read(r['went'])} for r in c.execute(q + ' ORDER BY at DESC LIMIT ?', (*args, limit))]
+            return [{**dict(r), 'next': self.next_read(r['next']), 'went': self.went_read(r['went']), 'looked': self.looked_read(r['looked'])}
+                    for r in c.execute(q + ' ORDER BY at DESC LIMIT ?', (*args, limit))]
 
     # ---------- the step that carries out words that fit no matter, and where words went ----------
 
@@ -1704,13 +1720,15 @@ class Matters:
             out.append((clip(r['text'], 140), mid, (rows.get(mid) or {}).get('title') or '', r['state']))
         return out
 
-    def judge_prompt(self, text, cards, now=None):
-        now = now or time.time()
+    def learned_text(self):
+        """Where the person's earlier words went in the end, one line each, as a model reading new words is told."""
         by = {m['id']: m for m in self._titles_now()}
+        return '\n'.join(f"- <<<{t}>>> -> {f'matter {mid} ({name})' if mid else 'kept as an idea'}{' (the person changed it to this)' if st == 'changed' else ''}" for t, mid, name, st in self.learned(by))
+
+    def judge_prompt(self, text, cards, now=None):
         pages = self.pages_of()
         lines = [f"{c['id']} | {c['title']} | {c['st']} | {clip(c.get('last') or c.get('text'), 90)} | {', '.join(pages.get(c['id']) or []) or '-'}" for c in cards]
-        ex = [f"- <<<{t}>>> -> {f'matter {mid} ({name})' if mid else 'kept as an idea'}{' (the person changed it to this)' if st == 'changed' else ''}" for t, mid, name, st in self.learned(by)]
-        return JUDGE.format(matters='\n'.join(lines) or '(none yet)', examples='\n'.join(ex) or '(none yet)', text=str(text)[:READ_MAX])
+        return JUDGE.format(matters='\n'.join(lines) or '(none yet)', examples=self.learned_text() or '(none yet)', text=str(text)[:READ_MAX])
 
     @staticmethod
     def _json(reply, most=40000):
@@ -1747,9 +1765,12 @@ class Matters:
             i = s.find('{', i + 1)
         return None
 
-    def judge_read(self, reply, ids, pages=None):
+    def judge_read(self, reply, ids, pages=None, offered=None):
         """A judging as it may be acted on: a matter is named only by an id that was in the list, and without one words
-        are never 'say'. A page is named only by a name the matter's pages have (PAGES: {matter: [name]})."""
+        are never 'say'. A page is named only by a name the matter's pages have (PAGES: {matter: [name]}). OFFERED (an
+        agent that looked things up): what its look-ups said of where products can be seen; an address for the product
+        is taken only when it stands there as it was given (an address of the web or this machine, or a page built in
+        the folder, "file:<path>"), and what the agent says to the person (a note) is kept."""
         j = self._json(reply) or {}
         kind = j.get('kind') if j.get('kind') in ('show', 'say', 'ask', 'idea') else 'idea'
         matter = j.get('matter') if isinstance(j.get('matter'), str) and j.get('matter') in ids else ''
@@ -1764,8 +1785,14 @@ class Matters:
             matter = ''  # (a page that is no matter's is nobody's: it is not said to be the one the reading named beside it)
         said = ' '.join(j.get('page').lower().split()) if isinstance(j.get('page'), str) else ''
         page = next((n for n in (pages or {}).get(matter) or [] if ' '.join(n.lower().split()) == said), '') if kind == 'show' and card == 'product' and said else ''
+        url = j.get('url').strip() if isinstance(j.get('url'), str) else ''
+        if not (kind == 'show' and card == 'product' and matter and not page and offered is not None and url and url in offered
+                and (self.web_address(url) or re.fullmatch(r'file:[\w.\-/ ()（）]{1,200}', url) and '..' not in url)):
+            url = ''
+        note = clip(j.get('note'), 300) if offered is not None and isinstance(j.get('note'), str) else ''
         return {'kind': kind, 'matter': matter, 'why': clip(j.get('why') if isinstance(j.get('why'), str) else '', 120), 'terms': terms, 'days': int(min(90, max(1, days))),
-                **({'card': card, 'span': j.get('span') if j.get('span') in ('day', 'week', 'month') else 'day', 'page': page} if kind == 'show' else {})}
+                **({'note': note} if note else {}),
+                **({'card': card, 'span': j.get('span') if j.get('span') in ('day', 'week', 'month') else 'day', 'page': page, **({'url': url} if url else {})} if kind == 'show' else {})}
 
     def material(self, terms, days, matter, tasks, now=None, room=14000):
         """What a question is answered from, read from the record: where its words occur in what was said (each turn

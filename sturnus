@@ -25,6 +25,7 @@ is (its Zellij session and pane), what they say to each other. Jump to one, writ
 """
 import base64, calendar, contextlib, difflib, fcntl, functools, ipaddress, glob, hashlib, hmac, importlib.machinery, importlib.util, json, os, plistlib, pty, re, resource, secrets, select, shutil, signal, socket, sqlite3, ssl, struct, subprocess, sys, termios, threading, time, urllib.error, urllib.parse, urllib.request
 import http.client
+import stat as stat_mod
 import zlib
 from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -212,6 +213,17 @@ def load_teams():
 
 
 TM = load_teams()
+
+
+def load_mod(name):
+    loader = importlib.machinery.SourceFileLoader(name, os.path.join(APP, f'{name}.py'))
+    m = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(m)
+    return m
+
+
+AG = load_mod('agents')  # (the agents a piece of work can be handed to, behind one way of asking: agents.py)
+BT = load_mod('bot')  # (the bot at the desk as an agent that looks before it decides: its prompt and its look-up tools)
 
 
 @functools.cache
@@ -1453,8 +1465,10 @@ def launch_session(book, cfg, kid, prompt='', group='', prefer='', taken=(), kin
 
 SECRETS = os.path.join(os.path.dirname(CONF), 'secrets.json')
 MODEL_DEFAULT = {'summary': {'source': 'claude', 'model': 'haiku'}, 'assist': {'source': 'claude', 'model': 'sonnet'},
-                 'report': {'source': 'claude', 'model': 'sonnet'}}  # (report: the days', weeks', months' and years' reports — few, long, and read closely)
-ROLES = {'summary': ('总结模型', 'summary'), 'assist': ('辅助模型', 'assistant'), 'report': ('简报模型', 'briefing')}
+                 'report': {'source': 'claude', 'model': 'sonnet'}, 'bot': {'source': 'claude', 'model': 'sonnet'}}  # (report: the days', weeks', months' and years' reports — few, long, and read closely)
+ROLES = {'summary': ('总结模型', 'summary'), 'assist': ('辅助模型', 'assistant'), 'report': ('简报模型', 'briefing'), 'bot': ('bot', 'bot')}
+TOOL_SOURCES = tuple(AG.RUNNERS)  # (the agents a job with tools may run on: those whose own tools can all be taken away. pi's cannot)
+TOOL_ROLES = ('bot',)  # (the roles whose work is done with tools)
 SOURCES = {'claude': 'Claude Code', 'codex': 'Codex', 'pi': 'pi', 'api': 'OpenAI 兼容接口'}
 
 
@@ -1651,6 +1665,269 @@ def web_probe(url, origin='', verify=True, owns=()):
                 pass
         return {'ok': False, 'why': 'down', 'msg': 'slow'}
     return dict(out)
+
+
+# ---------- what a folder is, and where what it makes can be seen (the bot's look-up tools) ----------
+
+_about = {}
+
+
+def folder_about(folder, most=200):
+    """What a project is, as its README begins: its title and the first paragraph under it (or package.json's
+    description), in MOST characters at most; '' when it says nothing. Read once while the file stays as it is."""
+    for name in ('README.md', 'README.zh-CN.md', 'README', 'readme.md', 'package.json'):
+        p = os.path.join(folder, name)
+        try:
+            st = os.stat(p)
+        except OSError:
+            continue
+        key = (p, st.st_mtime_ns, most)
+        if key not in _about:
+            try:
+                with open(p, encoding='utf-8', errors='replace') as f:
+                    raw = f.read(8000)
+            except OSError:
+                continue
+            if name == 'package.json':
+                try:
+                    text = str(json.loads(raw).get('description') or '')
+                except (ValueError, AttributeError):
+                    text = ''
+            else:
+                title, para, fence = '', [], False
+                for line in raw.splitlines():
+                    s = line.strip()
+                    if s.startswith('```'):
+                        fence = not fence
+                        continue
+                    if fence or s.startswith(('![', '[![', '<', '|', '---')):
+                        continue
+                    if s.startswith('#'):
+                        if para:
+                            break
+                        title = title or s.lstrip('#').strip()
+                        continue
+                    if s:
+                        para.append(s)
+                    elif para:
+                        break
+                text = (title + (': ' if title and para else '') + ' '.join(para)).strip()
+            _about[key] = MT.clip(' '.join(text.split()), most)
+        if _about[key]:
+            return _about[key]
+    return ''
+
+
+_listen = {'at': 0, 'v': []}
+
+
+def listening():
+    """The TCP ports processes of this user listen on, on this machine: [(port, pid)], looked at no more than every few seconds."""
+    if time.time() - _listen['at'] < 4:
+        return _listen['v']
+    out = []
+    r = run(['lsof', '-nP', '-iTCP', '-sTCP:LISTEN', '-a', '-u', str(os.getuid()), '-Fpn'], timeout=10) if shutil.which('lsof') else None
+    if r is not None and r.returncode in (0, 1):
+        pid = None
+        for line in r.stdout.splitlines():
+            if line.startswith('p'):
+                pid = int(line[1:]) if line[1:].isdigit() else None
+            elif line.startswith('n') and pid and line.rsplit(':', 1)[-1].isdigit():
+                out.append((int(line.rsplit(':', 1)[-1]), pid))
+    elif not MAC:  # (no lsof: the kernel's tables, each socket found among this user's processes' open files)
+        socks = {}
+        for f in ('/proc/net/tcp', '/proc/net/tcp6'):
+            try:
+                for line in open(f).read().splitlines()[1:]:
+                    p = line.split()
+                    if len(p) > 9 and p[3] == '0A':
+                        socks[p[9]] = int(p[1].rsplit(':', 1)[1], 16)
+            except OSError:
+                pass
+        for pid in A.pids():
+            try:
+                for fd in os.listdir(f'/proc/{pid}/fd'):
+                    t = os.readlink(f'/proc/{pid}/fd/{fd}')
+                    if t.startswith('socket:[') and t[8:-1] in socks:
+                        out.append((socks[t[8:-1]], pid))
+            except OSError:
+                continue
+    _listen.update(at=time.time(), v=sorted(set(out)))
+    return _listen['v']
+
+
+def servers_in(folder):
+    """The servers running from FOLDER (their process's folder is it or under it): [(port, pid, command)]."""
+    base, out = os.path.realpath(folder).rstrip('/') + '/', []
+    for port, pid in listening():
+        cwd = T.cwd_of(pid) or ''
+        if cwd and (os.path.realpath(cwd) + '/').startswith(base):
+            out.append((port, pid, MT.clip(' '.join(A.proc_args(pid) or []), 160)))
+    return out[:8]
+
+
+BUILT = ('dist', 'build', 'out', 'www', 'site', '_site', 'public')  # (where a project's built page usually is)
+
+
+def built_pages(folder):
+    """Pages built in FOLDER that open as they are: [(the page's path in it, its size)]. In each place a build is put,
+    its index.html; with none, the few pages that lie there by names of their own (a game built into one file and
+    named after itself). The folder's own index.html only when nothing builds it (no package.json: a page that needs
+    building is no page until it is built). Plain files only, none that is a link out of the folder."""
+    root, out = os.path.realpath(folder), []
+
+    def plain(rel):
+        p = os.path.join(folder, rel)
+        try:
+            st = os.lstat(p)
+        except OSError:
+            return None
+        return st.st_size if stat_mod.S_ISREG(st.st_mode) and os.path.realpath(os.path.dirname(p)).startswith(root) else None
+
+    for d in BUILT:
+        size = plain(os.path.join(d, 'index.html'))
+        if size is not None:
+            out.append((os.path.join(d, 'index.html'), size))
+            continue
+        try:
+            names = sorted(n for n in os.listdir(os.path.join(folder, d)) if n.lower().endswith(('.html', '.htm')) and not n.startswith('.'))
+        except OSError:
+            continue
+        if len(names) <= 3:  # (a few pages by their own names; a folder full of pages with no index is not a product's page)
+            out += [(os.path.join(d, n), plain(os.path.join(d, n))) for n in names if plain(os.path.join(d, n)) is not None]
+    if not os.path.exists(os.path.join(folder, 'package.json')) and plain('index.html') is not None:
+        out.append(('index.html', plain('index.html')))
+    return out[:8]
+
+
+LOCAL_URL = re.compile(r'https?://(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{2,5})?(?:/[^\s"\'`<>)\]]*)?')
+
+
+def mentioned_addresses(folder):
+    """Addresses of this machine that a project's README and settings files at its top name: [(address, file)]."""
+    out, seen = [], set()
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return out
+    for n in [x for x in names if x.lower().startswith('readme')] + [x for x in names if x.endswith(('.json', '.toml', '.yaml', '.yml')) and x not in ('package-lock.json',)]:
+        p = os.path.join(folder, n)
+        try:
+            if not os.path.isfile(p) or os.path.getsize(p) > 200000:
+                continue
+            with open(p, encoding='utf-8', errors='replace') as f:
+                text = f.read()
+        except OSError:
+            continue
+        for u in LOCAL_URL.findall(text):
+            u = u.rstrip('.,;:')
+            if u not in seen:
+                seen.add(u)
+                out.append((u, n))
+    return out[:10]
+
+
+def listens(url):
+    try:
+        port = urllib.parse.urlsplit(url).port or 80
+    except ValueError:
+        return False
+    return any(p == port for p, _ in listening())
+
+
+SHELF_BASE, SHELF_SPAN = 28900, 600  # (the ports pages built in a folder are served on: one of these each, the same one each time while it is free)
+
+
+def shelf_handler(root, port):
+    """A request for a file under ROOT, as it is: by GET or HEAD only, by this machine's own name for it (no other name
+    reaches it: no page rebinding a name of its own to this machine), nothing outside ROOT (no link out of it either),
+    no list of a folder's files."""
+    from http.server import SimpleHTTPRequestHandler
+    hosts = {f'127.0.0.1:{port}', f'localhost:{port}', f'[::1]:{port}'}
+
+    class Shelved(SimpleHTTPRequestHandler):
+        def __init__(self, *a, **k):
+            super().__init__(*a, directory=root, **k)
+
+        def send_head(self):
+            if (self.headers.get('Host') or '').lower() not in hosts:
+                self.send_error(403)
+                return None
+            p = self.translate_path(self.path)
+            if os.path.isdir(p):
+                p = os.path.join(p, 'index.html')
+            real = os.path.realpath(p)
+            if not (real == root or real.startswith(root + os.sep)) or not os.path.isfile(real):
+                self.send_error(404)
+                return None
+            return super().send_head()
+
+        def list_directory(self, path):
+            self.send_error(404)
+            return None
+
+        def end_headers(self):
+            self.send_header('Cache-Control', 'no-cache')
+            super().end_headers()
+
+        def log_message(self, *a):
+            pass
+    return Shelved
+
+
+class Shelf:
+    """Pages built in a project's folder, served on this machine so that a card can show them: the folder they are in,
+    on a port of its own on 127.0.0.1, the same one each time while it is free (kept in the record), so that a page kept
+    by its address is there again after the deck restarts. Read only; what the browser needs from another device comes
+    by the deck's passing on, as any page of this machine does."""
+
+    def __init__(self, book):
+        self.book, self.on, self.lock = book, {}, threading.Lock()
+
+    def kept(self):
+        try:
+            v = json.loads(self.book.meta('shelf') or '{}')
+        except ValueError:
+            v = {}
+        return {k: int(p) for k, p in v.items() if isinstance(k, str) and isinstance(p, int)} if isinstance(v, dict) else {}
+
+    def serve(self, folder):
+        """The port the folder is served on, started if it is not: None when no port could be had."""
+        root = os.path.realpath(folder)
+        if not os.path.isdir(root):
+            return None
+        with self.lock:
+            if root in self.on:
+                return self.on[root][0]
+            kept = self.kept()
+            first = int(hashlib.sha1(root.encode()).hexdigest()[:6], 16)
+            for port in ([kept[root]] if root in kept else []) + [SHELF_BASE + (first + i) % SHELF_SPAN for i in range(SHELF_SPAN)]:
+                if port in kept.values() and kept.get(root) != port:
+                    continue  # (another folder's, which may be served again later)
+                try:
+                    srv = ThreadingHTTPServer(('127.0.0.1', port), shelf_handler(root, port))
+                except OSError:
+                    continue
+                srv.daemon_threads = True
+                threading.Thread(target=srv.serve_forever, daemon=True).start()
+                self.on[root] = (port, srv)
+                if kept.get(root) != port:
+                    self.book.meta('shelf', json.dumps({**kept, root: port}))
+                return port
+        return None
+
+    def restore(self):
+        """At the deck's start: the folders served before, served again on their ports."""
+        for root in self.kept():
+            if os.path.isdir(root):
+                self.serve(root)
+
+    def stop(self):
+        with self.lock:
+            for _, srv in self.on.values():
+                srv.shutdown()
+                srv.server_close()
+            self.on.clear()
 
 
 def multipart(fields, audio, ctype):
@@ -3129,6 +3406,9 @@ class Deck:
         self.throughs = {k: {**v, 'at': v.get('made') or 0, 'servers': {}, 'slots': threading.BoundedSemaphore(THROUGH_AT_ONCE), 'live': set()} for k, v in relays_read().items()  # (the pages passed on to browsers elsewhere: {scheme://host:port: {q, to, front, made, servers, slots}}; never by a port of the deck's own)
                          if v['q'] not in (int(self.cfg.get('port') or 0), int(self.cfg.get('https_port', 7443)))}
         self.matters.settle()
+        self.agent_runs = AG.Runs()  # (the jobs agents are doing with the deck's tools: a token each)
+        self.shelf = Shelf(self.book)  # (pages built in a project's folder, served on this machine for the cards)
+        threading.Thread(target=self.shelf.restore, daemon=True).start()
         self.remembered = MT.Remembered()
         # (a team on a matter: its agents are sessions of the deck's own, started, told and ended as any other is)
         self.team_began, self.team_seen, self.teams_at = {}, set(), 0
@@ -4518,6 +4798,15 @@ class Deck:
             except ValueError as e:
                 return False, str(e)
             t = time.time()
+            if role in TOOL_ROLES:  # (an agent at work with the deck's tools: asked to use one, and to say what it saw)
+                try:
+                    out, steps = self.run_job(role, 'Call the tool `matters` once. Then answer with one line: how many matters it listed, and nothing else.',
+                                              self.tools(['matters']), 2, 90, m=m, key=key)
+                except Exception as e:
+                    return False, tx(f'没调通：{e}', f'Did not work: {e}')[:300]
+                if not steps:
+                    return False, tx(f'它回答了，但没有用 Sturnus 的工具：{out.strip()[:60]}', f'It answered without using Sturnus’s tools: {out.strip()[:60]}')
+                return True, tx(f'调通了（{time.time() - t:.1f} 秒，用了 {len(steps)} 次工具）：{out.strip()[:40]}', f'Works ({time.time() - t:.1f} s, {len(steps)} tool call(s)): {out.strip()[:40]}')
             try:
                 out = ask_model('只回复两个字：好的', self.cfg, role, m=m, key=key if key is not None else None)
             except Exception as e:
@@ -5181,6 +5470,186 @@ class Deck:
         no tools (Claude Code as it is called here, or a plain model address). Pi and Codex come with a shell."""
         return model_for(self.cfg, role).get('source') in ('claude', 'api')
 
+    # ---------- work handed to an agent (agents.py): the deck's tools, and the agent a role is set to ----------
+
+    def tools(self, names=None):
+        """The deck's look-up tools as agents.py takes them, each answered here: those of NAMES, or all."""
+        run = {'matters': self.look_matters, 'matter': self.look_matter, 'pages': self.look_pages, 'sessions': self.look_sessions,
+               'search': self.look_search, 'remembered': self.look_remembered}
+        return [AG.Tool(n, about, params, req, run[n]) for n, about, params, req in BT.LOOKUPS if names is None or n in names]
+
+    def run_job(self, role, prompt, tools, steps=10, timeout=150, m=None, key=None):
+        """PROMPT done by the agent the person set ROLE to, with TOOLS and none of its own: (its answer, the calls it made)."""
+        m = m or model_for(self.cfg, role)
+        if m['source'] not in AG.RUNNERS:
+            raise RuntimeError(tx(f'{SOURCES.get(m["source"], m["source"])} 不能只带 Sturnus 的工具运行', f'{SOURCES.get(m["source"], m["source"])} cannot run with Sturnus’s tools alone'))
+        if m['source'] == 'api' and key is None:
+            key = secret(m.get('key_of') or role) or os.environ.get(m.get('key_env') or '', '')
+        login = claude_login() if m['source'] == 'claude' else ''
+        job = AG.Job(prompt + WORK_LANG.get(self.cfg.get('work_lang') or 'zh', ''), tools, m.get('model') or '', timeout, steps, key or '', m.get('url') or '')
+        return AG.run(m['source'], job, self.agent_runs, f'http://127.0.0.1:{int(self.cfg.get("port") or 7788)}', os.path.join(APP, 'agents.py'), plain_dir(),
+                      {'CLAUDE_CODE_OAUTH_TOKEN': login} if login else None)
+
+    def look_matters(self, args):
+        M, now = self.matters, time.time()
+        cards = {c['id']: c for c in M.desk(self.matters_live(), self.matters_tasks())['cards']}
+        rows, pages, names = M.rows(), M.pages_of(), {x['id']: x['title'] for x in M._titles_now()}
+        out = []
+        for mid, r in sorted(rows.items(), key=lambda x: x[1]['pos']):
+            if r['hidden'] or r['into_']:
+                continue
+            c = cards.get(mid)
+            st = f"{c['st']}{', at work lately' if c['active'] else ''}" if c else 'quiet'
+            at = (c or {}).get('at') or r['made'] or 0
+            about = folder_about(r['key']) if r['kind'] == 'repo' else MT.clip((c or {}).get('last') or '', 120)
+            out.append(' | '.join([mid, names.get(mid) or r['title'] or os.path.basename(r['key']), tilde(r['key']) if r['kind'] == 'repo' else 'no folder', st,
+                                   f'{A.ago(at)} ago' if at else '-', about or '-', ', '.join(pages.get(mid) or []) or '-']))
+        return 'id | name | folder | how it stands | last moved | what it is | web pages kept\n' + ('\n'.join(out) or '(none)')
+
+    def look_matter(self, args):
+        M = self.matters
+        mid = M.real(M.rows(), str(args.get('id') or ''))
+        v = M.view(mid, self.matters_live(), self.matters_tasks())
+        if not v:
+            return f'no matter {args.get("id")!r}: take an id from `matters`'
+        p = M.product(mid) or {}
+        sec = lambda title, items: [title + (' (none)' if not items else '')] + items  # (a part with nothing in it says so)
+        lines = [' · '.join(x for x in (f"{v['title']} ({mid})", 'folder ' + tilde(v['folder']) if v['folder'] else '', v['st'], f"last moved {A.ago(v['at'])} ago" if v['at'] else '') if x)]
+        if v['folder']:
+            lines.append('What it is: ' + (folder_about(v['folder'], 900) or '(no README)'))
+        lines += sec('Sessions:', [f"- {s['title']} ({s['agent']}, {s['st']}): {s['line'] or '-'}" for s in v['sessions'][:8] if not s['archived']])
+        lines += sec('Open tasks:', [f"- [{x.get('stage')}] {MT.clip(x.get('title'), 120)}{': ' + MT.clip(x.get('now'), 160) if x.get('now') else ''}" for x in v['open'][:10]])
+        lines += sec('Commits since the last release' + (f" ({v['since_tag']})" if v['since_tag'] else '') + ':', [f"- {MT.clip(c.get('text'), 140)}" for c in (v['ahead'] or [])[:8]])
+        lines += sec('Settled lately:', [f"- {d['what']} ({d['by']})" for d in v['settled'][:6]])
+        lines += sec('What the person said in it last:', [f"- {MT.clip(w.get('text'), 200)}" for w in (v['said'] or [])[:6]])
+        lines += sec('Web pages kept:', [f"- {x['name'] or '(the product)'}: {x['url']}" for x in p.get('pages') or []])
+        return '\n'.join(lines)
+
+    def look_pages(self, args):
+        M = self.matters
+        rows = M.rows()
+        mid = M.real(rows, str(args.get('id') or ''))
+        r = rows.get(mid)
+        if not r:
+            return f'no matter {args.get("id")!r}: take an id from `matters`'
+        sec = lambda title, items: [title + (' (none)' if not items else '')] + items
+        out = sec('Pages kept for it:', [f"- {x['name'] or '(the product)'}: {x['url']}" for x in (M.product(mid) or {}).get('pages') or []])
+        folder = r['key'] if r['kind'] == 'repo' and os.path.isdir(r['key']) else ''
+        if not folder:
+            return '\n'.join(out + ['(it has no folder: nothing else to look in)'])
+        running = []
+        for port, pid, cmd in servers_in(folder):
+            url = f'http://127.0.0.1:{port}/'
+            w = web_probe(url)
+            how = ('answers' if w.get('ok') else {'framing': 'answers, but refuses to be shown inside another page (a card cannot show it: it opens in a window of its own)', 'down': 'does not answer'}.get(w.get('why'), w.get('why') or '?'))
+            status = w.get('status') or 0
+            running.append(f"- {url} · {cmd} · {how}" + (f' · but has no page at its top ({status})' if status >= 400 else ''))
+        out += sec('Servers running now from its folder:', running)
+        out += sec('Pages built in its folder (the deck serves them on this machine):', [f"- file:{rel} · {size // 1024 or 1} KB" for rel, size in built_pages(folder)])
+        out += sec('Local addresses its files mention:', [f"- {u} · in {f}{' · something listens there now' if listens(u) else ' · nothing listens there now'}" for u, f in mentioned_addresses(folder)])
+        return '\n'.join(out)
+
+    def look_sessions(self, args):
+        out = []
+        for s in self.state.get('sessions') or []:
+            if s['state'] in ('gone', 'ended'):
+                continue
+            st = 'waiting for the person' if s['state'] == 'waiting' else 'working' if s['state'] == 'working' else 'idle, with something it left running' if s.get('bg') else 'idle'
+            out.append(' | '.join([s['name'], s['kind'], st, tilde(s.get('home') or s.get('cwd') or ''), MT.clip(s.get('title') or s.get('summary') or '', 140) or '-']))
+        return 'name | agent | state | folder | what it is doing\n' + ('\n'.join(out) or '(none)')
+
+    def look_search(self, args):
+        terms = [MT.clip(t, 40) for t in (args.get('terms') if isinstance(args.get('terms'), list) else []) if isinstance(t, str) and len(t.strip()) >= 2][:4]
+        if not terms:
+            return 'give one to four phrases'
+        days = args.get('days') if isinstance(args.get('days'), int) and not isinstance(args.get('days'), bool) else 14
+        mid = str(args.get('matter') or '')
+        text, _ = self.matters.material(terms, int(min(90, max(1, days))), mid if mid in self.matters.rows() else '', self.matters_tasks(), room=9000)
+        return text or 'nothing found'
+
+    def look_remembered(self, args):
+        q = str(args.get('q') or '').strip().lower()
+        r = self.matters.remembered(self.matters_tasks(), self.remembered)
+        hit = lambda *xs: not q or any(q in str(x or '').lower() for x in xs)
+        rules = [f"- rule ({x['agent']}{', ' + x['scope_name'] if x['scope_name'] else ''}): {x['name']}: {x['text']}" for x in r['rules'] if x['on'] and hit(x['name'], x['text'])][:20]
+        decided = [f"- decided by {'the person' if d['by'] == 'you' else 'an agent'}{' in ' + d['of'] if d['of'] else ''}: {d['what']}" for d in r['decided'] if hit(d['what'], d['in'], d['of'])][:20]
+        return '\n'.join(['Rules:'] + (rules or ['(none)']) + ['Decisions:'] + (decided or ['(none)']))
+
+    def bot_read(self, text, m=None, key=None):
+        """What the person said at the line, read by the agent the bot is set to, after it looked things up with the deck's
+        tools: (the judging as judge_read gives it, with a page's address and a note to the person; the calls it made)."""
+        M = self.matters
+        reply, steps = self.run_job('bot', BT.prompt(str(text)[:MT.READ_MAX], M.learned_text()), self.tools(), BT.STEPS, m=m, key=key)
+        rows = M.rows()
+        offered = '\n'.join(s['out'] for s in steps if s['tool'] == 'pages')
+        j = M.judge_read(reply, {mid for mid, r in rows.items() if not r['hidden']}, M.pages_of(rows), offered=offered)
+        return j, steps
+
+    def found_pages(self, mid):
+        """Where a matter's product can be seen, found with no model asked: servers running from its folder, pages built
+        in it, addresses its files name that something listens at now. [{url, what}], what runs first."""
+        r = self.matters.rows().get(self.matters.real(self.matters.rows(), mid))
+        folder = r['key'] if r and r['kind'] == 'repo' and os.path.isdir(r['key']) else ''
+        if not folder:
+            return []
+        out = []
+
+        def there(url, what, kind):  # (one that answers with a page: not one that is down, or has nothing at that address)
+            w = web_probe(url)
+            if w.get('why') in ('', 'framing') and (w.get('status') or 0) < 400:
+                out.append({'url': url, 'what': what, 'kind': kind, **({} if w.get('ok') else {'bar': 'framing'})})
+        ports = {port for port, _, _ in servers_in(folder)}
+        for port, _, cmd in servers_in(folder):
+            there(f'http://127.0.0.1:{port}/', cmd, 'running')
+        out += [{'url': f'file:{rel}', 'what': f'{size // 1024 or 1} KB', 'kind': 'built'} for rel, size in built_pages(folder)]
+        port_of = lambda u: urllib.parse.urlsplit(u).port or 80
+        for u, f in mentioned_addresses(folder):
+            if listens(u) and port_of(u) not in ports:  # (one that runs from the folder is listed as running already)
+                there(u, f, 'named')
+        return out[:10]
+
+    def steps_said(self, steps):
+        """What the bot looked at, one short line each, as the person is shown it: the tool, and what it was asked of
+        (a matter by its name)."""
+        names = {x['id']: x['title'] for x in self.matters._titles_now()}
+        out = []
+        for s in steps:
+            a = s.get('args') or {}
+            arg = names.get(a.get('id'), a.get('id')) if a.get('id') else ' · '.join(a.get('terms') or []) if a.get('terms') else a.get('q') or ''
+            out.append({'tool': s['tool'], 'arg': MT.clip(str(arg or ''), 80)})
+        return out
+
+    def product_found(self, mid, url):
+        """An address the bot found a matter's product at, kept among its pages as a session's page would be (by
+        'bot'): the name it is kept by, or None. A page built in the folder ("file:<path>") is served on this machine
+        first, and kept by that address."""
+        M = self.matters
+        rows = M.rows()
+        mid = M.real(rows, mid)
+        r = rows.get(mid)
+        if not r:
+            return None
+        name = tx('找到的页面', 'Found page')
+        if url.startswith('file:'):
+            rel = url[5:].strip('/')
+            folder = r['key'] if r['kind'] == 'repo' else ''
+            page = os.path.realpath(os.path.join(folder, rel)) if folder else ''
+            if not page or not page.startswith(os.path.realpath(folder) + os.sep) or rel not in [x for x, _ in built_pages(folder)]:
+                return None  # (only a page built_pages names: nothing else of the folder is served)
+            port = self.shelf.serve(os.path.dirname(page))
+            if not port:
+                return None
+            url, name = f'http://127.0.0.1:{port}/{urllib.parse.quote(os.path.basename(page))}', tx(f'打包的页面（{rel}）', f'Built page ({rel})')
+        else:
+            u = urllib.parse.urlsplit(url)
+            if u.hostname in ('127.0.0.1', 'localhost', '::1'):
+                name = tx(f'本机 {u.port or 80} 端口', f'Port {u.port or 80} here')
+        have = {x['url']: x['name'] for x in (M.product(mid) or {}).get('pages') or []}
+        if url in have:
+            return have[url]
+        name = MT.clip(name, MT.PAGE_NAME_MAX)
+        return name if M.product_set(mid, url, name, by='bot') else None
+
     def card_called(self, text, only='', own=False):
         """Words that are nothing but the name of something there is to see (「看板」, "show me the board of the app"):
         that page, at once and with no model asked. None: they are not that. OWN: the words are said to the matter
@@ -5221,29 +5690,44 @@ class Deck:
             return self.secretary_team(text)
         tasks = self.matters_tasks()
         cards = [c for c in M.desk(self.matters_live(), tasks)['cards'] if c['active']][:40]
-        j, failed = {'kind': 'idea', 'matter': '', 'why': '', 'terms': [], 'days': 7}, ''
+        j, failed, looked = {'kind': 'idea', 'matter': '', 'why': '', 'terms': [], 'days': 7}, '', None
         if len(text) > MT.READ_MAX:  # (not judged by its beginning: its end may say the opposite)
             failed = tx(f'太长，模型只读前 {MT.READ_MAX:,} 字，所以没让它判断', f'too long: a model reads only the first {MT.READ_MAX:,} characters, so it was not asked')
-        elif not self.reads('summary'):
-            failed = tx('总结模型的来源带着工具（Pi、Codex），不让它读你的话：在设置里换成 Claude Code 或 API', 'the summary model’s source runs with tools (Pi, Codex) and is not given your words: choose Claude Code or an API in the settings')
         else:
-            try:
-                j = M.judge_read(ask_model(M.judge_prompt(text, cards), self.cfg, 'summary', timeout=60), {c['id'] for c in cards}, M.pages_of())
-            except Exception as e:
-                failed = f'{type(e).__name__}: {e}'[:160]
+            got = None
+            if model_for(self.cfg, 'bot')['source'] in AG.RUNNERS:  # (the bot looks things up first, on the agent it is set to)
+                try:
+                    got, steps = self.bot_read(text)
+                    looked = {'steps': self.steps_said(steps), 'note': got.pop('note', '')}
+                except Exception as e:
+                    self.note(tx(f'bot 没能先查再定，这次只判断了一次：{e}', f'The bot could not look things up first, and judged once instead: {e}')[:300], False)
+            if got is not None:
+                j = got
+            elif not self.reads('summary'):
+                failed = tx('总结模型的来源带着工具（Pi、Codex），不让它读你的话：在设置里换成 Claude Code 或 API', 'the summary model’s source runs with tools (Pi, Codex) and is not given your words: choose Claude Code or an API in the settings')
+            else:  # (as before there was a bot to look things up: one reading, of the matters at work by their names)
+                try:
+                    j = M.judge_read(ask_model(M.judge_prompt(text, cards), self.cfg, 'summary', timeout=60), {c['id'] for c in cards}, M.pages_of())
+                except Exception as e:
+                    failed = f'{type(e).__name__}: {e}'[:160]
         if j['kind'] == 'show':  # (something that is there already, called up: the page opens it, and nothing more is asked of a model)
-            M.ask_add(text, 'show', j['matter'], f"{j['card']}:{j['span']}" if j['card'] == 'review' else j['card'], 'shown')
-            return True, self.shown(j['card'], j['span'], j['matter'], j.get('page') or '', j['why'])
+            if j.get('url'):  # (where the product can be seen, found by the bot: kept among the matter's pages, and that page shown)
+                j['page'] = self.product_found(j['matter'], j['url']) or ''
+                if not j['page'] and looked:
+                    looked['note'] = tx('找到的地址没能打开：', 'The address found could not be opened: ') + j['url']
+            M.ask_add(text, 'show', j['matter'], f"{j['card']}:{j['span']}" if j['card'] == 'review' else j['card'], 'shown', looked=looked)
+            return True, {**self.shown(j['card'], j['span'], j['matter'], j.get('page') or '', j['why']), **({'note': looked['note']} if looked and looked['note'] else {})}
         if j['kind'] == 'say':
-            return True, {'kind': 'say', 'judged': M.ask_add(text, 'say', j['matter'], j['why'], 'judged'), 'matter': j['matter'], 'why': j['why']}
+            return True, {'kind': 'say', 'judged': M.ask_add(text, 'say', j['matter'], j['why'], 'judged', looked=looked), 'matter': j['matter'], 'why': j['why'],
+                          **({'note': looked['note']} if looked and looked['note'] else {})}
         if j['kind'] == 'ask':
-            aid = M.ask_add(text, 'ask', j['matter'], j['why'], 'answering')
+            aid = M.ask_add(text, 'ask', j['matter'], j['why'], 'answering', looked=looked)
             threading.Thread(target=self.secretary_answer, args=(aid, text, j), daemon=True).start()
             return True, {'kind': 'ask', 'ask': aid}
         if not keep:  # (asked only whether the words are a page, a question or words for a matter: they are none of these, or could not be read. The caller sends them where they were going)
             return None
         if not failed and self.reads('assist'):
-            aid = M.ask_add(text, 'work', j['matter'], j['why'], 'answering')
+            aid = M.ask_add(text, 'work', j['matter'], j['why'], 'answering', looked=looked)
             threading.Thread(target=self.secretary_work, args=(aid, text, j, cards), daemon=True).start()
             return True, {'kind': 'work', 'ask': aid, 'matter': j['matter']}
         iid = M.idea_add(text, j['matter'], 'judged' if j['matter'] else '')
@@ -5438,6 +5922,12 @@ class Deck:
             ok = not self.is_deck(url) and M.product_set(mid, url, name, was=was)
             return ok, '' if ok else tx(f'没有改成。地址要是一个完整的 http 或 https 网址，不带用户名密码，也不能是 Sturnus 自己；名字和地址不能和这件事的另一个页面相同；一件事最多 {MT.PAGES_MAX} 个页面',
                                         f'Not changed. The address must be a whole http or https address, with no name and password in it, and not Sturnus itself; a name and an address cannot be those of another page of this matter; a matter has {MT.PAGES_MAX} pages at most')
+        if do == 'product_find':  # (a matter with no page yet: where its product can be seen, as the deck finds it with no model asked)
+            return True, {'found': self.found_pages(mid)}
+        if do == 'product_take':  # (… and one of those taken: kept among its pages, a built one served on this machine first)
+            url = b.get('url') if isinstance(b.get('url'), str) else ''
+            name = self.product_found(mid, url) if url in {x['url'] for x in self.found_pages(mid)} else None
+            return bool(name), {'page': name} if name else tx('这个地方现在打不开了：再找一次', 'That place cannot be opened now: look again')
         if do == 'product_ok':  # (a page a session put there, of an address out on the web: the person says it may be opened)
             ok = isinstance(b.get('name'), str) and M.product_ok(mid, b.get('name'))
             return ok, '' if ok else tx('没有这个页面', 'No such page')
@@ -6340,6 +6830,7 @@ class Deck:
             m = model_for(self.cfg, role)
             k = secret(role)
             out[role] = {'source': m['source'], 'model': m.get('model') or '', 'url': m.get('url') or '', 'key_env': m.get('key_env') or '',
+                         'sources': list(TOOL_SOURCES if role in TOOL_ROLES else SOURCES),
                          'key': (k[:3] + '…' + k[-4:]) if len(k) > 10 else (tx('已设置', 'set') if k else ''), 'label': model_label(self.cfg, role)}
         return out
 
@@ -6350,6 +6841,9 @@ class Deck:
         src = b.get('source')
         if src not in SOURCES:
             raise ValueError(tx('选一个来源', 'Pick a source'))
+        if role in TOOL_ROLES and src not in TOOL_SOURCES:
+            raise ValueError(tx(f'{SOURCES[src]} 自带的工具关不掉，不能给它只用 Sturnus 的工具：选 {"、".join(SOURCES[x] for x in TOOL_SOURCES)}',
+                                f'{SOURCES[src]}’s own tools cannot be taken away, so it cannot be given Sturnus’s alone: pick {", ".join(SOURCES[x] for x in TOOL_SOURCES)}'))
         m = {'source': src, 'model': str(b.get('model') or '').strip()[:80]}
         if src == 'api':
             m['url'] = str(b.get('url') or '').strip()
@@ -7645,6 +8139,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({'ok': False, 'msg': 'forbidden'}, 403)
             return False
         auth = self.headers.get('Authorization') or ''
+        if self.command == 'POST' and bare in ('/api/agent/tools', '/api/agent/call'):  # (an agent at a job of the deck's, on this machine, by its job's token: that job's tools and nothing else)
+            if self.via == '本机' and DECK.agent_runs.tools(self.headers.get('X-Sturnus-Agent')) is not None:
+                return True
+            self.send_json({'ok': False, 'msg': 'forbidden'}, 403)
+            return False
         if (self.signed() or (auth.startswith('Bearer ') and ACCESS_.device(auth[7:].strip()))
                 or (self.command == 'GET' and OPEN.match(bare)) or (self.command == 'POST' and bare in ('/api/login', '/api/app/pair'))):
             return True
@@ -7981,6 +8480,12 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
         except ValueError:
             body = {}
+        if bare in ('/api/agent/tools', '/api/agent/call'):  # (let in by the gate by a job's token alone)
+            tok = self.headers.get('X-Sturnus-Agent')
+            if bare == '/api/agent/tools':
+                return self.send_json({'ok': True, 'tools': [t.spec() for t in DECK.agent_runs.tools(tok) or []]})
+            ok, text = DECK.agent_runs.call(tok, body.get('name'), body.get('args') if isinstance(body.get('args'), dict) else {})
+            return self.send_json({'ok': ok, 'text': text})
         if bare.startswith('/api/phone/actions/'):  # (an answer from a phone app, to the item it showed)
             code, msg = phone_answer(DECK, bare.rsplit('/', 1)[-1], str(body.get('choice') or ''), str(body.get('text') or ''))
             if code == 200:
@@ -8393,7 +8898,7 @@ def service(do):
     return r
 
 
-FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'review.py', 'matters.py', 'teams.py', 'teams', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
+FILES = ['sturnus', 'amail', 'terms.py', 'kept.py', 'addons.py', 'review.py', 'matters.py', 'teams.py', 'agents.py', 'bot.py', 'teams', 'VERSION', 'README.md', 'LICENSE', 'web', 'zellij-jump.wasm']
 
 
 def move_into(old, new):

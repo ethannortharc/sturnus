@@ -1006,6 +1006,23 @@ button.dk-ptab.more { --d: 5; justify-content: center; font: inherit; font-size:
 .dk-webwait.down .dk-ping { display: block; position: relative; width: 9px; height: 9px; border-radius: 50%; background: var(--dk-go); }
 .dk-webwait.down .dk-ping::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid var(--dk-go); animation: dk-ping 1.6s ease-out infinite; }
 .dk-cprod .u button.dk-lnk { border: 0; background: none; padding: 0; font: inherit; cursor: pointer; }
+/* (a matter with no page yet: the places found for it, one button each; and under words the bot read, what it looked at and said) */
+.dk-pfound { display: flex; flex-direction: column; gap: 6px; padding: 14px 20px 0; font-size: 13.5px; line-height: 21px; color: var(--dk-mut); min-width: 0; }
+.dk-pfound p { margin: 0 0 2px; }
+.dk-pfound.wait, .dk-pfound.none { padding-bottom: 4px; }
+.dk-pick { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; align-items: baseline; text-align: left; padding: 8px 12px; border-radius: min(var(--dk-r-ctl, 10px), 12px);
+  border: 1px solid var(--dk-hair); background: color-mix(in srgb, var(--dk-track) 30%, transparent); color: var(--dk-ink); font: inherit; cursor: pointer; min-width: 0; }
+.dk-pick:hover { background: color-mix(in srgb, var(--dk-track) 60%, transparent); }
+.dk-pick:focus-visible { outline: 2px solid var(--dk-go, currentColor); outline-offset: 2px; }
+.dk-pick:disabled { opacity: .55; cursor: default; }
+.dk-pick b { font-weight: 600; font-size: 12.5px; color: var(--dk-mut); white-space: nowrap; }
+.dk-pick span { font-family: var(--font-mono, ui-monospace, monospace); font-size: 12.5px; overflow-wrap: anywhere; }
+.dk-pick small { grid-column: 2; font-size: 12px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dk-looked { display: flex; flex-direction: column; gap: 3px; margin-top: 4px; font-size: 12.5px; line-height: 19px; color: var(--dk-mut); min-width: 0; }
+.dk-be > .dk-looked { padding: 0 12px 8px 30px; }
+.dk-looked .q i { font-style: normal; }
+.dk-looked .q i + i::before { content: ' · '; }
+.dk-looked .n { color: var(--dk-ink); overflow-wrap: anywhere; }
 .dk-purl { display: flex; flex-direction: column; gap: 10px; padding: 14px 20px 18px; font-size: 13.5px; line-height: 21px; color: var(--dk-mut); }
 .dk-purl .r { display: flex; gap: 8px; }
 .dk-purl input { flex: 1; min-width: 0; height: 32px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--dk-hair); background: color-mix(in srgb, var(--dk-track) 35%, transparent); color: var(--dk-ink); font: inherit; font-size: 13.5px; }

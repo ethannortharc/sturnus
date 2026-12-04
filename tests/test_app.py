@@ -47,6 +47,7 @@ def load(name):
 
 
 S = load('sturnus')
+ONCE = {'models': {'bot': {'source': 'none'}}}  # (the bot judging once, as before it looked things up: the tests of what comes of a judging)
 PANE = {'mux': 'zellij', 'session': 'work', 'pane': '3'}
 
 
@@ -550,7 +551,7 @@ class TeamOnAMatter(unittest.TestCase):
         with self.book.tx() as c:
             c.execute("INSERT INTO matters (id, kind, key, title, made) VALUES (?, 'repo', ?, 'App', ?)", (self.mid, self.repo, time.time()))
         self.live, self.started, self.said, self.stopped = {}, [], [], []
-        d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, kept={}, team_began={}, team_seen=set(), matters_live=lambda: self.live, find=lambda i: {'id': i})
+        d = self.d = types.SimpleNamespace(matters=self.M, cfg=ONCE, kept={}, team_began={}, team_seen=set(), matters_live=lambda: self.live, find=lambda i: {'id': i})
         d.new_session = lambda b: (self.started.append(b), d.kept.setdefault(f'k{len(self.started)}', {}), (True, {'kept': f'k{len(self.started)}'}))[2]
         d.act = lambda what, b: (self.said.append((what, b)), (True, ''))[1]
         d.stop = lambda s, kid: self.stopped.append((s['id'], kid))
@@ -646,7 +647,7 @@ class TeamAtTheLine(unittest.TestCase):
         with self.book.tx() as c:
             c.execute("INSERT INTO matters (id, kind, key, title, made) VALUES (?, 'repo', ?, 'App', ?)", (self.mid, self.repo, time.time()))
         self.said, self.started, self.asked, self.model = [], [], [], None
-        d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, kept={}, team_began={}, team_seen=set(), matters_live=lambda: {}, matters_tasks=lambda: [], find=lambda i: {'id': i}, book=self.book, state={'spaces': []})
+        d = self.d = types.SimpleNamespace(matters=self.M, cfg=ONCE, kept={}, team_began={}, team_seen=set(), matters_live=lambda: {}, matters_tasks=lambda: [], find=lambda i: {'id': i}, book=self.book, state={'spaces': []})
         d.matter_say = lambda mid, text, exact=False: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's'}))[1]
         d.new_session = lambda b: (self.started.append(b), d.kept.setdefault(f'k{len(self.started)}', {}), (True, {'kept': f'k{len(self.started)}'}))[2]
         d.act = lambda what, b: (True, '')
@@ -738,7 +739,7 @@ class Secretary(unittest.TestCase):
         self.mid = self.M.add('The App')
         self.other = self.M.add('The Library')
         self.said, self.model, self.asked = [], None, []
-        d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, matters_live=lambda: {}, matters_tasks=lambda: [])
+        d = self.d = types.SimpleNamespace(matters=self.M, cfg=ONCE, matters_live=lambda: {}, matters_tasks=lambda: [])
         d.matter_say = lambda mid, text: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's'}))[1]
         self.live = lambda mid, text: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's', 'kept': 'k-live'}))[1]  # (as the deck answers: with the session they went to)
         self.space = self.book.space_add('Work', [self.dir, f'{self.dir}/gone', f'{self.dir}/spaced '])  # (a workspace of three folders: one there, one gone, one whose name ends in a space)
@@ -842,7 +843,7 @@ class Secretary(unittest.TestCase):
         self.model = lambda role, prompt: self.fail('a model was asked')
         act = lambda **b: self.d.matter_act(b)
         # (the pages of a matter: given by name, renamed by the name they had, never the deck itself, never a name that is none)
-        self.d.cfg, self.d.is_deck = {'port': 7788}, types.MethodType(S.Deck.is_deck, self.d)
+        self.d.cfg, self.d.is_deck = {'port': 7788, **ONCE}, types.MethodType(S.Deck.is_deck, self.d)
         self.assertEqual([act(do='product', id=self.mid, url=u, **k)[0] for u, k in (('http://127.0.0.1:8790/', {'name': 'console'}), ('http://127.0.0.1:22090/', {'name': 'flexproxy'}), ('http://127.0.0.1:22091/', {'name': 'proxy', 'was': 'flexproxy'}),
                                                                                     ('http://127.0.0.1:7788/', {'name': 'deck'}), ('http://localhost:7788/#/desk', {}), ('http://127.0.0.9:7788/', {}), ('http://x.example/', {'name': 'n' * 41}), ('http://x.example/', {'name': 7}),
                                                                                     (False, {'name': 'console'}), (None, {'name': 'console'}), ('', {'name': 'console', 'was': 7}), ('http://127.0.0.1:8790/', {'name': 'proxy', 'was': 'console'}), ('http://x.example/', {'name': 'x', 'was': 'gone'}))],
@@ -1002,7 +1003,7 @@ class Secretary(unittest.TestCase):
         ok, r = self.d.matter_act({'do': 'tell', 'text': long})
         self.assertEqual((ok, r['kind'], self.asked, self.M.ideas()[0]['text'] == long), (True, 'idea', [], True))  # (too long to be judged by its beginning: kept whole, no model asked)
         self.assertEqual(self.d.matter_act({'do': 'ask', 'text': 'x' * 4001})[0], False)
-        self.d.cfg = {'models': {'summary': {'source': 'pi'}, 'assist': {'source': 'codex'}}}
+        self.d.cfg = {'models': {'summary': {'source': 'pi'}, 'assist': {'source': 'codex'}, 'bot': {'source': 'none'}}}
         ok, r = self.d.matter_act({'do': 'tell', 'text': 'ship it'})
         self.assertEqual((ok, r['kind'], 'Pi' in r['msg'], self.asked), (True, 'idea', True, []))  # (a model that comes with a shell is not given the person's words)
         ok, r = self.d.matter_act({'do': 'ask', 'text': 'what happened'})
@@ -1207,6 +1208,166 @@ def free_port():
         return s.getsockname()[1]
 
 
+class BotLooksFirst(unittest.TestCase):
+    """The bot reads what was said at the line on the agent it is set to, after looking things up with the deck's tools
+    (2026-12-04: 「在控制台打开新做的一壶千年的游戏」 went to the game workbench: the bot saw only the matters at work, by
+    their folders' names, and the game had no page anywhere). The agent here is a stand-in that plays its part by a
+    script: the tools it calls and what it answers are what the test says; the tools are the deck's own."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='sturnus-bot-'))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.game, self.bench = f'{self.dir}/touhu', f'{self.dir}/game-workbench'
+        for repo, readme in ((self.game, '# 一壶千年（工作标题）\n\n![shot](a.png)\n\n投壶：把箭投进壶里。HTML + Three.js 的网页游戏。\n\n## 怎么玩\n'),
+                             (self.bench, '# Game workbench\n\nA place to try games and publish them. Runs at http://localhost:5180 when started.\n')):
+            os.makedirs(f'{repo}/dist')
+            with open(f'{repo}/README.md', 'w') as f:
+                f.write(readme)
+            with open(f'{repo}/package.json', 'w') as f:
+                f.write('{"name": "x"}')
+        with open(f'{self.game}/dist/index.html', 'w') as f:
+            f.write('<!doctype html><title>一壶千年</title><canvas></canvas>')
+        with open(f'{self.dir}/secret.txt', 'w') as f:
+            f.write('not to be served')
+        os.symlink(f'{self.dir}/secret.txt', f'{self.game}/dist/leak.txt')
+        self.book = S.K.Book(f'{self.dir}/sessions.db')
+        self.M = S.MT.Matters(self.book, roots=S.MT.Roots(self.dir))
+        self.gid, self.bid = self.M.mid('repo', self.game), self.M.mid('repo', self.bench)
+        with self.book.tx() as c:
+            for mid, repo, pos in ((self.gid, self.game, 1), (self.bid, self.bench, 2)):
+                c.execute("INSERT INTO matters (id, kind, key, title, made, pos) VALUES (?, 'repo', ?, ?, ?, ?)", (mid, repo, os.path.basename(repo), time.time() - 86400, pos))
+        self.notes, self.script, self.asked = [], None, []
+        d = self.d = types.SimpleNamespace(matters=self.M, cfg={'models': {'bot': {'source': 'scripted'}, 'summary': {'source': 'claude'}, 'assist': {'source': 'pi'}}}, kept={}, book=self.book,
+                                           matters_live=lambda: {}, matters_tasks=lambda: [], state={'sessions': [], 'spaces': []}, agent_runs=S.AG.Runs(),
+                                           shelf=S.Shelf(self.book), remembered=S.MT.Remembered(claude=f'{self.dir}/none', codex=f'{self.dir}/none'))
+        d.note = lambda text, ok=True: self.notes.append((text, ok))
+        self.addCleanup(d.shelf.stop)
+        for name in ('secretary_tell', 'secretary_team', 'secretary_answer', 'secretary_work', 'card_called', 'matter_act', 'reads', 'shown', 'matter_session', 'tools', 'run_job',
+                     'look_matters', 'look_matter', 'look_pages', 'look_sessions', 'look_search', 'look_remembered', 'bot_read', 'steps_said', 'product_found', 'found_pages', 'is_deck'):
+            setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
+        d.is_deck = lambda url: False
+
+        class Scripted(S.AG.Runner):  # (an agent that does what the test says, with the deck's tools as functions)
+            id, name, via = 'scripted', 'scripted', 'functions'
+
+            def run(me, job, call):
+                return self.script(job, call)
+        S.AG.RUNNERS['scripted'] = Scripted()
+        self.addCleanup(S.AG.RUNNERS.pop, 'scripted', None)
+        self.was, S.ask_model = S.ask_model, lambda prompt, cfg, role='summary', **kw: (self.asked.append(role), '{"kind": "idea"}')[1]
+        self.addCleanup(setattr, S, 'ask_model', self.was)
+
+    def test_the_game_is_found_by_its_working_title_and_its_built_page_opens_in_a_card(self):
+        seen = {}
+
+        def script(job, call):
+            seen['tools'] = [t.name for t in job.tools]
+            seen['matters'] = call('matters', {})
+            seen['pages'] = call('pages', {'id': self.gid})
+            return 'Looked.\n' + json.dumps({'kind': 'show', 'card': 'product', 'matter': self.gid, 'url': 'file:dist/index.html', 'why': '一壶千年就是 touhu',
+                                             'note': 'touhu 打包好的页面，在桌面的卡片里打开了'})
+        self.script = script
+        ok, r = self.d.matter_act({'do': 'tell', 'text': '在控制台打开新做的一壶千年的游戏'})
+        self.assertTrue(ok)
+        self.assertEqual(seen['tools'], ['matters', 'matter', 'pages', 'sessions', 'search', 'remembered'])
+        line = next(l for l in seen['matters'].splitlines() if l.startswith(self.gid))
+        self.assertIn('一壶千年（工作标题）: 投壶：把箭投进壶里。', line)  # (what it is, from its README: the name the person used)
+        self.assertIn('quiet', line)  # (a matter not at work is there too)
+        self.assertIn('- file:dist/index.html', seen['pages'])
+        self.assertEqual((r['kind'], r['card'], r['matter'], r['note']), ('show', 'product', self.gid, 'touhu 打包好的页面，在桌面的卡片里打开了'))
+        page = next(p for p in self.M.product(self.gid)['pages'] if p['name'] == r['page'])
+        self.assertEqual(page['by'], 'bot')
+        self.assertRegex(page['url'], r'^http://127\.0\.0\.1:\d+/index\.html$')
+        port = urllib.parse.urlsplit(page['url']).port
+        with urllib.request.urlopen(page['url'], timeout=5) as res:
+            self.assertIn('一壶千年', res.read().decode())
+        # (what it looked at, kept with the words it read)
+        a = self.M.asks(0, 'show')[0]
+        self.assertEqual(a['looked'], {'steps': [{'tool': 'matters', 'arg': ''}, {'tool': 'pages', 'arg': 'touhu'}], 'note': 'touhu 打包好的页面，在桌面的卡片里打开了'})
+        self.assertEqual(self.asked, [])  # (no judging once: the bot read it)
+        # (the page served: by this machine's own name for it, nothing out of its folder, no list of its files)
+        def get(path, host=None):
+            req = urllib.request.Request(f'http://127.0.0.1:{port}{path}', headers={'Host': host} if host else {})
+            try:
+                with urllib.request.urlopen(req, timeout=5) as res:
+                    return res.status
+            except urllib.error.HTTPError as e:
+                return e.code
+        self.assertEqual(get('/index.html'), 200)
+        self.assertEqual(get('/index.html', 'rebound.example:80'), 403)
+        self.assertEqual(get('/leak.txt'), 404)
+        self.assertEqual(get('/../secret.txt'), 404)
+        self.assertEqual(get('/%2e%2e/secret.txt'), 404)
+        os.makedirs(f'{self.game}/dist/assets')
+        self.assertEqual(get('/assets/'), 404)
+        # (served on the same port again after a restart)
+        self.d.shelf.stop()
+        again = S.Shelf(self.book)
+        self.addCleanup(again.stop)
+        again.restore()
+        self.assertEqual(again.on[os.path.realpath(f'{self.game}/dist')][0], port)
+
+    def test_an_address_it_was_not_given_is_not_taken(self):
+        for url in ('http://evil.example/', 'file:../secret.txt', 'file:dist/leak.txt'):
+            self.script = lambda job, call, url=url: (call('pages', {'id': self.gid}), json.dumps({'kind': 'show', 'card': 'product', 'matter': self.gid, 'url': url}))[1]
+            ok, r = self.d.matter_act({'do': 'tell', 'text': '打开一壶千年'})
+            self.assertTrue(ok)
+            self.assertEqual((r['card'], r['matter'], r['page']), ('product', self.gid, ''), url)
+            self.assertEqual(self.M.product(self.gid)['pages'], [], url)
+
+    def test_when_the_agent_fails_it_is_judged_once_as_before(self):
+        def script(job, call):
+            raise RuntimeError('Not logged in')
+        self.script = script
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'maybe a dark mode'})
+        self.assertTrue(ok)
+        self.assertEqual(self.asked, ['summary'])
+        self.assertIn('Not logged in', self.notes[0][0])
+        self.assertFalse(self.notes[0][1])
+
+    def test_where_a_product_can_be_seen_is_found_with_no_model(self):
+        listening = [(5180, 4242), (5999, 4343)]
+        cwd = {4242: self.bench, 4343: self.dir}
+        probe = {'http://127.0.0.1:5180/': {'ok': False, 'why': 'framing', 'status': 200}}
+        with unittest.mock.patch.object(S, 'listening', lambda: listening), unittest.mock.patch.object(S.T, 'cwd_of', lambda pid: cwd.get(pid)), \
+                unittest.mock.patch.object(S.A, 'proc_args', lambda pid: ['node', 'server/index.ts']), \
+                unittest.mock.patch.object(S, 'web_probe', lambda url, *a, **k: probe.get(url, {'ok': True, 'why': '', 'status': 200})):
+            # (a server of the folder that will not be shown inside a card is said to be so; one with nothing at its top, or down, is not listed)
+            self.assertEqual(self.d.found_pages(self.bid), [{'url': 'http://127.0.0.1:5180/', 'what': 'node server/index.ts', 'kind': 'running', 'bar': 'framing'}])
+            probe['http://127.0.0.1:5180/'] = {'ok': True, 'why': '', 'status': 404}
+            self.assertEqual(self.d.found_pages(self.bid), [])
+            probe['http://127.0.0.1:5180/'] = {'ok': False, 'why': 'down'}
+            self.assertEqual(self.d.found_pages(self.bid), [])
+            probe.clear()
+            self.assertEqual(self.d.found_pages(self.gid), [{'url': 'file:dist/index.html', 'what': '1 KB', 'kind': 'built'}])
+            # (a game built into one file named after itself, with no index beside it: that page)
+            os.rename(f'{self.game}/dist/index.html', f'{self.game}/dist/一壶千年.html')
+            os.remove(f'{self.game}/dist/leak.txt')
+            self.assertEqual(self.d.found_pages(self.gid), [{'url': 'file:dist/一壶千年.html', 'what': '1 KB', 'kind': 'built'}])
+            ok, r = self.d.matter_act({'do': 'product_take', 'id': self.gid, 'url': 'file:dist/一壶千年.html'})
+            self.assertTrue(ok, r)
+            named = self.M.product(self.gid)['pages'][0]
+            with urllib.request.urlopen(named['url'], timeout=5) as res:
+                self.assertIn('一壶千年', res.read().decode())
+            self.assertTrue(self.M.product_set(self.gid, '', named['name']))  # (taken away again: the rest of the test starts with none)
+            os.rename(f'{self.game}/dist/一壶千年.html', f'{self.game}/dist/index.html')
+            ok, r = self.d.matter_act({'do': 'product_take', 'id': self.gid, 'url': 'file:dist/leak.txt'})
+            self.assertFalse(ok)
+            ok, r = self.d.matter_act({'do': 'product_take', 'id': self.gid, 'url': 'file:dist/index.html'})
+            self.assertTrue(ok, r)
+            self.assertEqual([p['by'] for p in self.M.product(self.gid)['pages']], ['bot'])
+            text = self.d.look_pages({'id': self.bid})
+            self.assertIn('- http://127.0.0.1:5180/ · node server/index.ts · answers', text)
+            self.assertIn('- http://localhost:5180 · in README.md · something listens there now', text)
+
+    def test_a_reading_names_a_matter_only_by_its_id_and_keeps_a_note(self):
+        j = self.M.judge_read('{"kind": "show", "card": "product", "matter": "m-none", "url": "http://127.0.0.1:1/"}', {self.gid}, {}, offered='http://127.0.0.1:1/')
+        self.assertEqual((j['kind'], j['matter']), ('ask', ''))  # (a card that needs a matter, with none: answered instead)
+        j = self.M.judge_read('{"kind": "say", "matter": "%s", "note": "给 touhu 的"}' % self.gid, {self.gid}, {}, offered='')
+        self.assertEqual((j['kind'], j['matter'], j['note']), ('say', self.gid, '给 touhu 的'))
+        self.assertNotIn('note', self.M.judge_read('{"kind": "idea", "note": "x"}', set(), {}))  # (a judging once has nothing to say to the person)
+
+
 class OverHttp(unittest.TestCase):
     """The real deck's gate: a paired phone's key reaches the app's calls, not the browsers' settings."""
 
@@ -1218,7 +1379,7 @@ class OverHttp(unittest.TestCase):
         cls.port = free_port()
         with open(f'{cls.dir}/conf/config.json', 'w') as f:
             json.dump({'port': cls.port, 'host': '127.0.0.1', 'tailnet': False, 'pane_titles': False,
-                       'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist', 'report')},
+                       'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist', 'report', 'bot')},
                        'review': {'on': False}}, f)
         cls.env = {**os.environ, 'STURNUS_CONF': f'{cls.dir}/conf/config.json', 'STURNUS_CACHE': f'{cls.dir}/cache',
                    'AMAIL_HOME': f'{cls.dir}/mail', 'STURNUS_TASKS': f'{cls.dir}/tasks.db', 'AMAIL_CLAUDE_SESSIONS': f'{cls.dir}/none',
@@ -1270,6 +1431,17 @@ class OverHttp(unittest.TestCase):
     def code(self):
         out = subprocess.run([sys.executable, os.path.join(HERE, 'sturnus'), 'pair'], env=self.env, capture_output=True, text=True).stdout
         return next(l.split()[1] for l in out.splitlines() if l.startswith('code:'))
+
+    def test_an_agents_calls_need_a_job_of_the_decks(self):
+        """The tools an agent at a job of the deck's may ask for are let in by that job's token alone: none, or one that is
+        no job's, is refused, whatever else the request carries (a paired phone's key included)."""
+        for tok in (None, 'not-a-job', ''):
+            for path in ('/api/agent/tools', '/api/agent/call'):
+                h = {'Content-Type': 'application/json', 'X-Deck': '1', **({'X-Sturnus-Agent': tok} if tok is not None else {})}
+                req = urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', json.dumps({'name': 'matters', 'args': {}}).encode(), h)
+                with self.assertRaises(urllib.error.HTTPError) as e:
+                    urllib.request.urlopen(req, timeout=20)
+                self.assertEqual(e.exception.code, 403, (path, tok))
 
     def test_a_connection_that_has_not_said_its_request_yet_is_kept(self):
         c = socket.create_connection(('127.0.0.1', self.port), timeout=10)
@@ -4341,6 +4513,7 @@ console.log(JSON.stringify(out));
             desk = f.read()
         part = desk[desk.index('// ---------- what became of words said to the bot'):desk.index('// (the piles as they lie.')] + desk[desk.index('const DLEDGER = {'):desk.index('function dkBuildSaid() {')]
         part += desk[desk.index('const DJOB = {'):desk.index('function dkTeamState(id)')] + desk[desk.index('// ---------- a team at work, as it is seen'):desk.index('function dkDrawTeam() {')]
+        part += desk[desk.index('// (what the bot looked at before it decided'):desk.index('function dkWordRow(')] + desk[desk.index('// (a matter with no page yet: where its product can be seen'):desk.index('function dkRelayHtml(url) {')]
         js = r'''
 const IN = JSON.parse(require("fs").readFileSync(0, "utf8")), out = {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -4350,7 +4523,7 @@ const DK = { d: IN.d, asks: {}, sent: [], rest: new Set(), m: {}, was: 0, came: 
 const dkWide = () => true, dkOn = () => true, render = () => { drawn++; }, $ = () => null, toast = () => {}, dkMatter = id => DK.d.cards.find(c => c.id === id), dkK = id => '#/k/' + id, dkHref = id => '#/m/' + encodeURIComponent(id);
 const attention = s => s.state === 'waiting', DWST = { done: ['做完了', 'Done', 'done'], go: ['在做', 'Under way', 'go'], none: ['没有回音', 'No answer', 'idle'], next: ['下一步等你定', 'Next step is yours', 'you'], asked: ['答了', 'Answered', 'idle'], idea: ['收着了', 'Kept', 'idea'] }, dkCardSay = c => 'card ' + c, dkCardHref = c => '#/' + c, dkSrcHref = x => '#/src/' + x.id, dkSrcSay = x => 'said ' + x.id;
 const dkAnsMd = t => '<p>' + esc(t) + '</p>', dkBlocksHtml = () => '', dkTicks = () => '0s', dkClock = () => '12:00', dkDot = st => '<i class="dk-dot st-' + st + '"></i>', dkDur = () => '1h', dkThreadHtml = c => (c.last ? '<div class="dk-thq">last</div>' : '') + '<div class="dk-acts"></div>', dkBoardHtml = () => '', dkWordRow = () => 'WORD', dkChip = (st, t) => '<span class="dk-chip st-' + st + '">' + t + '</span>', dkStill = () => true, setInterval = () => 0;
-const document = { addEventListener() {}, activeElement: null }, dkProdState = () => ({}), dkProdBar = () => '', dkLoadM = () => {}, dkLoadProd = () => {}, dkAskLoad = () => {}, dkLoadSaid = () => {}, dkLoadMem = () => {}, dkDrawSaid = () => {}, dkDrawMem = () => {}, dkDrawModel = () => {}, dkGet = async () => null, dkAct = async () => ({}), dkAdTask = () => '', dkWhen = () => '';
+const document = { addEventListener() {}, activeElement: null }, PST = {}, dkProdState = id => (PST[id] = PST[id] || {}), dkProdBar = () => '', dkLoadM = () => {}, dkLoadProd = () => {}, dkAskLoad = () => {}, dkLoadSaid = () => {}, dkLoadMem = () => {}, dkDrawSaid = () => {}, dkDrawMem = () => {}, dkDrawModel = () => {}, dkGet = async () => null, dkAct = async () => ({}), dkAdTask = () => '', dkWhen = () => '';
 ''' + part + r'''
 const piles = () => JSON.parse(JSON.stringify([DK.surf.piles, DK.surf.on])), card0 = (id, st) => ({ id, title: id, st, active: true, at: 1 });
 out.first = piles();
@@ -4424,6 +4597,13 @@ out.job = [(jv.match(/class="dk-jn /g) || []).length, (jv.match(/<path /g) || []
   jv.includes('writing the api'), !/<tests>|<x>/.test(jv), jv.includes('退回 1 次'), /class="dk-jg"/.test(jv), (jv.match(/path class="st-done live"/g) || []).length, ['p1', 'p2', 'p3', 'p4'].map(left)];
 out.jobDone = (j => [(j.match(/<li class="past">/g) || []).length, /data-dk-team="team_merge"/.test(j), /data-dk-team="team_stop"/.test(j)])(dkJobView({ ...job, state: 'done', pieces: job.pieces.map(p => ({ ...p, state: 'merged' })) }, 'app', false));
 out.jobStopped = (j => [(j.match(/<li class="past">/g) || []).length, /<li class="stop">/.test(j)])(dkJobView({ ...job, state: 'stopped' }, 'app', false));
+// what the bot looked at, and said, under words it read; a matter with no page: the places found for it
+const lk = dkLooked({ steps: [{ tool: 'matters', arg: '' }, { tool: 'pages', arg: 'touhu <x>' }, { tool: 'pages', arg: 'touhu <x>' }, { tool: 'odd', arg: '' }], note: '打开了 <b>' });
+out.looked = [(lk.match(/<i>/g) || []).length, lk.includes('所有事情'), lk.includes('「touhu &lt;x&gt;」的网页'), lk.includes('打开了 &lt;b&gt;'), dkLooked(null), dkLooked({ steps: [], note: '' })];
+dkProdState('app').found = [{ url: 'http://127.0.0.1:5180/', what: 'node <s>', kind: 'running' }, { url: 'file:dist/index.html', what: '1 KB', kind: 'built' }];
+const fh = dkFoundHtml('app');
+dkProdState('app').found = []; const fn = dkFoundHtml('app'); dkProdState('app').found = null; const fw = dkFoundHtml('app');
+out.found = [(fh.match(/data-dk-ptake=/g) || []).length, fh.includes('data-dk-ptake="file:dist/index.html"'), fh.includes('>dist/index.html<'), fh.includes('node &lt;s&gt;'), fh.includes('在跑的服务'), fn.includes('没有在跑的服务'), fw.includes('在找')];
 // the card of what was said to the bot: a line for each, the latest question open with its line; a matter's card holds what was said to it today
 DK.d.today = [{ work: 'a-work', text: IN.bad, st: 'next', at: 300 }, { show: 'a-s', text: 'the board', st: 'shown', card: 'board', matter: 'app', at: 200 }, { ask: 'a-ask', text: 'why', st: 'asked', at: 100 }, { idea: 'i-1', text: 'a thought', st: 'idea', matter: '', at: 90 },
   { kept: 'k1', seg: 1, n: 1, text: 'go on <b>', st: 'on', matter: 'app', at: 80 }, { held: 'a-h', text: 'held words', st: 'held', matter: 'app', at: 70 }, { idea: 'i-2', text: 'for the app', st: 'idea', matter: 'app', at: 60 }];
@@ -4498,6 +4678,8 @@ console.log(JSON.stringify(out));'''
         # (four pieces; three lines (p4 waits on itself and on one that is not there: neither is drawn); p1 merged; p2 at work, its line from p1 running; p3 two columns in, p4 in the first)
         self.assertEqual(out['job'], [4, 3, 1, True, True, True, True, True, True, 1, [6, 250, 494, 6]])
         self.assertEqual((out['jobDone'], out['jobStopped']), ([4, True, False], [1, True]))
+        self.assertEqual(out['looked'], [3, True, True, True, '', ''])  # (each thing it looked at once; nothing of it read as markup)
+        self.assertEqual(out['found'], [2, True, True, True, True, True, True])
         self.assertEqual(out['fates'], ['found', 'you', 'done', 'you', 'go', 'kept', 'done', 'you', 'found', 'off'])
         self.assertEqual([[s for s, _ in l] for l in out['lines']], [['said', 'done'], ['said', 'idle', 'you'], ['said', 'idle', 'done', 'go'], ['said', 'idle', 'done', 'you'], ['said', 'idle', 'go'], ['said', 'idle', 'idle', 'idea'],
                                                                      ['said', 'idle', 'idle', 'done', 'done'], ['said', 'idle', 'you', 'you'], ['said', 'idle', 'idle'], ['said', 'idle', 'idle']])
