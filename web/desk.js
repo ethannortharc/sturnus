@@ -420,7 +420,13 @@ function dkAnsMd(text, by) {
   try { html = md(text); } catch (e) { html = `<p>${esc(text)}</p>`; }  // (text that cannot be made into markup is shown as it is, and the card is still there)
   // (an answer's own links are not links: whatever their address and however they are written, the words and the address stand as text)
   html = html.replace(/<a\b[^>]*>([\s\S]*?)<\/a>/g, (m0, t) => { const u = (/\bhref="([^"]*)"/.exec(m0) || [])[1] || ''; return !u || t === u ? `<span class="dk-url">${t}</span>` : `${t} <span class="dk-url">${u}</span>`; }).replace(/<\/?a\b[^>]*>/g, '');
-  return html.split(/(<[^>]*>)/).map(part => (part.startsWith('<') ? part : part.replace(/\[(S\d{1,3})\]/g, (m0, k) => (by[k] ? `<a class="dk-srcm" href="${dkSrcHref(by[k])}" title="${esc(dkSrcSay(by[k]))}">${k.slice(1)}</a>` : '')))).join('');
+  // (a source's mark keeps to the word before it (and the space between) and to the stop after it: a line never begins with the
+  // mark or with a lone 「。」. The character before is never one of an entity's, so an escaped 「&amp;」 is not cut in two)
+  const mark = k => (by[k] ? `<a class="dk-srcm" href="${dkSrcHref(by[k])}" title="${esc(dkSrcSay(by[k]))}">${k.slice(1)}</a>` : '');
+  return html.split(/(<[^>]*>)/).map(part => (part.startsWith('<') ? part : part.replace(/([^\s<>&;]?\s?)(\[S\d{1,3}\](?:\s?\[S\d{1,3}\])*)([。，、；：！？,.;:!?）)」』]*)/g, (m0, pre, marks, post) => {
+    const ms = [...marks.matchAll(/\[(S\d{1,3})\]/g)].map(m => mark(m[1])).join('');
+    return ms ? `<span class="dk-srcg">${pre}${ms}${post}</span>` : pre + post;
+  }))).join('');
 }
 // ---------- an answer's blocks: an interface put together on demand, out of fixed templates ----------
 // The model gives what goes into a block, as text; how a block looks is here, and nothing a model wrote is markup. A

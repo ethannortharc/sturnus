@@ -4210,12 +4210,26 @@ let n = 0; const dkGet = () => new Promise(done => waits.push(() => done({ id: '
   waits.shift()(); await new Promise(r => setTimeout(r, 5));
   console.log(JSON.stringify([mid, DK.asks['a-1'].v.next.state, n]));
 })();''')
-        r = subprocess.run(['node', '-e', js], input=json.dumps(['>' * 11500 + 'a', 'See [the page](https://x.example/a?b=1&c=2) and [mail](mailto:a@x.example) and <https://y.example> [S1] [S9].', '[one\ntwo](https://z.example)', 'plain [S1]']), capture_output=True, text=True, timeout=30)
+        r = subprocess.run(['node', '-e', js], input=json.dumps(['>' * 11500 + 'a', 'See [the page](https://x.example/a?b=1&c=2) and [mail](mailto:a@x.example) and <https://y.example> [S1] [S9].', '[one\ntwo](https://z.example)', 'plain [S1]',
+                                                                  '漏洞已修 [S1]。下一句 [S1] [S1]，a&b [S1] c <y>[S1]', '- **一项**：说明 [S1]\n- 第二项']), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-900:])
         md, again = [json.loads(l) for l in r.stdout.strip().split('\n')]
         self.assertTrue(all('<a ' not in h.replace('<a class="dk-srcm"', '') for h in md), md[1:])  # (no link of the answer's own is a link; a source's mark is)
         self.assertEqual((md[0].count('&gt;') > 11000, 'https://x.example/a?b=1&amp;c=2' in md[1], md[1].count('class="dk-srcm"'), md[3].count('class="dk-srcm"')), (True, True, 1, 1))
         self.assertEqual(again, [[1, 'open'], 'done', 2])  # (what was read before the step was taken is not what stays for half a minute)
+        # (a mark keeps to the word before it and the stop after it; the 「&」 before one is not cut out of its entity)
+        self.assertIn('<span class="dk-srcg">修 <a class="dk-srcm"', md[4])
+        self.assertIn('</a>。</span>', md[4])
+        self.assertEqual((md[4].count('class="dk-srcm"'), md[4].count('class="dk-srcg"'), 'a&amp;<span class="dk-srcg">b <a' in md[4], '&lt;y&gt;<span class="dk-srcg"><a' in md[4]), (5, 4, True, True))
+        self.assertTrue(md[5].startswith('<div class="md"><ul><li><b>一项</b>：说<span class="dk-srcg">明 <a class="dk-srcm"'), md[5])  # (a list of an answer is a list: what the line of steps draws is not drawn on it, see the next test)
+
+    def test_the_line_of_steps_styles_only_its_own_steps(self):
+        # (an answer is drawn inside a step of the line, and its lists are lists of <li>: a rule for `.dk-trace li` laid each item
+        # out as a row of columns, with the line's own spacing, and the text ran out of the card — 0.42.2, Ethan's bot cards)
+        with open(os.path.join(HERE, 'web', 'desk.css')) as f:
+            css = f.read()
+        self.assertEqual(re.findall(r'\.dk-trace\s+li\b[^{]*', css), [])
+        self.assertGreater(len(re.findall(r'\.dk-trace > li\b', css)), 10)
 
     def test_an_answer_s_blocks_are_drawn_by_the_page_s_own_templates(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
