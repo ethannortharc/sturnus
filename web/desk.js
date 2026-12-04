@@ -93,10 +93,21 @@ async function dkGet(path) {
   if (r.status === 401) { location.reload(); return null; }
   return r.ok ? r.json() : null;
 }
+// (a page of the Bot's opened afresh: the desk's data is asked for as the page starts, beside the deck's state and not
+// after it has come, so the desk is there one answer sooner. The first loading takes that answer; none, it asks itself)
+DK.early = /^#\/(desk|m\/|review|said|align|mem|model|a\/|board|sync)/.test(location.hash) ? fetch('/api/desk', { cache: 'no-store' }).catch(() => null) : null;
 async function dkLoad(force) {
   if (DK.busy || document.hidden || (!force && Date.now() - DK.at < 4000)) return;
   DK.busy = true;
-  try { const d = await dkGet('/api/desk'); if (d) { DK.d = d; DK.err = ''; dkShows(d.shows, d.now); } else DK.err = 'x'; } catch (e) { DK.err = e.message; }
+  // (the desk as the page has it is named by its mark: not changed, it stays, and only the deck's clock is taken anew)
+  try {
+    const early = DK.early; DK.early = null;
+    const r = (early && await early) || await fetch('/api/desk', { cache: 'no-store', headers: DK.d && DK.mark ? { 'If-None-Match': DK.mark } : {} });
+    if (r.status === 401) location.reload();  // (signed out: the sign-in page)
+    else if (r.status === 304 && DK.d) { const now = Number(r.headers.get('X-Apart')); if (now) DK.d.now = now; DK.err = ''; dkShows(DK.d.shows, DK.d.now); }
+    else if (r.ok) { const d = await r.json(); DK.d = d; DK.mark = r.headers.get('ETag') || ''; DK.err = ''; dkShows(d.shows, d.now); }
+    else DK.err = 'x';
+  } catch (e) { DK.err = e.message; }
   DK.at = Date.now(); DK.busy = false;
   if (dkOn()) render();
 }

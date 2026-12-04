@@ -25,6 +25,7 @@ is (its Zellij session and pane), what they say to each other. Jump to one, writ
 """
 import base64, calendar, contextlib, difflib, fcntl, functools, ipaddress, glob, hashlib, hmac, importlib.machinery, importlib.util, json, os, plistlib, pty, re, resource, secrets, select, shutil, signal, socket, sqlite3, ssl, struct, subprocess, sys, termios, threading, time, urllib.error, urllib.parse, urllib.request
 import http.client
+import zlib
 from collections import Counter, deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -6799,6 +6800,16 @@ DECK = None
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml',
          '.png': 'image/png', '.woff2': 'font/woff2'}
 STATIC = re.compile(r'^((fonts|vendor)/)?[A-Za-z0-9][A-Za-z0-9._-]*$')
+PACK_FROM = 1024                                 # (bytes an answer has before it is worth packing)
+PACKED = {'.html', '.js', '.css', '.svg', '.json', '.txt'}  # (files that pack well: text. A font or a picture is packed already)
+_packed = {}                                     # ((file, when it changed, its size) -> it, packed)
+
+
+def gz(data, level=5):
+    """Bytes packed as gzip. Level 5 for what is made anew for each answer (most of the gain, a few thousandths of a
+    second for the largest); 9 for a file, packed once."""
+    c = zlib.compressobj(level, zlib.DEFLATED, 31)
+    return c.compress(data) + c.flush()
 OPEN = re.compile(r'^/(fonts/[A-Za-z0-9._-]+|login\.html|style\.css|icon\.svg|icon-180\.png)$')  # (what the sign-in page itself needs)
 
 
@@ -7362,11 +7373,45 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Referrer-Policy', 'no-referrer')
         super().end_headers()
 
-    def send_json(self, obj, code=200, cookie=None):
-        data = json.dumps(obj, ensure_ascii=False).encode()
+    def takes_gzip(self):
+        return bool(re.search(r'(^|,)\s*gzip\s*(;\s*q=(1|0\.[0-9]*[1-9][0-9]*)[0-9.]*\s*)?(,|$)', (self.headers.get('Accept-Encoding') or '').lower()))
+
+    def has_it(self, mark):
+        """Whether the browser says it has the answer of this mark already (If-None-Match)."""
+        return mark in [x.strip().removeprefix('W/') for x in (self.headers.get('If-None-Match') or '').split(',')]
+
+    def send_json(self, obj, code=200, cookie=None, apart=None):
+        """An answer as JSON, packed (gzip) where the browser takes that and there is enough of it to pack.
+        APART names a key of OBJ that is new with every answer (the time it was made). The page asks for such an answer
+        every few seconds: its mark (ETag) is taken without that key, and a page that names the mark it has is told "not
+        changed" (304) with no body, and the key's value in a header (X-Apart). What has changed is sent whole."""
+        mark = None
+        if apart and code == 200 and isinstance(obj, dict):
+            body = json.dumps({k: v for k, v in obj.items() if k != apart}, ensure_ascii=False)
+            mark = '"' + hashlib.blake2b(body.encode(), digest_size=12).hexdigest() + '"'
+            at = json.dumps(obj.get(apart))
+            if self.has_it(mark):
+                self.send_response(304)
+                self.send_header('ETag', mark)
+                self.send_header('X-Apart', at)
+                self.send_header('Cache-Control', 'no-store')
+                self.end_headers()
+                return
+            data = (body[:-1] + (', ' if len(body) > 2 else '') + json.dumps(apart) + ': ' + at + '}').encode()
+        else:
+            data = json.dumps(obj, ensure_ascii=False).encode()
+        packed = len(data) >= PACK_FROM and self.takes_gzip()
+        if packed:
+            data = gz(data)
         self.send_response(code)
         self.send_header('Content-Type', 'application/json; charset=utf-8')
         self.send_header('Cache-Control', 'no-store')
+        if mark:
+            self.send_header('ETag', mark)
+        if packed:
+            self.send_header('Content-Encoding', 'gzip')
+        self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Content-Length', str(len(data)))
         for c in [cookie] if isinstance(cookie, str) else cookie or []:
             self.send_header('Set-Cookie', c)
         self.end_headers()
@@ -7453,12 +7498,41 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(404)
             self.end_headers()
             return
+        # (the browser keeps a file and asks each time whether it changed: one that did not is not sent again. A text
+        # file goes packed, and is packed once for each state it is in)
+        st, ext = os.stat(f), os.path.splitext(f)[1]
+        mark = f'"{st.st_mtime_ns:x}-{st.st_size:x}"'
+        cache = 'max-age=31536000, immutable' if name.startswith('fonts/') else 'no-cache'
+        if self.has_it(mark):
+            self.send_response(304)
+            self.send_header('ETag', mark)
+            self.send_header('Cache-Control', cache)
+            self.end_headers()
+            return
+        packed = ext in PACKED and st.st_size >= PACK_FROM and self.takes_gzip()
+        if packed:
+            key = (f, st.st_mtime_ns, st.st_size)
+            data = _packed.get(key)
+            if data is None:
+                with open(f, 'rb') as h:
+                    data = gz(h.read(), 9)
+                for old in [k for k in _packed if k[0] == f]:
+                    _packed.pop(old, None)
+                _packed[key] = data
+        else:
+            with open(f, 'rb') as h:
+                data = h.read()
         self.send_response(200)
-        self.send_header('Content-Type', TYPES.get(os.path.splitext(f)[1], 'application/octet-stream'))
-        self.send_header('Cache-Control', 'max-age=31536000, immutable' if name.startswith('fonts/') else 'no-cache')
+        self.send_header('Content-Type', TYPES.get(ext, 'application/octet-stream'))
+        self.send_header('Cache-Control', cache)
+        self.send_header('ETag', mark)
+        if packed:
+            self.send_header('Content-Encoding', 'gzip')
+        if ext in PACKED:
+            self.send_header('Vary', 'Accept-Encoding')
+        self.send_header('Content-Length', str(len(data)))
         self.end_headers()
-        with open(f, 'rb') as h:
-            self.wfile.write(h.read())
+        self.wfile.write(data)
 
     def term(self):
         """The agent's terminal in the browser: a websocket to a client of its group run in a pseudo-terminal."""
@@ -7505,7 +7579,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.term()
         if self.path.startswith('/api/state'):
             with DECK.lock:
-                return self.send_json(DECK.state)
+                return self.send_json(DECK.state, apart='at')  # (asked for every two seconds: 'not changed' when nothing but its time is new)
         if self.path.startswith('/api/screen'):  # (a pane as it looks now, read only: the phone's terminal tab)
             from urllib.parse import urlparse, parse_qs
             s = DECK.find((parse_qs(urlparse(self.path).query).get('id') or [''])[0])
@@ -7620,6 +7694,8 @@ class Handler(BaseHTTPRequestHandler):
                     out = None
             except sqlite3.Error as e:
                 return self.send_json({'error': f'{type(e).__name__}: {e}'[:200]}, 503)
+            if out is not None and u.path == '/api/desk':  # (asked for every few seconds: 'not changed' when nothing but the deck's clock is new)
+                return self.send_json(out, apart='now')
             return self.send_json(out) if out is not None else self.send_json({'error': 'none'}, 404)
         if self.path.startswith('/api/digest'):  # (a workspace's dashboard is open: its overview is kept up to date meanwhile)
             from urllib.parse import urlparse, parse_qs

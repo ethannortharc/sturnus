@@ -738,11 +738,15 @@ function applyTheme() {
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme);
 
 // ---------- data ----------
+// (asked for every two seconds. The page names the mark of the state it has: one that is not changed comes back as that
+// word and no more, and what the page has stays. It is drawn all the same: what tells the time moves on)
+let stateMark = '';
 async function load() {
   try {
-    const r = await fetch('/api/state', { cache: 'no-store' });
+    const r = await fetch('/api/state', { cache: 'no-store', headers: stateMark ? { 'If-None-Match': stateMark } : {} });
     if (r.status === 401) return location.reload();
-    S = await r.json(); lastOk = Date.now();
+    if (r.status !== 304) { S = await r.json(); stateMark = r.headers.get('ETag') || ''; }
+    lastOk = Date.now();
     if (S.version !== (loaded = loaded || S.version)) return location.reload();  // (the deck was upgraded: this page too)
     render();
   } catch {}

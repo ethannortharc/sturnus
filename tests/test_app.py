@@ -1329,6 +1329,65 @@ class OverHttp(unittest.TestCase):
         self.assertTrue(self.call('/api/matter', {'do': 'set', 'id': m['matter'], 'hidden': True}, key=key)[1]['ok'])
         self.assertEqual([c['title'] for c in self.call('/api/desk', key=key)[1]['cards']], [])
 
+    def test_answers_go_packed_and_what_the_browser_has_is_not_sent_again(self):
+        """The page's files were sent whole and unpacked at every loading (no mark for the browser to ask by), and the
+        deck's state, a third of a megabyte, every two seconds, changed or not."""
+        import gzip, io
+        def get(path, **headers):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(f'http://127.0.0.1:{self.port}{path}', headers=headers), timeout=20) as r:
+                    return r.status, dict(r.headers), r.read()
+            except urllib.error.HTTPError as e:
+                return e.code, dict(e.headers), e.read()
+        with open(os.path.join(HERE, 'web', 'login.html'), 'rb') as f:
+            page = f.read()
+        st, h, body = get('/login.html')
+        self.assertEqual((st, body, h.get('Content-Encoding'), h['Cache-Control'], h['Content-Length'], h['Vary']), (200, page, None, 'no-cache', str(len(page)), 'Accept-Encoding'))  # (to one that does not ask for it: as it is)
+        mark = h['ETag']
+        st, h2, packed = get('/login.html', **{'Accept-Encoding': 'gzip, deflate, br'})
+        self.assertEqual((st, h2['Content-Encoding'], h2['ETag'], h2['Content-Length'], gzip.decompress(packed)), (200, 'gzip', mark, str(len(packed)), page))
+        self.assertLess(len(packed), len(page) / 2)
+        self.assertEqual([get('/login.html', **{'If-None-Match': m})[::2] for m in (mark, 'W/' + mark, f'"other", {mark}')], [(304, b'')] * 3)  # (the browser has it: not sent again)
+        self.assertEqual(get('/login.html', **{'If-None-Match': '"other"'})[::2], (200, page))
+        self.assertEqual(get('/login.html', **{'Accept-Encoding': 'gzip;q=0, identity'})[2], page)  # (one that refuses it)
+
+        # (an answer as JSON, by the same function every answer goes through)
+        class Asked:
+            command = 'GET'
+            takes_gzip, has_it, send_json = S.Handler.takes_gzip, S.Handler.has_it, S.Handler.send_json
+            def __init__(self, **headers):
+                self.headers, self.head, self.wfile = headers, {}, io.BytesIO()
+            def send_response(self, code):
+                self.code = code
+            def send_header(self, k, v):
+                self.head[k] = v
+            def end_headers(self):
+                pass
+        def ask(obj, apart=None, code=200, **headers):
+            a = Asked(**headers)
+            a.send_json(obj, code, apart=apart)
+            return a.code, a.head, a.wfile.getvalue()
+        state = {'sessions': [{'name': f'work-{i}', 'summary': '写到一半 ' * 20} for i in range(40)], 'version': '1', 'at': 12.5}
+        st, h, body = ask(state, 'at', **{'Accept-Encoding': 'gzip'})
+        self.assertEqual((st, h['Content-Encoding'], h['Content-Length'], h['Cache-Control'], json.loads(gzip.decompress(body))), (200, 'gzip', str(len(body)), 'no-store', state))
+        self.assertLess(len(body), len(json.dumps(state, ensure_ascii=False).encode()) / 4)
+        mark = h['ETag']
+        later = {**state, 'at': 99.25}
+        st, h, body = ask(later, 'at', **{'Accept-Encoding': 'gzip', 'If-None-Match': mark})
+        self.assertEqual((st, body, h['ETag'], h['X-Apart']), (304, b'', mark, '99.25'))  # (nothing but its time is new: not changed, and the time is told)
+        moved = {**later, 'sessions': state['sessions'][:-1]}
+        st, h, body = ask(moved, 'at', **{'Accept-Encoding': 'gzip', 'If-None-Match': mark})
+        self.assertEqual((st, json.loads(gzip.decompress(body)), h['ETag'] != mark), (200, moved, True))  # (changed: sent whole)
+        st, h, body = ask(state, 'at')
+        self.assertEqual((st, h.get('Content-Encoding'), json.loads(body), list(json.loads(body))[-1], h['ETag']), (200, None, state, 'at', mark))  # (unpacked, the same mark)
+        self.assertEqual([json.loads(ask(o, 'at')[2]) for o in ({'at': 1}, {'at': None, 'a': '}'}, {})], [{'at': 1}, {'at': None, 'a': '}'}, {'at': None}])
+        st, h, body = ask({'ok': True, 'msg': 'short'}, **{'Accept-Encoding': 'gzip'})
+        self.assertEqual((st, h.get('Content-Encoding'), h.get('ETag'), json.loads(body)), (200, None, None, {'ok': True, 'msg': 'short'}))  # (too little to pack; and no mark where none was asked for)
+        st, h, body = ask(state, 'at', 503, **{'If-None-Match': mark})
+        self.assertEqual((st, json.loads(body)), (503, state))  # (an answer that is not a good one is never "not changed")
+        takes = lambda v: Asked(**({'Accept-Encoding': v} if v is not None else {})).takes_gzip()
+        self.assertEqual([takes(v) for v in ('gzip', 'br, gzip;q=0.8', 'GZIP', 'deflate, gzip', None, '', 'br', 'gzip;q=0', 'gzip; q=0.0', 'x-gzip', 'identity')], [True] * 4 + [False] * 7)
+
     def test_a_query_reaches_no_other_action_than_the_one_let_in(self):
         for path in ('/api/login?/say', '/api/login?x=/api/say', '/api/app/pair?/say', '/api/login#/say'):
             st, j = self.call(path, {'id': 'claude:none', 'text': 'hi'})
@@ -3496,6 +3555,63 @@ console.log(JSON.stringify(out));
         self.assertEqual((out['released'], out['joined'], out['diving'], out['heads'], out['landed'], out['noStep']), ([7, True, 1], [0, True, True], [25, True], True, [0, 0, True], 0))
         self.assertEqual((out['hidden'], out['off'], out['again'], out['switchedOff'], out['stopped'], out['less']), ([0, 1], [0, None], 1, [True, True], 0, True))
         self.assertEqual((out['noSurface'], out['oneSheet']), ([0, True], [True, 0, True]))
+
+    def test_the_page_names_what_it_has_and_keeps_it_when_told_it_is_not_changed(self):
+        with open(os.path.join(HERE, 'web', 'app.js')) as f:
+            app = f.read()
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        part = app[app.index('let stateMark = '):app.index('function conn() {')] + desk[desk.index('DK.early = '):desk.index('async function dkLoadM(')]
+        js = r"""
+const out = {}, asked = [];
+let S = null, loaded = null, lastOk = 0, drawn = 0, shows = [], reloads = 0, answers = [];
+const render = () => { drawn++; }, conn = () => {}, dkOn = () => true, dkShows = (s, now) => { shows.push(now); };
+const location = { hash: '#/desk', reload: () => { reloads++; } }, document = { hidden: false };
+const answer = (status, body, head = {}) => ({ status, ok: status >= 200 && status < 300, headers: { get: k => head[k] || null }, json: async () => JSON.parse(JSON.stringify(body)) });
+const fetch = async (path, opts) => { asked.push([path, (opts.headers || {})['If-None-Match'] || '']); const a = answers.shift(); if (a instanceof Error) throw a; return a; };
+const DK = { d: null, at: 0, busy: false, err: '', mark: '' };
+answers.push(answer(200, { cards: ['early'], shows: [], now: 5 }, { ETag: '"d1"' }));    // (asked for as the page starts)
+""" + part + r"""
+(async () => {
+  // ---- the deck's state
+  answers.push(answer(200, { version: '1', sessions: ['a'] }, { ETag: '"s1"' }));
+  await load(); out.first = [S.sessions, stateMark, drawn, lastOk > 0];
+  const was = S; lastOk = 0;
+  answers.push(answer(304, null, { ETag: '"s1"' }));
+  await load(); out.same = [S === was, drawn, lastOk > 0, asked[asked.length - 1]];       // (kept as it is, drawn all the same: what tells the time moves on)
+  answers.push(answer(200, { version: '1', sessions: ['a', 'b'] }, { ETag: '"s2"' }));
+  await load(); out.changed = [S.sessions, stateMark, asked[asked.length - 1]];
+  answers.push(new Error('down'));
+  await load(); out.down = [S.sessions, stateMark];                                      // (no answer: what it has stays, and so does its mark)
+  answers.push(answer(200, { version: '2', sessions: [] }, { ETag: '"s3"' }));
+  await load(); out.upgraded = reloads;                                                  // (the deck was upgraded: this page too)
+  answers.push(answer(401, null));
+  await load(); out.out = reloads;
+  // ---- the desk's data
+  asked.length = 0; drawn = 0;
+  await dkLoad(true); out.early = [DK.d.cards, DK.mark, asked.length, DK.early, drawn];   // (the answer asked for at the start is taken: nothing is asked twice)
+  answers.push(answer(304, null, { 'X-Apart': '9.5' }));
+  await dkLoad(true); out.deskSame = [DK.d.cards, DK.d.now, asked[0], shows[shows.length - 1], DK.err];  // (not changed: kept, and the deck's clock taken anew)
+  answers.push(answer(200, { cards: ['new'], shows: [], now: 12 }, { ETag: '"d2"' }));
+  await dkLoad(true); out.deskNew = [DK.d.cards, DK.mark, asked[1]];
+  answers.push(answer(503, null));
+  await dkLoad(true); out.deskBad = [DK.d.cards, DK.err];
+  answers.push(new Error('down'));
+  await dkLoad(true); out.deskDown = [DK.d.cards, DK.err, DK.busy];
+  console.log(JSON.stringify(out));
+})();
+"""
+        r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        out = json.loads(r.stdout)
+        self.assertEqual((out['first'], out['same'], out['changed'], out['down']), ([['a'], '"s1"', 1, True], [True, 2, True, ['/api/state', '"s1"']], [['a', 'b'], '"s2"', ['/api/state', '"s1"']], [['a', 'b'], '"s2"']))
+        self.assertEqual((out['upgraded'], out['out']), (1, 2))
+        self.assertEqual((out['early'], out['deskSame'], out['deskNew']), ([['early'], '"d1"', 0, None, 1], [['early'], 9.5, ['/api/desk', '"d1"'], 9.5, ''], [['new'], '"d2"', ['/api/desk', '"d1"']]))
+        self.assertEqual((out['deskBad'], out['deskDown']), ([['new'], 'x'], [['new'], 'down', False]))
+        # (only a page of the Bot's asks for the desk as it starts)
+        early = re.search(r"DK\.early = (/.+?/)\.test\(location\.hash\)", desk).group(1)
+        rule = re.compile(early[1:-1])
+        self.assertEqual([bool(rule.search(h)) for h in ('#/desk', '#/m/m-1', '#/review/week', '#/said', '#/', '', '#/k/s-1', '#/term/work', '#/tasks')], [True] * 4 + [False] * 5)
 
     def test_the_bot_s_bar_switches_between_light_and_dark_at_one_press(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
