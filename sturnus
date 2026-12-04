@@ -7368,8 +7368,7 @@ def ws_send(sock, op, data):
 def term_bridge(rfile, conn, loc, cols, rows):
     """The pseudo-terminal and the websocket, joined both ways; the browser sends keys as binary, its size as text."""
     before = clients_of(loc['session']) if loc['mux'] == 'zellij' and loc.get('pane') else None
-    env = {k: v for k, v in os.environ.items() if not k.startswith(('TMUX', 'ZELLIJ'))}
-    env.update(TERM='xterm-256color', COLORTERM='truecolor', STURNUS_TERM='1')
+    env = T.term_env(STURNUS_TERM='1')  # (and the deck's own socket folders: a deck tried on its own reaches only them)
     argv = term_argv(loc)
     pid, fd = pty.fork()
     if pid == 0:

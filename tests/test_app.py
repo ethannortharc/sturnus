@@ -9,6 +9,7 @@ import errno
 import http.server
 import importlib.machinery
 import importlib.util
+import glob
 import json
 import os
 import re
@@ -1734,6 +1735,104 @@ class ListenerMarked(unittest.TestCase):
         self.assertIn(b'sturnus-here', got)                                        # (the terminal was still there, and answered)
         self.assertEqual(limits, [S.TERM_WAIT])                                    # (it waits for keys for days, and still with a limit: the wait is poll's)
         self.assertEqual(errs, [])
+
+
+class ZellijMade(unittest.TestCase):
+    """What a group the deck makes is given. On 2026-12-03 the deck made `software` again after its Zellij crashed: made
+    from the deck's own environment (a background service: no TERM, COLORTERM or LANG), every program in it drew without
+    colours, and Zellij brought back the layout it had saved, nine tabs whose commands waited for Enter: empty."""
+
+    def setUp(self):
+        self.d = tempfile.mkdtemp(prefix='sturnus-zjmade-')
+        names = ('run', 'zj', 'zellij_sessions', 'zellij_marked', 'zellij_room', 'zellij_cache_roots', 'CACHE', 'default_lang')
+        was = {n: getattr(S.T, n) for n in names}
+        self.addCleanup(lambda: [setattr(S.T, n, v) for n, v in was.items()])
+        self.addCleanup(shutil.rmtree, self.d, True)
+        self.ran, self.up = [], set()
+
+        def run(argv, timeout=10, **kw):
+            self.ran.append((list(argv), kw.get('env')))
+            if argv[1:3] == ['attach', '--create-background']:
+                self.up.add(argv[3])
+            return subprocess.CompletedProcess(argv, 0, '', '')
+        S.T.run = run
+        S.T.zj = lambda session, *a, timeout=5: (self.ran.append((['zellij', '--session', session, *a], None)), subprocess.CompletedProcess(a, 0, '', ''))[1]
+        S.T.zellij_sessions = lambda ps=None: sorted(self.up)
+        S.T.zellij_marked = lambda session, marker: {'mux': 'zellij', 'session': session, 'pane': '7'}
+        S.T.zellij_room = lambda session, what='client': None
+        S.T.zellij_cache_roots = lambda: [f'{self.d}/zc']
+        S.T.CACHE = f'{self.d}/cache'
+        S.T.default_lang = lambda: 'xx_XX.UTF-8'
+
+    def saved(self, group):
+        d = f'{self.d}/zc/contract_version_1/session_info/{group}'
+        os.makedirs(d)
+        for f in ('session-layout.kdl', 'session-metadata.kdl'):
+            with open(f'{d}/{f}', 'w') as w:
+                w.write(f'{f} of {group}')
+        return d
+
+    def calls(self, *head):
+        return [(argv, env) for argv, env in self.ran if argv[1:1 + len(head)] == list(head)]
+
+    def test_a_terminal_s_environment_is_a_terminal_window_s(self):
+        here = {'ZELLIJ_SOCKET_DIR': '/x/zj', 'TMUX_TMPDIR': '/x/tm', 'ZELLIJ': '0', 'ZELLIJ_SESSION_NAME': 'here', 'ZELLIJ_PANE_ID': '3', 'TMUX': '/x/s,1,0', 'TMUX_PANE': '%1'}
+        with unittest.mock.patch.dict(os.environ, here):
+            for k in ('LANG', 'LC_ALL', 'TERM', 'COLORTERM'):
+                os.environ.pop(k, None)
+            e = S.T.term_env(STURNUS_TERM='1')
+            self.assertEqual({k: e.get(k) for k in ('TERM', 'COLORTERM', 'LANG', 'STURNUS_TERM', 'ZELLIJ_SOCKET_DIR', 'TMUX_TMPDIR')},
+                             {'TERM': 'xterm-256color', 'COLORTERM': 'truecolor', 'LANG': 'xx_XX.UTF-8', 'STURNUS_TERM': '1', 'ZELLIJ_SOCKET_DIR': '/x/zj', 'TMUX_TMPDIR': '/x/tm'})
+            self.assertEqual([k for k in S.T.HERE_ONLY if k in e], [])  # (where the deck itself runs is not where the new terminal is)
+            os.environ['LANG'] = 'zh_CN.UTF-8'
+            self.assertEqual(S.T.term_env()['LANG'], 'zh_CN.UTF-8')  # (a locale the deck has is kept)
+
+    def test_a_group_made_in_the_background_has_a_terminal_s_environment_and_starts_empty(self):
+        d = self.saved('grp')
+        ok, made, loc = S.T.ZellijTab().start('grp', 'tab', self.d, ['AMAIL_NAME=x'], ['claude'], 'mk1')
+        self.assertEqual((ok, loc['session']), (True, 'grp'), made)
+        order = [argv[1] for argv, _ in self.ran]
+        self.assertEqual(order[:2], ['delete-session', 'attach'])  # (what Zellij saved is forgotten before the group is made: not brought back)
+        self.assertEqual(self.calls('delete-session')[0][0], ['zellij', 'delete-session', 'grp'])  # (no --force: Zellij refuses one that runs)
+        env = self.calls('attach', '--create-background')[0][1]
+        self.assertEqual((env['TERM'], env['COLORTERM'], env['LANG']), ('xterm-256color', 'truecolor', 'xx_XX.UTF-8'))
+        kept = glob.glob(f'{self.d}/cache/zellij-saved/grp-*')
+        self.assertEqual(len(kept), 1)
+        with open(f'{kept[0]}/session-layout.kdl') as f:
+            self.assertEqual(f.read(), 'session-layout.kdl of grp')  # (copied first, and said where)
+        self.assertIn(kept[0], made)
+        with open(f'{self.d}/cache/layouts/mk1.kdl') as f:
+            layout = f.read()
+        self.assertIn('args "TERM=xterm-256color" "COLORTERM=truecolor" "AMAIL_NAME=x" "claude"', layout)  # (the agent is told what a pane is, whatever its session was made with)
+        self.assertTrue(os.path.isdir(d))
+
+    def test_nothing_saved_is_forgotten_when_there_is_none_when_it_runs_or_on_a_deck_to_try_things_on(self):
+        S.T.ZellijTab().start('fresh', 'tab', self.d, [], ['claude'], 'mk2')
+        self.assertEqual((len(self.calls('delete-session')), len(self.calls('attach', '--create-background'))), (0, 1))
+        self.saved('fresh')  # (it runs now: a new tab in it, nothing made, nothing forgotten)
+        S.T.ZellijTab().start('fresh', 'tab2', self.d, [], ['claude'], 'mk3')
+        self.assertEqual((len(self.calls('delete-session')), len(self.calls('attach', '--create-background'))), (0, 1))
+        self.saved('tried')
+        with unittest.mock.patch.dict(os.environ, {'STURNUS_DRY': '1'}):
+            S.T.ZellijTab().start('tried', 'tab', self.d, [], ['claude'], 'mk4')
+        self.assertEqual((len(self.calls('delete-session')), glob.glob(f'{self.d}/cache/zellij-saved/*')), (0, []))
+        S.T.run = lambda argv, timeout=10, **kw: (self.ran.append((list(argv), kw.get('env'))), subprocess.CompletedProcess(argv, 0, '', ''))[1]
+        S.T.CACHE = '/dev/null/cannot'  # (what cannot be copied is not forgotten)
+        self.saved('nocopy')
+        self.assertEqual(S.T.set_aside_saved('nocopy'), '')
+        self.assertEqual(len(self.calls('delete-session')), 0)
+
+    def test_a_new_tmux_server_has_a_terminal_s_environment(self):
+        tm, seen = S.T.TMUX, []
+        tm.tm = lambda sock, *a, timeout=5, env=None: (seen.append((a, env)), subprocess.CompletedProcess(a, 0, '%5\n', ''))[1]
+        tm.sessions = lambda: []
+        tm.place = lambda sock, pane: {'mux': 'tmux', 'session': 'tmux:g', 'pane': pane, 'sock': sock}
+        self.addCleanup(lambda: [tm.__dict__.pop(k, None) for k in ('tm', 'sessions', 'place')])
+        with unittest.mock.patch.dict(os.environ, {'TMUX_TMPDIR': f'{self.d}/tm'}):
+            ok, made, loc = tm.new('g', 'tab', self.d, ['AMAIL_NAME=x'], ['claude'])
+        a, env = seen[0]
+        self.assertEqual((ok, a[0], env['COLORTERM'], env['TERM']), (True, 'new-session', 'truecolor', 'xterm-256color'))
+        self.assertEqual(a[a.index('-e'):a.index('--')], ('-e', 'COLORTERM=truecolor', '-e', 'AMAIL_NAME=x'))  # (tmux gives its panes their TERM itself)
 
 
 class ZellijAsked(unittest.TestCase):

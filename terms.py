@@ -13,6 +13,7 @@ group, a tmux session of its own. A session outlasts its terminals (kept.py), so
 next terminal a session is given is opened the new way, and nothing is moved. Another way is one more class here.
 """
 import functools
+import glob
 import hashlib
 import json
 import os
@@ -40,6 +41,74 @@ def run(argv, timeout=10, **kw):
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, **kw)
     except (OSError, subprocess.TimeoutExpired) as e:
         return subprocess.CompletedProcess(argv, 1, '', str(e))
+
+
+# ---------- what a terminal gives the programs in it ----------
+
+HERE_ONLY = ('ZELLIJ', 'ZELLIJ_SESSION_NAME', 'ZELLIJ_PANE_ID', 'TMUX', 'TMUX_PANE')  # (where the deck itself runs, if in a terminal: not where a new one is)
+PANE_TERM = ['TERM=xterm-256color', 'COLORTERM=truecolor']  # (what a pane of Zellij is: an agent started in one is told so, whatever its session was made with)
+
+
+@functools.lru_cache(maxsize=1)
+def default_lang():
+    """The locale a terminal window gives its programs, for a deck that runs with none: on a Mac, the system's own."""
+    if sys.platform == 'darwin':
+        r = run(['defaults', 'read', '-g', 'AppleLocale'], timeout=5)
+        m = re.fullmatch(r'([a-z]{2})(?:[-_][A-Za-z]+)*?_([A-Z]{2})(?:@.*)?', (r.stdout or '').strip())
+        if m and os.path.isdir(f'/usr/share/locale/{m.group(1)}_{m.group(2)}.UTF-8'):
+            return f'{m.group(1)}_{m.group(2)}.UTF-8'
+        return 'en_US.UTF-8'
+    return 'C.UTF-8'
+
+
+def term_env(**more):
+    """The environment of a terminal, as a terminal window gives it. The deck runs as a background service, with no TERM,
+    COLORTERM or LANG; a Zellij session it made with that environment passed it on to every program in its panes, and they
+    all took the terminal for one without colours (2026-12-03: `software`, made again by the deck after a crash, where
+    Claude Code drew its words and its status line in no colour, while the sessions opened by hand in Ghostty were as
+    always). A session the deck makes, and the browser's terminal, are given this. The deck's own socket folders
+    (ZELLIJ_SOCKET_DIR, TMUX_TMPDIR) are kept: a terminal of a deck tried on its own folders reaches only them."""
+    env = {k: v for k, v in os.environ.items() if k not in HERE_ONLY}
+    env.update(TERM='xterm-256color', COLORTERM='truecolor')
+    if not (env.get('LC_ALL') or env.get('LANG')):
+        env['LANG'] = default_lang()
+    env.update(more)
+    return env
+
+
+def zellij_cache_roots():
+    """Where Zellij keeps what it saves of its sessions, to bring one back that ended: its cache folder."""
+    home = os.path.expanduser('~')
+    if sys.platform == 'darwin':
+        return [os.path.join(home, 'Library', 'Caches', 'org.Zellij-Contributors.Zellij')]
+    return [os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.join(home, '.cache'), 'zellij')]
+
+
+def zellij_saved(group):
+    """The folders where Zellij keeps a session of this name that ended (its layout, to bring it back with)."""
+    return sorted(d for root in zellij_cache_roots() for d in glob.glob(os.path.join(glob.escape(root), '*', 'session_info', glob.escape(group)))
+                  if os.path.isdir(d))
+
+
+def set_aside_saved(group):
+    """Before the deck makes a group in the background: a Zellij session of that name that ended (a crash, a restart of
+    the machine) is not brought back. `zellij attach --create-background` brings back its layout as last saved, every
+    tab's command held until Enter is pressed in it: tabs with nothing running, while the agents that ran there are
+    taken up by the deck in tabs of its own (2026-12-03: nine such tabs in `software`, each one empty in the browser's
+    terminal). What Zellij saved is copied into the deck's cache first, then Zellij is told to forget it (`delete-session`
+    with no --force: it refuses a session that runs). Returns where the copy is, or ''. A deck to try things on
+    (STURNUS_DRY) forgets nothing; nor is anything forgotten that could not be copied."""
+    found = [] if os.environ.get('STURNUS_DRY') else zellij_saved(group)
+    if not found:
+        return ''
+    dest = os.path.join(CACHE, 'zellij-saved', f'{group}-{time.strftime("%Y%m%d-%H%M%S")}')
+    try:
+        for i, d in enumerate(found):
+            shutil.copytree(d, dest if i == 0 else f'{dest}-{i}')
+    except OSError:
+        return ''
+    r = run(['zellij', 'delete-session', group], timeout=10, env=term_env())
+    return dest if r.returncode == 0 else ''
 
 
 # ---------- processes and Zellij ----------
@@ -91,8 +160,8 @@ class Tmux:
         self.socks, self.cache = set(), {}
 
     @staticmethod
-    def tm(sock, *args, timeout=5):
-        return run(['tmux', '-S', sock, *args], timeout=timeout)
+    def tm(sock, *args, timeout=5, env=None):
+        return run(['tmux', '-S', sock, *args], timeout=timeout, **({'env': env} if env else {}))
 
     def sockets(self):
         default = os.path.realpath(os.path.join(os.environ.get('TMUX_TMPDIR') or '/tmp', f'tmux-{os.getuid()}', 'default'))
@@ -155,13 +224,13 @@ class Tmux:
     def new(self, name, tab, cwd, env, argv):
         """A window running argv in session name (made when new); returns (ok, what was made or why not, its place)."""
         sock = next(iter(self.sockets()), None) or os.path.join(os.environ.get('TMUX_TMPDIR') or '/tmp', f'tmux-{os.getuid()}', 'default')
-        envs = [x for kv in env for x in ('-e', kv)]
+        envs = [x for kv in ['COLORTERM=truecolor'] + env for x in ('-e', kv)]  # (tmux gives its panes their TERM itself)
         have = any(k == f'tmux:{name}' for k, _ in self.sessions())
         # (no server yet, and since a restart no folder for its socket either: named outright, tmux does not make the
         # folder, says so, and still exits with 0)
         os.makedirs(os.path.dirname(sock), mode=0o700, exist_ok=True)
         r = self.tm(sock, *(['new-window', '-t', f'={name}:'] if have else ['new-session', '-d', '-s', name]), '-n', tab, '-c', cwd,
-                    '-P', '-F', '#{pane_id}', *envs, '--', *argv, timeout=10)
+                    '-P', '-F', '#{pane_id}', *envs, '--', *argv, timeout=10, env=None if have else term_env())  # (a new server: a terminal's environment, see term_env)
         self.cache.pop(sock, None)
         pane = r.stdout.strip()
         if r.returncode != 0 or not pane.startswith('%'):
@@ -617,7 +686,7 @@ class ZellijTab(Way):
             plugin location="zellij:tab-bar"
         }}
         pane command="env" name={kdl(tab)} cwd={kdl(cwd)} {{
-            args {" ".join(kdl(a) for a in env + argv)}
+            args {" ".join(kdl(a) for a in PANE_TERM + env + argv)}
         }}
         pane size=1 borderless=true {{
             plugin location="zellij:status-bar"
@@ -632,14 +701,16 @@ class ZellijTab(Way):
         made = ''
         if group not in zellij_sessions():
             raise_file_limit()
-            r = run(['zellij', 'attach', '--create-background', group, 'options', '--show-startup-tips', 'false'], timeout=10)
+            aside = set_aside_saved(group)
+            # (made with a terminal's environment: the panes' programs are given it, see term_env)
+            r = run(['zellij', 'attach', '--create-background', group, 'options', '--show-startup-tips', 'false'], timeout=10, env=term_env())
             for _ in range(20):
                 if group in zellij_sessions():
                     break
                 time.sleep(.25)
             else:
                 return False, tx(f'建不了组 {group}：{(r.stderr or r.stdout).strip()[:160]}', f'Could not create group {group}: {(r.stderr or r.stdout).strip()[:160]}'), None
-            made = tx(f'新建了组 {group}，', f'Created group {group}. ')
+            made = tx(f'新建了组 {group}，', f'Created group {group}. ') + (tx(f'它结束前的布局没有恢复，存在 {aside}，', f'its layout from before it ended was not brought back (kept in {aside}). ') if aside else '')
         else:
             with ROOM:
                 room = zellij_room(group, 'tab')
