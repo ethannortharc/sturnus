@@ -1368,6 +1368,27 @@ class BotLooksFirst(unittest.TestCase):
         self.assertNotIn('note', self.M.judge_read('{"kind": "idea", "note": "x"}', set(), {}))  # (a judging once has nothing to say to the person)
 
 
+BOT_STANDIN = r'''
+import json, os, subprocess, sys
+a = sys.argv[1:]
+cfg = json.loads(a[a.index('--mcp-config') + 1])['mcpServers']['sturnus']
+said = sys.stdin.read()
+if 'what did I say this week' not in said:  # (any other words: an agent that cannot be reached, so they are judged once as before)
+    sys.stderr.write('Not logged in'); sys.exit(1)
+p = subprocess.Popen([cfg['command'], *cfg['args']], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, **cfg['env']})
+def ask(i, method, params=None):
+    p.stdin.write(json.dumps({'jsonrpc': '2.0', 'id': i, 'method': method, 'params': params or {}}) + '\n'); p.stdin.flush()
+    return json.loads(p.stdout.readline())
+ask(0, 'initialize', {'protocolVersion': '2025-11-25'})
+names = [t['name'] for t in ask(1, 'tools/list')['result']['tools']]
+got = ask(2, 'tools/call', {'name': 'matters', 'arguments': {}})['result']
+p.stdin.close(); p.wait()
+note = 'tools: ' + ','.join(names) + ' | ' + got['content'][0]['text'].splitlines()[0][:40] + ' | err: ' + str(got['isError'])
+print(json.dumps({'type': 'assistant', 'message': {'content': [{'type': 'tool_use', 'name': 'mcp__sturnus__matters', 'input': {}}]}}))
+print(json.dumps({'type': 'result', 'subtype': 'success', 'result': json.dumps({'kind': 'show', 'card': 'said', 'why': 'w', 'note': note})}))
+'''
+
+
 class OverHttp(unittest.TestCase):
     """The real deck's gate: a paired phone's key reaches the app's calls, not the browsers' settings."""
 
@@ -1379,11 +1400,17 @@ class OverHttp(unittest.TestCase):
         cls.port = free_port()
         with open(f'{cls.dir}/conf/config.json', 'w') as f:
             json.dump({'port': cls.port, 'host': '127.0.0.1', 'tailnet': False, 'pane_titles': False,
-                       'models': {r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist', 'report', 'bot')},
+                       'models': {**{r: {'source': 'api', 'url': 'http://127.0.0.1:9/v1', 'model': 'none'} for r in ('summary', 'assist', 'report')}, 'bot': {'source': 'claude', 'model': 'haiku'}},
                        'review': {'on': False}}, f)
+        # (the bot's agent: a stand-in named `claude`, first on this deck's PATH, that speaks MCP as Claude Code does. It
+        # starts the server it is given, lists the tools, calls `matters`, and answers with what it saw: no model is asked)
+        os.makedirs(f'{cls.dir}/bin')
+        with open(f'{cls.dir}/bin/claude', 'w') as f:
+            f.write('#!' + sys.executable + BOT_STANDIN)
+        os.chmod(f'{cls.dir}/bin/claude', 0o755)
         cls.env = {**os.environ, 'STURNUS_CONF': f'{cls.dir}/conf/config.json', 'STURNUS_CACHE': f'{cls.dir}/cache',
                    'AMAIL_HOME': f'{cls.dir}/mail', 'STURNUS_TASKS': f'{cls.dir}/tasks.db', 'AMAIL_CLAUDE_SESSIONS': f'{cls.dir}/none',
-                   'STURNUS_DRY': '1',
+                   'STURNUS_DRY': '1', 'PATH': f'{cls.dir}/bin' + os.pathsep + os.environ['PATH'],
                    # (a home of its own: the deck reads the agents' records under ~ (.claude, .codex), and with the person's it
                    # learnt his sessions and walked their folders: ones the system guards, ~/Documents, made a request wait
                    # for his leave, and put the question on his screen)
@@ -1442,6 +1469,25 @@ class OverHttp(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError) as e:
                     urllib.request.urlopen(req, timeout=20)
                 self.assertEqual(e.exception.code, 403, (path, tok))
+
+    def test_the_bot_s_agent_is_given_the_deck_s_tools_through_the_deck_s_own_gate(self):
+        """The whole way, in the real deck: words at the line, the agent started with the MCP server of this job, that
+        server let in by the job's token from this machine, the tools answered, the judging acted on, what it looked at kept."""
+        me = f'http://127.0.0.1:{self.port}'
+        with open(f'{self.dir}/conf/access.json') as f:
+            token = json.load(f)['token']  # (this test deck's own)
+        with urllib.request.urlopen(urllib.request.Request(f'{me}/api/login', json.dumps({'token': token}).encode(), {'Content-Type': 'application/json', 'X-Deck': '1'}), timeout=10) as r:
+            sid = re.search(r'deck=([^;]+)', r.headers.get('Set-Cookie')).group(1)
+        req = urllib.request.Request(f'{me}/api/matter', json.dumps({'do': 'tell', 'text': 'what did I say this week'}).encode(), {'Content-Type': 'application/json', 'X-Deck': '1', 'Cookie': f'deck={sid}'})
+        with urllib.request.urlopen(req, timeout=60) as r:
+            j = json.load(r)
+        self.assertTrue(j['ok'], j)
+        self.assertEqual((j['kind'], j['card']), ('show', 'said'))
+        self.assertEqual(j['note'], 'tools: matters,matter,pages,sessions,search,remembered | id | name | folder | how it stands | las | err: False')
+        with urllib.request.urlopen(urllib.request.Request(f'{me}/api/desk', headers={'Cookie': f'deck={sid}'}), timeout=20) as r:
+            today = json.load(r)['today']
+        shown = next(w for w in today if w.get('show'))
+        self.assertEqual(shown['looked']['steps'], [{'tool': 'matters', 'arg': ''}])
 
     def test_a_connection_that_has_not_said_its_request_yet_is_kept(self):
         c = socket.create_connection(('127.0.0.1', self.port), timeout=10)
@@ -2109,6 +2155,24 @@ class ZellijMade(unittest.TestCase):
         a, env = seen[0]
         self.assertEqual((ok, a[0], env['COLORTERM'], env['TERM']), (True, 'new-session', 'truecolor', 'xterm-256color'))
         self.assertEqual(a[a.index('-e'):a.index('--')], ('-e', 'COLORTERM=truecolor', '-e', 'AMAIL_NAME=x'))  # (tmux gives its panes their TERM itself)
+
+
+class NoNameTwice(unittest.TestCase):
+    """Nothing a deck keeps (`self.x = …`) has the name of one of its methods: the value would stand in the method's way
+    on every deck that had set it. From 0.41.1 to 0.43.1 `self.shown`, the set of projects in view, stood in the way of
+    `Deck.shown`, and every card a model's reading called up failed with "'set' object is not callable" on a real deck,
+    while the tests, which bind the methods to a stand-in, passed (2026-12-04: 「在控制台打开新做的一壶千年的游戏」 opened nothing)."""
+
+    def test_no_attribute_of_a_class_has_the_name_of_one_of_its_methods(self):
+        import ast
+        for name in ('sturnus', 'amail', 'matters.py', 'teams.py', 'terms.py', 'kept.py', 'review.py', 'addons.py', 'agents.py'):
+            with open(os.path.join(HERE, name), encoding='utf-8') as f:
+                tree = ast.parse(f.read())
+            for cls in (n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)):
+                methods = {n.name for n in cls.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+                kept = {t.attr for n in ast.walk(cls) if isinstance(n, (ast.Assign, ast.AugAssign, ast.AnnAssign))
+                        for t in ast.walk(n) if isinstance(t, ast.Attribute) and isinstance(t.ctx, ast.Store) and isinstance(t.value, ast.Name) and t.value.id == 'self'}
+                self.assertEqual(methods & kept, set(), f'{name}: class {cls.name}')
 
 
 class LeftRunning(unittest.TestCase):

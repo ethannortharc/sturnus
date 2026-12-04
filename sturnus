@@ -3270,7 +3270,7 @@ class Projects:
                 busy = {s.get('project') for s in getattr(deck, 'all', [])}
                 for p in list(self.known.values()):
                     f = self.facts.get(p['key'])
-                    if not p['git'] or p['key'] not in getattr(deck, 'shown', busy) or (f and time.time() - f['at'] < (30 if p['key'] in busy else 600)):
+                    if not p['git'] or p['key'] not in getattr(deck, 'projects_shown', busy) or (f and time.time() - f['at'] < (30 if p['key'] in busy else 600)):
                         continue
                     self.facts[p['key']] = self.git_facts(p) or {'at': time.time(), 'works': [], 'none': True}
             except Exception as e:
@@ -3757,7 +3757,7 @@ class Deck:
             e['at'] = max([e['at']] + [x['at'] for x in f.get('works') or []])
             if e['workspace'] in wss:
                 wss[e['workspace']]['projects'].append(e['key'])
-        self.shown = set(projects)
+        self.projects_shown = set(projects)  # (not `shown`: that is the method that says what the page is to show, and a set by its name stood in its way from 0.41.1 to 0.43.1)
         for w in shown:
             w['projects'].sort(key=lambda k: (-projects[k]['live'], -projects[k]['at']))
             w['groups'] = sorted(w['groups'], key=lambda g: -w['groups'][g])
