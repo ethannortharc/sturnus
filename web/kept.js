@@ -115,6 +115,7 @@ window.parseRoute = function () {
   if (h === '/need') return { name: 'need' };
   if (h === '/all') return { name: 'all' };
   if (h === '/plans') return { name: 'plans' };
+  if (h === '/agents') return { name: 'agents' };
   if ((m = h.match(/^\/k\/([^/]+)(?:\/(chat|overview|report|term|msgs))?$/))) return kRoute(decodeURIComponent(m[1]), m[2]);
   if ((m = h.match(/^\/w\/([^/]+)(?:\/(sessions|dash|tasks|boards|folders|projects|works))?$/))) {
     const key = decodeURIComponent(m[1]);
@@ -187,9 +188,10 @@ function kDrawSide() {
   $('#ks').classList.toggle('strip', narrow);  // (not 'rail': that is the old frame's, and hidden here)
   let held = null;
   const drawn = draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, KV.sort === 'at' && kept.map(kAt), [...KV.open], [...KV.shut], KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k)[0], (kLive(k) || {}).unread || 0, k.unseen]), spaces.map(w => [w.id, w.name, w.places.length]),
-    need, bNew, bCalls, tNeed, qReady, rvNew, off, S.version, Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme], () => {
+    need, bNew, bCalls, tNeed, qReady, rvNew, off, S.version, Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme, (t => t && [t.k, t.kind, Math.round(t.pct)])(kAgentsTop())], () => {
     held = kSideHold(kSideList());
     const at = route.name, more = ['talk', 'reports', 'queue', 'plans'], plans = (S.plans || []).filter(x => x.live).length;
+    const agTop = kAgentsTop(), agSay = agTop ? tt(`Agent：账号、额度和费用（用得最多的是${acctName(agTop)} ${Math.round(agTop.pct)}%）`, `Agents: accounts, limits and cost (most used: ${acctName(agTop)}, ${Math.round(agTop.pct)}%)`) : tt('Agent：账号、额度和费用', 'Agents: accounts, limits and cost');
     const rvSay = rvNew ? tt('简报：有新写好的报告', 'Briefings: a new report') : tt('简报：日报、周报、月报、年报', 'Briefings: the day, the week, the month, the year');
     const here = at === 'space' ? route.key : at === 'session' ? ((kOf(route.kept) || {}).space || '~none') : '';
     const none = kept.filter(k => !kSpace(k.space) || kSpace(k.space).archived);
@@ -258,6 +260,7 @@ function kDrawSide() {
         <button class="ks-ib" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <button class="ks-ib" id="ksFold" title="${tt('收成一条图标栏（⌘B）', 'Fold to a strip of icons (⌘B)')}" aria-label="${tt('收起侧栏', 'Fold the sidebar')}">${KI.side}</button></div>
       <nav class="ks-nav">${chip('#/tasks', at === 'tasks', I.check, tt('任务', 'Tasks'), tNeed, true, tSay)}${chip('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls || bNew, bCalls > 0)}<a href="#/review" class="ks-chip${at === 'review' ? ' on' : ''}" title="${rvSay}"${LANG === 'zh' ? '' : ` aria-label="${rvSay}"`}>${LANG === 'zh' ? `<span>${tt('简报', 'Briefings')}</span>` : KI.back}${rvNew ? '<i class="ks-dot"></i>' : ''}</a>
+        <a class="ks-chip ic${at === 'agents' ? ' on' : ''}" id="ksAgents" href="#/agents" title="${esc(agSay)}" aria-label="${esc(agSay)}">${acctRing(agTop ? kAgents().flatMap(g => g.accts).sort((x, y) => Math.max(0, ...y.wins.map(w => w.pct)) - Math.max(0, ...x.wins.map(w => w.pct)))[0].wins : [])}</a>
         <button class="ks-chip ic${KV.places ? ' on' : ''}" data-kplaces aria-expanded="${KV.places || more.includes(at)}" title="${tt('消息、报告、排队、定时', 'Messages, reports, queue, by the clock')}" aria-label="${tt('更多：消息、报告、排队、定时', 'More: messages, reports, queue, by the clock')}">${KI.dots}</button>
         ${KV.places || more.includes(at) ? `<span class="ks-br"></span>${chip('#/talk', at === 'talk', I.mail, tt('消息', 'Messages'))}${chip('#/reports', at === 'reports', I.doc, tt('报告', 'Reports'))}${chip('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady, true)}${chip('#/plans', at === 'plans', KI.clock, tt('定时', 'By the clock'), plans)}` : ''}</nav>
       <div class="ks-h"><span>${tt('会话', 'Sessions')}</span>${keys.length ? `<button class="ks-ib" data-kshutall="${allShut ? 0 : 1}" data-keys="${esc(keys.join(' '))}" title="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}" aria-label="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}">${allShut ? KI.unshut : KI.shut}</button>` : ''}
@@ -482,6 +485,46 @@ function acctBody(k) {
     ${ver || a.latest ? `<div class="acct-ver"><div class="l"><span>${esc(FULL[a.kind] || a.kind)}</span><span class="mono">${esc(ver || a.latest)}</span></div>${ver && a.latest && verNewer(a.latest, ver) ? `<div class="up">${tt(`已装 ${a.latest}，重开会话后用上`, `${a.latest} is installed, and runs once the session is started again`)}</div>` : ''}</div>` : ''}
     ${wins.length && a.at ? `<div class="acct-src">${a.src === 'statusline' ? tt('额度来自 Claude Code 的状态栏', 'Limits as Claude Code’s status line was told') : tt('额度来自 Codex 的对话文件', 'Limits as Codex’s conversation files say')} · ${esc(agoT(a.at))}</div>` : ''}`;
 }
+// ---------- the agents on this machine: which are here, who each is signed in as, its plan, how much of it is used, what it cost ----------
+// (all of it as the deck read it from the agents' own files: S.agents, S.accounts; how many of its sessions run is counted here)
+function kAgents() {
+  const live = (S.sessions || []).filter(x => !['gone', 'ended'].includes(x.state) && !x.sub && !x.unknown);
+  return (S.agents || []).map(g => {
+    const mine = live.filter(x => x.kind === g.kind);
+    const accts = Object.entries(S.accounts || {}).filter(([, a]) => a && a.kind === g.kind).map(([key, a]) => ({ ...a, key, wins: acctWins(a), running: mine.filter(x => (x.acct || x.kind) === key).length }));
+    return { ...g, accts, running: mine.length, working: mine.filter(x => x.state === 'working').length };
+  });
+}
+// (the window used most of all, of any account: what a small mark of it shows)
+function kAgentsTop() { let top = null; for (const g of kAgents()) for (const a of g.accts) for (const w of a.wins) if (!top || w.pct > top.pct) top = { ...w, kind: g.kind }; return top; }
+const kAgentsSig = () => [kAgents().map(g => [g.kind, g.here, g.version, g.running, g.working, g.accts.map(a => [a.key, a.who, a.plan, a.signed, a.tap, a.at, a.running, a.cost && [a.cost.today, a.cost.week, a.cost.month], a.wins.map(w => [w.k, Math.round(w.pct), w.resets])])]), Math.floor(Date.now() / 60000), LANG];
+const usd = v => '$' + (Number(v) || 0).toFixed(2);
+function kAgentsHtml() {
+  const bar = w => `<span class="acct-bar"><i class="${acctLv(w.pct)}" style="width:${Math.max(0, Math.min(100, w.pct))}%"></i></span>`;
+  const runs = (n, w) => n ? tt(`${n} 条会话在跑${w ? `，${w} 条在干活` : ''}`, `${n} session${n > 1 ? 's' : ''} running${w ? `, ${w} at work` : ''}`) : tt('没有会话在跑', 'no session running');
+  const account = (g, a) => {
+    const none = g.kind !== 'claude' ? tt('还没有读到额度：这个账号的 Codex 回复一次后就有。', 'No limits read yet: they are there once Codex has answered on this account.')
+      : !a.signed ? tt('没有订阅额度可读：这里的 Claude Code 没有登录账号（用的是 API key 或别的入口）。', 'No plan limits to read: Claude Code is not signed in to an account here (it runs by an API key, or by another way in).')
+      : a.tap === 'on' ? tt('还没有读到额度：Claude Code 的状态栏刷新一次后就有。', 'No limits read yet: they are there once Claude Code’s status line has been drawn again.')
+      : tt('读不到额度：Claude Code 只把它交给状态栏。重新运行一次 sturnus install 就会接上。', 'The limits cannot be read: Claude Code gives them to its status line only. Run sturnus install again to have them noted.');
+    const cost = g.kind === 'claude'
+      ? (a.cost ? `<div class="ag-cost"><span>${a.signed ? tt('按 API 标价折算', 'At API list price') : tt('API 费用（按标价估算）', 'API cost (estimated at list price)')}</span><b>${tt('今天', 'today')} ${usd(a.cost.today)}</b><b>${tt('近 7 天', '7 days')} ${usd(a.cost.week)}</b><b>${tt('近 30 天', '30 days')} ${usd(a.cost.month)}</b></div>${a.signed ? `<p class="ag-note">${tt('订阅不按这个收费；这是同样的用量按 API 价格算下来的数，由 Claude Code 自己估算，从这一版装上起开始记。', 'A subscription is not billed this: it is what the same use would cost at API prices, as Claude Code itself estimates it, noted from the day this version was installed.')}</p>` : ''}`
+        : `<p class="ag-note">${tt('费用还没有记录：Claude Code 的状态栏刷新后开始记（从这一版装上起）。', 'No cost noted yet: it is noted once Claude Code’s status line is drawn again (from the day this version was installed).')}</p>`)
+      : `<p class="ag-note">${tt('Codex 自己不给出费用数字，这里只有额度用量。', 'Codex gives no figure of cost itself: only how much of its limits is used.')}</p>`;
+    return `<div class="ag-a"><div class="acct-who"><b title="${esc(a.name && a.who ? a.name + ' · ' + a.who : a.who || a.name)}">${esc(a.who || a.name || (a.signed ? tt('已登录', 'Signed in') : tt('没有登录账号', 'No account signed in')))}</b>${a.plan ? `<span class="acct-plan">${esc(a.plan)}</span>` : ''}</div>
+      <div class="acct-lims">${a.wins.length ? a.wins.map(w => `<div class="acct-lim"><div class="top"><span>${acctName(w)}</span><b class="${acctLv(w.pct)}">${Math.round(w.pct)}%</b></div>${bar(w)}<div class="when">${esc(acctWhen(w))}</div></div>`).join('') : `<p class="acct-none">${none}</p>`}</div>
+      ${cost}${a.wins.length && a.at ? `<div class="acct-src">${a.src === 'statusline' ? tt('额度来自 Claude Code 的状态栏', 'Limits as Claude Code’s status line was told') : tt('额度来自 Codex 的对话文件', 'Limits as Codex’s conversation files say')} · ${esc(agoT(a.at))}</div>` : ''}</div>`;
+  };
+  return kAgents().map(g => `<section class="ag${g.here ? '' : ' off'}"><header>${FULL[g.kind] ? mark(g.kind, '', 'xs') : '<i class="ag-dot"></i>'}<b>${esc(g.name)}</b>${g.version ? `<span class="mono">${esc(g.version)}</span>` : ''}<small>${g.here ? (FULL[g.kind] ? runs(g.running, g.working) : tt('装着', 'installed')) : tt('这台机器上没有装', 'not installed on this machine')}</small></header>
+    ${!g.here ? '' : g.accts.length ? g.accts.map(a => account(g, a)).join('')
+      : g.kind === 'pi' ? `<p class="ag-note">${tt('Sturnus 不跟踪它的会话；在 设置 → 助手和模型 里可以选它做摘要等模型的来源。它的账号和用量这里读不到。', 'Sturnus does not follow its sessions; it can be chosen as the source of a model in Settings → Assistant & models. Its account and use cannot be read here.')}</p>`
+      : `<p class="ag-note">${g.kind === 'cursor' ? tt('装着。它的账号和用量这里读不到。', 'Installed. Its account and use cannot be read here.') : tt('装着，还没有登录账号（或者读不到它的登录信息）。', 'Installed, with no account signed in (or its sign-in cannot be read).')}</p>`}</section>`).join('')
+    || `<p class="ag-note">${tt('还没有读到这台机器上的 agent。', 'The agents on this machine have not been read yet.')}</p>`;
+}
+function kBuildAgents() {
+  $('#view').innerHTML = `<div class="page narrow"><div class="h-title"><h2>Agent</h2></div><p class="pl-lead">${tt('这台机器上能用的 agent：各自登录的账号、订阅、额度用了多少、花了多少。都是从它们自己的文件里读的，Sturnus 不代它们登录。', 'The agents that can be used on this machine: the account each is signed in to, its plan, how much of its limits is used, what it has cost. All of it read from their own files; Sturnus signs in to none of them.')}</p><div class="ag-list" id="agList"></div></div>`;
+}
+function kDrawAgents() { draw('agents', kAgentsSig(), () => { $('#agList').innerHTML = kAgentsHtml(); }); }
 function acctChip(k) {  // (beside the model: a ring; the number too once a window is three quarters used)
   const a = kAcct(k);
   if (!a) return '';
@@ -1206,6 +1249,7 @@ window.build = function () {
   else if (r.name === 'space') kBuildSpace();
   else if (r.name === 'all') kBuildAll();
   else if (r.name === 'plans') kBuildPlans();
+  else if (r.name === 'agents') kBuildAgents();
   else if (r.name === 'review') kBuildReview();
   else OLD.build();
 };
@@ -1223,6 +1267,7 @@ window.render = function () {
   else if (r.name === 'space') kDrawSpace();
   else if (r.name === 'all') kDrawAll();
   else if (r.name === 'plans') kDrawPlans();
+  else if (r.name === 'agents') kDrawAgents();
   else if (r.name === 'review') kDrawReview();
   else return OLD.render();
   if (ASST.open) draw('asst-head', [S.models && S.models.assist && S.models.assist.label, S.voice && S.voice.on], () => drawAsst(true));

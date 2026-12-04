@@ -3042,6 +3042,53 @@ class Accounts(unittest.TestCase):
         self.assertNotIn('claude:zz', d.accounts_view(time.time() + 16))
 
 
+    def test_what_claude_code_cost_is_added_up_by_sign_in_and_the_agents_here_are_listed(self):
+        home, was, which = S.A.HOME, dict(S._costs), S.shutil.which
+        S.A.HOME = f'{self.d}/mail'
+        os.makedirs(f'{S.A.HOME}/costs')
+        S._costs.update(at=0.0, swept=0.0, got={})
+        try:
+            now = time.time()
+            day = lambda back: time.strftime('%Y-%m-%d', time.localtime(now - back * 86400))
+            def note(sid, conf, days, age=0):
+                f = f'{S.A.HOME}/costs/claude-{sid}.json'
+                with open(f, 'w') as o:
+                    json.dump({'at': now - age, 'config': conf, 'total': 1.0, 'days': days}, o)
+                os.utime(f, (now - age, now - age))
+                return f
+            note('sess-a', '', {day(0): 1.5, day(3): 2.0, day(20): 4.0, day(40): 9.0})
+            note('sess-b', '', {day(0): 0.25, 'junk': 'x', day(1): -3, day(2): True, day(4): 1e9})  # (what is no sum of money is passed over)
+            note('sess-c', '/x/other', {day(6): 7.0}, age=3600)
+            old = note('sess-old', '', {day(50): 99.0}, age=50 * 86400)
+            with open(f'{S.A.HOME}/costs/claude-bad.json', 'w') as o:
+                o.write('not json')
+            got = S.claude_costs(now)
+            self.assertEqual({k: (v['today'], v['week'], v['month']) for k, v in got.items()}, {'': (1.75, 3.75, 7.75), '/x/other': (0.0, 7.0, 7.0)})
+            self.assertEqual((abs(got['']['at'] - now) < 2, abs(got['/x/other']['at'] - (now - 3600)) < 2, os.path.exists(old)), (True, True, False))  # (a note not written to for 45 days is taken away)
+            note('sess-new', '', {day(0): 5.0})
+            self.assertIs(S.claude_costs(now + 5), got, 'not read again within 15 seconds')
+            self.assertEqual(S.claude_costs(now + 16)['']['today'], 6.75)
+            # ---- with the accounts: a sign-in has what its sessions cost; a Claude Code that runs by a key, with no sign-in to read, is there by what it cost
+            conf = self.conf('k', {'emailAddress': 'k@example.com', 'displayName': 'Kay', 'planDisplayName': 'Max'})
+            note('sess-k', conf, {day(0): 3.0})
+            S._costs['at'] = 0.0
+            d = type('D', (), {'accounts_view': S.Deck.accounts_view, 'agents_view': S.Deck.agents_view})()
+            d.accts, d.accts_at, d.latest, d.latest_at = {}, 0, {'claude': '2.1.330', 'pi': '0.9.2'}, time.time()
+            d.acct_confs = {'claude:kk': conf, 'claude:key': '/x/other', 'claude:none': f'{self.d}/nobody'}
+            v = d.accounts_view(time.time())
+            self.assertEqual((v['claude:kk']['signed'], v['claude:kk']['who'], v['claude:kk']['cost']['today'], v['claude:kk']['cost']['month']), (True, 'k@example.com', 3.0, 3.0))
+            self.assertEqual({k: v['claude:key'][k] for k in ('kind', 'signed', 'who', 'plan', 'limits')}, {'kind': 'claude', 'signed': False, 'who': '', 'plan': '', 'limits': []})
+            self.assertEqual((v['claude:key']['cost']['week'], 'claude:none' in v), (7.0, False))  # (no sign-in and nothing spent: no account to show)
+            # ---- the agents on this machine: those whose program is found, with the version each gives
+            S.shutil.which = lambda exe, **kw: f'/bin/{exe}' if exe in ('claude', 'pi') else None
+            self.assertEqual(d.agents_view(), [{'kind': 'claude', 'name': 'Claude Code', 'here': True, 'version': '2.1.330'}, {'kind': 'codex', 'name': 'Codex', 'here': False, 'version': ''},
+                                               {'kind': 'cursor', 'name': 'Cursor', 'here': False, 'version': ''}, {'kind': 'pi', 'name': 'pi', 'here': True, 'version': '0.9.2'}])
+        finally:
+            S.A.HOME, S.shutil.which = home, which
+            S._costs.clear()
+            S._costs.update(was)
+
+
 class Trial(unittest.TestCase):
     """A deck to try things on (STURNUS_DRY) ends no process: the sessions it shows may be the person's real ones (one
     given a copy of the real mailbox lists them), and a session at rest long enough is stopped with nobody asking."""
@@ -3246,7 +3293,7 @@ console.log(JSON.stringify(out));
         r = subprocess.run(['node', '-e', js], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-900:])
         out = json.loads(r.stdout)
-        self.assertEqual(out['three'], [['#/desk', 'Bot', True], ['#/review', '简报', False], ['#/said', '情报', False]])
+        self.assertEqual(out['three'], [['#/desk', '桌面', True], ['#/review', '简报', False], ['#/said', '情报', False]])
         self.assertEqual(out['inside'], [['#/k/s-1/chat', '会话', '1', '1'], '#/', '#/', '#/', '#/', '#/', '#/"&gt;&lt;img&gt;'.replace('&gt;', '>').replace('&lt;', '<') if False else '#/"><img>', '#/', '#/', '#/tasks', '#/w/w-1', '#/s/claude%3Aabc/term'])
         self.assertEqual((out['align'], out['crumb'], out['ans'], out['review']), (['情报'], [False, 'M-A · 看板'], '一句话的去向', [['简报'], False, False]))  # (a page that is none of the three says where it is)
         # (the third way in is what the deck knows, in four pages: what became of what was said, aligning, what is remembered, the back)
@@ -3502,6 +3549,9 @@ console.log(JSON.stringify(out));
         part = desk[desk.index('// ---------- the flock: starlings in flight behind the desk'):desk.index('// (while a step is looking through the record, a bird comes down')]
         js = r"""
 const out = {}, frames = [], heard = {};
+// (the flock draws its ways and its birds' places by chance: here chance is one fixed run of numbers, so that what is
+// asserted of it is the same every time. Another run of numbers: FLOCK_SEED in the environment)
+Math.random = (() => { let s = (Number(process.env.FLOCK_SEED) || 7) >>> 0; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296; })();
 let now = 1000, onDesk = true, still = false, kept = true;
 const performance = { now: () => now }, requestAnimationFrame = f => { frames.push(f); return frames.length; };
 const calls = { clear: 0, fill: 0, image: 0, stroke: 0, arc: 0, styles: new Set() };
@@ -3522,15 +3572,19 @@ dkFlockStart(); dkFlockStart();
 out.started = [frames.length, cv.hidden, top.hidden];                                    // (begun once, however often it is asked for)
 run(500);
 out.idle = [FL.P.length >= 240 && FL.P.length <= 700, cv.width, sane(), frames.length, calls.stroke > 0, calls.image, Math.round(FL.sky), !!FL.calm, [...calls.styles]];
-const idle = FL.P.length, cruise = speed();
+// (how fast it flies is taken over a whole sweep and its turn, not at one moment: a flock is slow where it turns and
+// fast between, at whatever pace)
+const mean = n => { let sum = 0; for (let i = 0; i < n; i++) { run(1); sum += speed(); } return sum / n; };
+const idle = FL.P.length, cruise = mean(1400);
 out.flying = cruise > .8;                                                                // (in flight, not hanging in the air)
 // (the more goes on, the more of them, and the faster)
-FL.energy = 6; run(900);
-out.busy = [FL.P.length > idle, speed() > cruise, sane()];
+FL.energy = 6; run(300);
+out.busy = [FL.P.length > idle, mean(1400) > cruise * 1.15, sane()];
 // (they stay about the desk: out past its edge to turn, and back)
 out.kept = FL.P.filter(o => o.x < -1500 || o.x > 3000 || o.y < -600 || o.y > 1500).length;
 // (the pointer moving through the sky: the flock swerves round it)
 FL.energy = 0; run(200);
+for (let i = 0; i < 6000 && !(FL.L[0].x > FL.w * .35 && FL.L[0].x < FL.w * .65 && Math.abs(FL.L[0].vx) > 1); i++) run(1);  // (in mid-sweep, the flock about its leader: not at a turn beyond the edge)
 const l = FL.L[0], close = () => FL.P.filter(o => (o.x - FL.px) ** 2 + (o.y - FL.py) ** 2 < 70 * 70).length;
 heard.mousemove({ clientX: l.x, clientY: l.y }); const before = close();
 for (let i = 0; i < 45; i++) { heard.mousemove({ clientX: FL.L[0].x, clientY: FL.L[0].y }); run(1); }
@@ -3664,6 +3718,65 @@ console.log(JSON.stringify(out));
         # (in the bar of every page of the frame, saying what a press will do, with the mark of what shows now)
         self.assertIn('data-dk-theme title="${dark ? tt(' + "'换成浅色', 'Switch to light') : tt('换成深色', 'Switch to dark')}" + '"', desk)
         self.assertIn("draw('dk-barr', [live, need, run, dark, LANG]", desk)
+
+    def test_the_agents_on_this_machine_with_their_accounts_limits_and_cost(self):
+        with open(os.path.join(HERE, 'web', 'kept.js')) as f:
+            kept = f.read()
+        with open(os.path.join(HERE, 'web', 'desk.js')) as f:
+            desk = f.read()
+        part = kept[kept.index('const acctLv = '):kept.index('const verNewer = ')] + kept[kept.index('// ---------- the agents on this machine'):kept.index('function acctChip(k) {')]
+        now = time.time()
+        # (as the deck gives them: S.agents from agents_view, S.accounts from accounts_view, a live session with the account it runs on)
+        agents = [{'kind': 'claude', 'name': 'Claude Code', 'here': True, 'version': '2.1.340'}, {'kind': 'codex', 'name': 'Codex', 'here': True, 'version': ''},
+                  {'kind': 'cursor', 'name': 'Cursor', 'here': False, 'version': ''}, {'kind': 'pi', 'name': 'pi', 'here': True, 'version': '0.9.2'}]
+        accounts = {'claude': {'kind': 'claude', 'signed': True, 'who': 'dev@example.invalid', 'name': 'A <b>Dev</b>', 'plan': 'Max 20x', 'at': now - 120, 'src': 'statusline', 'latest': '2.1.340', 'tap': 'on',
+                               'limits': [{'k': '5h', 'mins': 300, 'pct': 23.4, 'resets': now + 7800}, {'k': '7d', 'mins': 10080, 'pct': 81.6, 'resets': now + 250000}, {'k': '1d', 'mins': 1440, 'pct': 99, 'resets': now - 5}],
+                               'cost': {'today': 12.3, 'week': 80.1, 'month': 310.456, 'at': now - 60}},
+                    'claude:ab12': {'kind': 'claude', 'signed': False, 'who': '', 'name': '', 'plan': '', 'limits': [], 'at': 0, 'src': 'statusline', 'latest': '', 'tap': 'on', 'cost': {'today': 0.42, 'week': 3.1, 'month': 3.1, 'at': now}},
+                    'codex': {'kind': 'codex', 'signed': True, 'who': 'c@example.invalid', 'name': '', 'plan': 'Pro', 'limits': [{'k': '7d', 'mins': 10080, 'pct': 37, 'resets': now + 400000}], 'at': now - 30, 'src': 'file', 'latest': ''}}
+        ses = [session(id='claude:a1', kind='claude', acct='claude', state='working'), session(id='claude:a2', kind='claude', acct='claude:ab12', state='idle'), session(id='claude:a3', kind='claude', acct='claude', state='gone'),
+               session(id='codex:c1', kind='codex', acct='codex', state='working', loc=None), session(id='codex:c2', kind='codex', acct='codex', state='working', sub='helper', parent='x', loc=None),
+               session(id='codex-window:9', kind='codex', state='idle', unknown=True)]
+        js = r"""
+const IN = JSON.parse(require("fs").readFileSync(0, "utf8")), out = {};
+let LANG = 'zh', S = { agents: IN.agents, accounts: IN.accounts, sessions: IN.sessions }, drawn = {};
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const tt = (zh, en) => (LANG === 'en' ? en : zh), FULL = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }, mark = k => '<i class="mark ' + k + '"></i>', agoT = () => 'a while ago';
+const els = {}, $ = id => (els[id] = els[id] || { innerHTML: '' }), draw = (key, sig, fn) => { const k = JSON.stringify(sig); if (drawn[key] !== k) { drawn[key] = k; fn(); return true; } return false; };
+""" + part + r"""
+const a = kAgents();
+out.agents = a.map(g => [g.kind, g.here, g.running, g.working, g.accts.map(x => [x.key, x.running, x.wins.map(w => w.k)])]);
+out.top = (t => [t.k, t.kind, Math.round(t.pct)])(kAgentsTop());
+const html = kAgentsHtml();
+out.blocks = [(html.match(/<section class="ag"/g) || []).length, (html.match(/<section class="ag off"/g) || []).length, (html.match(/class="ag-a"/g) || []).length, (html.match(/class="acct-lim"/g) || []).length];
+out.says = ['2 条会话在跑，1 条在干活', '1 条会话在跑，1 条在干活', '这台机器上没有装', 'Max 20x', '今天 $12.30', '近 7 天 $80.10', '近 30 天 $310.46', '按 API 标价折算', '订阅不按这个收费', 'API 费用（按标价估算）', '今天 $0.42',
+            '没有登录账号', '没有订阅额度可读', 'Codex 自己不给出费用数字', 'Sturnus 不跟踪它的会话', '82%', '37%'].map(t => html.includes(t));
+out.safe = [html.includes('<b>Dev</b>'), html.includes('A &lt;b&gt;Dev&lt;/b&gt; · dev@example.invalid'), html.includes('99%')];
+kBuildAgents(); kDrawAgents(); out.page = [els['#view'].innerHTML.includes('id="agList"'), els['#agList'].innerHTML === html, kDrawAgents() === undefined && drawn.agents !== undefined];
+LANG = 'en';
+const en = kAgentsHtml(); out.en = ['2 sessions running, 1 at work', '1 session running, 1 at work', 'not installed on this machine', 'At API list price', 'today $12.30', 'No account signed in'].map(t => en.includes(t));
+S = { agents: [], accounts: {}, sessions: [] };
+out.none = [kAgents().length, kAgentsTop(), kAgentsHtml().includes('have not been read yet')];
+S = { agents: IN.agents, accounts: {}, sessions: [] };
+out.bare = [kAgentsTop(), kAgentsHtml().includes('no account signed in'), kAgentsHtml().includes('no session running')];
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run(['node', '-e', js], input=json.dumps({'agents': agents, 'accounts': accounts, 'sessions': ses}), capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-1500:])
+        out = json.loads(r.stdout)
+        # (a session is counted with the account it runs on; one that is gone, a sub-agent's thread and a window not yet a session are none. A window whose time has come is not shown)
+        self.assertEqual(out['agents'], [['claude', True, 2, 1, [['claude', 1, ['5h', '7d']], ['claude:ab12', 1, []]]], ['codex', True, 1, 1, [['codex', 1, ['7d']]]], ['cursor', False, 0, 0, []], ['pi', True, 0, 0, []]])
+        self.assertEqual((out['top'], out['blocks'], out['says'], out['safe']), (['7d', 'claude', 82], [3, 1, 3, 3], [True] * 17, [False, True, False]))
+        self.assertEqual((out['page'], out['en'], out['none'], out['bare']), ([True, True, True], [True] * 6, [0, None, True], [None, True, True]))
+        # (on the desk: a card of the same list, called up from the dock; on the sessions' side: a page of its own, and a ring among the places of the sidebar)
+        self.assertIn("return { title: 'Agent', n: here || '', href: '#/agents', sig: () => kAgentsSig(), html: () => `<div class=\"ag-list\">${kAgentsHtml()}</div>` };", desk)
+        self.assertIn("call('agents', 'Agent', (t => (t ? Math.round(t.pct) + '%' : ''))(kAgentsTop()))", desk)
+        self.assertRegex(desk, r'const DKS_KEY = /\^\(matters\|today\|bot\|you\|done\|clock\|terms\|agents\|')
+        self.assertIn("if (h === '/agents') return { name: 'agents' };", kept)
+        self.assertIn('id="ksAgents" href="#/agents"', kept)
+        # (the tab is the desk; what is asked and answered there is still the bot)
+        self.assertIn("return [['desk', '#/desk', tt('桌面', 'Desk'), ''],", desk)
+        self.assertIn("`<b>${reads ? 'Bot' : tt('先收着', 'Keep it')}</b>`", desk)
 
     def test_the_terminals_and_processes_card_lists_every_backend_with_its_sessions(self):
         """Where the sessions run: every Zellij and tmux group with what is in its panes, and the sessions in no
@@ -3934,7 +4047,7 @@ let n = 0; const dkGet = () => new Promise(done => waits.push(() => done({ id: '
                                                                  ['mem', '', ''], ['sessions', '', ''], ['nonsense', 'm-1', ''], ['board', '', ''], ['sync', '', ''], ['review', 'm-1', 'week'], ['sessions', 'm-1', '']]), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
         self.assertEqual(json.loads(r.stdout), [['#/m/m-1/board', '应用 <b> 的看板'], ['#/m/m%2F1%20%3F', '简报'], ['#/sync/m-1', '应用 <b> 的对齐'], ['#/review/week', '简报（周报）'], ['#/review/day', '简报'],
-                                                ['#/said', '说过的'], ['#/mem', '记住的'], ['#/', '会话'], ['#/desk', 'Bot'], ['#/board', '看板'], ['#/align', '对齐'], ['#/review/week', '简报（周报）'],
+                                                ['#/said', '说过的'], ['#/mem', '记住的'], ['#/', '会话'], ['#/desk', '桌面'], ['#/board', '看板'], ['#/align', '对齐'], ['#/review/week', '简报（周报）'],
                                                 ['#/m/m-1', '应用 <b> 的会话']])  # (an address of this page, whatever was named; names are text, escaped where they are shown. The session of a matter, called up earlier: the matter, where its sessions are)
         # (asked for now, it is the session's own page that opens: the one the deck named, else the matter)
         self.assertIn("const own = j.card === 'sessions' && j.matter, to = own ? (j.kept ? dkK(j.kept) : dkHref(j.matter)) : dkCardHref(j.card, j.matter, j.span), key = desk && !own ? dkCardKey(to) : '';", desk)

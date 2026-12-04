@@ -1169,6 +1169,43 @@ def codex_limits(now=None):
     return sorted(out, key=lambda w: w['mins']), at if out else 0
 
 
+AGENTS = (('claude', 'Claude Code', 'claude'), ('codex', 'Codex', 'codex'), ('cursor', 'Cursor', 'cursor-agent'), ('pi', 'pi', 'pi'))  # (the kind, what it is called, its program)
+_costs = {'at': 0.0, 'swept': 0.0, 'got': {}}
+
+
+def claude_costs(now=None):
+    """What Claude Code's sessions have cost, by sign-in: {its CLAUDE_CONFIG_DIR ('' the usual one): {today, week, month,
+    at}}, in US dollars. Each session's status line is told what the session has cost so far (counted by Claude Code
+    itself at list price: an estimate, and under a subscription what the same work would cost by the API); amail's
+    status line notes it by session and day (costs/claude-<session>.json), and here the days are added up: today, the
+    last seven days, the last thirty. Read anew every 15 seconds at most; notes not written to for 45 days are taken
+    away, once an hour at most."""
+    now = now or time.time()
+    if now - _costs['at'] < 15:
+        return _costs['got']
+    day = lambda back: time.strftime('%Y-%m-%d', time.localtime(now - back * 86400))
+    today, week, month = day(0), {day(i) for i in range(7)}, {day(i) for i in range(30)}
+    sweep, out = now - _costs['swept'] > 3600, {}
+    for f in glob.glob(os.path.join(A.HOME, 'costs', 'claude-*.json')):
+        with contextlib.suppress(OSError, ValueError, TypeError):
+            if sweep and now - os.path.getmtime(f) > 45 * 86400:
+                os.remove(f)
+                continue
+            d = A.get(f) or {}
+            days = d.get('days') if isinstance(d.get('days'), dict) else {}
+            o = out.setdefault(d.get('config') if isinstance(d.get('config'), str) else '', {'today': 0.0, 'week': 0.0, 'month': 0.0, 'at': 0.0})
+            for k, v in days.items():
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= v < 1e6:
+                    o['today'] += v if k == today else 0
+                    o['week'] += v if k in week else 0
+                    o['month'] += v if k in month else 0
+            o['at'] = max(o['at'], float(d.get('at') or 0))
+    if sweep:
+        _costs['swept'] = now
+    _costs['at'], _costs['got'] = now, {k: {'today': round(v['today'], 2), 'week': round(v['week'], 2), 'month': round(v['month'], 2), 'at': v['at']} for k, v in out.items()}
+    return _costs['got']
+
+
 def tool_version(name):
     """The version of an agent's program as installed here ('' when it is not, or does not say)."""
     exe = None if DRY else shutil.which(name)
@@ -3375,7 +3412,7 @@ class Deck:
             self.everyone = sessions
             self.state = {'sessions': [s for s in sessions if not s['hidden']], 'talk': self.talk.all(), 'groups': zs, 'locks': locks,
                           'tasks': task_rows, 'kept': kept, 'spaces': spaces, 'recover': self.recover_view(kept), 'plans': plans,
-                          'accounts': self.accounts_view(now),
+                          'accounts': self.accounts_view(now), 'agents': self.agents_view(),
                           'terminal': {'way': T.way(self.cfg).key, 'usable': [w.key for w in T.WAYS.values() if w.usable()],
                                        'rest_days': float(self.cfg.get('rest_days', DEFAULTS['rest_days']) or 0)},
                           'workspaces': workspaces, 'projects': projects, 'boards': boards,
@@ -4756,28 +4793,38 @@ class Deck:
         """The accounts the agents here are signed in to, as their own files say: {key: {kind, who, name, plan, limits:
         [{k, mins, pct, resets}], at: when the limits were said, src, latest: the agent's version as installed}}; a
         Claude Code sign-in also says how its status line stands (tap: on, off, none), since its limits are heard only
-        there. Read anew every 15 seconds at most; what is installed, every half hour, off this thread."""
+        there, and what its sessions have cost (cost: {today, week, month, at}, see claude_costs). A Claude Code that
+        runs by an API key has no sign-in to read: it is here once it has cost something (signed: False). Read anew
+        every 15 seconds at most; what is installed, every half hour, off this thread."""
         if now - self.accts_at < 15:
             return self.accts
         self.accts_at = now
         if now - self.latest_at > 1800:
             self.latest_at = now
-            threading.Thread(target=lambda: self.latest.update({k: tool_version(k) for k in ('claude', 'codex')}), daemon=True).start()
+            threading.Thread(target=lambda: self.latest.update({k: tool_version(exe) for k, _, exe in AGENTS}), daemon=True).start()
         out = {}
+        costs = {}
+        with contextlib.suppress(Exception):
+            costs = claude_costs(now)
         for key, conf in {'claude': CLAUDE_CONF, **self.acct_confs}.items():
             with contextlib.suppress(Exception):  # (a file of theirs not as expected: that account is not shown)
-                a = claude_account(conf)
-                if a:
+                a, cost = claude_account(conf), costs.get(conf or '')
+                if a or cost:
                     wins, at = claude_limits(conf, now)
-                    out[key] = {**a, 'kind': 'claude', 'limits': wins, 'at': at, 'src': 'statusline', 'latest': self.latest.get('claude') or '',
-                                'tap': A.statusline_of(A.get(os.path.join(conf or os.path.expanduser('~/.claude'), 'settings.json')) or {})}
+                    out[key] = {**(a or {'who': '', 'name': '', 'plan': ''}), 'kind': 'claude', 'signed': bool(a), 'limits': wins, 'at': at, 'src': 'statusline', 'latest': self.latest.get('claude') or '',
+                                'tap': A.statusline_of(A.get(os.path.join(conf or os.path.expanduser('~/.claude'), 'settings.json')) or {}), 'cost': cost or None}
         with contextlib.suppress(Exception):
             a = codex_account()
             if a:
                 wins, at = codex_limits(now)
-                out['codex'] = {**a, 'kind': 'codex', 'limits': wins, 'at': at, 'src': 'file', 'latest': self.latest.get('codex') or ''}
+                out['codex'] = {**a, 'kind': 'codex', 'signed': True, 'limits': wins, 'at': at, 'src': 'file', 'latest': self.latest.get('codex') or ''}
         self.accts = out
         return out
+
+    def agents_view(self):
+        """The agents this deck can follow, and whether each is on this machine: [{kind, name, here, version}]. Its
+        program found on the PATH is "here"; its version is what the program itself says (asked every half hour)."""
+        return [{'kind': k, 'name': n, 'here': bool(shutil.which(exe)), 'version': self.latest.get(k) or ''} for k, n, exe in AGENTS]
 
     def meta_of(self, k, l, now):
         """The model a session runs on, with its effort and speed: read from the end of its conversation file when that

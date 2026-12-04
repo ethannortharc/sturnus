@@ -73,10 +73,10 @@ def statusline(argv):
         got = d.get('rate_limits') if isinstance(d.get('rate_limits'), dict) else {}
         got = {k: {'used_percentage': float(w['used_percentage']), 'resets_at': float(w.get('resets_at') or 0)} for k, w in got.items()
                if k in ('five_hour', 'seven_day') and isinstance(w, dict) and isinstance(w.get('used_percentage'), (int, float))}
+        conf, now = os.environ.get('CLAUDE_CONFIG_DIR') or '', time.time()
+        home = os.environ.get('AMAIL_HOME') or f'/tmp/amail-{os.getuid()}'
         if got:
             import hashlib
-            conf, now = os.environ.get('CLAUDE_CONFIG_DIR') or '', time.time()
-            home = os.environ.get('AMAIL_HOME') or f'/tmp/amail-{os.getuid()}'
             f = os.path.join(home, 'limits', f'claude-{hashlib.sha1(conf.encode()).hexdigest()[:10] if conf else "default"}.json')
             try:
                 with open(f) as o:
@@ -110,6 +110,31 @@ def statusline(argv):
                 tmp = f'{f}.{os.getpid()}.tmp'
                 with open(tmp, 'w') as o:
                     json.dump({'at': now, 'config': conf, 'version': d.get('version') if isinstance(d.get('version'), str) else '', 'windows': win}, o)
+                os.replace(tmp, f)
+        # (what this session has cost so far, as Claude Code itself counts it at list price: an estimate, and for a
+        # subscription what the same work would cost by the API. Noted by session and by day, so that what a sign-in
+        # spends in a day can be told: costs/claude-<session>.json. Written only when the figure has moved by a cent;
+        # a figure that went down began anew (/clear, a conversation gone on with), and all of it is new)
+        cost, sid = d.get('cost') if isinstance(d.get('cost'), dict) else {}, d.get('session_id')
+        total = cost.get('total_cost_usd')
+        if (isinstance(sid, str) and 6 <= len(sid) <= 80 and sid.replace('-', '').replace('_', '').isalnum()
+                and isinstance(total, (int, float)) and not isinstance(total, bool) and 0 <= total < 1e6):
+            f = os.path.join(home, 'costs', f'claude-{sid}.json')
+            try:
+                with open(f) as o:
+                    old = json.load(o)
+            except (OSError, ValueError):
+                old = {}
+            old = old if isinstance(old, dict) else {}
+            was = old.get('total') if isinstance(old.get('total'), (int, float)) and not isinstance(old.get('total'), bool) else None
+            if was is None or abs(total - was) >= 0.01:
+                day = time.strftime('%Y-%m-%d', time.localtime(now))
+                days = {k: float(v) for k, v in (old.get('days') if isinstance(old.get('days'), dict) else {}).items() if isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool)}
+                days[day] = round(days.get(day, 0.0) + (total - was if was is not None and total >= was else total), 4)
+                os.makedirs(os.path.dirname(f), exist_ok=True)
+                tmp = f'{f}.{os.getpid()}.tmp'
+                with open(tmp, 'w') as o:
+                    json.dump({'at': now, 'config': conf, 'total': float(total), 'days': dict(sorted(days.items())[-40:])}, o)
                 os.replace(tmp, f)
     except Exception:
         pass
@@ -1926,6 +1951,22 @@ def selftest():
         assert r.stdout == 'still\n' and r.returncode == 0
         r = subprocess.run([sys.executable, ME, 'statusline'], input=pay, capture_output=True, text=True, env={**env, 'CLAUDE_CONFIG_DIR': '/x/other'})
         assert r.stdout.strip() == 'Fable 5.2 · 5h 24% · 7d 41%' and len(os.listdir(os.path.join(HOME, 'limits'))) == 2, r  # (alone: a status line of its own; another sign-in, another file)
+        # (what a session has cost, as Claude Code counts it: noted by session and by day, whether or not limits are heard of)
+        tap = lambda sid, usd, **more: subprocess.run([sys.executable, ME, 'statusline', 'echo mine'], capture_output=True, text=True, env=env,
+                                                      input=json.dumps({'session_id': sid, 'cost': {'total_cost_usd': usd}, **more})).stdout
+        cost_of = lambda sid: get(os.path.join(HOME, 'costs', f'claude-{sid}.json'))
+        today = time.strftime('%Y-%m-%d')
+        assert tap('sess-cost-0001', 1.25) == 'mine\n' and (cost_of('sess-cost-0001')['total'], cost_of('sess-cost-0001')['days']) == (1.25, {today: 1.25})
+        first = cost_of('sess-cost-0001')['at']
+        tap('sess-cost-0001', 1.254)                                             # (moved by less than a cent: not written again)
+        assert cost_of('sess-cost-0001')['at'] == first
+        tap('sess-cost-0001', 2.0)
+        assert cost_of('sess-cost-0001')['days'] == {today: 2.0}
+        tap('sess-cost-0001', 0.5)                                               # (begun anew: all of it is new spending)
+        assert (cost_of('sess-cost-0001')['total'], cost_of('sess-cost-0001')['days']) == (0.5, {today: 2.5})
+        for sid, usd in (('../../x', 1.0), ('ok-session-2', 'much'), ('ok-session-2', True), ('ok-session-2', -1), ('short', 1.0), (7, 1.0)):
+            assert tap(sid, usd) == 'mine\n'                                    # (the status line runs whatever it is handed)
+        assert os.listdir(os.path.join(HOME, 'costs')) == ['claude-sess-cost-0001.json'], os.listdir(os.path.join(HOME, 'costs'))
         repo = tempfile.mkdtemp(prefix='amail-r')
         subprocess.run(['git', 'init', '-q', repo], check=True)
         lock('lead', repo, 'main', 'releasing')

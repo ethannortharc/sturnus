@@ -452,6 +452,26 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 .acct-lim .top b.bad { color: var(--bad); }
 .acct-lim .when { margin-top: 5px; font-size: 11.5px; color: var(--muted); }
 .acct-none { margin: 0; font-size: 12px; line-height: 1.55; color: var(--muted); }
+/* (the agents on this machine, one block each: its mark, name and version, how many of its sessions run; under it each
+   account with its plan, its limits and what it cost. The same on the sessions' side and in a card of the desk) */
+.ag-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-items: start; }
+.ag { min-width: 0; padding: 14px 16px 12px; border-radius: 14px; border: 1px solid var(--hair); background: var(--panel); }
+.ag.off { background: none; border-style: dashed; color: var(--muted); }
+.ag > header { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; min-width: 0; }
+.ag > header .mark.xs { flex: none; width: 18px; height: 18px; border-radius: 5px; }
+.ag > header b { flex: 0 1 auto; min-width: 0; font-weight: 650; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ag > header .mono { flex: none; font-size: 11.5px; color: var(--muted); }
+.ag > header small { flex: 1 1 auto; text-align: right; font-size: 11.5px; color: var(--muted); white-space: nowrap; }  /* (beside the name where there is room, else on a line of its own) */
+.ag-dot { flex: none; width: 18px; height: 18px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 12%, transparent); }
+.ag-a { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--hair-2); }
+.ag-a .acct-lims { margin: 10px 0; padding: 10px 0; }
+.ag-a .acct-src { margin-top: 8px; font-size: 11.5px; color: var(--muted); }
+.ag-cost { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 12.5px; }
+.ag-cost span { flex: 1 1 100%; font-size: 11.5px; color: var(--muted); }
+.ag-cost b { font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ag-note { margin: 8px 0 0; font-size: 11.5px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
+.ag > .ag-note:first-of-type { margin-top: 10px; }
+#ksAgents { text-decoration: none; }
 .acct-ver .l { display: flex; align-items: baseline; gap: 8px; }
 .acct-ver .l span:first-child { font-weight: 550; }
 .acct-ver .l .mono { margin-left: auto; font: 500 11.5px var(--font-mono); }

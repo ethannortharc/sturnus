@@ -781,7 +781,8 @@ const PHONE = matchMedia('(max-width: 640px)');
 const phone = () => PHONE.matches;
 let phoneFull = null;  // (the session whose real terminal the phone took over; otherwise its terminal tab only looks)
 function applyPhone() { document.documentElement.classList.toggle('phone', phone()); }
-PHONE.addEventListener('change', () => { applyPhone(); closeTerm(); phoneFull = null; for (const k in sig) delete sig[k]; build(); render(); });
+// (the address is read anew: a page the wide window has and the phone has not, or the other way, is not drawn from what the other made of it)
+PHONE.addEventListener('change', () => { applyPhone(); closeTerm(); phoneFull = null; for (const k in sig) delete sig[k]; route = parseRoute(); build(); render(); });
 // what the phone interface says waits on the person: a prompt's own answers come from there, the same ones Columba offers
 const PI = { at: 0, items: [], busy: false, answered: {} };  // (answered: session id → when, until the deck has seen the answer)
 function phoneInbox() {
@@ -962,7 +963,7 @@ function openMenu(s) {
       ${s.loc ? row('data-pm="jump"', I.jump, tt('在本机终端里切过去', 'Switch to it in my terminal')) : ''}
       ${s.loc ? row('data-pm="full"', I.term, t('接管终端（电脑上的布局会缩小）')) : ''}`
     : `<div class="pm-top"><button class="btn" type="button" data-pm="search">${t('搜索')}</button><button class="btn primary" type="button" data-pm="new">${I.plus}${t('新建会话')}</button></div>
-      ${row('href="#/desk"', I.spark || I.grid, 'Bot')}${row('href="#/"', I.grid, t('总览'))}${row('href="#/tasks"', I.list, t('任务'))}${row('href="#/boards"', I.chat, t('讨论'))}${row('href="#/review"', KI.back, tt('简报', 'Briefings'))}${row('href="#/talk"', I.mail, t('消息'))}${row('href="#/reports"', I.doc, t('报告'))}${row('href="#/queue"', I.plus, t('排队'), (S.queue || []).filter(i => i.status === 'ready').length)}
+      ${row('href="#/desk"', I.spark || I.grid, tt('桌面', 'Desk'))}${row('href="#/"', I.grid, t('总览'))}${row('href="#/tasks"', I.list, t('任务'))}${row('href="#/boards"', I.chat, t('讨论'))}${row('href="#/review"', KI.back, tt('简报', 'Briefings'))}${row('href="#/talk"', I.mail, t('消息'))}${row('href="#/reports"', I.doc, t('报告'))}${row('href="#/queue"', I.plus, t('排队'), (S.queue || []).filter(i => i.status === 'ready').length)}
       <div class="pm-h">${t('工作区')}</div>${railWs().map(w => row(`href="#/w/${encodeURIComponent(w.key)}"`, `<span class="wsdot" style="--t:${wsColor(w)}">${esc(w.name.slice(0, 1).toUpperCase())}</span>`, w.name, wsNeed(w))).join('')}${row('href="#/workspaces"', '', t('所有工作区'))}
       <div class="pm-h"></div>${row('data-pm="asst"', I.spark, t('助手'))}${row('data-pm="settings"', $('#settingsBtn').innerHTML, t('设置'))}
       <div class="pm-seg">${['auto', 'light', 'dark'].map(x => `<button type="button" data-pm-theme="${x}" class="${th === x ? 'on' : ''}">${t({ auto: '跟随系统', light: '浅色', dark: '深色' }[x])}</button>`).join('')}</div>
