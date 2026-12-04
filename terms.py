@@ -250,18 +250,45 @@ def cwd_of(pid):
     return A.proc_cwd(pid)
 
 
+# (words after which a `zellij` process is a command, not a terminal: it does its thing and is gone)
+ZJ_COMMANDS = {'action', 'pipe', 'run', 'edit', 'plugin', 'kill-session', 'k', 'delete-session', 'd', 'kill-all-sessions', 'ka',
+               'delete-all-sessions', 'da', 'list-sessions', 'ls', 'list-aliases', 'la', 'setup', 'web', 'watch', 'subscribe',
+               'convert-config', 'convert-layout', 'convert-theme', '-h', '--help', '-V', '--version'}
+
+
+def client_session(a):
+    """The Zellij session a `zellij` process (its words, A) is a terminal attached to, or None: `zellij a|attach [-c|-f]
+    NAME`, and `zellij -s|--session NAME` (the session made from a terminal, which stays attached to it: how the person
+    opens one in Ghostty). Not `attach --create-background` (made with nobody attached) nor `--session NAME action ...`
+    and the like (a command)."""
+    if len(a) < 3:
+        return None
+    if a[1] in ('a', 'attach'):
+        rest = a[2:]
+        i = next((k for k, x in enumerate(rest) if not x.startswith('-')), None)
+        if i is None or {'-b', '--create-background'} & set(rest):
+            return None
+        name, others = rest[i], rest[:i] + rest[i + 1:]
+    else:
+        i = next((k for k in range(1, len(a) - 1) if a[k] in ('-s', '--session')), None)
+        if i is None:
+            return None
+        name, others = a[i + 1], a[1:i] + a[i + 2:]
+    return None if set(others) & ZJ_COMMANDS else name  # (a session may be called "web": only the other words say what it is)
+
+
 def zellij_clients(ps):
-    """The terminals attached to a Zellij session ('zellij a NAME' / 'zellij attach NAME'), newest first."""
+    """The terminals attached to a Zellij session (see client_session; not the browser's, which the deck runs itself), newest first."""
     out = []
     for p in ps:
-        a = p['args']
-        if p['comm'] == 'zellij' and len(a) >= 3 and a[1] in ('a', 'attach') and not a[2].startswith('-') and not environ(p['pid']).get('STURNUS_TERM'):
+        name = client_session(p['args']) if p['comm'] == 'zellij' else None
+        if name and not environ(p['pid']).get('STURNUS_TERM'):
             via = 'local'
-            for pid, name in A.ancestors(p['pid']):
-                if name in ('sshd', 'sshd-session'):
+            for pid, pname in A.ancestors(p['pid']):
+                if pname in ('sshd', 'sshd-session'):
                     via = 'ssh'
                     break
-            out.append({'pid': p['pid'], 'session': a[2], 'via': via, 'start': p['start']})
+            out.append({'pid': p['pid'], 'session': name, 'via': via, 'start': p['start']})
     return sorted(out, key=lambda c: -c['start'])
 
 

@@ -1875,6 +1875,24 @@ class ZellijTyped(unittest.TestCase):
         S.T.plugin = lambda session, text, client=None: subprocess.CompletedProcess([], 1, '', '')
         self.assertEqual((S.T.type_in(self.loc, 'hi', False, attached=False), S.T.type_in(self.loc, 'hi', False, attached=True)), ((False, 'detached'), (False, 'grant')))
 
+    def test_a_terminal_opened_as_the_person_opens_one_counts_as_attached(self):
+        said = {('zellij', 'a', 'g'): 'g', ('zellij', 'attach', 'g'): 'g', ('zellij', 'attach', '-c', 'g'): 'g', ('zellij', 'a', 'g', 'options', '--x', 'y'): 'g',
+                ('zellij', '-s', 'software'): 'software', ('zellij', '--session', 'g', '-l', 'compact'): 'g', ('zellij', '-l', 'x', '-s', 'g'): 'g',
+                ('zellij', '-s', 'web'): 'web', ('zellij', 'attach', 'ls'): 'ls',                      # (a session may be named like a command)
+                ('zellij', 'attach', '--create-background', 'g'): None, ('zellij', 'attach', '-b', 'g'): None,   # (made with nobody attached)
+                ('zellij', '--session', 'g', 'action', 'write-chars', 'x'): None, ('zellij', '-s', 'g', 'kill-session'): None,  # (commands: done and gone)
+                ('zellij', 'pipe', '-s', 'g'): None, ('zellij',): None, ('zellij', 'ls'): None, ('zellij', 'attach'): None}
+        self.assertEqual({k: S.T.client_session(list(k)) for k in said}, said)
+        envs = {11: {}, 12: {'STURNUS_TERM': '1'}}
+        was = S.T.environ, S.T.A
+        S.T.environ = lambda pid: envs.get(pid, {})
+        S.T.A = types.SimpleNamespace(ancestors=lambda pid: [])
+        self.addCleanup(lambda: (setattr(S.T, 'environ', was[0]), setattr(S.T, 'A', was[1])))
+        ps = [{'pid': 11, 'comm': 'zellij', 'args': ['zellij', '-s', 'software'], 'start': 5},
+              {'pid': 12, 'comm': 'zellij', 'args': ['zellij', 'attach', 'software'], 'start': 6},     # (the browser's, which the deck runs itself)
+              {'pid': 13, 'comm': 'zellij', 'args': ['zellij', '--session', 'software', 'action', 'list-panes'], 'start': 7}]
+        self.assertEqual([(c['pid'], c['session'], c['via']) for c in S.T.zellij_clients(ps)], [(11, 'software', 'local')])
+
     def test_a_failed_action_is_not_said_to_have_gone(self):
         S.T.zj = lambda session, *a, timeout=5: subprocess.CompletedProcess(a, 1, '', 'There is no active session!')
         self.assertEqual(S.T.type_in(self.loc, 'hi', True), (False, 'failed'))

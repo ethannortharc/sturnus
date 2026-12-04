@@ -3521,12 +3521,13 @@ class Deck:
                 'cwd': cwd, 'loc': loc, 'unknown': True, 'transcript': transcript, 'session': session, 'said': said}
 
     def retitle(self, sessions, zs):
-        """Each agent's pane carries its name and what it is doing. Zellij runs a plugin only in a session a terminal is
-        attached to; a pane two sessions share (one suspended under the other) shows the livelier one."""
+        """Each agent's pane carries its name and what it is doing, whether or not a terminal is attached to its session
+        (Zellij's rename-pane by the pane's id needs none: T.rename_pane); a pane two sessions share (one suspended under
+        the other) shows the livelier one."""
         best = {}
         for s in sessions:
             loc = s.get('loc')
-            if not loc or s['state'] in ('gone', 'ended') or s.get('unknown') or (loc['mux'] == 'zellij' and not (zs.get(loc['session']) or {}).get('clients')):
+            if not loc or s['state'] in ('gone', 'ended') or s.get('unknown'):
                 continue
             key = f'{loc["session"]}:{loc["pane"]}'
             rank = (ORDER_RANK.get(s['state'], 9), s['stale'], -(s['at'] or 0))
