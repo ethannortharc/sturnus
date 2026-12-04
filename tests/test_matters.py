@@ -1203,6 +1203,42 @@ class Secretary(unittest.TestCase):
         self.assertEqual((m.judge_read('{' * 30000, ids)['kind'], m._json('{"a": "a brace } in words", "b": {"c": 1}} and more')), ('idea', {'a': 'a brace } in words', 'b': {'c': 1}}))
         self.assertLess(time.time() - t, 2)  # (a reply that is nothing but braces costs no time)
 
+    def test_the_session_of_a_matter_is_asked_for_by_the_matters_name_or_by_a_page_it_built(self):
+        """He asked the bot whether the session of what one matter had built was still there, to go on in it. The
+        sessions' card was no matter's: the list came up at the session last looked at, another matter's, and what he
+        said next went to that one."""
+        h = self.h
+        h.m.index()
+        app, lib = h.mid('app'), h.m.add('Library')
+        h.m.product_set(app, 'http://127.0.0.1:8790/', '控制台')
+        h.m.product_set(app, 'http://127.0.0.1:22090/', 'flexproxy')
+        h.m.product_set(lib, 'http://127.0.0.1:8791/', 'reader')
+        named = lambda t, **k: h.m.card_named(t, **k)
+        # (by the matter's own name, and by the name of a page it alone has: its session, with no model asked)
+        self.assertEqual([named(t) for t in ('app 的会话', '打开 app 的会话', 'app sessions', '打开 flexproxy 的会话', 'flexproxy 的会话', 'the sessions of flexproxy', 'reader 的会话')],
+                         [('sessions', app, 'day')] * 6 + [('sessions', lib, 'day')])
+        self.assertEqual([named(t) for t in ('会话', '打开会话', 'sessions')], [('sessions', '', 'day')] * 3)        # (no matter named: the sessions, as before)
+        self.assertEqual((named('打开会话', own=app, verb=True), named('会话', own=app, verb=True)), (('sessions', app, 'day'), None))  # (said to a matter: its own, when asked for with a verb)
+        # (a page's name beside another card of a matter: that matter's card; beside nothing, or beside the product, it is the page itself, which page_named opens)
+        self.assertEqual([named(t) for t in ('flexproxy 的看板', 'flexproxy 的简报')], [('board', app, 'day'), ('brief', app, 'day')])
+        self.assertEqual([named(t) for t in ('打开 flexproxy', 'flexproxy', 'flexproxy 的产品', 'flexproxy 的会话还在吗？如果还在的话帮忙打开，我想在那里继续一些事情')], [None] * 4)
+        self.assertEqual(h.m.page_named('打开 flexproxy'), (app, 'flexproxy'))
+        # (a name heard or typed a little wrong is still that page's matter, when it is near no other name)
+        self.assertEqual([named(t) for t in ('打开 flexyproxy 的会话', 'flexyproxy 的会话', 'flexproxi sessions', '打开 proxyflex 的会话', '打开 reeder 的会话', '打开 library 的会话', '打开 librari 的会话')],
+                         [('sessions', app, 'day')] * 3 + [None, None, ('sessions', lib, 'day'), None])
+        # (a name two matters have a page of names neither; a name too short to be meant is none)
+        h.m.product_set(lib, 'http://127.0.0.1:8792/', 'flexproxy')
+        h.m.product_set(app, 'http://127.0.0.1:8793/', 'ui')
+        self.assertEqual([named(t) for t in ('flexproxy 的会话', 'ui 的会话', 'reader 的会话')], [None, None, ('sessions', lib, 'day')])
+        # ---- what a model is told, and what is taken from its reading
+        prompt = h.m.judge_prompt('flexproxy的会话还在吗', [{'id': app, 'title': 'app', 'st': 'idle', 'last': 'x'}, {'id': lib, 'title': 'Library', 'st': 'idle', 'last': ''}])
+        self.assertIn('When they ask for the session of ONE matter', prompt)
+        self.assertIn('A matter may be meant by the name of one of its pages too', prompt)
+        self.assertIn(f'{app} | app | idle | x | 控制台, flexproxy, ui', prompt)
+        read = lambda **j: h.m.judge_read(json.dumps({'kind': 'show', **j}), {app, lib}, h.m.pages_of())
+        self.assertEqual([(r['card'], r['matter']) for r in (read(card='sessions', matter=app), read(card='sessions', matter=''), read(card='sessions', matter='m-none'), read(card='said', matter=app))],
+                         [('sessions', app), ('sessions', ''), ('sessions', ''), ('said', '')])
+
     def test_where_judged_words_went_in_the_end_is_what_the_next_judging_is_told(self):
         h, m = self.h, self.h.m
         app, lib = h.mid('app'), h.mid('lib')

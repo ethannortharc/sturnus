@@ -158,15 +158,17 @@ def look_asked(low):
     return any(LOOK_VERB.match(rest) for rest in card_leads(low))
 
 
-MATTER_CARDS = ('brief', 'board', 'sync', 'team', 'product')  # (the cards that can be one matter's)
+MATTER_CARDS = ('brief', 'board', 'sync', 'team', 'product', 'sessions')  # (the cards that can be one matter's: 'sessions' with a matter is the session that works on it)
 CARDS = {'product': True, 'team': True, 'brief': True, 'board': False, 'sync': False, 'said': False, 'review': False, 'mem': False, 'model': False, 'desk': False, 'sessions': False}
 JUDGE = '''You sort one thing a person just said at their desk. They run several pieces of work ("matters") with coding agents. Decide what it is:
 
 - "show": they want to LOOK at something that is already there, not to have anything done or explained. Name the card:
-  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "product" (one matter's product itself: its interface, its page, its site, its console, a running demo, the thing that was built shown inside: needs a matter; when they mean one of the pages listed for it, also give "page": that name as it is listed. Words that ask to open or see one of the listed pages mean this, even when its name is a little off, as speech put into writing often is), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals).
+  "brief" (how one matter stands: needs a matter), "team" (the team of agents put on one matter, or the page to put one on it: needs a matter), "product" (one matter's product itself: its interface, its page, its site, its console, a running demo, the thing that was built shown inside: needs a matter; when they mean one of the pages listed for it, also give "page": that name as it is listed. Words that ask to open or see one of the listed pages mean this, even when its name is a little off, as speech put into writing often is), "board" (the parts by stage of one matter; with no matter, of the one last looked at), "sync" (aligning: what was found and a few questions, on one matter or with none on the one most due), "said" (what they said, by day), "review" (the report of a day, week or month: also give "span": "day" | "week" | "month"), "mem" (what is remembered: rules, decisions, skills, tools), "model" (how the record is organised), "desk" (the bot's own page), "sessions" (the agents' sessions and terminals. When they ask for the session of ONE matter, to open it, to go on in it, or whether it is still there, give that matter: its session is opened, not the list).
 - "say": words for the agent that works on ONE of the matters below: an instruction, an answer, a correction, a go-ahead. Name that matter by its id.
 - "ask": a question about what happened, what was decided or where something stands, that reading the record answers, with no agent doing new work.
 - "idea": anything else: a thought, a preference, something for later. Also words for a matter when you cannot tell which one: words sent to the wrong agent cannot be taken back, so when in doubt it is "idea".
+
+A matter may be meant by the name of one of its pages too: what it built is often called by a name of its own, and "the session of <that name>" or words for <that name> are that matter's.
 
 Matters (id | name | how it stands | what the person last said in it | the web pages of what it built, by the names they were given):
 {matters}
@@ -1046,6 +1048,34 @@ class Matters:
                 hits.setdefault(self.real(rows, m['id']), span)
         return (*hits.popitem(),) if len(hits) == 1 else None
 
+    def _paged_at(self, low, rows):
+        """Where in the (lowered) words the name of a page stands that one matter alone has: (matter, (start, end)), or
+        None: none, or pages of more than one matter. What a matter built is often called by a name of its own, and
+        the matter is meant by it (「flexproxy 的会话」: the session of the matter that has a page of that name)."""
+        hits = {}
+        for mid, names in self.pages_of(rows).items():
+            for n in names:
+                t = ' '.join(n.lower().split())
+                if len(t) < 3:
+                    continue
+                if t.isascii():
+                    r = re.search(r'(?<![a-z0-9_-])' + re.escape(t) + r'(?![a-z0-9_-])', low)
+                    span = r.span() if r else None
+                else:
+                    span = (low.find(t), low.find(t) + len(t)) if t in low else None
+                if span and (mid not in hits or span[1] - span[0] > hits[mid][1] - hits[mid][0]):
+                    hits[mid] = span  # (the longest of a matter's names that stands there: 「quelea 控制台」 before 「控制台」)
+        if hits:
+            return (*hits.popitem(),) if len(hits) == 1 else None
+        # (none as it stands: a name of Latin letters heard or typed a little wrong, 「flexyproxy」 for flexproxy, when
+        # one word of what was said is near one such name and near no other, and is no matter's own name)
+        names = {' '.join(n.lower().split()): mid for mid, ns in self.pages_of(rows).items() for n in ns if n.isascii() and len(n.strip()) >= 5}
+        titles = {(m['title'] or '').lower() for m in rows.values()}
+        near = sorted(((difflib.SequenceMatcher(None, w.group(), n).ratio(), n, w.span()) for w in re.finditer(r'[a-z0-9][a-z0-9_-]{4,}', low) if w.group() not in titles for n in names), reverse=True)
+        if near and near[0][0] >= 0.84 and (len(near) < 2 or near[1][0] < 0.84 or names[near[1][1]] == names[near[0][1]]):
+            return names[near[0][1]], near[0][2]
+        return None
+
     def card_named(self, text, rows=None, own='', verb=False):
         """The card a few words name outright, with nothing else said: (card, matter, span), or None. Counted, not read.
         The words as they stand are a card's name (after a lead-in that only asks: "show me", 「打开」); or they are that
@@ -1069,6 +1099,11 @@ class Matters:
         rows = rows if rows is not None else self.rows()
         at = self._named_at(low, rows)
         rest = at and card_match(CARD_RE, ' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()))
+        if not at:  # (no matter named by its own name: one meant by the name of a page it alone has. Its product is the page itself, which page_named opens)
+            at = self._paged_at(low, rows)
+            rest = at and card_match(CARD_RE, ' '.join((low[:at[1][0]] + ' ' + low[at[1][1]:]).split()))
+            if rest and mine(rest)[0] == 'product':
+                return None
         if not rest or (verb and not (rest.group('verb') or rest.group('after'))):
             return None
         card, span = mine(rest)

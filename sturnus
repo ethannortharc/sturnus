@@ -5105,6 +5105,24 @@ class Deck:
                 return ok, ({**(r if isinstance(r, dict) else {'msg': r}), 'how': 'start'} if ok else r)
             return False, tx('这件事还没有能接着做的会话，也没有文件夹：先在一个文件夹里开一条会话', 'This matter has no session that can go on and no folder: start a session in a folder first')
 
+    def matter_session(self, mid):
+        """The session of a matter that is shown when the person asks for it: the one their words for the matter would go
+        to (one running, in a terminal or not), else one stopped at a prompt, else the one that worked on it last. Its
+        record's id, or '' for a matter that has none."""
+        live = self.matters_live()
+        v = self.matters.view(mid, live, [], fresh=True)
+        ss = [x for x in (v or {}).get('sessions') or [] if not x['archived']]
+        pick = (next((x for x in ss if x['st'] in ('working', 'idle', 'unseen') and (live.get(x['kept']) or {}).get('live')), None)
+                or next((x for x in ss if x['st'] == 'prompt'), None) or next(iter(ss), None))
+        return pick['kept'] if pick else ''
+
+    def shown(self, card, span='day', matter='', page=None, why=''):
+        """What the page is told to show. The sessions' card of one matter names the session that is that matter's."""
+        out = {'kind': 'show', 'card': card, 'span': span, 'matter': matter, **({} if page is None else {'page': page}), 'why': why}
+        if card == 'sessions' and matter:
+            out['kept'] = self.matter_session(matter)
+        return out
+
     def reads(self, role):
         """Whether the model of a role may be given the person's words and the record to read: only one that runs with
         no tools (Claude Code as it is called here, or a plain model address). Pi and Codex come with a shell."""
@@ -5125,7 +5143,7 @@ class Deck:
             return None
         card, mid, span = hit
         M.ask_add(str(text).strip(), 'show', mid, f'{card}:{span}' if card == 'review' else card, 'shown')
-        return True, {'kind': 'show', 'card': card, 'span': span, 'matter': mid, 'why': ''}
+        return True, self.shown(card, span, mid)
 
     def secretary_tell(self, text, keep=True):
         """What was said at the line and named no matter, taken as the bot takes it. A model reads it once (it is
@@ -5160,7 +5178,7 @@ class Deck:
                 failed = f'{type(e).__name__}: {e}'[:160]
         if j['kind'] == 'show':  # (something that is there already, called up: the page opens it, and nothing more is asked of a model)
             M.ask_add(text, 'show', j['matter'], f"{j['card']}:{j['span']}" if j['card'] == 'review' else j['card'], 'shown')
-            return True, {'kind': 'show', 'card': j['card'], 'span': j['span'], 'matter': j['matter'], 'page': j.get('page') or '', 'why': j['why']}
+            return True, self.shown(j['card'], j['span'], j['matter'], j.get('page') or '', j['why'])
         if j['kind'] == 'say':
             return True, {'kind': 'say', 'judged': M.ask_add(text, 'say', j['matter'], j['why'], 'judged'), 'matter': j['matter'], 'why': j['why']}
         if j['kind'] == 'ask':

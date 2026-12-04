@@ -344,10 +344,11 @@ function dkQuote(what) { const el = $('#dkSay'); el.value = tt(`「${what}」不
 const DCARD = { brief: ['简报', 'the brief'], board: ['看板', 'the board'], sync: ['对齐', 'aligning'], said: ['说过的', 'what was said'], review: ['简报', 'the briefing'], mem: ['记住的', 'what is remembered'], model: ['后台怎么组织', 'how the back is organised'], desk: ['Bot', 'the bot'], sessions: ['会话', 'the sessions'], team: ['队伍', 'the team'], product: ['产品', 'the product'] };
 function dkCardHref(card, matter, span) {
   const m = matter ? encodeURIComponent(matter) : '';
+  if (card === 'sessions' && m) return `#/m/${m}`;  // (a matter's session, called up earlier: the matter, where its sessions are)
   return { brief: `#/m/${m}`, board: m ? `#/m/${m}/board` : '#/board', sync: m ? `#/sync/${m}` : '#/align', team: `#/m/${m}/team`, product: `#/m/${m}/product`, said: '#/said', review: `#/review/${['day', 'week', 'month'].includes(span) ? span : 'day'}`, mem: '#/mem', model: '#/model', desk: '#/desk', sessions: '#/' }[card] || '#/desk';
 }
 function dkCardSay(card, matter, span) {
-  const c = matter && ['brief', 'board', 'sync', 'team', 'product'].includes(card) && dkMatter(matter), name = tt(...(DCARD[card] || DCARD.desk));
+  const c = matter && ['brief', 'board', 'sync', 'team', 'product', 'sessions'].includes(card) && dkMatter(matter), name = tt(...(DCARD[card] || DCARD.desk));
   return (c ? tt(`${c.title} 的${name}`, `${name} of ${c.title}`) : name) + (card === 'review' ? tt({ day: '（日报）', week: '（周报）', month: '（月报）' }[span] || '', ` (${span || 'day'})`) : '');
 }
 // ---------- words the bot took to be for a matter: shown before they go, and a moment to change that ----------
@@ -510,7 +511,8 @@ async function dkSend() {
   if (j.ok && desk && !to && (!j.kind || j.kind === 'idea') && j.idea && !j.matter) dkPush('bot', '', line);  // (kept as a thought of no matter, by a model's reading or with none asked: it lies in the bot's card)
   if (j.ok && desk) dkFlockRelease();
   if (j.ok && j.kind === 'show') {
-    const to = dkCardHref(j.card, j.matter, j.span), key = desk ? dkCardKey(to) : '';
+    // (the session of one matter: that session's own page, where the person goes on with it; a matter with none: the matter)
+    const own = j.card === 'sessions' && j.matter, to = own ? (j.kept ? dkK(j.kept) : dkHref(j.matter)) : dkCardHref(j.card, j.matter, j.span), key = desk && !own ? dkCardKey(to) : '';
     if (j.card === 'product' && j.matter) { if (j.page) dkProdPick(dkProdState(j.matter), j.page); dkLoadProd(j.matter, true); }  // (the page of it that was named; the pages are read anew: one may have come since)
     toast(tt(`调出了：${dkCardSay(j.card, j.matter, j.span)}${j.page ? ' · ' + j.page : ''}`, `Called up: ${dkCardSay(j.card, j.matter, j.span)}${j.page ? ' · ' + j.page : ''}`));
     if (key) dkPush(key, '', line); else if (location.hash !== to) location.hash = to;

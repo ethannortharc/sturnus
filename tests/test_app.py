@@ -498,6 +498,21 @@ class Sending(unittest.TestCase):
         d = self.deck([row('s-run', 'idle')], live={'s-run': {'live': 'claude:1'}}, now='m-2')
         self.assertEqual((S.Deck.matter_say(d, 'm-1', 'for the first only', exact=True)[0], [c[0] for c in d.calls], S.Deck.matter_say(d, 'm-1', 'wherever it now is')[0]), (False, ['view'], True))
 
+    def test_the_session_shown_for_a_matter_is_the_one_its_words_would_go_to(self):
+        row = lambda kid, st, **f: {'kept': kid, 'title': kid, 'st': st, 'archived': False, **f}
+        pick = lambda rows, live=None: S.Deck.matter_session(self.deck(rows, live=live), 'm-1')
+        # (one running, in a terminal or not; else one stopped at a prompt; else the one that worked on it last; never one put away)
+        self.assertEqual(pick([row('s-old', 'stopped'), row('s-arch', 'idle', archived=True), row('s-run', 'idle'), row('s-ask', 'prompt')], {'s-run': {'live': 'claude:1'}, 's-arch': {'live': 'claude:9'}}), 's-run')
+        self.assertEqual(pick([row('s-old', 'stopped'), row('s-ask', 'prompt'), row('s-idle', 'idle')]), 's-ask')  # (said to be idle, but not running any more)
+        self.assertEqual(pick([row('s-new', 'stopped'), row('s-old', 'stopped')]), 's-new')
+        self.assertEqual((pick([row('s-arch', 'idle', archived=True)]), pick([]), S.Deck.matter_session(self.deck([]), 'm-none')), ('', '', ''))
+        d = self.deck([row('s-run', 'working')], live={'s-run': {'live': 'codex:7'}})
+        d.matter_session = types.MethodType(S.Deck.matter_session, d)
+        self.assertEqual(S.Deck.shown(d, 'sessions', 'day', 'm-1'), {'kind': 'show', 'card': 'sessions', 'span': 'day', 'matter': 'm-1', 'why': '', 'kept': 's-run'})
+        self.assertEqual((S.Deck.shown(d, 'sessions'), S.Deck.shown(d, 'board', 'day', 'm-1'), S.Deck.shown(d, 'product', 'day', 'm-1', 'console', 'asked')),  # (the list, and any other card: as they were)
+                         ({'kind': 'show', 'card': 'sessions', 'span': 'day', 'matter': '', 'why': ''}, {'kind': 'show', 'card': 'board', 'span': 'day', 'matter': 'm-1', 'why': ''},
+                          {'kind': 'show', 'card': 'product', 'span': 'day', 'matter': 'm-1', 'page': 'console', 'why': 'asked'}))
+
     def test_with_none_running_the_last_one_that_can_goes_on_else_a_new_one_begins(self):
         row = lambda kid, st='stopped': {'kept': kid, 'title': kid, 'st': st, 'archived': False}
         here = tempfile.mkdtemp(prefix='sturnus-send-')
@@ -624,7 +639,7 @@ class Secretary(unittest.TestCase):
         # (what the page was last told of the workspaces may be old: it is not what a folder is checked against)
         d.book, d.state, self.begun = self.book, {'spaces': [{'id': 'w1', 'archived': 0, 'places': [{'path': '/etc', 'there': True}, {'path': self.dir, 'there': True}]}]}, []
         d.new_session = lambda b: (self.begun.append((b['cwd'], b['prompt'])), (True, {'msg': 'opened', 'kept': 'k-new', 'marker': 'm'}))[1]
-        for name in ('secretary_tell', 'secretary_answer', 'secretary_work', 'next_go', 'card_called', 'matter_act', 'reads'):
+        for name in ('secretary_tell', 'secretary_answer', 'secretary_work', 'next_go', 'card_called', 'matter_act', 'reads', 'shown', 'matter_session'):
             setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
         self.was, S.ask_model = S.ask_model, lambda prompt, cfg, role='summary', **kw: (self.asked.append((role, prompt)), self.model(role, prompt))[1]
 
@@ -638,6 +653,19 @@ class Secretary(unittest.TestCase):
                 return v
             time.sleep(.05)
         self.fail('the answer never came')
+
+    def test_asked_for_the_session_of_a_matter_the_bot_names_that_session_not_the_list(self):
+        self.d.matter_session = lambda mid: {self.mid: 'k-app'}.get(mid, '')
+        self.model = lambda role, prompt: json.dumps({'kind': 'show', 'card': 'sessions', 'matter': self.mid, 'why': 'its session'})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': 'the proxy 的会话还在吗？在的话打开，我想在那里接着做'})
+        self.assertEqual((ok, r['kind'], r['card'], r['matter'], r['kept'], self.said), (True, 'show', 'sessions', self.mid, 'k-app', []))
+        self.assertIn('When they ask for the session of ONE matter', self.asked[0][1])
+        self.model = lambda role, prompt: json.dumps({'kind': 'show', 'card': 'sessions', 'matter': ''})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': '看看有哪些会话在跑，都列出来给我'})
+        self.assertEqual((r['card'], r['matter'], 'kept' in r), ('sessions', '', False))  # (no matter meant: the sessions, as before)
+        n = len(self.asked)
+        ok, r = self.d.matter_act({'do': 'tell', 'text': '打开 The App 的会话'})   # (by the matter's name outright: with no model asked)
+        self.assertEqual((r['kind'], r['card'], r['matter'], r['kept'], len(self.asked)), ('show', 'sessions', self.mid, 'k-app', n))
 
     def test_words_judged_to_be_for_a_matter_are_shown_first_and_go_only_when_the_page_sends_them(self):
         self.model = lambda role, prompt: json.dumps({'kind': 'say', 'matter': self.mid, 'why': 'a go-ahead for it'})
@@ -3903,10 +3931,13 @@ let n = 0; const dkGet = () => new Promise(done => waits.push(() => done({ id: '
         js = ('const tt = (zh, en) => zh, dkMatter = id => (id === "m-1" ? { title: "应用 <b>" } : null);\n' + cards +
               '\nconst a = JSON.parse(require("fs").readFileSync(0, "utf8")); console.log(JSON.stringify(a.map(x => [dkCardHref(...x), dkCardSay(...x)])));')
         r = subprocess.run(['node', '-e', js], input=json.dumps([['board', 'm-1', ''], ['brief', 'm/1 ?', ''], ['sync', 'm-1', ''], ['review', '', 'week'], ['review', '', 'javascript:x'], ['said', '', ''],
-                                                                 ['mem', '', ''], ['sessions', '', ''], ['nonsense', 'm-1', ''], ['board', '', ''], ['sync', '', ''], ['review', 'm-1', 'week']]), capture_output=True, text=True, timeout=30)
+                                                                 ['mem', '', ''], ['sessions', '', ''], ['nonsense', 'm-1', ''], ['board', '', ''], ['sync', '', ''], ['review', 'm-1', 'week'], ['sessions', 'm-1', '']]), capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr[-600:])
         self.assertEqual(json.loads(r.stdout), [['#/m/m-1/board', '应用 <b> 的看板'], ['#/m/m%2F1%20%3F', '简报'], ['#/sync/m-1', '应用 <b> 的对齐'], ['#/review/week', '简报（周报）'], ['#/review/day', '简报'],
-                                                ['#/said', '说过的'], ['#/mem', '记住的'], ['#/', '会话'], ['#/desk', 'Bot'], ['#/board', '看板'], ['#/align', '对齐'], ['#/review/week', '简报（周报）']])  # (an address of this page, whatever was named; names are text, escaped where they are shown)
+                                                ['#/said', '说过的'], ['#/mem', '记住的'], ['#/', '会话'], ['#/desk', 'Bot'], ['#/board', '看板'], ['#/align', '对齐'], ['#/review/week', '简报（周报）'],
+                                                ['#/m/m-1', '应用 <b> 的会话']])  # (an address of this page, whatever was named; names are text, escaped where they are shown. The session of a matter, called up earlier: the matter, where its sessions are)
+        # (asked for now, it is the session's own page that opens: the one the deck named, else the matter)
+        self.assertIn("const own = j.card === 'sessions' && j.matter, to = own ? (j.kept ? dkK(j.kept) : dkHref(j.matter)) : dkCardHref(j.card, j.matter, j.span), key = desk && !own ? dkCardKey(to) : '';", desk)
 
     def test_a_window_made_narrow_on_a_page_of_the_desk_is_built_as_a_phone_reads_its_address(self):
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
