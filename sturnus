@@ -126,11 +126,11 @@ def load_terms():
 
 T = load_terms()
 (procs, environ, place_of, place_from, WEB_TMUX, TMUX, env_of, cwd_of, zellij_clients, zellij_sessions, zj, zellij_server, ROOM, raise_file_limit,
- zellij_room, zellij_marked, focused, focus_in, NAME, kdl, marked, plugin_v, clients_of, plugin, ask_grant, in_view, origin_of, go_to, jump, term_argv,
+ zellij_room, zellij_marked, focused, focus_in, NAME, kdl, marked, plugin_v, clients_of, plugin, rename_pane, ask_grant, in_view, origin_of, go_to, jump, term_argv,
  pane_screen, zellij_bring) = (
     T.procs, T.environ, T.place_of, T.place_from, T.WEB_TMUX, T.TMUX, T.env_of, T.cwd_of, T.zellij_clients, T.zellij_sessions, T.zj, T.zellij_server,
     T.ROOM, T.raise_file_limit, T.zellij_room, T.zellij_marked, T.focused, T.focus_in, T.NAME, T.kdl, T.marked, T.plugin_v, T.clients_of, T.plugin,
-    T.ask_grant, T.in_view, T.origin_of, T.go_to, T.jump, T.term_argv, T.pane_screen, T.zellij_bring)
+    T.rename_pane, T.ask_grant, T.in_view, T.origin_of, T.go_to, T.jump, T.term_argv, T.pane_screen, T.zellij_bring)
 
 
 # ---------- the sessions that last, and their workspaces (kept.py) ----------
@@ -3541,7 +3541,7 @@ class Deck:
             title = f'{mark} {s["name"]}' + (f' · {what}' if what else '')
             if self.titles.get(key) == title or now < self.failed.get(key, 0):
                 continue
-            if TMUX.title(loc, title) if loc['mux'] == 'tmux' else plugin(loc['session'], f'rename {loc["pane"]} {title}').returncode == 0:
+            if TMUX.title(loc, title) if loc['mux'] == 'tmux' else rename_pane(loc, title):
                 self.titles[key] = title
                 changed = True
             else:
@@ -6249,7 +6249,7 @@ class Deck:
             return False, tx(f'第一次在组 {loc["session"]} 里输入：Zellij 在你的终端里弹了一个授权框，按 y 同意后再发一次', f'First time typing in group {loc["session"]}: Zellij showed a permission prompt in your terminal; press y, then send again')
         if why == 'detached':
             return False, tx(f'写不进去：组 {loc["session"]} 要有终端连着', f'Could not type: group {loc["session"]} needs a terminal attached')
-        return False, tx('写不进它的 tmux 窗格', 'Could not write to its tmux pane')
+        return False, tx(f'写不进它的终端窗格（组 {loc["session"]}）', f'Could not write to its pane (group {loc["session"]})')
 
     def _jump_when_up(self, marker, tab):
         for _ in range(40):

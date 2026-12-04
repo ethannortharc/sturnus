@@ -1789,7 +1789,10 @@ class ZellijMade(unittest.TestCase):
 
     def test_a_group_made_in_the_background_has_a_terminal_s_environment_and_starts_empty(self):
         d = self.saved('grp')
-        ok, made, loc = S.T.ZellijTab().start('grp', 'tab', self.d, ['AMAIL_NAME=x'], ['claude'], 'mk1')
+        with unittest.mock.patch.dict(os.environ):
+            for k in ('LANG', 'LC_ALL'):  # (as the deck runs, a service with no locale: whatever the shell running the tests has)
+                os.environ.pop(k, None)
+            ok, made, loc = S.T.ZellijTab().start('grp', 'tab', self.d, ['AMAIL_NAME=x'], ['claude'], 'mk1')
         self.assertEqual((ok, loc['session']), (True, 'grp'), made)
         order = [argv[1] for argv, _ in self.ran]
         self.assertEqual(order[:2], ['delete-session', 'attach'])  # (what Zellij saved is forgotten before the group is made: not brought back)
@@ -1833,6 +1836,49 @@ class ZellijMade(unittest.TestCase):
         a, env = seen[0]
         self.assertEqual((ok, a[0], env['COLORTERM'], env['TERM']), (True, 'new-session', 'truecolor', 'xterm-256color'))
         self.assertEqual(a[a.index('-e'):a.index('--')], ('-e', 'COLORTERM=truecolor', '-e', 'AMAIL_NAME=x'))  # (tmux gives its panes their TERM itself)
+
+
+class ZellijTyped(unittest.TestCase):
+    """Words for a session go into its Zellij pane by the command line, by the pane's id: no terminal needs to be attached
+    and nothing needs the person's leave (the plugin needed both; 2026-12-03, a group the deck had made in the background)."""
+
+    def setUp(self):
+        was = {n: getattr(S.T, n) for n in ('zj', 'plugin', 'ask_grant')}
+        self.addCleanup(lambda: [setattr(S.T, n, v) for n, v in was.items()])
+        self.ran, self.old = [], False
+
+        def zj(session, *a, timeout=5):
+            self.ran.append(('zj', session, *a))
+            if self.old and '--pane-id' in a:  # (an older Zellij: its actions take no --pane-id)
+                return subprocess.CompletedProcess(a, 2, '', "error: Found argument '--pane-id' which wasn't expected")
+            return subprocess.CompletedProcess(a, 0, '', '')
+        S.T.zj = zj
+        S.T.plugin = lambda session, text, client=None: (self.ran.append(('plugin', session, text)), subprocess.CompletedProcess([], 0, 'ok', ''))[1]
+        S.T.ask_grant = lambda session: self.ran.append(('grant', session))
+        self.loc = {'mux': 'zellij', 'session': 'grp', 'pane': '7'}
+
+    def test_words_go_in_by_the_command_line_with_nobody_attached(self):
+        self.assertEqual(S.T.type_in(self.loc, '-h 你好', True, attached=False), (True, ''))
+        self.assertEqual(self.ran, [('zj', 'grp', 'action', 'write-chars', '--pane-id', '7', '--', '-h 你好'),   # (after --: words that begin with a dash are words)
+                                    ('zj', 'grp', 'action', 'write', '--pane-id', '7', '--', '13')])
+        self.ran.clear()
+        self.assertTrue(S.T.rename_pane(self.loc, '○ a · b'))
+        self.assertEqual(self.ran, [('zj', 'grp', 'action', 'rename-pane', '--pane-id', '7', '--', '○ a · b')])
+
+    def test_an_older_zellij_is_asked_through_the_plugin_as_before(self):
+        self.old = True
+        self.assertEqual(S.T.type_in(self.loc, 'hi', True), (True, ''))
+        self.assertEqual([r for r in self.ran if r[0] == 'plugin'], [('plugin', 'grp', 'type 7 hi'), ('plugin', 'grp', 'enter 7')])
+        self.ran.clear()
+        self.assertTrue(S.T.rename_pane(self.loc, 't'))
+        self.assertEqual(self.ran[-1], ('plugin', 'grp', 'rename 7 t'))
+        S.T.plugin = lambda session, text, client=None: subprocess.CompletedProcess([], 1, '', '')
+        self.assertEqual((S.T.type_in(self.loc, 'hi', False, attached=False), S.T.type_in(self.loc, 'hi', False, attached=True)), ((False, 'detached'), (False, 'grant')))
+
+    def test_a_failed_action_is_not_said_to_have_gone(self):
+        S.T.zj = lambda session, *a, timeout=5: subprocess.CompletedProcess(a, 1, '', 'There is no active session!')
+        self.assertEqual(S.T.type_in(self.loc, 'hi', True), (False, 'failed'))
+        self.assertFalse(S.T.rename_pane(self.loc, 't'))
 
 
 class ZellijAsked(unittest.TestCase):

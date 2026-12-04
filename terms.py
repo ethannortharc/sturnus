@@ -571,24 +571,48 @@ def there(loc):
     return any(not p.get('is_plugin') and str(p.get('id')) == str(loc['pane']) for p in panes)
 
 
+def pane_action(loc, verb, *args):
+    """A Zellij action on one pane by its id, from the command line (write-chars, write, rename-pane). Zellij does it in
+    the server: no terminal needs to be attached to the session, and nothing needs the person's leave. The plugin did the
+    same things (it calls the same functions), but a plugin runs in a client and is allowed once per Zellij server: words
+    for a session in a group the deck had made in the background, with nobody attached, did not go in until the person
+    opened that group in a terminal and said yes (2026-12-03). Returns the result, or None when this Zellij takes no
+    --pane-id for the action (an older one): then the plugin is asked, as before."""
+    r = zj(loc['session'], 'action', verb, '--pane-id', str(loc['pane']), '--', *args, timeout=5)
+    if r.returncode != 0 and '--pane-id' in (r.stderr or ''):
+        return None
+    return r
+
+
 def type_in(loc, text, enter, attached=True):
-    """Type into a pane as if at its keyboard (and press Enter). Returns (ok, why): '' when typed; 'grant' when Zellij
-    wants the person's leave first (asked for in their terminal just now); 'detached' when no terminal is attached to
-    that Zellij session, which its plugin needs; 'failed' otherwise."""
+    """Type into a pane as if at its keyboard (and press Enter). Returns (ok, why): '' when typed; 'failed' when it could
+    not be. With an older Zellij (its plugin, see pane_action) also 'grant' when Zellij wants the person's leave
+    first (asked for in their terminal just now) and 'detached' when no terminal is attached to that session."""
     if loc['mux'] == 'tmux':
         return (True, '') if TMUX.type(loc, text, enter) else (False, 'failed')
     if text:
-        r = plugin(loc['session'], f'type {loc["pane"]} {text}')
-        if r.returncode != 0 or 'ok' not in r.stdout:
-            if attached:
-                ask_grant(loc['session'])
-                return False, 'grant'
-            return False, 'detached'
+        r = pane_action(loc, 'write-chars', text)
+        if r is None:
+            r = plugin(loc['session'], f'type {loc["pane"]} {text}')
+            if r.returncode != 0 or 'ok' not in r.stdout:
+                if attached:
+                    ask_grant(loc['session'])
+                    return False, 'grant'
+                return False, 'detached'
+        elif r.returncode != 0:
+            return False, 'failed'
     if enter:
         time.sleep(.15)  # (a TUI takes pasted text, then the key)
-        if plugin(loc['session'], f'enter {loc["pane"]}').returncode != 0:
+        r = pane_action(loc, 'write', '13')
+        if (plugin(loc['session'], f'enter {loc["pane"]}') if r is None else r).returncode != 0:
             return False, 'failed'  # (typed and not sent: it is not said to have gone)
     return True, ''
+
+
+def rename_pane(loc, title):
+    """A Zellij pane's title (how the deck shows a session's state in it): by the command line, see pane_action."""
+    r = pane_action(loc, 'rename-pane', title)
+    return (plugin(loc['session'], f'rename {loc["pane"]} {title}') if r is None else r).returncode == 0
 
 
 def attach_words(loc):
