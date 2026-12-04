@@ -626,6 +626,107 @@ class TeamOnAMatter(unittest.TestCase):
         self.assertEqual(d.team_standing(late)[0], 'stopped')  # (never came up in two minutes)
 
 
+class TeamAtTheLine(unittest.TestCase):
+    """「派一队…」said at the line: drafted as a team for the person to send, never judged into a session's input
+    (2026-12-03: 「继续派一队agent去优化flexyproxy」 was typed into one session). A real record, a real repository, a model
+    that is a function here, agents that are noted and not started."""
+
+    def setUp(self):
+        self.dir = os.path.realpath(tempfile.mkdtemp(prefix='sturnus-tline-'))
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.repo = f'{self.dir}/app'
+        os.makedirs(f'{self.repo}/scripts')
+        with open(f'{self.repo}/scripts/check.sh', 'w') as f:
+            f.write('true\n')
+        for a in (['init', '-q', '-b', 'main'], ['add', '-A'], ['-c', 'user.name=T', '-c', 'user.email=t@example.invalid', 'commit', '-q', '-m', 'base']):
+            subprocess.run(['git', '-C', self.repo, *a], check=True, capture_output=True)
+        self.book = S.K.Book(f'{self.dir}/sessions.db')
+        self.M = S.MT.Matters(self.book, roots=S.MT.Roots(self.dir))
+        self.mid, self.talk = self.M.mid('repo', self.repo), self.M.add('Moving house')
+        with self.book.tx() as c:
+            c.execute("INSERT INTO matters (id, kind, key, title, made) VALUES (?, 'repo', ?, 'App', ?)", (self.mid, self.repo, time.time()))
+        self.said, self.started, self.asked, self.model = [], [], [], None
+        d = self.d = types.SimpleNamespace(matters=self.M, cfg={}, kept={}, team_began={}, team_seen=set(), matters_live=lambda: {}, matters_tasks=lambda: [], find=lambda i: {'id': i}, book=self.book, state={'spaces': []})
+        d.matter_say = lambda mid, text, exact=False: (self.said.append((mid, text)), (True, {'how': 'type', 'session': 's'}))[1]
+        d.new_session = lambda b: (self.started.append(b), d.kept.setdefault(f'k{len(self.started)}', {}), (True, {'kept': f'k{len(self.started)}'}))[2]
+        d.act = lambda what, b: (True, '')
+        d.stop = lambda s, kid: None
+        for name in ('secretary_tell', 'secretary_team', 'team_step', 'secretary_answer', 'secretary_work', 'next_go', 'card_called', 'matter_act', 'reads', 'shown', 'matter_session',
+                     'team_start', 'team_say', 'team_standing', 'team_stop', 'team_act'):
+            setattr(d, name, types.MethodType(getattr(S.Deck, name), d))
+        d.teams = S.TM.Teams(self.book, d.team_start, d.team_say, d.team_standing, d.team_stop, home=f'{self.dir}/jobs')
+        self.was, S.ask_model = S.ask_model, lambda prompt, cfg, role='summary', **kw: (self.asked.append((role, prompt)), self.model(role, prompt))[1]
+        self.addCleanup(setattr, S, 'ask_model', self.was)
+
+    def wait(self, aid):
+        for _ in range(100):
+            v = self.M.ask(aid)
+            if v['state'] != 'answering':
+                return v
+            time.sleep(.05)
+        self.fail('the answer never came')
+
+    def drafted(self, nx):
+        return lambda role, prompt: json.dumps({'answer': 'it bears on the app [S1]', 'used': [], 'blocks': [], 'next': nx})
+
+    def test_a_team_asked_for_at_the_line_is_drafted_with_the_repository_s_check_and_the_head_count_said(self):
+        self.model = self.drafted({'do': 'team', 'matter': self.mid, 'prompt': 'The goal, written out', 'n': 6, 'check': ''})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': '派 4 个 agent 把 App 的测试补齐'})
+        v = self.wait(r['ask'])
+        self.assertEqual((ok, r['kind'], [x[0] for x in self.asked], self.said, self.started), (True, 'work', ['assist'], [], []))  # (not judged, nothing typed, nobody started)
+        self.assertIn(S.MT.TEAM_HINT.strip(), self.asked[0][1])
+        self.assertEqual({k: v['next'][k] for k in ('do', 'matter', 'prompt', 'n', 'check', 'state')},
+                         {'do': 'team', 'matter': self.mid, 'prompt': 'The goal, written out', 'n': 4, 'check': 'sh scripts/check.sh', 'state': 'open'})  # (the number said wins; the repository's own check)
+        # (sent as the person left it: a team on the repository, its planner told the goal; once, and only once)
+        ok, r2 = self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': 'go', 'matter': self.mid, 'text': 'Add the tests', 'n': 2, 'check': 'true'})
+        j = self.d.teams.job(r2['team'])
+        self.assertEqual((ok, j['state'], j['n'], j['check'], j['goal'], 'Add the tests' in self.started[0]['prompt']), (True, 'planning', 2, 'true', 'Add the tests', True))
+        nx = self.M.ask(r['ask'])['next']
+        self.assertEqual((nx['state'], nx['do'], nx['team'], nx['matter'], nx['n']), ('done', 'team', r2['team'], self.mid, 2))
+        self.assertEqual(self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': 'go', 'matter': self.mid, 'text': 'again', 'n': 2, 'check': 'true'})[0], False)
+
+    def test_a_team_is_a_team_whatever_the_model_names_and_one_with_no_repository_is_not_sent(self):
+        self.model = self.drafted({'do': 'start', 'matter': self.talk, 'prompt': 'Do it alone'})
+        ok, r = self.d.matter_act({'do': 'tell', 'text': '组一个团队重做首页'})
+        nx = self.wait(r['ask'])['next']
+        self.assertEqual((nx['do'], nx['matter'], nx['prompt'], nx['n'], nx['check']), ('team', '', 'Do it alone', 3, ''))  # (a matter with no repository is not offered: the person picks one)
+        ok, msg = self.d.matter_act({'do': 'next', 'ask': r['ask'], 'how': 'go', 'matter': self.talk, 'text': 'g', 'n': 2, 'check': 'true'})
+        self.assertEqual((ok, self.started, self.M.ask(r['ask'])['next']['state']), (False, [], 'open'))  # (not sent; the step is theirs again)
+        self.assertIn('仓库', msg)
+        self.model = lambda role, prompt: 1 / 0  # (a reading that failed: the step is still a team, as said)
+        ok, r = self.d.matter_act({'do': 'tell', 'text': '派一队，8个agent，把 App 做成安全终端'})
+        v = self.wait(r['ask'])
+        self.assertEqual((v['state'], v['next']['do'], v['next']['n'], v['next']['prompt']), ('failed', 'team', 8, '派一队，8个agent，把 App 做成安全终端'))
+
+    def test_words_sent_to_a_matter_by_its_name_that_ask_for_a_team_are_drafted_for_it_and_its_own_line_types_them(self):
+        self.model = self.drafted({'do': 'team', 'matter': '', 'prompt': 'Make it a security terminal', 'n': 3})
+        ok, r = self.d.matter_act({'do': 'say', 'id': self.mid, 'named': True, 'text': '继续派一队agent去优化 App'})
+        nx = self.wait(r['ask'])['next']
+        self.assertEqual((r['kind'], r['matter'], nx['do'], nx['matter'], nx['check'], self.said), ('work', self.mid, 'team', self.mid, 'sh scripts/check.sh', []))
+        ok, r = self.d.matter_act({'do': 'say', 'id': self.mid, 'text': '派一队吧'})  # (on the matter's own line: words for its session, whatever they are)
+        self.assertEqual((ok, self.said), (True, [(self.mid, '派一队吧')]))
+
+    def test_which_words_ask_for_a_team_and_how_many(self):
+        got = [S.MT.team_asked(t) for t in ('继续派一队agent去优化flexyproxy', '派 5 个 agent 去重做首页', '让三个agent一起把测试补齐', '组一个团队做 iOS 版', 'send a team of 4 agents to port it',
+                                            '用两个agent并行重构', '派十二个 agent 做', '现在有几个 agent 在跑？', '开一个 agent 去查一下', '派个人去看看', '这个 team 的配置在哪')]
+        self.assertEqual(got, [(True, None), (True, 5), (True, 3), (True, None), (True, 4), (True, 2), (True, 12), (False, None), (False, None), (False, None), (False, None)])
+        nx = self.M.next_of({'do': 'team', 'matter': '', 'prompt': 'g', 'n': 12, 'check': 'a\nb'}, 't', '', None)
+        self.assertEqual((nx['n'], nx['check']), (8, ''))  # (at most eight; a check is one line)
+        self.assertEqual(self.M.next_of({'do': 'team', 'n': True}, 't', '', None)['n'], 3)
+
+    def test_a_repository_s_own_check_is_found_from_its_files(self):
+        def repo(files):
+            d = tempfile.mkdtemp(dir=self.dir)
+            for name, text in files.items():
+                os.makedirs(os.path.dirname(os.path.join(d, name)) or d, exist_ok=True)
+                with open(os.path.join(d, name), 'w') as f:
+                    f.write(text)
+            return S.TM.guess_check(d)
+        self.assertEqual([repo(f) for f in ({'scripts/check.js': ''}, {'Makefile': 'build:\n\tx\ntest:\n\ty\n'}, {'package.json': '{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}'},
+                                            {'package.json': '{"scripts": {"test": "vitest"}}'}, {'Cargo.toml': ''}, {'tests/test_a.py': ''}, {'README.md': ''})],
+                         ['node scripts/check.js', 'make test', '', 'npm test', 'cargo test', 'python3 -m unittest discover -s tests', ''])
+
+
 class Secretary(unittest.TestCase):
     """What is said at the line and names no matter (Deck.secretary_tell and what the page then sends), with a real
     record and a model that is a function here."""
@@ -1238,7 +1339,7 @@ class OverHttp(unittest.TestCase):
         key = self.call('/api/app/pair', {'code': self.code(), 'device': 'x'})[1]['key']
         st, d = self.call('/api/desk', key=key)
         self.assertEqual(st, 200, d)
-        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'decided_n', 'asks', 'fresh', 'fresh_n', 'spaces', 'ideas', 'teams', 'shows'})
+        self.assertEqual(set(d), {'now', 'spoke', 'cards', 'today', 'decided', 'decided_n', 'asks', 'fresh', 'fresh_n', 'spaces', 'ideas', 'teams', 'shows', 'repos'})
         self.assertEqual((d['teams'], d['shows']), ([], []))  # (the teams under way, the pages sessions put in front of the person: none)
         self.assertEqual([self.call(u)[0] for u in ('/api/desk', '/api/matter?id=m-none', '/api/model', '/api/words', '/api/matter/turn?kept=x&seg=1&n=1')], [401] * 5)
         self.assertEqual([self.call(u, key=key)[0] for u in ('/api/matter?id=m-none', '/api/matter/turn?kept=x&seg=1&n=1', '/api/matter/turn?kept=x&seg=a&n=1',
@@ -4202,6 +4303,7 @@ console.log(JSON.stringify(out));
         with open(os.path.join(HERE, 'web', 'desk.js')) as f:
             desk = f.read()
         part = desk[desk.index('// ---------- what became of words said to the bot'):desk.index('// (the piles as they lie.')] + desk[desk.index('const DLEDGER = {'):desk.index('function dkBuildSaid() {')]
+        part += desk[desk.index('const DJOB = {'):desk.index('function dkTeamState(id)')] + desk[desk.index('// ---------- a team at work, as it is seen'):desk.index('function dkDrawTeam() {')]
         js = r'''
 const IN = JSON.parse(require("fs").readFileSync(0, "utf8")), out = {};
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -4265,6 +4367,26 @@ const seek = { id: 'a-seek', kind: 'work', state: 'answering', text: 't', at: 1,
 const l1 = dkLeaves(seek, true), l2 = dkLeaves(seek, true), l3 = dkLeaves({ ...seek, state: 'answered', sources: seek.found.slice(2, 5) }, false);
 out.leaves = [(l1.match(/class="dk-leaf new"/g) || []).length, (l1.match(/<animateMotion/g) || []).length, l1.includes('还有 4 条'), (l2.match(/ new"/g) || []).length, (l3.match(/class="dk-leaf"/g) || []).length, l3.includes('<animateMotion'), l3.includes('另外读了 9 条，没用上'), /<img|<script/.test(l1), dkLeaves({ id: 'x', found: [], sources: [] }, true)];
 out.seek = dkTraceSteps(seek).map(x => [x.st, !!x.seek, x.label]).pop();
+// a team the bot drafted: the goal as written (escaped), the repository picked, the head count and the check in the form; once sent, the way to the team
+const dkDate = () => 'D';
+DK.d.cards.find(c => c.id === 'app').kind = 'repo';  // (a team is offered only matters with a repository)
+const teamRow = { id: 'a-team', kind: 'work', state: 'answered', text: '派 4 个 agent 补测试', at: 1, sources: [], answer: '', next: { do: 'team', matter: 'app', prompt: 'Goal <b>bold</b>', n: 4, check: 'npm test', state: 'open', why: '' } };
+const th = dkTraceHtml('a:a-team', dkTraceSteps(teamRow));
+out.team = [dkTraceSteps(teamRow).pop().label, /data-dk-nextn/.test(th), /<option value="4" selected>4<\/option>/.test(th), /data-dk-nextcheck value="npm test"/.test(th), th.includes('Goal &lt;b&gt;bold&lt;/b&gt;'), /<option value="m:app" selected>/.test(th), /data-dk-next="go" data-ask="a-team"/.test(th)];
+const sentRow = { ...teamRow, next: { ...teamRow.next, state: 'done', team: 't-12345678', at: 2 } };
+out.teamSent = [...dkTraceSteps(sentRow).map(x => [x.st, x.label]).pop(), dkTraceHtml('a:x', dkTraceSteps(sentRow)).includes('href="#/m/app/team/t-12345678"')];
+// a team at work: the way it goes, every piece placed right of what it waits for, a line from each of those, the agents with what each is at, what happened
+const job = { id: 't-12345678', state: 'working', n: 3, goal: 'Add <tests>\nmore', branch: 'team-12345678', check: 'npm test', made: 1, round: 0, note: '', lead: 'k0', merged: '',
+  pieces: [{ id: 'p1', title: 'base', brief: '', deps: [], state: 'merged', by: 'k1', tries: 0, note: '' }, { id: 'p2', title: 'api <x>', brief: '', deps: ['p1'], state: 'doing', by: 'k2', tries: 1, note: '' },
+    { id: 'p3', title: 'ui', brief: '', deps: ['p1', 'p2'], state: 'todo', by: '', tries: 0, note: '' }, { id: 'p4', title: 'loop', brief: '', deps: ['p4', 'p9'], state: 'todo', by: '', tries: 0, note: '' }],
+  log: [{ at: 3, what: 'sent back', text: 'p2: the check failed' }, { at: 2, what: 'merged', text: 'p1 base' }, { at: 1, what: 'made', text: 'Add tests' }],
+  sessions: { k1: { for: 'p1', st: 'idle', line: '' }, k2: { for: 'p2', st: 'working', line: 'writing the api' } } };
+const jv = dkJobView(job, 'app', true);
+const left = id => Number((new RegExp('left:(\\d+)px;top:\\d+px;width:\\d+px;height:\\d+px" title="[^"]*">\\s*<div class="h"><b>' + id + '<').exec(jv) || [])[1]);
+out.job = [(jv.match(/class="dk-jn /g) || []).length, (jv.match(/<path /g) || []).length, (jv.match(/<li class="past">/g) || []).length, /<li class="now">/.test(jv), jv.includes('没过检查，退回给它'),
+  jv.includes('writing the api'), !/<tests>|<x>/.test(jv), jv.includes('退回 1 次'), /class="dk-jg"/.test(jv), (jv.match(/path class="st-done live"/g) || []).length, ['p1', 'p2', 'p3', 'p4'].map(left)];
+out.jobDone = (j => [(j.match(/<li class="past">/g) || []).length, /data-dk-team="team_merge"/.test(j), /data-dk-team="team_stop"/.test(j)])(dkJobView({ ...job, state: 'done', pieces: job.pieces.map(p => ({ ...p, state: 'merged' })) }, 'app', false));
+out.jobStopped = (j => [(j.match(/<li class="past">/g) || []).length, /<li class="stop">/.test(j)])(dkJobView({ ...job, state: 'stopped' }, 'app', false));
 // the card of what was said to the bot: a line for each, the latest question open with its line; a matter's card holds what was said to it today
 DK.d.today = [{ work: 'a-work', text: IN.bad, st: 'next', at: 300 }, { show: 'a-s', text: 'the board', st: 'shown', card: 'board', matter: 'app', at: 200 }, { ask: 'a-ask', text: 'why', st: 'asked', at: 100 }, { idea: 'i-1', text: 'a thought', st: 'idea', matter: '', at: 90 },
   { kept: 'k1', seg: 1, n: 1, text: 'go on <b>', st: 'on', matter: 'app', at: 80 }, { held: 'a-h', text: 'held words', st: 'held', matter: 'app', at: 70 }, { idea: 'i-2', text: 'for the app', st: 'idea', matter: 'app', at: 60 }];
@@ -4333,7 +4455,12 @@ console.log(JSON.stringify(out));'''
         self.assertEqual((out['eight'], out['full'], out['fed']), ([True, 8, 2], [True, 24], [24, False, True, True]))
         self.assertEqual((out['half'], out['halfPush']), ([[['matters'], ['today']], 0], [['matters', 'clock'], ['today']]))  # (what the browser kept is read as a whole number)
         self.assertEqual((out['keptAs'], out['web'], out['webCard'], out['webShown']), ([[['matters', 'clock'], ['board:app', 'm:app']], 1, True], ['web:http://127.0.0.1:22090/', 'web:https://x.example/a?b=1&c=2'], ['127.0.0.1:22090', False, False, 'function'], [True, True]))
-        self.assertEqual(out['keys'], ['a:a-12ab34cd', 'm:app', 'board:a b', 'prod:app', '', '', 'said', 'mem', 'model', 'board:app', '', '', 'm:app'])
+        self.assertEqual(out['keys'], ['a:a-12ab34cd', 'm:app', 'board:a b', 'prod:app', 'team:app', '', 'said', 'mem', 'model', 'board:app', '', '', 'm:app'])  # (a team's page: its card)
+        self.assertEqual(out['team'], ['下一步：派一队，等你定', True, True, True, True, True, True])
+        self.assertEqual(out['teamSent'], ['done', '派出去了', True])
+        # (four pieces; three lines (p4 waits on itself and on one that is not there: neither is drawn); p1 merged; p2 at work, its line from p1 running; p3 two columns in, p4 in the first)
+        self.assertEqual(out['job'], [4, 3, 1, True, True, True, True, True, True, 1, [6, 250, 494, 6]])
+        self.assertEqual((out['jobDone'], out['jobStopped']), ([4, True, False], [1, True]))
         self.assertEqual(out['fates'], ['found', 'you', 'done', 'you', 'go', 'kept', 'done', 'you', 'found', 'off'])
         self.assertEqual([[s for s, _ in l] for l in out['lines']], [['said', 'done'], ['said', 'idle', 'you'], ['said', 'idle', 'done', 'go'], ['said', 'idle', 'done', 'you'], ['said', 'idle', 'go'], ['said', 'idle', 'idle', 'idea'],
                                                                      ['said', 'idle', 'idle', 'done', 'done'], ['said', 'idle', 'you', 'you'], ['said', 'idle', 'idle'], ['said', 'idle', 'idle']])

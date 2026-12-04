@@ -470,10 +470,12 @@ const dkAnsSig = (id, v) => [id, v, v && dkTraceLive(v), DK.nextOpen.has(id), DK
 // (a step's form drawn anew keeps what the person wrote and picked in it)
 function dkKeepForm(el, fill) {
   const ta = el.querySelector('[data-dk-nexttext]'), sel = el.querySelector('[data-dk-nextto]'), was = ta && [ta.id, ta.value, ta.defaultValue, sel && sel.value];
+  const more = ['[data-dk-nextn]', '[data-dk-nextcheck]'].map(k => { const x = el.querySelector(k); return x && [k, x.value]; }).filter(Boolean);
   fill();
   const ta2 = was && el.querySelector('[data-dk-nexttext]'), sel2 = was && el.querySelector('[data-dk-nextto]');
   if (ta2 && ta2.id === was[0] && was[1] !== was[2]) ta2.value = was[1];
   if (sel2 && was[3] && [...sel2.options].some(o => o.value === was[3])) sel2.value = was[3];
+  if (ta2 && ta2.id === was[0]) for (const [k, v] of more) { const x = el.querySelector(k); if (x) x.value = v; }  // (the team's head count and check, as they left them)
 }
 function dkAnsOpen(id) { DK.ans = id; delete DK.asks[id]; dkAnsDraw(); }
 function dkAnsDraw() {
@@ -715,7 +717,9 @@ function dkTraceSteps(v) {
       const n = (v.sources || []).length;
       if (v.state === 'failed') put('you', tt('没查成', 'It could not be worked out'), v.answer);
       else put(n ? 'done' : 'idle', n ? tt(`连到了 ${n} 条记录`, `Connected to ${n} in the record`) : tt('记录里没有相关的', 'Nothing in the record bears on it'), '', `${dkLeaves(v, false)}<div class="dk-ans-b">${dkAnsMd(v.answer, by)}${dkBlocksHtml(v.blocks, by)}</div>`);
-      if (nx && (nx.state === 'open' || (DK.nextOpen.has(v.id) && ['kept', 'dropped'].includes(nx.state)))) {
+      if (nx && nx.do === 'team' && (nx.state === 'open' || (DK.nextOpen.has(v.id) && ['kept', 'dropped'].includes(nx.state)))) {
+        put('you', tt('下一步：派一队，等你定', 'Next: a team, yours to settle'), tt('先由一个 agent 读代码、分工；每一块由一个 agent 在自己的 worktree 里做，合并前在合并后的代码上跑检查，过了才合；全部合进去后再由一个 agent 验收。', 'One agent reads the code and splits the work; each piece is done by an agent in a worktree of its own and merged only when the check passes on the merged tree; once all are in, one agent accepts the result.'), dkTeamDraft(v, nx, DK.nexting === v.id));
+      } else if (nx && (nx.state === 'open' || (DK.nextOpen.has(v.id) && ['kept', 'dropped'].includes(nx.state)))) {
         const busy = DK.nexting === v.id;
         put('you', tt('下一步，等你定', 'The next step is yours'), nx.maybe ? tt('上次点了「开始做」之后没有记下结果（deck 当时停了或出了错），这句话可能已经发出去了。先到那件事的会话里看一眼，再决定要不要再发。', 'The last time this was begun, what became of it was not written down (the deck stopped, or failed): the words may have gone. Look in that matter’s session before sending them again.') : nx.why || '', `<div class="dk-nextf"><label class="dk-hide" for="dkNx-${esc(v.id)}">${tt('交给 agent 的话', 'What the agent is told')}</label>
           <textarea class="dk-area" id="dkNx-${esc(v.id)}" data-dk-nexttext rows="2"${busy ? ' disabled' : ''}>${esc(nx.prompt || v.text)}</textarea>
@@ -723,6 +727,7 @@ function dkTraceSteps(v) {
             <button type="button" class="dk-btn key" data-dk-next="go" data-ask="${esc(v.id)}"${busy ? ' disabled' : ''}>${busy ? tt('正在交出去……', 'Handing it on…') : nx.maybe ? tt('再发一次', 'Send it again') : tt('开始做', 'Begin')}</button>
             ${nx.state === 'open' ? `<button type="button" class="dk-btn" data-dk-next="keep" data-ask="${esc(v.id)}"${busy ? ' disabled' : ''}>${tt('只记着', 'Only keep it')}</button><button type="button" class="dk-btn" data-dk-next="drop" data-ask="${esc(v.id)}"${busy ? ' disabled' : ''}>${tt('放下', 'Drop it')}</button>` : ''}</div></div>`);
       } else if (nx && nx.state === 'going') put('go', tt('正在交出去', 'Handing it on'));
+      else if (nx && nx.state === 'done' && nx.do === 'team') put('done', tt('派出去了', 'The team is on it'), `${tt(`${nx.n || ''} 个 agent`, `${nx.n || ''} agents`)} · ${name(nx.matter)}`, `<a class="dk-btn" href="${dkHref(nx.matter)}/team/${esc(nx.team || '')}">${tt('看这一队', 'See the team')}</a>`, { at: nx.at });
       else if (nx && nx.state === 'done') { if (nx.kept) went(nx, nx.matter, nx.prompt); else put('done', tt('交出去了', 'Handed on'), nx.matter ? name(nx.matter) : ''); }
       else if (nx) put(nx.state === 'kept' ? 'idea' : 'idle', nx.state === 'kept' ? tt('记着了：一个想法，没有要做的', 'Kept: a thought, with nothing to be done') : tt('放下了', 'Dropped'), nx.matter ? tt(`和 ${name(nx.matter)} 有关`, `It bears on ${name(nx.matter)}`) : (nx.why || ''), `<button type="button" class="dk-btn" data-dk-nextopen="${esc(v.id)}">${tt('还是要做', 'Have it done after all')}</button>`);
     }
@@ -738,6 +743,22 @@ async function dkNextDo(el) {
   const box = el.closest('.dk-sc, .dk-ans'), id = el.dataset.ask, how = el.dataset.dkNext;
   if (DK.nexting || !id) return;
   const sel = box && box.querySelector('[data-dk-nextto]'), ta = box && box.querySelector('[data-dk-nexttext]'), to = sel ? sel.value : '';
+  const tn = box && box.querySelector('[data-dk-nextn]'), tc = box && box.querySelector('[data-dk-nextcheck]');
+  if (how === 'go' && tn) {  // (a team: the repository, the goal, how many, the check)
+    if (!to) return toast(tt('先选在哪个仓库：一件有仓库的事', 'Pick the repository first: a matter with one'), false);
+    if (ta && !ta.value.trim()) return toast(tt('先写要这一队做成什么', 'Write what the team is to do first'), false);
+    if (!tc.value.trim()) return toast(tt('要给一条检查命令：每次合并前都在合并后的代码上跑它，过了才合', 'A check is needed: it is run on the merged tree before each merge, and only what passes is merged'), false);
+    DK.nexting = id; render();
+    const mid = to.slice(2), j = await dkAct({ do: 'next', ask: id, how, matter: mid, text: ta.value.trim(), n: Number(tn.value), check: tc.value.trim() }, true);
+    DK.nexting = '';
+    if (j.ok) {
+      DK.nextOpen.delete(id); delete DK.team[mid];
+      if (dkSurfOn()) dkPush('team:' + mid, box && box.dataset.card ? box.dataset.card : '', el.getBoundingClientRect());
+      else location.hash = `${dkHref(mid)}/team/${j.team || ''}`;
+    } else toast(j.msg || tt('没派成', 'The team was not started'), false);
+    dkAskLoad(id, true); render();
+    return;
+  }
   if (how === 'go' && !to) return toast(tt('先选在哪做：一件事，或者一个文件夹', 'Pick where first: a matter, or a folder'), false);
   if (how === 'go' && ta && !ta.value.trim()) return toast(tt('先写要交给它的话', 'Write what it is to be told first'), false);
   DK.nexting = id; render();
@@ -975,7 +996,7 @@ function dkWebMount(body, url, more = '', lead = '', ask = '') {
 // on top, in full; those under it show their tabs, as folders in a drawer do, and a tab taken hold of is the top one. A
 // card closed is gone from the desk and still where it was in the record. Which cards lie where is this browser's to
 // remember: it is how the person left their desk.
-const DKS_KEY = /^(matters|today|bot|you|done|clock|terms|agents|said|mem|model|(m|board|prod|a):[^\s]{1,160}|(web|ask):https?:\/\/[^\s<>"'`\\]{1,1992})$/;
+const DKS_KEY = /^(matters|today|bot|you|done|clock|terms|agents|said|mem|model|(m|board|prod|a|team):[^\s]{1,160}|(web|ask):https?:\/\/[^\s<>"'`\\]{1,1992})$/;
 const dkSurfOn = () => route.name === 'desk' && dkWide();
 function dkSurfRead() {
   const raw = store.get('deck.dkSurf', null), seen = new Set(), had = raw && typeof raw === 'object' && Array.isArray(raw.piles);
@@ -983,7 +1004,7 @@ function dkSurfRead() {
   const piles = had ? raw.piles.filter(Array.isArray).map(p => p.filter(ok).slice(-24)).filter(p => p.length).slice(0, 8) : [['matters'], ['bot'], ['today']];
   return { piles, on: had ? Math.min(Math.max(0, Math.floor(Number(raw.on)) || 0), Math.max(0, piles.length - 1)) : 1, pins: had && Array.isArray(raw.pins) ? [...new Set(raw.pins.filter(k => seen.has(k)))] : [] };
 }
-DK.surf = dkSurfRead(); DK.surfMore = new Set(); DK.surfIn = ''; DK.surfFrom = null; DK.nextOpen = new Set(); DK.nexting = ''; DK.traceN = {}; DK.leafN = {}; DK.drag = ''; DK.botOpen = '';
+DK.surf = dkSurfRead(); DK.jlog = new Set(); DK.surfMore = new Set(); DK.surfIn = ''; DK.surfFrom = null; DK.nextOpen = new Set(); DK.nexting = ''; DK.traceN = {}; DK.leafN = {}; DK.drag = ''; DK.botOpen = '';
 function dkSurfKeep() { DK.surf.pins = DK.surf.pins.filter(dkSurfHas); store.set('deck.dkSurf', { piles: DK.surf.piles, on: DK.surf.on, pins: DK.surf.pins }); }
 const dkSurfHas = key => DK.surf.piles.some(p => p.includes(key));
 const dkSurfFit = () => Math.max(2, Math.floor((($('#dkSurf') || {}).clientWidth || innerWidth) / 430));
@@ -1070,6 +1091,7 @@ function dkCardKey(href) {
   let m;
   if ((m = h.match(/^\/a\/(a-[0-9a-f]{6,16})$/))) return 'a:' + m[1];
   if ((m = h.match(/^\/m\/([^/]+)(?:\/(board|product))?$/))) return ({ board: 'board:', product: 'prod:' }[m[2]] || 'm:') + decodeURIComponent(m[1]);
+  if ((m = h.match(/^\/m\/([^/]+)\/team(?:\/t-[0-9a-f]{8})?$/))) return 'team:' + decodeURIComponent(m[1]);  // (a team on the desk: its card)
   if (h === '/board') { const last = store.get('deck.dkBoard', ''), c = ((DK.d || {}).cards || []), pick = c.find(x => x.id === last) || c.slice().sort((a, b) => b.at - a.at)[0]; return pick ? 'board:' + pick.id : ''; }
   return { '/said': 'said', '/mem': 'mem', '/model': 'model' }[h] || '';
 }
@@ -1132,6 +1154,13 @@ const DKC = {
     const c = dkMatter(id), x = DK.m[id] || {}, v = x.v;
     return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${tt('看板', 'Board')}`, dot: c ? c.st : '', wide: true, full: true, href: `${dkHref(id)}/board`, load: () => dkLoadM(id), sig: () => [v && [v.parts, v.ships], x.missing, LANG],
       html: () => (v ? `<div class="dk-cboard">${dkBoardHtml(v)}</div>` : `<div class="dk-wait">${x.missing ? tt('没有这件事了。', 'This matter is gone.') : tt('读取中……', 'Loading…')}</div>`) };
+  },
+  // (the team on a matter: the one at work, else the last one; with none yet, the way to put one on it)
+  team(id) {
+    const c = dkMatter(id), t = dkTeamState(id), j = t.job;
+    return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${tt('一队', 'Team')}`, dot: j ? (DJOB[j.state] || DJOB.stopped)[2] : '', wide: true, href: `${dkHref(id)}/team${j ? '/' + j.id : ''}`, load: () => dkLoadTeam(id),
+      sig: () => [j, t.list && t.list.length, t.none, DK.jlog.has(j && j.id), (S.kept || []).length, LANG],
+      html: () => (j ? dkJobView(j, id, true) : `<div class="dk-wait">${t.none ? tt('没有这件事了。', 'This matter is gone.') : t.list ? `${tt('这件事还没有派过队。', 'No team has been put on this matter yet.')} <a class="dk-lnk" href="${dkHref(id)}/team">${tt('派一队', 'Put a team on it')}</a>` : tt('读取中……', 'Loading…')}</div>`) };
   },
   // (a matter's product, where it is a web page: shown in the card, to be used there. With no address yet, the card asks
   // for one. What is remarked on it and turned into work is its own page's to take)
@@ -1903,6 +1932,7 @@ async function dkLoadTeam(id, force) {
     const v = await dkGet(`/api/team?matter=${encodeURIComponent(id)}`);
     c.none = !v;
     // (the one the address names; else the one under way, else the latest)
+    if (v && !c.form.check && v.check && !$('#dkTCheck')) c.form.check = v.check;  // (the repository's own check, until they write another)
     if (v) { c.list = v.teams; const cur = (route.name === 'team' && route.job && (v.teams.find(x => x.id === route.job) || { id: route.job })) || v.teams.find(dkJobLive) || v.teams[0]; c.job = cur ? await dkGet(`/api/team?id=${encodeURIComponent(cur.id)}`) : null; }
   } catch {}
   c.at = Date.now(); c.busy = false;
@@ -1919,21 +1949,96 @@ function dkTeamForm(c) {
     <div class="dk-more"><button type="submit" class="dk-btn key" ${c.sending ? 'disabled' : ''}>${c.sending ? tt('在派……', 'Starting…') : tt('派出去', 'Put the team on it')}</button>
       <span class="hint">${tt('会真的启动这么多条 Claude Code 会话（外加规划和验收各一条），花你的额度。它们只在队伍自己的分支上合并，主分支等你点头。检查每次都在一个全新的 worktree 里跑：要用的依赖得由检查命令自己装。', 'This really starts that many Claude Code sessions (and one each to plan and to accept), on your allowance. They merge on the team’s own branch only; the main branch waits for your word. The check runs in a fresh worktree each time: what it depends on, it must install itself.')}</span></div></form>`;
 }
-function dkJobHtml(j, mid) {
+// ---------- a team at work, as it is seen ----------
+// The way it goes (plan, the pieces side by side, each checked as it is merged, acceptance), the pieces as a graph of
+// what needs what, every agent with what it is at (each a session: opened by a click), and what happened as one stream.
+const DSTEP = [['planning', '规划', 'Plan'], ['working', '分头做', 'Pieces'], ['accepting', '验收', 'Acceptance'], ['done', '完成', 'Done']];
+const DJLOG = { made: ['派出去了', 'Put on it'], plan: ['开始规划', 'Planning began'], accept: ['开始验收', 'Acceptance began'], planned: ['分好了工', 'Split into pieces'],
+  started: ['开工', 'Begun'], merged: ['检查通过，合进去了', 'Passed its check: merged'], 'sent back': ['没过检查，退回给它', 'Failed its check: sent back'],
+  'to be taken up again': ['没人在做了，等新的 agent 接手', 'Nobody on it any more: waits for a new agent'], 'piece failed': ['这一块没做成', 'This piece failed'],
+  'asked again': ['又问了一次', 'Asked again'], 'another round': ['验收发现缺的，补一轮', 'Acceptance found gaps: one more round'], 'nothing to do': ['这一块没什么要改的', 'Nothing to change in this piece'],
+  done: ['做完了', 'Done'], failed: ['没做成', 'Failed'], stopped: ['停掉了', 'Stopped'] };
+const dkWho = sid => ((S.kept || []).find(k => k.id === sid) || {}).title || tt('一条会话', 'a session');
+function dkJobStages(j) {
+  const at = { planning: 0, working: 1, accepting: 2, done: 3 }[j.state], ended = at === undefined;
+  const reached = ended ? (j.pieces.length ? (j.pieces.every(p => p.state === 'merged') ? 2 : 1) : 0) : at;
+  return `<ol class="dk-jst${ended ? ' ended' : ''}">${DSTEP.map(([, zh, en], i) => `<li class="${i < reached || j.state === 'done' ? 'past' : i === reached ? (ended ? 'stop' : 'now') : ''}"><i aria-hidden="true"></i><span>${tt(zh, en)}${i === 1 && j.round ? tt(` · 补第 ${j.round} 轮`, ` · round ${j.round}`) : ''}</span></li>`).join('')}</ol>`;
+}
+// (the pieces in columns by what they need: a piece stands right of every piece it waits for, and a line runs from each
+// of those to it. A piece at work breathes; one being checked has its line drawn as it goes)
+function dkJobGraph(j) {
+  const ps = j.pieces;
+  if (!ps.length) return '';
+  const by = Object.fromEntries(ps.map(p => [p.id, p])), depth = {};
+  const d = (id, path = new Set()) => {
+    if (depth[id] !== undefined) return depth[id];
+    if (path.has(id)) return 0;  // (a plan that names a ring of needs: drawn, not followed round)
+    path.add(id);
+    const deps = (by[id] ? by[id].deps : []).filter(x => by[x] && x !== id);
+    return (depth[id] = deps.length ? 1 + Math.max(...deps.map(x => d(x, new Set(path)))) : 0);
+  };
+  ps.forEach(p => d(p.id));
+  const cols = [];
+  ps.forEach(p => (cols[depth[p.id]] = cols[depth[p.id]] || []).push(p));
+  const W = 200, H = 98, GX = 44, GY = 12, P = 6, pos = {};
+  cols.forEach((c, ci) => c.forEach((p, ri) => { pos[p.id] = { x: P + ci * (W + GX), y: P + ri * (H + GY) }; }));
+  const width = P * 2 + cols.length * W + (cols.length - 1) * GX, height = P * 2 + Math.max(...cols.map(c => c.length)) * (H + GY) - GY;
+  const edge = (a, b) => { const x1 = pos[a].x + W, y1 = pos[a].y + H / 2, x2 = pos[b].x, y2 = pos[b].y + H / 2, m = (x1 + x2) / 2; return `M${x1},${y1} C${m},${y1} ${m},${y2} ${x2},${y2}`; };
+  const edges = ps.flatMap(p => p.deps.filter(x => pos[x] && x !== p.id).map(x => `<path class="st-${(DPIECE[by[x].state] || DPIECE.todo)[2]}${['doing', 'checking'].includes(p.state) ? ' live' : ''}" d="${edge(x, p.id)}"/>`));
+  const node = p => {
+    const [zh, en, st] = DPIECE[p.state] || DPIECE.todo, q = pos[p.id];
+    return `<div class="dk-jn st-${st}${['doing', 'checking'].includes(p.state) ? ' live' : ''}" style="left:${q.x}px;top:${q.y}px;width:${W}px;height:${H}px" title="${esc(p.brief || p.title)}">
+      <div class="h"><b>${esc(p.id)}</b>${dkChip(st, tt(zh, en))}${p.tries ? `<em>${tt(`退回 ${p.tries} 次`, `back ${p.tries}×`)}</em>` : ''}</div>
+      <div class="t">${esc(p.title)}</div>${p.by ? `<a class="who" href="${dkK(p.by)}">${esc(dkWho(p.by))}</a>` : `<span class="who">${p.deps.length && p.state === 'todo' ? tt(`等 ${p.deps.join('、')}`, `needs ${p.deps.join(', ')}`) : ''}</span>`}</div>`;
+  };
+  return `<div class="dk-jg"><div class="in" style="width:${width}px;height:${height}px"><svg width="${width}" height="${height}" aria-hidden="true">${edges.join('')}</svg>${ps.map(node).join('')}</div></div>`;
+}
+function dkJobAgents(j) {
+  const ses = j.sessions || {}, ids = Object.keys(ses);
+  if (!ids.length) return '';
+  const what = f => (f === 'plan' ? tt('规划', 'Planning') : f === 'accept' ? tt('验收', 'Acceptance') : f);
+  const ST = { working: ['go', '在干活', 'at work'], prompt: ['you', '在等你回答', 'waits on you'], unseen: ['done', '做完一轮', 'replied'], idle: ['idle', '歇着', 'at rest'], stopped: ['idle', '停了', 'stopped'] };
+  return `<div class="dk-ja">${ids.map(sid => { const x = ses[sid], [st, zh, en] = ST[x.st] || ST.idle;
+    return `<a class="dk-jag st-${st}" href="${dkK(sid)}" title="${esc(dkWho(sid))}">${dkDot(st)}<b>${esc(what(x.for))}</b><span>${esc(x.line || tt(zh, en))}</span></a>`; }).join('')}</div>`;
+}
+function dkJobStream(j) {
+  const log = (j.log || []).slice().reverse(), open = DK.jlog.has(j.id), shown = open ? log : log.slice(-8);
+  const say = x => { const t = DJLOG[x.what] || (x.what.startsWith('merged into ') ? [`合进了 ${x.what.slice(12)}`, `Brought into ${x.what.slice(12)}`] : [x.what, x.what]); return tt(...t); };
+  const text = x => (['plan', 'accept'].includes(x.what) ? dkWho(x.text) : x.text);
+  return `<div class="dk-jl">${log.length > shown.length ? `<button type="button" class="dk-lnk" data-dk-jlog="${esc(j.id)}">${tt(`更早的 ${log.length - shown.length} 条`, `${log.length - shown.length} earlier`)}</button>` : open && log.length > 8 ? `<button type="button" class="dk-lnk" data-dk-jlog="${esc(j.id)}">${tt('只看最近的', 'Only the latest')}</button>` : ''}
+    ${shown.map(x => `<div class="w-${esc(x.what.split(' ')[0])}"><time>${dkClock(x.at)}</time><b>${esc(say(x))}</b><span>${esc(text(x))}</span></div>`).join('')}</div>`;
+}
+function dkJobView(j, mid, card) {
   const [zh, en, st] = DJOB[j.state] || DJOB.stopped, ses = j.sessions || {};
-  const link = sid => (sid ? `<a class="dk-lnk" href="${dkK(sid)}">${tt('看它的会话', 'its session')}${ses[sid] && ses[sid].st === 'prompt' ? ` · ${tt('在等你回答', 'waits on you')}` : ''}</a>` : '');
-  const piece = p => { const [pz, pe, ps] = DPIECE[p.state] || DPIECE.todo; return `<div class="dk-decr"><span class="dk-chip st-${ps}">${tt(pz, pe)}</span><span class="w"><b>${esc(p.id)}</b> ${esc(p.title)}</span><small>${esc(p.note || (p.deps.length ? tt(`要等 ${p.deps.join('、')}`, `needs ${p.deps.join(', ')}`) : ''))}${p.tries ? ` · ${tt(`退回过 ${p.tries} 次`, `sent back ${p.tries}×`)}` : ''}</small><span>${link(p.by)}</span></div>`; };
-  const n = s => j.pieces.filter(p => p.state === s).length;
-  const acts = [dkJobLive(j) ? `<button type="button" class="dk-btn" data-dk-team="team_stop" data-id="${esc(j.id)}">${tt('停掉这一队', 'Stop this team')}</button>` : '',
-    j.state === 'done' && !j.merged ? `<button type="button" class="dk-btn key" data-dk-team="team_merge" data-id="${esc(j.id)}">${tt('合进主分支', 'Bring it into the main branch')}</button>` : '',
-    !dkJobLive(j) ? `<button type="button" class="dk-btn" data-dk-team="team_clear" data-id="${esc(j.id)}">${tt('清理它的 worktree 和分支', 'Tidy away its worktrees and branches')}</button>` : ''].join('');
-  return `<div class="dk-bh"><h1>${esc(j.goal.split('\n')[0].slice(0, 120))}</h1>${dkChip(st, tt(zh, en))}${j.merged ? dkChip('done', tt(`已合进 ${j.merged}`, `in ${j.merged}`)) : ''}</div>
-    <div class="dk-sub">${tt(`${j.n} 个 agent · 分支 `, `${j.n} agents · branch `)}<code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code>${j.round ? ` · ${tt(`补做第 ${j.round} 轮`, `round ${j.round} of fixes`)}` : ''} ${dkJobLive(j) && j.state !== 'working' ? link(j.lead) : ''}</div>
+  const n = s => j.pieces.filter(p => p.state === s).length, lead = j.lead && ses[j.lead];
+  const acts = [dkJobLive(j) ? `<button type="button" class="dk-btn" data-dk-team="team_stop" data-id="${esc(j.id)}" data-m="${esc(mid)}">${tt('停掉这一队', 'Stop this team')}</button>` : '',
+    j.state === 'done' && !j.merged ? `<button type="button" class="dk-btn key" data-dk-team="team_merge" data-id="${esc(j.id)}" data-m="${esc(mid)}">${tt('合进主分支', 'Bring it into the main branch')}</button>` : '',
+    !dkJobLive(j) ? `<button type="button" class="dk-btn" data-dk-team="team_clear" data-id="${esc(j.id)}" data-m="${esc(mid)}">${tt('清理它的 worktree 和分支', 'Tidy away its worktrees and branches')}</button>` : ''].join('');
+  const since = j.made ? `${dkDate(j.made)} ${dkClock(j.made)}` : '';
+  return `<div class="dk-job${card ? ' in-card' : ''}">
+    <div class="dk-jh"><h2 title="${esc(j.goal)}">${esc(j.goal.split('\n')[0].slice(0, 160))}</h2>${dkChip(st, tt(zh, en))}${j.merged ? dkChip('done', tt(`已合进 ${j.merged}`, `in ${j.merged}`)) : ''}</div>
+    <div class="dk-sub">${tt(`${j.n} 个 agent`, `${j.n} agents`)}${since ? ` · ${tt('派出于', 'since')} ${since}` : ''} · ${tt('分支', 'branch')} <code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code></div>
+    ${dkJobStages(j)}
     ${j.note ? `<div class="dk-next st-${st}"><b>${tt(zh, en)}</b><span>${esc(j.note)}</span></div>` : ''}
-    ${j.pieces.length ? `<div class="dk-nums wide">${['todo', 'doing', 'checking', 'merged', 'failed'].map(s => `<div><b>${n(s)}</b><span>${tt(...DPIECE[s])}</span></div>`).join('')}</div><div class="dk-decs">${j.pieces.map(piece).join('')}</div>`
-      : `<div class="dk-none">${j.state === 'planning' ? tt('规划的那条会话在读代码、分工。分好了这里列出每一块。', 'The planning session is reading the code and splitting the work. The pieces are listed here once it has.') : tt('没有分出任何一块。', 'No piece was made.')}</div>`}
-    <div class="dk-acts">${acts}</div>
-    <details class="dk-tlog"><summary>${tt(`经过（${j.log.length} 条）`, `What happened (${j.log.length})`)}</summary>${j.log.map(x => `<div><time>${dkClock(x.at)}</time><b>${esc(x.what)}</b><span>${esc(x.text)}</span></div>`).join('')}</details>`;
+    ${lead && dkJobLive(j) && j.state !== 'working' ? dkJobAgents({ sessions: { [j.lead]: lead } }) : ''}
+    ${j.pieces.length ? `<div class="dk-nums wide">${['todo', 'doing', 'checking', 'merged', 'failed'].map(s => `<div><b>${n(s)}</b><span>${tt(...DPIECE[s])}</span></div>`).join('')}</div>${dkJobGraph(j)}`
+      : `<div class="dk-none">${j.state === 'planning' ? tt('规划的那个 agent 在读代码、分工。分好了这里画出每一块和它们谁等谁。', 'The planning agent is reading the code and splitting the work. Once it has, every piece and what it waits for is drawn here.') : tt('没有分出任何一块。', 'No piece was made.')}</div>`}
+    ${j.state === 'working' ? dkJobAgents(j) : ''}
+    <h3 class="dk-th">${tt('经过', 'What happened')}</h3>${dkJobStream(j)}
+    <div class="dk-acts">${acts}${card ? `<a class="dk-btn" href="${dkHref(mid)}/team/${esc(j.id)}" data-dk-full>${tt('整页看', 'Whole page')}</a>` : ''}</div></div>`;
+}
+const dkJobHtml = (j, mid) => dkJobView(j, mid, false);
+// (a team step the bot drafted: the goal written out, the repository, how many, the check; the person's to change and send)
+function dkTeamDraft(v, nx, busy) {
+  const ms = (DK.d || {}).repos || ((DK.d || {}).cards || []).filter(c => c.kind === 'repo'), dis = busy ? ' disabled' : '';  // (every matter with a repository, quiet ones too)
+  return `<div class="dk-tform dk-tdraft">
+    <label><span>${tt('要这一队做成什么（bot 按你的话和记录写的，可以改）', 'What the team is to do (written by the bot from your words and the record; change it as you like)')}</span><textarea id="dkNx-${esc(v.id)}" data-dk-nexttext rows="7"${dis}>${esc(nx.prompt || v.text)}</textarea></label>
+    <div class="row"><label><span>${tt('在哪个仓库', 'In which repository')}</span><select data-dk-nextto${dis}><option value="">${tt('选一件有仓库的事……', 'A matter with a repository…')}</option>${ms.map(c => `<option value="m:${esc(c.id)}"${c.id === nx.matter ? ' selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label>
+      <label><span>${tt('几个 agent 同时做', 'Agents at once')}</span><select data-dk-nextn${dis}>${[1, 2, 3, 4, 5, 6, 7, 8].map(k => `<option value="${k}"${k === (nx.n || 3) ? ' selected' : ''}>${k}</option>`).join('')}</select></label>
+      <label class="grow"><span>${tt('每次合并前跑的检查', 'The check every merge must pass')}</span><input type="text" spellcheck="false" data-dk-nextcheck value="${esc(nx.check || '')}" placeholder="${tt('例如 npm test', 'e.g. npm test')}"${dis}></label></div>
+    <div class="dk-more"><button type="button" class="dk-btn key" data-dk-next="go" data-ask="${esc(v.id)}"${dis}>${busy ? tt('在派……', 'Starting…') : tt('派出去', 'Put the team on it')}</button>
+      ${nx.state === 'open' ? `<button type="button" class="dk-btn" data-dk-next="keep" data-ask="${esc(v.id)}"${dis}>${tt('只记着', 'Only keep it')}</button><button type="button" class="dk-btn" data-dk-next="drop" data-ask="${esc(v.id)}"${dis}>${tt('放下', 'Drop it')}</button>` : ''}
+      <span class="hint">${tt('会真的启动这么多条 Claude Code 会话（外加规划和验收各一条），花你的额度。它们只在队伍自己的分支上合并，主分支等你点头。', 'This really starts that many Claude Code sessions (and one each to plan and to accept), on your allowance. They merge on the team’s own branch only; the main branch waits for your word.')}</span></div></div>`;
 }
 function dkDrawTeam() {
   dkLoad(); dkLoadTeam(route.id);
@@ -2168,7 +2273,8 @@ document.addEventListener('click', e => {
     if ((el = q('[data-dk-nsend]'))) return void dkNoteSend(id, el.dataset.dkNsend, el.dataset.how);
     if ((el = q('[data-dk-ndrop]'))) return void dkAct({ do: 'note_set', id, note: el.dataset.dkNdrop, state: 'dropped' }, true).then(() => dkLoadProd(id, true));
   }
-  if ((el = q('[data-dk-team]')) && route.name === 'team') { const id = route.id; return void dkAct({ do: el.dataset.dkTeam, team: el.dataset.id }).then(() => dkLoadTeam(id, true)); }
+  if ((el = q('[data-dk-team]')) && (route.name === 'team' || el.dataset.m)) { const id = route.name === 'team' ? route.id : el.dataset.m; return void dkAct({ do: el.dataset.dkTeam, team: el.dataset.id }).then(() => dkLoadTeam(id, true)); }
+  if ((el = q('[data-dk-jlog]'))) { const k = el.dataset.dkJlog; DK.jlog.has(k) ? DK.jlog.delete(k) : DK.jlog.add(k); return void render(); }
   if ((el = q('[data-dk-th]'))) {
     const k = el.dataset.dkTh, was = DK.th.has(k), one = route.name === 'desk' && dkWide() && k !== 'today';
     if (one) for (const x of [...DK.th]) if (x !== 'today' && !x.startsWith('a:')) DK.th.delete(x);  // (one thread at a time in the other column)

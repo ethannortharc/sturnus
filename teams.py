@@ -79,6 +79,46 @@ def git(cwd, *args, timeout=60):
     return r.returncode, (r.stdout + r.stderr).decode('utf-8', 'replace').strip()
 
 
+def guess_check(repo):
+    """The command a repository's own checks are run by, as far as its files tell: what a team's every merge is to pass,
+    offered for the person to change. '' when nothing says. Only names of files and what they declare are read; nothing
+    is run."""
+    has = lambda *p: os.path.exists(os.path.join(repo, *p))
+    for f, cmd in (('scripts/check.js', 'node scripts/check.js'), ('scripts/check.mjs', 'node scripts/check.mjs'), ('scripts/check.py', 'python3 scripts/check.py'),
+                   ('scripts/check.sh', 'sh scripts/check.sh'), ('scripts/check-all.sh', 'sh scripts/check-all.sh'), ('check.sh', 'sh check.sh')):
+        if has(f):
+            return cmd
+    try:
+        with open(os.path.join(repo, 'Makefile'), encoding='utf-8', errors='replace') as f:
+            targets = set(re.findall(r'^([A-Za-z][\w-]*)\s*:(?!=)', f.read(200000), re.M))
+        for t in ('check', 'test'):
+            if t in targets:
+                return f'make {t}'
+    except OSError:
+        pass
+    try:
+        with open(os.path.join(repo, 'package.json'), encoding='utf-8') as f:
+            scripts = (json.load(f) or {}).get('scripts') or {}
+        if isinstance(scripts, dict):
+            if isinstance(scripts.get('check'), str):
+                return 'npm run check'
+            if isinstance(scripts.get('test'), str) and 'no test specified' not in scripts['test']:
+                return 'npm test'
+    except (OSError, ValueError):
+        pass
+    if has('Cargo.toml'):
+        return 'cargo test'
+    if has('go.mod'):
+        return 'go test ./...'
+    if has('Package.swift'):
+        return 'swift test'
+    if has('pytest.ini') or has('conftest.py'):
+        return 'python3 -m pytest -q'
+    if os.path.isdir(os.path.join(repo, 'tests')) and any(n.startswith('test') and n.endswith('.py') for n in os.listdir(os.path.join(repo, 'tests'))):
+        return 'python3 -m unittest discover -s tests'
+    return ''
+
+
 def run_check(cwd, command, timeout=CHECK_SECONDS):
     """The check command run in a folder: (whether it passed, the end of what it printed). The command is the person's
     own, written when the job was made: it is run as written, by a shell, as a command of theirs would be; in a

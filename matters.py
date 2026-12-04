@@ -207,7 +207,7 @@ WORK = '''A person said something at their desk to the assistant that looks afte
 
 What they said:
 <<<{text}>>>
-
+{hint}
 Their matters (id | name | how it stands | what they last said in it):
 {matters}
 
@@ -215,16 +215,44 @@ What the record holds that may bear on it (each piece begins with its mark):
 {material}
 
 Answer with one JSON object and nothing else:
-{{"answer": "<Markdown, one to four short lines, in the language they wrote in: what in the record this connects to, each statement followed by the mark it rests on, as [S2]. Say plainly when nothing in the record bears on it>", "used": ["S2"], "blocks": [], "next": {{"do": "start" | "say" | "keep", "matter": "<an id from the list, or empty>", "prompt": "<for start and say: what to tell the agent, in the person's language: their own words, made whole with what the record shows, adding nothing they did not ask for>", "why": "<a few words, in their language>"}}}}
+{{"answer": "<Markdown, one to four short lines, in the language they wrote in: what in the record this connects to, each statement followed by the mark it rests on, as [S2]. Say plainly when nothing in the record bears on it>", "used": ["S2"], "blocks": [], "next": {{"do": "start" | "say" | "keep" | "team", "matter": "<an id from the list, or empty>", "prompt": "<for start and say: what to tell the agent, in the person's language: their own words, made whole with what the record shows, adding nothing they did not ask for. For team: the goal, written out for the agent that will split it among the others (see below)>", "n": <for team: how many agents, 1 to 8>, "check": "<for team: the command every merge must pass, when the record shows it; else empty>", "why": "<a few words, in their language>"}}}}
 
 "next" is the one step that carries it out:
 - "say": the record makes plain which matter's agent it is for after all: name that matter.
 - "start": it is work to be done, or something to find out, that no running work covers: an agent is to begin on it. Name the matter whose folder it belongs in; leave the matter empty when it belongs in none of them.
 - "keep": it asks for nothing to be done: a thought, a preference, a remark. It stays kept as said.
+- "team": they ask for several agents, a team, to do it between them. Name the matter whose repository the team works in (a team works only in one). "prompt" is the goal for the agent that plans the work and splits it among the others: what is to be made or changed, in the person's language; what the record shows that the planner must know (where it stands, decisions already taken, constraints the person set, what went wrong before); and how the result will be known to be right. Put in it nothing the person did not ask for. "n" is the number they said, else 3.
 Between doing and keeping, when in doubt it is "start": the person decides before anything begins.
 
 ''' + ANSWER[ANSWER.index('"blocks" may stay empty.'):]
-NEXT_DO = ('start', 'say', 'keep')
+NEXT_DO = ('start', 'say', 'keep', 'team')
+TEAM_HINT = 'They asked for a team: several agents to do it between them. The step is "team".\n'
+TEAM_N = (1, 8, 3)  # (a team's head count: at least, at most, when none is said)
+
+# Words that ask for a team (a goal for several agents), not for one session: read before any model, since a model asked
+# only "which matter is it for" sends them to that matter's session, and one agent begins alone on what was meant for
+# eight (2026-12-03: 「继续派一队agent去优化flexyproxy」 typed into a session). A number of agents is read from them.
+_CN_NUM = {'一': 1, '两': 2, '俩': 2, '二': 2, '三': 3, '四': 4, '五': 5, '六': 6, '七': 7, '八': 8, '九': 9, '十': 10}
+_NUM = r'(?:\d{1,2}|十[一二三四五六七八九]?|[一两俩二三四五六七八九])'
+TEAM_RE = re.compile(r'(?:派|组|安排|拉)\s*出?\s*(?:[一几两三四五六七八]|\d{1,2})?\s*(?:个|支|组)?\s*(?:小队|团队|队)'
+                     r'|(?:派|安排|让|叫|用|找|拉|开)\s*出?\s*(?:几|多|两|俩|十[一二三四五六七八九]?|[三四五六七八九]|[2-9]|\d{2})\s*(?:个|位|名)\s*agents?'
+                     r'|(?:几|多|两|俩|十[一二三四五六七八九]?|[三四五六七八九]|[2-9]|\d{2})\s*(?:个|位|名)\s*agents?\s*(?:一起|协作|分工|并行|合作)'
+                     r'|\b(?:send|put|start|spin\s+up|assemble)\s+(?:a\s+)?team\b|\bteam\s+of\s+(?:agents|\d+)\b', re.I)
+_TEAM_N_RE = re.compile(_NUM + r'\s*(?:个|位|名)\s*agents?|\b(\d{1,2})\s+agents\b|team\s+of\s+(\d{1,2})', re.I)
+
+
+def team_asked(text):
+    """(whether the words ask for a team, the number of agents they name or None)."""
+    t = str(text or '')
+    if not TEAM_RE.search(t):
+        return False, None
+    m = _TEAM_N_RE.search(t)
+    if not m:
+        return True, None
+    w = next((g for g in m.groups() if g), None) or re.match(_NUM, m.group(0)).group(0)
+    n = int(w) if w.isdigit() else 10 + _CN_NUM.get(w[1:], 0) if w.startswith('十') else _CN_NUM.get(w)
+    return True, n
+
 FOUND_MAX = 40  # (pieces of the record kept as found for one sentence)
 NEXT_STATES = ('open', 'going', 'done', 'kept', 'dropped')
 
@@ -1338,7 +1366,10 @@ class Matters:
             spoke = c.execute("SELECT MAX(at) m FROM said WHERE who = 'user'").fetchone()['m'] or 0
         return {'now': now, 'spoke': spoke, 'cards': cards, 'today': today, 'decided': decided[:8], 'decided_n': len(decided), 'asks': asks, 'fresh': fresh[:12], 'fresh_n': len(fresh),
                 'spaces': [{'id': sp['id'], 'name': sp['name']} for sp in g['spaces'] if not sp.get('archived')],
-                'ideas': len(self.ideas(limit=500))}
+                'ideas': len(self.ideas(limit=500)),
+                # (every matter with a repository, quiet ones too: where a team can be put)
+                'repos': sorted(({'id': m['id'], 'title': m['title'] or os.path.basename(m['key'])} for m in self.rows().values()
+                                 if m['kind'] == 'repo' and not m['hidden'] and not m['into_']), key=lambda x: x['title'].lower())}
 
     def words(self, since=0, until=None, matter=None, limit=200, g=None, live=None):
         """The person's words, the newest first, each with where it went and what became of it: st 'go' (being worked on
@@ -1583,7 +1614,21 @@ class Matters:
         if do == 'say' and not mid:
             do = 'start'
         prompt = str(nx.get('prompt') if isinstance(nx.get('prompt'), str) else '').encode('utf-8', 'ignore').decode('utf-8').strip()[:READ_MAX * 2]
-        return {'do': do, 'matter': mid, 'prompt': '' if do == 'keep' else (prompt or str(text).strip()[:READ_MAX * 2]), 'why': self._plain(nx.get('why'), 120), 'state': 'kept' if do == 'keep' else 'open'}
+        out = {'do': do, 'matter': mid, 'prompt': '' if do == 'keep' else (prompt or str(text).strip()[:READ_MAX * 2]), 'why': self._plain(nx.get('why'), 120), 'state': 'kept' if do == 'keep' else 'open'}
+        return {**out, **self._team_of(nx)} if do == 'team' else out
+
+    @staticmethod
+    def _team_of(nx):
+        """What a team's step carries beyond the goal: a head count (1 to 8; the usual when none or nonsense is named) and
+        the check every merge must pass (one line; empty when not known)."""
+        n = nx.get('n')
+        n = n if isinstance(n, int) and not isinstance(n, bool) and TEAM_N[0] <= n <= TEAM_N[1] else min(TEAM_N[1], n) if isinstance(n, int) and not isinstance(n, bool) and n > TEAM_N[1] else TEAM_N[2]
+        check = nx.get('check') if isinstance(nx.get('check'), str) else ''
+        check = check.strip() if '\n' not in check.strip() and len(check.strip()) <= 1000 else ''
+        out = {'n': n, 'check': check}
+        if isinstance(nx.get('team'), str) and re.fullmatch(r't-[0-9a-f]{8}', nx['team']):  # (the team it became, once sent)
+            out['team'] = nx['team']
+        return out
 
     def next_read(self, raw):
         try:
@@ -1594,7 +1639,8 @@ class Matters:
             return None
         return {'do': nx['do'], 'matter': self._plain(nx.get('matter'), 60), 'prompt': str(nx.get('prompt') or '') if isinstance(nx.get('prompt'), str) else '', 'why': self._plain(nx.get('why'), 120),
                 'state': nx['state'], 'idea': self._plain(nx.get('idea'), 40), **self.went_read(nx),
-                **{k: nx[k] for k in ('taken', 'maybe') if isinstance(nx.get(k), (int, float)) and not isinstance(nx.get(k), bool) and nx[k] > 0}}
+                **{k: nx[k] for k in ('taken', 'maybe', 'at') if isinstance(nx.get(k), (int, float)) and not isinstance(nx.get(k), bool) and nx[k] > 0},
+                **(self._team_of(nx) if nx['do'] == 'team' else {})}
 
     def went_read(self, raw):
         """Where words went: the session that got them, how, and when. {} when they went nowhere yet."""

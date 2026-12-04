@@ -612,7 +612,7 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-tform .row { display: flex; flex-wrap: wrap; gap: 12px; }
 .dk-tform .grow { flex: 1 1 320px; }
 .dk-tform textarea, .dk-tform input, .dk-tform select { min-width: 0; padding: 8px 10px; border-radius: var(--dk-r-ctl); border: var(--dk-card-line); background: var(--dk-panel); color: var(--dk-ink); font: inherit; font-size: 13px; line-height: 19px; }
-.dk-tform textarea { resize: vertical; min-height: 84px; }
+.dk-tform textarea { resize: vertical; min-height: 84px; border-radius: min(var(--dk-r-ctl), 12px); }  /* (a pill's ends cut the corners off lines of text) */
 .dk-tform input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .dk-tform .dk-more { align-items: flex-start; }
 .dk-tform .dk-more .hint { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
@@ -1058,3 +1058,57 @@ a.dk-now:hover, button.dk-now:hover { background: color-mix(in srgb, var(--dk-tr
 /* (the rest of what runs, opened: over the desk, not pushing it down) */
 .dk-monx { position: absolute; z-index: 6; right: 0; top: 100%; width: 100%; margin-top: 6px; padding: 6px; box-sizing: border-box; border-radius: 14px; background: var(--dk-panel); border: var(--dk-panel-line); box-shadow: var(--dk-panel-shade); display: flex; flex-direction: column; gap: 1px; max-height: 50vh; overflow: auto; }
 .dk.ph .dk-now { grid-template-columns: 9px minmax(0, 1fr) 52px 54px; }
+
+/* ---------- a team at work: the way it goes, its pieces and what each waits for, its agents, what happened ---------- */
+.dk-job { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.dk-jh { display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.dk-jh h2 { flex: 1 1 240px; min-width: 0; margin: 0; font-size: 17px; line-height: 24px; font-weight: 650; letter-spacing: -.01em; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dk-job.in-card .dk-jh h2 { font-size: 15px; line-height: 22px; }
+.dk-job .dk-sub { overflow-wrap: anywhere; }
+.dk-jst { list-style: none; margin: 2px 0 0; padding: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.dk-jst li { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 7px; min-width: 0; font-size: 12px; color: var(--dk-faint); }
+.dk-jst li::before { content: ''; position: absolute; left: 0; right: 0; top: 4.5px; height: 2px; border-radius: 1px; background: var(--dk-track); }
+.dk-jst li.past::before { background: color-mix(in srgb, var(--dk-done) 55%, var(--dk-track)); }
+.dk-jst li.now::before { background: linear-gradient(90deg, color-mix(in srgb, var(--dk-go) 60%, transparent), var(--dk-track)); }
+.dk-jst li i { position: relative; width: 11px; height: 11px; border-radius: 50%; background: var(--dk-panel); box-shadow: inset 0 0 0 2px var(--dk-idle); }
+.dk-jst li.past i { background: var(--dk-done); box-shadow: none; }
+.dk-jst li.now i { background: var(--dk-go); box-shadow: 0 0 0 4px var(--dk-go-tint); }
+.dk-jst li.now i::after { content: ''; position: absolute; inset: -5px; border-radius: 50%; border: 1.5px solid var(--dk-go); animation: dk-ping 1.6s ease-out infinite; }
+.dk-jst li.stop i { background: var(--dk-you); box-shadow: 0 0 0 4px var(--dk-you-tint); }
+.dk-jst li.past, .dk-jst li.now, .dk-jst li.stop { color: var(--dk-ink); }
+.dk-jst li span { padding-right: 6px; overflow-wrap: anywhere; }
+.dk-jg { overflow-x: auto; overflow-y: hidden; padding-bottom: 6px; scrollbar-width: thin; }
+.dk-jg .in { position: relative; }
+.dk-jg svg { position: absolute; left: 0; top: 0; overflow: visible; }
+.dk-jg path { fill: none; stroke: color-mix(in srgb, var(--dk-idle) 70%, transparent); stroke-width: 1.5; }
+.dk-jg path.st-done { stroke: color-mix(in srgb, var(--dk-done) 70%, transparent); }
+.dk-jg path.live { stroke: var(--dk-go); stroke-dasharray: 5 5; animation: dk-flow 1.2s linear infinite; }
+@keyframes dk-flow { to { stroke-dashoffset: -20; } }
+.dk-jn { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 8px 10px; overflow: hidden; border-radius: 12px; background: var(--dk-card); border: var(--dk-card-line); box-shadow: var(--dk-card-shade); }
+.dk-jn .h { flex: none; display: flex; align-items: center; gap: 6px; min-width: 0; }
+.dk-jn .h b { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dk-mut); }
+.dk-jn .h em { margin-left: auto; font-style: normal; font-size: 11px; color: var(--dk-you-ink); white-space: nowrap; }
+.dk-jn .t { flex: none; font-size: 12.5px; line-height: 17px; color: var(--dk-ink); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.dk-jn .who { flex: none; margin-top: auto; font-size: 11px; line-height: 14px; color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-decoration: none; }
+.dk-jn a.who:hover { color: var(--dk-ink); }
+.dk-jn.st-done { border-color: color-mix(in srgb, var(--dk-done) 35%, transparent); }
+.dk-jn.st-you { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dk-you) 45%, transparent), var(--dk-card-shade); }
+.dk-jn.live { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dk-go) 40%, transparent), 0 0 18px color-mix(in srgb, var(--dk-go) 16%, transparent), var(--dk-card-shade); animation: dk-breathe 2.4s ease-in-out infinite; }
+@keyframes dk-breathe { 50% { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dk-go) 20%, transparent), 0 0 6px color-mix(in srgb, var(--dk-go) 6%, transparent), var(--dk-card-shade); } }
+.dk-ja { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 8px; }
+.dk-jag { display: grid; grid-template-columns: auto auto minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--dk-card); border: var(--dk-card-line); color: var(--dk-ink); font-size: 12.5px; text-decoration: none; }
+.dk-jag b { font-weight: 600; white-space: nowrap; }
+.dk-jag span { color: var(--dk-mut); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dk-jag:hover { border-color: color-mix(in srgb, var(--dk-ink) 22%, transparent); }
+.dk-jl { display: flex; flex-direction: column; font-size: 12.5px; }
+.dk-jl > div { display: grid; grid-template-columns: 42px minmax(0, max-content) minmax(0, 1fr); gap: 4px 10px; align-items: baseline; padding: 5px 0; border-top: 1px solid var(--dk-hair); }
+.dk-jl time { color: var(--dk-faint); font-variant-numeric: tabular-nums; }
+.dk-jl b { font-weight: 600; overflow-wrap: anywhere; }
+.dk-jl span { color: var(--dk-mut); overflow-wrap: anywhere; }
+.dk-jl .w-merged b { color: var(--dk-done-ink); }
+.dk-jl .w-sent b, .dk-jl .w-piece b, .dk-jl .w-failed b, .dk-jl .w-to b { color: var(--dk-you-ink); }
+.dk-jl > .dk-lnk { align-self: flex-start; margin-bottom: 4px; }
+.dk-job.in-card .dk-jl > div { grid-template-columns: 42px minmax(0, 1fr); }
+.dk-job.in-card .dk-jl span { grid-column: 2; }
+.dk-tdraft { margin: 4px 0 0; }
+@media (prefers-reduced-motion: reduce) { .dk-jg path.live, .dk-jn.live, .dk-jst li.now i::after { animation: none !important; } }
