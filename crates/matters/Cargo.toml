@@ -1,0 +1,24 @@
+[package]
+name = "sturnus-matters"
+description = "What the work is organised by (a port of matters.py and bot.py): matters, where each word went, the desk's data, the bot's prompts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+# (floats read exactly as Python reads them: what is read from a step and written back keeps its digits)
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+rusqlite.workspace = true
+regex.workspace = true
+fancy-regex.workspace = true
+sha1.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+sturnus-base.workspace = true
+sturnus-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+serde.workspace = true

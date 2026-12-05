@@ -1,0 +1,20 @@
+[package]
+name = "sturnus-reviews"
+description = "Looking back (a port of review.py): the reports of a day, a week, a month and a year, written from the record"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+sha1.workspace = true
+sturnus-base.workspace = true
+sturnus-store.workspace = true
+
+[dev-dependencies]
+rusqlite.workspace = true
+tempfile.workspace = true

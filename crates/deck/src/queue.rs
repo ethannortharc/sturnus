@@ -1,0 +1,713 @@
+//! `queue`: things to hand a session once it is free, checked by the assistant first. (`sturnus`: the class `Deck`'s
+//! `qsave` (4875), `queue_act` (4878), `find_name`'s callers, `deliver`, `free`, `queue_loop`, `queue_pass` (4942); the
+//! action `queue` (4715); the prompt `CHECK` (2858).)
+//!
+//! What waits is kept in `<cache>/queue.json` (the last 300 of it) and shown on the page. The Python keeps it in a list
+//! its threads share with no lock of their own; here it is under a lock held only while it is read or changed, never
+//! while a model is asked or a session typed into: a change made meanwhile by the person is found again by the item's
+//! place and its id.
+
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use serde_json::{Value, json};
+use sturnus_base::py::{self, raise, truthy};
+use sturnus_base::{now, paths, py_slice, tx};
+use sturnus_kernel::{Inject, Plugin, plugin_fn};
+
+use crate::api::{self, Done, Obj};
+use crate::config::Config;
+use crate::part;
+use crate::sessions::ME_NAME;
+use crate::tasks::{BRACED, at, key, repr_err, stripped};
+use crate::util::ago_text;
+use crate::web::{Reply, Web};
+
+pub const CHECK: &str = r#"你是一位开发者的助手，替他管一个「排队」：他先写下要交给某个 AI 编码会话的事，等会话空闲了再发。现在{when}。
+请判断这件事现在还该不该发、发给谁。只输出一行 JSON：{{"verdict": "send|hold|drop", "to": "会话名", "reason": "不超过 40 字", "text": "要发的话"}}
+- send：还需要、而且现在适合交给它；text 是要发的话（可以在原话上补上必要的上下文，但别改意思）。
+- hold：先别发（比如它其实还没做完手上的事、要等别的会话的结果），说清在等什么。
+- drop：已经不需要了（已经做过、被别的决定取代、不再适用），说清为什么。
+- to：{to_rule}
+
+排队的事（{queued}写的）：
+{text}
+
+候选会话（名字 · 状态 · 在做的事 · 进展）：
+{candidates}
+
+最近的决定：
+{decisions}
+"#;
+
+/// (at most this many are kept in the file)
+pub const KEEP: usize = 300;
+
+fn obj(v: Value) -> Obj {
+    match v {
+        Value::Object(o) => o,
+        _ => Obj::new(),
+    }
+}
+
+/// `v.strip()`: AttributeError for what is no text.
+fn strip_value(v: &Value) -> anyhow::Result<String> {
+    match v {
+        Value::String(s) => Ok(py::strip(s).to_string()),
+        other => Err(raise(
+            "AttributeError",
+            format!("'{}' object has no attribute 'strip'", py::py_type(other)),
+        )),
+    }
+}
+
+/// `x[:n]` of a text.
+fn cut(s: &str, n: usize) -> String {
+    py_slice(s, 0, n).to_string()
+}
+
+/// `os.urandom(5).hex()`.
+fn new_id() -> String {
+    let mut b = [0u8; 5];
+    getrandom::fill(&mut b).expect("the system's random bytes");
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// A session free to be handed something: idle, waiting on nobody, known, and not quiet for a day.
+pub fn free(s: &Obj) -> bool {
+    at(s, "state") == "idle"
+        && !truthy(at(s, "needs_you"))
+        && !matches!(at(s, "status").as_str(), Some("waiting_user" | "blocked"))
+        && !truthy(at(s, "unknown"))
+        && !truthy(at(s, "stale"))
+}
+
+/// `find_name(v)` of a value that is to be a name: one that is no text finds none.
+fn named(sessions: &dyn api::Sessions, v: &Value) -> Option<Obj> {
+    v.as_str().and_then(|n| sessions.find_name(n))
+}
+
+/// What the part is made with: the settings, the models, the parts below it.
+pub struct With {
+    pub cfg: Arc<Config>,
+    pub model: Arc<dyn api::Model>,
+    pub sessions: Arc<dyn api::Sessions>,
+    pub summaries: Arc<dyn api::Summaries>,
+    /// (what is handed over is typed into the session's pane through it)
+    pub kept: Arc<dyn api::Kept>,
+}
+
+pub struct Queue {
+    pub cfg: Arc<Config>,
+    pub model: Arc<dyn api::Model>,
+    pub sessions: Arc<dyn api::Sessions>,
+    pub summaries: Arc<dyn api::Summaries>,
+    pub kept: Arc<dyn api::Kept>,
+    /// `<cache>/queue.json`
+    pub qfile: PathBuf,
+    /// What waits, the oldest first (all of this run's; the file keeps the last 300).
+    queue: Mutex<Vec<Obj>>,
+}
+
+impl Queue {
+    /// The queue as the file left it (`A.get(self.qfile, []) or []`; what is in it and no dict is left out).
+    pub fn new(with: With) -> Queue {
+        let qfile = paths::cache().join("queue.json");
+        let read = py::read_text(&qfile.to_string_lossy())
+            .ok()
+            .and_then(|t| py::loads(&t).ok());
+        let queue = match read {
+            Some(Value::Array(items)) => items
+                .into_iter()
+                .filter_map(|x| match x {
+                    Value::Object(o) => Some(o),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        Queue {
+            cfg: with.cfg,
+            model: with.model,
+            sessions: with.sessions,
+            summaries: with.summaries,
+            kept: with.kept,
+            qfile,
+            queue: Mutex::new(queue),
+        }
+    }
+
+    fn held(&self) -> MutexGuard<'_, Vec<Obj>> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The last 300 written to the file (`A.put(self.qfile, self.queue[-300:])`), with the queue held.
+    fn save(&self, q: &[Obj]) -> std::io::Result<()> {
+        let last = &q[q.len().saturating_sub(KEEP)..];
+        sturnus_mail::put(&self.qfile, &json!(last), None)
+    }
+
+    /// `qsave`.
+    pub fn qsave(&self) -> std::io::Result<()> {
+        let q = self.held();
+        self.save(&q)
+    }
+
+    /// The item the pass or an action took at place I with id ID, as the list holds it now: there, else the first of
+    /// that id; None once it is off the list.
+    fn find(q: &[Obj], i: usize, id: &Value) -> Option<usize> {
+        if q.get(i).is_some_and(|x| py::eq(at(x, "id"), id)) {
+            return Some(i);
+        }
+        q.iter().position(|x| py::eq(at(x, "id"), id))
+    }
+
+    /// FIELDS laid over that item, and the queue saved (`item.update(…); self.qsave()`). One taken off the list
+    /// meanwhile is changed nowhere: the Python's change goes to a dict no list holds any more.
+    fn update(&self, i: usize, id: &Value, fields: Obj) -> std::io::Result<()> {
+        let mut q = self.held();
+        if let Some(j) = Self::find(&q, i, id) {
+            q[j].extend(fields);
+        }
+        self.save(&q)
+    }
+
+    /// Hand a session the text: into its terminal when it is in a pane, else into its amail box.
+    pub fn deliver(&self, s: &Obj, text: &str) -> anyhow::Result<(bool, String)> {
+        if truthy(at(s, "loc")) {
+            let (ok, msg) = self.kept.type_in(Some(s), text, true);
+            if ok {
+                return Ok((true, msg));
+            }
+        }
+        let name = py::py_str(at(s, "name"));
+        let sent = sturnus_mail::send(ME_NAME, &name, text, None, false)?;
+        Ok(if sent.is_empty() {
+            (false, tx("发不出去", "Could not send").into())
+        } else {
+            (
+                true,
+                tx(
+                    &format!("放进了 {name} 的信箱"),
+                    &format!("Put in the mailbox of {name}"),
+                )
+                .into(),
+            )
+        })
+    }
+
+    /// One pass of the loop: every eight seconds, what waits is looked at; what is said of a pass that failed goes on
+    /// the page's events. The seconds to rest before the next.
+    pub fn queue_loop(&self) -> f64 {
+        if let Err(e) = self.queue_pass() {
+            let e = repr_err(&e);
+            self.sessions.note(
+                tx(
+                    &format!("排队处理出错：{e}"),
+                    &format!("Queue pass failed: {e}"),
+                ),
+                false,
+            );
+        }
+        8.0
+    }
+
+    /// What waits, looked at once: an item for a session that has gone is held; the person's own words go as they are
+    /// once their session stops; a reminder is made ready; the rest is checked by the assistant, who sends it, holds
+    /// it back with its reason, or drops it.
+    pub fn queue_pass(&self) -> anyhow::Result<()> {
+        let now_ = now();
+        let state = self.sessions.state();
+        let sessions: Vec<Obj> = at(&state, "sessions")
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| s.as_object().cloned())
+            .collect();
+        // (`for item in self.queue`: by place, the list's length asked anew at each step, as a list's own iterator does)
+        let mut i = 0;
+        loop {
+            let Some(item) = self.held().get(i).cloned() else {
+                break;
+            };
+            let here = i;
+            i += 1;
+            let id = at(&item, "id").clone();
+            let status = key(&item, "status")?;
+            if !matches!(status.as_str(), Some("waiting" | "held")) {
+                continue;
+            }
+            if status == "held" {
+                let checked = match item.get("checked") {
+                    None => 0.0,
+                    Some(c) => py::num(c).ok_or_else(|| {
+                        raise(
+                            "TypeError",
+                            format!(
+                                "unsupported operand type(s) for -: 'float' and '{}'",
+                                py::py_type(c)
+                            ),
+                        )
+                    })?,
+                };
+                if now_ - checked < 600.0 {
+                    continue;
+                }
+            }
+            let to = key(&item, "to")?.clone();
+            let cands: Vec<Obj> = if truthy(&to) {
+                let Some(t) = named(self.sessions.as_ref(), &to) else {
+                    let to = py::py_str(&to);
+                    self.update(
+                        here,
+                        &id,
+                        obj(json!({
+                            "status": "held",
+                            "note": tx(&format!("{to} 不在了：换一个会话，或删掉"), &format!("{to} is gone: pick another session, or delete it")),
+                            "checked": now_,
+                        })),
+                    )?;
+                    continue;
+                };
+                if key(&item, "mode")? == "plain" {
+                    // (the person's own words, held while it worked: as they are, once it stops)
+                    if matches!(at(&t, "state").as_str(), Some("idle" | "waiting"))
+                        && !truthy(at(&t, "prompting"))
+                        && !truthy(at(&t, "unknown"))
+                    {
+                        let text = py::py_str(key(&item, "text")?);
+                        let (ok, msg) = self.deliver(&t, &text)?;
+                        let note = if ok {
+                            tx(
+                                "它这一轮做完了，原话发出",
+                                "It finished its turn; your words were sent",
+                            )
+                            .to_string()
+                        } else {
+                            cut(
+                                tx(&format!("没发出去：{msg}"), &format!("Not sent: {msg}")),
+                                200,
+                            )
+                        };
+                        self.update(
+                            here,
+                            &id,
+                            obj(json!({
+                                "status": if ok { "sent" } else { "held" },
+                                "sent_to": if ok { at(&t, "name").clone() } else { Value::Null },
+                                "sent_at": if ok { json!(now_) } else { Value::Null },
+                                "checked": now_,
+                                "note": note,
+                            })),
+                        )?;
+                    }
+                    continue;
+                }
+                if free(&t) { vec![t] } else { Vec::new() }
+            } else {
+                let group = key(&item, "group")?;
+                sessions
+                    .iter()
+                    .filter(|x| {
+                        free(x)
+                            && (!truthy(group)
+                                || py::eq(
+                                    py::get(py::or_ref(at(x, "loc"), &json!({})), "session"),
+                                    group,
+                                ))
+                    })
+                    .cloned()
+                    .collect()
+            };
+            if cands.is_empty() {
+                continue;
+            }
+            if key(&item, "mode")? == "remind" {
+                let first = py::py_str(at(&cands[0], "name"));
+                self.update(
+                    here,
+                    &id,
+                    obj(json!({
+                        "status": "ready",
+                        "note": tx(&format!("{first} 空了，可以发了"), &format!("{first} is free; ready to send")),
+                        "ready_to": at(&cands[0], "name"),
+                    })),
+                )?;
+                continue;
+            }
+            self.update(here, &id, obj(json!({"status": "checking"})))?;
+            let decisions = self.summaries.sums().decisions();
+            let mut decs = Vec::new();
+            for d in &decisions[decisions.len().saturating_sub(12)..] {
+                decs.push(format!(
+                    "- {}（{}）",
+                    py::py_str(key(d, "what")?),
+                    py::py_str(key(d, "name")?)
+                ));
+            }
+            let decs = if decs.is_empty() {
+                "（没有）".to_string()
+            } else {
+                decs.join("\n")
+            };
+            let mut lines = Vec::new();
+            for x in cands.iter().take(8) {
+                lines.push(format!(
+                    "- {} · 空闲 · {} · {}",
+                    py::py_str(key(x, "name")?),
+                    py::text(at(x, "title")),
+                    py::text(at(x, "summary"))
+                ));
+            }
+            let created = key(&item, "created")?;
+            let queued = ago_text(py::num(created).ok_or_else(|| {
+                raise(
+                    "TypeError",
+                    format!(
+                        "unsupported operand type(s) for -: 'float' and '{}'",
+                        py::py_type(created)
+                    ),
+                )
+            })?);
+            let to_rule = if truthy(&to) {
+                format!("只能是 {}", py::py_str(&to))
+            } else {
+                "从候选里挑最合适的一个".to_string()
+            };
+            let t = py::localtime(now());
+            let when = format!("{:02}-{:02} {:02}:{:02}", t.mon, t.mday, t.hour, t.min);
+            let prompt = py::format(
+                CHECK,
+                &[
+                    ("when", &when),
+                    ("queued", &queued),
+                    ("text", &py::py_str(key(&item, "text")?)),
+                    ("candidates", &lines.join("\n")),
+                    ("decisions", &decs),
+                    ("to_rule", &to_rule),
+                ],
+            );
+            let asked = self
+                .model
+                .ask(&prompt, "assist", &api::Ask::default())
+                .and_then(|out| match BRACED.find(&out) {
+                    Some(m) => py::loads(m.as_str()),
+                    None => Ok(json!({})),
+                });
+            let r = match asked {
+                Ok(r) => r,
+                Err(e) => {
+                    let e = py::str_of(&e);
+                    let note = cut(
+                        tx(
+                            &format!("助手没回上来，稍后再试：{e}"),
+                            &format!("The assistant did not answer; will try again later: {e}"),
+                        ),
+                        160,
+                    );
+                    self.update(
+                        here,
+                        &id,
+                        obj(json!({"status": "waiting", "note": note, "checked": now_})),
+                    )?;
+                    continue;
+                }
+            };
+            let verdict = py::get(&r, "verdict");
+            let reason = cut(&py::text(py::get(&r, "reason")), 160);
+            let mut fields = obj(json!({"checked": now_}));
+            if verdict == "drop" {
+                fields.insert("status".into(), "dropped".into());
+                fields.insert(
+                    "note".into(),
+                    tx(
+                        &format!("助手觉得不用发了：{reason}"),
+                        &format!("The assistant thinks it need not be sent: {reason}"),
+                    )
+                    .into(),
+                );
+            } else if verdict == "send" {
+                // (the item as it stands now: the person may have changed it while the assistant was asked)
+                let live = {
+                    let q = self.held();
+                    Self::find(&q, here, &id).map_or_else(|| item.clone(), |j| q[j].clone())
+                };
+                let to_now = key(&live, "to")?;
+                let t = named(
+                    self.sessions.as_ref(),
+                    py::or_ref(to_now, py::get(&r, "to")),
+                );
+                let t = match t {
+                    Some(t)
+                        if cands.iter().any(|c| {
+                            c.len() == t.len()
+                                && py::eq(&Value::Object(c.clone()), &Value::Object(t.clone()))
+                        }) =>
+                    {
+                        t
+                    }
+                    _ => cands[0].clone(),
+                };
+                let said = py::str_or(&[py::get(&r, "text"), key(&live, "text")?]);
+                let text = match py::strip(&said) {
+                    "" => py::py_str(key(&live, "text")?),
+                    s => s.to_string(),
+                };
+                let (ok, msg) = self.deliver(&t, &text)?;
+                let name = at(&t, "name").clone();
+                let note = if ok {
+                    tx(
+                        &format!("助手确认后发出：{reason}"),
+                        &format!("Sent after the assistant checked: {reason}"),
+                    )
+                    .to_string()
+                } else {
+                    tx(&format!("没发出去：{msg}"), &format!("Not sent: {msg}")).to_string()
+                };
+                fields = obj(json!({
+                    "checked": now_,
+                    "status": if ok { "sent" } else { "held" },
+                    "sent_to": if ok { name.clone() } else { Value::Null },
+                    "sent_at": if ok { json!(now_) } else { Value::Null },
+                    "sent_text": if ok { json!(text) } else { Value::Null },
+                    "note": cut(&note, 200),
+                }));
+                if ok {
+                    let name = py::py_str(&name);
+                    self.sessions.note(
+                        tx(
+                            &format!("排队的事发给了 {name}"),
+                            &format!("Queued item sent to {name}"),
+                        ),
+                        true,
+                    );
+                }
+            } else {
+                fields.insert("status".into(), "held".into());
+                fields.insert(
+                    "note".into(),
+                    tx(
+                        &format!("助手建议先等：{reason}"),
+                        &format!("The assistant suggests waiting: {reason}"),
+                    )
+                    .into(),
+                );
+            }
+            self.update(here, &id, fields)?;
+        }
+        Ok(())
+    }
+
+    /// One of the person's words on the queue, as the page sends it (the action `queue`).
+    fn act(&self, b: &Obj) -> anyhow::Result<Done> {
+        let msg = |ok: bool, text: &str| -> anyhow::Result<Done> {
+            Ok((ok, Reply::Msg(text.to_string())))
+        };
+        let what = at(b, "do");
+        if what == "add" {
+            let text = stripped(b, "text")?;
+            if text.is_empty() {
+                return msg(false, tx("写下要做的事", "Write what to do first"));
+            }
+            let (to, group) = (stripped(b, "to")?, stripped(b, "group")?);
+            let mode = at(b, "mode")
+                .as_str()
+                .filter(|m| matches!(*m, "remind" | "plain"))
+                .unwrap_or("auto");
+            let item = obj(json!({
+                "id": new_id(), "text": cut(&text, 4000), "to": to, "group": group, "mode": mode,
+                "status": "waiting", "created": now(), "note": "",
+            }));
+            {
+                let mut q = self.held();
+                q.push(item);
+                self.save(&q)?;
+            }
+            if mode == "plain" {
+                return msg(
+                    true,
+                    tx(
+                        &format!("{to} 正在做事：等它这一轮做完，把你的原话发给它"),
+                        &format!(
+                            "{to} is working: your words will be sent when it finishes this turn"
+                        ),
+                    ),
+                );
+            }
+            let place = if to.is_empty() {
+                let (zh, en) = if group.is_empty() {
+                    (String::new(), String::new())
+                } else {
+                    (format!("{group} 组里"), format!(" in group {group}"))
+                };
+                tx(
+                    &format!("等{zh}有会话空闲"),
+                    &format!("wait for a free session{en}"),
+                )
+                .to_string()
+            } else {
+                tx(
+                    &format!("等 {to} 空闲"),
+                    &format!("wait for {to} to be free"),
+                )
+                .to_string()
+            };
+            let auto = mode == "auto";
+            return msg(
+                true,
+                tx(
+                    &(format!("排上了：{place}，")
+                        + if auto {
+                            "到时先由助手确认再发"
+                        } else {
+                            "到时提醒你"
+                        }),
+                    &(format!("Queued: {place}; ")
+                        + if auto {
+                            "the assistant checks it before sending"
+                        } else {
+                            "you will be reminded then"
+                        }),
+                ),
+            );
+        }
+        let id = at(b, "id").clone();
+        let (i, item) = {
+            let q = self.held();
+            let mut found = None;
+            for (i, x) in q.iter().enumerate() {
+                if py::eq(key(x, "id")?, &id) {
+                    found = Some((i, x.clone()));
+                    break;
+                }
+            }
+            match found {
+                Some(f) => f,
+                None => return msg(false, tx("找不到这件排队的事", "Queued item not found")),
+            }
+        };
+        let what = what.as_str().unwrap_or("");
+        let mut sent_to = py::py_str(at(&item, "sent_to"));
+        match what {
+            "delete" | "drop" | "restore" | "edit" => {
+                let mut q = self.held();
+                if let Some(j) = Self::find(&q, i, &id) {
+                    if what == "delete" {
+                        q.remove(j);
+                        self.save(&q)?;
+                        return msg(true, tx("删掉了", "Deleted"));
+                    }
+                    let x = &mut q[j];
+                    match what {
+                        "drop" => {
+                            let note = py::or(at(x, "note"), tx("你取消了", "You dropped it"));
+                            x.insert("status".into(), "dropped".into());
+                            x.insert("note".into(), note);
+                        }
+                        "restore" => {
+                            x.extend(obj(json!({"status": "waiting", "note": "", "checked": 0})));
+                        }
+                        _ => {
+                            // (`(b.get('text') or item['text']).strip()`)
+                            let text = if truthy(at(b, "text")) {
+                                stripped(b, "text")?
+                            } else {
+                                strip_value(key(x, "text")?)?
+                            };
+                            x.insert("text".into(), cut(&text, 4000).into());
+                            if b.contains_key("to") {
+                                x.insert("to".into(), stripped(b, "to")?.into());
+                            }
+                        }
+                    }
+                }
+                self.save(&q)?;
+            }
+            "send" => {
+                let name = py::or_ref(
+                    at(b, "to"),
+                    py::or_ref(at(&item, "to"), at(&item, "ready_to")),
+                );
+                let Some(s) = named(self.sessions.as_ref(), name) else {
+                    return msg(
+                        false,
+                        tx("先选一个要发给的会话", "Pick a session to send to first"),
+                    );
+                };
+                let text = at(&item, "text").as_str().unwrap_or("").to_string();
+                let (ok, said) = self.deliver(&s, &text)?;
+                if !ok {
+                    return msg(false, &said);
+                }
+                sent_to = py::py_str(at(&s, "name"));
+                self.update(
+                    i,
+                    &id,
+                    obj(json!({
+                        "status": "sent", "sent_to": at(&s, "name"), "sent_at": now(),
+                        "note": tx("你手动发出", "Sent by you"),
+                    })),
+                )?;
+            }
+            _ => return msg(false, tx("不认识的操作", "Unknown action")),
+        }
+        let (zh, en) = match what {
+            "delete" => ("删掉了".to_string(), "Deleted".to_string()),
+            "drop" => ("不发了".into(), "Dropped".into()),
+            "restore" => ("重新排上了".into(), "Queued again".into()),
+            "edit" => ("改好了".into(), "Changed".into()),
+            _ => (format!("发给了 {sent_to}"), format!("Sent to {sent_to}")),
+        };
+        msg(true, tx(&zh, &en))
+    }
+}
+
+impl api::Queue for Queue {
+    fn queue_act(&self, b: &Obj) -> anyhow::Result<Done> {
+        self.act(b)
+    }
+
+    fn queue(&self) -> Vec<Obj> {
+        self.held().clone()
+    }
+}
+
+/// The queue's part: provided as `queue`, its action on the web side, its pass every eight seconds.
+pub fn plugin() -> Rc<dyn Plugin> {
+    plugin_fn(
+        api::QUEUE,
+        Inject::new(api::needs(api::QUEUE).iter().copied()),
+        |ctx, _| {
+            let cfg = ctx.get::<Config>(api::CONFIG)?;
+            let model = ctx.get::<Arc<dyn api::Model>>(api::MODELS)?;
+            let web = ctx.get::<Web>(api::WEB)?;
+            let sessions = ctx.get::<Arc<dyn api::Sessions>>(api::SESSIONS)?;
+            let summaries = ctx.get::<Arc<dyn api::Summaries>>(api::SUMMARIES)?;
+            let kept = ctx.get::<Arc<dyn api::Kept>>(api::KEPT)?;
+            let queue = Arc::new(Queue::new(With {
+                cfg,
+                model: (*model).clone(),
+                sessions: (*sessions).clone(),
+                summaries: (*summaries).clone(),
+                kept: (*kept).clone(),
+            }));
+            ctx.provide(api::QUEUE, Arc::new(queue.clone() as Arc<dyn api::Queue>))?;
+            let q = queue.clone();
+            part::action(
+                ctx,
+                &web,
+                "queue",
+                Arc::new(move |a| {
+                    let b = a.body.as_object().cloned().unwrap_or_default();
+                    // (what the Python's handler says of what `queue_act` raises: `ok, msg = False, repr(e)`)
+                    Ok(q.act(&b)
+                        .unwrap_or_else(|e| (false, Reply::Msg(repr_err(&e)))))
+                }),
+            )?;
+            let q = queue.clone();
+            part::looping(ctx, "queue", move || q.queue_loop())?;
+            Ok(())
+        },
+    )
+}

@@ -1,0 +1,352 @@
+//! The settings: read with what is usual laid under them, and saved a part at a time. (`sturnus`: `DEFAULTS`,
+//! `config`, `save_config`, `MODEL_DEFAULT`, `ROLES`, `SOURCES`, `model_for`, `model_label`, `secret`, `put_secret`,
+//! `WORK_LANG`.)
+
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+use serde_json::{Map, Value, json};
+use sturnus_base::{paths, py};
+
+use crate::access::write_private;
+
+/// What holds when the settings file says nothing of it.
+pub fn defaults() -> Value {
+    json!({
+        "host": "127.0.0.1", "port": 7788, "pane_titles": true,
+        // (tasks nobody touches: one that waited on the person this many days with no session on it is put aside (needs), so
+        // is one "under way" with no session (doing); an ended one is archived after `closed` days, one put aside after `backlog`)
+        "task_days": {"needs": 7, "doing": 14, "closed": 7, "backlog": 30},
+        // (a session idle this many days has its terminal closed; it goes on in a new one when taken up again. 0: never)
+        "rest_days": 7,
+        // (what a new session runs; add your own flags here)
+        "launch": {"claude": ["claude"], "codex": ["codex"], "cursor": ["cursor-agent"]},
+        "summarizer": {"cmd": ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--strict-mcp-config",
+                               "--setting-sources", "project", "--disable-slash-commands", "--tools="],
+                       // or {"url": "https://.../v1", "model": "...", "key_env": "MY_KEY"} (OpenAI-compatible)
+                       "api": null,
+                       "every_working": 90, "every_other": 20},
+        // (looking back: a report of each day, week, month and year, written by itself; look: a week's report also searches
+        // the web for what is new on its subjects; flows: what that looks for, the person's own list in place of the usual)
+        "review": {"on": true, "look": true},
+    })
+}
+
+/// The settings as they hold now: the usual ones with the file's laid over them (a part that is a table in both is
+/// merged a key at a time, one level deep). A file that is not there or no JSON changes nothing.
+pub fn config() -> Value {
+    config_at(&paths::conf())
+}
+
+pub fn config_at(file: &Path) -> Value {
+    let mut c = defaults();
+    if let Some(Value::Object(mine)) = sturnus_base::get(file) {
+        let c = c.as_object_mut().expect("the defaults are a table");
+        for (k, v) in mine {
+            match (c.get_mut(&k), &v) {
+                (Some(Value::Object(have)), Value::Object(more)) => have.extend(more.clone()),
+                _ => {
+                    c.insert(k, v);
+                }
+            }
+        }
+    }
+    c
+}
+
+/// A part of the settings saved: what the file held, with `patch` laid over it.
+pub fn save_config(patch: &Map<String, Value>) -> std::io::Result<()> {
+    save_config_at(&paths::conf(), patch)
+}
+
+pub fn save_config_at(file: &Path, patch: &Map<String, Value>) -> std::io::Result<()> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut c = match sturnus_base::get(file) {
+        Some(Value::Object(c)) => c,
+        _ => Map::new(),
+    };
+    c.extend(patch.clone());
+    sturnus_base::put(file, &Value::Object(c), true)
+}
+
+/// The settings a running deck holds: read once, changed in place, each change saved.
+pub struct Config {
+    file: PathBuf,
+    value: RwLock<Value>,
+}
+
+impl Config {
+    pub fn load() -> Config {
+        Self::load_at(&paths::conf())
+    }
+
+    pub fn load_at(file: &Path) -> Config {
+        Config {
+            file: file.to_path_buf(),
+            value: RwLock::new(config_at(file)),
+        }
+    }
+
+    /// All of them, as they hold now.
+    pub fn all(&self) -> Value {
+        self.value.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// One of them (`cfg.get(key)`): null when it is not set.
+    pub fn get(&self, key: &str) -> Value {
+        self.value
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+            .unwrap_or(Value::Null)
+    }
+
+    /// Set some of them for the running program alone: nothing is saved (`d.cfg['pane_titles'] = False` in
+    /// `sturnus check`, which names no panes).
+    pub fn hold(&self, patch: Map<String, Value>) {
+        let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = value.as_object_mut() {
+            c.extend(patch);
+        }
+    }
+
+    /// Set some of them for the running deck, and save those (`self.cfg[k] = v; save_config({k: v})`).
+    pub fn set(&self, patch: Map<String, Value>) -> std::io::Result<()> {
+        {
+            let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(c) = value.as_object_mut() {
+                c.extend(patch.clone());
+            }
+        }
+        save_config_at(&self.file, &patch)
+    }
+}
+
+// ---------- the models each kind of work is given to ----------
+
+pub const ROLES: [(&str, &str, &str); 4] = [
+    ("summary", "总结模型", "summary"),
+    ("assist", "辅助模型", "assistant"),
+    ("report", "简报模型", "briefing"),
+    ("bot", "bot", "bot"),
+];
+pub const SOURCES: [(&str, &str); 4] = [
+    ("claude", "Claude Code"),
+    ("codex", "Codex"),
+    ("pi", "pi"),
+    ("api", "OpenAI 兼容接口"),
+];
+/// (the agents a job with tools may run on: those whose own tools can all be taken away. pi's cannot)
+pub const TOOL_SOURCES: [&str; 3] = ["claude", "codex", "api"];
+/// (the roles whose work is done with tools)
+pub const TOOL_ROLES: [&str; 1] = ["bot"];
+
+fn model_default(role: &str) -> Option<Value> {
+    // (report: the days', weeks', months' and years' reports — few, long, and read closely)
+    Some(match role {
+        "summary" => json!({"source": "claude", "model": "haiku"}),
+        "assist" | "report" | "bot" => json!({"source": "claude", "model": "sonnet"}),
+        _ => return None,
+    })
+}
+
+pub fn source_name(source: &str) -> &str {
+    SOURCES
+        .iter()
+        .find(|(k, _)| *k == source)
+        .map_or(source, |(_, name)| name)
+}
+
+/// The model a kind of work is given to: the usual one with the person's choice laid over it. `cfg` is the settings;
+/// `role` must be one of `ROLES` (else none).
+pub fn model_for(cfg: &Value, role: &str) -> Option<Map<String, Value>> {
+    let mut m = model_default(role)?.as_object().cloned()?;
+    let chosen = |r: &str| py::get(py::get(cfg, "models"), r).clone();
+    if role == "report" && !py::truthy(&chosen(role)) && py::truthy(&chosen("assist")) {
+        // (none chosen for the reports: the one chosen for the assistant, with its key)
+        m = model_for(cfg, "assist")?;
+        m.insert("key_of".into(), json!("assist"));
+    }
+    if let Value::Object(mine) = chosen(role) {
+        m.extend(mine);
+    }
+    let old = py::get(py::get(cfg, "summarizer"), "api").clone();
+    if role == "summary" && py::truthy(&old) && !py::truthy(&chosen("summary")) {
+        // (a setting from before the models page)
+        m = Map::new();
+        m.insert("source".into(), json!("api"));
+        for k in ["model", "url", "key_env"] {
+            m.insert(k.into(), py::get(&old, k).clone());
+        }
+    }
+    Some(m)
+}
+
+pub fn model_label(cfg: &Value, role: &str) -> String {
+    let m = model_for(cfg, role).unwrap_or_default();
+    let model = m
+        .get("model")
+        .filter(|v| py::truthy(v))
+        .map(py::text)
+        .unwrap_or_else(|| "默认模型".to_string());
+    let source = m.get("source").map(py::text).unwrap_or_default();
+    format!("{model} · {}", source_name(&source))
+}
+
+/// (the agents' working language: what the models write for the person — summaries, reports, answers, drafts)
+pub fn work_lang(lang: &str) -> &'static str {
+    match lang {
+        "en" => {
+            "\n\n（工作语言：English。上面要求里说「中文」「汉字」的地方一律改成英文：给人看的文字都用英文写，长度按英文算，14 个汉字约 6 个英文单词，40 个汉字约 18 个单词；JSON 的键名，以及 status、by、verdict 这类约定的取值照旧。）"
+        }
+        _ => "",
+    }
+}
+
+// ---------- keys kept apart from the settings (0600) ----------
+
+pub fn secrets_path() -> PathBuf {
+    paths::conf()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default()
+        .join("secrets.json")
+}
+
+pub fn secret(role: &str) -> String {
+    secret_at(&secrets_path(), role)
+}
+
+pub fn secret_at(file: &Path, role: &str) -> String {
+    match sturnus_base::get(file) {
+        Some(Value::Object(data)) => data.get(role).map(py::text).unwrap_or_default(),
+        _ => String::new(),
+    }
+}
+
+pub fn put_secret(role: &str, key: &str) -> std::io::Result<()> {
+    put_secret_at(&secrets_path(), role, key)
+}
+
+pub fn put_secret_at(file: &Path, role: &str, key: &str) -> std::io::Result<()> {
+    let mut data = match sturnus_base::get(file) {
+        Some(Value::Object(data)) => data,
+        _ => Map::new(),
+    };
+    data.insert(role.to_string(), json!(key));
+    write_private(file, &Value::Object(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_is_laid_over_what_is_usual_one_level_deep() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conf/config.json");
+        assert_eq!(config_at(&file)["port"], 7788);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"port": 7801, "review": {"on": false}, "launch": {"claude": ["x"]}, "mine": 1}"#,
+        )
+        .unwrap();
+        let c = config_at(&file);
+        assert_eq!(
+            (&c["port"], &c["review"], &c["mine"]),
+            (&json!(7801), &json!({"on": false, "look": true}), &json!(1))
+        );
+        assert_eq!(
+            c["launch"],
+            json!({"claude": ["x"], "codex": ["codex"], "cursor": ["cursor-agent"]})
+        );
+        std::fs::write(&file, "{not json").unwrap();
+        assert_eq!(config_at(&file), defaults());
+    }
+
+    #[test]
+    fn a_part_saved_leaves_the_rest_of_the_file_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conf/config.json");
+        let cfg = Config::load_at(&file);
+        cfg.set(json!({"work_lang": "en"}).as_object().unwrap().clone())
+            .unwrap();
+        cfg.set(json!({"port": 7802}).as_object().unwrap().clone())
+            .unwrap();
+        assert_eq!(
+            sturnus_base::get(&file).unwrap(),
+            json!({"work_lang": "en", "port": 7802})
+        );
+        assert_eq!(
+            (cfg.get("work_lang"), cfg.get("port"), cfg.get("nothing")),
+            (json!("en"), json!(7802), Value::Null)
+        );
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("\n  \"port\": 7802")
+        ); // (indented, as the Python writes it)
+    }
+
+    #[test]
+    fn the_model_of_a_kind_of_work_is_the_usual_one_unless_chosen() {
+        let m = |cfg: Value, role: &str| Value::Object(model_for(&cfg, role).unwrap());
+        assert_eq!(
+            m(json!({}), "summary"),
+            json!({"source": "claude", "model": "haiku"})
+        );
+        assert_eq!(
+            m(json!({}), "report"),
+            json!({"source": "claude", "model": "sonnet"})
+        );
+        // (none chosen for the reports: the one chosen for the assistant, with its key)
+        let mine =
+            json!({"models": {"assist": {"source": "api", "url": "http://x/v1", "model": "m"}}});
+        assert_eq!(
+            m(mine.clone(), "report"),
+            json!({"source": "api", "model": "m", "url": "http://x/v1", "key_of": "assist"})
+        );
+        assert_eq!(
+            m(json!({"models": {"report": {"model": "opus"}}}), "report"),
+            json!({"source": "claude", "model": "opus"})
+        );
+        // (a setting from before the models page)
+        let old =
+            json!({"summarizer": {"api": {"url": "http://y/v1", "model": "s", "key_env": "K"}}});
+        assert_eq!(
+            m(old, "summary"),
+            json!({"source": "api", "model": "s", "url": "http://y/v1", "key_env": "K"})
+        );
+        assert!(model_for(&json!({}), "nothing").is_none());
+        assert_eq!(model_label(&json!({}), "summary"), "haiku · Claude Code");
+        assert_eq!(
+            model_label(
+                &json!({"models": {"assist": {"source": "codex", "model": ""}}}),
+                "assist"
+            ),
+            "默认模型 · Codex"
+        );
+    }
+
+    #[test]
+    fn a_key_is_kept_apart_and_private() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conf/secrets.json");
+        assert_eq!(secret_at(&file, "assist"), "");
+        put_secret_at(&file, "assist", "k-1").unwrap();
+        put_secret_at(&file, "voice", "k-2").unwrap();
+        assert_eq!(
+            (secret_at(&file, "assist"), secret_at(&file, "voice")),
+            ("k-1".to_string(), "k-2".to_string())
+        );
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+}

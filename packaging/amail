@@ -1,0 +1,13 @@
+#!/bin/sh
+''''exec "$HOME/.local/share/sturnus/current/amail" "$@" # '''
+# amail, started by its stable path (~/.local/bin/amail): the hooks of Claude Code, Codex and Cursor, the status
+# line and the git hook name this path, and a session keeps the command it was started with for as long as it runs.
+# The versions before 0.45 wrote that command with Python in front (python3 ~/.local/bin/amail hook …); since 0.45
+# it is the path alone. So this one file is read both ways and becomes the installed program either way:
+# by sh (the line above, where sh sees: exec …/current/amail "$@"), and by Python (below; to Python the line above
+# is a text and nothing more).
+import os
+import sys
+
+p = os.path.expanduser('~/.local/share/sturnus/current/amail')
+os.execv(p, [p] + sys.argv[1:])

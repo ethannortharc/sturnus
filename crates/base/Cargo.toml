@@ -1,0 +1,19 @@
+[package]
+name = "sturnus-base"
+description = "What every crate of Sturnus needs: paths, the two languages, text cut as Python cuts it, JSON files, time, and what the Python does without saying (py)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+regex.workspace = true
+unicode-normalization.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

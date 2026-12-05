@@ -1,0 +1,1096 @@
+//! The matters themselves: the index of where each word went, and the person's own changes.
+
+mod asks;
+mod product;
+mod sync;
+mod views;
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, TryLockError};
+
+use anyhow::Result;
+use rusqlite::{Connection, params};
+use serde_json::{Map, Value, json};
+use sturnus_store::Book;
+use sturnus_store::py::{Arg, dicts, one};
+
+use crate::py::{
+    basename, clip, dumps, get, lower, normpath, pjoin, realpath, sha1_hex, squash, strip, text,
+    truthy, urandom_hex,
+};
+use crate::repo::Repo;
+use crate::roots::Roots;
+use crate::words::{
+    CARD_ANY, CARD_RE, CardMatch, Counter, MATTER_CARDS, card_match, card_needs_matter, card_of,
+    esc, fre, pages_re, re,
+};
+use crate::{IDEA_MAX, SCHEMA, fp, temp_dirs, walk_rest};
+
+pub use asks::{ASK_FROM, Unread};
+pub use sync::Stand;
+pub use views::Gathered;
+
+/// The matters by id, each a row as the record has it (a dict), in the record's order.
+pub type Rows = Map<String, Value>;
+/// The names pages were given, by matter: [(matter, [name, …])], in the order they were made.
+pub type Pages = Vec<(String, Vec<String>)>;
+/// How a repository's tasks are told apart: the scope amail gives the tasks of a repository's folder.
+pub type KeyOf = Box<dyn Fn(&str) -> String + Send + Sync>;
+
+/// Something too long to be kept (the Python's `ValueError('long')`): it is refused whole, never cut.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooLong;
+
+impl std::fmt::Display for TooLong {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("long")
+    }
+}
+
+impl std::error::Error for TooLong {}
+
+/// Where a word went, as it was traced: a repository, the session itself, or a matter the person named.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Tgt {
+    R(String),
+    T(String),
+    M(String),
+}
+
+/// One word traced: (seg, n, at, target, how, why); no target for a trial's.
+#[derive(Debug, Clone)]
+pub(crate) struct Traced {
+    pub seg: i64,
+    pub n: i64,
+    pub at: Value,
+    pub tgt: Option<Tgt>,
+    pub how: &'static str,
+    pub why: String,
+}
+
+struct Turn {
+    seg: i64,
+    n: i64,
+    at: Value,
+    said_at: Value,
+    fp: String,
+    hits: Counter,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// `d[k]` of a row that is a dict.
+pub(crate) fn at<'a>(d: &'a Value, k: &str) -> &'a Value {
+    get(d, k)
+}
+
+/// `x or time.time()`.
+pub(crate) fn or_now(x: Option<f64>) -> f64 {
+    x.filter(|t| *t != 0.0).unwrap_or_else(sturnus_base::now)
+}
+
+fn columns(c: &Connection, table: &str) -> Result<HashSet<String>> {
+    Ok(dicts(c, &format!("PRAGMA table_info({table})"), [])?
+        .iter()
+        .map(|r| text(crate::py::at(r, "name")))
+        .collect())
+}
+
+/// Where in LOW a name stands, as `re.search(r'(?<![a-z0-9_-])' + re.escape(t) + r'(?![a-z0-9_-])', low)` finds an
+/// ASCII one and `low.find(t)` any other: (start, end), as places in LOW.
+fn name_at(t: &str, low: &str) -> Option<(usize, usize)> {
+    if t.is_ascii() {
+        let r = fre(&format!(r"(?<![a-z0-9_-]){}(?![a-z0-9_-])", esc(t)));
+        r.find(low).ok().flatten().map(|m| (m.start(), m.end()))
+    } else {
+        low.find(t).map(|i| (i, i + t.len()))
+    }
+}
+
+/// The words with the part between A and B taken out, white space run together: what is left once a name is.
+fn without(low: &str, span: (usize, usize)) -> String {
+    squash(&format!("{} {}", &low[..span.0], &low[span.1..]))
+}
+
+pub struct Matters {
+    pub book: Arc<Book>,
+    pub roots: Arc<Roots>,
+    pub repo: Arc<Repo>,
+    pub key_of: KeyOf,
+    /// (kept id -> (when its words were last gone through, how long that took))
+    pub walked: Mutex<HashMap<String, (f64, f64)>>,
+    busy: Mutex<()>,
+    /// (called once a going-through has read what it needs of the record and before it works the paths out: tests
+    /// hold a going-through there, as the Python's replace `_trace` or `in_text`)
+    #[doc(hidden)]
+    pub trace_hook: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl Matters {
+    pub fn new(
+        book: Arc<Book>,
+        roots: Option<Arc<Roots>>,
+        repo: Option<Arc<Repo>>,
+        key_of: Option<KeyOf>,
+    ) -> Result<Matters> {
+        let m = Matters {
+            book,
+            roots: roots.unwrap_or_else(|| Arc::new(Roots::new(None, &[]))),
+            repo: repo.unwrap_or_else(|| Arc::new(Repo::new(None))),
+            key_of: key_of.unwrap_or_else(|| {
+                Box::new(|root: &str| {
+                    format!("p-{}", &sha1_hex(&realpath(&pjoin(root, ".git")))[..12])
+                })
+            }),
+            walked: Mutex::new(HashMap::new()),
+            busy: Mutex::new(()),
+            trace_hook: Mutex::new(None),
+        };
+        m.book.tx(|c| {
+            for s in SCHEMA.split(';') {
+                if !strip(s).is_empty() {
+                    c.execute(s, [])?;
+                }
+            }
+            if !columns(c, "asks")?.contains("blocks") {
+                // (a record from before answers carried blocks)
+                c.execute("ALTER TABLE asks ADD COLUMN blocks TEXT NOT NULL DEFAULT ''", [])?;
+            }
+            // (a record from before a step was named for what fits no matter, where words went was kept with them, what
+            // was found for them was kept beside what was used, and what the bot looked at was kept)
+            for col in ["next", "went", "found", "looked"] {
+                if !columns(c, "asks")?.contains(col) {
+                    c.execute(&format!("ALTER TABLE asks ADD COLUMN {col} TEXT NOT NULL DEFAULT ''"), [])?;
+                }
+            }
+            // (a record from before a matter could have several pages: its one page is the first of them, with no name)
+            c.execute("INSERT OR IGNORE INTO pages (matter, name, url, made, at) SELECT matter, '', url, at, at FROM products", [])?;
+            c.execute("DELETE FROM products", [])?;
+            Ok(())
+        })?;
+        Ok(m)
+    }
+
+    // ---------- the index: where each word went ----------
+
+    pub fn mid(kind: &str, key: &str) -> String {
+        format!("m-{}", &sha1_hex(&format!("{kind}\x1f{key}"))[..10])
+    }
+
+    /// The matter of a repository or of a session, made the first time a word leads to it: at the end of the row,
+    /// where it stays.
+    pub(crate) fn _matter(
+        &self,
+        c: &Connection,
+        kind: &str,
+        key: &str,
+        title: &str,
+        at: &Value,
+    ) -> Result<String> {
+        let mid = Self::mid(kind, key);
+        if one(c, "SELECT 1 FROM matters WHERE id = ?", [&mid])?.is_none() {
+            let pos = crate::py::int(crate::py::at(
+                &one(c, "SELECT MAX(pos) m FROM matters", [])?.unwrap_or_default(),
+                "m",
+            )) + 1;
+            let made = if truthy(at) {
+                at.clone()
+            } else {
+                json!(sturnus_base::now())
+            };
+            c.execute(
+                "INSERT OR IGNORE INTO matters (id, kind, key, title, pos, made) VALUES (?, ?, ?, ?, ?, ?)",
+                params![mid, kind, key, title, pos, Arg(&made)],
+            )?;
+        }
+        Ok(mid)
+    }
+
+    pub fn temp(folder: &str) -> bool {
+        let f = format!("{}/", normpath(folder));
+        temp_dirs().iter().any(|t| f.starts_with(t.as_str()))
+    }
+
+    /// Go through one session's words and say where each went: [(seg, n, at, target, how, why)], target ('r', a
+    /// repository) or ('t', the session itself) or ('m', a matter the person named) or None (a trial). Only reads,
+    /// and holds nothing of the record while it works: a long session takes a moment. A placing of the person's is
+    /// kept by what the word says and when (why holds that), so it stays with its word when the conversation is read
+    /// again from further back and every number in it changes; and the words after it follow it as they would follow
+    /// a counted one.
+    pub(crate) fn _trace(&self, k: &Value) -> Result<Vec<Traced>> {
+        let (kid, folder) = (text(at(k, "id")), text(at(k, "folder")));
+        let temp = Self::temp(&folder);
+        // (read whole and let go of: the deck writes to this file meanwhile, and would wait)
+        let (placed, lines) = self.book.read(|c| {
+            Ok((
+                dicts(c, "SELECT seg, n, matter, why, at FROM went WHERE kept = ? AND how = 'said' ORDER BY seg, n", [&kid])?,
+                dicts(c, "SELECT seg, n, who, text, at FROM said WHERE kept = ? AND who IN ('user', 'tool') ORDER BY seg, n", [&kid])?,
+            ))
+        })?;
+        let hook = lock(&self.trace_hook).clone();
+        if let Some(h) = hook {
+            h();
+        }
+        let mut turns: Vec<Turn> = Vec::new();
+        let mut when = crate::py::or(at(k, "made"), 0);
+        for r in &lines {
+            let rt = text(crate::py::at(r, "text"));
+            if crate::py::at(r, "who") == "user" {
+                when = crate::py::or(crate::py::at(r, "at"), when); // (a word with no time of its own, as Cursor's have: that of the word before it)
+                let mut hits = Counter::default();
+                for root in self.roots.in_text(&rt, "") {
+                    hits.add(&root, 3);
+                }
+                turns.push(Turn {
+                    seg: crate::py::int(crate::py::at(r, "seg")),
+                    n: crate::py::int(crate::py::at(r, "n")),
+                    at: when.clone(),
+                    said_at: crate::py::at(r, "at").clone(),
+                    fp: fp(&rt),
+                    hits,
+                });
+            } else if let Some(t) = turns.last_mut() {
+                for root in self.roots.in_text(&rt, if temp { "" } else { &folder }) {
+                    t.hits.add(&root, 1);
+                }
+            }
+        }
+        let mut said: HashMap<(i64, i64), String> = HashMap::new();
+        let mut taken: HashSet<(i64, i64)> = HashSet::new();
+        for p in &placed {
+            // (each placing finds its word again: at its number if that still says the same, else by what it says and when)
+            let (pwhy, pat) = (text(crate::py::at(p, "why")), crate::py::at(p, "at"));
+            let same = |t: &Turn| {
+                t.fp == pwhy
+                    && (pat.is_null()
+                        || t.said_at.is_null()
+                        || (crate::py::num0(&t.said_at) - crate::py::num0(pat)).abs() < 1.0)
+            };
+            let key = (
+                crate::py::int(crate::py::at(p, "seg")),
+                crate::py::int(crate::py::at(p, "n")),
+            );
+            let t = turns
+                .iter()
+                .find(|t| (t.seg, t.n) == key && (pwhy.is_empty() || same(t)))
+                .or_else(|| {
+                    if pwhy.is_empty() {
+                        None
+                    } else {
+                        turns
+                            .iter()
+                            .find(|t| !taken.contains(&(t.seg, t.n)) && same(t))
+                    }
+                });
+            if let Some(t) = t {
+                taken.insert((t.seg, t.n));
+                said.insert((t.seg, t.n), text(crate::py::at(p, "matter")));
+            }
+        }
+        let home = if temp { None } else { self.roots.of(&folder) };
+        let first = turns
+            .iter()
+            .find(|t| !t.hits.is_empty())
+            .map(|t| t.hits.most_common(1)[0].0.clone());
+        let (mut last, mut rows): (Option<Tgt>, Vec<Traced>) = (None, Vec::new());
+        for t in &turns {
+            let (seg, n) = (t.seg, t.n);
+            if let Some(m) = said.get(&(seg, n)) {
+                last = Some(Tgt::M(m.clone()));
+                rows.push(Traced {
+                    seg,
+                    n,
+                    at: t.at.clone(),
+                    tgt: last.clone(),
+                    how: "said",
+                    why: t.fp.clone(),
+                });
+                continue;
+            }
+            if temp {
+                // (a session in a temporary folder is a trial: its words lead nowhere)
+                rows.push(Traced {
+                    seg,
+                    n,
+                    at: t.at.clone(),
+                    tgt: None,
+                    how: "none",
+                    why: String::new(),
+                });
+                continue;
+            }
+            let (tgt, how, why) = if !t.hits.is_empty() {
+                let mut w = Map::new();
+                for (p, v) in t.hits.most_common(3) {
+                    w.insert(basename(&p), json!(v));
+                }
+                (
+                    Tgt::R(t.hits.most_common(1)[0].0.clone()),
+                    "steps",
+                    dumps(&Value::Object(w), false),
+                )
+            } else if let Some(l) = &last {
+                (l.clone(), "carry", String::new())
+            } else if let Some(h) = &home {
+                (Tgt::R(h.clone()), "home", String::new())
+            } else if let Some(f) = &first {
+                (Tgt::R(f.clone()), "lead", String::new())
+            } else {
+                (Tgt::T(kid.clone()), "talk", String::new())
+            };
+            last = Some(tgt.clone());
+            rows.push(Traced {
+                seg,
+                n,
+                at: t.at.clone(),
+                tgt: Some(tgt),
+                how,
+                why,
+            });
+        }
+        Ok(rows)
+    }
+
+    /// Write down where a session's words went, as traced, in place of what was there: the matters they lead to
+    /// are made here when new.
+    pub(crate) fn _walk(&self, c: &Connection, k: &Value, traced: &[Traced]) -> Result<()> {
+        let kid = text(at(k, "id"));
+        let mut mids: HashMap<Tgt, String> = HashMap::new();
+        let mut rows = Vec::new();
+        for t in traced {
+            if let Some(tgt) = &t.tgt
+                && !mids.contains_key(tgt)
+            {
+                let mid = match tgt {
+                    Tgt::M(m) => m.clone(),
+                    Tgt::R(r) => self._matter(c, "repo", r, &basename(r), &t.at)?,
+                    Tgt::T(_) => self._matter(c, "talk", &kid, "", &t.at)?,
+                };
+                mids.insert(tgt.clone(), mid);
+            }
+            let mid = t.tgt.as_ref().map_or(String::new(), |g| mids[g].clone());
+            rows.push((t.seg, t.n, mid, t.how, t.why.clone(), t.at.clone()));
+        }
+        c.execute("DELETE FROM went WHERE kept = ?", [&kid])?;
+        let mut st = c.prepare("INSERT OR REPLACE INTO went (kept, seg, n, matter, how, why, at) VALUES (?, ?, ?, ?, ?, ?, ?)")?;
+        for (seg, n, mid, how, why, when) in rows {
+            st.execute(params![kid, seg, n, mid, how, why, Arg(&when)])?;
+        }
+        Ok(())
+    }
+
+    fn place_roots(&self) -> Result<()> {
+        let spaces = self.book.spaces()?;
+        let paths: Vec<String> = spaces
+            .iter()
+            .flat_map(|sp| {
+                crate::py::at(sp, "places")
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .map(|p| text(get(&p, "path")))
+            .collect();
+        self.roots.place(paths.iter().map(String::as_str));
+        Ok(())
+    }
+
+    /// Bring the index up to what was said: the sessions whose record changed since they were last gone through.
+    /// Returns how many were gone through. One at a time: a second caller meanwhile takes what is there, unless it
+    /// WAITs. EAGER: also those gone through a moment ago (before words are sent somewhere by what the index says).
+    pub fn index(&self, force: bool, now: Option<f64>, wait: bool, eager: bool) -> Result<usize> {
+        let now = or_now(now);
+        let _busy = if force || wait {
+            lock(&self.busy)
+        } else {
+            match self.busy.try_lock() {
+                Ok(g) => g,
+                Err(TryLockError::Poisoned(p)) => p.into_inner(),
+                Err(TryLockError::WouldBlock) => return Ok(0),
+            }
+        };
+        self.place_roots()?;
+        let (marks, seen, kept) = self.book.read(|c| {
+            let marks: Vec<(String, String)> = dicts(
+                c,
+                "SELECT kept, MAX(seg * 1000000 + n) m, COUNT(*) c FROM said GROUP BY kept",
+                [],
+            )?
+            .iter()
+            .map(|r| {
+                let r = Value::Object(r.clone());
+                (
+                    text(at(&r, "kept")),
+                    format!(
+                        "{}:{}",
+                        crate::py::py_str(at(&r, "m")),
+                        crate::py::py_str(at(&r, "c"))
+                    ),
+                )
+            })
+            .collect();
+            let seen: Map<String, Value> = dicts(c, "SELECT kept, mark FROM went_seen", [])?
+                .into_iter()
+                .map(|r| {
+                    (
+                        text(crate::py::at(&r, "kept")),
+                        crate::py::at(&r, "mark").clone(),
+                    )
+                })
+                .collect();
+            let kept: Map<String, Value> =
+                dicts(c, "SELECT id, folder, title, made FROM kept", [])?
+                    .into_iter()
+                    .map(|r| (text(crate::py::at(&r, "id")), Value::Object(r)))
+                    .collect();
+            Ok((marks, seen, kept))
+        })?;
+        let rested = |k: &str| match lock(&self.walked).get(k) {
+            Some((when, took)) => sturnus_base::now() - when >= 30f64.min(took * walk_rest()),
+            None => true,
+        };
+        let mut todo: Vec<&(String, String)> = marks
+            .iter()
+            .filter(|(k, m)| {
+                kept.contains_key(k)
+                    && (force
+                        || (seen.get(k).and_then(Value::as_str) != Some(m.as_str())
+                            && (eager || rested(k))))
+            })
+            .collect();
+        // (the oldest first: matters take their places in the order they began)
+        todo.sort_by(|a, b| {
+            crate::py::num0(&kept[&a.0]["made"]).total_cmp(&crate::py::num0(&kept[&b.0]["made"]))
+        });
+        let mut n = 0;
+        for (kid, mark) in todo {
+            let t = sturnus_base::now();
+            let traced = self._trace(&kept[kid])?;
+            self.book.tx(|c| {
+                self._walk(c, &kept[kid], &traced)?;
+                c.execute(
+                    "INSERT OR REPLACE INTO went_seen (kept, mark, at) VALUES (?, ?, ?)",
+                    params![kid, mark, now],
+                )?;
+                Ok(())
+            })?;
+            lock(&self.walked).insert(kid.clone(), (sturnus_base::now(), sturnus_base::now() - t));
+            n += 1;
+        }
+        let gone: Vec<&String> = seen.keys().filter(|k| !kept.contains_key(*k)).collect();
+        if !gone.is_empty() {
+            self.book.tx(|c| {
+                for kid in &gone {
+                    // (a session dropped from the record: nothing of it is left to point at)
+                    c.execute("DELETE FROM went WHERE kept = ?", [kid])?;
+                    c.execute("DELETE FROM went_seen WHERE kept = ?", [kid])?;
+                }
+                Ok(())
+            })?;
+        }
+        Ok(n)
+    }
+
+    // ---------- the person's own changes ----------
+
+    /// The matter a matter was merged into, in the end.
+    pub fn real(&self, rows: &Rows, mid: &str) -> String {
+        let (mut mid, mut seen) = (mid.to_string(), HashSet::new());
+        while let Some(r) = rows.get(&mid) {
+            let into = at(r, "into_");
+            if !truthy(into) || seen.contains(&mid) {
+                break;
+            }
+            seen.insert(mid.clone());
+            mid = text(into);
+        }
+        mid
+    }
+
+    pub(crate) fn rows_c(&self, c: &Connection) -> Result<Rows> {
+        Ok(dicts(c, "SELECT * FROM matters", [])?
+            .into_iter()
+            .map(|r| (text(crate::py::at(&r, "id")), Value::Object(r)))
+            .collect())
+    }
+
+    pub fn rows(&self) -> Result<Rows> {
+        self.book.read(|c| self.rows_c(c))
+    }
+
+    /// Rename a matter, put it away or bring it back, merge it into another (into: '' takes it out again), or move it
+    /// to stand before another. All of what is asked, or none of it.
+    pub fn set(
+        &self,
+        mid: &str,
+        title: Option<&str>,
+        hidden: Option<bool>,
+        into: Option<&str>,
+        before: Option<&str>,
+    ) -> Result<bool> {
+        self.book.tx(|c| {
+            let rows = self.rows_c(c)?;
+            if !rows.contains_key(mid) {
+                return Ok(false);
+            }
+            if let Some(into) = into.filter(|i| !i.is_empty()) {
+                // (not into itself, and not into one that is, by any number of steps, merged into it)
+                let (mut at_, mut seen) = (Value::from(into), HashSet::new());
+                while let Some(r) = at_.as_str().and_then(|a| rows.get(a))
+                    && !seen.contains(&text(&at_))
+                    && at_ != mid
+                {
+                    seen.insert(text(&at_));
+                    at_ = at(r, "into_").clone();
+                }
+                if !rows.contains_key(into) || at_ == mid {
+                    return Ok(false);
+                }
+            }
+            if let Some(title) = title {
+                let t = clip(title, 80);
+                c.execute(
+                    "UPDATE matters SET title = ?, titled = ? WHERE id = ?",
+                    params![t, i64::from(!t.is_empty()), mid],
+                )?;
+            }
+            if let Some(hidden) = hidden {
+                c.execute(
+                    "UPDATE matters SET hidden = ? WHERE id = ?",
+                    params![hidden.then(sturnus_base::now), mid],
+                )?;
+            }
+            if let Some(into) = into {
+                c.execute(
+                    "UPDATE matters SET into_ = ? WHERE id = ?",
+                    params![(!into.is_empty()).then_some(into), mid],
+                )?;
+            }
+            if let Some(before) = before
+                && before != mid
+                && let Some(b) = rows.get(before)
+            {
+                let pos = crate::py::int(at(b, "pos"));
+                c.execute("UPDATE matters SET pos = pos + 1 WHERE pos >= ?", [pos])?;
+                c.execute("UPDATE matters SET pos = ? WHERE id = ?", params![pos, mid])?;
+            }
+            Ok(true)
+        })
+    }
+
+    /// A matter the person names themselves.
+    pub fn add(&self, title: &str, now: Option<f64>) -> Result<Option<String>> {
+        let now = or_now(now);
+        let t = clip(title, 80);
+        let key = format!("{now:.6}-{}", urandom_hex(4)?); // (two made in one moment are two)
+        self.book.tx(|c| {
+            if t.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(self._matter(c, "hand", &key, &t, &json!(now))?))
+            }
+        })
+    }
+
+    /// The person says where a word of theirs belongs (mid '': back to what counting says). The words after it in the
+    /// session that only followed it go with it: the session is gone through again here and now, and no other
+    /// going-through runs meanwhile (one that had read the old placing would write it back).
+    pub fn r#move(&self, kept: &str, seg: i64, n: i64, mid: &str) -> Result<bool> {
+        {
+            let _busy = lock(&self.busy);
+            let k = self.book.tx(|c| {
+                let w = one(c, "SELECT at, text FROM said WHERE kept = ? AND seg = ? AND n = ? AND who = 'user'", params![kept, seg, n])?;
+                let k = one(c, "SELECT id, folder, title, made FROM kept WHERE id = ?", [kept])?;
+                let (Some(w), Some(k)) = (w, k) else { return Ok(None) };
+                if !mid.is_empty() && one(c, "SELECT 1 FROM matters WHERE id = ?", [mid])?.is_none() {
+                    return Ok(None);
+                }
+                if !mid.is_empty() {
+                    // (kept by what the word says and when: its number is only where it stands now)
+                    c.execute(
+                        "INSERT OR REPLACE INTO went (kept, seg, n, matter, how, why, at) VALUES (?, ?, ?, ?, 'said', ?, ?)",
+                        params![kept, seg, n, mid, fp(&text(crate::py::at(&w, "text"))), Arg(crate::py::at(&w, "at"))],
+                    )?;
+                } else {
+                    c.execute("DELETE FROM went WHERE kept = ? AND seg = ? AND n = ?", params![kept, seg, n])?;
+                }
+                c.execute("DELETE FROM went_seen WHERE kept = ?", [kept])?;
+                Ok(Some(Value::Object(k)))
+            })?;
+            let Some(k) = k else { return Ok(false) };
+            self.place_roots()?;
+            let traced = self._trace(&k)?;
+            // (its mark is left unset: the next look goes through it once more, with whatever was said since)
+            self.book.tx(|c| self._walk(c, &k, &traced))?;
+        }
+        lock(&self.walked).remove(kept);
+        Ok(true)
+    }
+
+    /// Something thrown in: kept as said, whole (one too long is refused: `TooLong`), with the matter it names if it
+    /// names one.
+    pub fn idea_add(
+        &self,
+        text_: &str,
+        matter: &str,
+        how: &str,
+        now: Option<f64>,
+    ) -> Result<Option<String>> {
+        let t = strip(text_).to_string();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        if t.chars().count() > IDEA_MAX {
+            return Err(TooLong.into());
+        }
+        let now = or_now(now);
+        let iid = format!(
+            "i-{}",
+            &sha1_hex(&format!("{}\x1f{t}", crate::py::float_repr(now)))[..10]
+        );
+        self.book.tx(|c| {
+            let (mut matter, mut how) = (matter, how);
+            if !matter.is_empty()
+                && one(c, "SELECT 1 FROM matters WHERE id = ?", [matter])?.is_none()
+            {
+                (matter, how) = ("", "");
+            }
+            c.execute(
+                "INSERT OR IGNORE INTO ideas (id, text, at, matter, how) VALUES (?, ?, ?, ?, ?)",
+                params![
+                    iid,
+                    t,
+                    now,
+                    matter,
+                    if matter.is_empty() { "" } else { how }
+                ],
+            )?;
+            Ok(())
+        })?;
+        Ok(Some(iid))
+    }
+
+    /// An idea's fate: used (with what it became), dropped, open again; or the matter it belongs to.
+    pub fn idea_set(
+        &self,
+        iid: &str,
+        state: Option<&str>,
+        matter: Option<&str>,
+        used: Option<&str>,
+    ) -> Result<bool> {
+        self.book.tx(|c| {
+            if one(c, "SELECT 1 FROM ideas WHERE id = ?", [iid])?.is_none() {
+                return Ok(false);
+            }
+            if let Some(state) = state.filter(|s| ["open", "used", "dropped"].contains(s)) {
+                let closed = (state != "open").then(sturnus_base::now);
+                c.execute(
+                    "UPDATE ideas SET state = ?, closed = ? WHERE id = ?",
+                    params![state, closed, iid],
+                )?;
+            }
+            if let Some(used) = used {
+                c.execute(
+                    "UPDATE ideas SET used = ? WHERE id = ?",
+                    params![clip(used, 200), iid],
+                )?;
+            }
+            if let Some(matter) = matter
+                && (matter.is_empty()
+                    || one(c, "SELECT 1 FROM matters WHERE id = ?", [matter])?.is_some())
+            {
+                c.execute(
+                    "UPDATE ideas SET matter = ?, how = ? WHERE id = ?",
+                    params![matter, if matter.is_empty() { "" } else { "said" }, iid],
+                )?;
+            }
+            Ok(true)
+        })
+    }
+
+    /// The ideas in a state (None: in any), the latest first.
+    pub fn ideas(&self, state: Option<&str>, limit: i64) -> Result<Vec<Value>> {
+        self.book.read(|c| {
+            let rows = match state.filter(|s| !s.is_empty()) {
+                Some(s) => dicts(
+                    c,
+                    "SELECT * FROM ideas WHERE state = ? ORDER BY at DESC LIMIT ?",
+                    params![s, limit],
+                )?,
+                None => dicts(c, "SELECT * FROM ideas ORDER BY at DESC LIMIT ?", [limit])?,
+            };
+            Ok(rows.into_iter().map(Value::Object).collect())
+        })
+    }
+
+    fn rows_or(&self, rows: Option<&Rows>) -> Result<Rows> {
+        match rows {
+            Some(r) => Ok(r.clone()),
+            None => self.rows(),
+        }
+    }
+
+    /// The one matter a text names by its title, or None: none named, or more than one.
+    pub fn named(&self, text_: &str, rows: Option<&Rows>) -> Result<Option<String>> {
+        let rows = self.rows_or(rows)?;
+        let low = lower(text_);
+        let mut hits: Vec<String> = Vec::new();
+        for m in rows.values() {
+            let t = lower(&text(at(m, "title")));
+            if truthy(at(m, "hidden")) || t.chars().count() < 3 {
+                continue;
+            }
+            if name_at(&t, &low).is_some() {
+                let r = self.real(&rows, &text(at(m, "id")));
+                if !hits.contains(&r) {
+                    hits.push(r);
+                }
+            }
+        }
+        Ok(if hits.len() == 1 { hits.pop() } else { None })
+    }
+
+    /// As `named`, with where in the (lowered) words the name stands: (matter, (start, end)), or None: none named, or
+    /// more than one. A matter merged into another is still named by the title it had.
+    pub(crate) fn _named_at(&self, low: &str, rows: &Rows) -> Option<(String, (usize, usize))> {
+        let mut hits: Vec<(String, (usize, usize))> = Vec::new();
+        for m in rows.values() {
+            let t = lower(&text(at(m, "title")));
+            if truthy(at(m, "hidden")) || t.chars().count() < 3 {
+                continue;
+            }
+            if let Some(span) = name_at(&t, low) {
+                let r = self.real(rows, &text(at(m, "id")));
+                if !hits.iter().any(|(k, _)| *k == r) {
+                    hits.push((r, span));
+                }
+            }
+        }
+        if hits.len() == 1 { hits.pop() } else { None }
+    }
+
+    /// Where in the (lowered) words the name of a page stands that one matter alone has: (matter, (start, end)), or
+    /// None: none, or pages of more than one matter. What a matter built is often called by a name of its own, and
+    /// the matter is meant by it (「flexproxy 的会话」: the session of the matter that has a page of that name).
+    pub(crate) fn _paged_at(
+        &self,
+        low: &str,
+        rows: &Rows,
+    ) -> Result<Option<(String, (usize, usize))>> {
+        let pages = self.pages_of(Some(rows))?;
+        let mut hits: Vec<(String, (usize, usize))> = Vec::new();
+        let chars = |s: (usize, usize)| low[s.0..s.1].chars().count();
+        for (mid, names) in &pages {
+            for n in names {
+                let t = squash(&lower(n));
+                if t.chars().count() < 3 {
+                    continue;
+                }
+                if let Some(span) = name_at(&t, low) {
+                    match hits.iter_mut().find(|(k, _)| k == mid) {
+                        // (the longest of a matter's names that stands there: 「quelea 控制台」 before 「控制台」)
+                        Some(h) => {
+                            if chars(span) > chars(h.1) {
+                                h.1 = span;
+                            }
+                        }
+                        None => hits.push((mid.clone(), span)),
+                    }
+                }
+            }
+        }
+        if !hits.is_empty() {
+            return Ok(if hits.len() == 1 { hits.pop() } else { None });
+        }
+        // (none as it stands: a name of Latin letters heard or typed a little wrong, 「flexyproxy」 for flexproxy, when
+        // one word of what was said is near one such name and near no other, and is no matter's own name)
+        let mut names: Vec<(String, String)> = Vec::new();
+        for (mid, ns) in &pages {
+            for n in ns {
+                if n.is_ascii() && strip(n).chars().count() >= 5 {
+                    let k = squash(&lower(n));
+                    match names.iter_mut().find(|(x, _)| *x == k) {
+                        Some(e) => e.1 = mid.clone(),
+                        None => names.push((k, mid.clone())),
+                    }
+                }
+            }
+        }
+        let titles: HashSet<String> = rows
+            .values()
+            .map(|m| lower(&text(at(m, "title"))))
+            .collect();
+        let word = re(r"[a-z0-9][a-z0-9_-]{4,}");
+        let mut near: Vec<(f64, String, (usize, usize))> = Vec::new();
+        for w in word.find_iter(low) {
+            if titles.contains(w.as_str()) {
+                continue;
+            }
+            for (n, _) in &names {
+                near.push((
+                    sturnus_base::difflib::ratio(w.as_str(), n),
+                    n.clone(),
+                    (w.start(), w.end()),
+                ));
+            }
+        }
+        near.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| b.2.cmp(&a.2))
+        });
+        let of = |n: &str| {
+            names
+                .iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, m)| m.clone())
+                .unwrap_or_default()
+        };
+        if let Some(best) = near.first()
+            && best.0 >= 0.84
+            && (near.len() < 2 || near[1].0 < 0.84 || of(&near[1].1) == of(&best.1))
+        {
+            return Ok(Some((of(&best.1), best.2)));
+        }
+        Ok(None)
+    }
+
+    /// The card a few words name outright, with nothing else said: (card, matter, span), or None. Counted, not read.
+    /// The words as they stand are a card's name (after a lead-in that only asks: "show me", 「打开」); or they are that
+    /// once the one matter they name is taken out of them, whole, where it stands, and the card is one a matter has.
+    /// Anything more in them, and they are words like any other.
+    /// OWN: the matter the words are said to (on its own page, or picked): a card a matter has, named with no matter,
+    /// is then that matter's. VERB: only words that ask to see it with a verb (「打开看板」, not 「看板」 alone, which
+    /// said to a matter's agent may be an answer to it).
+    pub fn card_named(
+        &self,
+        text_: &str,
+        rows: Option<&Rows>,
+        own: &str,
+        verb: bool,
+    ) -> Result<Option<(String, String, String)>> {
+        let low = squash(&lower(text_));
+        if low.is_empty() || low.chars().count() > 60 {
+            return Ok(None);
+        }
+        let mine = |m: &CardMatch| {
+            let (card, span) = card_of(&m.word).unwrap_or(("", "day"));
+            let card = if card == "review" && (m.word == "简报" || m.word == "brief") {
+                "brief"
+            } else {
+                card
+            };
+            (card.to_string(), span.to_string())
+        };
+        if let Some(whole) = card_match(&CARD_RE, &low) {
+            if verb && !whole.asked() {
+                return Ok(None);
+            }
+            let (card, span) = card_of(&whole.word).unwrap_or(("", "day"));
+            let (mc, _) = mine(&whole);
+            if !own.is_empty() && MATTER_CARDS.contains(&mc.as_str()) {
+                return Ok(Some((mc, own.to_string(), span.to_string())));
+            }
+            // (a card that only a matter has, named with no matter: no page's name)
+            return Ok(if card_needs_matter(card) == Some(true) {
+                None
+            } else {
+                Some((card.to_string(), String::new(), span.to_string()))
+            });
+        }
+        let rows = self.rows_or(rows)?;
+        let mut at_ = self._named_at(&low, &rows);
+        let mut rest = at_
+            .as_ref()
+            .and_then(|a| card_match(&CARD_RE, &without(&low, a.1)));
+        if at_.is_none() {
+            // (no matter named by its own name: one meant by the name of a page it alone has. Its product is the page
+            // itself, which page_named opens)
+            at_ = self._paged_at(&low, &rows)?;
+            rest = at_
+                .as_ref()
+                .and_then(|a| card_match(&CARD_RE, &without(&low, a.1)));
+            if rest.as_ref().is_some_and(|r| mine(r).0 == "product") {
+                return Ok(None);
+            }
+        }
+        let (Some(rest), Some(at_)) = (rest, at_) else {
+            return Ok(None);
+        };
+        if verb && !rest.asked() {
+            return Ok(None);
+        }
+        let (card, span) = mine(&rest);
+        // (a page that is no matter's, with a matter named beside it, is not a page's name alone)
+        Ok(if MATTER_CARDS.contains(&card.as_str()) {
+            Some((card, at_.0, span))
+        } else {
+            None
+        })
+    }
+
+    /// The pages that were given a name, by matter: {matter: [name, ...]}, in the order they were made. A matter
+    /// merged into another: its pages are that one's.
+    pub fn pages_of(&self, rows: Option<&Rows>) -> Result<Pages> {
+        let rows = self.rows_or(rows)?;
+        let got = self.book.read(|c| {
+            dicts(
+                c,
+                "SELECT matter, name FROM pages WHERE name != '' ORDER BY made, name",
+                [],
+            )
+        })?;
+        let mut out: Pages = Vec::new();
+        for r in got {
+            let mid = self.real(&rows, &text(crate::py::at(&r, "matter")));
+            let name = text(crate::py::at(&r, "name"));
+            if rows.get(&mid).is_some_and(|m| !truthy(at(m, "hidden"))) {
+                let i = match out.iter().position(|(k, _)| *k == mid) {
+                    Some(i) => i,
+                    None => {
+                        out.push((mid.clone(), Vec::new()));
+                        out.len() - 1
+                    }
+                };
+                if !out[i].1.contains(&name) {
+                    out[i].1.push(name);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// The page of a matter a few words name outright, by the name it was given (「打开 quelea 的控制台」, 「把
+    /// flexproxy 调出来」): (matter, name), or None. Counted as a card's name is: the whole of the words, with at most
+    /// the one matter it is a page of named beside it. With no matter named, the name must be the page of one matter
+    /// alone (OWN: of that matter, when it has one of the name), and the words must ask to see it with a verb: a
+    /// page has the name a session gave it, which may be any word, and the word alone is no request. A name of Latin
+    /// letters heard a little wrong (「打开 flexyproxy」 for flexproxy) is still that page, when the words ask with a
+    /// verb and it is near no other. VERB: only words that ask with a verb count, a matter named or not.
+    pub fn page_named(
+        &self,
+        text_: &str,
+        rows: Option<&Rows>,
+        own: &str,
+        verb: bool,
+    ) -> Result<Option<(String, String)>> {
+        let low = squash(&lower(text_));
+        if low.is_empty() || low.chars().count() > 60 {
+            return Ok(None);
+        }
+        let rows = self.rows_or(rows)?;
+        // (a name as it is said -> {matter: the name as it was given})
+        let mut by: Vec<(String, Vec<(String, String)>)> = Vec::new();
+        for (mid, names) in self.pages_of(Some(&rows))? {
+            for n in names {
+                let k = squash(&lower(&n));
+                let i = match by.iter().position(|(x, _)| *x == k) {
+                    Some(i) => i,
+                    None => {
+                        by.push((k, Vec::new()));
+                        by.len() - 1
+                    }
+                };
+                if !by[i].1.iter().any(|(m, _)| *m == mid) {
+                    by[i].1.push((mid.clone(), n.clone()));
+                }
+            }
+        }
+        if by.is_empty() {
+            return Ok(None);
+        }
+        let mut sorted: Vec<String> = by.iter().map(|(k, _)| k.clone()).collect();
+        sorted.sort();
+        let rule = pages_re(&sorted);
+        let of_name = |n: &str| {
+            by.iter()
+                .find(|(k, _)| k == n)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default()
+        };
+        let hit = |words: &str, only: &str, asking: bool| -> Option<(String, String)> {
+            let m = card_match(&rule, words);
+            let mut asked = m.as_ref().is_some_and(CardMatch::asked);
+            let mut name = m.as_ref().map(|m| m.word.clone());
+            if m.is_none() && own.is_empty() {
+                // (no page's name as it stands: one heard a little wrong, where the words ask to see it. Not in words
+                // said to a matter itself: those are its agent's unless they are plainly a page)
+                let any = card_match(&CARD_ANY, words);
+                asked = any.as_ref().is_some_and(CardMatch::asked);
+                let mut near: Vec<(f64, String)> = Vec::new();
+                if asked && let Some(any) = &any {
+                    for (n, mids) in &by {
+                        if n.is_ascii()
+                            && n.chars().count() >= 5
+                            && (only.is_empty() || mids.iter().any(|(m, _)| m == only))
+                        {
+                            near.push((sturnus_base::difflib::ratio(&any.word, n), n.clone()));
+                        }
+                    }
+                }
+                near.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+                name = near
+                    .first()
+                    .filter(|best| best.0 >= 0.84 && (near.len() < 2 || near[1].0 < 0.84))
+                    .map(|b| b.1.clone());
+            }
+            let name = name?;
+            if asking && !asked {
+                return None;
+            }
+            let of = of_name(&name);
+            if let Some((m, n)) = of.iter().find(|(m, _)| m == only) {
+                return Some((m.clone(), n.clone()));
+            }
+            if !only.is_empty() {
+                return None;
+            }
+            if of.len() == 1 {
+                Some(of[0].clone())
+            } else {
+                None
+            }
+        };
+        // (said to a matter: its own page of the name first, then the page of the name wherever it is; the caller knows
+        // whose pages count)
+        let whole = hit(&low, own, true).or_else(|| {
+            if own.is_empty() {
+                None
+            } else {
+                hit(&low, "", true)
+            }
+        });
+        if whole.is_some() {
+            return Ok(whole);
+        }
+        Ok(match self._named_at(&low, &rows) {
+            Some((mid, span)) => hit(&without(&low, span), &mid, verb),
+            None => None,
+        })
+    }
+
+    /// The matter a session's words go to now: where the last of them went. '' when none of them went to a matter.
+    pub fn of_kept(&self, kid: &str) -> Result<String> {
+        let (r, rows) = self.book.read(|c| {
+            Ok((
+                one(c, "SELECT matter FROM went WHERE kept = ? AND matter != '' ORDER BY at DESC, seg DESC, n DESC LIMIT 1", [kid])?,
+                self.rows_c(c)?,
+            ))
+        })?;
+        let mid = r.map_or(String::new(), |r| {
+            self.real(&rows, &text(crate::py::at(&r, "matter")))
+        });
+        Ok(if rows.contains_key(&mid) {
+            mid
+        } else {
+            String::new()
+        })
+    }
+}
+
+/// `x in xs` of a value among strings.
+pub(crate) fn among(x: &Value, xs: &[&str]) -> bool {
+    x.as_str().is_some_and(|s| xs.contains(&s))
+}

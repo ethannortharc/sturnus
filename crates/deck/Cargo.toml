@@ -1,0 +1,40 @@
+[package]
+name = "sturnus-deck"
+description = "The deck: the plugins Sturnus is made of, put round the kernel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+sha2.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+regex.workspace = true
+flate2.workspace = true
+sturnus-base.workspace = true
+sturnus-addons.workspace = true
+sturnus-agents.workspace = true
+sturnus-kernel.workspace = true
+sturnus-mail.workspace = true
+sturnus-reviews.workspace = true
+sturnus-store.workspace = true
+sturnus-terms.workspace = true
+sturnus-transcripts.workspace = true
+rusqlite.workspace = true
+sha1.workspace = true
+sturnus-matters.workspace = true
+sturnus-teams.workspace = true
+ureq.workspace = true
+tokio.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

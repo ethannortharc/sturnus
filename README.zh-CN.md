@@ -13,7 +13,7 @@ Sturnus 把同一台机器上的 **Claude Code、Codex 和 Cursor** 会话集中
 
 当几个 Agent 同时在不同仓库里工作——一个实现 API，一个检查同一条分支，另一个开发界面——Sturnus 帮你看清它们的进展，并接着安排下一步。
 
-**Linux 与 macOS · Python 标准库 · Zellij 与 tmux · 中英文界面**
+**Linux 与 macOS · 单个编译好的程序 · Zellij 与 tmux · 中英文界面**
 
 > 项目仍在积极开发中。以下素材来自 **0.13.1 的真实界面**，使用虚构的示例工作区数据。演示展示页面操作，不运行 Agent，也不发送消息。[演示说明与文字版 →](docs/demo.md)
 >
@@ -65,11 +65,13 @@ Sturnus 把同一台机器上的 **Claude Code、Codex 和 Cursor** 会话集中
 
 ## 快速开始
 
-需要 **Linux 或 macOS、Python 3.9+**，以及已安装的编码 Agent CLI。终端管理使用 **Zellij 或 tmux**。Sturnus 服务没有 pip 依赖；摘要和助手功能使用单独配置的模型。
+需要 **Linux 或 macOS**，以及已安装的编码 Agent CLI。终端管理使用 **Zellij 或 tmux**。Sturnus 是单个编译好的程序，不需要另装运行环境；摘要和助手功能使用单独配置的模型。
+
+下载最新的 [Release 压缩包](https://github.com/ethannortharc/sturnus/releases)（一个压缩包同时包含 Linux 和 macOS、Intel 和 ARM 的程序），然后：
 
 ```sh
-git clone https://github.com/ethannortharc/sturnus.git
-cd sturnus
+tar -xzf sturnus-*.tar.gz
+cd sturnus-*/
 ./sturnus install
 ```
 
@@ -86,7 +88,7 @@ sturnus status  # 查看服务状态与访问地址
 3. 在**设置 → 助手与模型**中选择摘要和助手使用的模型。默认通过本机 Claude CLI 分别使用 Haiku 和 Sonnet，用的是 Claude Code 会话自己保持有效的登录 `~/.claude/.credentials.json`（在 macOS 上，后台服务否则会去读登录钥匙串，而 Zellij 里的会话读不到钥匙串，钥匙串里那份就会过期）。
 4. 在**设置 → 显示**中选择中英文界面。**Agent 的工作语言**单独设置，决定之后生成的摘要、报告、回答和草稿使用哪种语言。
 
-也可以下载 [Release 压缩包](https://github.com/ethannortharc/sturnus/releases)安装。升级、服务路径、远程访问和卸载见[安装与运维指南](docs/operations.md)。
+想从源码构建，需要先装 [Rust](https://rustup.rs)：`git clone https://github.com/ethannortharc/sturnus.git && cd sturnus && ./sturnus install` 会先构建程序（第一次要几分钟）。升级、服务路径、远程访问和卸载见[安装与运维指南](docs/operations.md)。
 
 ## 五个概念
 

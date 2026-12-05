@@ -1,0 +1,1182 @@
+//! The collect: every session there is, as the page shows it. (`Deck.collect`, 3435, and `began`, 3425.)
+//!
+//! It follows the Python statement by statement, comments and all: what the hooks said (amail's board), Claude Code's
+//! own registry, the Codex and Cursor windows found among the processes, what this page started and has not seen come
+//! up yet, where each works (the projects), who started whom, what the summaries say, and at the end the state.
+
+use std::cell::OnceCell;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+
+use regex::Regex;
+use serde_json::{Value, json};
+use sturnus_base::run::which;
+use sturnus_base::{now, paths, py, tx};
+use sturnus_terms::Loc;
+use sturnus_transcripts::{
+    CODEX_NOT_TUI, began_in, codex_asked, codex_family, codex_fileless, codex_launch_thread,
+    codex_meta, codex_run_elsewhere, cursor_chat, first_time,
+};
+
+use super::world::{alike, came_up};
+use super::{Hub, ME_NAME, Own, Shown, at, has, over, pid_at, text_at, views};
+use crate::api::{Born, Obj, Sessions};
+use crate::config::model_label;
+use crate::util::{codex_others_file, record_trouble, subagents_of, transcript_of};
+
+/// (a summary that says nothing is wanted of the person: "none", "n/a", 无需…)
+static NOTHING_WANTED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(无需|不需要|暂无|没有需要|无\n?\z|无。|none|n/?a)").unwrap()
+});
+
+/// A Codex window: a TUI process, showing one thread (by its resume id, else by its folder).
+struct Tui {
+    pid: i64,
+    loc: Option<Loc>,
+    cwd: Option<String>,
+    thread: Option<String>,
+    resume: bool,
+    marker: Option<String>,
+    start: f64,
+}
+
+impl Tui {
+    /// The thread it was opened to go on with, when it names one (`t['thread']` being true).
+    fn thread(&self) -> Option<&str> {
+        self.thread.as_deref().filter(|t| !t.is_empty())
+    }
+
+    fn to_obj(&self) -> Obj {
+        obj(json!({
+            "pid": self.pid, "loc": loc_value(self.loc.as_ref()), "cwd": self.cwd, "thread": self.thread,
+            "resume": self.resume, "marker": self.marker, "start": self.start,
+        }))
+    }
+}
+
+pub(crate) fn obj(v: Value) -> Obj {
+    match v {
+        Value::Object(o) => o,
+        _ => Obj::new(),
+    }
+}
+
+pub(crate) fn loc_value(loc: Option<&Loc>) -> Value {
+    loc.map_or(Value::Null, Loc::to_value)
+}
+
+/// `a or b`, of values.
+fn or(a: &Value, b: &Value) -> Value {
+    if py::truthy(a) { a.clone() } else { b.clone() }
+}
+
+fn set(s: &mut Obj, k: &str, v: impl Into<Value>) {
+    s.insert(k.into(), v.into());
+}
+
+impl Hub {
+    /// When a session began: its conversation's first timestamp, else its process's start, else when this deck first
+    /// saw it.
+    pub(crate) fn began(&self, own: &mut Own, s: &Obj, born: &Born) -> f64 {
+        let id = py::py_str(at(s, "id"));
+        if let Some(t) = own.born_at.get(&id) {
+            return *t;
+        }
+        let t = transcript_of(s)
+            .and_then(|p| first_time(&p))
+            .filter(|t| *t != 0.0)
+            .or_else(|| {
+                pid_at(s, "pid")
+                    .and_then(|p| born.get(&p).copied())
+                    .filter(|t| *t != 0.0)
+            })
+            .unwrap_or_else(now);
+        own.born_at.insert(id, t);
+        t
+    }
+
+    pub fn collect(&self) -> anyhow::Result<()> {
+        let mut own = self.own.lock().unwrap();
+        let own = &mut *own;
+        let t = &self.terms;
+        let cache = paths::cache().to_string_lossy().into_owned();
+        let ps = t.procs();
+        let born: Born = ps.iter().map(|p| (p.pid, p.start)).collect();
+        let raw = sturnus_mail::board()?;
+        let rows = sturnus_mail::rows()?;
+        let reg: HashMap<String, Obj> = sturnus_mail::claude_sessions()
+            .into_iter()
+            .map(|s| (py::py_str(at(&s, "name")), s))
+            .collect();
+        let mut sessions: Vec<Obj> = Vec::new();
+        for (name, e) in &rows {
+            let Some(e) = e.as_object() else { continue };
+            if py::text(at(e, "cwd")).starts_with(&cache) {
+                continue; // (the deck's own model runs: a summary, a check, a draft)
+            }
+            let kind = if has(e, "kind") {
+                py::py_str(at(e, "kind"))
+            } else {
+                "?".into()
+            };
+            let parent = at(e, "parent").as_object().filter(|p| !p.is_empty());
+            let sid = if has(e, "session") {
+                py::py_str(at(e, "session"))
+            } else {
+                name.clone()
+            };
+            let mut s = obj(json!({
+                "id": format!("{kind}:{sid}"), "name": name, "kind": kind, "session": at(e, "session"),
+                "state": or(at(e, "state"), &json!("idle")),
+                "since": or(at(e, "since"), &or(at(e, "at"), &json!(0))), "at": or(at(e, "at"), &json!(0)),
+                "cwd": at(e, "cwd"), "tool": at(e, "tool"), "tool_at": at(e, "tool_at"), "tool_end": at(e, "tool_end"),
+                "said": at(e, "said"),
+                "replied": at(e, "turn_end"),
+                "unread": e.get("unread").cloned().unwrap_or(json!(0)), "pid": at(e, "pid"),
+                "transcript": at(e, "transcript"), "loc": loc_value(t.place_from(&Value::Object(e.clone())).as_ref()),
+                "parent": parent.map(|p| at(p, "name").clone()), "parent_pid": parent.map(|p| at(p, "pid").clone()),
+                // (a headless run: the pane it was started from)
+                "from": if at(e, "from").is_object() { loc_value(t.place_from(at(e, "from")).as_ref()) } else { Value::Null },
+            }));
+            let empty = Obj::new();
+            let r = raw.get(name).and_then(Value::as_object).unwrap_or(&empty);
+            // (Claude Code's own registry says whether it waits: that is taken as it is)
+            let listed = reg.get(name).filter(|_| kind == "claude");
+            if at(r, "state") == "waiting"
+                && py::num0(at(r, "at")) >= py::num0(at(&s, "at")) - 1.0
+                && listed.is_none()
+                && !over(&s)
+            {
+                set(&mut s, "state", "waiting");
+            }
+            if text_at(&s, "state") == "waiting" && at(r, "state") == "waiting" {
+                set(&mut s, "waiting_for", at(r, "waiting_for").clone());
+                set(&mut s, "asking", at(r, "asking").clone());
+            }
+            if let Some(c) = listed {
+                set(&mut s, "cc_status", at(c, "status").clone());
+                set(
+                    &mut s,
+                    "cc_since",
+                    py::num0(at(c, "statusUpdatedAt")) / 1000.0,
+                );
+            }
+            let waits = text_at(&s, "state") == "waiting";
+            set(&mut s, "prompting", waits); // (at a permission or choice prompt: typed text would answer it)
+            // (the folder it was opened in: Claude Code's own record while it runs, else where its conversation began,
+            // else the one amail saw first — Cursor's, its workspace; its hooks report the folder each command runs in)
+            let mut home = listed.map_or(Value::Null, |c| at(c, "cwd").clone());
+            if !py::truthy(&home) && kind != "cursor" {
+                home = began_in(&transcript_of(&s).unwrap_or_default())
+                    .map_or(Value::Null, Value::from);
+            }
+            if !py::truthy(&home) {
+                home = or(at(e, "home"), at(&s, "cwd"));
+            }
+            set(&mut s, "home", home);
+            if let Some(c) = listed {
+                let live = py::int_of(at(c, "pid")).and_then(|pid| t.place_of(pid));
+                if let Some(live) = &live {
+                    set(&mut s, "loc", live.to_value());
+                }
+                set(&mut s, "loc_live", live.is_some()); // (a phone types only into a pane found now)
+            }
+            if kind == "codex" {
+                set(&mut s, "loc", Value::Null); // (set below, from the Codex window showing it)
+                if codex_others_file(&s) {
+                    set(&mut s, "transcript", Value::Null); // (a sub-agent's file, left in its entry: its own is found by its id)
+                }
+            }
+            sessions.push(s);
+        }
+        // (a Claude Code session whose turn is over and that left a command or a Monitor running: idle, and what it left)
+        let shells: Vec<i64> = sessions
+            .iter()
+            .filter(|s| at(s, "cc_status") == "shell")
+            .filter_map(|s| pid_at(s, "pid"))
+            .collect();
+        let left: HashMap<i64, Vec<String>> = t.bg_shells(&shells).into_iter().collect();
+        for s in sessions
+            .iter_mut()
+            .filter(|s| at(s, "cc_status") == "shell")
+        {
+            let bg = pid_at(s, "pid")
+                .and_then(|p| left.get(&p))
+                .filter(|l| !l.is_empty())
+                .cloned();
+            let bg = bg.unwrap_or_else(|| {
+                vec![tx("后台还有在跑的", "something still runs in the background").into()]
+            });
+            set(s, "bg", bg);
+        }
+        // Codex windows: the TUI processes, each showing one thread (by its resume id, else by its folder)
+        let mut tuis: Vec<Tui> = Vec::new();
+        for p in &ps {
+            let a = &p.args;
+            if p.comm != "codex" || a.is_empty() {
+                continue;
+            }
+            if codex_asked(a).is_some_and(|w| CODEX_NOT_TUI.contains(&w.as_str()))
+                || a.iter().any(|x| x.contains("app-server"))
+            {
+                continue;
+            }
+            if !self.here.reports_here(p.pid, p.start) {
+                continue; // (a window of another instance's: that one's to show)
+            }
+            let (loc, mut cwd) = (t.place_of(p.pid), t.cwd_of(p.pid));
+            let d = a[..a.len() - 1]
+                .iter()
+                .position(|x| x == "-C" || x == "--cd")
+                .map(|i| a[i + 1].clone())
+                .filter(|d| !d.is_empty())
+                .or_else(|| {
+                    a.iter()
+                        .find(|x| x.starts_with("--cd="))
+                        .map(|x| x[5..].to_string())
+                })
+                .filter(|d| !d.is_empty());
+            if let (Some(d), Some(c)) = (&d, cwd.as_deref().filter(|c| !c.is_empty())) {
+                // (codex -C <folder>: the thread's folder, not the shell's)
+                cwd = Some(py::normpath(&py::pjoin(c, &py::expanduser(d))));
+            }
+            let at_resume = a.iter().position(|x| x == "resume");
+            let tid = at_resume
+                .and_then(|i| a.get(i + 1))
+                .filter(|x| !x.starts_with('-'))
+                .cloned();
+            tuis.push(Tui {
+                pid: p.pid,
+                loc,
+                cwd,
+                thread: tid,
+                resume: at_resume.is_some(),
+                marker: t.env_of(p.pid, "STURNUS_NEW"),
+                start: p.start,
+            });
+        }
+        // (the live Codex threads, taken out of the list while they are worked on: the Python holds them in a list of
+        // their own beside it, the same dicts)
+        let cx: Vec<usize> = (0..sessions.len())
+            .filter(|&i| at(&sessions[i], "kind") == "codex" && !over(&sessions[i]))
+            .collect();
+        let mut codex: Vec<Obj> = cx
+            .iter()
+            .map(|&i| std::mem::take(&mut sessions[i]))
+            .collect();
+        for s in codex.iter_mut() {
+            if codex_fileless(s, &transcript_of) {
+                // (the desktop app's own run: no session, and under no one's)
+                set(s, "sub", tx("临时线程", "short-lived thread"));
+            }
+        }
+        let meta = |s: &Obj| codex_meta(&transcript_of(s).unwrap_or_default());
+        // (sub-agent threads: with the thread that started them, not sessions of their own)
+        codex_family(&mut codex, &meta);
+        // (a window shows a thread that has stirred since it opened; one opened with `codex resume` and no id, an older one
+        // too: the person picks it there. A new window has none until its first message: Codex registers a thread then)
+        // (a thread's folder: where it began, as its file's first line says; its hooks report each command's folder instead)
+        let home = |s: &Obj| or(at(&meta(s), "cwd"), at(s, "cwd"));
+        let may_show = |w: &Tui, s: &Obj| {
+            py::eq(&home(s), &w.cwd.clone().map_or(Value::Null, Value::from))
+                && ((w.resume && w.thread().is_none()) || py::num0(at(s, "at")) >= w.start - 5.0)
+        };
+        let ps_rows = OnceCell::new();
+        let ps_as_rows = || -> &Vec<Obj> {
+            ps_rows.get_or_init(|| {
+                ps.iter()
+                    .map(|p| {
+                        obj(json!({"pid": p.pid, "comm": p.comm, "args": p.args, "start": p.start}))
+                    })
+                    .collect()
+            })
+        };
+        let mut shown: HashSet<i64> = HashSet::new();
+        let mut newest_first: Vec<usize> = (0..tuis.len()).collect();
+        newest_first.sort_by(|&a, &b| tuis[b].start.total_cmp(&tuis[a].start));
+        for w in newest_first.iter().map(|&i| &tuis[i]) {
+            // (the newest window first: a thread begun since it opened is its)
+            let mut hit = w.thread().and_then(|th| {
+                codex
+                    .iter()
+                    .position(|s| at(s, "session").as_str() == Some(th))
+            });
+            if let Some(h) = hit
+                && codex_run_elsewhere(&codex[h], &w.to_obj(), ps_as_rows())
+            {
+                // (a window opened on a thread that an app of its own is running: locked there, and no terminal of the
+                // thread's. The thread stays where it runs; the window is told of beside it, to be looked at or closed)
+                set(
+                    &mut codex[h],
+                    "looks",
+                    json!({"pid": w.pid, "loc": loc_value(w.loc.as_ref())}),
+                );
+                shown.insert(w.pid);
+                continue;
+            }
+            if hit.is_none() && w.loc.is_some() {
+                // (a window outside any multiplexer is known by its resume id only)
+                let mut best: Option<(usize, (bool, f64))> = None;
+                for (j, s) in codex.iter().enumerate() {
+                    if !(may_show(w, s) && !has(s, "loc") && !has(s, "parent") && !has(s, "sub")) {
+                        continue;
+                    }
+                    let key = (
+                        self.began(own, s, &born) >= w.start - 5.0,
+                        py::num0(at(s, "at")),
+                    );
+                    if best.is_none_or(|(_, k)| key > k) {
+                        best = Some((j, key));
+                    }
+                }
+                hit = best.map(|(j, _)| j);
+            }
+            if let Some(h) = hit {
+                set(&mut codex[h], "loc", loc_value(w.loc.as_ref()));
+                set(&mut codex[h], "window_pid", w.pid);
+                shown.insert(w.pid);
+                let marker = w.marker.clone().unwrap_or_default();
+                let want = self
+                    .pending
+                    .lock()
+                    .unwrap()
+                    .get(&marker)
+                    .filter(|v| py::truthy(v))
+                    .map(py::py_str);
+                if let Some(want) = want
+                    && text_at(&codex[h], "name") != want
+                {
+                    let (ok, _) = self.rename(&codex[h], &want)?;
+                    if ok {
+                        self.pending.lock().unwrap().shift_remove(&marker);
+                    }
+                }
+            } else {
+                // (a live window whose session the hooks have not named yet: it is there all the same)
+                // (its thread: the one it was opened to go on with, else the one begun as it opened)
+                let went_on = w
+                    .thread()
+                    .and_then(|th| transcript_of(&obj(json!({"kind": "codex", "session": th}))));
+                let (file, thread) = match went_on.filter(|f| !f.is_empty()) {
+                    Some(f) => (Some(f), w.thread.clone()),
+                    None => match codex_launch_thread(w.start, w.cwd.as_deref()) {
+                        Some((f, th)) => (Some(f), Some(th)),
+                        None => (None, None),
+                    },
+                };
+                let mut row = views::window(
+                    "codex",
+                    w.pid,
+                    w.loc.as_ref(),
+                    w.start,
+                    w.cwd.as_deref(),
+                    file.as_deref(),
+                    thread.as_deref(),
+                );
+                if has(&row, "session") && now() - w.start > 30.0 {
+                    // (its hooks name a thread within seconds of its first words)
+                    set(&mut row, "silent", self.here.codex_silent(&ps));
+                }
+                sessions.push(row);
+            }
+        }
+        for s in codex.iter_mut() {
+            // (a thread of a Codex window that no window shows now: quit, closed, or /new; Codex says nothing then)
+            if has(s, "window_pid")
+                || has(s, "parent")
+                || has(s, "sub")
+                || has(s, "from")
+                || at(&meta(s), "originator") != "codex-tui"
+            {
+                continue;
+            }
+            if now() - py::num0(at(s, "at")) > 120.0
+                && !tuis
+                    .iter()
+                    .any(|w| !shown.contains(&w.pid) && may_show(w, s))
+            {
+                // (not one that stirred in the last two minutes: a doubt costs a stray row for a while, not a page)
+                set(s, "state", "gone");
+            }
+        }
+        for (i, s) in cx.into_iter().zip(codex) {
+            sessions[i] = s;
+        }
+        // Cursor windows: the CLI runs as node (its comm "MainThread"), one per pane; matched to its hooks' session by pane
+        let mut seen_panes: HashSet<String> = HashSet::new();
+        for p in &ps {
+            let a = &p.args;
+            if a.is_empty()
+                || !(a[0].ends_with("/agent") || a[0].ends_with("cursor-agent"))
+                || a.iter()
+                    .any(|x| x == "-p" || x == "--print" || x == "worker")
+            {
+                continue; // (a worker: the editor's, not a session)
+            }
+            if !self.here.reports_here(p.pid, p.start) {
+                continue; // (a window of another instance's)
+            }
+            let loc = t.place_of(p.pid);
+            let key = loc.as_ref().map_or_else(
+                || format!("pid {}", p.pid),
+                |l| format!("pane {}\0{}", l.session, l.pane),
+            );
+            if !seen_panes.insert(key) {
+                continue;
+            }
+            let lv = loc_value(loc.as_ref());
+            let hit = sessions.iter_mut().find(|s| {
+                at(s, "kind") == "cursor"
+                    && ((loc.is_some() && py::eq(at(s, "loc"), &lv))
+                        || pid_at(s, "pid") == Some(p.pid))
+                    && !over(s)
+            });
+            if let Some(hit) = hit {
+                // (its hooks may not know its process: a run it starts names it as parent)
+                set(hit, "window_pid", p.pid);
+            } else {
+                let chat =
+                    cursor_chat(p.pid, &sturnus_base::procs::proc_files).filter(|c| !c.is_empty());
+                let session = chat.as_deref().map(|c| {
+                    let parts: Vec<&str> = c.split('/').collect();
+                    parts[parts.len().saturating_sub(2)].to_string()
+                });
+                sessions.push(views::window(
+                    "cursor",
+                    p.pid,
+                    loc.as_ref(),
+                    p.start,
+                    t.cwd_of(p.pid).as_deref(),
+                    chat.as_deref(),
+                    session.as_deref(),
+                ));
+            }
+        }
+        let now = now();
+        // (what this page started and is not a session yet: a card that says so)
+        let launched: Vec<(String, Obj)> = self
+            .launched
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, l)| (k.clone(), l.as_object().cloned().unwrap_or_default()))
+            .collect();
+        for (marker, l) in launched {
+            let since = now - py::num0(at(&l, "at"));
+            let forget = || {
+                self.launched.lock().unwrap().shift_remove(&marker);
+            };
+            if since > 3600.0 {
+                forget();
+                continue;
+            }
+            let loc = t.marked(&marker);
+            if loc.is_none() && since > 20.0 {
+                forget(); // (it ended, or never came up)
+                continue;
+            }
+            if came_up(loc.as_ref(), &sessions) {
+                forget();
+                continue;
+            }
+            let slow = since > 8.0;
+            let lv = loc_value(loc.as_ref());
+            sessions.retain(|x| !(has(x, "unknown") && py::eq(at(x, "loc"), &lv)));
+            let mut card = obj(json!({
+                "id": format!("new:{marker}"), "name": at(&l, "name"), "kind": at(&l, "kind"),
+                "state": if slow { "waiting" } else { "working" },
+                "since": at(&l, "at"), "at": now, "cwd": at(&l, "cwd"), "loc": lv, "unknown": true, "starting": true,
+                "kept": at(&l, "kept"),
+                "summary": if slow { tx("刚开起来，还没登记成会话", "Just started, not registered as a session yet") } else { tx("正在启动…", "Starting…") },
+                "needs_you": if slow {
+                    tx("去它的窗格看一眼：多半在等你确认（比如是否信任这个目录）",
+                       "Take a look at its pane: it is probably waiting for you to confirm (for example, whether to trust this folder)")
+                } else { "" },
+            }));
+            if slow
+                && at(&l, "kind") == "codex"
+                && tuis
+                    .iter()
+                    .any(|w| w.marker.as_deref() == Some(marker.as_str()))
+            {
+                // (its window is up: Codex registers a thread at its first message)
+                set(&mut card, "state", "idle");
+                set(&mut card, "needs_you", "");
+                set(
+                    &mut card,
+                    "summary",
+                    tx(
+                        "开好了，等你说第一句话（Codex 收到第一句话才登记成会话；窗格里若在问是否信任这个目录，先在那里回答）",
+                        "Ready for your first message (Codex registers a session at its first message; if its pane asks whether to trust this folder, answer there first)",
+                    ),
+                );
+            }
+            sessions.push(card);
+        }
+        // (started to work on a task: once it is a session, that task's)
+        let linking: Vec<(String, Obj)> = self
+            .linking
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(k, l)| (k.clone(), l.as_object().cloned().unwrap_or_default()))
+            .collect();
+        for (marker, l) in linking {
+            // (`l['loc'] or marked(marker)`: asked once, and only when a session in a pane is there to be held against it)
+            let place = OnceCell::new();
+            let place = || -> &Value {
+                place.get_or_init(|| {
+                    if has(&l, "loc") {
+                        at(&l, "loc").clone()
+                    } else {
+                        loc_value(t.marked(&marker).as_ref())
+                    }
+                })
+            };
+            let x = sessions
+                .iter()
+                .find(|x| has(x, "loc") && py::eq(at(x, "loc"), place()) && !has(x, "unknown"));
+            if let Some(x) = x {
+                sturnus_mail::task_do(json!({
+                    "do": "set", "who": sturnus_mail::task_who(at(x, "name").as_str()), "id": at(&l, "task"), "status": "doing",
+                    "session": {"name": at(x, "name"), "sid": at(x, "id"), "kind": at(x, "kind")},
+                }))?;
+            }
+            if x.is_some() || now - py::num0(at(&l, "at")) > 900.0 {
+                self.linking.lock().unwrap().shift_remove(&marker);
+            }
+        }
+        let mut loose: Vec<usize> = Vec::new();
+        for (i, s) in sessions.iter_mut().enumerate() {
+            if !self.projects.attribute(s) {
+                loose.push(i);
+            }
+            if at(s, "kind") == "claude" && !over(s) {
+                let subs = subagents_of(s);
+                set(
+                    s,
+                    "subs",
+                    Value::Array(subs.into_iter().map(Value::Object).collect()),
+                );
+            }
+            let (id, name) = (py::py_str(at(s, "id")), py::py_str(at(s, "name")));
+            if let Some(was) = own
+                .names
+                .get(&id)
+                .filter(|was| !was.is_empty() && **was != name)
+                && !has(s, "unknown")
+            {
+                // (renamed in its own CLI: its places on channels go with it)
+                sturnus_mail::move_member(was, &name)?;
+            }
+            own.names.insert(id, name);
+        }
+        let by_name: HashMap<String, usize> = sessions
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (py::py_str(at(s, "name")), i))
+            .collect();
+        let mut by_pid: HashMap<i64, usize> = sessions
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| pid_at(s, "pid").map(|p| (p, i)))
+            .collect();
+        for (i, s) in sessions.iter().enumerate() {
+            if let Some(w) = pid_at(s, "window_pid") {
+                by_pid.entry(w).or_insert(i);
+            }
+        }
+        // (who started a session, as its hooks or its process say: `by_name.get(s.get('parent')) or by_pid.get(s.get('parent_pid'))`)
+        let started_by = |s: &Obj| -> Option<usize> {
+            at(s, "parent")
+                .as_str()
+                .and_then(|n| by_name.get(n))
+                .or_else(|| pid_at(s, "parent_pid").and_then(|p| by_pid.get(&p)))
+                .copied()
+        };
+        // (one opened outside any workspace — in the home folder, a scratch folder: in the workspace of the session that
+        // started it, else the one most sessions opened in its group are in, rather than wherever it works now)
+        let apart: HashSet<usize> = loose.iter().copied().collect();
+        let mut placed: HashMap<String, Vec<(String, usize)>> = HashMap::new();
+        let group_of = |v: &Value| {
+            v.as_object()
+                .map(|l| py::text(at(l, "session")))
+                .filter(|g| !g.is_empty())
+        };
+        for (i, x) in sessions.iter().enumerate() {
+            if let Some(g) = group_of(at(x, "loc"))
+                && !apart.contains(&i)
+                && has(x, "workspace")
+            {
+                let counts = placed.entry(g).or_default();
+                let w = py::py_str(at(x, "workspace"));
+                match counts.iter_mut().find(|(k, _)| *k == w) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((w, 1)),
+                }
+            }
+        }
+        for &i in &loose {
+            let p = started_by(&sessions[i]).filter(|&p| p != i && has(&sessions[p], "workspace"));
+            let s = &sessions[i];
+            let g = group_of(if has(s, "loc") {
+                at(s, "loc")
+            } else {
+                at(s, "from")
+            })
+            .and_then(|g| placed.get(&g));
+            let (wkey, how) = match (p, g) {
+                (Some(p), _) => (py::py_str(at(&sessions[p], "workspace")), "parent"),
+                // (`most_common(1)`: the one most are in, the first of those that tie)
+                (None, Some(g)) => {
+                    let most = g.iter().map(|(_, n)| *n).max().unwrap_or(0);
+                    (
+                        g.iter()
+                            .find(|(_, n)| *n == most)
+                            .map(|(w, _)| w.clone())
+                            .unwrap_or_default(),
+                        "group",
+                    )
+                }
+                (None, None) => continue,
+            };
+            if let Some(path) = Some(wkey)
+                .filter(|w| !w.is_empty())
+                .and_then(|w| self.projects.wpath(&w))
+                .filter(|p| !p.is_empty())
+            {
+                self.projects.settle(&mut sessions[i], &path, how);
+            }
+        }
+        for s in sessions.iter_mut() {
+            let b = self.began(own, s, &born);
+            set(s, "born", b);
+        }
+        // (who started a headless run: the live session in the pane it was started from, started before it)
+        let starter = |sessions: &[Obj], i: usize| -> Option<usize> {
+            let s = &sessions[i];
+            if !has(s, "from") {
+                return None;
+            }
+            // (one that has ended: before its last word)
+            let reference = pid_at(s, "pid")
+                .and_then(|p| born.get(&p).copied())
+                .filter(|t| *t != 0.0)
+                .unwrap_or_else(|| py::num0(at(s, "at")));
+            sessions.iter().enumerate().position(|(j, x)| {
+                j != i
+                    && !has(x, "from")
+                    && py::eq(at(x, "loc"), at(s, "from"))
+                    && !over(x)
+                    && pid_at(x, "pid")
+                        .or_else(|| pid_at(x, "window_pid"))
+                        .and_then(|p| born.get(&p).copied())
+                        .unwrap_or(0.0)
+                        <= reference
+            })
+        };
+        let sums = self.summaries.get().map(|s| s.sums());
+        for i in 0..sessions.len() {
+            if has(&sessions[i], "starting") {
+                set(&mut sessions[i], "stale", false);
+                set(&mut sessions[i], "hidden", false);
+                continue;
+            }
+            let p = started_by(&sessions[i])
+                .or_else(|| starter(&sessions, i))
+                .filter(|&p| p != i);
+            let p = p.map(|p| {
+                (
+                    at(&sessions[p], "name").clone(),
+                    at(&sessions[p], "id").clone(),
+                )
+            });
+            let s = &mut sessions[i];
+            let sid = py::py_str(at(s, "id"));
+            let sm = sums.as_ref().and_then(|x| x.get(&sid)).unwrap_or_default();
+            let mut need = py::text(at(&sm, "needs_you"));
+            if NOTHING_WANTED.is_match(&need) {
+                need = String::new();
+            }
+            set(s, "summary", at(&sm, "summary").clone());
+            set(s, "status", at(&sm, "status").clone());
+            set(s, "needs_you", need.clone());
+            set(s, "summary_at", at(&sm, "at").clone());
+            set(s, "title", or(at(&sm, "title"), &json!("")));
+            let asks = sums.as_ref().map(|x| x.open_asks(&sid)).unwrap_or_default();
+            let asks: Vec<Value> =
+                asks.iter().map(|a| json!({"id": at(a, "id"), "what": at(a, "what"), "quote": at(a, "quote"), "at": at(a, "at")})).collect();
+            let no_asks = asks.is_empty();
+            set(s, "asks", asks);
+            let ticked = if !need.is_empty() || at(s, "status") == "waiting_user" {
+                sums.as_ref()
+                    .map(|x| x.ticked(&sid, py::num0(at(&sm, "at"))))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            if !ticked.is_empty() {
+                // (ticked off since its last summary: that waits on the person no more for it, nor at all with none left open)
+                if !need.is_empty()
+                    && (no_asks
+                        || ticked
+                            .iter()
+                            .any(|a| alike(&py::text(at(a, "what")), &need)))
+                {
+                    set(s, "needs_you", "");
+                }
+                if at(s, "status") == "waiting_user" && no_asks {
+                    set(s, "status", "");
+                }
+            }
+            if at(s, "status") == "waiting_user" && !has(s, "needs_you") && no_asks {
+                // (waiting on the person, a summary says, for nothing it names: nothing for them to do)
+                set(s, "status", "");
+            }
+            // (a summary's reading of its last words changes no state: a session waits on the person only when its own
+            // program is stopped at a prompt, see at_menu(); what the summary says it would like of them is shown as words)
+            // (a day without a stir: out of the way, still there to open)
+            let stirred = if has(s, "at") {
+                py::num0(at(s, "at"))
+            } else {
+                py::num0(at(s, "since"))
+            };
+            let stale = text_at(s, "state") != "working" && now - stirred > 24.0 * 3600.0;
+            set(s, "stale", stale);
+            let hidden = over(s); // (a session that has exited leaves the page)
+            set(s, "hidden", hidden);
+            if has(s, "sub") && !has(s, "title") {
+                // (a sub-agent has no summary of its own to name it: what its starter called it)
+                let sub = at(s, "sub").clone();
+                set(s, "title", sub);
+            }
+            if let Some((p_name, p_id)) = p {
+                // (started by another session: shown with it; when done, there for half an hour more)
+                set(s, "parent", p_name);
+                set(s, "parent_id", p_id);
+                set(s, "stale", false);
+                let hidden = hidden && now - py::num0(at(s, "at")) > 1800.0;
+                set(s, "hidden", hidden);
+            } else if has(s, "sub") {
+                // (a sub-agent whose starter is not here: no session of the person's, so not on the page)
+                set(s, "hidden", true);
+            } else if !has(s, "loc") && !hidden && !has(s, "starting") {
+                let pid = pid_at(s, "pid");
+                let origin = own
+                    .origins
+                    .entry(pid)
+                    .or_insert_with(|| t.origin_of(pid.unwrap_or(0)))
+                    .clone();
+                set(s, "origin", origin);
+            }
+            if at(s, "kind") == "claude"
+                && !over(s)
+                && let Some(p) = transcript_of(s).filter(|p| !p.is_empty())
+            {
+                self.talk
+                    .lock()
+                    .unwrap()
+                    .scan_claude(text_at(s, "name"), &p)?;
+            }
+        }
+        if let Some(spaces) = self.spaces.get() {
+            let bound = spaces
+                .first_spaces()
+                .and_then(|()| spaces.new_spaces(&sessions, now))
+                .and_then(|()| spaces.bind(&mut sessions, &born, now));
+            match bound {
+                Ok(()) => {}
+                // (the page still shows what runs; the sessions that last, as last known)
+                Err(e) if record_trouble(&e) => {
+                    let e = py::str_of(&e);
+                    self.note(
+                        tx(
+                            &format!("会话记录现在读写不了：{e}"),
+                            &format!(
+                                "The record of sessions cannot be read or written just now: {e}"
+                            ),
+                        ),
+                        false,
+                    );
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        let (clients, tclients) = (t.zellij_clients(&ps), t.tmux().clients());
+        let mut zs = Obj::new();
+        // (from the processes just read: no Zellij server is connected to for it)
+        for n in t.zellij_sessions(Some(&ps)) {
+            let mine: Vec<Value> = clients
+                .iter()
+                .filter(|c| c.session == n)
+                .map(
+                    |c| json!({"pid": c.pid, "session": c.session, "via": c.via, "start": c.start}),
+                )
+                .collect();
+            zs.insert(
+                n.clone(),
+                json!({"name": n, "mux": "zellij", "clients": mine}),
+            );
+        }
+        for (n, sock) in t.tmux().sessions() {
+            let mine: Vec<Value> = tclients
+                .iter()
+                .filter(|c| c.session == n)
+                .map(|c| json!({"tty": c.tty, "session": c.session, "pid": c.pid, "sock": c.sock}))
+                .collect();
+            zs.insert(n.clone(), json!({"name": sturnus_base::py_slice(&n, 5, usize::MAX), "mux": "tmux", "sock": sock, "clients": mine}));
+        }
+        for (n, z) in zs.iter_mut() {
+            let agents = sessions
+                .iter()
+                .filter(|s| {
+                    at(s, "loc")
+                        .as_object()
+                        .is_some_and(|l| at(l, "session").as_str() == Some(n.as_str()))
+                        && !over(s)
+                })
+                .count();
+            if let Some(z) = z.as_object_mut() {
+                set(z, "agents", agents);
+            }
+        }
+        if now - own.dirs_at > 60.0 {
+            // (where sessions were opened)
+            let mut newest: Vec<&Obj> = sessions.iter().collect();
+            newest.sort_by(|a, b| py::num0(at(b, "at")).total_cmp(&py::num0(at(a, "at"))));
+            let mut dirs: Vec<String> = newest
+                .iter()
+                .filter(|s| has(s, "home") || has(s, "cwd"))
+                .map(|s| py::py_str(&or(at(s, "home"), at(s, "cwd"))))
+                .collect();
+            let mut more: Vec<String> = py::glob(&py::expanduser("~/projects/*"))
+                .into_iter()
+                .filter(|d| py::isdir(d))
+                .collect();
+            more.sort();
+            dirs.extend(more);
+            let home = py::expanduser("~");
+            let mut seen = HashSet::new();
+            own.dirs = dirs
+                .iter()
+                .filter(|d| py::isdir(d))
+                .map(|d| d.replacen(&home, "~", 1))
+                .filter(|d| seen.insert(d.clone()))
+                .take(60)
+                .collect();
+            own.dirs_at = now;
+        }
+        let mut locks: Vec<Value> = Vec::new();
+        let d = sturnus_mail::home().join("locks");
+        for f in py::glob(&format!("{}/*.json", d.to_string_lossy())) {
+            if let Some(Value::Object(mut l)) = sturnus_base::get(&f).filter(py::truthy) {
+                let name = py::basename(&f);
+                set(
+                    &mut l,
+                    "key",
+                    py::head(&name, sturnus_base::py_len(&name).saturating_sub(5)),
+                );
+                locks.push(Value::Object(l));
+            }
+        }
+        *self.all.write().unwrap() = Arc::new(sessions.clone());
+        self.publish(&sessions)?;
+        let (workspaces, projects) = self.layout(&sessions);
+        let boards = self.boards_view(own)?;
+        let task_rows = self
+            .tasks
+            .get()
+            .map(|x| x.tasks_tick(&sessions))
+            .unwrap_or_default();
+        let was = self.state();
+        let mut kept_now = || -> anyhow::Result<(Vec<Obj>, Vec<Obj>, Vec<Obj>)> {
+            let (kept, spaces) = match self.kept.get() {
+                Some(k) => k.kept_view(&mut sessions)?,
+                None => (Vec::new(), Vec::new()),
+            };
+            Ok((kept, spaces, self.book.plans()?))
+        };
+        let rows_of = |v: Vec<Obj>| Value::Array(v.into_iter().map(Value::Object).collect());
+        let (kept_rows, kept, spaces, plans) = match kept_now() {
+            Ok((kept, spaces, plans)) => {
+                (kept.clone(), rows_of(kept), rows_of(spaces), rows_of(plans))
+            }
+            Err(e) if record_trouble(&e) => {
+                let old = |k: &str| or(at(&was, k), &json!([]));
+                let kept = old("kept");
+                let rows = kept
+                    .as_array()
+                    .map(|a| a.iter().filter_map(|k| k.as_object().cloned()).collect())
+                    .unwrap_or_default();
+                (rows, kept, old("spaces"), old("plans"))
+            }
+            Err(e) => return Err(e),
+        };
+        let cfg = self.cfg.all();
+        let summaries = self.summaries.get();
+        let (reports, stories, digests) = (
+            summaries.as_ref().map(|x| x.reports()),
+            summaries.as_ref().map(|x| x.stories()),
+            summaries.as_ref().map(|x| x.digests()),
+        );
+        // (what was asked for and what is being written now, in order: `sorted(asked | ({busy} if busy else set()))`)
+        let being_made = |asked: Vec<String>, busy: Option<String>| -> Vec<String> {
+            let mut all: Vec<String> = asked
+                .into_iter()
+                .chain(busy.filter(|b| !b.is_empty()))
+                .collect();
+            all.sort();
+            all.dedup();
+            all
+        };
+        let reports_shown = {
+            let data = reports.as_ref().map(|r| r.data()).unwrap_or_default();
+            let mut have: Vec<(&String, &Value)> = data
+                .iter()
+                .filter(|(_, v)| v.as_object().is_some_and(|v| has(v, "r")))
+                .collect();
+            have.sort_by(|a, b| {
+                py::num0(py::get(b.1, "at")).total_cmp(&py::num0(py::get(a.1, "at")))
+            });
+            have.into_iter()
+                .take(80)
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect::<Obj>()
+        };
+        let stories_shown = {
+            let data = stories.as_ref().map(|r| r.data()).unwrap_or_default();
+            data.iter()
+                .map(|(k, v)| {
+                    let len = |key: &str| py::get(v, key).as_array().map_or(0, Vec::len);
+                    let left = v
+                        .as_object()
+                        .and_then(|o| o.get("left"))
+                        .cloned()
+                        .unwrap_or(json!(0));
+                    (
+                        k.clone(),
+                        json!([len("topics"), py::get(v, "at"), left, len("turns")]),
+                    )
+                })
+                .collect::<Obj>()
+        };
+        let usable: Vec<&str> = sturnus_terms::WAYS
+            .iter()
+            .filter(|w| w.usable())
+            .map(|w| w.key())
+            .collect();
+        let rest_days = py::get(&cfg, "rest_days");
+        // (`float(self.cfg.get('rest_days', …) or 0)`)
+        let rest_days = match rest_days {
+            Value::String(s) => py::float_of(s).unwrap_or(0.0),
+            v => py::num0(v),
+        };
+        let hidden = |s: &Obj| has(s, "hidden");
+        let muxes: Vec<&str> = ["zellij", "tmux"]
+            .into_iter()
+            .filter(|m| which(m).is_some())
+            .collect();
+        let review = {
+            let mut r = summaries
+                .as_ref()
+                .map(|x| x.reviews_brief())
+                .and_then(|b| b.as_object().cloned())
+                .unwrap_or_default();
+            r.extend(
+                summaries
+                    .as_ref()
+                    .map(|x| x.review_cfg())
+                    .unwrap_or_default(),
+            );
+            r
+        };
+        let mut state = Obj::new();
+        let mut put = |k: &str, v: Value| {
+            state.insert(k.into(), v);
+        };
+        put(
+            "sessions",
+            json!(
+                sessions
+                    .iter()
+                    .filter(|s| !hidden(s))
+                    .cloned()
+                    .map(Value::Object)
+                    .collect::<Vec<_>>()
+            ),
+        );
+        put("talk", json!(self.talk_all()));
+        put("groups", json!(zs.clone()));
+        put("locks", json!(locks.clone()));
+        put("tasks", json!(task_rows));
+        put("kept", json!(kept));
+        put("spaces", json!(spaces));
+        put(
+            "recover",
+            json!(
+                self.kept
+                    .get()
+                    .map(|k| k.recover_view(&kept_rows))
+                    .unwrap_or_default()
+            ),
+        );
+        put("plans", json!(plans));
+        put("accounts", json!(self.accounts.accounts_view(now)));
+        put("agents", json!(self.accounts.agents_view()));
+        put(
+            "terminal",
+            json!({"way": sturnus_terms::way(&cfg, "").key(), "usable": usable, "rest_days": rest_days}),
+        );
+        put("workspaces", json!(workspaces));
+        put("projects", json!(projects));
+        put("boards", json!(boards));
+        put("muxes", json!(muxes));
+        put(
+            "voice",
+            json!(
+                summaries
+                    .as_ref()
+                    .map(|x| x.voice_view())
+                    .unwrap_or_default()
+            ),
+        );
+        put("at", json!(now));
+        put("version", json!(crate::VERSION));
+        put(
+            "summarizer",
+            json!({"busy": sums.as_ref().and_then(|x| x.busy()), "error": sums.as_ref().map(|x| x.error()).unwrap_or_default()}),
+        );
+        put(
+            "decisions",
+            json!(
+                sums.as_ref()
+                    .map(|x| {
+                        let all = x.decisions();
+                        all[all.len().saturating_sub(60)..]
+                            .iter()
+                            .rev()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            ),
+        );
+        put(
+            "models",
+            json!(
+                summaries
+                    .as_ref()
+                    .map(|x| x.models_view())
+                    .unwrap_or_default()
+            ),
+        );
+        put("review", json!(review));
+        put(
+            "queue",
+            json!(
+                self.queue
+                    .get()
+                    .map(|q| {
+                        let all = q.queue();
+                        all[all.len().saturating_sub(120)..]
+                            .iter()
+                            .rev()
+                            .cloned()
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default()
+            ),
+        );
+        put(
+            "inbox",
+            json!(sturnus_mail::take(ME_NAME, true, false, None)?),
+        );
+        put("lock_issues", json!(views::lock_issues(&sessions, &locks)));
+        put("reports", json!(reports_shown));
+        put(
+            "reporting",
+            json!(being_made(
+                reports.as_ref().map(|r| r.asked()).unwrap_or_default(),
+                reports.as_ref().and_then(|r| r.busy())
+            )),
+        );
+        put(
+            "topics",
+            json!(stories.as_ref().map(|x| x.latest(150)).unwrap_or_default()),
+        );
+        put("stories", json!(stories_shown));
+        put(
+            "storying",
+            json!(being_made(
+                stories.as_ref().map(|r| r.asked()).unwrap_or_default(),
+                stories.as_ref().and_then(|r| r.busy())
+            )),
+        );
+        put(
+            "digests",
+            json!(digests.as_ref().map(|x| x.view()).unwrap_or_default()),
+        );
+        put(
+            "digest",
+            json!({"busy": digests.as_ref().and_then(|x| x.busy()), "errors": digests.as_ref().map(|x| x.errors()).unwrap_or_default()}),
+        );
+        put(
+            "addons",
+            json!(
+                self.plans
+                    .get()
+                    .map(|p| p.addons_view())
+                    .unwrap_or_default()
+            ),
+        );
+        put("events", json!(self.events()));
+        put(
+            "pane_titles",
+            json!(
+                cfg.as_object()
+                    .and_then(|c| c.get("pane_titles"))
+                    .cloned()
+                    .unwrap_or(json!(true))
+            ),
+        );
+        put("me", json!(ME_NAME));
+        put("dirs", json!(own.dirs));
+        put("launch", json!(py::get(&cfg, "launch")));
+        put(
+            "work_lang",
+            json!(or(py::get(&cfg, "work_lang"), &json!("zh"))),
+        );
+        put(
+            "about",
+            json!({
+                "started": self.started, "app": crate::app_dir().to_string_lossy(), "config": paths::conf().to_string_lossy(),
+                "source": py::get(&cfg, "source"),
+                "listen": format!("{}:{}", py::py_str(py::get(&cfg, "host")), py::py_str(py::get(&cfg, "port"))),
+                "model": model_label(&cfg, "summary"),
+                "assist": model_label(&cfg, "assist"),
+                "summaries": sums.as_ref().map_or(0, |x| x.data_len()),
+            }),
+        );
+        {
+            let mut shown = self.shown.lock().unwrap();
+            let everyone = Arc::new(sessions);
+            *shown = Shown {
+                state: Arc::new(state),
+                everyone: everyone.clone(),
+            };
+            // (in the Python `all` and `everyone` are the same list: what `kept_view` wrote on its sessions is in both)
+            *self.all.write().unwrap() = everyone;
+        }
+        self.changed_notify();
+        if py::truthy(
+            &cfg.as_object()
+                .and_then(|c| c.get("pane_titles"))
+                .cloned()
+                .unwrap_or(json!(true)),
+        ) {
+            let everyone = self.everyone();
+            self.retitle(own, &everyone)?;
+        }
+        Ok(())
+    }
+}

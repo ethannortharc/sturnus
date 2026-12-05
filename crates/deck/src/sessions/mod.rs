@@ -1,0 +1,399 @@
+//! `sessions`: the live sessions, collected every two seconds, and the state the page polls. (`sturnus`: the class
+//! `Deck`'s `collect`, `layout`, `boards_view`, `window`, `retitle`, `loop`, `publish`, `lock_issues`, `find`, `note`,
+//! `rename`, `_ask`, with `Talk` and the functions they stand on; the actions and routes `api.rs` lists for this
+//! part.)
+//!
+//! The hub owns what the page is shown: every collect makes a new state and puts it where the readers take it,
+//! whole. A session is an `Obj`, as it is a dict in the Python; within a collect the sessions are one `Vec`, and
+//! where the Python goes by which dict it is (`p is not s`), this goes by its place in the list.
+//!
+//! The parts above this one in the load order are taken late (`api::LATE`): while one is not loaded, the collect
+//! leaves out what it would have said.
+
+mod acts;
+mod collect;
+mod routes;
+pub mod talk;
+mod views;
+pub mod world;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, Condvar, Mutex, RwLock};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sturnus_base::{now, py};
+use sturnus_store::Book;
+use sturnus_terms::Terms;
+
+use crate::api::{self, Late, Obj};
+use crate::config::Config;
+use talk::Talk;
+use world::Here;
+
+pub use routes::{ACTS, MakeProjects, Parts, plugin};
+pub use views::{lock_issues, window};
+
+/// (who the person is on amail when writing from this page)
+pub const ME_NAME: &str = "user";
+
+/// `ORDER_RANK`: how pressing a state is.
+pub fn order_rank(state: &str) -> i64 {
+    match state {
+        "waiting" => 0,
+        "working" => 1,
+        "idle" => 2,
+        _ => 9,
+    }
+}
+
+/// A key of a session, or None (`s.get(k)`).
+pub(crate) fn at<'a>(s: &'a Obj, k: &str) -> &'a Value {
+    s.get(k).unwrap_or(&Value::Null)
+}
+
+/// Whether a key of a session is there and true (`if s.get(k)`).
+pub(crate) fn has(s: &Obj, k: &str) -> bool {
+    py::truthy(at(s, k))
+}
+
+/// A key of a session that is text; "" for anything else.
+pub(crate) fn text_at<'a>(s: &'a Obj, k: &str) -> &'a str {
+    at(s, k).as_str().unwrap_or("")
+}
+
+/// `s['state'] in ('gone', 'ended')`
+pub(crate) fn over(s: &Obj) -> bool {
+    matches!(text_at(s, "state"), "gone" | "ended")
+}
+
+/// A process's number as a session carries it (`s.get('pid')`), when it is one.
+pub(crate) fn pid_at(s: &Obj, k: &str) -> Option<i64> {
+    Some(at(s, k))
+        .filter(|v| py::truthy(v))
+        .and_then(py::int_of)
+}
+
+/// The state and the sessions, changed together under the Python's `self.lock`.
+struct Shown {
+    /// The state the page polls.
+    state: Arc<Obj>,
+    /// All the sessions, the ended ones too; the state holds those on the page.
+    everyone: Arc<Vec<Obj>>,
+}
+
+/// What only a collect reads and writes, from one to the next.
+#[derive(Default)]
+pub(crate) struct Own {
+    /// (pid -> how it was started: the process tree above it does not change)
+    pub origins: HashMap<Option<i64>, String>,
+    /// (a session's id -> its name: a Claude session renamed takes its channel places along)
+    pub names: HashMap<String, String>,
+    /// (a session's id -> when it began: found once, so the column's order holds still)
+    pub born_at: HashMap<String, f64>,
+    /// (a pane -> when to try its title again)
+    pub failed: HashMap<String, f64>,
+    /// (where sessions were opened, for picking where a new one runs; when that was last put together)
+    pub dirs: Vec<String>,
+    pub dirs_at: f64,
+    /// (the page's view of the channels: channel -> (what its folders said then, the view))
+    pub boards_at: HashMap<String, (Value, Obj)>,
+}
+
+/// What the hub is made with: the settings, the world, the parts below it.
+pub struct With {
+    pub cfg: Arc<Config>,
+    pub terms: Arc<Terms>,
+    pub book: Arc<Book>,
+    pub projects: Arc<dyn api::Projects>,
+    pub accounts: Arc<dyn api::Accounts>,
+    /// How amail is run as a program (`[sys.executable, APP/amail]`): for a rename.
+    pub amail: Vec<String>,
+}
+
+pub struct Hub {
+    pub cfg: Arc<Config>,
+    /// The processes and the terminals.
+    pub terms: Arc<Terms>,
+    pub here: Here,
+    /// (the sessions that last, and their workspaces)
+    pub book: Arc<Book>,
+    pub projects: Arc<dyn api::Projects>,
+    pub accounts: Arc<dyn api::Accounts>,
+    pub(crate) amail: Vec<String>,
+    // (the parts above this one, had while they are loaded)
+    pub spaces: Arc<Late<dyn api::Spaces>>,
+    pub kept: Arc<Late<dyn api::Kept>>,
+    pub tasks: Arc<Late<dyn api::Tasks>>,
+    pub summaries: Arc<Late<dyn api::Summaries>>,
+    pub queue: Arc<Late<dyn api::Queue>>,
+    pub plans: Arc<Late<dyn api::Plans>>,
+    pub matters: Arc<Late<dyn api::Matters>>,
+    pub mind: Arc<Late<dyn api::Mind>>,
+    shown: Mutex<Shown>,
+    /// The sessions as a collect has them a moment before the state is put together.
+    all: RwLock<Arc<Vec<Obj>>>,
+    /// (told after every collect: the phone app's calls wait on it for news)
+    changed: (Mutex<u64>, Condvar),
+    events: Mutex<VecDeque<Value>>,
+    pub(crate) talk: Mutex<Talk>,
+    /// A pane -> the title it was given.
+    pub(crate) titles: Mutex<Obj>,
+    /// marker -> the name a Codex thread started from this page takes once it shows up
+    pending: Mutex<Obj>,
+    /// marker -> what was started from this page, until its session shows up
+    launched: Mutex<Obj>,
+    /// marker -> the task a session started from this page is for, until it is a session
+    linking: Mutex<Obj>,
+    pub(crate) own: Mutex<Own>,
+    /// The projects the page shows (`projects_shown`): none before the first collect.
+    shown_projects: RwLock<Option<HashSet<String>>>,
+    /// When the teams were last moved on.
+    teams_at: Mutex<f64>,
+    /// When this deck started (`STARTED`).
+    pub started: f64,
+}
+
+fn empty_state() -> Obj {
+    let Value::Object(o) = json!({"sessions": [], "talk": [], "groups": {}, "locks": [], "at": 0})
+    else {
+        unreachable!()
+    };
+    o
+}
+
+impl Hub {
+    pub fn new(with: With) -> Hub {
+        let titles = match sturnus_base::get(sturnus_base::paths::cache().join("titles.json")) {
+            Some(Value::Object(t)) => t,
+            _ => Obj::new(),
+        };
+        Hub {
+            here: Here::new(with.terms.clone()),
+            cfg: with.cfg,
+            terms: with.terms,
+            book: with.book,
+            projects: with.projects,
+            accounts: with.accounts,
+            amail: with.amail,
+            spaces: Late::new(),
+            kept: Late::new(),
+            tasks: Late::new(),
+            summaries: Late::new(),
+            queue: Late::new(),
+            plans: Late::new(),
+            matters: Late::new(),
+            mind: Late::new(),
+            shown: Mutex::new(Shown {
+                state: Arc::new(empty_state()),
+                everyone: Arc::new(Vec::new()),
+            }),
+            all: RwLock::new(Arc::new(Vec::new())),
+            changed: (Mutex::new(0), Condvar::new()),
+            events: Mutex::new(VecDeque::new()),
+            talk: Mutex::new(Talk::new()),
+            titles: Mutex::new(titles),
+            pending: Mutex::new(Obj::new()),
+            launched: Mutex::new(Obj::new()),
+            linking: Mutex::new(Obj::new()),
+            own: Mutex::new(Own::default()),
+            shown_projects: RwLock::new(None),
+            teams_at: Mutex::new(0.0),
+            started: now(),
+        }
+    }
+
+    /// The projects the page shows, for the loop that reads their git facts (`getattr(deck, 'projects_shown', busy)`:
+    /// none before the first collect).
+    pub fn projects_shown(&self) -> Option<HashSet<String>> {
+        self.shown_projects.read().unwrap().clone()
+    }
+
+    /// The page's events, the newest first (`list(self.events)`).
+    pub(crate) fn events(&self) -> Vec<Value> {
+        self.events.lock().unwrap().iter().cloned().collect()
+    }
+
+    /// One pass of the Python's `loop`: a collect, then the teams moved on by what their sessions did since ("every
+    /// few seconds, and only after a look at the sessions that went well: without one, every session would seem
+    /// gone"), and two seconds of rest.
+    pub fn step(&self) -> f64 {
+        use api::Sessions;
+        use sturnus_base::tx;
+        let seen = match self.collect() {
+            Ok(()) => true,
+            Err(e) => {
+                let e = crate::util::repr_of(&e);
+                self.note(
+                    tx(
+                        &format!("收集出错：{e}"),
+                        &format!("Collecting failed: {e}"),
+                    ),
+                    false,
+                );
+                false
+            }
+        };
+        let due = {
+            let mut at = self.teams_at.lock().unwrap();
+            let due = seen && now() - *at > 6.0;
+            if due {
+                *at = now();
+            }
+            due
+        };
+        if due
+            && let Some(matters) = self.matters.get()
+            && let Err(e) = matters.teams_tick()
+        {
+            let e = crate::util::repr_of(&e);
+            self.note(
+                tx(
+                    &format!("队伍推进出错：{e}"),
+                    &format!("Moving the teams on failed: {e}"),
+                ),
+                false,
+            );
+        }
+        2.0
+    }
+}
+
+impl api::Sessions for Hub {
+    fn collect(&self) -> anyhow::Result<()> {
+        Hub::collect(self)
+    }
+
+    fn find(&self, sid: &str) -> Option<Obj> {
+        let state = self.state();
+        at(&state, "sessions")
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_object)
+            .find(|s| at(s, "id").as_str() == Some(sid))
+            .cloned()
+    }
+
+    fn find_name(&self, name: &str) -> Option<Obj> {
+        if name.is_empty() {
+            return None;
+        }
+        let state = self.state();
+        at(&state, "sessions")
+            .as_array()?
+            .iter()
+            .filter_map(Value::as_object)
+            .find(|x| at(x, "name").as_str() == Some(name) && !has(x, "unknown"))
+            .cloned()
+    }
+
+    fn note(&self, text: &str, ok: bool) {
+        let mut events = self.events.lock().unwrap();
+        events.push_front(json!({"at": now(), "text": text, "ok": ok}));
+        events.truncate(50);
+    }
+
+    fn say(&self, b: &Obj) -> anyhow::Result<api::Done> {
+        self.act_say(b)
+    }
+
+    fn everyone(&self) -> Arc<Vec<Obj>> {
+        self.shown.lock().unwrap().everyone.clone()
+    }
+
+    fn all(&self) -> Arc<Vec<Obj>> {
+        self.all.read().unwrap().clone()
+    }
+
+    fn everyone_update(&self, sid: &str, fields: Obj) {
+        // (in the Python `everyone`, `all` and the state's rows are the same dicts: what is laid over one shows in
+        // each)
+        let lay = |rows: &mut Vec<Obj>| {
+            for s in rows
+                .iter_mut()
+                .filter(|s| at(s, "id").as_str() == Some(sid))
+            {
+                s.extend(fields.clone());
+            }
+        };
+        let mut shown = self.shown.lock().unwrap();
+        let mut everyone = (*shown.everyone).clone();
+        lay(&mut everyone);
+        let mut state = (*shown.state).clone();
+        if let Some(Value::Array(rows)) = state.get_mut("sessions") {
+            for s in rows.iter_mut().filter_map(Value::as_object_mut) {
+                if at(s, "id").as_str() == Some(sid) {
+                    s.extend(fields.clone());
+                }
+            }
+        }
+        shown.everyone = Arc::new(everyone);
+        shown.state = Arc::new(state);
+        *self.all.write().unwrap() = shown.everyone.clone();
+    }
+
+    fn state(&self) -> Arc<Obj> {
+        self.shown.lock().unwrap().state.clone()
+    }
+
+    fn state_put(&self, keys: Obj) {
+        let mut shown = self.shown.lock().unwrap();
+        let mut state = (*shown.state).clone();
+        state.extend(keys);
+        shown.state = Arc::new(state);
+    }
+
+    fn changed_notify(&self) {
+        *self.changed.0.lock().unwrap() += 1;
+        self.changed.1.notify_all();
+    }
+
+    fn changed_wait(&self, secs: f64) {
+        let told = self.changed.0.lock().unwrap();
+        let was = *told;
+        let wait = Duration::try_from_secs_f64(secs).unwrap_or(Duration::ZERO);
+        let _unused = self
+            .changed
+            .1
+            .wait_timeout_while(told, wait, |n| *n == was)
+            .unwrap();
+    }
+
+    fn launched_put(&self, marker: &str, l: Obj) {
+        self.launched
+            .lock()
+            .unwrap()
+            .insert(marker.into(), Value::Object(l));
+    }
+
+    fn launched_kept(&self, kid: &str) -> bool {
+        self.launched
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(Value::as_object)
+            .any(|l| at(l, "kept").as_str() == Some(kid))
+    }
+
+    fn pending_put(&self, marker: &str, name: &str) {
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(marker.into(), name.into());
+    }
+
+    fn linking_put(&self, marker: &str, l: Obj) {
+        self.linking
+            .lock()
+            .unwrap()
+            .insert(marker.into(), Value::Object(l));
+    }
+
+    fn projects(&self) -> Arc<dyn api::Projects> {
+        self.projects.clone()
+    }
+
+    fn talk_all(&self) -> Vec<Obj> {
+        self.talk.lock().unwrap().all()
+    }
+}

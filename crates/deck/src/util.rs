@@ -1,0 +1,429 @@
+//! Small things many parts of the deck use. (`sturnus`: `run` (in `sturnus_base::run`), `boot_time`, `one_line`,
+//! `needs_person`, `standing`, `ago_text`, `git`, `ws_name`, `at_menu`, `say_how`, `tilde`. `http_json` is
+//! `crate::fetch`'s.)
+//!
+//! A session is an `Obj` (the Python's dict), read with `sturnus_base::py`.
+
+use serde_json::{Map, Value};
+use sturnus_base::{now, paths, py};
+
+pub type Obj = Map<String, Value>;
+
+pub use sturnus_base::run::{Failed, Ran, Run};
+
+/// `run(argv)` with the usual ten seconds. (`sturnus` 111)
+pub fn run<I: IntoIterator<Item = S>, S: Into<String>>(argv: I) -> Ran {
+    Run::new(argv).go()
+}
+
+/// When this machine started: a terminal from before then ended with the restart.
+pub fn boot_time() -> f64 {
+    if cfg!(target_os = "macos") {
+        let said = run(["sysctl", "-n", "kern.boottime"]).stdout;
+        return said
+            .split("sec = ")
+            .nth(1)
+            .and_then(|rest| rest.split(|c: char| !c.is_ascii_digit()).next())
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(0.0);
+    }
+    std::fs::read_to_string("/proc/uptime")
+        .ok()
+        .and_then(|s| {
+            s.split_whitespace()
+                .next()
+                .and_then(|n| n.parse::<f64>().ok())
+        })
+        .map_or(0.0, |up| now() - up)
+}
+
+/// `re.sub(r'\s+', ' ', str(x or '')).strip()[:n]`
+pub fn one_line(x: &Value, n: usize) -> String {
+    let text = if py::truthy(x) {
+        py::text(x)
+    } else {
+        String::new()
+    };
+    let joined = text
+        .split(py::isspace)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    sturnus_base::py_slice(&joined, 0, n).to_string()
+}
+
+/// (tools that put a choice to the person in the terminal)
+pub const ASKS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
+
+/// At a permission or choice prompt in its terminal: typed text would answer it.
+pub fn at_menu(s: &Obj) -> bool {
+    let get = |k: &str| s.get(k).unwrap_or(&Value::Null);
+    py::truthy(get("prompting"))
+        || (get("tool").as_str().is_some_and(|t| ASKS.contains(&t))
+            && get("state") == "working"
+            && py::num0(get("tool_at")) > py::num0(get("tool_end")))
+}
+
+/// It waits on the person: its own program is stopped at a prompt only they can answer (a permission, a choice, a
+/// plan to approve, a folder to trust), as the agent itself reports. Not what a model reads into its last words: half
+/// of all sessions end on a line that reads like a request, and that reading stays after the person has moved on.
+pub fn needs_person(s: &Obj) -> bool {
+    s.get("state").is_some_and(|v| v == "waiting") || at_menu(s)
+}
+
+/// How a session stands, in a word and in words: as the page shows it.
+pub fn standing(s: &Obj) -> (&'static str, &'static str) {
+    let state = s.get("state").and_then(Value::as_str).unwrap_or("");
+    if state == "gone" {
+        return ("gone", "exited");
+    }
+    if state == "ended" {
+        return ("ended", "exited");
+    }
+    if py::truthy(s.get("stale").unwrap_or(&Value::Null)) {
+        return ("quiet", "quiet for a day");
+    }
+    if needs_person(s) {
+        return ("waiting", "waits on the person");
+    }
+    if state == "working" {
+        ("working", "working")
+    } else {
+        ("idle", "idle")
+    }
+}
+
+/// How the person's words for a session get there: typed into its pane, at work or not (the agents' own command
+/// lines take words in the middle of a turn, and hand them over at the next step); not at all while it sits at a
+/// permission or choice prompt (they would answer it); by mail when it is in no pane.
+pub fn say_how(s: &Obj) -> &'static str {
+    let state = s.get("state").and_then(Value::as_str).unwrap_or("");
+    if state == "gone" || state == "ended" {
+        "gone"
+    } else if at_menu(s) {
+        "menu"
+    } else if !py::truthy(s.get("loc").unwrap_or(&Value::Null)) {
+        "mail"
+    } else {
+        "type"
+    }
+}
+
+/// How long ago, in the page's words.
+pub fn ago_text(t: f64) -> String {
+    let s = now() - t;
+    if s < 120.0 {
+        "刚才".to_string()
+    } else if s < 3600.0 {
+        format!("{} 分钟前", (s / 60.0).floor() as i64)
+    } else if s < 86400.0 {
+        format!("{} 小时前", (s / 3600.0).floor() as i64)
+    } else {
+        format!("{} 天前", (s / 86400.0).floor() as i64)
+    }
+}
+
+/// What a git command prints, trimmed; none when it failed. (`git(cwd, *args, timeout=6)`)
+pub fn git(cwd: &str, args: &[&str]) -> Option<String> {
+    git_within(cwd, args, 6.0)
+}
+
+pub fn git_within(cwd: &str, args: &[&str], timeout: f64) -> Option<String> {
+    let mut argv = vec!["git".to_string(), "-C".to_string(), cwd.to_string()];
+    argv.extend(args.iter().map(|a| a.to_string()));
+    let r = Run::new(argv).timeout(timeout).go();
+    (r.returncode == 0).then(|| py::strip(&r.stdout).to_string())
+}
+
+const GENERIC: [&str; 10] = [
+    "workspace",
+    "workspaces",
+    "projects",
+    "project",
+    "src",
+    "code",
+    "repos",
+    "work",
+    "dev",
+    "git",
+];
+
+fn split_path(p: &str) -> (&str, &str) {
+    // (`os.path.dirname` and `basename`: at the last slash; slashes at the end of what is before it are dropped,
+    // unless that is all it is)
+    match p.rfind('/') {
+        Some(i) => {
+            let up = p[..i].trim_end_matches('/');
+            (if up.is_empty() { "/" } else { up }, &p[i + 1..])
+        }
+        None => ("", p),
+    }
+}
+
+/// A workspace's name: its folder's, or the one above when that is a generic word (…/software/workspace: software).
+pub fn ws_name(p: &str) -> String {
+    let (up, b) = split_path(p);
+    let home = paths::home();
+    if GENERIC.contains(&b.to_lowercase().as_str()) && up != "/" && up != home.to_string_lossy() {
+        split_path(up).1.to_string()
+    } else {
+        b.to_string()
+    }
+}
+
+/// A folder as a person writes it: the home folder as ~.
+pub fn tilde(p: &str) -> String {
+    let home = paths::home();
+    let h = home.to_string_lossy();
+    if p == h || p.starts_with(&format!("{h}/")) {
+        format!("~{}", &p[h.len()..])
+    } else {
+        p.to_string()
+    }
+}
+
+// ---------- the conversation files, with what amail knows given to them ----------
+
+/// amail's `codex_sub_thread(session, transcript)`, as the conversation files' readers take it (one that cannot be
+/// told is none).
+pub fn sub_thread(session: &str, transcript: &str) -> bool {
+    sturnus_mail::codex_sub_thread(session, transcript).unwrap_or(false)
+}
+
+/// `transcript_of(s)`: the conversation file of a session.
+pub fn transcript_of(s: &Obj) -> Option<String> {
+    sturnus_transcripts::transcript_of(s, &sub_thread)
+}
+
+/// `codex_others_file(s)`.
+pub fn codex_others_file(s: &Obj) -> bool {
+    sturnus_transcripts::codex_others_file(s, &sub_thread)
+}
+
+/// `subagents_of(s)`.
+pub fn subagents_of(s: &Obj) -> Vec<Obj> {
+    sturnus_transcripts::subagents_of(s, &sub_thread)
+}
+
+// ---------- an error, as the Python's `except` clauses sort it ----------
+
+/// `except (sqlite3.Error, OSError)`: whether an error is the record's or the system's, which the deck gets past
+/// (the page still shows what runs), and not a fault of the program.
+pub fn record_trouble(e: &anyhow::Error) -> bool {
+    let name = sturnus_store::py::name_of(e);
+    e.downcast_ref::<std::io::Error>().is_some()
+        || e.downcast_ref::<rusqlite::Error>().is_some()
+        || matches!(
+            name.as_str(),
+            "OperationalError"
+                | "IntegrityError"
+                | "DatabaseError"
+                | "ProgrammingError"
+                | "DataError"
+                | "InterfaceError"
+                | "InternalError"
+                | "NotSupportedError"
+                | "OSError"
+                | "FileNotFoundError"
+                | "PermissionError"
+                | "FileExistsError"
+                | "IsADirectoryError"
+                | "NotADirectoryError"
+                | "TimeoutError"
+                | "ConnectionError"
+                | "BrokenPipeError"
+                | "ConnectionResetError"
+                | "ConnectionRefusedError"
+                | "BlockingIOError"
+        )
+}
+
+/// `repr(e)` of an error, as far as it can be told: `Name('its words')`; an error of the system with its number,
+/// `FileNotFoundError(2, 'No such file or directory')` (the file it was about is in `str()` and not in `repr()`).
+pub fn repr_of(e: &anyhow::Error) -> String {
+    if sturnus_mail::is_value_error(e) {
+        return format!("ValueError({})", py::repr_str(&py::str_of(e)));
+    }
+    if let Some(n) = e
+        .downcast_ref::<std::io::Error>()
+        .and_then(std::io::Error::raw_os_error)
+    {
+        let io = std::io::Error::from_raw_os_error(n);
+        return format!(
+            "{}({n}, {})",
+            py::os_error_kind(&io),
+            py::repr_str(&py::strerror(n))
+        );
+    }
+    let (name, words) = (sturnus_store::py::name_of(e), py::str_of(e));
+    if name == "KeyError" {
+        // (`str()` of a KeyError is its key's repr already: `KeyError('choices')`)
+        return format!("{name}({words})");
+    }
+    // (one raised by its Python name with OSError's words, `[Errno 2] No such file or directory: 'x'`)
+    if let Some(n) = words
+        .strip_prefix("[Errno ")
+        .and_then(|rest| rest.split_once("] "))
+        .and_then(|(n, _)| n.parse::<i32>().ok())
+        .filter(|_| name.ends_with("Error"))
+    {
+        return format!("{name}({n}, {})", py::repr_str(&py::strerror(n)));
+    }
+    format!("{name}({})", py::repr_str(&words))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// (each as Python 3.9 says `repr(e)` of the same error)
+    #[test]
+    fn an_error_s_repr_is_the_python_s() {
+        let io = |n: i32| anyhow::Error::from(std::io::Error::from_raw_os_error(n));
+        assert_eq!(
+            repr_of(&io(libc::ENOENT)),
+            "FileNotFoundError(2, 'No such file or directory')"
+        );
+        assert_eq!(
+            repr_of(&io(libc::ENOTDIR)),
+            "NotADirectoryError(20, 'Not a directory')"
+        );
+        assert_eq!(repr_of(&io(libc::EIO)), "OSError(5, 'Input/output error')");
+        assert_eq!(
+            repr_of(&io(libc::ESRCH)),
+            "ProcessLookupError(3, 'No such process')"
+        );
+        // (raised by its name, with the file it was about: the file is not in the repr)
+        let e = py::raise(
+            "FileExistsError",
+            "[Errno 17] File exists: '/made/up'".to_string(),
+        );
+        assert_eq!(repr_of(&e), "FileExistsError(17, 'File exists')");
+        assert_eq!(
+            repr_of(&py::raise("OSError", "plain words".to_string())),
+            "OSError('plain words')"
+        );
+        assert_eq!(
+            repr_of(&py::raise("KeyError", "'k'".to_string())),
+            "KeyError('k')"
+        );
+        assert_eq!(
+            repr_of(&py::raise("ValueError", "its \"q\"".to_string())),
+            "ValueError('its \"q\"')"
+        );
+    }
+
+    fn obj(v: Value) -> Obj {
+        v.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn how_a_session_stands_is_what_its_own_program_says() {
+        let idle = obj(json!({"state": "idle", "loc": {"pane": "1"}}));
+        let asking = obj(
+            json!({"state": "working", "tool": "AskUserQuestion", "tool_at": 5, "tool_end": 3, "loc": {"pane": "1"}}),
+        );
+        let answered = obj(
+            json!({"state": "working", "tool": "AskUserQuestion", "tool_at": 5, "tool_end": 6}),
+        );
+        assert_eq!(
+            (at_menu(&idle), at_menu(&asking), at_menu(&answered)),
+            (false, true, false)
+        );
+        assert_eq!(
+            (
+                needs_person(&asking),
+                needs_person(&obj(json!({"state": "waiting"})))
+            ),
+            (true, true)
+        );
+        assert_eq!(standing(&idle), ("idle", "idle"));
+        assert_eq!(standing(&asking), ("waiting", "waits on the person"));
+        assert_eq!(
+            standing(&obj(json!({"state": "idle", "stale": true}))),
+            ("quiet", "quiet for a day")
+        );
+        assert_eq!(
+            standing(&obj(json!({"state": "ended"}))),
+            ("ended", "exited")
+        );
+        assert_eq!(
+            standing(&obj(json!({"state": "working"}))),
+            ("working", "working")
+        );
+        assert_eq!(
+            (
+                say_how(&idle),
+                say_how(&asking),
+                say_how(&answered),
+                say_how(&obj(json!({"state": "gone", "loc": 1})))
+            ),
+            ("type", "menu", "mail", "gone")
+        );
+    }
+
+    #[test]
+    fn names_and_lines_as_the_page_writes_them() {
+        assert_eq!(one_line(&json!("  一\n二\u{1f}  三  "), 4), "一 二 ");
+        assert_eq!(
+            (
+                one_line(&Value::Null, 5),
+                one_line(&json!(0), 5),
+                one_line(&json!(12), 5)
+            ),
+            ("".into(), "".into(), "12".into())
+        );
+        assert_eq!(ws_name("/home/someone/software/workspace"), "software");
+        assert_eq!(ws_name("/home/someone/Projects/app"), "app");
+        assert_eq!(ws_name("/src"), "src"); // (the one above is the root: its own name stands)
+        let home = paths::home().to_string_lossy().into_owned();
+        assert_eq!(ws_name(&format!("{home}/code")), "code"); // (the one above is the home folder)
+        assert_eq!(
+            (
+                tilde(&home),
+                tilde(&format!("{home}/a/b")),
+                tilde(&format!("{home}x/a")),
+                tilde("/etc")
+            ),
+            (
+                "~".into(),
+                "~/a/b".into(),
+                format!("{home}x/a"),
+                "/etc".into()
+            )
+        );
+        assert_eq!(
+            (
+                ago_text(now() - 30.0),
+                ago_text(now() - 600.0),
+                ago_text(now() - 7300.0),
+                ago_text(now() - 200000.0)
+            ),
+            (
+                "刚才".into(),
+                "10 分钟前".into(),
+                "2 小时前".into(),
+                "2 天前".into()
+            )
+        );
+    }
+
+    #[test]
+    fn git_answers_or_says_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path().to_string_lossy().into_owned();
+        assert_eq!(git(&d, &["rev-parse", "--show-toplevel"]), None);
+        assert_eq!(run(["git", "init", "-q", "-b", "main", &d]).returncode, 0);
+        assert!(
+            git(&d, &["rev-parse", "--show-toplevel"]).is_some_and(|top| top.ends_with(
+                &dir.path()
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            ))
+        );
+        assert!(boot_time() > 0.0 && boot_time() < now());
+    }
+}

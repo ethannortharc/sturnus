@@ -1,0 +1,457 @@
+[
+ {"name": "client_session: the words of a zellij process",
+  "calls": [
+   ["client_session", ["zellij", "a", "g"]], ["client_session", ["zellij", "attach", "g"]], ["client_session", ["zellij", "attach", "-c", "g"]],
+   ["client_session", ["zellij", "a", "g", "options", "--x", "y"]], ["client_session", ["zellij", "-s", "software"]],
+   ["client_session", ["zellij", "--session", "g", "-l", "compact"]], ["client_session", ["zellij", "-l", "x", "-s", "g"]],
+   ["client_session", ["zellij", "-s", "web"]], ["client_session", ["zellij", "attach", "ls"]],
+   ["client_session", ["zellij", "attach", "--create-background", "g"]], ["client_session", ["zellij", "attach", "-b", "g"]],
+   ["client_session", ["zellij", "--session", "g", "action", "write-chars", "x"]], ["client_session", ["zellij", "-s", "g", "kill-session"]],
+   ["client_session", ["zellij", "pipe", "-s", "g"]], ["client_session", ["zellij"]], ["client_session", ["zellij", "ls"]], ["client_session", ["zellij", "attach"]],
+   ["client_session", ["zellij", "a", "-c", "-f", "g"]], ["client_session", ["zellij", "attach", "--force-run-commands", "g"]],
+   ["client_session", ["zellij", "--session", "g", "run", "--", "x"]], ["client_session", ["zellij", "-s"]], ["client_session", ["zellij", "x", "-s"]],
+   ["client_session", ["zellij", "-s", "g", "-s", "h"]], ["client_session", ["zellij", "attach", "-c", "g", "web"]],
+   ["client_session", ["zellij", "attach", "-c", "-b"]], ["client_session", ["zellij", "--session", "g", "--version"]],
+   ["client_session", ["/opt/bin/zellij", "a", "g", "-h"]], ["client_session", ["zellij", "attach", "g", "k"]]
+  ]},
+
+ {"name": "zellij_sessions: the servers among the processes, a deck with no socket folder of its own",
+  "env": {"unset": ["ZELLIJ_SOCKET_DIR"]},
+  "procs": [
+   {"pid": 30, "comm": "zellij", "ppid": 1, "start": 300, "args": ["/opt/bin/zellij", "--server", "/tmp/zellij-501/contract_version_1/software"]},
+   {"pid": 10, "comm": "zellij", "ppid": 1, "start": 100, "args": ["/opt/bin/zellij", "--server", "/tmp/zellij-501/contract_version_1/game"]},
+   {"pid": 20, "comm": "zellij", "ppid": 1, "start": 200, "args": ["/opt/bin/zellij", "--server", "/trial/zj/contract_version_1/trial-one"], "env": {"ZELLIJ_SOCKET_DIR": "/trial/zj"}},
+   {"pid": 40, "comm": "zellij", "ppid": 1, "start": 400, "args": ["zellij", "attach", "software"]},
+   {"pid": 43, "comm": "zellij", "ppid": 1, "start": 403, "args": ["zellij", "--server"]},
+   {"pid": 44, "comm": "zellij", "ppid": 1, "start": 404, "args": ["zellij", "--server", "/x/"]},
+   {"pid": 50, "comm": "claude", "ppid": 1, "start": 500, "args": ["claude", "--server", "/tmp/zellij-501/contract_version_1/not-one"]},
+   {"pid": 51, "comm": "zellij", "ppid": 1, "start": 50, "args": ["zellij", "--server", "/tmp/zellij-501/contract_version_1/software"]}
+  ],
+  "calls": [
+   ["zellij_sessions", [
+     {"pid": 30, "comm": "zellij", "args": ["/opt/bin/zellij", "--server", "/tmp/zellij-501/contract_version_1/software"], "start": 300},
+     {"pid": 10, "comm": "zellij", "args": ["/opt/bin/zellij", "--server", "/tmp/zellij-501/contract_version_1/game"], "start": 100},
+     {"pid": 20, "comm": "zellij", "args": ["/opt/bin/zellij", "--server", "/trial/zj/contract_version_1/trial-one"], "start": 200},
+     {"pid": 41, "comm": "zellij", "args": ["zellij", "--session", "game", "action", "list-panes"], "start": 401},
+     {"pid": 42, "comm": "zellij", "args": ["zellij"], "start": 402}]],
+   ["zellij_sessions"], ["zellij_sessions", []], ["environ", 20], ["environ", 99]
+  ]},
+
+ {"name": "zellij_sessions: a deck with a socket folder of its own",
+  "env": {"set": {"ZELLIJ_SOCKET_DIR": "/trial/zj"}},
+  "procs": [
+   {"pid": 10, "comm": "zellij", "ppid": 1, "start": 100, "args": ["/opt/bin/zellij", "--server", "/tmp/zellij-501/contract_version_1/game"]},
+   {"pid": 20, "comm": "zellij", "ppid": 1, "start": 200, "args": ["/opt/bin/zellij", "--server", "/trial/zj/contract_version_1/trial-one"]},
+   {"pid": 21, "comm": "zellij", "ppid": 1, "start": 210, "args": ["/opt/bin/zellij", "--server", "/trial/zjx/contract_version_1/trial-two"]}
+  ],
+  "calls": [["zellij_sessions"]]},
+
+ {"name": "zellij_sessions: a folder whose name only begins the same is another",
+  "env": {"set": {"ZELLIJ_SOCKET_DIR": "/trial/z"}},
+  "procs": [
+   {"pid": 20, "comm": "zellij", "ppid": 1, "start": 200, "args": ["/opt/bin/zellij", "--server", "/trial/zj/contract_version_1/trial-one"]}
+  ],
+  "calls": [["zellij_sessions"]]},
+
+ {"name": "zellij_sessions: the folder named through a link",
+  "env": {"set": {"ZELLIJ_SOCKET_DIR": "@D/zj-link"}},
+  "procs": [
+   {"pid": 20, "comm": "zellij", "ppid": 1, "start": 200, "args": ["zellij", "--server", "@D/zj-real/contract_version_1/linked"]},
+   {"pid": 22, "comm": "zellij", "ppid": 1, "start": 220, "args": ["zellij", "--server", "@D/zj-link/contract_version_1/direct"]}
+  ],
+  "calls": [["zellij_sessions"]]},
+
+ {"name": "zellij_clients: terminals attached, newest first, by ssh or not",
+  "procs": [
+   {"pid": 12, "comm": "zellij", "ppid": 1, "start": 6, "args": [], "env": {"STURNUS_TERM": "1"}},
+   {"pid": 14, "comm": "zellij", "ppid": 140, "start": 9, "args": []},
+   {"pid": 140, "comm": "zsh", "ppid": 141, "start": 1, "args": []},
+   {"pid": 141, "comm": "sshd-session", "ppid": 1, "start": 1, "args": []},
+   {"pid": 15, "comm": "zellij", "ppid": 150, "start": 5, "args": []},
+   {"pid": 150, "comm": "sshd", "ppid": 1, "start": 1, "args": []}
+  ],
+  "calls": [["zellij_clients", [
+   {"pid": 11, "comm": "zellij", "args": ["zellij", "-s", "software"], "start": 5},
+   {"pid": 12, "comm": "zellij", "args": ["zellij", "attach", "software"], "start": 6},
+   {"pid": 13, "comm": "zellij", "args": ["zellij", "--session", "software", "action", "list-panes"], "start": 7},
+   {"pid": 14, "comm": "zellij", "args": ["zellij", "attach", "work"], "start": 9},
+   {"pid": 15, "comm": "zellij", "args": ["zellij", "a", "g"], "start": 5},
+   {"pid": 16, "comm": "zsh", "args": ["zellij", "attach", "x"], "start": 20}]]]},
+
+ {"name": "procs: the processes of interest",
+  "procs": [
+   {"pid": 1, "comm": "claude", "ppid": 0, "start": 1.5, "args": ["claude", "--resume"]},
+   {"pid": 2, "comm": "node", "ppid": 1, "start": 2},
+   {"pid": 3, "comm": "bash", "ppid": 1, "start": 3, "args": ["bash"]},
+   {"pid": 4, "comm": "MainThread", "ppid": 1, "start": 4, "args": ["python3", "x"]},
+   {"pid": 5, "comm": "cursor-agent", "ppid": 1, "start": 5, "args": ["cursor-agent"]},
+   {"pid": 6, "comm": "agent", "ppid": 1, "start": 6, "args": []},
+   {"pid": 7, "comm": "codex", "ppid": 1, "start": 7, "args": ["codex", "resume", "T-1"]},
+   {"pid": 8, "comm": "zellij", "ppid": 1, "start": 8, "args": ["zellij", "--server", "/s/g"]}
+  ],
+  "calls": [["procs"], ["env_of", 1, "X"], ["cwd_of", 1]]},
+
+ {"name": "bg_shells: what a turn left running",
+  "procs": [
+   {"pid": 11, "comm": "zsh", "ppid": 500, "start": 0, "args": ["/bin/zsh", "-c", "source", "/u/.claude/shell-snapshots/snapshot-zsh-1-a.sh", "2>/dev/null", "||", "true", "&&", "eval", "'cd", "~/p/wb", "&&", "pnpm", "start", ">", "/tmp/wb.log", "2>&1'", "<", "/dev/null"]},
+   {"pid": 12, "comm": "zsh", "ppid": 500, "start": 0, "args": ["/bin/zsh", "-c", "source", "/u/.claude/shell-snapshots/snapshot-zsh-1-a.sh", "&&", "eval", "'tail", "-f", "log", "|", "grep", "--line-buffered", "'\\''ERR'\\'''", "<", "/dev/null"]},
+   {"pid": 13, "comm": "node", "ppid": 500, "start": 0, "args": ["npm", "exec", "@playwright/mcp@latest"]},
+   {"pid": 14, "comm": "zsh", "ppid": 501, "start": 0, "args": ["/bin/zsh", "-c", "/u/.claude/shell-snapshots/s.sh", "eval", "'sleep 60'"]},
+   {"pid": 15, "comm": "zsh", "ppid": 500, "start": 0, "args": ["/bin/zsh", "-l"]},
+   {"pid": 16, "comm": "bash", "ppid": 502, "start": 0, "args": ["/bin/bash", "-c", "/x/shell-snapshots/a.sh    long   spaced\tthing"]},
+   {"pid": 17, "comm": "sh", "ppid": 502, "start": 0, "args": ["/bin/sh", "-c", "/x/shell-snapshots/a.sh", "eval '0123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789'"]},
+   {"pid": 18, "comm": "sh", "ppid": 502, "start": 0}
+  ],
+  "calls": [["bg_shells", [500, 0, 502]], ["bg_shells", [0]], ["bg_shells", []], ["bg_shells", [501]]]},
+
+ {"name": "place_of: the innermost multiplexer's pane",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "list-panes", "-a"], "out": "%3\tagents\n%4\tdeck-web-ab\n%5 no tab\n%6\t\n"}],
+  "procs": [
+   {"pid": 21, "comm": "claude", "ppid": 1, "start": 1, "env": {"TMUX": "@D/tmsock,123,0", "TMUX_PANE": "%3", "ZELLIJ_PANE_ID": "1"}},
+   {"pid": 22, "comm": "claude", "ppid": 1, "start": 1, "env": {"ZELLIJ_PANE_ID": "4", "ZELLIJ_SESSION_NAME": "w"}},
+   {"pid": 23, "comm": "claude", "ppid": 1, "start": 1, "env": {"ZELLIJ_PANE_ID": "5"}},
+   {"pid": 24, "comm": "claude", "ppid": 1, "start": 1, "env": {"TMUX": "@D/tmsock,1,0", "TMUX_PANE": "", "ZELLIJ_PANE_ID": "6", "ZELLIJ_SESSION_NAME": "z"}},
+   {"pid": 25, "comm": "claude", "ppid": 1, "start": 1, "env": {}},
+   {"pid": 26, "comm": "claude", "ppid": 1, "start": 1, "env": {"TMUX": "@D/tmsock,1,0", "TMUX_PANE": "%9"}},
+   {"pid": 27, "comm": "claude", "ppid": 1, "start": 1, "env": {"TMUX": "@D/tmsock,1,0", "TMUX_PANE": "%4"}}
+  ],
+  "calls": [["place_of", 21], ["place_of", 22], ["place_of", 23], ["place_of", 24], ["place_of", 25], ["place_of", 26], ["place_of", 27], ["place_of", 99], ["tmux.sockets"]]},
+
+ {"name": "place_from: the place a hook recorded",
+  "rules": [{"prefix": ["tmux", "-S", "*", "list-panes"], "out": "%1\tg\n"}],
+  "calls": [
+   ["place_from", {"tmux": {"sock": "@D/tmsock", "pane": "%1"}, "zellij": {"session": "x", "pane": "2"}}],
+   ["place_from", {"zellij": {"session": "w", "pane": "3"}}], ["place_from", {"zellij": {}}], ["place_from", {}],
+   ["place_from", {"tmux": {}, "zellij": {"session": "w", "pane": "3"}}], ["place_from", {"tmux": {"sock": "", "pane": "%1"}}],
+   ["place_from", {"tmux": {"sock": "@D/tmsock", "pane": "%2"}}], ["place_from", {"tmux": null, "zellij": null}]
+  ]},
+
+ {"name": "term_env: a terminal window's environment, where the deck itself runs taken out",
+  "env": {"set": {"LANG": "fr_FR.UTF-8", "ZELLIJ": "0", "ZELLIJ_SESSION_NAME": "here", "ZELLIJ_PANE_ID": "3", "TMUX": "/x/s,1,0", "TMUX_PANE": "%1", "COLORTERM": "no", "ZELLIJ_SOCKET_DIR": "/x/zj"}, "unset": ["LC_ALL"]},
+  "calls": [["term_env", {}], ["term_env", {"STURNUS_TERM": "1", "TERM": "vt100"}]]},
+
+ {"name": "term_env: a locale of LC_ALL is enough",
+  "env": {"set": {"LC_ALL": "C.UTF-8"}, "unset": ["LANG"]},
+  "calls": [["term_env", {}]]},
+
+ {"name": "term_env: no locale: the system's own",
+  "env": {"unset": ["LANG", "LC_ALL"]},
+  "rules": [{"prefix": ["defaults", "read", "-g", "AppleLocale"], "out": "zh-Hans_CN\n"}],
+  "calls": [["term_env", {}], ["term_env", {"STURNUS_TERM": "1"}]]},
+
+ {"name": "term_env: empty locales are none",
+  "env": {"set": {"LANG": "", "LC_ALL": ""}},
+  "rules": [{"prefix": ["defaults"], "out": "en_GB"}],
+  "calls": [["term_env", {}]]},
+
+ {"name": "default_lang: en_GB", "rules": [{"prefix": ["defaults"], "out": "en_GB\n"}], "calls": [["default_lang"]]},
+ {"name": "default_lang: zh-Hans_CN", "rules": [{"prefix": ["defaults"], "out": "zh-Hans_CN"}], "calls": [["default_lang"]]},
+ {"name": "default_lang: fr_FR@rg=dezzzz", "rules": [{"prefix": ["defaults"], "out": "  fr_FR@rg=dezzzz  \n"}], "calls": [["default_lang"]]},
+ {"name": "default_lang: no such locale", "rules": [{"prefix": ["defaults"], "out": "xx_XX"}], "calls": [["default_lang"]]},
+ {"name": "default_lang: garbage", "rules": [{"prefix": ["defaults"], "out": "Zh_cn\n"}], "calls": [["default_lang"]]},
+ {"name": "default_lang: none set", "rules": [{"prefix": ["defaults"], "rc": 1, "err": "does not exist"}], "calls": [["default_lang"], ["default_lang"]]},
+
+ {"name": "zellij_saved: where Zellij keeps a session that ended",
+  "env": {"set": {"HOME": "@HOME", "XDG_CACHE_HOME": "@D/xdg"}},
+  "calls": [["zellij_cache_roots"], ["zellij_saved", "grp"], ["zellij_saved", "none"]]},
+
+ {"name": "set_aside_saved: copied, then forgotten",
+  "env": {"set": {"HOME": "@HOME", "XDG_CACHE_HOME": "@D/xdg", "LANG": "en_US.UTF-8"}, "unset": ["STURNUS_DRY"]},
+  "rules": [{"prefix": ["zellij", "delete-session"]}],
+  "calls": [["set_aside_saved", "grp"], ["tree", "@CACHE/zellij-saved"], ["set_aside_saved", "none"]]},
+
+ {"name": "set_aside_saved: Zellij would not forget it",
+  "env": {"set": {"HOME": "@HOME", "XDG_CACHE_HOME": "@D/xdg", "LANG": "en_US.UTF-8"}, "unset": ["STURNUS_DRY"]},
+  "rules": [{"prefix": ["zellij", "delete-session"], "rc": 1, "err": "Session running"}],
+  "calls": [["set_aside_saved", "grp"], ["tree", "@CACHE/zellij-saved"]]},
+
+ {"name": "set_aside_saved: a deck to try things on forgets nothing",
+  "env": {"set": {"HOME": "@HOME", "XDG_CACHE_HOME": "@D/xdg", "STURNUS_DRY": "1"}},
+  "rules": [{"prefix": ["zellij"]}],
+  "calls": [["set_aside_saved", "grp"]]},
+
+ {"name": "tmux: sockets, names, sessions, clients",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [
+   {"prefix": ["tmux", "-S", "*", "list-panes"], "out": "%1\tagents\n%2\tdeck-web-1\n"},
+   {"prefix": ["tmux", "-S", "*", "list-sessions"], "out": "a\ndeck-web-1\n  \nb c\n"},
+   {"prefix": ["tmux", "-S", "*", "list-clients"], "out": "/dev/ttys001\ta\t111\n/dev/ttys002\tdeck-web-x\t112\n\tz\t113\n/dev/ttys003\tb\t114\n/dev/ttys004\ta\n"}],
+  "procs": [{"pid": 114, "comm": "tmux", "ppid": 1, "start": 1, "env": {"STURNUS_TERM": "1"}}],
+  "calls": [["tmux.sockets"], ["tmux.place", "@D/other.sock", "%1"], ["tmux.place", "@D/other.sock", "%2"], ["tmux.place", "", "%1"], ["tmux.place", "@D/other.sock", ""],
+            ["tmux.sockets"], ["tmux.names", "@D/other.sock"], ["tmux.sessions"], ["tmux.clients"]]},
+
+ {"name": "tmux focus: no terminal attached",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "list-clients"], "out": ""}],
+  "calls": [["tmux.focus", {"mux": "tmux", "session": "tmux:agents", "pane": "%3", "sock": "@D/tmx/tmux-@UID/default"}, null]]},
+
+ {"name": "tmux focus: switched", "lang": "en",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "list-clients"], "out": "/dev/ttys001\tother\t111\n/dev/ttys002\tagents\t112\n/dev/ttys003\tx\t113\n"}, {"prefix": ["tmux"]}],
+  "calls": [["tmux.focus", {"mux": "tmux", "session": "tmux:agents", "pane": "%3", "sock": "@D/tmx/tmux-@UID/default"}, null],
+            ["tmux.focus", {"mux": "tmux", "session": "tmux:agents", "pane": "%3", "sock": "@D/tmx/tmux-@UID/default"}, 113],
+            ["tmux.focus", {"mux": "tmux", "session": "tmux:none", "pane": "%3", "sock": "@D/tmx/tmux-@UID/default"}, 999]]},
+
+ {"name": "tmux focus: refused",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "list-clients"], "out": "/dev/ttys001\tagents\t111\n"}, {"prefix": ["tmux", "-S", "*", "select-pane"], "rc": 1, "err": "  can't find pane: %3\n"}, {"prefix": ["tmux"]}],
+  "calls": [["tmux.focus", {"mux": "tmux", "session": "tmux:agents", "pane": "%3", "sock": "@D/tmx/tmux-@UID/default"}, null]]},
+
+ {"name": "tmux: a pane's title, and typing",
+  "rules": [{"prefix": ["tmux", "-S", "*", "send-keys", "-t", "%2"], "rc": 1}, {"prefix": ["tmux"]}],
+  "calls": [["tmux.title", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "/s"}, "○ a · b"],
+            ["tmux.type", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "/s"}, "-h hi", true],
+            ["tmux.type", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "/s"}, "", true],
+            ["tmux.type", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "/s"}, "x", false],
+            ["tmux.type", {"mux": "tmux", "session": "tmux:a", "pane": "%2", "sock": "/s"}, "x", true],
+            ["type_in", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "/s"}, "words", true],
+            ["type_in", {"mux": "tmux", "session": "tmux:a", "pane": "%2", "sock": "/s"}, "words", true]]},
+
+ {"name": "tmux new: a new server, with a terminal's environment",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmy", "LANG": "en_US.UTF-8"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "new-session"], "out": "%7\n"}, {"prefix": ["tmux", "-S", "*", "list-panes"], "out": "%7\tg\n%8\tst-abcdef01\n"}],
+  "calls": [["tmux.new", "g", "tab", "/w/here", ["AMAIL_NAME=x", "STURNUS_NEW=mk"], ["claude", "--resume", "a b"]],
+            ["way.start", "tmux-window", "tmux:g", "tab two", "/w", [], ["codex"], "mk2"],
+            ["way.start", "tmux-own", "st-abcdef01", "t", "/w", ["A=1"], ["claude"], "mk3"],
+            ["way.start", "tmux-window", "tmux:bad name", "t", "/w", [], ["claude"], "mk4"]]},
+
+ {"name": "tmux new: a window in a group that is there",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "list-sessions"], "out": "g\n"}, {"prefix": ["tmux", "-S", "*", "new-window"], "out": "%9\n"}, {"prefix": ["tmux", "-S", "*", "list-panes"], "out": "%9\tg\n"}],
+  "calls": [["tmux.new", "g", "tab", "/w", [], ["claude"]]]},
+
+ {"name": "tmux new: refused", "lang": "en",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "list-sessions"], "out": "g\n"}, {"prefix": ["tmux", "-S", "*", "new-window", "-t", "=g:", "-n", "bad"], "rc": 0, "out": "oops\n"}, {"prefix": ["tmux", "-S", "*", "new-window"], "rc": 1, "err": "  no server running on /x\n"}],
+  "calls": [["tmux.new", "g", "tab", "/w", [], ["claude"]], ["tmux.new", "g", "bad", "/w", [], ["claude"]], ["way.start", "tmux-window", "g", "tab", "/w", [], ["claude"], "m"]]},
+
+ {"name": "zj and the server of a session",
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/contract_version_1/game"]}, {"pid": 11, "comm": "zellij", "ppid": 1, "start": 1}],
+  "rules": [{"prefix": ["zellij"], "out": "tab\n"}],
+  "calls": [["zj", "w", ["action", "list-tabs"], 7], ["zellij_server", "game"], ["zellij_server", "none"]]},
+
+ {"name": "zellij_room: room for a client, then less of it",
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/w"], "nfiles": 100}],
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "query-tab-names"], "out": "a\nb\n\n c \n"}, {"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "1 terminal_2\n2 plugin_3\n"}],
+  "calls": [["zellij_room", "w", "client"], ["zellij_room", "w", "client"], ["zellij_room", "w", "tab"], ["zellij_room", "none", "client"]]},
+
+ {"name": "zellij_room: the server's own limit",
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/w"], "nfiles": 100, "nofile": 150}],
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "query-tab-names"], "out": "a\nb\nc\n"}],
+  "calls": [["zellij_room", "w", "client"], ["zellij_room", "w", "client"]]},
+
+ {"name": "zellij_room: the setting, as a word",
+  "config": {"zellij_max_files": "200"},
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/w"], "nfiles": 300}],
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": ""}],
+  "calls": [["zellij_room", "w", "tab"]]},
+
+ {"name": "zellij_room: raised already, no limit known",
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/w"], "nfiles": 300}, {"pid": 11, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/v"], "nfiles": 0}],
+  "calls": [["zellij_room", "w", "client"], ["zellij_room", "v", "client"]]},
+
+ {"name": "zellij_marked: the pane started with a mark",
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-panes", "--json", "--command"], "out": "[{\"id\": 0, \"is_plugin\": true, \"terminal_command\": \"STURNUS_NEW=mk9\"}, {\"id\": 4, \"is_plugin\": false, \"terminal_command\": \"env TERM=x STURNUS_NEW=mk9 claude\"}, {\"id\": 5, \"terminal_command\": null}]"},
+            {"prefix": ["zellij", "--session", "bad"], "out": "not json"}, {"prefix": ["zellij", "--session", "obj"], "out": "{}"}, {"prefix": ["zellij", "--session", "empty"], "out": ""}],
+  "calls": [["zellij_marked", "w", "mk9"], ["zellij_marked", "w", "mk1"], ["zellij_marked", "bad", "mk9"], ["zellij_marked", "obj", "mk9"], ["zellij_marked", "empty", "mk9"]]},
+
+ {"name": "focused and focus_in: a walk of the tabs and panes",
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n1 terminal_3 claude\n2 terminal_5 zsh\n"},
+            {"prefix": ["zellij", "--session", "w", "action", "query-tab-names"], "out": "one\ntwo\n"}, {"prefix": ["zellij"]}],
+  "calls": [["focused", "w"], ["focus_in", "w", "3"], ["focus_in", "w", "9"], ["focused", "none"], ["clients_of", "w"]]},
+
+ {"name": "marked: the process started with a mark",
+  "procs": [
+   {"pid": 31, "comm": "claude", "ppid": 1, "start": 1, "env": {"STURNUS_NEW": "mk1", "ZELLIJ_PANE_ID": "8", "ZELLIJ_SESSION_NAME": "w"}},
+   {"pid": 32, "comm": "claude", "ppid": 1, "start": 1, "env": {"STURNUS_NEW": "mk2"}},
+   {"pid": 33, "comm": "claude", "ppid": 1, "start": 1, "env": {"STURNUS_NEW": "mk2", "ZELLIJ_PANE_ID": "9"}}],
+  "calls": [["marked", "mk1"], ["marked", "mk2"], ["marked", "mk3"]]},
+
+ {"name": "plugin: which client's, and asked twice when it says nothing",
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "3 terminal_1\n4 terminal_2\n"}, {"prefix": ["zellij", "--session", "w", "action", "pipe"], "out": "ok\n"},
+            {"prefix": ["zellij", "--session", "q", "action", "pipe"], "out": "  \n"}],
+  "calls": [["plugin_v"], ["clients_of", "w"], ["plugin", "w", "switch x 1", null], ["plugin", "w", "focus 2", "4"], ["plugin", "q", "type 1 hi", null], ["ask_grant", "w"]]},
+
+ {"name": "in_view: whether a terminal shows the pane",
+  "rules": [{"prefix": ["tmux", "-S", "/s", "list-clients"], "out": "%1\n%3\n"}, {"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "1 terminal_3\n2 terminal_5\n"}],
+  "calls": [["in_view", {"mux": "tmux", "session": "tmux:a", "pane": "%3", "sock": "/s"}], ["in_view", {"mux": "tmux", "session": "tmux:a", "pane": "%2", "sock": "/s"}],
+            ["in_view", {"mux": "zellij", "session": "w", "pane": "5"}], ["in_view", {"mux": "zellij", "session": "w", "pane": "4"}]]},
+
+ {"name": "origin_of: what stands above a process", "mac": true,
+  "procs": [
+   {"pid": 100, "comm": "claude", "ppid": 101, "start": 1}, {"pid": 101, "comm": "zsh", "ppid": 102, "start": 1}, {"pid": 102, "comm": "sshd-session", "ppid": 1, "start": 1},
+   {"pid": 110, "comm": "claude", "ppid": 111, "start": 1}, {"pid": 111, "comm": "zsh", "ppid": 112, "start": 1}, {"pid": 112, "comm": "ghostty", "ppid": 1, "start": 1},
+   {"pid": 120, "comm": "claude", "ppid": 121, "start": 1}, {"pid": 121, "comm": "bash", "ppid": 122, "start": 1}, {"pid": 122, "comm": "gnome-terminal-server", "ppid": 1, "start": 1},
+   {"pid": 130, "comm": "claude", "ppid": 131, "start": 1}, {"pid": 131, "comm": "gnome-terminal-x", "ppid": 1, "start": 1},
+   {"pid": 140, "comm": "claude", "ppid": 141, "start": 1}, {"pid": 141, "comm": "Screen", "ppid": 1, "start": 1},
+   {"pid": 150, "comm": "claude", "ppid": 151, "start": 1}, {"pid": 151, "comm": "Electron", "ppid": 1, "start": 1, "exe": "/Applications/Visual Studio Code.app/Contents/MacOS/Electron"},
+   {"pid": 160, "comm": "claude", "ppid": 161, "start": 1}, {"pid": 161, "comm": "node", "ppid": 1, "start": 1, "exe": "/usr/local/bin/Cursor"},
+   {"pid": 165, "comm": "claude", "ppid": 166, "start": 1}, {"pid": 166, "comm": "x", "ppid": 1, "start": 1, "exe": "/x/cursor-agent/cursor"},
+   {"pid": 170, "comm": "codex", "ppid": 171, "start": 1}, {"pid": 171, "comm": "ChatGPT", "ppid": 1, "start": 1},
+   {"pid": 175, "comm": "codex", "ppid": 176, "start": 1}, {"pid": 176, "comm": "helper", "ppid": 1, "start": 1, "exe": "/Applications/ChatGPT.app/Contents/x"},
+   {"pid": 180, "comm": "claude", "ppid": 181, "start": 1}, {"pid": 181, "comm": "cron", "ppid": 1, "start": 1},
+   {"pid": 190, "comm": "claude", "ppid": 191, "start": 1}, {"pid": 191, "comm": "systemd", "ppid": 1, "start": 1},
+   {"pid": 200, "comm": "claude", "ppid": 201, "start": 1}, {"pid": 201, "comm": "zsh", "ppid": 202, "start": 1}, {"pid": 202, "comm": "login", "ppid": 1, "start": 1},
+   {"pid": 210, "comm": "claude", "ppid": 211, "start": 1}, {"pid": 211, "comm": "bash", "ppid": 212, "start": 1}, {"pid": 212, "comm": "tmuxish", "ppid": 1, "start": 1},
+   {"pid": 215, "comm": "claude", "ppid": 216, "start": 1}, {"pid": 216, "comm": "Terminal", "ppid": 1, "start": 1},
+   {"pid": 218, "comm": "claude", "ppid": 219, "start": 1}, {"pid": 219, "comm": "code", "ppid": 1, "start": 1},
+   {"pid": 220, "comm": "claude", "ppid": 1, "start": 1},
+   {"pid": 230, "comm": "claude", "ppid": 231, "start": 1}, {"pid": 231, "comm": "zsh", "ppid": 232, "start": 1}, {"pid": 232, "comm": "nohup", "ppid": 5, "start": 1}],
+  "calls": [["origin_of", 100], ["origin_of", 110], ["origin_of", 120], ["origin_of", 130], ["origin_of", 140], ["origin_of", 150], ["origin_of", 160], ["origin_of", 165],
+            ["origin_of", 170], ["origin_of", 175], ["origin_of", 180], ["origin_of", 190], ["origin_of", 200], ["origin_of", 210], ["origin_of", 215], ["origin_of", 218],
+            ["origin_of", 220], ["origin_of", 230], ["origin_of", 0], ["origin_of", 999]]},
+
+ {"name": "origin_of: only shells above, not on a Mac", "mac": false,
+  "procs": [{"pid": 200, "comm": "claude", "ppid": 201, "start": 1}, {"pid": 201, "comm": "zsh", "ppid": 202, "start": 1}, {"pid": 202, "comm": "login", "ppid": 1, "start": 1}],
+  "calls": [["origin_of", 200]]},
+
+ {"name": "go_to and jump: the pane's own group has a terminal",
+  "procs": [{"pid": 300, "comm": "zellij", "ppid": 1, "start": 10, "args": ["zellij", "attach", "w"]}],
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "1 terminal_3\n"}, {"prefix": ["zellij"]}, {"prefix": ["tmux", "-S", "*", "list-clients"], "out": ""}],
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "calls": [["go_to", null, null], ["go_to", {"mux": "zellij", "session": "w", "pane": "3"}, null], ["jump", {"mux": "zellij", "session": "w", "pane": "3"}, null],
+            ["go_to", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "@D/tmx/tmux-@UID/default"}, null]]},
+
+ {"name": "jump: the pane is not found", "lang": "en",
+  "procs": [{"pid": 300, "comm": "zellij", "ppid": 1, "start": 10, "args": ["zellij", "attach", "w"]}],
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "1 terminal_3\n"}, {"prefix": ["zellij"]}],
+  "calls": [["jump", {"mux": "zellij", "session": "w", "pane": "7"}, null]]},
+
+ {"name": "jump: a terminal of another group is switched over",
+  "procs": [{"pid": 301, "comm": "zellij", "ppid": 1, "start": 10, "args": ["zellij", "-s", "other"]}, {"pid": 302, "comm": "zellij", "ppid": 303, "start": 20, "args": ["zellij", "a", "third"]},
+            {"pid": 303, "comm": "sshd", "ppid": 1, "start": 1}],
+  "rules": [{"prefix": ["zellij", "--session", "other", "action", "pipe"], "out": "ok"}, {"prefix": ["zellij", "--session", "third", "action", "pipe"], "rc": 1, "err": "no plugin\n"}, {"prefix": ["zellij"]}],
+  "calls": [["jump", {"mux": "zellij", "session": "w", "pane": "3"}, 301], ["jump", {"mux": "zellij", "session": "w", "pane": "3"}, null], ["jump", {"mux": "zellij", "session": "w", "pane": "3"}, 999]]},
+
+ {"name": "jump: no terminal at all", "lang": "en",
+  "calls": [["jump", {"mux": "zellij", "session": "w", "pane": "3"}, null], ["go_to", {"mux": "zellij", "session": "w", "pane": "3"}, null]]},
+
+ {"name": "term_argv and pane_screen",
+  "rules": [{"prefix": ["tmux", "-S", "/s", "display", "-p", "-t", "%3", "#{window_index}"], "out": " 2\n"}, {"prefix": ["tmux", "-S", "/s", "capture-pane"], "out": "\u001b[32mgreen\u001b[0m plain\r\n"},
+            {"prefix": ["tmux", "-S", "/s", "display", "-p", "-t", "%3", "#{pane_width}"], "out": "80\n"}, {"prefix": ["tmux", "-S", "/s", "display", "-p", "-t", "%4", "#{pane_width}"], "out": "wide\n"},
+            {"prefix": ["zellij", "--session", "w", "action", "dump-screen"], "out": "screen\n"}],
+  "calls": [["term_argv", {"mux": "tmux", "session": "tmux:agents", "pane": "%3", "sock": "/s"}], ["term_argv", {"mux": "tmux", "session": "tmux:agents", "pane": "", "sock": "/s"}],
+            ["term_argv", {"mux": "zellij", "session": "w", "pane": "3"}], ["pane_screen", {"mux": "tmux", "session": "tmux:a", "pane": "%3", "sock": "/s"}],
+            ["pane_screen", {"mux": "tmux", "session": "tmux:a", "pane": "%4", "sock": "/s"}], ["pane_screen", {"mux": "zellij", "session": "w", "pane": "3"}],
+            ["pane_screen", {"mux": "zellij", "session": "none", "pane": "3"}]]},
+
+ {"name": "zellij_bring: the newest client onto the pane",
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "1 terminal_3\n12 terminal_4\n9 terminal_5\n"}, {"prefix": ["zellij"], "out": "ok"}],
+  "calls": [["zellij_bring", {"mux": "zellij", "session": "w", "pane": "3"}, ["1"]]]},
+
+ {"name": "loc_of, attach_words, slug, kdl",
+  "calls": [["loc_of", null], ["loc_of", {}], ["loc_of", {"mux": "", "pane": "3", "grp": "g"}], ["loc_of", {"mux": "zellij", "pane": "", "grp": "g"}],
+            ["loc_of", {"mux": "zellij", "pane": "3", "grp": "g", "sock": ""}], ["loc_of", {"mux": "tmux", "pane": "%3", "grp": "tmux:g", "sock": "/s"}],
+            ["attach_words", {"mux": "tmux", "session": "tmux:g", "pane": "%1"}], ["attach_words", {"mux": "zellij", "session": "g", "pane": "1"}],
+            ["slug", "Sturnus 椋鸟", "sturnus"], ["slug", "  -.x y_z.- ", "f"], ["slug", "椋鸟", "f"], ["slug", "", ""], ["slug", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "f"],
+            ["slug", "a/b\\c:d", "f"], ["slug", "-_-", "f"], ["slug", "v1.2", "f"], ["slug", "ok", ""],
+            ["kdl", "a\"b\\c\nd"], ["kdl", "plain"], ["kdl", "tab\t中文"]]},
+
+ {"name": "there: tmux",
+  "env": {"set": {"TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "@D/tmx/tmux-@UID/default", "list-panes"], "out": "%1\n%2\n"}, {"prefix": ["tmux", "-S", "@D/tmsock", "list-panes"], "rc": 1, "out": "%2\n"}],
+  "calls": [["there", null], ["there", {"mux": "tmux", "session": "tmux:a", "pane": "%2", "sock": "@D/tmx/tmux-@UID/default"}], ["there", {"mux": "tmux", "session": "tmux:a", "pane": "%9", "sock": "@D/tmx/tmux-@UID/default"}],
+            ["there", {"mux": "tmux", "session": "tmux:a", "pane": "%2", "sock": "@D/nowhere"}], ["there", {"mux": "tmux", "session": "tmux:a", "pane": "%2", "sock": ""}],
+            ["there", {"mux": "tmux", "session": "tmux:a", "pane": "%2", "sock": "@D/tmsock"}]]},
+
+ {"name": "there: zellij",
+  "env": {"unset": ["ZELLIJ_SOCKET_DIR"]},
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/contract_version_1/w"]}, {"pid": 11, "comm": "zellij", "ppid": 1, "start": 2, "args": ["zellij", "--server", "/z/contract_version_1/bad"]},
+            {"pid": 12, "comm": "zellij", "ppid": 1, "start": 3, "args": ["zellij", "--server", "/z/contract_version_1/empty"]}, {"pid": 13, "comm": "zellij", "ppid": 1, "start": 4, "args": ["zellij", "--server", "/z/contract_version_1/obj"]}],
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-panes", "--json"], "out": "[{\"id\": 3, \"is_plugin\": false}, {\"id\": 4, \"is_plugin\": true}, {\"id\": \"5\"}]"},
+            {"prefix": ["zellij", "--session", "bad"], "out": "nope"}, {"prefix": ["zellij", "--session", "empty"], "out": ""}, {"prefix": ["zellij", "--session", "obj"], "out": "{\"id\": 3}"}],
+  "calls": [["there", {"mux": "zellij", "session": "w", "pane": "3"}], ["there", {"mux": "zellij", "session": "w", "pane": "4"}], ["there", {"mux": "zellij", "session": "w", "pane": "5"}],
+            ["there", {"mux": "zellij", "session": "w", "pane": "9"}], ["there", {"mux": "zellij", "session": "gone", "pane": "3"}], ["there", {"mux": "zellij", "session": "bad", "pane": "3"}],
+            ["there", {"mux": "zellij", "session": "empty", "pane": "3"}], ["there", {"mux": "zellij", "session": "obj", "pane": "3"}]]},
+
+ {"name": "type_in and rename_pane: by the command line",
+  "rules": [{"prefix": ["zellij"]}],
+  "calls": [["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "-h 你好", true, false], ["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "", true, true],
+            ["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "x", false, true], ["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "", false, true],
+            ["rename_pane", {"mux": "zellij", "session": "grp", "pane": "7"}, "○ a · b"], ["pane_action", {"mux": "zellij", "session": "grp", "pane": "7"}, "write-chars", ["a", "b"]]]},
+
+ {"name": "type_in and rename_pane: an older Zellij, through the plugin",
+  "rules": [{"prefix": ["zellij", "--session", "grp", "action", "write-chars", "--pane-id"], "rc": 2, "err": "error: Found argument '--pane-id' which wasn't expected"},
+            {"prefix": ["zellij", "--session", "grp", "action", "write", "--pane-id"], "rc": 2, "err": "error: Found argument '--pane-id' which wasn't expected"},
+            {"prefix": ["zellij", "--session", "grp", "action", "rename-pane", "--pane-id"], "rc": 2, "err": "error: Found argument '--pane-id' which wasn't expected"},
+            {"prefix": ["zellij", "--session", "grp", "action", "pipe"], "out": "ok"}, {"prefix": ["zellij", "--session", "grp", "action", "list-clients"], "out": "5 terminal_7\n"}],
+  "calls": [["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "hi", true, true], ["rename_pane", {"mux": "zellij", "session": "grp", "pane": "7"}, "t"],
+            ["pane_action", {"mux": "zellij", "session": "grp", "pane": "7"}, "write", ["13"]]]},
+
+ {"name": "type_in: an older Zellij whose plugin is not allowed yet",
+  "rules": [{"prefix": ["zellij", "--session", "grp", "action", "write-chars", "--pane-id"], "rc": 2, "err": "unexpected --pane-id"},
+            {"prefix": ["zellij", "--session", "grp", "action", "pipe"], "rc": 1}, {"prefix": ["zellij"]}],
+  "calls": [["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "hi", false, false], ["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "hi", false, true]]},
+
+ {"name": "type_in: a failed action is not said to have gone",
+  "rules": [{"prefix": ["zellij", "--session", "grp", "action", "write-chars"], "rc": 1, "err": "There is no active session!"},
+            {"prefix": ["zellij", "--session", "ok", "action", "write", "--pane-id"], "rc": 1, "err": "There is no active session!"}, {"prefix": ["zellij"]}],
+  "calls": [["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "hi", true, true], ["type_in", {"mux": "zellij", "session": "ok", "pane": "7"}, "hi", true, true],
+            ["rename_pane", {"mux": "zellij", "session": "grp", "pane": "7"}, "t"]]},
+
+ {"name": "enter: a terminal in another tmux server",
+  "env": {"set": {"TMUX": "@D/other.sock,1,0", "TMUX_TMPDIR": "@D/tmx"}},
+  "calls": [["enter", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "@D/tmx/tmux-@UID/default"}]]},
+
+ {"name": "enter: a terminal in the same tmux server is switched",
+  "env": {"set": {"TMUX": "@D/tmx/tmux-@UID/default,1,0", "TMUX_TMPDIR": "@D/tmx"}},
+  "rules": [{"prefix": ["tmux", "-S", "*", "switch-client"], "rc": 1, "err": " no current client \n"}, {"prefix": ["tmux"]}],
+  "calls": [["enter", {"mux": "tmux", "session": "tmux:a", "pane": "%1", "sock": "@D/tmx/tmux-@UID/default"}]]},
+
+ {"name": "enter: inside the pane's own Zellij session",
+  "env": {"set": {"ZELLIJ_SESSION_NAME": "w"}, "unset": ["TMUX"]},
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "focus-pane-id", "terminal_3"]}, {"prefix": ["zellij", "--session", "w", "action", "focus-pane-id"], "rc": 1, "err": "older zellij\n"},
+            {"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "1 terminal_5\n"}, {"prefix": ["zellij"]}],
+  "calls": [["enter", {"mux": "zellij", "session": "w", "pane": "3"}], ["enter", {"mux": "zellij", "session": "w", "pane": "5"}], ["enter", {"mux": "zellij", "session": "w", "pane": "6"}]]},
+
+ {"name": "enter: inside another Zellij session, switched by the plugin",
+  "env": {"set": {"ZELLIJ_SESSION_NAME": "o", "ZELLIJ_PANE_ID": "7"}, "unset": ["TMUX"]},
+  "rules": [{"prefix": ["zellij", "--session", "o", "action", "list-clients"], "out": "2 terminal_7\n3 terminal_8\n"}, {"prefix": ["zellij", "--session", "o", "action", "pipe", "-s", "--plugin", "*", "--plugin-configuration", "*", "--", "@2 switch w 3"], "out": "ok"},
+            {"prefix": ["zellij"], "rc": 1, "err": "no"}],
+  "calls": [["enter", {"mux": "zellij", "session": "w", "pane": "3"}], ["enter", {"mux": "zellij", "session": "w", "pane": "4"}]]},
+
+ {"name": "enter: a Zellij with no room for one more terminal", "lang": "en",
+  "env": {"unset": ["ZELLIJ_SESSION_NAME", "TMUX"]},
+  "config": {"zellij_max_files": 256},
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/w"], "nfiles": 250}],
+  "rules": [{"prefix": ["zellij", "--session", "w", "action", "query-tab-names"], "out": "a\nb\nc\n"}],
+  "calls": [["enter", {"mux": "zellij", "session": "w", "pane": "3"}]]},
+
+ {"name": "the ways, in Chinese",
+  "calls": [["WAYS"], ["way.label", "zellij-tab"], ["way.label", "tmux-window"], ["way.label", "tmux-own"], ["way.usable", "zellij-tab"], ["way.usable", "tmux-window"],
+            ["way.group", "zellij-tab", {"grp": "g1", "name": "Proj"}, null, "pref"], ["way.group", "zellij-tab", {"grp": "g1", "name": "Proj"}, null, null],
+            ["way.group", "zellij-tab", {"grp": "", "name": "My Proj!"}, null, null], ["way.group", "zellij-tab", null, null, null], ["way.group", "zellij-tab", {"name": 7}, null, null],
+            ["way.group", "tmux-window", {"grp": "tmux:g2"}, null, "tmux:pref"], ["way.group", "tmux-window", {"grp": "tmux:g2"}, null, "tmux:"], ["way.group", "tmux-window", {"name": "Web App"}, null, null],
+            ["way.group", "tmux-own", null, {"id": "s-0123456789ab"}, "x"], ["way.group", "tmux-own", null, {"id": "abc"}, null],
+            ["way", {"terminal": "tmux-own"}, ""], ["way", {"terminal": "tmux-own"}, "tmux:x"], ["way", {"terminal": "nope"}, ""], ["way", {}, ""], ["way", null, "g"]]},
+
+ {"name": "the ways, in English", "lang": "en",
+  "calls": [["way.label", "zellij-tab"], ["way.label", "tmux-window"], ["way.label", "tmux-own"]]},
+
+ {"name": "ZellijTab.start: a group made in the background",
+  "env": {"set": {"HOME": "@D/home-empty", "XDG_CACHE_HOME": "@D/xdg-empty", "LANG": "en_US.UTF-8"}, "unset": ["STURNUS_DRY", "ZELLIJ_SOCKET_DIR"]},
+  "rules": [{"prefix": ["zellij", "attach", "--create-background", "grp"], "adds": [{"pid": 900, "comm": "zellij", "ppid": 1, "start": 9, "args": ["zellij", "--server", "/z/contract_version_1/grp"]}]},
+            {"prefix": ["zellij", "--session", "grp", "action", "list-panes", "--json", "--command"], "out": "[{\"id\": 2, \"is_plugin\": false, \"terminal_command\": \"env TERM=xterm-256color STURNUS_NEW=mk1 claude\"}]"},
+            {"prefix": ["zellij"]}],
+  "calls": [["way.start", "zellij-tab", "grp", "a \"tab\"", "/w/my folder", ["AMAIL_NAME=x", "STURNUS_NEW=mk1"], ["claude", "--name", "x\ny"], "mk1"], ["file", "@CACHE/layouts/mk1.kdl"],
+            ["way.start", "zellij-tab", "bad name", "t", "/w", [], ["claude"], "mk2"]]},
+
+ {"name": "ZellijTab.start: the group is there, and has no room for a tab",
+  "config": {"zellij_max_files": 256},
+  "env": {"unset": ["ZELLIJ_SOCKET_DIR"]},
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/grp"], "nfiles": 230}],
+  "rules": [{"prefix": ["zellij", "--session", "grp", "action", "list-clients"], "out": "1 terminal_1\n2 terminal_2\n"}, {"prefix": ["zellij"]}],
+  "calls": [["way.start", "zellij-tab", "grp", "t", "/w", [], ["claude"], "mk3"]]},
+
+ {"name": "ZellijTab.start: the group is there, the tab refused", "lang": "en",
+  "env": {"unset": ["ZELLIJ_SOCKET_DIR"]},
+  "procs": [{"pid": 10, "comm": "zellij", "ppid": 1, "start": 1, "args": ["zellij", "--server", "/z/grp"]}],
+  "rules": [{"prefix": ["zellij", "--session", "grp", "action", "new-tab"], "rc": 1, "out": "", "err": "\n  boom  \n"}, {"prefix": ["zellij"]}],
+  "calls": [["way.start", "zellij-tab", "grp", "t", "/w", [], ["claude"], "mk4"]]},
+
+ {"name": "ZellijTab.start: the group never comes up",
+  "env": {"set": {"HOME": "@D/home-empty", "XDG_CACHE_HOME": "@D/xdg-empty", "LANG": "en_US.UTF-8"}, "unset": ["ZELLIJ_SOCKET_DIR", "STURNUS_DRY"]},
+  "rules": [{"prefix": ["zellij", "attach"], "rc": 1, "err": "no session\n"}, {"prefix": ["zellij"]}],
+  "calls": [["way.start", "zellij-tab", "grp2", "t", "/w", [], ["claude"], "mk5"]]}
+]

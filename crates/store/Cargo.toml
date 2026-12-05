@@ -1,0 +1,19 @@
+[package]
+name = "sturnus-store"
+description = "The record of sessions (a port of kept.py): one SQLite file, its tables, and what the deck asks of it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+regex.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+sturnus-base.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,57 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+exclude = ["zellij-jump"]
+
+[workspace.package]
+version = "0.45.0"
+edition = "2024"
+license = "MIT"
+authors = ["Ethan H.B. Zhou"]
+rust-version = "1.90"
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
+tracing = "0.1"
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "signal"] }
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+bytes = "1"
+futures = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+rusqlite = { version = "0.37", features = ["bundled"] }
+regex = "1"
+fancy-regex = "0.21"
+unicode-normalization = "0.1"
+sha1 = "0.10"
+sha2 = "0.10"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+libc = "0.2"
+flate2 = "1"
+getrandom = "0.4"
+tempfile = "3"
+ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
+portable-pty = "0.9"
+
+sturnus-kernel = { path = "crates/kernel" }
+sturnus-base = { path = "crates/base" }
+sturnus-deck = { path = "crates/deck" }
+sturnus-store = { path = "crates/store" }
+sturnus-mail = { path = "crates/mail" }
+sturnus-teams = { path = "crates/teams" }
+sturnus-reviews = { path = "crates/reviews" }
+sturnus-agents = { path = "crates/agents" }
+sturnus-addons = { path = "crates/addons" }
+sturnus-matters = { path = "crates/matters" }
+sturnus-terms = { path = "crates/terms" }
+sturnus-transcripts = { path = "crates/transcripts" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+strip = true

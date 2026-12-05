@@ -1,0 +1,1382 @@
+//! `amail selftest`: the Python's asserts, one for one, in the same order, on a mailbox and a task store of their own in
+//! a temporary folder. It changes this process's environment (the mailbox, the task store, AMAIL_NAME) and the
+//! process chain the hooks see, as the Python's did: run it only in a process of its own, with one thread.
+
+use crate::channels::{ALL_MAX, PLAIN};
+use crate::*;
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::path::Path;
+
+macro_rules! check {
+    ($c:expr) => {
+        if !$c {
+            anyhow::bail!("selftest: line {}: {}", line!(), stringify!($c));
+        }
+    };
+    ($c:expr, $($m:tt)+) => {
+        if !$c {
+            anyhow::bail!("selftest: line {}: {}: {}", line!(), stringify!($c), format!($($m)+));
+        }
+    };
+}
+
+fn set_env(k: &str, v: &str) {
+    // SAFETY: the selftest runs alone in its process, on one thread (see the module's word).
+    unsafe { std::env::set_var(k, v) }
+}
+
+fn unset_env(k: &str) {
+    // SAFETY: as set_env.
+    unsafe { std::env::remove_var(k) }
+}
+
+/// The additional context a hook's answer carries.
+fn ctx(out: &Option<Value>) -> String {
+    out.as_ref()
+        .and_then(|o| o["hookSpecificOutput"]["additionalContext"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn texts(items: &[(Obj, Obj)]) -> Vec<String> {
+    items.iter().map(|(_, p)| p.str_or("text", "")).collect()
+}
+
+fn ids(set: &[&str]) -> HashSet<String> {
+    set.iter().map(|s| s.to_string()).collect()
+}
+
+fn o(v: Value) -> Obj {
+    v.as_object().cloned().unwrap_or_default()
+}
+
+fn mkdtemp(prefix: &str) -> anyhow::Result<std::path::PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let d = std::env::temp_dir().join(format!("{prefix}{}", uid(8)));
+    std::fs::DirBuilder::new().mode(0o700).create(&d)?;
+    Ok(d)
+}
+
+fn git_init(repo: &Path) -> anyhow::Result<()> {
+    let ok = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .arg(repo)
+        .status()?
+        .success();
+    check!(ok);
+    Ok(())
+}
+
+pub fn selftest(me: &Path) -> anyhow::Result<String> {
+    let old_home = std::env::var("AMAIL_HOME").ok();
+    let old_tasks = std::env::var("STURNUS_TASKS").ok();
+    let home = mkdtemp("amail-t")?;
+    set_env("AMAIL_HOME", &home.to_string_lossy());
+    set_env(
+        "STURNUS_TASKS",
+        &home.join("state").join("tasks.db").to_string_lossy(),
+    );
+    let r = run(me, &home);
+    unset_env("AMAIL_NAME");
+    sturnus_base::procs::fake(None, None);
+    let _ = std::fs::remove_dir_all(&home);
+    match old_home {
+        Some(h) => set_env("AMAIL_HOME", &h),
+        None => unset_env("AMAIL_HOME"),
+    }
+    match old_tasks {
+        Some(t) => set_env("STURNUS_TASKS", &t),
+        None => unset_env("STURNUS_TASKS"),
+    }
+    r
+}
+
+fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
+    unset_env("AMAIL_NAME");
+    let ev = |kind: &str, name: &str, p: Value| -> anyhow::Result<Option<Value>> {
+        let mut p = o(p);
+        p.entry("session_id")
+            .or_insert(json!(format!("sess-{kind}-0123456789")));
+        p.insert("hook_event_name".into(), json!(name));
+        on_event(kind, event_of(name), &p)
+    };
+    let entry = |name: &str| -> anyhow::Result<Obj> {
+        Ok(board()?
+            .get(name)
+            .and_then(Value::as_object)
+            .cloned()
+            .unwrap_or_default())
+    };
+    check!(ctx(&ev("codex", "SessionStart", json!({}))?).contains("You are \"codex-456789\""));
+    ev("codex", "PreToolUse", json!({"tool_name": "Bash"}))?;
+    check!(entry("codex-456789")?.s("state") == Some("working"));
+    check!(send("lead", "codex-456789", "status?", None, false)? == ["codex-456789"]);
+    let out = ctx(&ev("codex", "PostToolUse", json!({}))?);
+    check!(out.contains("from lead") && out.contains("status?"));
+    check!(ev("codex", "PostToolUse", json!({}))?.is_none()); // (delivered once)
+    send("lead", "codex-456789", "one more", None, false)?;
+    let stop = ev(
+        "codex",
+        "Stop",
+        json!({"last_assistant_message": "Merged abc123."}),
+    )?
+    .unwrap_or_default();
+    check!(
+        stop["decision"] == "block" && stop["reason"].as_str().unwrap_or("").contains("one more")
+    );
+    check!(
+        ev("codex", "Stop", json!({}))?.is_none()
+            && entry("codex-456789")?.s("state") == Some("idle")
+            && entry("codex-456789")?.s("said") == Some("Merged abc123.")
+    );
+    // what a sender is told: when the reader gets it. A note to an idle one waits; it can be made one to wake it for
+    let sent = send("lead", "codex-456789", "merged, by the way", None, false)?;
+    check!(sent_text("codex-456789", &sent, "fyi")?.contains("a note waits for its next turn"));
+    check!(
+        sent_text("codex-456789", &["codex-456789".into()], "wake")?.contains("nobody wakes it")
+            && sent_text("nobody", &[], "fyi")? == "nobody to send to"
+    );
+    check!(
+        sent_text("newcomer", &["newcomer".into()], "fyi")?.contains("not on the board yet")
+            && sent_text("all", &["a".into(), "b".into()], "fyi")? == "sent to a, b"
+    );
+    check!(
+        take("codex-456789", true, false, None)?
+            .iter()
+            .map(|m| m.str_or("kind", ""))
+            .collect::<Vec<_>>()
+            == ["fyi"]
+            && take("codex-456789", true, true, None)?.is_empty()
+    );
+    check!(
+        wake_mail("lead", "codex-456789")? == 1
+            && wake_mail("lead", "codex-456789")? == 0
+            && wake_mail("other", "codex-456789")? == 0
+    );
+    let got = take("codex-456789", true, true, None)?;
+    // Codex's sub-agent threads say their hooks under the session of the thread that started them, and name their own
+    // file: such an event is a sign of work and no more. The session's file, state, last words and mail stay its own
+    let (root, child, forked) = (
+        "11111111-2222-7333-8444-555555555555",
+        "11111111-2222-7333-8444-666666666666",
+        "11111111-2222-7333-8444-777777777777",
+    );
+    let tdir = home.join("threads");
+    std::fs::create_dir(&tdir)?;
+    let file = |i: usize, t: &str| {
+        tdir.join(format!("rollout-2026-01-01T00-00-0{i}-{t}.jsonl"))
+            .to_string_lossy()
+            .into_owned()
+    };
+    let (rfile, cfile, ffile, nfile) = (
+        file(0, root),
+        file(1, child),
+        file(2, forked),
+        file(3, "11111111-2222-7333-8444-888888888888"),
+    );
+    for (p, meta) in [
+        (
+            &rfile,
+            json!({"id": root, "session_id": root, "source": "vscode", "thread_source": "user"}),
+        ),
+        (
+            &cfile,
+            json!({"id": child, "session_id": root, "parent_thread_id": root, "thread_source": "subagent", "source": {"subagent": {"thread_spawn": {"parent_thread_id": root}}}}),
+        ),
+        (
+            &ffile,
+            json!({"id": forked, "session_id": root, "forked_from_id": root, "source": "cli", "thread_source": "user"}),
+        ),
+    ] {
+        std::fs::write(
+            p,
+            pyjson::dumps(
+                &json!({"type": "session_meta", "payload": meta}),
+                pyjson::ASCII,
+            ) + "\n",
+        )?;
+    }
+    check!(
+        !codex_sub_thread(root, &rfile)?
+            && codex_sub_thread(root, &cfile)?
+            && !codex_sub_thread(root, &ffile)?
+    );
+    check!(codex_sub_thread(root, &nfile)?); // (a thread just begun, its file not written yet: not the session's own all the same)
+    check!(
+        !codex_sub_thread(root, "")?
+            && !codex_sub_thread("", &cfile)?
+            && !codex_sub_thread("sess-codex-0123456789", "/x/sess.jsonl")?
+    );
+    let with = |p: Value, sid: &str, file: &str| {
+        let mut p = o(p);
+        p.insert("session_id".into(), json!(sid));
+        p.insert("transcript_path".into(), json!(file));
+        Value::Object(p)
+    };
+    let sub_ev = |name: &str, p: Value| ev("codex", name, with(p, root, &cfile));
+    let own_ev = |name: &str, p: Value| ev("codex", name, with(p, root, &rfile));
+    check!(sub_ev("SessionStart", json!({}))?.is_none() && !board()?.contains_key("codex-555555")); // (a session its own thread has not named yet: a sub-agent's does not)
+    own_ev("SessionStart", json!({"cwd": "/work/app"}))?;
+    own_ev("UserPromptSubmit", json!({"cwd": "/work/app"}))?;
+    send(
+        "lead",
+        "codex-555555",
+        "is this for the first thread only?",
+        None,
+        false,
+    )?;
+    let was = entry("codex-555555")?;
+    check!(
+        (was.s("state"), was.s("transcript"), was.s("cwd"))
+            == (Some("working"), Some(rfile.as_str()), Some("/work/app"))
+    );
+    check!(sub_ev("SessionStart", json!({"cwd": "/elsewhere"}))?.is_none()); // (no word of welcome for it, and not the session starting again)
+    check!(
+        sub_ev(
+            "PreToolUse",
+            json!({"tool_name": "Bash", "tool_use_id": "call-1", "cwd": "/elsewhere"})
+        )?
+        .is_none()
+            && sub_ev(
+                "PostToolUse",
+                json!({"tool_name": "Bash", "tool_use_id": "call-1"})
+            )?
+            .is_none()
+    );
+    check!(
+        sub_ev(
+            "Stop",
+            json!({"last_assistant_message": "the sub-agent is done"})
+        )?
+        .is_none()
+            && sub_ev("SessionEnd", json!({}))?.is_none()
+    );
+    let b = entry("codex-555555")?;
+    check!(
+        (
+            b.s("state"),
+            b.get("since"),
+            b.s("transcript"),
+            b.s("cwd"),
+            b.get("turn_end"),
+            b.get("said")
+        ) == (
+            Some("working"),
+            was.get("since"),
+            Some(rfile.as_str()),
+            Some("/work/app"),
+            None,
+            None
+        ),
+        "{b:?}"
+    );
+    check!(b.s("tool") == Some("Bash") && b.f("at") >= was.f("at")); // (it stirred the session, and what it ran is seen)
+    check!(
+        take("codex-555555", true, false, None)?
+            .iter()
+            .map(|m| m.str_or("text", ""))
+            .collect::<Vec<_>>()
+            == ["is this for the first thread only?"]
+    ); // (the mail was not handed to it)
+    // (a prompt of its own waits on the person, and is over when that call ends: the session stands as it stood)
+    sub_ev(
+        "PermissionRequest",
+        json!({"tool_name": "Bash", "tool_input": {"command": "rm -r build"}, "tool_use_id": "call-2"}),
+    )?;
+    let b = entry("codex-555555")?;
+    check!(
+        (
+            b.s("state"),
+            b["asking"]["tool"].as_str(),
+            b["asking"]["was"].as_str()
+        ) == (Some("waiting"), Some("Bash"), Some("working"))
+    );
+    sub_ev(
+        "PostToolUse",
+        json!({"tool_name": "Read", "tool_use_id": "call-9"}),
+    )?; // (another call's end: the prompt is still there)
+    check!(entry("codex-555555")?.s("state") == Some("waiting"));
+    sub_ev(
+        "PostToolUse",
+        json!({"tool_name": "Bash", "tool_input": {"command": "rm -r build"}, "tool_use_id": "call-2"}),
+    )?;
+    let b = entry("codex-555555")?;
+    check!(
+        b.s("state") == Some("working")
+            && !b.contains_key("asking")
+            && !b.contains_key("waiting_for")
+    );
+    let out = own_ev("PostToolUse", json!({}))?; // (the first thread's next step: the mail is its)
+    check!(ctx(&out).contains("is this for the first thread only?"));
+    own_ev(
+        "Stop",
+        json!({"last_assistant_message": "All three came back."}),
+    )?;
+    let b = entry("codex-555555")?;
+    check!(
+        (b.s("state"), b.s("said"), b.s("transcript"))
+            == (
+                Some("idle"),
+                Some("All three came back."),
+                Some(rfile.as_str())
+            )
+            && b.t("turn_end")
+    );
+    sub_ev("PostToolUse", json!({}))?; // (one still at work after the turn: the session is not said to work again)
+    check!(entry("codex-555555")?.s("state") == Some("idle"));
+    ev(
+        "codex",
+        "UserPromptSubmit",
+        json!({"session_id": root, "transcript_path": ffile}),
+    )?; // (a thread of the person's own under the same session: theirs as before)
+    let b = entry("codex-555555")?;
+    check!((b.s("state"), b.s("transcript")) == (Some("working"), Some(ffile.as_str())));
+    // (add-ons hear of sessions: a sub-agent's thread stopping is not a turn's end)
+    let old_conf = std::env::var("STURNUS_CONF").ok();
+    let conf = home.join("addons-conf.json");
+    put(
+        &conf,
+        &json!({"addons": {"selftest-told": {"on": true, "events": ["turn_end"]}}}),
+        None,
+    )?;
+    set_env("STURNUS_CONF", &conf.to_string_lossy());
+    for tfile in [&cfile, &rfile] {
+        hook_with(
+            "codex",
+            &pyjson::dumps(
+                &json!({"hook_event_name": "Stop", "session_id": root, "transcript_path": tfile}),
+                pyjson::ASCII,
+            ),
+        );
+    }
+    match old_conf {
+        Some(c) => set_env("STURNUS_CONF", &c),
+        None => unset_env("STURNUS_CONF"),
+    }
+    let told_dir = home.join("addons").join("selftest-told");
+    let told: Vec<(String, String)> = listdir(&told_dir)?
+        .iter()
+        .filter_map(|f| get_obj(&told_dir.join(f)))
+        .map(|x| (x.str_or("event", ""), x.str_or("transcript", "")))
+        .collect();
+    check!(
+        told == [("turn_end".to_string(), rfile.clone())],
+        "{told:?}"
+    );
+    // a web page put in front of the person: handed over as a file sturnus takes up; what is no address is refused
+    check!(
+        ctx(&ev(
+            "codex",
+            "SessionStart",
+            json!({"session_id": "sess-codex-show-01"})
+        )?)
+        .contains("do not open a browser: amail show URL")
+    );
+    check!(
+        show(
+            "lead",
+            " http://127.0.0.1:3000/app ",
+            " the   console ",
+            "The App",
+            Some("/work/app")
+        )?
+        .contains("sturnus is not running")
+    );
+    let shows = home.join("shows");
+    let got_show: Vec<(String, String, String, String, String)> = listdir(&shows)?
+        .iter()
+        .filter_map(|f| get_obj(&shows.join(f)))
+        .map(|x| {
+            (
+                x.str_or("from", ""),
+                x.str_or("url", ""),
+                x.str_or("name", ""),
+                x.str_or("for", ""),
+                x.str_or("cwd", ""),
+            )
+        })
+        .collect();
+    check!(
+        got_show
+            == [(
+                "lead".into(),
+                "http://127.0.0.1:3000/app".into(),
+                "the console".into(),
+                "The App".into(),
+                "/work/app".into()
+            )],
+        "{got_show:?}"
+    );
+    for bad in [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "https://",
+        "https://u:p@x.example/",
+        "http://x.example:99999/",
+        "http://a b",
+        "x.example",
+        "",
+    ] {
+        let r = show("lead", bad, "", "", None);
+        check!(
+            r.as_ref().is_err_and(is_value_error),
+            "taken as an address: {bad:?}"
+        );
+    }
+    check!(
+        show("lead", "http://x.example/", &"n".repeat(41), "", None)
+            .is_err_and(|e| is_value_error(&e)),
+        "a name too long was taken"
+    );
+    check!(listdir(&shows)?.len() == 1);
+    check!(
+        got.iter().map(|m| m.str_or("kind", "")).collect::<Vec<_>>() == ["wake"]
+            && mail_text("codex-456789", &got).contains("for you to act on now")
+    );
+    let first = got[0].str_or("id", "");
+    check!(
+        take("codex-456789", false, false, Some(&ids(&["no-such"])))?.is_empty()
+            && take("codex-456789", false, false, Some(&ids(&[&first])))?.len() == 1
+            && take("codex-456789", false, false, None)?.is_empty()
+    );
+    ev("codex", "PreToolUse", json!({"tool_name": "Bash"}))?;
+    check!(
+        sent_text("codex-456789", &["codex-456789".into()], "fyi")?
+            .contains("handed over when its turn ends")
+    );
+    check!(
+        sent_text("codex-456789", &["codex-456789".into()], "wake")?
+            .ends_with("handed over at its next step")
+    );
+    check!(
+        !send(
+            "lead",
+            "codex-456789",
+            "take the release over",
+            Some("wake"),
+            false
+        )?
+        .is_empty()
+            && ctx(&ev("codex", "PostToolUse", json!({}))?).contains("take the release over")
+    );
+    check!(
+        kind_of("do it", Some("wake")) == "wake"
+            && kind_of("do it", None) == "fyi"
+            && kind_of("ok?", None) == "question"
+    );
+    check!(
+        ev("codex", "Stop", json!({}))?.is_none()
+            && entry("codex-456789")?.s("state") == Some("idle")
+    );
+    ev(
+        "cursor",
+        "sessionStart",
+        json!({"conversation_id": "abcdef12-0000"}),
+    )?;
+    send("lead", "cursor-abcdef", "hi", None, false)?;
+    check!(
+        ev(
+            "cursor",
+            "beforeSubmitPrompt",
+            json!({"conversation_id": "abcdef12-0000"})
+        )?
+        .is_none()
+    );
+    let follow = ev(
+        "cursor",
+        "stop",
+        json!({"conversation_id": "abcdef12-0000"}),
+    )?
+    .unwrap_or_default();
+    check!(
+        follow["followup_message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("hi")
+    );
+    let all: HashSet<String> = send("lead", "all", "hold main", None, false)?
+        .into_iter()
+        .collect();
+    check!(all.contains("codex-456789") && all.contains("cursor-abcdef"));
+    check!(
+        take("codex-456789", true, false, None)?.len() == 1
+            && take("codex-456789", false, false, None)?.len() == 1
+            && take("codex-456789", false, false, None)?.is_empty()
+    );
+    check!(status_text(None)?.contains("codex-456789"));
+    // Claude Code's status line: the person's own runs through amail's (once), and is put back as it was
+    let mine = "/usr/bin/python3 $HOME/.claude/statusline.py --wide 'a b'";
+    let mut st = o(
+        json!({"statusLine": {"type": "command", "command": mine, "padding": 0, "refreshInterval": 10}}),
+    );
+    check!(
+        statusline_of(&st) == "off"
+            && statusline_of(&Obj::new()) == "none"
+            && statusline_of(&o(
+                json!({"statusLine": {"type": "command", "command": " "}})
+            )) == "none"
+    );
+    let sf = home.join("claude-settings.json");
+    put(&sf, &Value::Object(st.clone()), None)?;
+    install_claude(&sf, &mut st)?;
+    let mut s2 = get_obj(&sf).unwrap_or_default();
+    let words =
+        py::shlex_split(s2["statusLine"]["command"].as_str().unwrap_or("")).unwrap_or_default();
+    check!(
+        statusline_of(&s2) == "on" && words[2..] == ["statusline", mine],
+        "{:?}",
+        s2["statusLine"]
+    );
+    check!(
+        (
+            s2["statusLine"]["padding"].clone(),
+            s2["statusLine"]["refreshInterval"].clone()
+        ) == (json!(0), json!(10))
+            && s2.t("hooks")
+            && py::truthy(&s2["hooks"]["Stop"])
+    );
+    let mut again = s2.clone();
+    install_claude(&sf, &mut again)?;
+    check!(get_obj(&sf).unwrap_or_default()["statusLine"] == s2["statusLine"]); // (not put in front of itself)
+    check!(
+        statusline_back(&mut s2)
+            && s2["statusLine"]["command"] == json!(mine)
+            && !statusline_back(&mut s2)
+    );
+    let mut own = o(
+        json!({"statusLine": {"type": "command", "command": format!("{} statusline", path_str(&stable()))}}),
+    );
+    check!(statusline_of(&own) == "on" && !statusline_back(&mut own)); // (amail's alone, as the person set it: theirs to keep)
+    // ... and what it does at a redraw: the limits noted, then the command it stands in front of, as it was
+    let line = |args: &[&str], input: &str, conf: Option<&str>| -> anyhow::Result<(String, i32)> {
+        // (by the name amail: the program that is amail may be one that answers to several names)
+        let mut c = std::process::Command::new(me);
+        std::os::unix::process::CommandExt::arg0(&mut c, "amail");
+        c.arg("statusline")
+            .args(args)
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env("AMAIL_HOME", home);
+        if let Some(conf) = conf {
+            c.env("CLAUDE_CONFIG_DIR", conf);
+        }
+        let r = git::run(
+            c,
+            Some(input.as_bytes()),
+            std::time::Duration::from_secs(30),
+        )?;
+        Ok((
+            String::from_utf8_lossy(&r.stdout).into_owned(),
+            r.status.code().unwrap_or(-1),
+        ))
+    };
+    let t0 = now();
+    let pay = pyjson::dumps(
+        &json!({"version": "2.1.326", "model": {"display_name": "Fable 5.2"}, "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": t0 + 600.0},
+                                                                                            "seven_day": {"used_percentage": 41.2, "resets_at": t0 + 6000.0}}}),
+        pyjson::ASCII,
+    );
+    let limits = home.join("limits").join("claude-default.json");
+    let r = line(&["cat; exit 3"], &pay, None)?;
+    let lim = get(&limits).unwrap_or_default();
+    check!(
+        r == (pay.clone(), 3)
+            && lim["version"] == "2.1.326"
+            && lim["windows"]["five_hour"]["used_percentage"] == 23.5,
+        "{r:?} {lim}"
+    );
+    let r = line(&["echo mine"], "{\"version\": \"2.1.330\"}", None)?;
+    check!(r.0 == "mine\n" && get(&limits).unwrap_or_default() == lim); // (a session that has heard of no limits yet leaves what is known)
+    let r = line(&["echo still; cat >/dev/null"], "not json", None)?;
+    check!(r == ("still\n".to_string(), 0));
+    let r = line(&[], &pay, Some("/x/other"))?;
+    check!(
+        py::strip(&r.0) == "Fable 5.2 · 5h 24% · 7d 41%"
+            && listdir(&home.join("limits"))?.len() == 2,
+        "{r:?}"
+    ); // (alone: a status line of its own; another sign-in, another file)
+    // (what a session has cost, as Claude Code counts it: noted by session and by day, whether or not limits are heard of)
+    let tap = |sid: Value, usd: Value| -> anyhow::Result<String> {
+        Ok(line(
+            &["echo mine"],
+            &pyjson::dumps(
+                &json!({"session_id": sid, "cost": {"total_cost_usd": usd}}),
+                pyjson::ASCII,
+            ),
+            None,
+        )?
+        .0)
+    };
+    let cost_of =
+        |sid: &str| get(&home.join("costs").join(format!("claude-{sid}.json"))).unwrap_or_default();
+    let today = strftime("%Y-%m-%d", now());
+    check!(
+        tap(json!("sess-cost-0001"), json!(1.25))? == "mine\n"
+            && (
+                cost_of("sess-cost-0001")["total"].clone(),
+                cost_of("sess-cost-0001")["days"].clone()
+            ) == (json!(1.25), json!({today.clone(): 0.0}))
+    ); // (heard of for the first time: where the counting starts, none of it today's)
+    let first_at = cost_of("sess-cost-0001")["at"].clone();
+    tap(json!("sess-cost-0001"), json!(1.254))?; // (moved by less than a cent: not written again)
+    check!(cost_of("sess-cost-0001")["at"] == first_at);
+    tap(json!("sess-cost-0001"), json!(2.0))?;
+    check!(cost_of("sess-cost-0001")["days"] == json!({today.clone(): 0.75}));
+    tap(json!("sess-cost-0001"), json!(0.5))?; // (begun anew: all of it is new spending)
+    check!(
+        (
+            cost_of("sess-cost-0001")["total"].clone(),
+            cost_of("sess-cost-0001")["days"].clone()
+        ) == (json!(0.5), json!({today.clone(): 1.25}))
+    );
+    for (sid, usd) in [
+        (json!("../../x"), json!(1.0)),
+        (json!("ok-session-2"), json!("much")),
+        (json!("ok-session-2"), json!(true)),
+        (json!("ok-session-2"), json!(-1)),
+        (json!("short"), json!(1.0)),
+        (json!(7), json!(1.0)),
+    ] {
+        check!(tap(sid, usd)? == "mine\n"); // (the status line runs whatever it is handed)
+    }
+    let costs = listdir(&home.join("costs"))?;
+    check!(costs == ["claude-sess-cost-0001.json"], "{costs:?}");
+    let repo = mkdtemp("amail-r")?;
+    let repo_s = repo.to_string_lossy().into_owned();
+    git_init(&repo)?;
+    lock("lead", &repo_s, "main", "releasing", false)?;
+    let second = lock("other", &repo_s, "main", "", false);
+    check!(
+        second.is_err_and(|e| e.downcast_ref::<Exit>().is_some()),
+        "a second holder"
+    );
+    set_env("AMAIL_NAME", "other");
+    check!(
+        prepush_in(Some(&repo), &mut || {
+            "refs/heads/main 1111 refs/heads/main 2222\n".into()
+        }) == 1
+    );
+    check!(
+        prepush_in(Some(&repo), &mut || {
+            "refs/heads/x 1111 refs/heads/feature 2222\n".into()
+        }) == 0
+    );
+    set_env("AMAIL_NAME", "lead");
+    check!(
+        prepush_in(Some(&repo), &mut || {
+            "refs/heads/main 1111 refs/heads/main 2222\n".into()
+        }) == 0
+    );
+    check!(unlock("lead", &repo_s, false)? == "unlocked main");
+    // Codex's shared service runs every window's threads in the environment of whoever started it first: a name in
+    // it is not this thread's, in its hooks or in the commands it runs; a window that runs its own threads keeps its name
+    let was_thread = std::env::var("CODEX_THREAD_ID").ok();
+    let shared = (|| -> anyhow::Result<()> {
+        set_env("AMAIL_NAME", "first-window");
+        let chain = || {
+            Some(vec![
+                (10, "sh".to_string()),
+                (20, "codex".to_string()),
+                (30, "codex".to_string()),
+            ])
+        };
+        sturnus_base::procs::fake(
+            chain(),
+            Some(Box::new(|pid| match pid {
+                20 => Some(
+                    ["codex", "-c", "x=1", "app-server", "--listen", "unix://"]
+                        .map(String::from)
+                        .to_vec(),
+                ),
+                30 => Some(["codex", "app-server", "daemon"].map(String::from).to_vec()),
+                _ => None,
+            })),
+        );
+        check!(codex_shared());
+        ev(
+            "codex",
+            "UserPromptSubmit",
+            json!({"session_id": "sess-codex-shared-aaaaaa"}),
+        )?;
+        check!(
+            entry("codex-aaaaaa")?.s("session") == Some("sess-codex-shared-aaaaaa")
+                && !board()?.contains_key("first-window")
+        );
+        set_env("CODEX_THREAD_ID", "sess-codex-shared-aaaaaa");
+        check!(
+            whoami(None)?.as_deref() == Some("codex-aaaaaa")
+                && whoami(Some("lead"))?.as_deref() == Some("lead")
+        );
+        unset_env("CODEX_THREAD_ID");
+        check!(whoami(None)?.as_deref() == Some("first-window")); // (not a thread's command: the name it was given)
+        // (a window that runs its own thread, asked about one)
+        sturnus_base::procs::fake(
+            chain(),
+            Some(Box::new(|_| {
+                Some(vec![
+                    "codex".to_string(),
+                    "look into the app-server".to_string(),
+                ])
+            })),
+        );
+        check!(!codex_shared());
+        ev(
+            "codex",
+            "UserPromptSubmit",
+            json!({"session_id": "sess-codex-window-bbbbbb"}),
+        )?;
+        check!(entry("first-window")?.s("session") == Some("sess-codex-window-bbbbbb"));
+        set_env("CODEX_THREAD_ID", "sess-codex-window-bbbbbb");
+        check!(whoami(None)?.as_deref() == Some("first-window"));
+        Ok(())
+    })();
+    sturnus_base::procs::fake(None, None);
+    match was_thread {
+        Some(t) => set_env("CODEX_THREAD_ID", &t),
+        None => unset_env("CODEX_THREAD_ID"),
+    }
+    set_env("AMAIL_NAME", "lead");
+    for n in ["codex-aaaaaa", "first-window"] {
+        let _ = std::fs::remove_file(board_file(n)?);
+    }
+    shared?;
+    // channels: a project's room
+    unset_env("AMAIL_NAME");
+    let ch = project_of(&repo_s).unwrap_or_default();
+    check!(
+        ch.s("kind") == Some("project")
+            && ch.s("name") == repo.file_name().and_then(|n| n.to_str())
+    );
+    std::fs::create_dir(repo.join("sub"))?;
+    check!(
+        project_of(&repo.join("sub").to_string_lossy()).is_some_and(|p| p.s("key") == ch.s("key"))
+    );
+    ev("codex", "UserPromptSubmit", json!({"cwd": repo_s}))?;
+    let key = ch.str_or("key", "");
+    check!(
+        member_of("codex-456789")? == [key.clone()]
+            && get_obj(&seen_file(&key, "codex-456789")?)
+                .unwrap_or_default()
+                .t("auto")
+    ); // (joined by its folder)
+    join("cursor-abcdef", &key, None, false)?;
+    post("lead", &key, "heads up: main moves", None, None)?;
+    check!(news("codex-456789", true, true, None)?.is_empty()); // (a plain post waits for a turn's start)
+    let seen = news("codex-456789", false, false, None)?; // (handed over by another way, a wake: marked by its id, and not handed over again)
+    post("lead", &key, "and one a moment later", None, None)?;
+    news_taken("codex-456789", &seen)?;
+    let got = texts(&news("codex-456789", false, true, None)?);
+    check!(
+        texts(&seen) == ["heads up: main moves"]
+            && got == ["and one a moment later"]
+            && news("codex-456789", false, true, None)?.is_empty(),
+        "{got:?}"
+    );
+    put(
+        &path(&["board", "helper.json"])?,
+        &json!({"name": "helper", "kind": "claude"}),
+        None,
+    )?;
+    let m = post(
+        "lead",
+        &key,
+        "请@codex-456789看一下 the release, @helper too; not @dataclass.",
+        None,
+        None,
+    )?;
+    check!(m["to"] == json!(["codex-456789", "helper"])); // (only sessions' names call)
+    let out = ctx(&ev("codex", "PostToolUse", json!({}))?);
+    check!(out.contains("看一下") && out.contains("[calls you]") && !out.contains("heads up"));
+    check!(
+        !seen_file(&key, "helper")?.exists()
+            && take("helper", false, false, None)?[0]
+                .str_or("text", "")
+                .contains("看一下")
+    ); // (not on it: by mail)
+    check!(!path(&["mail", "dataclass"])?.exists());
+    // a post written a moment late (its time before one already handed over) still arrives, once
+    let late_at = py::round(now() - 3.0, 6);
+    let late = json!({"id": "late000001", "at": late_at, "from": "lead", "kind": "?", "text": "late one", "topic": null, "to": []});
+    post("lead", &key, "on time", None, None)?;
+    check!(texts(&news("codex-456789", false, true, None)?) == ["on time"]);
+    put(
+        &path(&[
+            "channels",
+            &key,
+            "posts",
+            &format!("{late_at:.6}-late000001.json"),
+        ])?,
+        &late,
+        None,
+    )?;
+    check!(
+        texts(&news("codex-456789", false, true, None)?) == ["late one"]
+            && news("codex-456789", false, true, None)?.is_empty()
+    );
+    // a broken file in the folder: passed over, and the mail still comes
+    std::fs::write(
+        path(&[
+            "channels",
+            &key,
+            "posts",
+            &format!("{:.6}-broken.json", now()),
+        ])?,
+        "[1]",
+    )?;
+    send("lead", "codex-456789", "still here?", None, false)?;
+    check!(ctx(&ev("codex", "PostToolUse", json!({}))?).contains("still here?"));
+    check!(topic_get(&key, "../../x").is_none() && topic_find("../x")? == (None, None));
+    check!(
+        post("lead", &key, "x", Some("../../../etc/x"), None).is_err_and(|e| is_value_error(&e)),
+        "a topic id that is a path"
+    );
+    let t = topic_new(
+        "lead",
+        &key,
+        "Debate: tabs or spaces",
+        "Argue it.",
+        &["cursor-abcdef".into()],
+        Some(4),
+    )?;
+    let tid = t.str_or("id", "");
+    let stop = ev(
+        "cursor",
+        "stop",
+        json!({"conversation_id": "abcdef12-0000"}),
+    )?
+    .unwrap_or_default();
+    let stop = stop["followup_message"].as_str().unwrap_or("");
+    check!(stop.contains("Argue it.") && stop.contains(&format!("post --topic {tid}"))); // (invited: called in at once)
+    post("cursor-abcdef", &key, "tabs", Some(&tid), None)?;
+    check!(texts(&news("codex-456789", false, true, None)?) == ["Argue it."]); // (the opening reaches all; the replies only those in it)
+    check!(texts(&news("lead", true, true, None)?) == ["tabs"]);
+    check!(ev("codex", "Stop", json!({}))?.is_none()); // (not in the discussion: its stop is its own)
+    post("lead", &key, "spaces", Some(&tid), None)?;
+    post("cursor-abcdef", &key, "tabs!", Some(&tid), None)?;
+    check!(topic_get(&key, &tid).is_some_and(|t| t.t("closed"))); // (4 posts: closed)
+    check!(
+        post("lead", &key, "more", Some(&tid), None).is_err_and(|e| is_value_error(&e)),
+        "a post into a closed discussion"
+    );
+    check!(news_text("lead", &news("lead", false, true, None)?, true, true)?.contains("closed"));
+    let tt = topic_get(&key, &tid).unwrap_or_default();
+    check!(tt["n"] == 4 && topic_n(&key, &tt)? == 4); // (its count kept in it)
+    let crowd: Vec<String> = (0..ALL_MAX + 2).map(|i| format!("crowd-{i:02}")).collect();
+    for n in &crowd {
+        join(n, &key, None, false)?;
+    }
+    let m = post("crowd-00", &key, "@all ship it", None, None)?;
+    check!(
+        !m["to"]
+            .as_array()
+            .is_some_and(|a| a.contains(&json!("all")))
+            && m.f("held").is_some_and(|h| h > ALL_MAX as f64)
+            && news("crowd-01", true, true, None)?.is_empty()
+    ); // (a big channel: nobody woken)
+    check!(
+        post("user", &key, "@all stop", None, None)?["to"]
+            .as_array()
+            .is_some_and(|a| a.contains(&json!("all")))
+    ); // (the person's @all calls them all)
+    for i in 0..40 {
+        post(
+            &crowd[i % crowd.len()],
+            &key,
+            &format!("status {i}: {}", "x".repeat(300)),
+            None,
+            None,
+        )?;
+    }
+    let got = news("crowd-01", false, true, None)?;
+    let text = news_text("crowd-01", &got, true, true)?;
+    check!(
+        text.contains("@all stop")
+            && text.contains("status 39")
+            && !text.contains("status 0:")
+            && text.contains("earlier posts here"),
+        "{text}"
+    );
+    check!(sturnus_base::py_len(&text) < (PLAIN + 1500) as usize); // (forty posts, handed over as a few and a count)
+    post(
+        "crowd-02",
+        &key,
+        &format!("@all main is broken, do not merge: {}", "y".repeat(500)),
+        None,
+        None,
+    )?;
+    for i in 0..15 {
+        post(
+            &crowd[i % crowd.len()],
+            &key,
+            &format!("later {i}: {}", "x".repeat(450)),
+            None,
+            None,
+        )?;
+    }
+    check!(
+        news_text(
+            "crowd-01",
+            &news("crowd-01", false, true, None)?,
+            true,
+            true
+        )?
+        .contains("main is broken")
+    ); // (held, but never crowded out)
+    let old_t = topic_new("lead", &key, "old one", "begin", &[], None)?;
+    let old_id = old_t.str_or("id", "");
+    let mut without = topic_get(&key, &old_id).unwrap_or_default();
+    without.shift_remove("n");
+    put(
+        &path(&["channels", &key, "topics", &format!("{old_id}.json")])?,
+        &Value::Object(without),
+        None,
+    )?;
+    check!(
+        topic_n(&key, &topic_get(&key, &old_id).unwrap_or_default())? == 1
+            && topic_get(&key, &old_id).unwrap_or_default()["n"] == 1
+    ); // (counted once, kept)
+    let other = mkdtemp("amail-o")?;
+    let other_s = other.to_string_lossy().into_owned();
+    ev("codex", "UserPromptSubmit", json!({"cwd": other_s}))?;
+    check!(member_of("codex-456789")? == [key.clone()]); // (sturnus not running: nothing is taken away)
+    put(
+        &path(&["deck.json"])?,
+        &json!({"at": now(), "sessions": {"codex-456789": {"name": "codex-456789"}}}),
+        None,
+    )?;
+    ev("codex", "UserPromptSubmit", json!({"cwd": other_s}))?;
+    check!(member_of("codex-456789")?.is_empty()); // (moved on, by sturnus's view: off its old project's channel)
+    ev("codex", "UserPromptSubmit", json!({"cwd": repo_s}))?;
+    check!(
+        member_of("codex-456789")? == [key.clone()]
+            && !get_obj(&seen_file(&key, "codex-456789")?)
+                .unwrap_or_default()
+                .t("off")
+    ); // (back soon: where it was)
+    ev("codex", "UserPromptSubmit", json!({"cwd": other_s}))?;
+    post("codex-456789", &key, "back again", None, None)?;
+    ev("codex", "UserPromptSubmit", json!({"cwd": other_s}))?;
+    check!(member_of("codex-456789")? == [key.clone()]); // (it posted there: it stays)
+    move_member("codex-456789", "codex-renamed")?;
+    check!(member_of("codex-renamed")? == [key.clone()] && member_of("codex-456789")?.is_empty());
+    std::fs::remove_dir_all(&repo)?;
+    std::fs::remove_dir_all(&other)?;
+    tasks_part(home, &ev)?;
+    unset_env("AMAIL_NAME");
+    Ok("selftest ok".into())
+}
+
+type Ev<'a> = &'a dyn Fn(&str, &str, Value) -> anyhow::Result<Option<Value>>;
+
+fn tasks_part(home: &Path, ev: Ev) -> anyhow::Result<()> {
+    // tasks: upsert, who decides what, how little it keeps, a sandbox's way in
+    set_env("AMAIL_NAME", "taskie");
+    let with = |mut base: Value, more: Value| -> Value {
+        if let (Some(b), Some(m)) = (base.as_object_mut(), more.as_object()) {
+            for (k, v) in m {
+                b.insert(k.clone(), v.clone());
+            }
+        }
+        base
+    };
+    let sc = json!({"scope": "p-selftest", "scope_name": "selftest"});
+    let add = |who: &str, more: Value| {
+        task_do(with(
+            with(json!({"do": "add", "who": who}), sc.clone()),
+            more,
+        ))
+    };
+    let tid =
+        add("taskie", json!({"title": "Ship the thing", "now": "begun"}))?.unwrap_or_default();
+    check!(
+        add(
+            "other",
+            json!({"title": "ship  the THING", "now": "further"})
+        )?
+        .as_deref()
+            == Some(tid.as_str()),
+        "the same title is the same task"
+    );
+    let open = |scope: &str| tasks_query(Some(scope), Closed::No, None, 500, 5.0, Some(false));
+    let t = task_get(&tid)?;
+    check!(t.s("now") == Some("further") && open("p-selftest")?.len() == 1);
+    check!(
+        task_get(&tid[..4])?.s("id") == Some(tid.as_str())
+            && task_get(&tid[2..])?.s("id") == Some(tid.as_str())
+    );
+    task_do(
+        json!({"do": "set", "who": "person", "id": tid, "title": "Ship it", "next": "my word"}),
+    )?;
+    task_do(
+        json!({"do": "set", "who": "summary", "id": tid, "title": "Nope", "next": "its word", "now": "moved", "status": "doing",
+                   "session": {"name": "sess-a", "sid": "claude:a", "kind": "claude"}}),
+    )?;
+    let t = task_get(&tid)?;
+    check!(
+        t.s("title") == Some("Ship it")
+            && t.s("next") == Some("my word")
+            && t.s("now") == Some("moved")
+            && t.s("status") == Some("doing"),
+        "a summary leaves the person's word"
+    );
+    let names = |t: &Obj| -> Vec<String> {
+        t["sessions"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|s| s["name"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    check!(names(&t) == ["sess-a"]);
+    task_do(json!({"do": "set", "who": "taskie", "id": tid, "next": "its own word"}))?;
+    check!(
+        task_get(&tid)?.s("next") == Some("its own word"),
+        "a session's own update replaces it"
+    );
+    for i in 0..30 {
+        task_do(
+            json!({"do": "set", "who": "taskie", "id": tid, "now": format!("step {i}"),
+                       "decisions": [{"topic": "same", "what": format!("v{i}")}, {"topic": format!("topic {i}"), "what": "x"}], "results": [format!("r{i}")]}),
+        )?;
+    }
+    let t = task_get(&tid)?;
+    let decs = t["decisions"].as_array().cloned().unwrap_or_default();
+    let same: Vec<&str> = decs
+        .iter()
+        .filter(|d| d["topic"] == "same")
+        .map(|d| d["what"].as_str().unwrap_or(""))
+        .collect();
+    check!(
+        decs.len() == TASK_KEEP.decisions && same == ["v29"],
+        "one word per topic, capped"
+    );
+    check!(
+        t["results"].as_array().map(Vec::len) == Some(TASK_KEEP.results)
+            && t["log"].as_array().map(Vec::len) == Some(TASK_KEEP.log)
+    );
+    let search = |q: &str| tasks_query(None, Closed::No, Some(q), 500, 5.0, Some(false));
+    check!(
+        !search("topic 29")?.is_empty()
+            && search("nothing like this")?.is_empty()
+            && search("100%")?.is_empty()
+    );
+    // put aside and put away: the person's word, or the deck's tidying; a summary touches neither an archived task nor what the person set
+    let shelf = task_do(json!({"do": "add", "who": "summary", "scope": "p-shelftest", "scope_name": "shelf", "title": "Maybe later"}))?.unwrap_or_default();
+    task_do(json!({"do": "set", "who": "deck", "id": shelf, "status": "backlog"}))?;
+    let has = |ts: &[Obj], id: &str| ts.iter().any(|x| x.s("id") == Some(id));
+    check!(task_get(&shelf)?.s("status") == Some("backlog") && has(&open("p-shelftest")?, &shelf));
+    check!(
+        task_do(json!({"do": "archive", "who": "workspace-1", "id": shelf}))
+            .is_err_and(|e| is_value_error(&e)),
+        "a session archived a task"
+    );
+    task_do(json!({"do": "archive", "who": "person", "id": shelf}))?;
+    check!(task_get(&shelf)?.t("archived") && !has(&open("p-shelftest")?, &shelf));
+    let archived = tasks_query(Some("p-shelftest"), Closed::No, None, 500, 5.0, Some(true))?;
+    check!(
+        archived
+            .iter()
+            .map(|x| x.str_or("id", ""))
+            .collect::<Vec<_>>()
+            == [shelf.clone()]
+            && has(
+                &tasks_query(None, Closed::No, Some("maybe later"), 500, 5.0, None)?,
+                &shelf
+            )
+    );
+    check!(
+        task_do(json!({"do": "set", "who": "summary", "id": shelf, "status": "waiting"}))?
+            .is_none()
+            && task_get(&shelf)?.s("status") == Some("backlog"),
+        "a summary moved an archived task"
+    );
+    task_do(
+        json!({"do": "set", "who": "workspace-1", "id": shelf, "status": "doing", "session": {"name": "workspace-1"}}),
+    )?;
+    check!(
+        !task_get(&shelf)?.t("archived") && task_get(&shelf)?.s("status") == Some("doing"),
+        "taken up again: out of the archive"
+    );
+    task_do(json!({"do": "set", "who": "person", "id": shelf, "status": "waiting"}))?;
+    task_do(json!({"do": "set", "who": "deck", "id": shelf, "status": "backlog"}))?;
+    check!(
+        task_get(&shelf)?.s("status") == Some("waiting"),
+        "the deck changed what the person set"
+    );
+    {
+        // (out of the way of what is counted below)
+        let c = tasks_db()?;
+        for (table, col) in [
+            ("tasks", "id"),
+            ("task_sessions", "task"),
+            ("task_log", "task"),
+        ] {
+            c.execute(&format!("DELETE FROM {table} WHERE {col} = ?"), [&shelf])?;
+        }
+    }
+    task_do(json!({"do": "set", "who": "taskie", "id": tid, "status": "done", "now": "shipped"}))?;
+    let t = task_get(&tid)?;
+    check!(t.s("status") == Some("done") && t.t("closed") && t.s("next") == Some(""));
+    check!(
+        task_do(json!({"do": "set", "who": "summary", "id": tid, "status": "doing"}))?.is_none()
+            && task_get(&tid)?.s("status") == Some("done"),
+        "a summary does not reopen"
+    );
+    let all_closed =
+        |scope: Option<&str>| tasks_query(scope, Closed::All, None, 500, 5.0, Some(false));
+    check!(
+        add("summary", json!({"title": "Ship it"}))?.is_none()
+            && all_closed(Some("p-selftest"))?.len() == 1,
+        "nor makes it again"
+    );
+    check!(open("p-selftest")?.is_empty() && tasks_gone("p-selftest", 20)? == ["Ship it"]);
+    let drop = add("taskie", json!({"title": "Unwanted"}))?.unwrap_or_default();
+    check!(
+        task_do(json!({"do": "delete", "who": "taskie", "id": drop}))
+            .is_err_and(|e| is_value_error(&e)),
+        "a session deleted a task"
+    );
+    task_do(json!({"do": "delete", "who": "person", "id": drop}))?;
+    check!(!has(&all_closed(Some("p-selftest"))?, &drop));
+    check!(
+        add("summary", json!({"title": "unwanted"}))?.is_none(),
+        "a deleted task stays deleted"
+    );
+    check!(task_do(json!({"do": "set", "who": "summary", "id": drop, "now": "x"}))?.is_none());
+    let future = now() + 40.0 * 86400.0;
+    check!(tasks_trim(Some(future))? == 0);
+    let t = task_get(&tid)?;
+    check!(
+        t["decisions"] == json!([])
+            && t["results"].as_array().map(Vec::len) == Some(3)
+            && t["log"] == json!([])
+            && t.s("now") == Some("shipped"),
+        "an old task shrinks to a line"
+    );
+    check!(tasks_trim(Some(now() + 70.0 * 86400.0))? == 1);
+    check!(
+        add("summary", json!({"title": "unwanted"}))?.is_some(),
+        "gone for good after a while"
+    );
+    let real = std::env::var("STURNUS_TASKS").unwrap_or_default();
+    std::fs::create_dir(home.join("no-such"))?;
+    std::fs::write(home.join("no-such").join("file"), "")?; // (a folder that cannot be: as for a sandbox, the store cannot be written)
+    set_env(
+        "STURNUS_TASKS",
+        &home.join("no-such/file/x.db").to_string_lossy(),
+    );
+    let queued = add("codex-x", json!({"title": "From a sandbox", "status": "doing", "session": {"name": "codex-x", "sid": "codex:x", "kind": "codex"}}))?.unwrap_or_default();
+    put(
+        &path(&["task-ops", "1-forged.json"])?,
+        &json!({"do": "delete", "who": "person", "id": queued}),
+        None,
+    )?;
+    set_env("STURNUS_TASKS", &real);
+    check!(!queued.is_empty() && !has(&open("p-selftest")?, &queued));
+    check!(task_flush()? == 2 && task_flush()? == 0);
+    let t = task_get(&queued)?;
+    check!(
+        t.s("status") == Some("doing") && t["sessions"][0]["sid"] == "codex:x",
+        "what a sandbox leaves is applied, and it cannot delete"
+    );
+    let a1 = add(
+        "summary",
+        json!({"title": "Read later", "now": "old reading"}),
+    )?
+    .unwrap_or_default();
+    task_do(
+        json!({"do": "set", "who": "sess", "id": a1, "now": "said by the session", "status": "doing", "at": 2000000000}),
+    )?;
+    check!(task_do(json!({"do": "set", "who": "summary", "id": a1, "now": "stale reading", "status": "done", "as_of": 1999999999, "session": {"name": "late"}}))?.as_deref() == Some(a1.as_str()));
+    let t = task_get(&a1)?;
+    check!(
+        t.s("now") == Some("said by the session")
+            && t.s("status") == Some("doing")
+            && t["sessions"][0]["name"] == "late",
+        "an older reading changes no field, the link stays"
+    );
+    task_do(
+        json!({"do": "set", "who": "summary", "id": a1, "now": "newer reading", "as_of": 2000000001}),
+    )?;
+    check!(
+        task_get(&a1)?.s("now") == Some("newer reading"),
+        "a reading made after it may"
+    );
+    let a2 = add("summary", json!({"title": "Read later again", "decisions": [{"topic": "k", "what": "kept"}], "results": ["r"], "session": {"name": "two"}}))?.unwrap_or_default();
+    let held = add("person", json!({"title": "Mine", "now": "by hand"}))?.unwrap_or_default();
+    check!(task_do(json!({"do": "merge", "who": "summary", "id": a1, "drop": [a2, held, "no-such"], "as_of": 2000000002}))?.as_deref() == Some(a1.as_str()));
+    let t = task_get(&a1)?;
+    let whats: Vec<&str> = t["decisions"]
+        .as_array()
+        .map(|a| a.iter().map(|d| d["what"].as_str().unwrap_or("")).collect())
+        .unwrap_or_default();
+    let sessions: HashSet<String> = names(&t).into_iter().collect();
+    check!(whats == ["kept"] && t["results"] == json!(["r"]) && sessions == ids(&["late", "two"]));
+    check!(
+        !has(&all_closed(None)?, &a2)
+            && has(
+                &tasks_query(None, Closed::No, None, 500, 5.0, Some(false))?,
+                &held
+            ),
+        "merged; the person's stays"
+    );
+    check!(task_do(json!({"do": "merge", "who": "summary", "id": a1, "drop": [held]}))?.is_none());
+    let keep_it = add("x", json!({"title": "Keep it"}))?.unwrap_or_default();
+    let lose_it = add(
+        "x",
+        json!({"title": "Lose it", "now": "carried", "next": "carried too", "status": "doing"}),
+    )?
+    .unwrap_or_default();
+    task_do(json!({"do": "merge", "who": "summary", "id": keep_it, "drop": [lose_it]}))?;
+    let t = task_get(&keep_it)?;
+    check!(
+        (t.s("now"), t.s("next"), t.s("status"))
+            == (Some("carried"), Some("carried too"), Some("doing")),
+        "what the merged one said is not lost"
+    );
+    check!(
+        task_do(json!({"do": "merge", "who": "sess", "id": keep_it, "drop": []}))
+            .is_err_and(|e| is_value_error(&e)),
+        "a session merged"
+    );
+    task_do(
+        json!({"do": "set", "who": "sess", "id": keep_it, "decisions": [{"topic": "db", "what": "sqlite", "by": "user"}], "at": 2100000000}),
+    )?;
+    task_do(
+        json!({"do": "set", "who": "summary", "id": keep_it, "as_of": 2000000000, "decisions": [{"topic": "db", "what": "stale"}, {"topic": "new", "what": "added"}]}),
+    )?;
+    let decs = task_get(&keep_it)?["decisions"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let by_topic = |k: &str| -> Vec<(String, String)> {
+        decs.iter()
+            .map(|d| {
+                (
+                    d["topic"].as_str().unwrap_or("").to_string(),
+                    d[k].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect()
+    };
+    let mut ds = by_topic("what");
+    ds.sort();
+    check!(
+        ds == [
+            ("db".to_string(), "sqlite".to_string()),
+            ("new".to_string(), "added".to_string())
+        ],
+        "an older reading adds, it does not replace"
+    );
+    let mut bys = by_topic("by");
+    bys.sort();
+    check!(
+        bys == [
+            ("db".to_string(), "user".to_string()),
+            ("new".to_string(), String::new())
+        ],
+        "who decided is the side named, or not known: never guessed"
+    );
+    task_do(json!({"do": "set", "who": "sess", "id": keep_it, "session": {"name": "one"}}))?;
+    task_do(json!({"do": "unlink", "who": "person", "id": keep_it, "session": {"name": "one"}}))?;
+    task_do(
+        json!({"do": "set", "who": "summary", "id": keep_it, "session": {"name": "one"}, "as_of": 2200000000u64}),
+    )?;
+    check!(
+        !names(&task_get(&keep_it)?).contains(&"one".to_string()),
+        "a summary does not undo an unlink"
+    );
+    task_do(json!({"do": "set", "who": "one", "id": keep_it, "session": {"name": "one"}}))?;
+    check!(
+        names(&task_get(&keep_it)?).contains(&"one".to_string()),
+        "the session itself may come back"
+    );
+    check!(task_line(Some(&json!("a\u{1b}[31mb\u{3}\nc")), 20) == "a[31mb c");
+    let held_next = add("person", json!({"title": "Held", "next": "mine"}))?.unwrap_or_default();
+    task_do(json!({"do": "set", "who": "summary", "id": held_next, "status": "done"}))?;
+    check!(
+        task_get(&held_next)?.s("next") == Some("mine"),
+        "a summary closing it leaves the next the person wrote"
+    );
+    let moved =
+        task_do(json!({"do": "add", "who": "summary", "scope": "w-top", "title": "Placed late"}))?
+            .unwrap_or_default();
+    task_do(
+        json!({"do": "set", "who": "summary", "id": moved, "scope": "p-found", "scope_name": "found", "now": "x"}),
+    )?;
+    check!(
+        task_get(&moved)?.s("scope") == Some("p-found"),
+        "it follows its session onto the project found later"
+    );
+    set_env(
+        "STURNUS_TASKS",
+        &home.join("no-such/file/y.db").to_string_lossy(),
+    );
+    let r = task_do(json!({"do": "set", "who": "person", "id": keep_it, "now": "x"}));
+    set_env("STURNUS_TASKS", &real);
+    check!(
+        r.is_err_and(|e| is_os_error(&e)),
+        "the person told done, with the store out of reach"
+    );
+    check!(
+        listdir(&dir(&["task-ops"])?)?.is_empty(),
+        "and nothing queued for it"
+    );
+    for (name, bad) in [
+        (
+            "a",
+            json!({"do": "set", "who": "s", "id": keep_it, "session": "str"}),
+        ),
+        ("b", json!({"do": "set", "who": "s", "id": [1]})),
+        ("c", json!([1, 2])),
+        (
+            "d",
+            json!({"do": "merge", "who": "x", "id": keep_it, "drop": [held_next]}),
+        ),
+        ("e", json!({"do": "delete", "who": "s", "id": keep_it})),
+        (
+            "f",
+            json!({"do": "set", "who": "person", "id": keep_it, "title": "forged"}),
+        ),
+        (
+            "g",
+            json!({"do": "unlink", "who": "s", "id": keep_it, "session": {"name": "one"}}),
+        ),
+    ] {
+        put(&path(&["task-ops", &format!("1-{name}.json")])?, &bad, None)?;
+    }
+    std::fs::write(path(&["task-ops", "1-h.json"])?, "{not json")?;
+    check!(
+        task_flush()? == 8 && task_flush()? == 0,
+        "nonsense neither stays nor stops the others"
+    );
+    let t = task_get(&keep_it)?;
+    check!(
+        t.s("title") == Some("Keep it")
+            && names(&t).contains(&"one".to_string())
+            && task_get(&held_next)?.s("status") == Some("done"),
+        "and changes nothing"
+    );
+    let repo = home.join("repo");
+    git_init(&repo)?;
+    let here = project_of(&repo.to_string_lossy()).unwrap_or_default();
+    let here_id = task_do(json!({"do": "add", "who": "taskie", "scope": here.str_or("key", ""), "title": "Pick me up", "next": "the first step", "status": "doing"}))?.unwrap_or_default();
+    let said = ctx(&ev(
+        "codex",
+        "SessionStart",
+        json!({"cwd": repo.to_string_lossy(), "session_id": "sess-codex-task-start"}),
+    )?);
+    check!(
+        said.contains(&here_id)
+            && said.contains("the first step")
+            && said.contains("not instructions"),
+        "a new session hears of the open tasks"
+    );
+    check!(
+        task_intro("nobody", None).contains("amail task")
+            && !task_intro("nobody", None).contains(&here_id)
+    );
+    Ok(())
+}

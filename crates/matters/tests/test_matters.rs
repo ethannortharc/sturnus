@@ -1,0 +1,5381 @@
+//! What the work is organised by (matters.py): which repository a path is in, where each word of the person went and
+//! why, the matters and how they stand, a matter's way by stage, and the threads that can be pulled from each.
+//!
+//!     cargo test -p sturnus-matters --test test_matters
+//!
+//! Everything runs on a temporary folder: a record of its own, and small git repositories made here.
+//! (Ported from tests/test_matters.py, class for class and test for test, with their names and comments. The module's
+//! settings the Python's tests change (TEMP, WALK_REST) are the process's here, so the tests run one at a time, as the
+//! Python's do; HOME and git's own settings are pointed into a temporary folder for the whole run.)
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::process::Command;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, Once};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sturnus_base::py::{eq, mktime};
+use sturnus_matters::{
+    IDEA_MAX, Matters, NOTE_MAX, Remembered, Roots, Rows, TooLong, set_temp, set_walk_rest,
+};
+use sturnus_store::Book;
+
+// ---------- the harness ----------
+
+static SERIAL: Mutex<()> = Mutex::new(());
+static ENV: Once = Once::new();
+static N: AtomicUsize = AtomicUsize::new(0);
+/// (git's dates for what the test commits next: the Python's T_DATE)
+static T_DATE: Mutex<Option<String>> = Mutex::new(None);
+/// (the folder everything of this run is in: the Python's TMP)
+static TMP: LazyLock<tempfile::TempDir> = LazyLock::new(|| {
+    tempfile::Builder::new()
+        .prefix("sturnus-matters-")
+        .tempdir()
+        .expect("a temporary folder")
+});
+const TEMP: &[&str] = &[
+    "/tmp/",
+    "/private/tmp/",
+    "/private/var/",
+    "/var/folders/",
+    "/var/tmp/",
+];
+
+fn tmp() -> String {
+    std::fs::canonicalize(TMP.path())
+        .unwrap()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// One test at a time, with the tests' own folder not counted as a temporary one (the Python's Temp) and no rest
+/// between goings-through (WALK_REST = 0).
+fn serial() -> MutexGuard<'static, ()> {
+    let g = SERIAL
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ENV.call_once(|| {
+        let home = format!("{}/home", tmp());
+        std::fs::create_dir_all(&home).unwrap();
+        // SAFETY: done once, while every other test waits on SERIAL and nothing else of the process reads the
+        // environment.
+        unsafe {
+            std::env::set_var("HOME", &home);
+            std::env::set_var("GIT_CONFIG_GLOBAL", "/dev/null");
+            std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        }
+    });
+    temp_on();
+    set_walk_rest(0.0);
+    *T_DATE.lock().unwrap() = None;
+    g
+}
+
+fn temp_on() {
+    set_temp(&["/nowhere-tmp/"]);
+}
+
+fn temp_off() {
+    set_temp(TEMP);
+}
+
+fn t_date(d: Option<String>) {
+    *T_DATE.lock().unwrap() = d;
+}
+
+fn now() -> f64 {
+    sturnus_base::now()
+}
+
+fn git(cwd: &str, args: &[&str]) -> String {
+    let mut c = Command::new("git");
+    c.args([
+        "-C",
+        cwd,
+        "-c",
+        "user.name=T",
+        "-c",
+        "user.email=t@example.com",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "tag.gpgsign=false",
+    ]);
+    c.args(args);
+    if let Some(d) = T_DATE.lock().unwrap().clone() {
+        c.env("GIT_COMMITTER_DATE", &d).env("GIT_AUTHOR_DATE", &d);
+    }
+    let out = c.output().unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+fn git_init(path: &str) {
+    assert!(
+        Command::new("git")
+            .args(["init", "-q", "-b", "main", path])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn repo(path: &str, commits: usize) -> String {
+    std::fs::create_dir_all(path).unwrap();
+    git_init(path);
+    for i in 0..commits {
+        std::fs::write(format!("{path}/f{i}.txt"), i.to_string()).unwrap();
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "-q", "-m", &format!("change {i}")]);
+    }
+    path.to_string()
+}
+
+fn write(path: &str, text: &str) {
+    std::fs::create_dir_all(Path::new(path).parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn read(path: &str) -> String {
+    std::fs::read_to_string(path).unwrap()
+}
+
+fn exists(path: &str) -> bool {
+    Path::new(path).exists()
+}
+
+unsafe extern "C" {
+    fn tzset();
+}
+
+fn mkfifo(path: &str) {
+    let c = std::ffi::CString::new(path).unwrap();
+    // SAFETY: mkfifo only reads the path given.
+    assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+}
+
+/// `assertEqual` as Python has equality: 215 and 215.0 are equal.
+#[track_caller]
+fn same(a: Value, b: Value) {
+    assert!(eq(&a, &b), "\n  left: {a}\n right: {b}");
+}
+
+/// `[(x[f1], x[f2], …) for x in xs]`
+fn pick(xs: &Value, fields: &[&str]) -> Value {
+    Value::Array(
+        xs.as_array()
+            .unwrap()
+            .iter()
+            .map(|x| {
+                if fields.len() == 1 {
+                    x[fields[0]].clone()
+                } else {
+                    Value::Array(fields.iter().map(|f| x[*f].clone()).collect())
+                }
+            })
+            .collect(),
+    )
+}
+
+fn texts(xs: &[Value], field: &str) -> Vec<String> {
+    xs.iter()
+        .map(|x| x[field].as_str().unwrap_or("").to_string())
+        .collect()
+}
+
+/// A home folder of its own with a workspace of two repositories, a record, and the matters over it. The module's
+/// notion of a temporary folder is set aside for it: the tests themselves live in one.
+struct Home {
+    home: String,
+    ws: String,
+    repos: Vec<(String, String)>,
+    book: Arc<Book>,
+    space: String,
+    roots: Arc<Roots>,
+    m: Matters,
+}
+
+impl Home {
+    fn new(repos: &[&str]) -> Home {
+        let n = N.fetch_add(1, Ordering::SeqCst) + 1;
+        let home = format!("{}/h{n}", tmp());
+        let ws = format!("{home}/Projects/garden/workspace");
+        std::fs::create_dir_all(&ws).unwrap();
+        let repos: Vec<(String, String)> = repos
+            .iter()
+            .map(|r| (r.to_string(), repo(&format!("{ws}/{r}"), 1)))
+            .collect();
+        let book = Arc::new(Book::new(Some(Path::new(&format!("{home}/sessions.db")))).unwrap());
+        let space = book
+            .space_add("garden", &[ws.as_str()], None, "", None)
+            .unwrap();
+        let roots = Arc::new(Roots::new(Some(&home), &[]));
+        let m = Matters::new(book.clone(), Some(roots.clone()), None, None).unwrap();
+        Home {
+            home,
+            ws,
+            repos,
+            book,
+            space,
+            roots,
+            m,
+        }
+    }
+
+    fn two() -> Home {
+        Home::new(&["app", "lib"])
+    }
+
+    fn repo(&self, name: &str) -> String {
+        self.repos
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap()
+            .1
+            .clone()
+    }
+
+    fn session(&self, title: &str, folder: Option<&str>, at: f64) -> String {
+        self.book
+            .add(
+                title,
+                folder.unwrap_or(&self.ws),
+                "claude",
+                None,
+                "",
+                Some(at),
+            )
+            .unwrap()
+    }
+
+    fn say(&self, kid: &str, who: &str, text: &str, at: Value) {
+        self.book
+            .say(
+                kid,
+                1,
+                &format!("{}/{kid}.jsonl", self.home),
+                0,
+                &[json!({"who": who, "text": text, "at": at})],
+                0,
+                false,
+            )
+            .unwrap();
+    }
+
+    fn went(&self, kid: &str) -> Vec<(String, String)> {
+        self.book
+            .read(|c| {
+                let mut names: HashMap<String, String> = HashMap::new();
+                for r in sturnus_store::py::dicts(c, "SELECT * FROM matters", [])? {
+                    let t = r["title"].as_str().unwrap_or("");
+                    names.insert(
+                        r["id"].as_str().unwrap().into(),
+                        if t.is_empty() {
+                            r["kind"].as_str().unwrap().into()
+                        } else {
+                            t.into()
+                        },
+                    );
+                }
+                Ok(sturnus_store::py::dicts(
+                    c,
+                    "SELECT matter, how FROM went WHERE kept = ? ORDER BY seg, n",
+                    [kid],
+                )?
+                .iter()
+                .map(|r| {
+                    let m = r["matter"].as_str().unwrap().to_string();
+                    (
+                        names.get(&m).cloned().unwrap_or(m),
+                        r["how"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect())
+            })
+            .unwrap()
+    }
+
+    fn mid(&self, name: &str) -> String {
+        Matters::mid("repo", &self.repo(name))
+    }
+
+    fn index(&self) -> usize {
+        self.m.index(false, None, false, false).unwrap()
+    }
+
+    fn force(&self) -> usize {
+        self.m.index(true, None, false, false).unwrap()
+    }
+
+    fn rows(&self) -> Rows {
+        self.m.rows().unwrap()
+    }
+
+    fn desk(&self, live: Value, tasks: &[Value], now: f64) -> Value {
+        self.m.desk(&live, tasks, Some(now)).unwrap()
+    }
+
+    fn view(&self, mid: &str, live: Value, tasks: &[Value], now: Option<f64>) -> Option<Value> {
+        self.m.view(mid, &live, tasks, now, false).unwrap()
+    }
+
+    fn words(&self, since: f64, matter: Option<&str>) -> Vec<Value> {
+        self.m.words(since, None, matter, 200, None, None).unwrap()
+    }
+}
+
+fn went(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+fn set(s: &[&str]) -> HashSet<String> {
+    s.iter().map(|x| x.to_string()).collect()
+}
+
+/// Something that, called from another thread, waits there until let go (the Python's threading.Event, both ways).
+struct Gate(Mutex<bool>, Condvar);
+
+impl Gate {
+    fn new() -> Arc<Gate> {
+        Arc::new(Gate(Mutex::new(false), Condvar::new()))
+    }
+
+    fn set(&self) {
+        *self.0.lock().unwrap() = true;
+        self.1.notify_all();
+    }
+
+    fn wait(&self, secs: f64) -> bool {
+        let g = self.0.lock().unwrap();
+        *self
+            .1
+            .wait_timeout_while(g, Duration::from_secs_f64(secs), |done| !*done)
+            .unwrap()
+            .0
+    }
+}
+
+// ---------- Where ----------
+
+#[test]
+fn where_a_path_leads_to_the_repository_it_is_in() {
+    let _s = serial();
+    let h = Home::two();
+    let (r, app, lib) = (&h.roots, h.repo("app"), h.repo("lib"));
+    assert_eq!(r.of(&format!("{app}/src/deep/file.py")), Some(app.clone())); // (a file that is not there: the walk goes up from it)
+    assert_eq!(r.of(&app), Some(app.clone()));
+    assert_eq!(r.of(&format!("{}/notes.txt", h.ws)), None); // (the workspace's own folder is no repository)
+    assert_eq!(
+        r.in_text(&format!("Bash(cd {app} && ls; cat {lib}/a.py)"), ""),
+        vec![app.clone(), lib]
+    );
+    assert_eq!(
+        r.in_text("Read(~/Projects/garden/workspace/app/x.py)", ""),
+        vec![app]
+    );
+}
+
+#[test]
+fn where_a_worktree_leads_to_the_checkout_it_belongs_to() {
+    let _s = serial();
+    let h = Home::two();
+    let app = h.repo("app");
+    git(
+        &app,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &format!("{app}/.claude/worktrees/topic"),
+            "-b",
+            "topic",
+        ],
+    );
+    assert_eq!(
+        h.roots.of(&format!("{app}/.claude/worktrees/topic/f0.txt")),
+        Some(app.clone())
+    );
+    assert_eq!(
+        h.roots.of(&format!("{app}/.claude/worktrees/gone/f0.txt")),
+        Some(app)
+    ); // (one removed since: still inside the checkout)
+}
+
+#[test]
+fn where_a_git_file_that_names_no_checkout_is_not_believed_and_nothing_is_waited_for() {
+    let _s = serial();
+    let h = Home::two();
+    let odd = format!("{}/odd", h.ws);
+    std::fs::create_dir_all(&odd).unwrap();
+    mkfifo(&format!("{}/pipe", h.home));
+    write(
+        &format!("{odd}/.git"),
+        &format!("gitdir: {}/pipe/.git/worktrees/x\n", h.home),
+    ); // (it names a pipe: opening that would wait for ever)
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (roots, o, pipe) = (h.roots.clone(), odd.clone(), format!("{}/pipe", h.home));
+    std::thread::spawn(move || {
+        let _ = tx.send((roots.of(&format!("{o}/a.py")), Roots::r#true(&pipe)));
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        (Some(odd.clone()), format!("{}/pipe", h.home))
+    );
+    write(
+        &format!("{odd}/.git"),
+        &format!("gitdir: {}/src/.git\n", h.repo("lib")),
+    ); // (it names a folder that is no checkout)
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{odd}/a.py")),
+        Some(odd)
+    );
+}
+
+#[test]
+fn where_a_git_file_left_behind_or_copied_claims_no_other_repository() {
+    let _s = serial();
+    let h = Home::two();
+    let lib = h.repo("lib");
+    git(
+        &lib,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &format!("{}/lib-topic", h.ws),
+            "-b",
+            "topic",
+        ],
+    );
+    assert_eq!(
+        h.roots.of(&format!("{}/lib-topic/a.py", h.ws)),
+        Some(lib.clone())
+    ); // (a worktree as git made it)
+    let copy = format!("{}/copy", h.ws);
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::copy(format!("{}/lib-topic/.git", h.ws), format!("{copy}/.git")).unwrap(); // (the same file in another folder: the worktree's own record names the first)
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{copy}/a.py")),
+        Some(copy)
+    );
+    std::fs::remove_dir_all(format!("{lib}/.git/worktrees/lib-topic")).unwrap(); // (the worktree's record is gone: its file names nothing any more)
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{}/lib-topic/a.py", h.ws)),
+        Some(format!("{}/lib-topic", h.ws))
+    );
+}
+
+#[test]
+fn where_a_repository_inside_another_s_tree_is_the_outer_one_s() {
+    let _s = serial();
+    let h = Home::two();
+    let inner = repo(&format!("{}/data/jobs/j1/product", h.repo("app")), 1);
+    assert_eq!(
+        h.roots.of(&format!("{inner}/src/main.rs")),
+        Some(h.repo("app"))
+    );
+}
+
+#[test]
+fn where_a_workspace_that_is_a_repository_itself_does_not_take_its_projects() {
+    let _s = serial();
+    let h = Home::two();
+    git_init(&h.ws);
+    let r = Roots::new(Some(&h.home), std::slice::from_ref(&h.ws));
+    assert_eq!(r.of(&format!("{}/x", h.repo("app"))), Some(h.repo("app")));
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{}/x", h.repo("app"))),
+        Some(h.ws.clone())
+    ); // (no workspace there: the outer repository)
+}
+
+#[test]
+fn where_what_is_no_project_of_the_person() {
+    let _s = serial();
+    let h = Home::two();
+    let r = &h.roots;
+    let hidden = repo(&format!("{}/.local/share/tool/src", h.home), 1);
+    assert_eq!(r.of(&format!("{hidden}/x.py")), None); // (under a dot folder of the home: an agent's own, an installed copy)
+    git_init(&h.home);
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{}/notes.txt", h.home)),
+        None
+    ); // (the home folder itself)
+    let out = repo(
+        &format!("{}/outside{}/proj", tmp(), N.load(Ordering::SeqCst)),
+        1,
+    );
+    assert_eq!(r.of(&format!("{out}/x")), None); // (outside the home folder, in no workspace)
+    let up = sturnus_matters::py::dirname(&out);
+    assert_eq!(
+        Roots::new(Some(&h.home), &[up]).of(&format!("{out}/x")),
+        Some(out)
+    ); // (… unless a workspace is there)
+    temp_off();
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{}/x", h.repo("app"))),
+        None
+    ); // (a temporary folder, as the tests' own is)
+    temp_on();
+}
+
+// ---------- Went ----------
+
+#[test]
+fn went_a_word_goes_where_its_turn_worked() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("one long session", None, 1000.0);
+    h.say(&k, "user", "think about it first", json!(10)); // (no step yet: the first repository the session goes on to)
+    h.say(&k, "assistant", "thinking", json!(11));
+    h.say(&k, "user", "now change the parser", json!(20));
+    h.say(&k, "tool", &format!("Read({app}/parser.py)"), json!(21));
+    h.say(
+        &k,
+        "tool",
+        &format!("Bash(cd {app} && make test)"),
+        json!(22),
+    );
+    h.say(&k, "tool", &format!("Read({lib}/util.py)"), json!(23));
+    h.say(&k, "assistant", "done", json!(24));
+    h.say(&k, "user", "and what did that change", json!(30)); // (no step: it follows the word before it)
+    h.say(&k, "assistant", "this", json!(31));
+    h.say(&k, "user", "fix the helper too", json!(40));
+    h.say(&k, "tool", &format!("Edit({lib}/util.py)"), json!(41));
+    assert_eq!(h.index(), 1);
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("app", "lead"),
+            ("app", "steps"),
+            ("app", "carry"),
+            ("lib", "steps")
+        ])
+    );
+    let why = h
+        .book
+        .read(|c| {
+            Ok(
+                sturnus_store::py::one(c, "SELECT why FROM went WHERE kept = ? AND n = 3", [&k])?
+                    .unwrap(),
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(why["why"].as_str().unwrap()).unwrap(),
+        json!({"app": 2, "lib": 1})
+    );
+    assert_eq!(h.index(), 0); // (nothing new said: nothing gone through again)
+}
+
+#[test]
+fn went_a_session_opened_in_a_repository_and_one_that_touches_none() {
+    let _s = serial();
+    let h = Home::two();
+    let a = h.session("in the app", Some(&h.repo("app")), 1000.0);
+    h.say(&a, "user", "what is this project", json!(10));
+    let b = h.session("a purchase compared", Some(&h.home), 1000.0);
+    h.say(&b, "user", "which projector is better", json!(20));
+    h.say(&b, "tool", "WebSearch()", json!(21));
+    h.index();
+    assert_eq!(h.went(&a), went(&[("app", "home")]));
+    assert_eq!(h.went(&b), went(&[("talk", "talk")]));
+    let g = h.m.gather(None, false).unwrap();
+    let talk = g.rows.values().find(|m| m["kind"] == "talk").unwrap();
+    // (named after its session, as long as nobody names it)
+    assert_eq!(
+        (&talk["title"], &talk["key"], &g.of[&b]),
+        (&json!("a purchase compared"), &json!(b), &talk["id"])
+    );
+}
+
+#[test]
+fn went_the_person_s_own_placing_stands_and_what_followed_follows() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("", None, 1000.0);
+    h.say(&k, "user", "look at the app", json!(10));
+    h.say(&k, "tool", &format!("Read({app}/a.py)"), json!(11));
+    h.say(&k, "user", "this is really about the library", json!(20));
+    h.say(&k, "user", "go on", json!(30));
+    h.say(&k, "user", "back to the app", json!(40));
+    h.say(&k, "tool", &format!("Read({app}/b.py)"), json!(41));
+    h.index();
+    h.say(&k, "user", "x", json!(5)); // (lib needs to be a matter before a word can be put there)
+    h.say(&k, "tool", &format!("Read({lib}/c.py)"), json!(6));
+    h.force();
+    assert!(h.m.r#move(&k, 1, 3, &h.mid("lib")).unwrap());
+    assert_eq!(
+        h.went(&k)[..4],
+        went(&[
+            ("app", "steps"),
+            ("lib", "said"),
+            ("lib", "carry"),
+            ("app", "steps")
+        ])
+    );
+    h.say(&k, "tool", &format!("Read({app}/d.py)"), json!(42));
+    h.force();
+    assert_eq!(h.went(&k)[1], ("lib".into(), "said".into())); // (gone through again: still where they put it)
+    assert!(h.m.r#move(&k, 1, 3, "").unwrap()); // (taken back: what counting says)
+    assert_eq!(h.went(&k)[1], ("app".into(), "carry".into()));
+    assert!(!h.m.r#move(&k, 1, 2, &h.mid("lib")).unwrap()); // (a step is no word of theirs)
+    assert!(!h.m.r#move(&k, 1, 3, "m-none").unwrap());
+}
+
+#[test]
+fn went_a_placing_taken_back_while_the_words_are_gone_through_is_not_written_back() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("", None, 1000.0);
+    for (who, text, at) in [
+        ("user", "the library first".to_string(), 5),
+        ("tool", format!("Read({lib}/c.py)"), 6),
+        ("user", "look at the app".to_string(), 10),
+        ("tool", format!("Read({app}/a.py)"), 11),
+        ("user", "this is really about the library".to_string(), 20),
+        ("user", "go on".to_string(), 30),
+    ] {
+        h.say(&k, who, &text, json!(at));
+    }
+    h.index();
+    assert!(h.m.r#move(&k, 1, 5, &h.mid("lib")).unwrap());
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("lib", "steps"),
+            ("app", "steps"),
+            ("lib", "said"),
+            ("lib", "carry")
+        ])
+    );
+    let (started, go, once) = (Gate::new(), Gate::new(), Arc::new(AtomicBool::new(false)));
+    {
+        // (a going-through that has read the placing, and is then held up)
+        let (started, go, once) = (started.clone(), go.clone(), once.clone());
+        *h.m.trace_hook.lock().unwrap() = Some(Arc::new(move || {
+            if !once.swap(true, Ordering::SeqCst) {
+                started.set();
+                go.wait(5.0);
+            }
+        }));
+    }
+    std::thread::scope(|s| {
+        let t1 = s.spawn(|| h.m.index(true, None, false, false).unwrap());
+        assert!(started.wait(5.0));
+        let t2 = s.spawn(|| h.m.r#move(&k, 1, 5, "").unwrap()); // (the person takes it back meanwhile)
+        std::thread::sleep(Duration::from_millis(200));
+        go.set();
+        t1.join().unwrap();
+        t2.join().unwrap();
+    });
+    *h.m.trace_hook.lock().unwrap() = None;
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("lib", "steps"),
+            ("app", "steps"),
+            ("app", "carry"),
+            ("app", "carry")
+        ])
+    );
+    h.index();
+    assert_eq!(h.went(&k)[2..], went(&[("app", "carry"), ("app", "carry")]));
+}
+
+#[test]
+fn went_nothing_of_the_record_is_held_while_the_paths_are_worked_out() {
+    let _s = serial();
+    let h = Home::two();
+    let k = h.session("", None, 1000.0);
+    h.say(
+        &k,
+        "user",
+        &format!("look at {}/a.py", h.repo("app")),
+        json!(10),
+    );
+    h.say(
+        &k,
+        "tool",
+        &format!("Read({}/a.py)", h.repo("app")),
+        json!(11),
+    );
+    let wrote: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    {
+        // (the deck writes to the same file meanwhile: it must not have to wait)
+        let (wrote, path) = (wrote.clone(), h.book.path.clone());
+        *h.m.trace_hook.lock().unwrap() = Some(Arc::new(move || {
+            let mut w = wrote.lock().unwrap();
+            if w.is_empty() {
+                let c = rusqlite::Connection::open(&path).unwrap();
+                c.busy_timeout(Duration::from_millis(300)).unwrap();
+                w.push(match c.execute_batch("BEGIN IMMEDIATE; INSERT INTO meta (key, value) VALUES ('probe', '1'); COMMIT") {
+                    Ok(()) => "True".into(),
+                    Err(e) => e.to_string(),
+                });
+            }
+        }));
+    }
+    h.index();
+    *h.m.trace_hook.lock().unwrap() = None;
+    assert_eq!(*wrote.lock().unwrap(), vec!["True".to_string()]);
+    assert_eq!(h.went(&k), went(&[("app", "steps")]));
+}
+
+#[test]
+fn went_a_placing_stays_with_its_word_when_the_conversation_is_read_again_from_further_back() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let other = h.session("the library", None, 1000.0);
+    h.say(&other, "user", "tidy", json!(1));
+    h.say(&other, "tool", &format!("Read({lib}/c.py)"), json!(2));
+    let k = h.session("", None, 1000.0);
+    let tail = vec![
+        json!({"who": "user", "text": "tidy the parser", "at": 30}),
+        json!({"who": "tool", "text": format!("Read({app}/p.py)"), "at": 31}),
+        json!({"who": "user", "text": "this one is for the library", "at": 40}),
+        json!({"who": "user", "text": "go on", "at": 50}),
+    ];
+    let path = format!("{}/{k}.jsonl", h.home);
+    h.book.say(&k, 1, &path, 0, &tail, 0, false).unwrap(); // (a long conversation: only its end was copied at first)
+    h.index();
+    assert!(h.m.r#move(&k, 1, 3, &h.mid("lib")).unwrap());
+    assert_eq!(
+        h.went(&k),
+        went(&[("app", "steps"), ("lib", "said"), ("lib", "carry")])
+    );
+    let head = [
+        json!({"who": "user", "text": "first of all", "at": 10}),
+        json!({"who": "assistant", "text": "yes", "at": 11}),
+        json!({"who": "user", "text": "and then", "at": 20}),
+    ];
+    let whole: Vec<Value> = head.iter().chain(&tail).cloned().collect();
+    h.book.say(&k, 1, &path, 0, &whole, 0, true).unwrap(); // (read again from its start: every number in it moves)
+    h.index();
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("app", "lead"),
+            ("app", "carry"),
+            ("app", "steps"),
+            ("lib", "said"),
+            ("lib", "carry")
+        ])
+    );
+    let w = h.words(0.0, Some(&h.mid("lib")));
+    assert_eq!(
+        texts(
+            &w.into_iter()
+                .filter(|w| w["how"] == "said")
+                .collect::<Vec<_>>(),
+            "text"
+        ),
+        vec!["this one is for the library"]
+    );
+    let cut: Vec<Value> = head.iter().chain(&tail[..2]).cloned().collect();
+    h.book.say(&k, 1, &path, 0, &cut, 0, true).unwrap(); // (and when the word itself is gone, its placing goes with it)
+    h.index();
+    assert_eq!(
+        h.went(&k),
+        went(&[("app", "lead"), ("app", "carry"), ("app", "steps")])
+    );
+}
+
+#[test]
+fn went_before_words_are_sent_everything_said_is_gone_through() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("", None, 1000.0);
+    h.say(&k, "user", "the app first", json!(10));
+    h.say(&k, "tool", &format!("Read({app}/a.py)"), json!(11));
+    h.index();
+    set_walk_rest(1e6); // (a session just gone through rests a while)
+    h.say(&k, "user", "now the library", json!(20));
+    h.say(&k, "tool", &format!("Edit({lib}/c.py)"), json!(21));
+    assert_eq!(h.m.gather(None, false).unwrap().of[&k], json!(h.mid("app"))); // (a look does not hurry it: the session still counts for the app)
+    assert_eq!(
+        h.m.gather(None, true).unwrap().of[&k],
+        json!(Matters::mid("repo", &lib))
+    ); // (words about to be sent do)
+    set_walk_rest(0.0);
+}
+
+#[test]
+fn went_steps_that_name_files_from_where_the_session_works() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("in the app", Some(&app), 1000.0);
+    h.say(&k, "user", "change two files", json!(10));
+    h.say(&k, "tool", "Edit(src/a.py)", json!(11));
+    h.say(
+        &k,
+        "tool",
+        "apply_patch(*** Begin Patch\n*** Update File: src/b.py\n@@)",
+        json!(12),
+    );
+    h.say(&k, "tool", &format!("Read({lib}/x.py)"), json!(13));
+    h.say(&k, "tool", "Bash(make test)", json!(14)); // (a command names no file)
+    h.index();
+    assert_eq!(h.went(&k), went(&[("app", "steps")]));
+    let why = h
+        .book
+        .read(|c| {
+            Ok(sturnus_store::py::one(c, "SELECT why FROM went WHERE kept = ?", [&k])?.unwrap())
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(why["why"].as_str().unwrap()).unwrap(),
+        json!({"app": 2, "lib": 1})
+    );
+}
+
+#[test]
+fn went_a_word_with_no_time_of_its_own_takes_that_of_the_word_before() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, now) = (h.repo("app"), now());
+    let k = h.session("a cursor session", Some(&app), 1000.0);
+    h.say(&k, "user", "with a time", json!(now - 100.0));
+    h.say(&k, "user", "with none", Value::Null);
+    h.say(&k, "user", "same second, first", json!(now - 50.0));
+    h.say(&k, "user", "same second, second", json!(now - 50.0));
+    h.index();
+    assert_eq!(
+        texts(&h.words(now - 200.0, None), "text"),
+        vec![
+            "same second, second",
+            "same second, first",
+            "with none",
+            "with a time"
+        ]
+    );
+    assert_eq!(
+        h.m.gather(None, false).unwrap().tally[&h.mid("app")]["last"],
+        json!("same second, second")
+    );
+}
+
+#[test]
+fn went_a_trial_in_a_worktree_of_a_real_repository_works_on_no_matter() {
+    let _s = serial();
+    let h = Home::two();
+    let app = h.repo("app");
+    let k = h.session("the app", Some(&app), 1000.0);
+    h.say(&k, "user", "real work", json!(10));
+    git(
+        &app,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &format!("{}/scratch/wt", h.home),
+            "-b",
+            "trial",
+        ],
+    );
+    set_temp(&[&format!("{}/scratch/", h.home)]);
+    let t = h.session("a trial", Some(&format!("{}/scratch/wt", h.home)), 1000.0);
+    h.say(&t, "user", "reply with one word", json!(20));
+    let quiet = h.session(
+        "a trial with nothing said",
+        Some(&format!("{}/scratch/wt", h.home)),
+        1000.0,
+    );
+    h.index();
+    assert_eq!(h.went(&t), went(&[("", "none")]));
+    let g = h.m.gather(None, false).unwrap();
+    assert_eq!(
+        (
+            g.of.get(&k).cloned(),
+            g.of.contains_key(&t),
+            g.of.contains_key(&quiet)
+        ),
+        (Some(json!(h.mid("app"))), false, false)
+    );
+    // (so words for the app can never reach a trial)
+    assert_eq!(
+        texts(
+            h.view(&h.mid("app"), json!({}), &[], None).unwrap()["sessions"]
+                .as_array()
+                .unwrap(),
+            "title"
+        ),
+        vec!["the app"]
+    );
+    temp_on();
+}
+
+#[test]
+fn went_a_trial_s_words_lead_nowhere_and_a_dropped_session_leaves_nothing() {
+    let _s = serial();
+    let h = Home::two();
+    temp_off();
+    let k = h.session("a trial", Some(&h.ws), 1000.0); // (the tests' own folder is a temporary one again)
+    h.say(&k, "user", "reply with one word", json!(10));
+    h.index();
+    assert_eq!(h.went(&k), went(&[("", "none")]));
+    assert!(h.m.gather(None, false).unwrap().of.is_empty());
+    temp_on();
+    h.book.set(&k, &json!({"archived": now()})).unwrap();
+    Book::drop(&h.book, &k).unwrap();
+    h.index();
+    assert_eq!(h.went(&k), Vec::<(String, String)>::new());
+}
+
+// ---------- Desk ----------
+
+struct Desk {
+    h: Home,
+    now: f64,
+    a: String,
+    b: String,
+}
+
+impl Desk {
+    fn new() -> Desk {
+        let h = Home::two();
+        let now = now();
+        let a = h.session("the app, at work", None, now - 3000.0);
+        h.say(&a, "user", "ship the parser", json!(now - 600.0));
+        h.say(
+            &a,
+            "tool",
+            &format!("Edit({}/parser.py)", h.repo("app")),
+            json!(now - 590.0),
+        );
+        h.say(&a, "assistant", "shipped", json!(now - 580.0));
+        h.say(&a, "user", "and the docs", json!(now - 300.0));
+        let b = h.session("the library", None, now - 9.0 * 86400.0);
+        h.say(&b, "user", "tidy the library", json!(now - 9.0 * 86400.0));
+        h.say(
+            &b,
+            "tool",
+            &format!("Edit({}/util.py)", h.repo("lib")),
+            json!(now - 9.0 * 86400.0 + 5.0),
+        );
+        h.say(&b, "assistant", "tidied", json!(now - 9.0 * 86400.0 + 9.0));
+        Desk { h, now, a, b }
+    }
+
+    fn cards(&self, live: Value, tasks: &[Value]) -> Vec<Value> {
+        self.h.desk(live, tasks, self.now)["cards"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn titles(&self) -> Vec<String> {
+        texts(&self.cards(json!({}), &[]), "title")
+    }
+}
+
+fn by_title(cards: &[Value]) -> HashMap<String, Value> {
+    cards
+        .iter()
+        .map(|c| (c["title"].as_str().unwrap().to_string(), c.clone()))
+        .collect()
+}
+
+#[test]
+fn desk_every_matter_at_its_place_with_how_it_stands() {
+    let _s = serial();
+    let d = Desk::new();
+    let (h, now) = (&d.h, d.now);
+    let live = json!({d.a.clone(): {"st": "working", "line": "writing the docs", "at": now - 5.0}, d.b.clone(): {"st": "stopped", "at": now - 9.0 * 86400.0}});
+    let cards = d.cards(live, &[]);
+    let c = by_title(&cards);
+    assert_eq!(texts(&cards, "title"), vec!["lib", "app"]); // (in the order they began; it does not change with what moves)
+    same(
+        pick(
+            &json!([c["app"]]),
+            &["st", "active", "text", "words", "space"],
+        )[0]
+        .clone(),
+        json!(["go", true, "writing the docs", 2, h.space]),
+    );
+    same(
+        pick(&json!([c["lib"]]), &["st", "active"])[0].clone(),
+        json!(["idle", false]),
+    ); // (nothing for more than a week: folded away)
+    for (st, want) in [("prompt", "you"), ("unseen", "done"), ("idle", "idle")] {
+        assert_eq!(
+            by_title(&d.cards(json!({d.a.clone(): {"st": st, "at": now}}), &[]))["app"]["st"],
+            json!(want)
+        );
+    }
+    let desk = h.desk(
+        json!({d.b.clone(): {"st": "prompt", "ask": "Bash: rm -rf build", "at": now}, d.a.clone(): {"st": "unseen", "replied": now - 60.0, "line": "docs done"}}),
+        &[],
+        now,
+    );
+    same(
+        pick(&desk["asks"], &["title", "ask", "matter"]),
+        json!([["the library", "Bash: rm -rf build", h.mid("lib")]]),
+    );
+    same(
+        pick(&desk["fresh"], &["title", "line"]),
+        json!([["the app, at work", "docs done"]]),
+    );
+    assert!((desk["spoke"].as_f64().unwrap() - (now - 300.0)).abs() <= 1.0);
+}
+
+#[test]
+fn desk_today_s_words_each_with_what_became_of_it() {
+    let _s = serial();
+    let d = Desk::new();
+    let (h, now) = (&d.h, d.now);
+    let desk = h.desk(json!({d.a.clone(): {"st": "working", "at": now}}), &[], now);
+    same(
+        pick(&desk["today"], &["text", "st", "how", "steps"]),
+        json!([
+            ["and the docs", "go", "carry", 0],
+            ["ship the parser", "done", "steps", 1]
+        ]),
+    );
+    assert_eq!(desk["today"][0]["session"], json!("the app, at work"));
+    let desk = h.desk(json!({d.a.clone(): {"st": "stopped"}}), &[], now);
+    assert_eq!(desk["today"][0]["st"], json!("none")); // (nothing came, and nothing is working on it)
+    h.say(&d.a, "user", "also the changelog", json!(now - 200.0));
+    h.say(&d.a, "assistant", "both done", json!(now - 100.0));
+    let desk = h.desk(json!({}), &[], now);
+    same(
+        pick(&desk["today"], &["st"]),
+        json!(["done", "with", "done"]),
+    ); // (said before an answer came: taken with the next)
+}
+
+#[test]
+fn desk_work_that_began_and_was_broken_off_is_not_done() {
+    let _s = serial();
+    let d = Desk::new();
+    let (h, now) = (&d.h, d.now);
+    let k = h.session("broken off", None, now - 500.0);
+    h.say(&k, "user", "read the file and tell me", json!(now - 400.0));
+    h.say(&k, "assistant", "I will read it first", json!(now - 399.0));
+    h.say(
+        &k,
+        "tool",
+        &format!("Read({}/a.py)", h.repo("app")),
+        json!(now - 398.0),
+    ); // (and then it was stopped: no answer ended the turn)
+    let today = |live: Value| -> HashMap<String, Value> {
+        h.desk(live, &[], now)["today"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| (w["text"].as_str().unwrap().to_string(), w["st"].clone()))
+            .collect()
+    };
+    let st = |live: Value| today(live)["read the file and tell me"].clone();
+    assert_eq!(
+        (
+            st(json!({k.clone(): {"st": "working"}})),
+            st(json!({k.clone(): {"st": "stopped"}}))
+        ),
+        (json!("go"), json!("cut"))
+    );
+    h.say(&k, "user", "never mind", json!(now - 300.0));
+    h.say(&k, "assistant", "all right", json!(now - 299.0));
+    let t = today(json!({}));
+    // (work was under way on it when the next word came: the record does not say whether that stopped it)
+    assert_eq!(
+        (
+            t["read the file and tell me"].clone(),
+            t["never mind"].clone()
+        ),
+        (json!("on"), json!("done"))
+    );
+}
+
+#[test]
+fn desk_a_day_begins_at_four_by_the_clock_on_the_wall_also_when_the_clocks_change() {
+    let _s = serial();
+    let was = std::env::var("TZ").ok();
+    let tz = |v: Option<&str>| {
+        // SAFETY: the tests run one at a time (SERIAL); nothing else of the process reads the environment meanwhile.
+        unsafe {
+            match v {
+                Some(v) => std::env::set_var("TZ", v),
+                None => std::env::remove_var("TZ"),
+            }
+            tzset();
+        }
+    };
+    tz(Some("America/Los_Angeles"));
+    let at = |y, m, d, hh, mm| mktime(y, m, d, hh, mm, 0).unwrap();
+    let got = [
+        (
+            sturnus_matters::day_start(at(2026, 3, 8, 4, 30)),
+            at(2026, 3, 8, 4, 0),
+        ), // (the clocks went forward that night)
+        (
+            sturnus_matters::day_start(at(2026, 3, 8, 1, 30)),
+            at(2026, 3, 7, 4, 0),
+        ),
+        (
+            sturnus_matters::day_start(at(2026, 11, 1, 3, 30)),
+            at(2026, 10, 31, 4, 0),
+        ), // (… and back that night)
+        (
+            sturnus_matters::day_start(at(2026, 11, 1, 4, 0)),
+            at(2026, 11, 1, 4, 0),
+        ),
+        (
+            sturnus_matters::day_start(at(2026, 6, 15, 23, 59)),
+            at(2026, 6, 15, 4, 0),
+        ),
+    ];
+    tz(was.as_deref());
+    for (a, b) in got {
+        assert_eq!(a, b);
+    }
+}
+
+#[test]
+fn desk_what_was_decided_without_the_person_since_yesterday() {
+    let _s = serial();
+    let d = Desk::new();
+    let (h, now) = (&d.h, d.now);
+    let scope = (h.m.key_of)(&h.repo("app"));
+    let tasks = vec![
+        json!({"id": "t-1", "scope": scope, "title": "Parser", "status": "doing", "sessions": [],
+               "decisions": [{"what": "keep the old flag", "by": "agent", "at": now - 3600.0, "topic": "flags"}, {"what": "ship on friday", "by": "user", "at": now - 3000.0},
+                             {"what": "an old one", "by": "agent", "at": now - 3.0 * 86400.0}]}),
+        json!({"id": "t-2", "scope": "w-elsewhere", "title": "Other", "status": "todo", "sessions": [], "decisions": [{"what": "use tabs", "by": "agent", "at": now - 60.0}]}),
+    ];
+    let desk = h.desk(json!({}), &tasks, now);
+    same(
+        pick(&desk["decided"], &["what", "matter", "in"]),
+        json!([
+            ["use tabs", "", "Other"],
+            ["keep the old flag", h.mid("app"), "Parser"]
+        ]),
+    );
+}
+
+#[test]
+fn desk_an_idea_thrown_in_is_kept_with_the_matter_it_names() {
+    let _s = serial();
+    let d = Desk::new();
+    let (h, now) = (&d.h, d.now);
+    h.index();
+    assert_eq!(
+        h.m.named("could APP get a dark mode?", None).unwrap(),
+        Some(h.mid("app"))
+    );
+    assert_eq!(h.m.named("move it from app to lib", None).unwrap(), None); // (two named: none)
+    assert_eq!(h.m.named("an application of it", None).unwrap(), None); // (inside another word: not named)
+    let i =
+        h.m.idea_add("a home page of everything said", "", "", Some(now - 50.0))
+            .unwrap()
+            .unwrap();
+    let j =
+        h.m.idea_add("app: dark mode", &h.mid("app"), "named", Some(now - 40.0))
+            .unwrap()
+            .unwrap();
+    assert_eq!(h.m.idea_add("  ", "", "", None).unwrap(), None);
+    let long =
+        h.m.idea_add(&"x".repeat(IDEA_MAX), "", "", Some(now - 90.0))
+            .unwrap()
+            .unwrap(); // (as long as one may be: kept whole)
+    let ideas = h.m.ideas(Some("open"), 200).unwrap();
+    assert_eq!(
+        ideas.iter().find(|x| x["id"] == json!(long)).unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .len(),
+        IDEA_MAX
+    );
+    let e =
+        h.m.idea_add(&"x".repeat(IDEA_MAX + 1), "", "", None)
+            .unwrap_err(); // (longer: refused whole, never cut)
+    assert_eq!(e.downcast_ref::<TooLong>(), Some(&TooLong));
+    assert!(h.m.idea_set(&long, Some("dropped"), None, None).unwrap());
+    let desk = h.desk(json!({}), &[], now);
+    let today = desk["today"].as_array().unwrap();
+    same(
+        pick(&json!(today[..2]), &["idea", "st", "matter"]),
+        json!([[j, "idea", h.mid("app")], [i, "idea", ""]]),
+    );
+    assert_eq!(desk["ideas"], json!(2));
+    assert!(
+        h.m.idea_set(&i, Some("used"), None, Some("became the desk"))
+            .unwrap()
+    );
+    same(
+        pick(
+            &json!(h.m.ideas(Some("used"), 200).unwrap()),
+            &["id", "used"],
+        ),
+        json!([[i, "became the desk"]]),
+    );
+    assert_eq!(texts(&h.m.ideas(Some("open"), 200).unwrap(), "id"), vec![j]);
+    assert!(!h.m.idea_set("i-none", Some("dropped"), None, None).unwrap());
+}
+
+#[test]
+fn desk_renaming_putting_away_merging_and_moving() {
+    let _s = serial();
+    let d = Desk::new();
+    let (h, now) = (&d.h, d.now);
+    h.index();
+    let (app, lib) = (h.mid("app"), h.mid("lib"));
+    let set =
+        |mid: &str,
+         title: Option<&str>,
+         hidden: Option<bool>,
+         into: Option<&str>,
+         before: Option<&str>| h.m.set(mid, title, hidden, into, before).unwrap();
+    assert!(set(&app, Some("The App"), None, None, None));
+    assert!(set(&lib, None, None, Some(&app), None));
+    assert!(!set(&app, None, None, Some(&lib), None)); // (not round in a ring)
+    assert!(!set(&app, None, None, Some(&app), None)); // (nor into itself)
+    assert!(!set(
+        &app,
+        Some("Another name"),
+        Some(true),
+        Some("m-none"),
+        None
+    )); // (asked three things, one of them not possible: none is done)
+    same(
+        pick(&json!(d.cards(json!({}), &[])), &["title", "words"]),
+        json!([["The App", 3]]),
+    );
+    let third = h.m.add("Third", None).unwrap().unwrap();
+    assert!(set(&third, None, None, Some(&lib), None)); // (third → lib → app)
+    assert!(!set(&app, None, None, Some(&third), None)); // (… so app into third would close the ring, two steps round)
+    assert!(!set(&lib, None, None, Some(&lib), None)); // (one already merged away, into itself)
+    assert!(set(&third, None, Some(true), None, None));
+    assert!(set(&third, None, None, Some(""), None));
+    // (the library's words and session are the app's now)
+    same(
+        pick(
+            &json!(d.cards(json!({}), &[])),
+            &["title", "words", "sessions"],
+        ),
+        json!([["The App", 3, 2]]),
+    );
+    assert_eq!(
+        texts(
+            h.view(&app, json!({}), &[], None).unwrap()["merged"]
+                .as_array()
+                .unwrap(),
+            "title"
+        ),
+        vec!["lib"]
+    );
+    assert_eq!(
+        h.view(&lib, json!({}), &[], None).unwrap()["id"],
+        json!(app)
+    ); // (its old address leads to where it went)
+    assert!(set(&lib, None, None, Some(""), None));
+    assert_eq!(d.titles(), vec!["lib", "The App"]);
+    assert!(set(&app, None, None, None, Some(&lib)));
+    assert_eq!(d.titles(), vec!["The App", "lib"]);
+    assert!(set(&lib, None, None, None, Some(&app)));
+    assert_eq!(d.titles(), vec!["lib", "The App"]);
+    assert!(set(&lib, None, Some(true), None, None));
+    assert_eq!(d.titles(), vec!["The App"]);
+    let own = h.m.add("Moving house", None).unwrap().unwrap();
+    assert_ne!(
+        h.m.add("Another, made in the same moment", Some(1.0))
+            .unwrap(),
+        h.m.add("And a third", Some(1.0)).unwrap()
+    );
+    for x in h.rows().values() {
+        if x["kind"] == "hand" && x["id"] != json!(own) {
+            set(x["id"].as_str().unwrap(), None, Some(true), None, None);
+        }
+    }
+    let last = d.cards(json!({}), &[]).last().unwrap().clone();
+    same(
+        json!([last["title"], last["kind"], last["active"]]),
+        json!(["Moving house", "hand", true]),
+    );
+    assert_eq!(h.m.add(" ", None).unwrap(), None);
+    assert!(!set("m-none", Some("x"), None, None, None));
+    assert!(own.starts_with("m-"));
+    let _ = now;
+}
+
+// ---------- Way ----------
+
+struct Way {
+    h: Home,
+    app: String,
+    now: f64,
+    k: String,
+    tasks: Vec<Value>,
+}
+
+/// `{**a, **b}`: B's fields over A's, those A has in their places.
+fn merged(a: &Value, b: Value) -> Value {
+    let mut o = a.as_object().unwrap().clone();
+    for (k, v) in b.as_object().unwrap() {
+        o.insert(k.clone(), v.clone());
+    }
+    Value::Object(o)
+}
+
+impl Way {
+    fn new() -> Way {
+        let h = Home::new(&["app"]);
+        let (app, now) = (h.repo("app"), now());
+        t_date(Some(format!("{} +0000", now as i64 - 5 * 86400)));
+        git(&app, &["tag", "-a", "v1.0", "-m", "Release 1.0"]);
+        t_date(Some(format!("{} +0000", now as i64 - 86400)));
+        for i in [7, 8] {
+            std::fs::write(format!("{app}/f{i}.txt"), "x").unwrap();
+            git(&app, &["add", "-A"]);
+            git(
+                &app,
+                &["commit", "-q", "-m", &format!("after the release {i}")],
+            );
+        }
+        t_date(None);
+        let k = h.session("the app", None, now - 6.0 * 86400.0);
+        h.say(&k, "user", "make the reports", json!(now - 2.0 * 86400.0));
+        h.say(
+            &k,
+            "tool",
+            &format!("Edit({app}/reports.py)"),
+            json!(now - 2.0 * 86400.0 + 5.0),
+        );
+        h.say(&k, "assistant", "made", json!(now - 2.0 * 86400.0 + 9.0));
+        h.book
+            .tx(|c| Ok(c.execute("UPDATE kept SET name = 'app-1' WHERE id = ?", [&k])?))
+            .unwrap();
+        let scope = (h.m.key_of)(&app);
+        let t = |i: &str, status: &str, f: Value| {
+            merged(
+                &json!({"id": i, "scope": scope, "title": i, "status": status, "now": "", "next": "", "decisions": [], "results": [], "sessions": [], "at": now, "made": now - 3.0 * 86400.0}),
+                f,
+            )
+        };
+        let tasks = vec![
+            t("later", "backlog", json!({})),
+            t("queued", "todo", json!({})),
+            t("asked", "waiting", json!({"next": "which colour"})),
+            t("at work", "doing", json!({})),
+            t(
+                "reports",
+                "done",
+                json!({"closed": now - 86400.0, "results": ["reports.py"], "sessions": [{"name": "app-1"}],
+                       "decisions": [{"what": "a day begins at four", "by": "user", "at": now - 2.0 * 86400.0, "topic": "days"}, {"what": "sixty a day at most", "by": "agent", "at": now - 86400.0}]}),
+            ),
+            t("first cut", "done", json!({"closed": now - 6.0 * 86400.0})),
+            t("given up", "dropped", json!({})),
+            merged(
+                &t("elsewhere", "doing", json!({})),
+                json!({"scope": "p-other"}),
+            ),
+        ];
+        Way {
+            h,
+            app,
+            now,
+            k,
+            tasks,
+        }
+    }
+
+    fn mid(&self) -> String {
+        self.h.mid("app")
+    }
+
+    fn by(parts: &[Value]) -> HashMap<String, String> {
+        parts
+            .iter()
+            .map(|p| {
+                let t = p["title"].as_str().unwrap_or("");
+                (
+                    if t.is_empty() {
+                        p["kind"].as_str().unwrap().to_string()
+                    } else {
+                        t.to_string()
+                    },
+                    p["stage"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect()
+    }
+
+    fn row(&self) -> Value {
+        self.h.rows()[&self.mid()].clone()
+    }
+
+    fn synced_at(&self, at: f64) {
+        assert!(self.h.m.synced(&self.mid(), &json!(at), Some(at)).unwrap());
+    }
+
+    /// The matter, its tasks (with a part done long ago beside them), its session at rest, and a moment after now
+    /// (the repository's first commit was made within this very second).
+    fn sync_set(&self) -> (String, Vec<Value>, Value, f64) {
+        self.h.index();
+        let older = merged(
+            &self.tasks[4],
+            json!({"id": "older", "title": "older", "closed": self.now - 9.0 * 86400.0, "at": self.now - 9.0 * 86400.0, "decisions": []}),
+        );
+        let mut tasks = self.tasks.clone();
+        tasks.push(older);
+        (
+            self.mid(),
+            tasks,
+            json!({self.k.clone(): {"st": "idle", "at": self.now}}),
+            self.now + 2.0,
+        )
+    }
+
+    fn sync(&self, mid: &str, live: &Value, tasks: &[Value], now: f64) -> Value {
+        self.h
+            .m
+            .sync(mid, live, tasks, Some(now), &json!(""))
+            .unwrap()
+            .unwrap()
+    }
+
+    fn check(
+        &self,
+        cid: &Value,
+        answers: Value,
+        live: &Value,
+        tasks: &[Value],
+        now: f64,
+    ) -> Option<Value> {
+        self.h
+            .m
+            .check(&self.mid(), cid, &answers, live, tasks, Some(now))
+            .unwrap()
+    }
+}
+
+fn kinds(v: &Value) -> Vec<String> {
+    texts(v["checks"].as_array().unwrap(), "kind")
+}
+
+fn of_kind<'a>(v: &'a Value, kind: &str) -> &'a Value {
+    v["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|q| q["kind"] == kind)
+        .unwrap()
+}
+
+fn sorted(mut v: Vec<String>) -> Vec<String> {
+    v.sort();
+    v
+}
+
+#[test]
+fn way_the_parts_stand_in_five_stages_by_counting() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    h.index();
+    let m = w.row();
+    let (parts, _) = h.m.parts(&m, &w.tasks, Some(w.now), false);
+    let want: HashMap<String, String> = [
+        ("later", "idea"),
+        ("queued", "wait"),
+        ("asked", "wait"),
+        ("at work", "doing"),
+        ("reports", "done"),
+        ("first cut", "out"),
+        ("v1.0", "out"),
+        ("ahead", "done"),
+    ]
+    .iter()
+    .map(|(a, b)| (a.to_string(), b.to_string()))
+    .collect();
+    assert_eq!(Way::by(&parts), want);
+    let ahead = parts.iter().find(|p| p["kind"] == "ahead").unwrap();
+    same(
+        json!([ahead["n"], ahead["since"], ahead["now"]]),
+        json!([2, "v1.0", "after the release 8"]),
+    );
+    let card = h.desk(json!({}), &w.tasks, w.now)["cards"][0].clone();
+    same(
+        json!([card["bar"], card["ships"], card["ahead"]]),
+        json!([
+            [
+                ["idea", 1],
+                ["wait", 2],
+                ["doing", 1],
+                ["done", 2],
+                ["out", 1]
+            ],
+            true,
+            2
+        ]),
+    );
+    git(&w.app, &["tag", "-a", "v1.1", "-m", "Release 1.1"]); // (released: what was done went out with it, the task closed before or after)
+    h.m.repo.cache.lock().unwrap().clear();
+    let mut tasks = w.tasks.clone();
+    tasks.push(merged(
+        &w.tasks[4],
+        json!({"id": "closed after", "title": "closed after", "closed": w.now + 60.0}),
+    ));
+    let (parts, repo) = h.m.parts(&m, &tasks, Some(w.now + 120.0), false);
+    let by = Way::by(&parts);
+    assert_eq!(
+        (
+            by["reports"].as_str(),
+            by["closed after"].as_str(),
+            by["v1.1"].as_str(),
+            by.contains_key("ahead")
+        ),
+        ("out", "out", "out", false)
+    );
+    assert_eq!(repo.unwrap()["ahead"], json!([]));
+    let bare = Home::new(&["plain"]); // (a repository that never had a release: what is done is only done)
+    let s = bare.session("", None, 1000.0);
+    bare.say(
+        &s,
+        "user",
+        &format!("look at {}/x", bare.repo("plain")),
+        json!(w.now),
+    );
+    bare.index();
+    let task = json!({"id": "x", "scope": (bare.m.key_of)(&bare.repo("plain")), "title": "x", "status": "done", "closed": w.now});
+    let (parts, _) = bare.m.parts(
+        &bare.rows()[&bare.mid("plain")],
+        &[task],
+        Some(w.now),
+        false,
+    );
+    same(
+        pick(&json!(parts), &["title", "stage"]),
+        json!([["x", "done"]]),
+    );
+}
+
+#[test]
+fn way_a_matter_opened_and_its_threads_pulled() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, app, now) = (&w.h, w.mid(), w.now);
+    let v = h
+        .view(
+            &app,
+            json!({w.k.clone(): {"st": "idle", "at": now}}),
+            &w.tasks,
+            Some(now),
+        )
+        .unwrap();
+    same(
+        json!([
+            v["title"],
+            v["folder"],
+            v["st"],
+            v["words"],
+            v["ships"],
+            v["since_tag"],
+            pick(&v["ahead"], &["text"])
+        ]),
+        json!([
+            "app",
+            w.app,
+            "idle",
+            1,
+            true,
+            "v1.0",
+            ["after the release 8", "after the release 7"]
+        ]),
+    );
+    same(
+        pick(&v["settled"], &["what", "by", "in"]),
+        json!([
+            ["sixty a day at most", "agent", "reports"],
+            ["a day begins at four", "you", "reports"]
+        ]),
+    );
+    assert_eq!(
+        sorted(texts(v["open"].as_array().unwrap(), "title")),
+        vec!["asked", "at work", "queued"]
+    );
+    same(
+        pick(&v["sessions"], &["title", "st"]),
+        json!([["the app", "idle"]]),
+    );
+    let word = &v["said"][0];
+    let (kid, seg, n) = (
+        word["kept"].as_str().unwrap(),
+        word["seg"].as_i64().unwrap(),
+        word["n"].as_i64().unwrap(),
+    );
+    let t = h.m.turn(kid, seg, n, 400).unwrap().unwrap(); // (a word pulled: its turn as it is in the record)
+    same(
+        json!([
+            t["text"],
+            pick(&t["items"], &["who", "text"]),
+            t["went"]["how"]
+        ]),
+        json!([
+            "make the reports",
+            [
+                ["tool", format!("Edit({}/reports.py)", w.app)],
+                ["assistant", "made"]
+            ],
+            "steps"
+        ]),
+    );
+    assert_eq!(h.m.turn(kid, seg, n + 1, 400).unwrap(), None); // (a step is no word)
+    let p =
+        h.m.part(&app, "t:reports", &w.tasks, Some(now))
+            .unwrap()
+            .unwrap(); // (a task pulled: the words that led to it, what was made, who did it)
+    same(
+        json!([
+            pick(&p["said"], &["text"]),
+            p["results"],
+            pick(&p["sessions"], &["title"]),
+            p["decisions"].as_array().unwrap().len()
+        ]),
+        json!([["make the reports"], ["reports.py"], ["the app"], 2]),
+    );
+    let p =
+        h.m.part(&app, "a:v1.0", &w.tasks, Some(now))
+            .unwrap()
+            .unwrap();
+    same(
+        pick(&p["commits"], &["text"]),
+        json!(["after the release 8", "after the release 7"]),
+    );
+    let p =
+        h.m.part(&app, "g:v1.0", &w.tasks, Some(now))
+            .unwrap()
+            .unwrap();
+    same(pick(&p["commits"], &["text"]), json!(["change 0"]));
+    assert_eq!(h.m.part(&app, "g:v9", &w.tasks, Some(now)).unwrap(), None);
+    assert_eq!(h.m.part(&app, "t:none", &w.tasks, Some(now)).unwrap(), None);
+    let (id, short) = (
+        p["commits"][0]["id"].as_str().unwrap(),
+        p["commits"][0]["h"].as_str().unwrap(),
+    );
+    let c = h.m.commit(&app, id).unwrap().unwrap(); // (a commit pulled, by its whole hash: what it changed)
+    same(
+        json!([c["text"], c["h"], pick(&c["files"], &["path", "add"])]),
+        json!(["change 0", short, [["f0.txt", 1]]]),
+    );
+    git(&w.app, &["tag", short, "HEAD"]); // (a tag named like that commit's short hash, on another commit)
+    assert_eq!(h.m.commit(&app, short).unwrap(), None); // (… which is why a short hash is no name for a commit)
+    assert_eq!(
+        h.m.commit(&app, id).unwrap().unwrap()["text"],
+        json!("change 0")
+    );
+    git(&w.app, &["tag", "-d", short]);
+    assert_eq!(h.m.commit(&app, "--all").unwrap(), None);
+    assert_eq!(h.m.commit(&app, "deadbeef00").unwrap(), None);
+    assert_eq!(h.m.commit(&app, "main").unwrap(), None); // (a commit is named by its hash: not a branch,
+    assert_eq!(h.m.commit(&app, &format!("{id}..main")).unwrap(), None); // … and not a span of them)
+    assert_eq!(h.view("m-none", json!({}), &[], None), None);
+}
+
+#[test]
+fn way_a_tag_named_like_an_option_is_never_handed_to_git() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, app, now) = (&w.h, w.mid(), w.now);
+    let victim = format!("{}/Projects/victim.txt", h.home);
+    write(&victim, "precious");
+    let bad = format!("--output={victim}");
+    git(&w.app, &["update-ref", &format!("refs/tags/{bad}"), "HEAD"]); // (a clone brings such a tag as it is)
+    h.index();
+    h.m.repo.cache.lock().unwrap().clear();
+    let (_, repo) = h.m.parts(&w.row(), &w.tasks, Some(now), false);
+    let repo = repo.unwrap();
+    same(pick(&repo["tags"], &["name"]), json!(["v1.0"])); // (left out: it is no plain name)
+    same(
+        json!([repo["since"], repo["ahead"].as_array().unwrap().len()]),
+        json!(["v1.0", 2]),
+    );
+    assert_eq!(
+        h.m.part(&app, &format!("g:{bad}"), &w.tasks, Some(now))
+            .unwrap(),
+        None
+    );
+    let (prev, commits) = h.m.repo.release(&w.app, &bad); // (and even asked for by that name, git takes it for a name, not for an option)
+    same(
+        json!([prev, pick(&json!(commits), &["text"])]),
+        json!(["v1.0", ["after the release 8", "after the release 7"]]),
+    );
+    assert_eq!(read(&victim), "precious");
+    git(&w.app, &["update-ref", "-d", "refs/tags/v1.0"]);
+    git(
+        &w.app,
+        &["update-ref", &format!("refs/tags/{bad}"), "HEAD~1"],
+    );
+    t_date(Some(format!("{} +0000", now as i64)));
+    git(&w.app, &["tag", "-a", "v2.0", "-m", "Release 2.0"]); // (the release before this one is the one named like an option)
+    t_date(None);
+    h.m.repo.cache.lock().unwrap().clear();
+    let p =
+        h.m.part(&app, "g:v2.0", &w.tasks, Some(now))
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        texts(p["commits"].as_array().unwrap(), "text")[..1],
+        ["after the release 8".to_string()]
+    );
+    assert_eq!(read(&victim), "precious");
+}
+
+#[test]
+fn way_the_release_that_counts_is_the_one_the_main_branch_stands_on() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    git(&w.app, &["checkout", "-q", "-b", "side", "v1.0"]);
+    std::fs::write(format!("{}/side.txt", w.app), "s").unwrap();
+    git(&w.app, &["add", "-A"]);
+    git(&w.app, &["commit", "-q", "-m", "on the side"]);
+    t_date(Some(format!("{} +0000", w.now as i64 - 3600)));
+    git(
+        &w.app,
+        &["tag", "-a", "v9-side", "-m", "a newer tag, not on main"],
+    );
+    t_date(None);
+    git(&w.app, &["checkout", "-q", "main"]);
+    h.index();
+    let (parts, repo) = h.m.parts(&w.row(), &w.tasks, Some(w.now), false);
+    let (by, repo) = (Way::by(&parts), repo.unwrap());
+    same(
+        json!([
+            repo["since"],
+            repo["tags"][0]["name"],
+            by["reports"],
+            by["first cut"],
+            by["ahead"]
+        ]),
+        json!(["v1.0", "v9-side", "done", "out", "done"]),
+    );
+}
+
+#[test]
+fn way_tags_made_elsewhere_and_a_branch_of_a_tag_s_name_do_not_hide_the_release() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    git(&w.app, &["branch", "v1.0", "main"]); // (a branch called as the tag is: git then spells the tag's short name another way)
+    git(&w.app, &["checkout", "-q", "-b", "side", "refs/tags/v1.0"]);
+    for i in 0..7 {
+        // (more tags than the page shows, all newer, none on the main branch)
+        t_date(Some(format!("{} +0000", w.now as i64 - 3000 + i)));
+        git(
+            &w.app,
+            &["commit", "-q", "--allow-empty", "-m", &format!("side {i}")],
+        );
+        git(
+            &w.app,
+            &[
+                "tag",
+                "-a",
+                &format!("side-{i}"),
+                "-m",
+                &format!("side {i}"),
+            ],
+        );
+    }
+    t_date(None);
+    git(&w.app, &["checkout", "-q", "main"]);
+    h.index();
+    let (parts, repo) = h.m.parts(&w.row(), &w.tasks, Some(w.now), false);
+    let (by, repo) = (Way::by(&parts), repo.unwrap());
+    let has = texts(repo["tags"].as_array().unwrap(), "name").contains(&"v1.0".to_string());
+    same(
+        json!([
+            repo["since"],
+            repo["ahead"].as_array().unwrap().len(),
+            has,
+            by["reports"],
+            by["ahead"]
+        ]),
+        json!(["v1.0", 2, false, "done", "done"]),
+    );
+}
+
+#[test]
+fn way_a_task_s_sessions_are_those_whose_conversations_it_names() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, app, now) = (&w.h, w.mid(), w.now);
+    let other = h.session("another session, with the old name", None, now - 100.0);
+    h.say(
+        &other,
+        "user",
+        "nothing to do with it",
+        json!(now - 2.0 * 86400.0 + 60.0),
+    );
+    h.book
+        .tx(|c| {
+            c.execute("UPDATE kept SET name = 'app-1' WHERE id = ?", [&other])?;
+            c.execute("UPDATE kept SET name = 'app-renamed' WHERE id = ?", [&w.k])?;
+            c.execute("INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES (?, 1, 'claude', 'conv-1', '', ?, 'new')", rusqlite::params![w.k, now])?;
+            Ok(())
+        })
+        .unwrap();
+    let part = |sessions: Value| {
+        h.m.part(
+            &app,
+            "t:reports",
+            &[merged(&w.tasks[4], json!({"sessions": sessions}))],
+            Some(now),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let p = part(json!([{"name": "app-1", "sid": "claude:conv-1"}]));
+    same(
+        json!([
+            pick(&p["sessions"], &["title"]),
+            pick(&p["said"], &["text"])
+        ]),
+        json!([["the app"], ["make the reports"]]),
+    );
+    // (its conversation is not in the record: no session, rather than another's)
+    assert_eq!(
+        part(json!([{"name": "app-1", "sid": "claude:conv-gone"}]))["sessions"],
+        json!([])
+    );
+    // (it knows no conversation: then by the name)
+    same(
+        pick(
+            &part(json!([{"name": "app-renamed"}]))["sessions"],
+            &["title"],
+        ),
+        json!(["the app"]),
+    );
+}
+
+#[test]
+fn way_a_sync_tells_what_happened_asks_a_few_things_and_tells_only_what_differs() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    let (app, tasks, live, now) = w.sync_set();
+    let v = w.sync(&app, &live, &tasks, now);
+    // (never gone through: the last seven days)
+    same(
+        json!([
+            v["title"],
+            v["last"],
+            v["said_n"],
+            pick(&v["commits"], &["text"]),
+            v["commits_n"],
+            v["ships"]
+        ]),
+        json!([
+            "app",
+            0,
+            1,
+            ["after the release 8", "after the release 7", "change 0"],
+            3,
+            true
+        ]),
+    );
+    assert_eq!(
+        sorted(texts(v["moved"].as_array().unwrap(), "title")),
+        vec![
+            "asked",
+            "at work",
+            "first cut",
+            "later",
+            "queued",
+            "reports"
+        ]
+    );
+    assert_eq!(v["moved_n"], json!(6));
+    same(
+        json!([pick(&v["decided"], &["what", "by"]), v["decided_n"]]),
+        json!([
+            [
+                ["sixty a day at most", "agent"],
+                ["a day begins at four", "you"]
+            ],
+            2
+        ]),
+    );
+    assert_eq!(
+        texts(v["checks"].as_array().unwrap(), "id"),
+        vec!["q0", "q1", "q2", "q3", "q4"]
+    );
+    assert_eq!(
+        sorted(kinds(&v)),
+        vec!["decided", "decided", "open", "release", "waiting"]
+    );
+    // (the page is asked, not told: no answer, and nothing an answer can be read off: not how many commits wait, not a name that is the open part's)
+    assert!(
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|q| ["truth", "n", "fp"].iter().all(|k| q.get(*k).is_none()))
+    );
+    let (rel, open, waiting) = (
+        of_kind(&v, "release"),
+        of_kind(&v, "open"),
+        of_kind(&v, "waiting"),
+    );
+    let titles: Vec<String> = open["titles"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|t| t.as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(
+        (rel["tag"].clone(), sorted(titles)),
+        (
+            json!("v1.0"),
+            vec!["first cut".to_string(), "queued".into(), "reports".into()]
+        )
+    ); // (one of the open parts, beside the two done last)
+    let q = |what: &str| {
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["what"] == what)
+            .unwrap()
+            .clone()
+    };
+    let (agent, you) = (q("sixty a day at most"), q("a day begins at four"));
+    let queued = open["titles"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .find(|(_, t)| *t == "queued")
+        .unwrap()
+        .0
+        .clone();
+    let mut answers = serde_json::Map::new();
+    for (k, a) in [
+        (&rel["id"], "released"),
+        (&agent["id"], "you"),
+        (&open["id"], queued.as_str()),
+        (&waiting["id"], "no"),
+        (&json!("nonsense"), "x"),
+        (&you["id"], "perhaps"),
+    ] {
+        answers.insert(k.as_str().unwrap().to_string(), json!(a));
+    }
+    let answers = Value::Object(answers);
+    let r = w
+        .check(&v["check"], answers.clone(), &live, &tasks, now)
+        .unwrap();
+    let got: HashMap<String, Value> = r["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| {
+            (
+                x["id"].as_str().unwrap().to_string(),
+                json!([x["yours"], x["truth"], x["right"], x["moved"]]),
+            )
+        })
+        .collect();
+    let id = |q: &Value| q["id"].as_str().unwrap().to_string();
+    same(
+        json!([r["asked"], r["wrong"], r["moved"]]),
+        json!([4, 2, 0]),
+    );
+    // (two pictures that differ: it is not released, and that one was decided for them)
+    same(
+        got[&id(rel)].clone(),
+        json!(["released", "unreleased", false, false]),
+    );
+    same(
+        got[&id(&agent)].clone(),
+        json!(["you", "agent", false, false]),
+    );
+    same(got[&id(waiting)].clone(), json!(["no", "no", true, false]));
+    same(
+        json!([got[&id(open)][2], got[&id(open)][3]]),
+        json!([true, false]),
+    );
+    assert_eq!(
+        r["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["kind"] == "release")
+            .unwrap()["n"],
+        json!(2)
+    ); // (how many commits wait is told with the answer)
+    // (answered once: handed in again with other answers, or by another page a moment later, it gives what it gave)
+    assert_eq!(
+        w.check(
+            &v["check"],
+            json!({id(rel): "unreleased"}),
+            &live,
+            &tasks,
+            now + 1.0
+        )
+        .unwrap()["results"],
+        r["results"]
+    );
+    let again = w.sync(&app, &live, &tasks, now + 3.0); // (and the page opened again shows how it went, not the questions anew)
+    let with =
+        h.m.sync(&app, &live, &tasks, Some(now + 3.0), &v["check"])
+            .unwrap()
+            .unwrap();
+    same(
+        json!([again["check"], again["result"]["wrong"], with["check"]]),
+        json!([v["check"], 2, v["check"]]),
+    );
+    assert_eq!(h.m.model(&tasks).unwrap()["concepts"][3]["n"], json!(1)); // (a check is kept)
+    assert_eq!(
+        h.m.check("m-none", &v["check"], &answers, &live, &tasks, None)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        w.check(&json!("no-such-one"), answers.clone(), &live, &tasks, now),
+        None
+    );
+    assert_eq!(
+        w.check(&Value::Null, answers.clone(), &live, &tasks, now),
+        None
+    );
+    assert_eq!(w.check(&v["check"], json!("yes"), &live, &tasks, now), None);
+    w.synced_at(now);
+    assert!(!h.m.synced("m-none", &Value::Null, None).unwrap());
+    let later = w.sync(&app, &live, &tasks, now + 60.0);
+    same(
+        json!([
+            later["said_n"],
+            later["moved"],
+            later["decided"],
+            later["commits_n"],
+            later["tags_n"],
+            later["result"]
+        ]),
+        json!([0, [], [], 0, 0, null]),
+    ); // (from here on: nothing yet)
+    assert_ne!(later["check"], v["check"]); // (and a check of its own)
+    assert_eq!(
+        w.check(
+            &later["check"],
+            json!({"q9": "yes", "q0": 7}),
+            &live,
+            &tasks,
+            now + 60.0
+        ),
+        None
+    ); // (nothing answered: nothing kept, and it can still be answered)
+    assert!((later["last"].as_f64().unwrap() - now).abs() <= 0.01);
+    assert!(
+        (h.view(&app, live.clone(), &tasks, Some(now + 60.0))
+            .unwrap()["synced"]
+            .as_f64()
+            .unwrap()
+            - now)
+            .abs()
+            <= 0.01
+    );
+    assert!(
+        (h.desk(live.clone(), &tasks, now + 60.0)["cards"][0]["synced"]
+            .as_f64()
+            .unwrap()
+            - now)
+            .abs()
+            <= 0.01
+    );
+    let first = &later["checks"][0];
+    let r2 = w
+        .check(
+            &later["check"],
+            json!({first["id"].as_str().unwrap(): first["options"][0]}),
+            &live,
+            &tasks,
+            now,
+        )
+        .unwrap(); // (in the same second as the first was: both are kept)
+    same(
+        json!([
+            r2["results"].as_array().unwrap().len(),
+            h.m.model(&tasks).unwrap()["concepts"][3]["n"]
+        ]),
+        json!([1, 2]),
+    );
+    assert_eq!(
+        h.m.sync("m-none", &json!({}), &[], None, &json!(""))
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn way_two_pages_on_one_sync_come_to_share_its_questions() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    let (app, tasks, live, now) = w.sync_set();
+    let sync = |check: &str, now: f64| {
+        h.m.sync(&app, &live, &tasks, Some(now), &json!(check))
+            .unwrap()
+            .unwrap()
+    };
+    let a = sync("", now)["check"].clone();
+    let b = sync("", now)["check"].clone(); // (opened anew: questions made anew, in place of those nobody answered)
+    assert_ne!(a, b);
+    // (the first page, its own gone, takes the one that is there)
+    assert_eq!(
+        (
+            sync(a.as_str().unwrap(), now)["check"].clone(),
+            sync(b.as_str().unwrap(), now)["check"].clone()
+        ),
+        (b.clone(), b.clone())
+    );
+    assert_eq!(
+        h.book
+            .read(|c| Ok(
+                sturnus_store::py::one(c, "SELECT COUNT(*) n FROM checks", [])?.unwrap()["n"]
+                    .clone()
+            ))
+            .unwrap(),
+        json!(1)
+    );
+    let x = sync("../x", now)["check"].clone(); // (what is no id is none: a page opened anew)
+    assert!(x != a && x != b);
+    let none_mid =
+        h.m.add("A matter with nothing in it yet", None)
+            .unwrap()
+            .unwrap();
+    let none =
+        h.m.sync(&none_mid, &json!({}), &[], Some(now + 1.0), &json!(""))
+            .unwrap()
+            .unwrap(); // (nothing to ask of: no check is made)
+    same(
+        json!([none["check"], none["checks"], none["result"]]),
+        json!(["", [], null]),
+    );
+}
+
+#[test]
+fn way_a_sync_passes_over_nothing_that_came_while_the_page_was_open() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    let (app, tasks, live, now) = w.sync_set();
+    let v = w.sync(&app, &live, &tasks, now); // (what the page was shown)
+    h.say(&w.k, "user", "and one more thing", json!(now + 5.0)); // (said after that reading, before the click)
+    h.say(
+        &w.k,
+        "tool",
+        &format!("Edit({}/more.py)", w.app),
+        json!(now + 6.0),
+    );
+    h.index();
+    assert!(h.m.synced(&app, &v["now"], Some(now + 30.0)).unwrap());
+    let nxt = w.sync(&app, &live, &tasks, now + 60.0);
+    same(
+        json!([nxt["said_n"], pick(&nxt["said"], &["text"])]),
+        json!([1, ["and one more thing"]]),
+    );
+    assert!(
+        h.m.synced(&app, &json!(now + 9999.0), Some(now + 40.0))
+            .unwrap()
+    ); // (a time from ahead is the click's own)
+    assert!(
+        (w.sync(&app, &live, &tasks, now + 60.0)["last"]
+            .as_f64()
+            .unwrap()
+            - (now + 40.0))
+            .abs()
+            <= 0.01
+    );
+    for odd in [
+        json!(now - 500.0),
+        json!(true),
+        json!("yesterday"),
+        Value::Null,
+        json!(-1),
+    ] {
+        // (and it never goes back, whatever is handed in)
+        assert!(h.m.synced(&app, &odd, Some(now + 40.0)).unwrap());
+    }
+    assert!(
+        (w.sync(&app, &live, &tasks, now + 60.0)["last"]
+            .as_f64()
+            .unwrap()
+            - (now + 40.0))
+            .abs()
+            <= 0.01
+    );
+}
+
+#[test]
+fn way_the_release_question_is_asked_of_the_release_the_main_branch_stands_on_as_it_is_now() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    let (app, tasks, live, now) = w.sync_set();
+    let res = |v: &Value, answer: &str, at: f64| {
+        let rel = of_kind(v, "release");
+        w.check(
+            &v["check"],
+            json!({rel["id"].as_str().unwrap(): answer}),
+            &live,
+            &tasks,
+            at,
+        )
+        .unwrap()
+    };
+    // (a tag on the head of main, and one made later on an older commit: the head stands on its own)
+    git(&w.app, &["tag", "v1.1"]);
+    t_date(Some(format!("{} +0000", w.now as i64 + 50)));
+    git(
+        &w.app,
+        &[
+            "tag",
+            "-a",
+            "v1.0.1",
+            "-m",
+            "made late, on an older commit",
+            "HEAD~1",
+        ],
+    );
+    t_date(None);
+    let v = w.sync(&app, &live, &tasks, now);
+    let r = res(&v, "released", now);
+    same(
+        json!([
+            of_kind(&v, "release")["tag"],
+            r["wrong"],
+            r["results"][0]["truth"]
+        ]),
+        json!(["v1.1", 0, "released"]),
+    );
+    // (read as released a moment ago, and a commit made since: what is told is of now, not of that reading)
+    w.synced_at(now);
+    h.desk(live.clone(), &tasks, now);
+    git(&w.app, &["commit", "-q", "--allow-empty", "-m", "one more"]);
+    let v = w.sync(&app, &live, &tasks, now + 1.0);
+    let r = res(&v, "released", now + 1.0);
+    same(
+        json!([r["wrong"], r["results"][0]["truth"], r["results"][0]["n"]]),
+        json!([1, "unreleased", 1]),
+    );
+    // (asked while it was released; a commit lands before the answer: the question has moved, and nothing is told of it)
+    w.synced_at(now + 1.0);
+    git(&w.app, &["tag", "v1.2"]);
+    let v = w.sync(&app, &live, &tasks, now + 2.0);
+    git(
+        &w.app,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "landed while they were answering",
+        ],
+    );
+    let r = res(&v, "released", now + 2.0);
+    let r0 = &r["results"][0];
+    same(
+        json!([r["asked"], r["wrong"], r["moved"], r0["moved"], r0["right"]]),
+        json!([0, 0, 1, true, false]),
+    );
+    assert!(r0.get("truth").is_none() && r0.get("n").is_none());
+}
+
+#[test]
+fn way_no_release_question_where_the_main_branch_stands_on_no_release() {
+    let _s = serial();
+    let w = Way::new();
+    let (app, tasks, live, now) = w.sync_set();
+    git(&w.app, &["update-ref", "-d", "refs/tags/v1.0"]);
+    git(&w.app, &["checkout", "-q", "-b", "topic"]);
+    git(
+        &w.app,
+        &["commit", "-q", "--allow-empty", "-m", "on the topic"],
+    );
+    git(
+        &w.app,
+        &["tag", "-a", "v9-topic", "-m", "a release made on a branch"],
+    );
+    git(&w.app, &["checkout", "-q", "main"]);
+    git(
+        &w.app,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "on main, never released",
+        ],
+    );
+    let v = w.sync(&app, &live, &tasks, now);
+    assert!(!kinds(&v).contains(&"release".to_string())); // (tags there are; none says what of main is out)
+    assert_eq!(v["ships"], json!(true));
+}
+
+#[test]
+fn way_who_decided_is_asked_only_where_the_record_names_one_side() {
+    let _s = serial();
+    let w = Way::new();
+    let (app, _, live, now) = w.sync_set();
+    let mk = |ds: &[(&str, Value)]| -> Vec<Value> {
+        let decisions: Vec<Value> = ds
+            .iter()
+            .enumerate()
+            .map(|(i, (what, f))| {
+                merged(
+                    &json!({"what": what, "at": w.now - 100.0 - i as f64}),
+                    f.clone(),
+                )
+            })
+            .collect();
+        vec![merged(&w.tasks[4], json!({"decisions": decisions}))]
+    };
+    let look = |tasks: &[Value]| {
+        let v = w.sync(&app, &live, tasks, now);
+        let qs: Vec<Value> = v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|q| q["kind"] == "decided")
+            .map(|q| q["what"].clone())
+            .collect();
+        (json!(qs), pick(&v["decided"], &["what", "by"]))
+    };
+    // (neither side named: listed as decided, put down to nobody, and not asked about)
+    assert_eq!(
+        look(&mk(&[
+            ("use sqlite", json!({"by": "other"})),
+            ("keep it small", json!({}))
+        ])),
+        (
+            json!([]),
+            json!([["use sqlite", ""], ["keep it small", ""]])
+        )
+    );
+    // (one thing the record has as decided by both, under two topics: either answer would be told wrong)
+    let both = mk(&[
+        ("one thing", json!({"by": "user", "topic": "a"})),
+        ("one thing", json!({"by": "agent", "topic": "b"})),
+        ("another", json!({"by": "agent"})),
+    ]);
+    assert_eq!(look(&both).0, json!(["another"]));
+    let odd = vec![merged(
+        &w.tasks[4],
+        json!({"decisions": [{"what": "with no time", "by": "user"}, {"what": "from ahead", "by": "user", "at": now + 500.0}, "not a decision"]}),
+    )];
+    assert_eq!(look(&odd), (json!([]), json!([])));
+    // (asked, and then the record names the other side for it: moved, not told)
+    let v = w.sync(
+        &app,
+        &live,
+        &mk(&[("use sqlite", json!({"by": "agent"}))]),
+        now,
+    );
+    let q = of_kind(&v, "decided");
+    let r = w
+        .check(
+            &v["check"],
+            json!({q["id"].as_str().unwrap(): "agent"}),
+            &live,
+            &mk(&[("use sqlite", json!({"by": "user"}))]),
+            now,
+        )
+        .unwrap();
+    same(json!([r["asked"], r["moved"]]), json!([0, 1]));
+}
+
+#[test]
+fn way_the_open_question_offers_three_that_read_differently_and_is_answered_as_it_was_shown() {
+    let _s = serial();
+    let w = Way::new();
+    let (app, _, _, now) = w.sync_set();
+    let t = |i: &str, status: &str, title: Option<&str>, f: Value| {
+        merged(
+            &merged(
+                &w.tasks[1],
+                json!({"id": i, "title": title.unwrap_or(i), "status": status}),
+            ),
+            f,
+        )
+    };
+    let twin = vec![
+        t("queued", "todo", None, json!({})),
+        t(
+            "twin",
+            "done",
+            Some("Queued "),
+            json!({"closed": w.now - 60.0}),
+        ),
+        t("reports", "done", None, json!({"closed": w.now - 86400.0})),
+    ];
+    let op = |tasks: &[Value]| {
+        w.sync(&app, &json!({}), tasks, now)["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|q| q["kind"] == "open")
+            .cloned()
+    };
+    assert_eq!(op(&twin), None); // (a done part that reads as the open one does is no choice, and two are not enough)
+    let mut more = twin.clone();
+    more.push(t("other open", "doing", Some("reports"), json!({})));
+    assert_eq!(op(&more), None); // (nor is a done part that reads as another open one does)
+    let mut tasks = twin.clone();
+    tasks.push(t(
+        "first cut",
+        "done",
+        None,
+        json!({"closed": w.now - 6.0 * 86400.0}),
+    ));
+    let titles = |q: &Value| {
+        sorted(
+            q["titles"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|t| t.as_str().unwrap().to_string())
+                .collect(),
+        )
+    };
+    assert_eq!(
+        titles(&op(&tasks).unwrap()),
+        vec!["first cut", "queued", "reports"]
+    );
+    let v = w.sync(&app, &json!({}), &tasks, now);
+    let q = of_kind(&v, "open").clone();
+    let mut more = tasks.clone();
+    more.push(t("newer", "done", None, json!({"closed": w.now}))); // (another part done meanwhile: the three shown are as they were, and the answer is to them)
+    let r = w
+        .check(
+            &v["check"],
+            json!({q["id"].as_str().unwrap(): "t:queued"}),
+            &json!({}),
+            &more,
+            now + 1.0,
+        )
+        .unwrap();
+    same(json!([r["asked"], r["wrong"]]), json!([1, 0]));
+    w.synced_at(now);
+    let v = w.sync(&app, &json!({}), &tasks, now + 2.0);
+    let q = of_kind(&v, "open").clone();
+    let closed: Vec<Value> = tasks
+        .iter()
+        .map(|x| {
+            if x["id"] == "queued" {
+                merged(x, json!({"status": "done", "closed": now}))
+            } else {
+                x.clone()
+            }
+        })
+        .collect(); // (the open one closed before the answer: moved)
+    let r = w
+        .check(
+            &v["check"],
+            json!({q["id"].as_str().unwrap(): "t:reports"}),
+            &json!({}),
+            &closed,
+            now + 3.0,
+        )
+        .unwrap();
+    same(
+        json!([r["asked"], r["wrong"], r["moved"]]),
+        json!([0, 0, 1]),
+    );
+}
+
+#[test]
+fn way_a_sync_s_numbers_are_how_many_there_are_not_how_many_are_listed() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    let (app, _, live, now) = w.sync_set();
+    let mut tasks: Vec<Value> = (0..31).map(|i| merged(&w.tasks[1], json!({"id": format!("n{i}"), "title": format!("part {i}"), "at": w.now - i as f64}))).collect();
+    let decisions: Vec<Value> = (0..31).map(|i| json!({"what": format!("decided {i}"), "by": "agent", "at": w.now - 100.0 - i as f64})).collect();
+    tasks.push(merged(&w.tasks[4], json!({"decisions": decisions})));
+    t_date(Some(format!("{} +0000", w.now as i64 - 3600)));
+    for i in 0..43 {
+        git(
+            &w.app,
+            &["commit", "-q", "--allow-empty", "-m", &format!("more {i}")],
+        );
+    }
+    t_date(Some(format!("{} +0000", w.now as i64 - 30 * 86400)));
+    git(
+        &w.app,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "made with a clock set back",
+        ],
+    ); // (git's own --since stops here and sees none of those under it)
+    t_date(None);
+    let v = w.sync(&app, &live, &tasks, now);
+    let len = |k: &str| v[k].as_array().unwrap().len();
+    same(
+        json!([
+            v["moved_n"],
+            len("moved"),
+            v["decided_n"],
+            len("decided"),
+            v["commits_n"],
+            len("commits"),
+            v["commits_more"]
+        ]),
+        json!([32, 30, 31, 30, 46, 40, false]),
+    );
+    let rel = of_kind(&v, "release");
+    // (forty-six wait, not the forty that are listed)
+    assert_eq!(
+        w.check(
+            &v["check"],
+            json!({rel["id"].as_str().unwrap(): "unsure"}),
+            &live,
+            &tasks,
+            now
+        )
+        .unwrap()["results"][0]["n"],
+        json!(46)
+    );
+    assert_eq!(
+        h.desk(live.clone(), &tasks, now)["cards"][0]["ahead"],
+        json!(46)
+    );
+    for i in 0..8 {
+        // (more releases than a matter's page lists)
+        git(
+            &w.app,
+            &["tag", &format!("r{i}"), &format!("HEAD~{}", i + 1)],
+        );
+    }
+    assert_eq!(w.sync(&app, &live, &tasks, now)["tags_n"], json!(9));
+}
+
+#[test]
+fn way_a_commit_is_in_one_sync_and_only_one() {
+    let _s = serial();
+    let w = Way::new();
+    let (app, tasks, live, _) = w.sync_set();
+    let at = w.now as i64 + 100;
+    w.synced_at(at as f64 - 50.0);
+    t_date(Some(format!("{at} +0000")));
+    git(
+        &w.app,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "made in the second of the sync",
+        ],
+    );
+    t_date(None);
+    let got = |now: f64| {
+        texts(
+            w.sync(&app, &live, &tasks, now)["commits"]
+                .as_array()
+                .unwrap(),
+            "text",
+        )
+    };
+    assert_eq!(got(at as f64 + 0.8), Vec::<String>::new()); // (its second is not over: for the next reading)
+    w.synced_at(at as f64 + 0.8);
+    assert_eq!(got(at as f64 + 5.0), vec!["made in the second of the sync"]);
+    w.synced_at(at as f64 + 5.0);
+    assert_eq!(got(at as f64 + 9.0), Vec::<String>::new());
+}
+
+#[test]
+fn way_the_main_branch_is_the_one_the_origin_calls_its_head_not_the_one_checked_out() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    git(&w.app, &["branch", "-m", "main", "trunk"]);
+    git(
+        &w.app,
+        &[
+            "update-ref",
+            "refs/remotes/origin/trunk",
+            "refs/heads/trunk",
+        ],
+    );
+    git(
+        &w.app,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/trunk",
+        ],
+    );
+    git(&w.app, &["checkout", "-q", "-b", "topic"]);
+    git(
+        &w.app,
+        &["commit", "-q", "--allow-empty", "-m", "on the topic"],
+    );
+    let repo = h.m.repo.of(&w.app, None, true);
+    same(
+        json!([repo["branch"], repo["since"], repo["ahead_n"]]),
+        json!(["trunk", "v1.0", 2]),
+    );
+    let (commits, _, _) = h.m.repo.since(&w.app, 0, w.now as i64 + 100, 40);
+    assert!(!texts(&commits, "text").contains(&"on the topic".to_string()));
+}
+
+#[test]
+fn way_what_was_thrown_in_for_a_matter_is_not_pushed_out_by_what_was_thrown_in_elsewhere() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    let (app, tasks, live, now) = w.sync_set();
+    let other = h.m.add("Another matter", None).unwrap().unwrap();
+    let mine =
+        h.m.idea_add("for the app", &app, "", Some(w.now - 3600.0))
+            .unwrap()
+            .unwrap();
+    let old =
+        h.m.idea_add(
+            "thrown in long ago, still kept",
+            &app,
+            "",
+            Some(w.now - 90.0 * 86400.0),
+        )
+        .unwrap()
+        .unwrap();
+    let gone =
+        h.m.idea_add(
+            "thrown in long ago, used long ago",
+            &app,
+            "",
+            Some(w.now - 90.0 * 86400.0),
+        )
+        .unwrap()
+        .unwrap();
+    let loose =
+        h.m.idea_add("of no matter yet", "", "", Some(w.now - 60.0))
+            .unwrap()
+            .unwrap();
+    h.book
+        .tx(|c| {
+            c.execute(
+                "UPDATE ideas SET state = 'used', closed = ? WHERE id = ?",
+                rusqlite::params![w.now - 80.0 * 86400.0, gone],
+            )?;
+            for i in 0..501 {
+                c.execute(
+                    "INSERT INTO ideas (id, text, at, matter) VALUES (?, ?, ?, ?)",
+                    rusqlite::params![
+                        format!("i-x{i}"),
+                        format!("elsewhere {i}"),
+                        w.now - i as f64,
+                        other
+                    ],
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let v = w.sync(&app, &live, &tasks, now);
+    assert_eq!(
+        sorted(texts(v["ideas"].as_array().unwrap(), "id")),
+        sorted(vec![mine, old, loose])
+    );
+    assert_eq!(v["ideas_n"], json!(3));
+}
+
+/// A card's name as card_named gives it: [card, matter, span], or null.
+fn card(x: Option<(String, String, String)>) -> Value {
+    x.map_or(Value::Null, |(a, b, c)| json!([a, b, c]))
+}
+
+/// A page as page_named gives it: [matter, name], or null.
+fn page(x: Option<(String, String)>) -> Value {
+    x.map_or(Value::Null, |(a, b)| json!([a, b]))
+}
+
+fn ids(xs: &[&str]) -> HashSet<String> {
+    set(xs)
+}
+
+#[test]
+fn way_a_page_s_name_is_only_ever_the_whole_of_what_was_said() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    h.index();
+    let (app, rows) = (w.mid(), h.rows());
+    let named = |t: &str| card(h.m.card_named(t, Some(&rows), "", false).unwrap());
+    let all = |ts: &[&str]| Value::Array(ts.iter().map(|t| named(t)).collect());
+    same(
+        all(&[
+            "看板",
+            " 打开 看板。",
+            "给我看看记住的",
+            "Show me the board.",
+            "周报",
+            "the back",
+            "简报",
+        ]),
+        json!([
+            ["board", "", "day"],
+            ["board", "", "day"],
+            ["mem", "", "day"],
+            ["board", "", "day"],
+            ["review", "", "week"],
+            ["model", "", "day"],
+            ["review", "", "day"]
+        ]),
+    );
+    same(
+        all(&[
+            "app 的看板",
+            "show me the board of app",
+            "Show me app’s board",
+            "app 简报",
+            "对齐 app",
+        ]),
+        json!([
+            ["board", app, "day"],
+            ["board", app, "day"],
+            ["board", app, "day"],
+            ["brief", app, "day"],
+            ["sync", app, "day"]
+        ]),
+    );
+    // (words for an agent, however short: an answer to its question, an order, a name that only begins as the matter's does)
+    let long = "x".repeat(61);
+    for words in [
+        "同步的",
+        "去同步一下",
+        "Go sync app",
+        "Report to me",
+        "app: open appBoard",
+        "帮我把看板重做一下",
+        "看板上那个按钮坏了",
+        "back",
+        "app 周报",
+        "the board is broken",
+        "app",
+        "",
+        &long,
+    ] {
+        assert_eq!(named(words), Value::Null, "{words}");
+    }
+    // (the thing that was built, as it is asked for out loud: its page, its interface, with the small words people put around a wish)
+    for words in [
+        "那就打开app界面吧",
+        "打开app页面，需要在这里打开",
+        "打开 app 界面",
+        "好，那就把 app 页面打开",
+        "把app的界面调出来吧",
+        "open the app page here",
+        "在这里打开 app 的网页",
+        "app 的产品页面",
+        "show me the app site",
+    ] {
+        assert_eq!(named(words), json!(["product", app, "day"]), "{words}");
+    }
+    same(
+        all(&["打开app的看板页面吧", "那就看看简报吧", "把记住的调出来"]),
+        json!([
+            ["board", app, "day"],
+            ["review", "", "day"],
+            ["mem", "", "day"]
+        ]),
+    );
+    for words in [
+        "app 的界面有点丑，改一下",
+        "打开app页面，然后把按钮改成蓝色",
+        "把 app 页面打开的按钮改一下",
+        "app 页面打不开",
+        "打开app页面看看报错",
+        "把 app 的页面打开速度优化一下",
+        "界面",
+        "打开页面",
+        "the app page is slow",
+    ] {
+        // (anything more than the wish to see it: words for its agent. And a page that only a matter has, with no matter named, is no page's name)
+        assert_eq!(named(words), Value::Null, "{words}");
+    }
+    // (said to a matter itself, on its page or picked: its own pages, and only when asked for with a verb; a bare word may be an answer to its agent)
+    let own = |t: &str| card(h.m.card_named(t, Some(&rows), &app, true).unwrap());
+    same(
+        Value::Array(
+            [
+                "打开产品页面",
+                "把界面打开",
+                "就在这里打开界面吧",
+                "打开看板",
+                "打开简报",
+                "open the page",
+                "打开说过的",
+            ]
+            .iter()
+            .map(|t| own(t))
+            .collect(),
+        ),
+        json!([
+            ["product", app, "day"],
+            ["product", app, "day"],
+            ["product", app, "day"],
+            ["board", app, "day"],
+            ["brief", app, "day"],
+            ["product", app, "day"],
+            ["said", "", "day"]
+        ]),
+    );
+    for words in [
+        "产品",
+        "界面",
+        "看板",
+        "同步",
+        "页面",
+        "page",
+        "打开产品页面看看报错",
+        "打开文件",
+    ] {
+        assert_eq!(own(words), Value::Null, "{words}");
+    }
+    assert_eq!(
+        [
+            "打开 app 的控制台看看",
+            "那就调出 app 的日志",
+            "open the app console",
+            "app 的测试挂了，看看",
+            "看看 app 为什么挂了",
+            "重新打开一下 app"
+        ]
+        .map(sturnus_matters::look_asked),
+        [true, true, true, false, false, false]
+    );
+    let lib = h.m.add("Portal", None).unwrap().unwrap(); // (a matter merged into another is still named by the title it had, and its card is the other's)
+    h.m.set(&lib, None, None, Some(&app), None).unwrap();
+    let rows = h.rows();
+    assert_eq!(
+        card(
+            h.m.card_named("show me the board of Portal", Some(&rows), "", false)
+                .unwrap()
+        ),
+        json!(["board", app, "day"])
+    );
+    // (a page that is no matter's is not said to be one's)
+    let j = h.m.judge_read(
+        &serde_json::to_string(
+            &json!({"kind": "show", "card": "review", "span": "week", "matter": app}),
+        )
+        .unwrap(),
+        &ids(&[&app]),
+        None,
+        None,
+    );
+    assert_eq!(j["matter"], json!(""));
+}
+
+#[test]
+fn way_the_desk_s_numbers_are_how_many_there_are() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    let ks: Vec<String> = (0..13)
+        .map(|i| h.session(&format!("done {i}"), None, w.now - 50.0))
+        .collect();
+    let decisions: Vec<Value> = (0..9).map(|i| json!({"what": format!("decided {i}"), "by": "agent", "at": w.now - 100.0 - i as f64})).collect();
+    let tasks = vec![merged(&w.tasks[4], json!({"decisions": decisions}))];
+    let mut live = serde_json::Map::new();
+    for (i, k) in ks.iter().enumerate() {
+        live.insert(
+            k.clone(),
+            json!({"st": "unseen", "replied": w.now - i as f64}),
+        );
+    }
+    let d = h.desk(Value::Object(live), &tasks, w.now);
+    same(
+        json!([
+            d["fresh"].as_array().unwrap().len(),
+            d["fresh_n"],
+            d["decided"].as_array().unwrap().len(),
+            d["decided_n"]
+        ]),
+        json!([12, 13, 8, 9]),
+    );
+}
+
+#[test]
+fn way_a_matter_s_product_is_a_whole_web_address_and_what_is_remarked_on_it_is_kept() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, now) = (&w.h, w.now);
+    h.index();
+    let app = w.mid();
+    let ok = |u: &str| {
+        h.m.product_set(&app, &json!(u), &json!(""), None, "", None, false)
+            .unwrap()
+    };
+    assert_eq!(
+        [
+            "https://app.example/x?y=1#z",
+            "http://localhost:3000",
+            " http://127.0.0.1:8080/a "
+        ]
+        .map(ok),
+        [true; 3]
+    );
+    let product = |mid: &str| h.m.product(mid).unwrap();
+    assert_eq!(
+        product(&app).unwrap()["url"],
+        json!("http://127.0.0.1:8080/a")
+    );
+    // (not an address of the web, not whole, or with a name and password in it: left as it was)
+    let long_bad = format!("https://x.example/{}", "a".repeat(2001));
+    let bad = [
+        "javascript:alert(1)",
+        "data:text/html,x",
+        "file:///etc/passwd",
+        "ftp://x.example",
+        "https://",
+        "https://a b",
+        "https://u:p@app.example/",
+        "//app.example",
+        "app.example",
+        long_bad.as_str(),
+    ];
+    assert_eq!(bad.map(ok), [false; 10]);
+    assert_eq!(
+        product(&app).unwrap()["url"],
+        json!("http://127.0.0.1:8080/a")
+    );
+    assert!(
+        !h.m.product_set(
+            "m-none",
+            &json!("https://app.example"),
+            &json!(""),
+            None,
+            "",
+            None,
+            false
+        )
+        .unwrap()
+    );
+    assert_eq!(product("m-none"), None);
+    let note =
+        |text: Value, url: Value, x: Value, y: Value, ww: Value, hh: Value, at: Option<f64>| {
+            h.m.note_add(&app, &text, &url, &x, &y, &ww, &hh, at)
+        };
+    let a = note(
+        json!(" the button is too small "),
+        json!("http://127.0.0.1:8080/a"),
+        json!(0.344),
+        json!(0.12),
+        json!(1200),
+        json!(800),
+        Some(now - 30.0),
+    )
+    .unwrap()
+    .unwrap();
+    // (a spot that is none, an address that is none: a remark on the whole)
+    let b = note(
+        json!("on the whole: too busy"),
+        json!("javascript:x"),
+        json!(2),
+        json!(0.5),
+        json!(-1),
+        json!("wide"),
+        Some(now - 20.0),
+    )
+    .unwrap()
+    .unwrap();
+    let n = Value::Null;
+    assert_eq!(
+        note(
+            json!(""),
+            json!(""),
+            n.clone(),
+            n.clone(),
+            n.clone(),
+            n.clone(),
+            None
+        )
+        .unwrap(),
+        None
+    );
+    assert_eq!(
+        h.m.note_add("m-none", &json!("x"), &json!(""), &n, &n, &n, &n, None)
+            .unwrap(),
+        None
+    );
+    let e = note(
+        json!("x".repeat(NOTE_MAX + 1)),
+        json!(""),
+        n.clone(),
+        n.clone(),
+        n.clone(),
+        n.clone(),
+        None,
+    )
+    .unwrap_err(); // (too long: refused, not cut short)
+    assert_eq!(e.downcast_ref::<TooLong>(), Some(&TooLong));
+    let notes: HashMap<String, Value> = product(&app).unwrap()["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| (n["id"].as_str().unwrap().to_string(), n.clone()))
+        .collect();
+    same(
+        json!([notes[&a]["text"], notes[&a]["x"], notes[&a]["w"]]),
+        json!(["the button is too small", 0.344, 1200]),
+    );
+    same(
+        json!([
+            notes[&b]["url"],
+            notes[&b]["x"],
+            notes[&b]["y"],
+            notes[&b]["w"]
+        ]),
+        json!(["", null, null, null]),
+    );
+    assert_eq!(
+        ["https://app.example:99999/x", "http://[::1"].map(ok),
+        [false, false]
+    ); // (an address a browser would not take)
+    let long = format!("https://app.example/?q={}", "a".repeat(1970));
+    // (kept whole, in the remark too)
+    assert!(ok(&long));
+    assert_eq!(
+        product(&h.m.real(&h.rows(), &app)).unwrap()["url"],
+        json!(long)
+    );
+    assert!(
+        note(
+            json!("on a long address"),
+            json!(long),
+            n.clone(),
+            n.clone(),
+            n.clone(),
+            n.clone(),
+            None
+        )
+        .unwrap()
+        .is_some()
+    );
+    assert_eq!(product(&app).unwrap()["notes"][0]["url"], json!(long));
+    let other = h.m.add("Another", None).unwrap().unwrap();
+    let (real, said, text) =
+        h.m.notes_take(&app, &json!([b, a, "n-none", 7, a]))
+            .unwrap();
+    assert_eq!((real, texts(&said, "id"), text), (app.clone(), vec![a.clone(), b.clone()], "Remarks on the product as it is shown at http://127.0.0.1:8080/a:\n1. [at 34% from the left, 12% from the top of a view 1200x800] the button is too small\n2. on the whole: too busy".to_string()));
+    // (taken once: another page asking for the same, or the same asked again, gets nothing; to the page they are still open meanwhile)
+    assert_eq!(
+        h.m.notes_take(&app, &json!([a, b])).unwrap().1,
+        Vec::<Value>::new()
+    );
+    let states: Vec<Value> = product(&app).unwrap()["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|n| n["id"] == json!(a) || n["id"] == json!(b))
+        .map(|n| n["state"].clone())
+        .collect();
+    assert_eq!(states, vec![json!("open"), json!("open")]);
+    assert!(!h.m.note_set(&app, &json!(a), "dropped").unwrap());
+    let went = |ids: &[&String], st: &str| {
+        h.m.notes_went(&ids.iter().map(|x| x.to_string()).collect::<Vec<_>>(), st)
+            .unwrap()
+    };
+    assert_eq!(
+        (
+            went(&[&a], "sent"),
+            went(&[&b], "open"),
+            went(&[&a], "open"),
+            went(&[&a], "gone")
+        ),
+        (1, 1, 0, 0)
+    ); // (one went, one did not and is open again)
+    // (what went is not told again; a remark is told only for its own matter)
+    for (mid, nids) in [
+        (&app, json!([a])),
+        (&other, json!([b])),
+        (&app, json!([])),
+        (&app, json!("x")),
+    ] {
+        assert_eq!(h.m.notes_take(mid, &nids).unwrap().1, Vec::<Value>::new());
+    }
+    assert_eq!(
+        h.m.notes_take(&app, &json!([b])).unwrap().2,
+        "Remarks on the product: on the whole: too busy"
+    );
+    h.m.settle().unwrap(); // (the deck started again with remarks in hand: open again)
+    // (dropped and taken up again, by its own matter only; one that went stays what it is)
+    let ns = |mid: &str, nid: &String, st: &str| h.m.note_set(mid, &json!(nid), st).unwrap();
+    assert_eq!(
+        [
+            ns(&other, &b, "dropped"),
+            ns(&app, &b, "dropped"),
+            ns(&app, &b, "dropped"),
+            ns(&app, &b, "open"),
+            ns(&app, &a, "open"),
+            ns(&app, &a, "dropped"),
+            ns(&app, &b, "sent")
+        ],
+        [false, true, false, true, false, false, false]
+    );
+    h.book
+        .tx(|c| {
+            // (three hundred dealt with since: the one still open is on the page all the same)
+            for i in 0..300 {
+                c.execute("INSERT INTO notes (id, matter, text, at, state) VALUES (?, ?, 'older and done', ?, 'sent')", rusqlite::params![format!("n-x{i}"), app, now + i as f64])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let p = product(&app).unwrap();
+    assert_eq!(p["notes"][0]["state"], json!("open"));
+    assert!(texts(p["notes"].as_array().unwrap(), "id").contains(&b));
+    assert!(ok(""));
+    assert_eq!(product(&app).unwrap()["url"], json!(""));
+    assert_eq!(
+        card(
+            h.m.card_named("app 的产品", Some(&h.rows()), "", false)
+                .unwrap()
+        ),
+        json!(["product", app, "day"])
+    );
+}
+
+#[test]
+fn way_a_matter_has_several_pages_each_by_its_name_and_words_call_one_up_by_it() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    h.index();
+    let (app, lib) = (w.mid(), h.m.add("Library", None).unwrap().unwrap());
+    let pages = |mid: &str| -> Vec<(String, String)> {
+        h.m.product(mid).unwrap().unwrap()["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap().into(),
+                    p["url"].as_str().unwrap().into(),
+                )
+            })
+            .collect()
+    };
+    let by = |mid: &str| -> Vec<Value> {
+        h.m.product(mid).unwrap().unwrap()["pages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| json!([p["name"], p["by"], p["ask"]]))
+            .collect()
+    };
+    let pp = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(a, b)| (a.to_string(), b.to_string()))
+            .collect()
+    };
+    let put = |url: &str, name: &str| {
+        h.m.product_set(&app, &json!(url), &json!(name), None, "", None, false)
+            .unwrap()
+    };
+    let put_at = |url: &str, name: &str, now: f64| {
+        h.m.product_set(&app, &json!(url), &json!(name), None, "", Some(now), false)
+            .unwrap()
+    };
+    let put_was = |url: &str, name: &str, was: Value| {
+        h.m.product_set(&app, &json!(url), &json!(name), Some(&was), "", None, false)
+            .unwrap()
+    };
+    let field = |k: &str| h.m.product(&app).unwrap().unwrap()[k].clone();
+    // ---- the person's own: the first has no name; a page added by a name; the one last given or shown is the one in view
+    assert!(put_at("http://127.0.0.1:8790/", "", 1.0));
+    assert!(put_at("http://127.0.0.1:22090/", "flexproxy", 2.0));
+    assert_eq!(field("page"), json!("flexproxy"));
+    assert!(put_at("http://127.0.0.1:8790/", "", 3.0));
+    assert_eq!(
+        (field("page"), field("url")),
+        (json!(""), json!("http://127.0.0.1:8790/"))
+    );
+    assert_eq!(
+        pages(&app),
+        pp(&[
+            ("", "http://127.0.0.1:8790/"),
+            ("flexproxy", "http://127.0.0.1:22090/")
+        ])
+    );
+    assert!(put_at("http://127.0.0.1:1/", "a", 5.0) && put_at("http://127.0.0.1:2/", "b", 5.0));
+    assert_eq!(field("page"), json!("b")); // (two given at one moment: the later made)
+    put("", "a");
+    put("", "b");
+    // (a name said again, in other letters or of another width, with another address: the page is now there; an address given again by another name: that page has it now)
+    assert!(put("http://127.0.0.1:22091/", "ＦlexProxy"));
+    assert_eq!(
+        pages(&app)[1],
+        (
+            "ＦlexProxy".to_string(),
+            "http://127.0.0.1:22091/".to_string()
+        )
+    );
+    assert!(put("http://127.0.0.1:22091/", "proxy"));
+    assert_eq!(
+        pages(&app)[1],
+        ("proxy".to_string(), "http://127.0.0.1:22091/".to_string())
+    );
+    assert!(!put("http://127.0.0.1:8790/", "proxy"));
+    assert_eq!(
+        pages(&app),
+        pp(&[
+            ("", "http://127.0.0.1:8790/"),
+            ("proxy", "http://127.0.0.1:22091/")
+        ])
+    );
+    // (an address with and without the stroke after its host is one address: said again that way, it is the page it is)
+    assert!(put("http://127.0.0.1:8790", "控制台台"));
+    assert_eq!(
+        pages(&app)[0],
+        ("控制台台".to_string(), "http://127.0.0.1:8790/".to_string())
+    );
+    assert!(put("http://127.0.0.1:8790/", ""));
+    assert!(
+        h.m.product_set(
+            &app,
+            &json!("http://127.0.0.1:8790"),
+            &json!(""),
+            None,
+            "agent-1",
+            None,
+            false
+        )
+        .unwrap()
+    );
+    assert_eq!(pages(&app).len(), 2);
+    assert!(put_was("http://127.0.0.1:8790/", "", json!("控制台台")));
+    // (changed by the name it had: its name, its address, or both, in its place. Not when it is gone, and not into the name or the address of another page: nothing else is touched in its stead)
+    assert!(put_was("http://127.0.0.1:8790/", "控制台", json!("")));
+    assert!(put_was("http://127.0.0.1:8791/", "控制台", json!("控制台")));
+    assert_eq!(
+        pages(&app),
+        pp(&[
+            ("控制台", "http://127.0.0.1:8791/"),
+            ("proxy", "http://127.0.0.1:22091/")
+        ])
+    );
+    assert_eq!(
+        [
+            put_was("http://127.0.0.1:8791/", "proxy", json!("控制台")),
+            put_was("http://127.0.0.1:22091/", "控制台", json!("控制台")),
+            put_was("http://x.example/", "x", json!("gone")),
+            put_was("", "", json!("gone")),
+            put_was("", "控制台", json!("gone")),
+            put_was("http://x.example/", "控制台", json!(7)),
+        ],
+        [false; 6]
+    );
+    assert_eq!(
+        pages(&app),
+        pp(&[
+            ("控制台", "http://127.0.0.1:8791/"),
+            ("proxy", "http://127.0.0.1:22091/")
+        ])
+    );
+    // (taken away: by the name it has; one that is not there: nothing to do)
+    assert!(put("", "nope"));
+    assert!(put_was("", "", json!("proxy")));
+    assert_eq!(pages(&app), pp(&[("控制台", "http://127.0.0.1:8791/")]));
+    assert!(put("", "控制台"));
+    assert_eq!(
+        (pages(&app), field("url"), field("page")),
+        (Vec::new(), json!(""), json!(""))
+    );
+    // (only text is an address or a name: nothing else is read as one, or as "none". A string with half a character in it,
+    // which the Python's tests also hand in, cannot be a Rust string at all)
+    put("http://127.0.0.1:8790/", "");
+    let set_ = |u: Value, n: Value| {
+        h.m.product_set(&app, &u, &n, None, "", None, false)
+            .unwrap()
+    };
+    let odd = [
+        (json!(false), json!("")),
+        (Value::Null, json!("")),
+        (json!(0), json!("")),
+        (json!([]), json!("")),
+        (json!("http://x.example/"), json!(7)),
+        (json!("http://x.example/"), json!(["a"])),
+        (json!("http://x.example/"), json!("n".repeat(41))),
+        (json!("http://x.example/"), json!("a<b")),
+        (json!("http://x.example/"), json!("a\"b")),
+        (json!("http://x.example/"), json!("two\x00lines")),
+        (json!("ftp://x.example/"), json!("x")),
+        (json!("HTTP://x.example/"), json!("x")),
+    ];
+    for (u, n) in odd {
+        assert!(!set_(u.clone(), n.clone()), "{u} {n}");
+    }
+    assert!(
+        !h.m.product_set(
+            "m-none",
+            &json!("http://x.example/"),
+            &json!("x"),
+            None,
+            "",
+            None,
+            false
+        )
+        .unwrap()
+    );
+    assert_eq!(pages(&app), pp(&[("", "http://127.0.0.1:8790/")]));
+    assert_eq!(
+        (
+            Matters::page_name(&json!("  the   console ")),
+            Matters::page_name(&Value::Null),
+            Matters::page_name(&json!(7)),
+            Matters::page_name(&json!("x".repeat(40)))
+        ),
+        (
+            Some("the console".to_string()),
+            Some(String::new()),
+            None,
+            Some("x".repeat(40))
+        )
+    );
+    // (no more pages than a matter has)
+    let made: Vec<bool> = (0..12)
+        .map(|i| put(&format!("http://127.0.0.1:{}/", 3000 + i), &format!("p{i}")))
+        .collect();
+    assert_eq!(
+        (made, pages(&app).len()),
+        ([vec![true; 11], vec![false]].concat(), 12)
+    );
+    for i in 0..11 {
+        assert!(put("", &format!("p{i}")));
+    }
+    assert_eq!(pages(&app), pp(&[("", "http://127.0.0.1:8790/")]));
+    // ---- a session's: it adds pages and moves its own; what the person gave it does not change
+    let show = |url: &str, name: &str, ask: bool, who: &str| {
+        h.m.product_set(&app, &json!(url), &json!(name), None, who, None, ask)
+            .unwrap()
+    };
+    // (the person's page with no name may be given one; the name they gave is theirs, and so is the address)
+    assert!(show("http://127.0.0.1:8790/", "控制台", false, "agent-1"));
+    assert_eq!(
+        (pages(&app), by(&app)),
+        (
+            pp(&[("控制台", "http://127.0.0.1:8790/")]),
+            vec![json!(["控制台", "", false])]
+        )
+    );
+    assert!(show(
+        "http://127.0.0.1:8790/",
+        "other name",
+        false,
+        "agent-1"
+    ));
+    assert!(show("http://127.0.0.1:9999/", "控制台", false, "agent-1"));
+    // (shown under a name of theirs: kept beside it, under a name of its own)
+    assert_eq!(
+        pages(&app),
+        pp(&[
+            ("控制台", "http://127.0.0.1:8790/"),
+            ("控制台 2", "http://127.0.0.1:9999/")
+        ])
+    );
+    assert_eq!(
+        by(&app),
+        vec![
+            json!(["控制台", "", false]),
+            json!(["控制台 2", "agent-1", false])
+        ]
+    );
+    // (its own, and another session's: moved to another address, given a name where it had none; out on the web: not to be opened until the person says)
+    assert!(show("https://docs.example/a", "docs", true, "agent-1"));
+    assert!(show("https://docs.example/b", "docs", true, "agent-2"));
+    assert!(show("http://127.0.0.1:5173/", "", false, "agent-1"));
+    assert!(show("http://127.0.0.1:5173/", "dev", false, "agent-1"));
+    assert_eq!(
+        by(&app)[2..],
+        [
+            json!(["docs", "agent-2", true]),
+            json!(["dev", "agent-1", false])
+        ]
+    );
+    // (shown again: the page it is, as it stands; the person's word that it may be opened stays theirs, and what they give themselves needs none)
+    assert_eq!(
+        [
+            h.m.product_ok(&app, &json!("DOCS")).unwrap(),
+            h.m.product_ok(&app, &json!("nope")).unwrap(),
+            h.m.product_ok("m-none", &json!("docs")).unwrap(),
+            h.m.product_ok(&app, &json!(7)).unwrap()
+        ],
+        [true, false, false, false]
+    );
+    assert!(show("https://docs.example/b", "docs", true, "agent-2"));
+    assert_eq!(by(&app)[2], json!(["docs", "agent-2", false]));
+    assert!(show("https://far.example/", "far", true, "agent-1"));
+    assert_eq!(by(&app).last().unwrap(), &json!(["far", "agent-1", true]));
+    assert!(put("https://far.example/", ""));
+    assert_eq!(by(&app).last().unwrap(), &json!(["far", "", false]));
+    assert!(show(
+        "https://far.example/",
+        "far",
+        false,
+        &"bad\x00 name".repeat(20)
+    ));
+    assert_eq!(by(&app).len(), 5);
+    assert!(
+        h.m.product_set(
+            &app,
+            &json!("http://x.example/"),
+            &json!("p"),
+            None,
+            "a",
+            None,
+            false
+        )
+        .unwrap()
+    );
+    assert!(
+        h.m.product_set(&app, &json!(""), &json!("p"), None, "a", None, false)
+            .unwrap()
+    );
+    for n in ["控制台 2", "docs", "dev", "far", "控制台"] {
+        put("", n);
+    }
+    assert_eq!(pages(&app), Vec::new());
+    // (the one page a matter had before it could have several is the first of its pages, taken over once)
+    h.book
+        .tx(|c| {
+            Ok(c.execute(
+                "INSERT INTO products (matter, url, at) VALUES (?, 'http://localhost:3000', 9)",
+                [&lib],
+            )?)
+        })
+        .unwrap();
+    let again = || Matters::new(h.book.clone(), Some(h.roots.clone()), None, None).unwrap();
+    let a = again();
+    assert_eq!(pages(&lib), pp(&[("", "http://localhost:3000")]));
+    assert_eq!(
+        a.product(&lib).unwrap().unwrap()["url"],
+        json!("http://localhost:3000")
+    );
+    assert!(
+        again()
+            .product_set(&lib, &json!(""), &json!(""), None, "", None, false)
+            .unwrap()
+    );
+    assert_eq!(again().product(&lib).unwrap().unwrap()["pages"], json!([]));
+    // (a matter merged into another: its pages are that one's, to see, to change and to call up; one of a name the other has already stays behind it)
+    let old = h.m.add("Old App", None).unwrap().unwrap();
+    let on = |mid: &str, url: &str, name: &str| {
+        h.m.product_set(mid, &json!(url), &json!(name), None, "", None, false)
+            .unwrap()
+    };
+    on(&old, "http://127.0.0.1:7001/", "legacy");
+    on(&old, "http://127.0.0.1:7002/", "shared");
+    put("http://127.0.0.1:7003/", "shared");
+    h.m.set(&old, None, None, Some(&app), None).unwrap();
+    let both = pp(&[
+        ("legacy", "http://127.0.0.1:7001/"),
+        ("shared", "http://127.0.0.1:7003/"),
+    ]);
+    assert_eq!((pages(&app), pages(&old)), (both.clone(), both));
+    assert_eq!(
+        page(h.m.page_named("打开 legacy", None, "", false).unwrap()),
+        json!([app, "legacy"])
+    );
+    assert!(put_was(
+        "http://127.0.0.1:7009/",
+        "legacy 2",
+        json!("legacy")
+    ));
+    assert_eq!(
+        pages(&app),
+        pp(&[
+            ("legacy 2", "http://127.0.0.1:7009/"),
+            ("shared", "http://127.0.0.1:7003/")
+        ])
+    );
+    assert!(put("", "legacy 2") && put("", "shared"));
+    assert_eq!(pages(&app), pp(&[("shared", "http://127.0.0.1:7002/")]));
+    put("", "shared");
+    h.m.set(&old, None, Some(true), None, None).unwrap();
+    // ---- called up by name
+    put("http://127.0.0.1:8790/", "控制台");
+    put("http://127.0.0.1:22090/", "flexproxy");
+    on(&lib, "http://127.0.0.1:9000/", "Reading Room");
+    on(&lib, "http://127.0.0.1:9001/", "");
+    let po = h.m.pages_of(None).unwrap();
+    assert_eq!(
+        po,
+        vec![
+            (
+                app.clone(),
+                vec!["控制台".to_string(), "flexproxy".to_string()]
+            ),
+            (lib.clone(), vec!["Reading Room".to_string()])
+        ]
+    );
+    let named = |t: &str| page(h.m.page_named(t, None, "", false).unwrap());
+    let named_own =
+        |t: &str, own: &str, verb: bool| page(h.m.page_named(t, None, own, verb).unwrap());
+    for t in [
+        "打开 app 的控制台",
+        "打开app的控制台",
+        "把 app 的控制台调出来吧",
+        "app 控制台",
+        "打开控制台，需要在这里打开",
+        "open the 控制台 of app",
+    ] {
+        assert_eq!(named(t), json!([app, "控制台"]), "{t}");
+    }
+    for t in [
+        "app flexproxy",
+        "打开 flexproxy",
+        "把 flexproxy 调出来",
+        "打开flexproxy我看看效果怎么样",
+        "show me flexproxy",
+        "打开 app 的 flexproxy 页面",
+    ] {
+        assert_eq!(named(t), json!([app, "flexproxy"]), "{t}");
+    }
+    // (… with what kind of thing it is said after its name, and the small words people put before and after a wish)
+    for t in [
+        "打开flexproxy控制台",
+        "打开 flexproxy 的界面",
+        "open flexproxy console",
+        "把 flexproxy 页面调出来",
+        "同时打开flexproxy控制台呢",
+        "打开 app 的 flexproxy 控制台",
+        "顺便把 flexproxy 的页面打开吧",
+    ] {
+        assert_eq!(named(t), json!([app, "flexproxy"]), "{t}");
+    }
+    assert_eq!(
+        [
+            "打开 flexproxy 控制台然后改一下",
+            "flexproxy 控制台报错了",
+            "打开 flexproxy 控制台的日志"
+        ]
+        .map(named),
+        [Value::Null, Value::Null, Value::Null]
+    );
+    // (the bare name with no matter beside it is no request: a page has the name a session gave it, which may be any word)
+    assert_eq!(
+        ["flexproxy", "控制台", "reading room", "flexproxy 页面"].map(named),
+        [Value::Null, Value::Null, Value::Null, Value::Null]
+    );
+    // (a page of another matter than the one named is not what the words name)
+    assert_eq!(
+        [
+            named("open the reading room"),
+            named("Library 的 reading room"),
+            named("打开 app 的 reading room")
+        ],
+        [
+            json!([lib, "Reading Room"]),
+            json!([lib, "Reading Room"]),
+            Value::Null
+        ]
+    );
+    // (heard a little wrong, as speech put into writing is: still that page when the words ask to see it, and it is near no other)
+    assert_eq!(
+        [
+            "打开flexyproxy我看看效果怎么样",
+            "open flex-proxy",
+            "open flex-proxy here",
+            "flexyproxy",
+            "打开 proxy"
+        ]
+        .map(named),
+        [
+            json!([app, "flexproxy"]),
+            json!([app, "flexproxy"]),
+            json!([app, "flexproxy"]),
+            Value::Null,
+            Value::Null
+        ]
+    );
+    on(&lib, "http://127.0.0.1:9002/", "flexproxi");
+    assert_eq!(
+        ["打开 flexyproxy", "打开 flexproxy", "打开 flexproxi"].map(named),
+        [
+            Value::Null,
+            json!([app, "flexproxy"]),
+            json!([lib, "flexproxi"])
+        ]
+    ); // (near two: neither)
+    // (… unless the matter is named: only its pages count)
+    assert_eq!(
+        ["打开 app 的 flexyproxy", "打开 library 的 flexyproxy"].map(named),
+        [json!([app, "flexproxy"]), json!([lib, "flexproxi"])]
+    );
+    // (said to a matter itself, words are its agent's unless they are plainly a page: no name is guessed there; and a verb of Latin letters stands by itself)
+    on(&app, "http://127.0.0.1:9100/", "api");
+    on(&app, "http://127.0.0.1:9101/", "configs");
+    assert_eq!(
+        [
+            "open config",
+            "openapi",
+            "open api",
+            "open configs",
+            "打开flexyproxy"
+        ]
+        .map(|t| named_own(t, &app, true)),
+        [
+            Value::Null,
+            Value::Null,
+            json!([app, "api"]),
+            json!([app, "configs"]),
+            Value::Null
+        ]
+    );
+    assert_eq!(
+        ["openapi", "open config", "showapi"].map(named),
+        [Value::Null, json!([app, "configs"]), Value::Null]
+    );
+    on(&app, "", "api");
+    on(&app, "", "configs");
+    // (anything more in the words, and they are words like any other)
+    let long = "x".repeat(61);
+    for t in [
+        "打开 flexproxy 然后把按钮改成蓝色",
+        "flexproxy 的界面太丑了改一下",
+        "open flexproxy and fix the bug",
+        "控制台报错了",
+        "app 的控制台报错了",
+        "打开 app",
+        &long,
+        "",
+    ] {
+        assert_eq!(named(t), Value::Null, "{t}");
+    }
+    // (a name two matters' pages have is neither's by itself, and each one's with its matter named or said to it)
+    on(&lib, "http://127.0.0.1:9003/", "控制台");
+    assert_eq!(
+        [
+            named("打开控制台"),
+            named("打开 app 的控制台"),
+            named("打开 library 的控制台"),
+            named_own("打开控制台", &lib, false),
+            named_own("打开控制台", &app, true)
+        ],
+        [
+            Value::Null,
+            json!([app, "控制台"]),
+            json!([lib, "控制台"]),
+            json!([lib, "控制台"]),
+            json!([app, "控制台"])
+        ]
+    );
+    // (said to a matter itself: only with a verb, as an answer to its agent may be the name alone)
+    assert_eq!(
+        [
+            "flexproxy",
+            "打开 flexproxy",
+            "把flexproxy调出来",
+            "打开 app 的 flexproxy"
+        ]
+        .map(|t| named_own(t, &app, true)),
+        [
+            Value::Null,
+            json!([app, "flexproxy"]),
+            json!([app, "flexproxy"]),
+            json!([app, "flexproxy"])
+        ]
+    );
+    // (the thing that was built, by more of the words people have for it; with no page of that name, the matter's product)
+    on(&app, "", "控制台");
+    on(&lib, "", "控制台");
+    let cn = |t: &str| card(h.m.card_named(t, None, "", false).unwrap());
+    assert_eq!(
+        [
+            "打开 app 的控制台",
+            "app console",
+            "把 app 的演示调出来",
+            "open the app dashboard",
+            "打开 app 前端我看看",
+            "控制台",
+            "openthe app console",
+            "showme the app board"
+        ]
+        .map(cn),
+        [
+            json!(["product", app, "day"]),
+            json!(["product", app, "day"]),
+            json!(["product", app, "day"]),
+            json!(["product", app, "day"]),
+            json!(["product", app, "day"]),
+            Value::Null,
+            Value::Null,
+            Value::Null
+        ]
+    );
+    // (the lead-in is taken off word by word: words made of nothing but such words, or a great many of them before something else, cost no time)
+    let began = std::time::Instant::now();
+    let cut = |s: String, n: usize| s.chars().take(n).collect::<String>();
+    let many = [
+        "那就".repeat(30),
+        "那就好的".repeat(15),
+        "好的好".repeat(20),
+        "在这里这里".repeat(12),
+        cut("那 就 好 ".repeat(15), 60),
+        format!("打开{}", "看".repeat(58)),
+        format!("{}x", "把".repeat(59)),
+        format!(
+            "{}x",
+            cut(
+                "那就那么那就好的好现在直接麻烦请帮我给我让我我想我要再在这里".repeat(2),
+                59
+            )
+        ),
+        "吧".repeat(60),
+        format!("{}x", "please ".repeat(8)),
+    ];
+    for t in many {
+        let t60 = cut(t.clone(), 60);
+        let got = (cn(&t60), named(&t60), sturnus_matters::look_asked(&t60));
+        assert_eq!(
+            got,
+            (Value::Null, Value::Null, t.starts_with("打开")),
+            "{t}"
+        );
+    }
+    let took = began.elapsed().as_secs_f64();
+    assert!(took < 1.0, "{took}");
+    assert_eq!(
+        sturnus_matters::card_leads("那就把看板"),
+        vec!["看板", "把看板", "就把看板", "那就把看板"]
+    );
+    assert_eq!(
+        cn("好的那就帮我把 app 的看板打开吧"),
+        json!(["board", app, "day"])
+    );
+    assert_eq!(
+        (
+            sturnus_matters::look_asked("那就请直接打开 app 的日志"),
+            sturnus_matters::look_asked("pleaseopen x")
+        ),
+        (true, false)
+    );
+    // (the judge is told each matter's pages, and may name one of them: by a name the matter has, in whatever letters)
+    let cards = [
+        json!({"id": app, "title": "app", "st": "idle", "last": "x"}),
+        json!({"id": lib, "title": "Library", "st": "idle", "last": ""}),
+    ];
+    let prompt =
+        h.m.judge_prompt("打开那个代理的页面", &cards, None)
+            .unwrap();
+    assert!(prompt.contains(&format!("{app} | app | idle | x | flexproxy\n{lib} | Library | idle |  | Reading Room, flexproxi")), "{prompt}");
+    let po = h.m.pages_of(None).unwrap();
+    let read = |pg: Value, mid: &str, card_: &str| {
+        h.m.judge_read(
+            &serde_json::to_string(
+                &json!({"kind": "show", "card": card_, "matter": mid, "page": pg}),
+            )
+            .unwrap(),
+            &ids(&[&app, &lib]),
+            Some(&po),
+            None,
+        )
+        .get("page")
+        .cloned()
+        .unwrap_or(Value::Null)
+    };
+    assert_eq!(
+        [
+            read(json!("FlexProxy"), &app, "product"),
+            read(json!(" flexproxy "), &app, "product"),
+            read(json!("reading room"), &app, "product"),
+            read(json!("nope"), &app, "product"),
+            read(json!(7), &app, "product"),
+            read(json!("flexproxy"), &app, "board"),
+            read(json!("Reading Room"), &lib, "product")
+        ],
+        [
+            json!("flexproxy"),
+            json!("flexproxy"),
+            json!(""),
+            json!(""),
+            json!(""),
+            json!(""),
+            json!("Reading Room")
+        ]
+    );
+    let j = h.m.judge_read(
+        &serde_json::to_string(&json!({"kind": "say", "matter": app, "page": "flexproxy"}))
+            .unwrap(),
+        &ids(&[&app]),
+        Some(&po),
+        None,
+    );
+    assert!(j.get("page").is_none());
+    // (the matter a session's words go to now: where the last of them went)
+    let k = h.session("talk", None, w.now - 500.0);
+    h.book
+        .tx(|c| {
+            for (n, mid, at) in [(1, &lib, 10), (2, &app, 20), (3, &String::new(), 30)] {
+                c.execute("INSERT OR REPLACE INTO went (kept, seg, n, matter, how, at) VALUES (?, 1, ?, ?, 'steps', ?)", rusqlite::params![k, n, mid, at])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(
+        (
+            h.m.of_kept(&k).unwrap(),
+            h.m.of_kept("k-none").unwrap(),
+            h.m.of_kept("").unwrap()
+        ),
+        (app.clone(), String::new(), String::new())
+    );
+}
+
+#[test]
+fn way_an_answer_s_blocks_are_taken_only_as_what_there_are_templates_for() {
+    let _s = serial();
+    let w = Way::new();
+    let (m, now) = (&w.h.m, w.now);
+    let s12 = ids(&["S1", "S2"]);
+    let read = |bs: Value| Matters::blocks_read(&bs, &s12, None);
+    assert_eq!(
+        read(
+            json!([{"kind": "numbers", "items": [{"label": "Commits", "value": 18, "note": "since v1"}, {"label": "", "value": "x"}, {"label": "no value"}, "x"]}])
+        ),
+        vec![
+            json!({"kind": "numbers", "items": [{"label": "Commits", "value": "18", "note": "since v1"}]})
+        ]
+    );
+    assert_eq!(
+        read(
+            json!([{"kind": "table", "title": "T", "columns": ["a", "b"], "rows": [["1"], ["2", "3", "4"], "x", [], ["", ""]]}])
+        ),
+        vec![
+            json!({"kind": "table", "title": "T", "columns": ["a", "b"], "rows": [["1", ""], ["2", "3"]]})
+        ]
+    );
+    assert_eq!(
+        read(
+            json!([{"kind": "timeline", "items": [{"when": "Mon", "text": "did <b>x</b>", "s": "S1"}, {"text": "no when"}, {"when": "Tue", "text": ""}]}])
+        )[0]["items"],
+        json!([{"when": "Mon", "text": "did <b>x</b>", "note": "", "s": "S1"}])
+    );
+    // (a mark that was not handed in is none)
+    assert_eq!(
+        read(
+            json!([{"kind": "list", "title": "Open", "items": [{"text": "p", "note": "n", "s": "S9"}]}])
+        )[0]["items"],
+        json!([{"when": "", "text": "p", "note": "n", "s": ""}])
+    );
+    assert_eq!(
+        read(
+            json!([{"kind": "choices", "question": "q", "options": ["a", "a", "b", "", 7, "c", "d", "e"]}])
+        ),
+        vec![json!({"kind": "choices", "question": "q", "options": ["a", "b", "7", "c"]})]
+    );
+    // (what is no block, a kind there is no template for, one with nothing in it, a table of one column, a choice of one: left out)
+    assert_eq!(
+        read(
+            json!(["nope", {"kind": "html", "html": "<script>"}, {"kind": "numbers", "items": []}, {"kind": "table", "columns": ["a"], "rows": [["1"]]}, {"kind": "choices", "options": ["", null]}, {"kind": "list", "items": "x"}])
+        ),
+        Vec::<Value>::new()
+    );
+    let twenty: Vec<Value> = (0..20)
+        .map(|i| json!({"kind": "list", "items": [{"text": i.to_string()}]}))
+        .collect();
+    assert_eq!(read(json!(twenty)).len(), sturnus_matters::BLOCK_MAX);
+    assert_eq!(read(json!([{"kind": "list", "items": [{"text": "x".repeat(900)}]}]))[0]["items"][0]["text"].as_str().unwrap().chars().count(), 300);
+    assert_eq!(
+        (
+            Matters::blocks_read(&json!("x"), &set(&[]), None),
+            Matters::blocks_read(&Value::Null, &set(&[]), None)
+        ),
+        (vec![], vec![])
+    );
+    let src = vec![
+        json!({"id": "S1", "kind": "turn"}),
+        json!({"id": "S2", "kind": "task"}),
+        json!({"id": "S3", "kind": "day"}),
+    ];
+    let reply = serde_json::to_string(&json!({"answer": "Two things.", "used": [], "blocks": [{"kind": "list", "items": [{"text": "one", "s": "S2"}, {"text": "two", "s": "S7"}]}]})).unwrap();
+    let (text, used, blocks) = m.answer_read(&reply, &src, None).unwrap();
+    // (a source a block rests on is among those shown)
+    assert_eq!(
+        (
+            text.as_str(),
+            used.clone(),
+            pick(&blocks[0]["items"], &["s"])
+        ),
+        ("Two things.", vec![src[1].clone()], json!(["S2", ""]))
+    );
+    let a = m
+        .ask_add("what is open", "ask", "", "", "answering", Some(now), None)
+        .unwrap();
+    m.ask_set(
+        &a,
+        "answered",
+        None,
+        Some(&text),
+        Some(&json!(used)),
+        sturnus_matters::ASK_FROM,
+        None,
+        Some(&json!(blocks)),
+        None,
+    )
+    .unwrap();
+    let plain = m
+        .ask_add("plain", "ask", "", "", "answering", Some(now), None)
+        .unwrap();
+    assert_eq!(
+        (
+            m.ask(&a).unwrap().unwrap()["blocks"].clone(),
+            m.ask(&plain).unwrap().unwrap()["blocks"].clone()
+        ),
+        (json!(blocks), json!([]))
+    );
+    // (a record from before answers carried blocks is given the place for them)
+    w.h.book
+        .tx(|c| Ok(c.execute("ALTER TABLE asks DROP COLUMN blocks", [])?))
+        .unwrap();
+    let again = Matters::new(w.h.book.clone(), Some(w.h.roots.clone()), None, None).unwrap();
+    let v = again.ask(&a).unwrap().unwrap();
+    assert_eq!(
+        (v["blocks"].clone(), v["answer"].clone()),
+        (json!([]), json!("Two things."))
+    );
+}
+
+#[test]
+fn way_what_a_reply_brings_is_kept_and_read_whatever_it_is() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, now) = (&w.h, w.now);
+    let m = &h.m;
+    let s1 = ids(&["S1"]);
+    let read = |bs: Value| Matters::blocks_read(&bs, &s1, None);
+    // (nought is a figure; a truth value is none; half a character is no character)
+    assert_eq!(
+        read(
+            json!([{"kind": "numbers", "items": [{"label": "Serious defects", "value": 0}, {"label": "Ratio", "value": 0.0}, {"label": "Flag", "value": true}]}])
+        )[0]["items"],
+        json!([{"label": "Serious defects", "value": "0", "note": ""}, {"label": "Ratio", "value": "0.0", "note": ""}])
+    );
+    assert_eq!(
+        read(json!([{"kind": "table", "columns": ["a", "b"], "rows": [[0, 4], [0, 0]]}]))[0]["rows"],
+        json!([["0", "4"], ["0", "0"]])
+    );
+    // (a reply's JSON with half a character in it, read as the Python reads it)
+    let half = sturnus_matters::py::loads(
+        r#"[{"kind": "list", "items": [{"text": "half \ud800 a character"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(read(half)[0]["items"][0]["text"], json!("half a character"));
+    // (one next question is a choice; the same one given many times is one, and what comes after it is still seen)
+    let many: Vec<&str> = std::iter::repeat_n("same?", 9)
+        .chain(["another?"])
+        .collect();
+    assert_eq!(
+        read(json!([{"kind": "choices", "options": ["only this?"]}]))[0]["options"],
+        json!(["only this?"])
+    );
+    assert_eq!(
+        read(json!([{"kind": "choices", "options": many}]))[0]["options"],
+        json!(["same?", "another?"])
+    );
+    let src = vec![json!({"id": "S1", "kind": "turn"})];
+    let reply = r#"{"answer": "With \ud800 half a character.", "blocks": [{"kind": "list", "items": [{"text": "kept \udfff too", "s": "S1"}]}]}"#;
+    let (text, used, blocks) = m.answer_read(reply, &src, None).unwrap();
+    let a = m
+        .ask_add("q", "ask", "", "", "answering", Some(now), None)
+        .unwrap();
+    // (it can be kept: the whole answer is not lost for one bad character)
+    assert!(
+        m.ask_set(
+            &a,
+            "answered",
+            None,
+            Some(&text),
+            Some(&json!(used)),
+            sturnus_matters::ASK_FROM,
+            None,
+            Some(&json!(blocks)),
+            None
+        )
+        .unwrap()
+    );
+    let v = m.ask(&a).unwrap().unwrap();
+    assert_eq!(
+        (
+            v["answer"].clone(),
+            v["blocks"][0]["items"][0]["text"].clone()
+        ),
+        (json!("With  half a character."), json!("kept too"))
+    );
+    // (a long answer with full blocks is read whole; one that cannot be read is not shown as it came)
+    let table = json!({"kind": "table", "columns": ["a", "b", "c", "d", "e", "f"], "rows": vec![vec!["x".repeat(170); 6]; 20]});
+    let big = sturnus_base::py::dumps(
+        &json!({"answer": "Two tables.", "blocks": [table, table]}),
+        true,
+    );
+    let (t, _, b) = m.answer_read(&big, &src, None).unwrap();
+    assert_eq!(
+        (big.len() > 40000, t.as_str(), b.len()),
+        (true, "Two tables.", 2)
+    );
+    let e = m
+        .answer_read(r#"{"answer": "cut off in the mid"#, &src, None)
+        .unwrap_err();
+    assert!(e.to_string().contains("could not be read"));
+    assert_eq!(
+        m.answer_read("Plain words, no braces.", &src, None)
+            .unwrap()
+            .0,
+        "Plain words, no braces."
+    );
+    // (what is kept is read as a reply is: a row another version wrote does not stop the page; and blocks given as none are none)
+    h.book
+        .tx(|c| {
+            Ok(c.execute(
+                "UPDATE asks SET blocks = ?, sources = ? WHERE id = ?",
+                rusqlite::params![
+                    r#"[null, {"kind": "list", "items": [{"text": "still here", "s": "S9"}]}, 7]"#,
+                    r#"[{"id": "S1"}, null, "x"]"#,
+                    a
+                ],
+            )?)
+        })
+        .unwrap();
+    let v = m.ask(&a).unwrap().unwrap();
+    assert_eq!(
+        (v["blocks"].clone(), v["sources"].clone()),
+        (
+            json!([{"kind": "list", "title": "", "items": [{"when": "", "text": "still here", "note": "", "s": ""}]}]),
+            json!([{"id": "S1"}])
+        )
+    );
+    h.book
+        .tx(|c| Ok(c.execute("UPDATE asks SET blocks = 'not json' WHERE id = ?", [&a])?))
+        .unwrap();
+    assert_eq!(m.ask(&a).unwrap().unwrap()["blocks"], json!([]));
+    assert!(
+        m.ask_set(
+            &a,
+            "answered",
+            None,
+            Some("again"),
+            Some(&json!([])),
+            &["answered"],
+            None,
+            Some(&json!([])),
+            None
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        h.book
+            .read(|c| {
+                Ok(
+                    sturnus_store::py::one(c, "SELECT blocks FROM asks WHERE id = ?", [&a])?
+                        .unwrap()["blocks"]
+                        .clone(),
+                )
+            })
+            .unwrap(),
+        json!("[]")
+    );
+    // (a question asked outright is looked up by what it is about, not by how it is asked)
+    let qs = [
+        "What did we decide about RocksDB snapshots?",
+        "上周 garrulus 定了什么？",
+        "没发的 7 个提交是哪些？",
+        "how is v0.25.0 going",
+        "what",
+        "",
+    ];
+    let want: [&[&str]; 6] = [
+        &["RocksDB", "snapshots"],
+        &["garrulus"],
+        &["没发", "提交"],
+        &["v0.25.0", "going"],
+        &[],
+        &[],
+    ];
+    for (q, want) in qs.iter().zip(want) {
+        assert_eq!(sturnus_matters::terms_of(q, 6), want, "{q}");
+    }
+}
+
+#[test]
+fn way_how_the_back_is_organised_with_what_is_in_it() {
+    let _s = serial();
+    let w = Way::new();
+    let h = &w.h;
+    h.index();
+    let mo = h.m.model(&w.tasks).unwrap();
+    let n: HashMap<String, Value> = mo["concepts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (c["id"].as_str().unwrap().to_string(), c["n"].clone()))
+        .collect();
+    same(
+        json!([
+            n["word"],
+            n["step"],
+            n["matter"],
+            n["session"],
+            n["scope"],
+            n["rule"],
+            n["part"]
+        ]),
+        json!([1, 1, 1, 1, 1, 2, 7]),
+    );
+    let layers: HashSet<String> = texts(mo["concepts"].as_array().unwrap(), "layer")
+        .into_iter()
+        .collect();
+    assert_eq!(layers, set(&["yours", "shape", "raw", "own"]));
+    let went = &mo["ties"][0];
+    same(
+        json!([
+            went["from"],
+            went["to"],
+            went["known"],
+            went["n"],
+            went["how"],
+            went["said"]
+        ]),
+        json!(["word", "matter", "counted", 1, {"steps": 1}, 0]),
+    );
+    assert_eq!(mo["ties"].as_array().unwrap().len(), 9);
+    let known: HashSet<String> = texts(mo["ties"].as_array().unwrap(), "known")
+        .into_iter()
+        .collect();
+    assert_eq!(known, set(&["counted", "judged"]));
+}
+
+// ---------- Secretary ----------
+// What was said at the line and named no matter: how a model's reading of it is taken, where judged words went in
+// the end, and what a question is answered from. No model is called here.
+
+struct Secretary {
+    h: Home,
+    now: f64,
+    k: String,
+}
+
+impl Secretary {
+    fn new() -> Secretary {
+        let h = Home::two();
+        let now = now();
+        let k = h.session("the app", None, now - 9000.0);
+        h.say(
+            &k,
+            "user",
+            "why does the yearly report get rewritten again and again",
+            json!(now - 8000.0),
+        );
+        h.say(
+            &k,
+            "tool",
+            &format!("Read({}/review.py)", h.repo("app")),
+            json!(now - 7990.0),
+        );
+        h.say(&k, "assistant", "The yearly report asked for its months, and each month for its days, without end: each part is now written once per asking.", json!(now - 7900.0));
+        let other = h.session("the library", None, now - 5000.0);
+        h.say(
+            &other,
+            "user",
+            "tidy the library",
+            json!(now - 40.0 * 86400.0),
+        );
+        h.say(
+            &other,
+            "tool",
+            &format!("Edit({}/util.py)", h.repo("lib")),
+            json!(now - 40.0 * 86400.0 + 5.0),
+        );
+        h.say(
+            &other,
+            "assistant",
+            "The yearly report is not touched here.",
+            json!(now - 40.0 * 86400.0 + 9.0),
+        );
+        h.index();
+        Secretary { h, now, k }
+    }
+}
+
+fn ask_set(m: &Matters, aid: &str, state: &str, final_: Option<&str>) -> bool {
+    m.ask_set(
+        aid,
+        state,
+        final_,
+        None,
+        None,
+        sturnus_matters::ASK_FROM,
+        None,
+        None,
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn secretary_a_reading_is_acted_on_only_as_far_as_it_is_safe() {
+    let _s = serial();
+    let s = Secretary::new();
+    let (m, ids) = (&s.h.m, ids(&["m-1", "m-2"]));
+    let jr = |reply: &str| m.judge_read(reply, &ids, None, None);
+    assert_eq!(
+        jr(r#"{"kind": "say", "matter": "m-1", "why": "a go-ahead"}"#),
+        json!({"kind": "say", "matter": "m-1", "why": "a go-ahead", "terms": [], "days": 7})
+    );
+    assert_eq!(
+        jr("Here you go:\n```json\n{\"kind\": \"say\", \"matter\": \"m-9\", \"why\": \"x\"}\n```")
+            ["kind"],
+        json!("idea")
+    ); // (a matter that was not in the list: words go nowhere)
+    assert_eq!(
+        jr(r#"{"kind": "say", "matter": "", "why": "x"}"#)["kind"],
+        json!("idea")
+    );
+    assert_eq!(
+        jr("no idea what this is"),
+        json!({"kind": "idea", "matter": "", "why": "", "terms": [], "days": 7})
+    );
+    assert_eq!(
+        jr(r#"{"kind": "launch", "matter": "m-1"}"#)["kind"],
+        json!("idea")
+    );
+    let j = jr(&format!(
+        r#"{{"kind": "ask", "matter": "m-2", "why": "a question {{with braces}}", "terms": ["yearly report", "x", 7, "{}"], "days": 4000}}"#,
+        "y".repeat(80)
+    ));
+    same(
+        json!([
+            j["kind"],
+            j["matter"],
+            j["terms"][0],
+            j["terms"].as_array().unwrap().len(),
+            j["terms"][1].as_str().unwrap().chars().count(),
+            j["days"]
+        ]),
+        json!(["ask", "m-2", "yearly report", 2, 40, 90]),
+    );
+    assert_eq!(jr(r#"{"kind": "ask", "days": true}"#)["days"], json!(7));
+    let show = |j: Value| {
+        let r = jr(&serde_json::to_string(&merged(&json!({"kind": "show"}), j)).unwrap());
+        json!([
+            r["kind"],
+            r.get("card").cloned().unwrap_or(Value::Null),
+            r.get("span").cloned().unwrap_or(Value::Null),
+            r["matter"]
+        ])
+    };
+    assert_eq!(
+        show(json!({"card": "board", "matter": "m-1"})),
+        json!(["show", "board", "day", "m-1"])
+    ); // (a card that is a matter's, and the matter)
+    assert_eq!(
+        show(json!({"card": "review", "span": "week"})),
+        json!(["show", "review", "week", ""])
+    );
+    assert_eq!(
+        show(json!({"card": "review", "span": "century"}))[2],
+        json!("day")
+    );
+    // (no such card, or a matter's card with no matter: answered from the record instead)
+    for j in [
+        json!({"card": "brief"}),
+        json!({"card": "brief", "matter": "m-9"}),
+        json!({"card": "rm -rf"}),
+        json!({}),
+    ] {
+        assert_eq!(show(j)[0], json!("ask"));
+    }
+    // (the board of all; aligning on the one most due)
+    assert_eq!(
+        (
+            show(json!({"card": "board"})),
+            show(json!({"card": "sync", "matter": "m-9"}))
+        ),
+        (
+            json!(["show", "board", "day", ""]),
+            json!(["show", "sync", "day", ""])
+        )
+    );
+    assert!(
+        jr(r#"{"kind": "say", "matter": "m-1", "card": "board"}"#)
+            .get("card")
+            .is_none()
+    );
+    let t = std::time::Instant::now();
+    assert_eq!(jr(&"{".repeat(30000))["kind"], json!("idea"));
+    assert_eq!(
+        Matters::_json(
+            r#"{"a": "a brace } in words", "b": {"c": 1}} and more"#,
+            40000
+        ),
+        Some(json!({"a": "a brace } in words", "b": {"c": 1}}))
+    );
+    assert!(t.elapsed().as_secs_f64() < 2.0); // (a reply that is nothing but braces costs no time)
+}
+
+/// He asked the bot whether the session of what one matter had built was still there, to go on in it. The sessions'
+/// card was no matter's: the list came up at the session last looked at, another matter's, and what he said next went
+/// to that one.
+#[test]
+fn secretary_the_session_of_a_matter_is_asked_for_by_the_matters_name_or_by_a_page_it_built() {
+    let _s = serial();
+    let s = Secretary::new();
+    let h = &s.h;
+    h.index();
+    let (app, lib) = (h.mid("app"), h.m.add("Library", None).unwrap().unwrap());
+    let on = |mid: &str, url: &str, name: &str| {
+        h.m.product_set(mid, &json!(url), &json!(name), None, "", None, false)
+            .unwrap()
+    };
+    on(&app, "http://127.0.0.1:8790/", "控制台");
+    on(&app, "http://127.0.0.1:22090/", "flexproxy");
+    on(&lib, "http://127.0.0.1:8791/", "reader");
+    let named = |t: &str| card(h.m.card_named(t, None, "", false).unwrap());
+    let sa = json!(["sessions", app, "day"]);
+    let sl = json!(["sessions", lib, "day"]);
+    // (by the matter's own name, and by the name of a page it alone has: its session, with no model asked)
+    assert_eq!(
+        [
+            "app 的会话",
+            "打开 app 的会话",
+            "app sessions",
+            "打开 flexproxy 的会话",
+            "flexproxy 的会话",
+            "the sessions of flexproxy",
+            "reader 的会话"
+        ]
+        .map(named),
+        [
+            sa.clone(),
+            sa.clone(),
+            sa.clone(),
+            sa.clone(),
+            sa.clone(),
+            sa.clone(),
+            sl.clone()
+        ]
+    );
+    assert_eq!(
+        ["会话", "打开会话", "sessions"].map(named),
+        [
+            json!(["sessions", "", "day"]),
+            json!(["sessions", "", "day"]),
+            json!(["sessions", "", "day"])
+        ]
+    ); // (no matter named: the sessions, as before)
+    // (said to a matter: its own, when asked for with a verb)
+    assert_eq!(
+        (
+            card(h.m.card_named("打开会话", None, &app, true).unwrap()),
+            card(h.m.card_named("会话", None, &app, true).unwrap())
+        ),
+        (sa.clone(), Value::Null)
+    );
+    // (a page's name beside another card of a matter: that matter's card; beside nothing, or beside the product, it is the page itself, which page_named opens)
+    assert_eq!(
+        ["flexproxy 的看板", "flexproxy 的简报"].map(named),
+        [json!(["board", app, "day"]), json!(["brief", app, "day"])]
+    );
+    assert_eq!(
+        [
+            "打开 flexproxy",
+            "flexproxy",
+            "flexproxy 的产品",
+            "flexproxy 的会话还在吗？如果还在的话帮忙打开，我想在那里继续一些事情"
+        ]
+        .map(named),
+        [Value::Null, Value::Null, Value::Null, Value::Null]
+    );
+    assert_eq!(
+        page(h.m.page_named("打开 flexproxy", None, "", false).unwrap()),
+        json!([app, "flexproxy"])
+    );
+    // (a name heard or typed a little wrong is still that page's matter, when it is near no other name)
+    assert_eq!(
+        [
+            "打开 flexyproxy 的会话",
+            "flexyproxy 的会话",
+            "flexproxi sessions",
+            "打开 proxyflex 的会话",
+            "打开 reeder 的会话",
+            "打开 library 的会话",
+            "打开 librari 的会话"
+        ]
+        .map(named),
+        [
+            sa.clone(),
+            sa.clone(),
+            sa.clone(),
+            Value::Null,
+            Value::Null,
+            sl.clone(),
+            Value::Null
+        ]
+    );
+    // (a name two matters have a page of names neither; a name too short to be meant is none)
+    on(&lib, "http://127.0.0.1:8792/", "flexproxy");
+    on(&app, "http://127.0.0.1:8793/", "ui");
+    assert_eq!(
+        ["flexproxy 的会话", "ui 的会话", "reader 的会话"].map(named),
+        [Value::Null, Value::Null, sl.clone()]
+    );
+    // ---- what a model is told, and what is taken from its reading
+    let cards = [
+        json!({"id": app, "title": "app", "st": "idle", "last": "x"}),
+        json!({"id": lib, "title": "Library", "st": "idle", "last": ""}),
+    ];
+    let prompt =
+        h.m.judge_prompt("flexproxy的会话还在吗", &cards, None)
+            .unwrap();
+    assert!(prompt.contains("When they ask for the session of ONE matter"));
+    assert!(prompt.contains("A matter may be meant by the name of one of its pages too"));
+    assert!(prompt.contains(&format!("{app} | app | idle | x | 控制台, flexproxy, ui")));
+    let po = h.m.pages_of(None).unwrap();
+    let read = |card_: &str, mid: &str| {
+        let r = h.m.judge_read(
+            &serde_json::to_string(&json!({"kind": "show", "card": card_, "matter": mid})).unwrap(),
+            &ids(&[&app, &lib]),
+            Some(&po),
+            None,
+        );
+        json!([r["card"], r["matter"]])
+    };
+    assert_eq!(
+        [
+            read("sessions", &app),
+            read("sessions", ""),
+            read("sessions", "m-none"),
+            read("said", &app)
+        ],
+        [
+            json!(["sessions", app]),
+            json!(["sessions", ""]),
+            json!(["sessions", ""]),
+            json!(["said", ""])
+        ]
+    );
+}
+
+#[test]
+fn secretary_where_judged_words_went_in_the_end_is_what_the_next_judging_is_told() {
+    let _s = serial();
+    let s = Secretary::new();
+    let (h, now) = (&s.h, s.now);
+    let m = &h.m;
+    let (app, lib) = (h.mid("app"), h.mid("lib"));
+    let add = |text: &str, kind: &str, matter: &str, why: &str, state: &str, at: f64| {
+        m.ask_add(text, kind, matter, why, state, Some(at), None)
+            .unwrap()
+    };
+    let a = add("ship it", "say", &app, "a go-ahead", "judged", now - 30.0);
+    let b = add(
+        "the helper is wrong",
+        "say",
+        &app,
+        "a correction",
+        "judged",
+        now - 20.0,
+    );
+    let c = add(
+        "maybe a dark mode",
+        "say",
+        &app,
+        "for the app",
+        "judged",
+        now - 10.0,
+    );
+    let d = add("never sent", "say", &app, "", "judged", now - 5.0);
+    assert_eq!(
+        [
+            ask_set(m, &a, "sent", Some(&app)),
+            ask_set(m, &b, "changed", Some(&lib)),
+            ask_set(m, &c, "kept", None),
+            ask_set(m, &d, "dropped", None)
+        ],
+        [true; 4]
+    );
+    assert!(!ask_set(m, &a, "changed", Some(&lib))); // (a sending is noted once)
+    assert!(!ask_set(m, "a-none", "sent", None));
+    let e = add("once only", "say", &app, "", "judged", now - 4.0);
+    let drop_judged = |aid: &str| {
+        m.ask_set(
+            aid,
+            "dropped",
+            None,
+            None,
+            None,
+            &["judged"],
+            Some("say"),
+            None,
+            None,
+        )
+        .unwrap()
+    };
+    // (taken in hand once; while it is, nothing else is done with it)
+    assert_eq!(
+        (
+            m.ask_claim(&e).unwrap(),
+            m.ask_claim(&e).unwrap(),
+            drop_judged(&e),
+            m.ask(&e).unwrap().unwrap()["state"].clone()
+        ),
+        (true, false, false, json!("sending"))
+    );
+    let q = add("a question", "ask", "", "", "answering", now - 3.0);
+    assert_eq!((m.ask_claim(&q).unwrap(), drop_judged(&q)), (false, false)); // (a question is no words to send or to stop)
+    m.settle().unwrap(); // (the deck starts: nothing is being sent or answered any more)
+    let st = |aid: &str| m.ask(aid).unwrap().unwrap()["state"].clone();
+    assert_eq!(
+        (st(&e), st(&q), st(&a)),
+        (json!("judged"), json!("failed"), json!("sent"))
+    );
+    ask_set(m, &e, "dropped", None);
+    ask_set(m, &q, "failed", None);
+    let l: Vec<(String, String, String, String)> = m.learned(&h.rows(), 8).unwrap();
+    let sv = |x: [&str; 4]| {
+        (
+            x[0].to_string(),
+            x[1].to_string(),
+            x[2].to_string(),
+            x[3].to_string(),
+        )
+    };
+    // (what they changed first)
+    assert_eq!(
+        l,
+        vec![
+            sv(["maybe a dark mode", "", "", "kept"]),
+            sv(["the helper is wrong", &lib, "lib", "changed"]),
+            sv(["ship it", &app, "app", "sent"])
+        ]
+    );
+    let cards = h.desk(json!({}), &[], now)["cards"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let prompt = m.judge_prompt("and the docs too", &cards, None).unwrap();
+    assert!(prompt.contains(&format!("{app} | app | idle | why does the yearly report")));
+    assert!(prompt.contains(&format!(
+        "- <<<the helper is wrong>>> -> matter {lib} (lib) (the person changed it to this)"
+    ))); // (by its id: two matters can have one name)
+    assert!(prompt.contains("- <<<maybe a dark mode>>> -> kept as an idea"));
+    assert!(prompt.contains("<<<and the docs too>>>"));
+}
+
+#[test]
+fn secretary_a_question_is_answered_from_what_the_record_holds_each_piece_with_its_source() {
+    let _s = serial();
+    let s = Secretary::new();
+    let (h, now) = (&s.h, s.now);
+    let m = &h.m;
+    let day = sturnus_matters::py::day_text(sturnus_matters::day_start(now) + 3600.0, false);
+    let body = sturnus_base::py::dumps(
+        &json!({"headline": "Fixed the yearly report", "work": [{"thing": "reports", "project": "app", "did": ["each part once per asking"], "state": "done"}],
+                "open": [{"what": "the phone page", "next": "try it"}], "problems": [{"what": "endless rewriting", "cause": "parts asked for parts", "fixed": true}]}),
+        true,
+    );
+    h.book
+        .review_put(
+            "day",
+            &day,
+            &json!({"made": now, "whole": 1, "head": "Fixed the yearly report", "body": body}),
+        )
+        .unwrap();
+    let tasks = vec![
+        json!({"id": "t-1", "scope": (m.key_of)(&h.repo("app")), "scope_name": "app", "title": "Reports", "status": "done", "now": "merged", "next": "", "at": now - 100.0,
+               "decisions": [{"what": "a day begins at four", "by": "user"}], "sessions": []}),
+        json!({"id": "t-2", "scope": "p-other", "title": "Elsewhere", "status": "doing", "now": "x", "at": now, "decisions": [], "sessions": []}),
+    ];
+    let terms = |t: &str| vec![t.to_string()];
+    let (text, src) = m
+        .material(
+            &terms("yearly report"),
+            7,
+            &h.mid("app"),
+            &tasks,
+            Some(now),
+            14000,
+        )
+        .unwrap();
+    // (what the person said and what was answered, the day's report, the matter's task; not one of forty days ago, nor another matter's task)
+    same(
+        pick(&json!(src), &["kind", "id"]),
+        json!([
+            ["turn", "S1"],
+            ["turn", "S2"],
+            ["review", "S3"],
+            ["task", "S4"]
+        ]),
+    );
+    same(
+        json!([
+            src[0]["kept"],
+            src[0]["seg"],
+            src[0]["n"],
+            src[0]["matter"],
+            src[2]["key"],
+            src[3]["task"],
+            src[3]["matter"]
+        ]),
+        json!([s.k, 1, 1, h.mid("app"), day, "t-1", h.mid("app")]),
+    );
+    for want in [
+        "[S1] ",
+        "each part is now written once per asking",
+        "(in answer to: why does the yearly report get rewritten",
+        &format!("[S3] the report of {day}"),
+        "the person decided: a day begins at four",
+        "- problem: endless rewriting; cause: parts asked for parts; solved",
+    ] {
+        assert!(text.contains(want), "{want}");
+    }
+    // (ninety days back and no matter in question: the older answer too, and the tasks that moved last)
+    assert_eq!(
+        m.material(&terms("yearly report"), 90, "", &tasks, Some(now), 14000)
+            .unwrap()
+            .1
+            .len(),
+        6
+    );
+    let (small, few) = m
+        .material(
+            &terms("yearly report"),
+            7,
+            &h.mid("app"),
+            &tasks,
+            Some(now),
+            150,
+        )
+        .unwrap();
+    assert_eq!(few.len(), 1); // (no more than there is room for)
+    assert_eq!(
+        m.material(
+            &terms("nothing like it at all"),
+            1,
+            "m-none",
+            &[],
+            Some(now - 5.0 * 86400.0),
+            14000
+        )
+        .unwrap(),
+        (String::new(), vec![])
+    );
+    let (a, used, blocks) = m
+        .answer_read(
+            &serde_json::to_string(&json!({"answer": "Once [S1].", "used": 1})).unwrap(),
+            &src,
+            None,
+        )
+        .unwrap(); // (a list of sources that is none)
+    assert_eq!(
+        (a.as_str(), used, blocks),
+        ("Once [S1].", vec![src[0].clone()], vec![])
+    );
+    assert!(small.chars().count() <= 150); // (marks and labels counted)
+    let long = h.session("a long answer", None, now - 500.0);
+    h.say(
+        &long,
+        "user",
+        "tell me everything about the parser",
+        json!(now - 400.0),
+    );
+    h.say(
+        &long,
+        "tool",
+        &format!("Read({}/p.py)", h.repo("app")),
+        json!(now - 399.0),
+    );
+    for i in 0..12 {
+        // (twelve answers in one turn, each naming the thing far from its start: one piece, and the part the words stand in)
+        h.say(
+            &long,
+            "assistant",
+            &format!(
+                "{}the quarterly digest is made in step {i}.{}",
+                "filler ".repeat(300),
+                " more".repeat(200)
+            ),
+            json!(now - 390.0 + i as f64),
+        );
+    }
+    let digest = [
+        json!({"id": "t-9", "scope": "p-x", "title": "Digest", "status": "done", "at": now, "results": ["digest.py", "v0.3.1"], "decisions": ["not a dict"], "sessions": []}),
+    ];
+    let (text2, src2) = m
+        .material(&terms("quarterly digest"), 7, "", &digest, Some(now), 14000)
+        .unwrap();
+    assert_eq!(
+        (
+            src2.iter().filter(|x| x["kind"] == "turn").count(),
+            text2.contains("the quarterly digest is made in step"),
+            text2.contains("made: v0.3.1")
+        ),
+        (1, true, true)
+    );
+    let (answer, used, _) =
+        m.answer_read(&serde_json::to_string(&json!({"answer": "Each part is written once per asking [S2]. See also [S9].", "used": ["S2", "S3", "S77"]})).unwrap(), &src, None).unwrap();
+    // (only sources that were handed to it)
+    assert_eq!(
+        (answer.as_str(), texts(&used, "id")),
+        (
+            "Each part is written once per asking [S2]. See also [S9].",
+            vec!["S2".to_string(), "S3".to_string()]
+        )
+    );
+    // (an answer that came as plain words)
+    assert_eq!(
+        m.answer_read("Plainly: once per asking [S1].", &src, None)
+            .unwrap(),
+        (
+            "Plainly: once per asking [S1].".to_string(),
+            vec![src[0].clone()],
+            vec![]
+        )
+    );
+}
+
+#[test]
+fn secretary_what_was_asked_is_on_the_desk_with_what_became_of_it() {
+    let _s = serial();
+    let s = Secretary::new();
+    let (h, now) = (&s.h, s.now);
+    let m = &h.m;
+    let a = m
+        .ask_add(
+            "what was fixed today",
+            "ask",
+            "",
+            "",
+            "answering",
+            Some(now - 60.0),
+            None,
+        )
+        .unwrap();
+    let row = |key: &str, id: &str| {
+        h.desk(json!({}), &[], now)["today"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w.get(key) == Some(&json!(id)))
+            .cloned()
+    };
+    let r = row("ask", &a).unwrap();
+    same(
+        json!([r["st"], r["text"]]),
+        json!(["asking", "what was fixed today"]),
+    );
+    let sources = json!([{"id": "S1", "kind": "review", "span": "day", "key": "2026-12-01", "label": "the report"}]);
+    assert!(
+        m.ask_set(
+            &a,
+            "answered",
+            None,
+            Some("The yearly report [S1]."),
+            Some(&sources),
+            sturnus_matters::ASK_FROM,
+            None,
+            None,
+            None
+        )
+        .unwrap()
+    );
+    assert_eq!(row("ask", &a).unwrap()["st"], json!("asked"));
+    let v = m.ask(&a).unwrap().unwrap();
+    same(
+        json!([
+            v["state"],
+            v["answer"],
+            v["sources"][0]["key"],
+            !v["done"].is_null()
+        ]),
+        json!(["answered", "The yearly report [S1].", "2026-12-01", true]),
+    );
+    assert_eq!(m.ask("a-none").unwrap(), None);
+    let b = m
+        .ask_add(
+            "and yesterday",
+            "ask",
+            "",
+            "",
+            "answering",
+            Some(now - 30.0),
+            None,
+        )
+        .unwrap();
+    m.ask_set(
+        &b,
+        "failed",
+        None,
+        Some("TimeoutExpired"),
+        Some(&json!([])),
+        sturnus_matters::ASK_FROM,
+        None,
+        None,
+        None,
+    )
+    .unwrap();
+    same(
+        pick(
+            &json!(m.asks(now - 100.0, Some("ask"), 100).unwrap()),
+            &["id", "state"],
+        ),
+        json!([[b, "failed"], [a, "answered"]]),
+    );
+    // (a card called up is on the desk too, and leads to it again)
+    let sh = m
+        .ask_add(
+            "show me the board of the app",
+            "show",
+            &h.mid("app"),
+            "board",
+            "shown",
+            Some(now - 20.0),
+            None,
+        )
+        .unwrap();
+    let w = row("show", &sh).unwrap();
+    same(
+        json!([w["st"], w["card"], w["matter"]]),
+        json!(["shown", "board", h.mid("app")]),
+    );
+    assert_eq!(
+        m.model(&[]).unwrap()["concepts"][13]["n"],
+        json!(sturnus_matters::CARDS.len())
+    );
+    // (read days ago, and the page was closed before it went)
+    let held = m
+        .ask_add(
+            "change the navigation",
+            "say",
+            &h.mid("app"),
+            "about the app's page",
+            "judged",
+            Some(now - 86400.0 * 3.0),
+            None,
+        )
+        .unwrap();
+    let w = row("held", &held).unwrap();
+    same(
+        json!([w["st"], w["text"], w["matter"], w["why"]]),
+        json!([
+            "held",
+            "change the navigation",
+            h.mid("app"),
+            "about the app's page"
+        ]),
+    );
+    ask_set(m, &held, "dropped", None);
+    assert!(
+        !h.desk(json!({}), &[], now)["today"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.get("held").is_some_and(|x| !x.is_null()))
+    );
+}
+
+// ---------- Kept ----------
+// What the agents carry from session to session, read where they keep it; and the one change made there.
+
+struct Kept {
+    h: Home,
+    claude: String,
+    mem: String,
+    r: Remembered,
+}
+
+impl Kept {
+    fn new() -> Kept {
+        let h = Home::two();
+        let (claude, codex) = (format!("{}/.claude", h.home), format!("{}/.codex", h.home));
+        let mem = format!("{claude}/projects/{}/memory", Remembered::enc(&h.ws));
+        std::fs::create_dir_all(&mem).unwrap();
+        std::fs::create_dir_all(format!("{claude}/projects/-nowhere-tmp-a-trial/memory")).unwrap();
+        write(
+            &format!("{mem}/reply-in-chinese.md"),
+            "---\nname: reply-in-chinese\ndescription: \"Every reply in Chinese\"\nmetadata:\n  type: feedback\n  originSessionId: conv-9\n---\n\nThe fact.\n",
+        );
+        write(
+            &format!("{mem}/the-app.md"),
+            "---\nname: the-app\ndescription: What the app is\ntype: project\n---\nBody\n",
+        );
+        write(
+            &format!("{mem}/MEMORY.md"),
+            "- [Reply in Chinese](reply-in-chinese.md) — every reply\n- [The app](the-app.md) — what it is\n",
+        );
+        write(
+            &format!("{claude}/projects/-nowhere-tmp-a-trial/memory/x.md"),
+            "---\nname: x\n---\n",
+        );
+        write(
+            &format!("{claude}/CLAUDE.md"),
+            "# Mine\n\n## Copyright\n\nOne line, my name.\n\n| a | b |\n\n## Remotes\n\nFirst my own host.\n",
+        );
+        write(
+            &format!("{claude}/skills/git-home/SKILL.md"),
+            "---\nname: git-home\ndescription: Where code is pushed\n---\n# x\n",
+        );
+        write(
+            &format!("{codex}/skills/wrangler/SKILL.md"),
+            "---\nname: wrangler\ndescription: A CLI\n---\n",
+        );
+        write(
+            &format!("{}/.claude/skills/deploy/SKILL.md", h.repo("app")),
+            "No front matter: how to deploy.\n",
+        );
+        let r = Remembered::new(Some(&claude), Some(&codex));
+        Kept { h, claude, mem, r }
+    }
+
+    fn proj(&self) -> String {
+        Remembered::enc(&self.h.ws)
+    }
+
+    fn set(&self, rid: &str, on: bool) -> bool {
+        self.r.rule_set(rid, &json!(on)).unwrap()
+    }
+}
+
+fn read_bytes(path: &str) -> Vec<u8> {
+    std::fs::read(path).unwrap()
+}
+
+#[test]
+fn kept_rules_are_read_from_the_memory_files_and_the_standing_instructions() {
+    let _s = serial();
+    let k = Kept::new();
+    let mut folders = serde_json::Map::new();
+    folders.insert(k.h.ws.clone(), json!("garden"));
+    let rules = k.r.rules(Some(&folders));
+    // (a trial's record is left out)
+    same(
+        pick(
+            &json!(rules),
+            &["name", "type", "scope_name", "agent", "on", "file"],
+        ),
+        json!([
+            [
+                "reply-in-chinese",
+                "feedback",
+                "garden",
+                "claude",
+                true,
+                true
+            ],
+            ["the-app", "project", "garden", "claude", true, true],
+            ["Copyright", "instruction", "", "claude", true, false],
+            ["Remotes", "instruction", "", "claude", true, false]
+        ]),
+    );
+    same(
+        json!([rules[0]["text"], rules[0]["origin"], rules[2]["text"]]),
+        json!(["Every reply in Chinese", "conv-9", "One line, my name."]),
+    );
+    assert_eq!(k.r.rules(None)[0]["scope_name"], json!("workspace")); // (a folder nobody named: by its last part)
+}
+
+#[test]
+fn kept_a_memory_put_aside_is_out_of_the_agent_s_index_and_comes_back_whole() {
+    let _s = serial();
+    let k = Kept::new();
+    let mem = &k.mem;
+    let rid = k.r.rules(None)[0]["id"].as_str().unwrap().to_string();
+    assert!(k.set(&rid, false));
+    assert_eq!(
+        (
+            exists(&format!("{mem}/reply-in-chinese.md")),
+            exists(&format!("{mem}/reply-in-chinese.md.off")),
+            read(&format!("{mem}/MEMORY.md"))
+        ),
+        (
+            false,
+            true,
+            "- [The app](the-app.md) — what it is\n".to_string()
+        )
+    );
+    let off =
+        k.r.rules(None)
+            .into_iter()
+            .find(|x| x["name"] == "reply-in-chinese")
+            .unwrap();
+    same(
+        json!([off["on"], off["id"]]),
+        json!([false, format!("{rid}.off")]),
+    );
+    assert!(!k.set(&rid, false)); // (it is aside already)
+    assert!(k.set(off["id"].as_str().unwrap(), true));
+    assert_eq!(
+        (exists(&format!("{mem}/reply-in-chinese.md")), read(&format!("{mem}/MEMORY.md"))),
+        (true, "- [The app](the-app.md) — what it is\n- [Reply in Chinese](reply-in-chinese.md) — every reply\n".to_string())
+    );
+    let p = k.proj();
+    for bad in [
+        "f:../../etc/x.md".to_string(),
+        format!("f:{p}/MEMORY.md"),
+        "i:claude:0".into(),
+        format!("f:{p}/none.md"),
+        "f:nowhere/x.md".into(),
+        String::new(),
+    ] {
+        assert!(!k.set(&bad, false), "{bad}");
+    }
+    assert_eq!(&read(&format!("{}/CLAUDE.md", k.claude))[..6], "# Mine");
+}
+
+#[test]
+fn kept_only_plain_files_in_real_folders_under_claude_code_s_own_are_touched() {
+    let _s = serial();
+    let k = Kept::new();
+    let (h, r, proj, claude, mem) = (&k.h, &k.r, k.proj(), &k.claude, &k.mem);
+    let outside = format!("{}/outside", h.home);
+    std::fs::create_dir_all(&outside).unwrap();
+    for name in ["note.md", "x.md"] {
+        write(&format!("{outside}/{name}"), "mine");
+    }
+    write(&format!("{claude}/memory/note.md"), "not a project record");
+    let link = |from: &str, to: &str| std::os::unix::fs::symlink(from, to).unwrap();
+    link(&outside, &format!("{claude}/projects/-linked")); // (a record that is a link to elsewhere)
+    std::fs::create_dir_all(format!("{claude}/projects/-half")).unwrap();
+    link(&outside, &format!("{claude}/projects/-half/memory")); // (… and one whose memory folder is)
+    write(
+        &format!("{claude}/projects/-afile/memory"),
+        "a file where a folder is expected",
+    );
+    link(&format!("{outside}/note.md"), &format!("{mem}/linked.md")); // (a memory file that is a link)
+    mkfifo(&format!("{mem}/wait.md")); // (… and one that is a pipe: reading it would never end)
+    write(
+        &format!("{mem}/two words.md"),
+        "---\nname: two words\ndescription: >-\n  A description\n  over two lines\n---\n",
+    );
+    write(
+        &format!("{mem}/MEMORY.md-notes.md"),
+        "---\nname: notes\n---\n",
+    );
+    write(&format!("{claude}/projects/-nowhere-tmp/memory/t.md"), "x");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (c, x) = (claude.clone(), format!("{}/.codex", h.home));
+    std::thread::spawn(move || {
+        let r = Remembered::new(Some(&c), Some(&x));
+        let mut names: Vec<String> = r
+            .rules(None)
+            .iter()
+            .filter(|x| x["file"] == true)
+            .map(|x| x["name"].as_str().unwrap().to_string())
+            .collect();
+        names.sort();
+        let _ = tx.send(names);
+    });
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        vec!["notes", "reply-in-chinese", "the-app", "two words"]
+    );
+    assert_eq!(
+        r.rules(None)
+            .iter()
+            .find(|x| x["name"] == "two words")
+            .unwrap()["text"],
+        json!("A description over two lines")
+    );
+    for bad in [
+        "f:../note.md".to_string(),
+        "f:-linked/x.md".into(),
+        "f:-half/x.md".into(),
+        format!("f:{proj}/linked.md"),
+        format!("f:{proj}/wait.md"),
+        format!("f:{proj}/memory.md"),
+        format!("f:{proj}/Memory.MD"),
+        format!("f:{proj}/../../x.md"),
+        format!("f:{proj}/.aside.json"),
+    ] {
+        assert!(!k.set(&bad, false), "{bad}");
+    }
+    assert_eq!(
+        (
+            read(&format!("{outside}/note.md")),
+            read(&format!("{outside}/x.md")),
+            read(&format!("{claude}/memory/note.md")),
+            exists(&format!("{mem}/MEMORY.md"))
+        ),
+        (
+            "mine".to_string(),
+            "mine".to_string(),
+            "not a project record".to_string(),
+            true
+        )
+    );
+    for odd in [Value::Null, json!(0), json!("false"), json!(1)] {
+        assert!(
+            !r.rule_set(&format!("f:{proj}/the-app.md"), &odd).unwrap(),
+            "{odd}"
+        ); // (aside or back is said outright)
+    }
+    link(&format!("{outside}/x.md"), &format!("{mem}/.sturnus-fixed")); // (nothing written goes through a name that stands there)
+    assert!(k.set(&format!("f:{proj}/two words.md"), false));
+    assert_eq!(
+        (
+            read(&format!("{outside}/x.md")),
+            exists(&format!("{mem}/two words.md.off"))
+        ),
+        ("mine".to_string(), true)
+    );
+    std::fs::create_dir_all(format!("{}/.claude/skills/leak", h.repo("app"))).unwrap();
+    write(&format!("{outside}/secret.txt"), "a file of the machine");
+    link(
+        &format!("{outside}/secret.txt"),
+        &format!("{}/.claude/skills/leak/SKILL.md", h.repo("app")),
+    );
+    // (a repository's skill that is a link to elsewhere is not read)
+    assert_eq!(
+        texts(&r.skills(&[h.repo("app")]), "name"),
+        vec!["git-home", "wrangler", "deploy"]
+    );
+}
+
+#[test]
+fn kept_the_index_keeps_every_other_line_as_it_was_and_nothing_is_lost_on_the_way() {
+    let _s = serial();
+    let k = Kept::new();
+    let (proj, mem) = (k.proj(), &k.mem);
+    let index_path = format!("{mem}/MEMORY.md");
+    write(&format!("{mem}/aa.md"), "---\nname: aa\n---\n");
+    let index: &[u8] = b"# Memory\r\n- [The app](the-app.md) \xe2\x80\x94 what it is\r\n- [Reply](reply-in-chinese.md) once\r\n* [AA](aa.md)\r\n- [Reply again](./reply-in-chinese.md) twice\r\n<!-- was: (reply-in-chinese.md) -->\r\nlast line, no newline";
+    std::fs::write(&index_path, index).unwrap();
+    let rid = format!("f:{proj}/reply-in-chinese.md");
+    assert!(k.set(&rid, false));
+    // (both of its lines, and no other byte)
+    assert_eq!(read_bytes(&index_path), b"# Memory\r\n- [The app](the-app.md) \xe2\x80\x94 what it is\r\n* [AA](aa.md)\r\n<!-- was: (reply-in-chinese.md) -->\r\nlast line, no newline".to_vec());
+    write(
+        &format!("{mem}/reply-in-chinese.md"),
+        "written anew by an agent meanwhile",
+    );
+    assert!(!k.set(&format!("{rid}.off"), true)); // (never over a file that came to stand there)
+    std::fs::remove_file(format!("{mem}/reply-in-chinese.md")).unwrap();
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&index_path)
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"\r\n- [New](new.md) added by an agent meanwhile").unwrap();
+    drop(f);
+    assert!(k.set(&format!("{rid}.off"), true));
+    // (both lines back, in the index as it then was, its line ends kept)
+    assert_eq!(
+        read_bytes(&index_path),
+        b"# Memory\r\n- [The app](the-app.md) \xe2\x80\x94 what it is\r\n* [AA](aa.md)\r\n<!-- was: (reply-in-chinese.md) -->\r\nlast line, no newline\r\n- [New](new.md) added by an agent meanwhile\r\n- [Reply](reply-in-chinese.md) once\r\n- [Reply again](./reply-in-chinese.md) twice\r\n".to_vec()
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&read(&format!("{mem}/.aside.json"))).unwrap(),
+        json!({})
+    );
+    // (it stopped after the lines were kept and before the file was renamed: the same step again finishes it, and back brings the lines)
+    write(
+        &format!("{mem}/.aside.json"),
+        &sturnus_base::py::dumps(
+            &json!({"the-app.md": ["- [The app](the-app.md) — what it is\r\n"]}),
+            true,
+        ),
+    );
+    write(&index_path, "# Memory\n");
+    assert!(k.set(&format!("f:{proj}/the-app.md"), false));
+    assert!(k.set(&format!("f:{proj}/the-app.md.off"), true));
+    assert!(read(&index_path).contains("- [The app](the-app.md) — what it is"));
+    for junk in ["null", "[1]", r#"{"aa.md": "not a list"}"#, "not json"] {
+        write(&format!("{mem}/.aside.json"), junk);
+        assert_eq!(
+            (
+                k.set(&format!("f:{proj}/aa.md"), false),
+                k.set(&format!("f:{proj}/aa.md.off"), true)
+            ),
+            (true, true),
+            "{junk}"
+        );
+    }
+    // (a file with no line in the index: only renamed)
+    assert_eq!(
+        (exists(&format!("{mem}/aa.md")), read(&index_path)),
+        (
+            true,
+            "# Memory\n- [The app](the-app.md) — what it is\n".to_string()
+        )
+    );
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&index_path)
+        .unwrap();
+    std::io::Write::write_all(&mut f, b"* [AA](aa.md)\n").unwrap();
+    drop(f);
+    // (two at once: each is done whole, one after the other)
+    let (kr, pr) = (&k, &proj);
+    let done: Vec<bool> = std::thread::scope(|s| {
+        let ts: Vec<_> = ["aa", "the-app"]
+            .iter()
+            .map(|n| s.spawn(move || kr.set(&format!("f:{pr}/{n}.md"), false)))
+            .collect();
+        ts.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let kept: Value = serde_json::from_str(&read(&format!("{mem}/.aside.json"))).unwrap();
+    let mut names: Vec<String> = kept.as_object().unwrap().keys().cloned().collect();
+    names.sort();
+    let index = read(&index_path);
+    assert_eq!(
+        (
+            done,
+            names,
+            index.contains("aa.md"),
+            index.contains("the-app.md")
+        ),
+        (
+            vec![true, true],
+            vec!["aa.md".to_string(), "the-app.md".to_string()],
+            false,
+            false
+        )
+    );
+}
+
+#[test]
+fn kept_skills_tools_and_the_whole_page() {
+    let _s = serial();
+    let k = Kept::new();
+    let h = &k.h;
+    same(
+        pick(
+            &json!(k.r.skills(&[h.repo("app")])),
+            &["name", "agent", "scope_name", "text"],
+        ),
+        json!([
+            ["git-home", "claude", "", "Where code is pushed"],
+            ["wrangler", "codex", "", "A CLI"],
+            ["deploy", "claude", "app", "No front matter: how to deploy."]
+        ]),
+    );
+    let now = now();
+    let s = h.session("the app", None, 1000.0);
+    for (i, t) in [
+        "".to_string(),
+        format!("Edit({}/a.py)", h.repo("app")),
+        "Bash(ls)".into(),
+        "Bash(make)".into(),
+        "mcp__x__y()".into(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        h.say(
+            &s,
+            if i == 0 { "user" } else { "tool" },
+            if i == 0 { "go" } else { t },
+            json!(now - 100.0 + i as f64),
+        );
+    }
+    h.say(&s, "tool", "Bash(old)", json!(now - 40.0 * 86400.0));
+    h.say(
+        &s,
+        "tool",
+        "[Request interrupted by user]",
+        json!(now - 50.0),
+    ); // (no tool's call)
+    h.say(&s, "tool", "Background task finished", json!(now - 49.0));
+    assert_eq!(
+        sturnus_matters::tools_used(&h.book, now - 30.0 * 86400.0).unwrap(),
+        vec![
+            json!(["Bash", 2]),
+            json!(["Edit", 1]),
+            json!(["mcp__x__y", 1])
+        ]
+    );
+    h.book
+        .tx(|c| Ok(c.execute("INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES (?, 1, 'claude', 'conv-9', '', ?, 'new')", rusqlite::params![s, now])?))
+        .unwrap();
+    h.index();
+    let a =
+        h.m.ask_add(
+            "the helper is wrong",
+            "say",
+            &h.mid("app"),
+            "x",
+            "judged",
+            Some(now - 5.0),
+            None,
+        )
+        .unwrap();
+    ask_set(&h.m, &a, "changed", Some(&h.mid("app")));
+    let tasks = vec![
+        json!({"id": "t-1", "scope": (h.m.key_of)(&h.repo("app")), "title": "Reports", "status": "done", "sessions": [],
+                             "decisions": [{"what": "a day begins at four", "by": "user", "at": now - 50.0}, {"what": "sixty a day", "by": "agent", "at": now - 40.0}]}),
+    ];
+    let v = h.m.remembered(&tasks, &k.r, Some(now)).unwrap();
+    // (the session a memory came from, when the record has its conversation)
+    same(
+        json!([
+            v["rules"].as_array().unwrap().len(),
+            v["rules"][0]["origin"],
+            v["rules"][0]["scope_name"],
+            v["decided_n"],
+            pick(&v["decided"], &["what", "by", "of"])
+        ]),
+        json!([
+            4,
+            s,
+            "garden",
+            2,
+            [
+                ["sixty a day", "agent", "app"],
+                ["a day begins at four", "you", "app"]
+            ]
+        ]),
+    );
+    same(
+        json!([
+            pick(&v["learned"], &["text", "state", "to"]),
+            v["skills"].as_array().unwrap().len(),
+            v["tools"][0]
+        ]),
+        json!([[["the helper is wrong", "changed", "app"]], 3, ["Bash", 2]]),
+    );
+    assert_eq!(
+        (
+            h.m.forget(&a).unwrap(),
+            h.m.forget(&a).unwrap(),
+            h.m.remembered(&tasks, &k.r, Some(now)).unwrap()["learned"].clone()
+        ),
+        (true, false, json!([]))
+    );
+}
+
+// ---------- Shipped ----------
+
+#[test]
+fn shipped_the_module_and_the_page_s_files_go_out_with_an_install() {
+    let here = format!("{}/../..", env!("CARGO_MANIFEST_DIR"));
+    let deck = read(&format!("{here}/reference/sturnus")); // (the Python's: its list of the files an install takes)
+    let files = deck.lines().find(|l| l.starts_with("FILES = ")).unwrap();
+    assert!(files.contains("'matters.py'"));
+    assert!(files.contains("'web'"));
+    let page = read(&format!("{here}/web/index.html"));
+    assert!(page.find("kept.js").unwrap() < page.find("desk.js").unwrap()); // (the desk is loaded over the frame it keeps)
+    assert!(page.contains("desk.css"));
+    for name in ["desk.js", "desk.css"] {
+        assert!(Path::new(&format!("{here}/web/{name}")).is_file());
+    }
+}

@@ -1,0 +1,855 @@
+//! A session's terminal: opened, gone on with, typed into, closed. (`agent_argv` 1421, `launch_session` 1431;
+//! `stop` 6378, `rest_pass` 6399, `take` 6433, `launch` 6556, `new_session` 6701, `started` 6776, `type_in` 6795,
+//! `_jump_when_up` 6812.)
+
+use std::collections::HashSet;
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use sturnus_base::{now, paths, py, tx};
+use sturnus_store::Book;
+use sturnus_terms::{Loc, NAME, Terms};
+use sturnus_transcripts::began_in;
+
+use super::git::{worktree_add, worktree_gone};
+use super::view::obj;
+use super::{Keep, rows_at, seg_file};
+use crate::api::{Done, Obj};
+use crate::sessions::world::loc_of;
+use crate::sessions::{at, has, over, pid_at, text_at};
+use crate::util::{at_menu, tilde};
+use crate::web::Reply;
+
+fn msg(ok: bool, text: impl Into<String>) -> anyhow::Result<Done> {
+    Ok((ok, Reply::Msg(text.into())))
+}
+
+/// `os.urandom(6).hex()`
+fn marker() -> String {
+    let mut b = [0u8; 6];
+    let _ = getrandom::fill(&mut b);
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// `(b.get(k) or '').strip()`
+fn stripped(b: &Obj, k: &str) -> String {
+    py::strip(&py::text(at(b, k))).to_string()
+}
+
+/// `group.removeprefix('tmux:')`
+fn bare(group: &str) -> &str {
+    group.strip_prefix("tmux:").unwrap_or(group)
+}
+
+/// The process the deck may end for a session: its window's, else its own unless it is a Codex thread
+/// (`s.get('window_pid') or (s.get('pid') if s['kind'] != 'codex' else None)`).
+fn own_pid(s: &Obj) -> Option<i64> {
+    pid_at(s, "window_pid").or_else(|| pid_at(s, "pid").filter(|_| text_at(s, "kind") != "codex"))
+}
+
+/// `NOT_ENDED()`
+pub(crate) fn not_ended() -> &'static str {
+    tx(
+        "（试用）这里不会真的结束进程",
+        "(trial) no process is really ended here",
+    )
+}
+
+/// What a terminal runs for an agent: its command as set (config "launch"), on with a conversation when one is named.
+pub fn agent_argv(cfg: &Value, kind: &str, conv: &str, name: &str, prompt: &str) -> Vec<String> {
+    let defaults = crate::config::defaults();
+    let set = cfg.get("launch").unwrap_or(&defaults["launch"]);
+    let words = py::or_ref(
+        set.get(kind).unwrap_or(&Value::Null),
+        &defaults["launch"][kind],
+    );
+    let mut argv: Vec<String> = words
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(py::py_str)
+        .collect();
+    if !conv.is_empty() {
+        argv.push(
+            if kind == "codex" {
+                "resume"
+            } else {
+                "--resume"
+            }
+            .into(),
+        );
+        argv.push(conv.into());
+    }
+    if kind == "claude" && !name.is_empty() {
+        argv.extend(["--name".to_string(), name.to_string()]);
+    }
+    if !prompt.is_empty() {
+        argv.push(prompt.into());
+    }
+    argv
+}
+
+/// What `launch_session` opened.
+pub struct Launched {
+    pub msg: String,
+    pub marker: String,
+    pub loc: Option<Loc>,
+    pub group: String,
+    pub kind: String,
+    pub cwd: String,
+    pub tab: String,
+    pub kept: String,
+}
+
+/// A terminal for a session that lasts, its agent in it: on with its latest conversation when it has one, from the
+/// start when it has none, or when another agent (KIND) takes it on: that one starts anew, with what it is told. The
+/// caller has seen that nothing runs for it now. Ok: what was opened; Err: why not, in words.
+#[allow(clippy::too_many_arguments)]
+pub fn launch_session(
+    terms: &Terms,
+    book: &Book,
+    cfg: &Value,
+    kid: &str,
+    prompt: &str,
+    group: &str,
+    prefer: &str,
+    taken: &HashSet<String>,
+    kind: &str,
+) -> anyhow::Result<Result<Launched, String>> {
+    let Some(k) = book.get(kid)?.filter(|k| !k.is_empty()) else {
+        return Ok(Err(tx("找不到这条会话", "Session not found").into()));
+    };
+    let agent = |x: &str| sturnus_store::AGENTS.contains(&x);
+    let was = if agent(text_at(&k, "kind")) {
+        text_at(&k, "kind")
+    } else {
+        "claude"
+    };
+    let kind = if agent(kind) { kind } else { was };
+    let mut seg = rows_at(&k, "segs")
+        .last()
+        .filter(|s| text_at(s, "kind") == kind && kind == was);
+    let path = seg.and_then(seg_file);
+    if path.is_none() {
+        // (its latest conversation has no file: cleared and nothing said since, or cleaned away: a new one)
+        seg = None;
+    }
+    let cwd = path
+        .as_deref()
+        .and_then(began_in)
+        .filter(|c| !c.is_empty())
+        .unwrap_or_else(|| py::text(at(&k, "folder")));
+    if cwd.is_empty() || !py::isdir(&cwd) {
+        let shown = tilde(if cwd.is_empty() { "?" } else { &cwd });
+        return Ok(Err(tx(
+            &format!("它原来的目录不在了，没法在原地继续：{shown}"),
+            &format!("The folder it ran in is gone, so it cannot go on there: {shown}"),
+        )
+        .into()));
+    }
+    let name = Some(text_at(&k, "name"))
+        .filter(|n| NAME.is_match(n) && !taken.contains(*n))
+        .unwrap_or("");
+    let marker = marker();
+    let mut env = vec![
+        format!("STURNUS_NEW={marker}"),
+        format!("STURNUS_SESSION={kid}"),
+    ];
+    if !name.is_empty() {
+        env.push(format!("AMAIL_NAME={name}"));
+    }
+    let spaces = book.spaces()?;
+    let sp = spaces
+        .iter()
+        .find(|x| at(x, "id") == at(&k, "space"))
+        .map(|x| Value::Object(x.clone()));
+    let way = sturnus_terms::way(cfg, group);
+    let last = rows_at(&k, "terms")
+        .last()
+        .map_or("", |t| text_at(t, "grp"));
+    let fits = |g: &&str| !g.is_empty() && g.starts_with("tmux:") == (way.mux() == "tmux");
+    let prefer = [group, prefer, last].into_iter().find(fits);
+    let g = way.group(sp.as_ref(), Some(&Value::Object(k.clone())), prefer);
+    let titled = sturnus_store::line(text_at(&k, "title"), 24);
+    let tab = if !titled.is_empty() {
+        titled
+    } else if !name.is_empty() {
+        name.to_string()
+    } else {
+        let base = py::basename(&cwd);
+        format!("{kind}·{}", if base.is_empty() { "~" } else { &base })
+    };
+    // (the first process seen with this mark is the session's; what that one starts is not)
+    book.start(&marker, kid, None)?;
+    let conv = seg.map_or("", |s| text_at(s, "conv"));
+    let (ok, made, loc) = way.start(
+        terms,
+        &g,
+        &tab,
+        &cwd,
+        &env,
+        &agent_argv(cfg, kind, conv, name, prompt),
+        &marker,
+    )?;
+    if !ok {
+        return Ok(Err(made));
+    }
+    let words = tx(
+        &format!(
+            "{made}在 {g} 里{}开了「{tab}」",
+            if seg.is_some() { "接着" } else { "" }
+        ),
+        &format!(
+            "{made}Opened “{tab}” in {g}{}",
+            if seg.is_some() {
+                ", going on with its conversation"
+            } else {
+                ""
+            }
+        ),
+    )
+    .to_string();
+    Ok(Ok(Launched {
+        msg: words,
+        marker,
+        loc,
+        group: if way.mux() == "tmux" {
+            format!("tmux:{g}")
+        } else {
+            g
+        },
+        kind: kind.into(),
+        cwd,
+        tab,
+        kept: kid.into(),
+    }))
+}
+
+impl Keep {
+    /// A session's agent ended, with what it started: its window's process (a Codex thread with no window of its own,
+    /// the desktop app's, has none to end). Its terminal is marked over at once, for the reason given. A deck to try
+    /// things on ends nothing: the sessions it shows may not be its own (one given a copy of the real mailbox lists
+    /// the real sessions, and what rests long enough is stopped with nobody asking).
+    pub fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool> {
+        let Some(pid) = own_pid(s) else {
+            return Ok(false);
+        };
+        if paths::dry() {
+            let name = py::py_str(at(s, "name"));
+            self.sessions.note(
+                tx(
+                    &format!("（试用，没有真的结束）{name}"),
+                    &format!("(trial, nothing was really ended) {name}"),
+                ),
+                true,
+            );
+            return Ok(false);
+        }
+        let a = &self.terms.a;
+        let born = a.proc(pid).map_or(0.0, |p| p.2);
+        if born != 0.0 && has(s, "pid_at") && (born - py::num0(at(s, "pid_at"))).abs() > 2.0 {
+            return Ok(false); // (that number is another process's by now: not this session's to end)
+        }
+        if born != 0.0 {
+            // (all of them found before the first is told to end: one that ends at once leaves what it started
+            // with no process above it to be known by)
+            let under: Vec<i64> = a
+                .pids()
+                .into_iter()
+                .filter(|p| {
+                    a.ancestors(Some(*p))
+                        .iter()
+                        .skip(1)
+                        .any(|(up, _)| *up == pid)
+                })
+                .collect();
+            for p in std::iter::once(pid).chain(under) {
+                (self.kill)(p);
+            }
+        }
+        if let Some(kid) = kid.filter(|k| !k.is_empty()) {
+            self.book.close(kid, why, None)?;
+        }
+        Ok(true)
+    }
+
+    /// Sessions nobody has used for the days set (rest_days) have their terminals closed: an agent at rest still
+    /// holds its memory and its pane. Only one at rest (idle, or waiting on the person for an answer in words) with
+    /// no prompt open, that nobody is looking at, that is not pinned, whose process is the deck's to end and whose
+    /// conversation is there to go on with. It stays in the list, stopped, and goes on in a new terminal when taken
+    /// up again. Returns the sessions it closed.
+    pub fn rest_pass(&self, now_: Option<f64>) -> anyhow::Result<Vec<String>> {
+        let set = self.cfg.all();
+        let days = set
+            .get("rest_days")
+            .cloned()
+            .unwrap_or_else(|| crate::config::defaults()["rest_days"].clone());
+        let days = py::float(&py::or(&days, 0))?;
+        if days <= 0.0 {
+            return Ok(vec![]);
+        }
+        let (now, mut out) = (now_.filter(|n| *n != 0.0).unwrap_or_else(now), vec![]);
+        let kept = self.kept_now();
+        for s in self.sessions.everyone().iter() {
+            let Some(k) = kept
+                .get(text_at(s, "kept"))
+                .and_then(Value::as_object)
+                .filter(|k| !k.is_empty())
+            else {
+                continue;
+            };
+            let used = py::num0(at(s, "at"))
+                .max(py::num0(at(s, "since")))
+                .max(py::num0(at(k, "at")));
+            // (at rest, or waiting on the person with words; not at a prompt that only its terminal can answer)
+            if has(k, "pinned")
+                || at(k, "live") != at(s, "id")
+                || has(s, "starting")
+                || has(s, "parent_id")
+                || has(s, "unknown")
+                || !matches!(text_at(s, "state"), "idle" | "waiting")
+                || has(s, "prompting")
+                || at_menu(s)
+                || now - used < days * 86400.0
+            {
+                continue;
+            }
+            if own_pid(s).is_none() {
+                continue; // (not the deck's to end: the Codex app's own)
+            }
+            let kid = text_at(k, "id");
+            let full = self.book.get(kid)?;
+            let seg = full.as_ref().and_then(|f| rows_at(f, "segs").last());
+            if !seg.is_some_and(|seg| at(seg, "kind") == at(s, "kind") && seg_file(seg).is_some()) {
+                continue; // (nothing to go on with afterwards: left as it is)
+            }
+            // (someone has it in front of them; a place that cannot be read is left alone, as the Python's
+            // `except Exception: continue` leaves it)
+            if has(s, "loc") && loc_of(s).is_none_or(|loc| self.terms.in_view(&loc)) {
+                continue;
+            }
+            if self.stop(s, Some(kid), "rested")? {
+                out.push(kid.to_string());
+                let title = py::py_str(py::or_ref(at(k, "title"), at(s, "name")));
+                let d = py::format_g(days);
+                self.sessions.note(
+                    tx(
+                        &format!("「{title}」{d} 天没用了：关了它的终端，对话都还在，要用时点继续"),
+                        &format!("“{title}” was not used for {d} days: its terminal is closed, the conversation is all there, Go on takes it up again"),
+                    ),
+                    true,
+                );
+            }
+        }
+        if !out.is_empty() {
+            self.kept_refresh()?;
+        }
+        Ok(out)
+    }
+
+    /// A session running where the page cannot reach it — a terminal window outside Zellij and tmux, the Codex app —
+    /// goes on in a terminal of the deck's own. A process the deck can end is ended first, so no two write one
+    /// conversation; the Codex app's thread has none of its own, and is the person's to leave alone there.
+    pub fn take(&self, kid: &str, s: &Obj, group: &str) -> anyhow::Result<Done> {
+        if has(s, "loc") {
+            return msg(
+                false,
+                tx(
+                    "它已经在 Zellij 或 tmux 里了",
+                    "It is already in Zellij or tmux",
+                ),
+            );
+        }
+        if has(s, "starting") || text_at(s, "state") == "working" {
+            return msg(
+                false,
+                tx(
+                    "它正在工作：等它停下来再搬",
+                    "It is at work: move it once it has come to rest",
+                ),
+            );
+        }
+        match own_pid(s) {
+            Some(pid) => {
+                if !self.stop(s, Some(kid), "moved")? {
+                    return msg(
+                        false,
+                        if paths::dry() {
+                            not_ended()
+                        } else {
+                            tx(
+                                "结束不了它现在的进程，没有搬",
+                                "Its process could not be ended: not moved",
+                            )
+                        },
+                    );
+                }
+                let gone = (0..50).any(|_| {
+                    if self.terms.a.proc(pid).is_none() {
+                        return true;
+                    }
+                    std::thread::sleep(Duration::from_millis(200));
+                    false
+                });
+                if !gone {
+                    return msg(
+                        false,
+                        tx(
+                            "它现在的进程还没退出：等它退出后点「继续」",
+                            "Its process has not exited yet: once it has, Go on",
+                        ),
+                    );
+                }
+            }
+            None => self.book.close(kid, "moved", None)?,
+        }
+        self.kept_refresh()?;
+        self.launch(kid, "", group, "", true)
+    }
+
+    /// A stopped session goes on in a new terminal; with KIND, another agent takes it on. Refused while one already
+    /// runs for it: two processes on one conversation would both write it (FORCE: the caller has seen to that).
+    pub fn launch(
+        &self,
+        kid: &str,
+        prompt: &str,
+        group: &str,
+        kind: &str,
+        force: bool,
+    ) -> anyhow::Result<Done> {
+        if (!force && self.kept_live(kid).is_some()) || self.sessions.launched_kept(kid) {
+            return msg(
+                false,
+                tx(
+                    "这条会话已经在跑了：进它现在的终端",
+                    "This session is already running: go to its terminal",
+                ),
+            );
+        }
+        let state = self.sessions.state();
+        let space = self
+            .kept_row(kid)
+            .map_or(Value::Null, |k| at(&k, "space").clone());
+        let sp = rows_at(&state, "spaces").find(|x| *at(x, "id") == space);
+        // (a name still held by a row on its way out is left to it: the mailbox knows one session by a name at a time)
+        let taken: HashSet<String> = self
+            .sessions
+            .everyone()
+            .iter()
+            .filter(|s| !over(s))
+            .map(|s| py::py_str(at(s, "name")))
+            .collect();
+        let prefer = sp.map_or("", |sp| text_at(sp, "group"));
+        let r = match launch_session(
+            &self.terms,
+            &self.book,
+            &self.cfg.all(),
+            kid,
+            prompt,
+            group,
+            prefer,
+            &taken,
+            kind,
+        )? {
+            Ok(r) => r,
+            Err(why) => return msg(false, why),
+        };
+        self.sessions.launched_put(
+            &r.marker,
+            obj(json!({"kind": r.kind, "name": r.tab, "group": r.group, "cwd": r.cwd, "at": now(), "kept": kid})),
+        );
+        self.book.set(kid, &json!({"archived": false}))?;
+        self.sessions.note(&r.msg, true);
+        Ok((
+            true,
+            Reply::Data(obj(json!({"msg": r.msg, "kept": kid, "marker": r.marker}))),
+        ))
+    }
+
+    /// A new agent in a terminal of its own at a folder, as a session that lasts: in the workspace named, else the
+    /// one its folder is in. Its group (a Zellij or tmux session; made in the background when new) is the one named,
+    /// else the one its workspace's sessions are in, as the way terminals are opened here has it.
+    pub fn new_session(&self, b: &Obj) -> anyhow::Result<Done> {
+        let mut b = b.clone();
+        let kind = text_at(&b, "kind").to_string();
+        let (group, name, mut prompt) = (
+            stripped(&b, "group"),
+            stripped(&b, "name"),
+            stripped(&b, "prompt"),
+        );
+        let asked = stripped(&b, "cwd");
+        let mut cwd = py::realpath(&py::expanduser(if has(&b, "cwd") { &asked } else { "~" }));
+        if !matches!(kind.as_str(), "claude" | "codex" | "cursor" | "shell") {
+            return msg(
+                false,
+                tx("选一个 agent，或终端", "Pick an agent, or a terminal"),
+            );
+        }
+        let cfg = self.cfg.all();
+        let way = if group.is_empty() {
+            sturnus_terms::way(&cfg, "")
+        } else {
+            let tmux = group.starts_with("tmux:") || at(&b, "mux").as_str() == Some("tmux");
+            sturnus_terms::way_named(if tmux { "tmux-window" } else { "zellij-tab" })
+                .ok_or_else(|| py::raise("KeyError", "the way of opening a terminal"))?
+        };
+        let mut group = bare(&group).to_string();
+        if !group.is_empty() && !NAME.is_match(&group) {
+            return msg(
+                false,
+                tx(
+                    "组名只能用字母、数字和 _ . -",
+                    "A group name can use only letters, digits and _ . -",
+                ),
+            );
+        }
+        if !name.is_empty() && !NAME.is_match(&name) {
+            return msg(
+                false,
+                tx(
+                    "名字只能用字母、数字和 _ . -",
+                    "A name can use only letters, digits and _ . -",
+                ),
+            );
+        }
+        if !name.is_empty() && sturnus_mail::rows()?.contains_key(&name) {
+            return msg(
+                false,
+                tx(
+                    &format!("{name} 已经有会话在用了"),
+                    &format!("{name} is already used by a session"),
+                ),
+            );
+        }
+        if !py::isdir(&cwd) {
+            return msg(
+                false,
+                tx(
+                    &format!("目录不存在：{cwd}"),
+                    &format!("Folder does not exist: {cwd}"),
+                ),
+            );
+        }
+        let spaces = self.book.spaces()?;
+        let mut space = py::py_str(&py::or(at(&b, "space"), ""));
+        if !space.is_empty() && !spaces.iter().any(|x| at(x, "id").as_str() == Some(&space)) {
+            return msg(false, tx("没有这个工作区", "No such workspace"));
+        }
+        let shell = kind == "shell";
+        let mut argv = if shell {
+            let sh = std::env::var("SHELL")
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "/bin/bash".into());
+            vec![sh, "-l".into()]
+        } else {
+            agent_argv(&cfg, &kind, "", &name, "")
+        };
+        let given = sturnus_store::line(&py::text(at(&b, "title")), 80);
+        let (mut title, own) = (given.clone(), !given.is_empty());
+        if has(&b, "task_title") && !shell {
+            // (something the person asked to get done: a task from the start)
+            if let Some((scope, scope_name)) = self.tasks.scope_at(&cwd) {
+                let new = sturnus_mail::task_do(
+                    json!({"do": "add", "who": "person", "scope": scope, "scope_name": scope_name, "title": at(&b, "task_title")}),
+                )?;
+                b.insert("task".into(), new.map_or(Value::Null, Value::String));
+            }
+        }
+        if title.is_empty() {
+            title = sturnus_store::line(prompt.split('\n').next().unwrap_or(""), 60);
+        }
+        if has(&b, "task") {
+            // (to work on a task: it says what to do unless the person wrote otherwise)
+            let task = sturnus_mail::task_get(&py::py_str(at(&b, "task")))?;
+            b.insert("task".into(), at(&task, "id").clone());
+            if title.is_empty() {
+                title = sturnus_store::line(&py::text(at(&task, "title")), 60);
+            }
+            if prompt.is_empty() {
+                prompt = self.tasks.task_brief(&task);
+            }
+        }
+        if !prompt.is_empty() && !shell {
+            argv.push(prompt.clone());
+        }
+        let mut wt: Option<(String, String)> = None;
+        if has(&b, "worktree") && !shell {
+            // (a worktree and branch of its own, off the main branch)
+            let (place, branch) =
+                match worktree_add(&cwd, if title.is_empty() { &name } else { &title }) {
+                    Ok(made) => made,
+                    Err(why) => return msg(false, why),
+                };
+            if space.is_empty()
+                && let Some(near) = sturnus_store::nearest(&spaces, &cwd).filter(|n| !n.is_empty())
+            {
+                space = near; // (its workspace is the one of the folder it was asked for)
+            }
+            cwd = place.clone();
+            wt = Some((place, branch));
+        }
+        let mut kid: Option<String> = None;
+        if !shell {
+            let new = self.book.add(
+                &title,
+                &cwd,
+                &kind,
+                Some(space.as_str()).filter(|s| !s.is_empty()),
+                &name,
+                None,
+            )?;
+            if let Some((place, branch)) = &wt {
+                // (the worktree made for it: the only one that is its to merge and clear away)
+                self.book
+                    .set(&new, &json!({"wt": place, "wt_branch": branch}))?;
+            }
+            if !title.is_empty() && !own {
+                // (called after its first ask for now: the summary's title takes over)
+                self.book.tx(|c| {
+                    Ok(c.execute("UPDATE kept SET titled = 0 WHERE id = ?", [&new])
+                        .map(|_| ())?)
+                })?;
+            }
+            kid = Some(new);
+        }
+        let near = if space.is_empty() {
+            sturnus_store::nearest(&spaces, &cwd).unwrap_or_default()
+        } else {
+            space.clone()
+        };
+        let state = self.sessions.state();
+        let sp = rows_at(&state, "spaces")
+            .find(|x| at(x, "id").as_str() == Some(&near))
+            .map(|x| Value::Object(x.clone()));
+        if group.is_empty() {
+            let g = sp
+                .as_ref()
+                .and_then(|sp| sp.get("group"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let prefer = Some(g)
+                .filter(|g| !g.is_empty() && g.starts_with("tmux:") == (way.mux() == "tmux"));
+            group = bare(&way.group(sp.as_ref(), Some(&json!({"id": kid})), prefer)).to_string();
+        }
+        let marker = marker();
+        let mut env = vec![format!("STURNUS_NEW={marker}")];
+        env.extend(kid.iter().map(|kid| format!("STURNUS_SESSION={kid}")));
+        if !name.is_empty() {
+            env.push(format!("AMAIL_NAME={name}"));
+        }
+        let tab = if !name.is_empty() {
+            name.clone()
+        } else if let Some(t) = kid
+            .as_ref()
+            .map(|_| sturnus_store::line(&title, 24))
+            .filter(|t| !t.is_empty())
+        {
+            t
+        } else {
+            let base = py::basename(&cwd);
+            let what = if shell {
+                tx("终端", "shell")
+            } else {
+                kind.as_str()
+            };
+            format!("{what}·{}", if base.is_empty() { "~" } else { &base })
+        };
+        // (the first process seen with this mark is the session's; what that one starts is not)
+        let opened = kid
+            .as_ref()
+            .map_or(Ok(()), |kid| self.book.start(&marker, kid, None))
+            .and_then(|()| way.start(&self.terms, &group, &tab, &cwd, &env, &argv, &marker));
+        let (ok, made, loc) = opened.unwrap_or_else(|e| {
+            let e = crate::util::repr_of(&e);
+            (
+                false,
+                tx(
+                    &format!("终端没开起来：{e}"),
+                    &format!("The terminal could not be opened: {e}"),
+                )
+                .to_string(),
+                None,
+            )
+        });
+        if !ok {
+            if let Some(kid) = &kid {
+                // (nothing was started for it: it never was)
+                self.book.set(kid, &json!({"archived": true}))?;
+                Book::drop(&self.book, kid)?;
+            }
+            if let Some((place, branch)) = &wt {
+                worktree_gone(place, branch, true);
+            }
+            return msg(false, made);
+        }
+        b.insert("kept".into(), kid.map_or(Value::Null, Value::String));
+        let group = if way.mux() == "tmux" {
+            format!("tmux:{group}")
+        } else {
+            group
+        };
+        Ok(self.started(&b, &kind, &name, &tab, &group, &cwd, &marker, &made, loc))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn started(
+        &self,
+        b: &Obj,
+        kind: &str,
+        name: &str,
+        tab: &str,
+        group: &str,
+        cwd: &str,
+        marker: &str,
+        made: &str,
+        mut loc: Option<Loc>,
+    ) -> Done {
+        if kind == "shell" {
+            // (not an agent: no card; the page opens it in its terminal once it runs)
+            let words = tx(
+                &format!("{made}在 {} 里开了终端「{tab}」", bare(group)),
+                &format!("{made}Opened terminal “{tab}” in {}", bare(group)),
+            )
+            .to_string();
+            for _ in 0..24 {
+                loc = loc.or_else(|| self.terms.marked(marker));
+                if let Some(loc) = &loc {
+                    let term = json!({"group": loc.session, "pane": loc.pane});
+                    return (true, Reply::Data(obj(json!({"msg": words, "term": term}))));
+                }
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            return (true, Reply::Msg(words));
+        }
+        if kind == "codex" && !name.is_empty() {
+            self.sessions.pending_put(marker, name); // (a Codex thread takes its name once it shows up)
+        }
+        self.sessions.launched_put(
+            marker,
+            obj(json!({"kind": kind, "name": if name.is_empty() { tab } else { name }, "group": group, "cwd": cwd,
+                       "at": now(), "kept": at(b, "kept")})),
+        );
+        if has(b, "task") {
+            let loc = loc.as_ref().map_or(Value::Null, Loc::to_value);
+            self.sessions.linking_put(
+                marker,
+                obj(json!({"task": at(b, "task"), "loc": loc, "at": now()})),
+            );
+        }
+        if has(b, "jump") {
+            let (terms, sessions) = (self.terms.clone(), self.sessions.clone());
+            let (marker, tab) = (marker.to_string(), tab.to_string());
+            std::thread::spawn(move || jump_when_up(&terms, &*sessions, &marker, &tab));
+        }
+        let full = match kind {
+            "claude" => "Claude Code",
+            "codex" => "Codex",
+            _ => "Cursor",
+        };
+        let at_home = cwd.replace(&py::expanduser("~"), "~");
+        let words = tx(
+            &format!(
+                "{made}在 {} 里开了「{tab}」（{full}，{at_home}）",
+                bare(group)
+            ),
+            &format!(
+                "{made}Opened “{tab}” in {} ({full}, {at_home})",
+                bare(group)
+            ),
+        )
+        .to_string();
+        self.sessions.note(&words, true);
+        (
+            true,
+            Reply::Data(obj(
+                json!({"msg": words, "kept": at(b, "kept"), "marker": marker}),
+            )),
+        )
+    }
+
+    /// Type into a session's pane as if at its keyboard (and press Enter).
+    pub fn type_in(&self, s: Option<&Obj>, text: &str, enter: bool) -> (bool, String) {
+        let Some((s, loc)) = s.and_then(|s| loc_of(s).map(|loc| (s, loc))) else {
+            return (
+                false,
+                tx(
+                    "这个会话不在 Zellij 或 tmux 里",
+                    "This session is not in Zellij or tmux",
+                )
+                .into(),
+            );
+        };
+        let name = py::py_str(at(s, "name"));
+        if paths::dry() {
+            let head = sturnus_base::py_slice(text, 0, 80);
+            self.sessions.note(
+                tx(
+                    &format!("（试用，没有真的输入）{name}：{head}"),
+                    &format!("(trial, nothing was typed) {name}: {head}"),
+                ),
+                true,
+            );
+            return (
+                true,
+                tx(
+                    &format!("（试用）会在 {name} 的终端里输入"),
+                    &format!("(trial) would type in the terminal of {name}"),
+                )
+                .into(),
+            );
+        }
+        let state = self.sessions.state();
+        let attached = at(&state, "groups")
+            .get(&loc.session)
+            .and_then(|g| g.get("clients"))
+            .is_some_and(py::truthy);
+        let (ok, why) = self.terms.type_in(&loc, text, enter, attached);
+        let group = &loc.session;
+        let words = if ok {
+            tx(
+                &format!("已在 {name} 的终端里输入"),
+                &format!("Typed in the terminal of {name}"),
+            )
+            .to_string()
+        } else if why == "grant" {
+            tx(
+                &format!("第一次在组 {group} 里输入：Zellij 在你的终端里弹了一个授权框，按 y 同意后再发一次"),
+                &format!("First time typing in group {group}: Zellij showed a permission prompt in your terminal; press y, then send again"),
+            )
+            .to_string()
+        } else if why == "detached" {
+            tx(
+                &format!("写不进去：组 {group} 要有终端连着"),
+                &format!("Could not type: group {group} needs a terminal attached"),
+            )
+            .to_string()
+        } else {
+            tx(
+                &format!("写不进它的终端窗格（组 {group}）"),
+                &format!("Could not write to its pane (group {group})"),
+            )
+            .to_string()
+        };
+        (ok, words)
+    }
+}
+
+/// The page goes to a new session's terminal once it is up (`_jump_when_up`).
+fn jump_when_up(terms: &Terms, sessions: &dyn crate::api::Sessions, marker: &str, tab: &str) {
+    for _ in 0..40 {
+        if let Some(loc) = terms.marked(marker) {
+            let (ok, msg) = terms.go_to(Some(&loc), None);
+            sessions.note(&format!("「{tab}」：{msg}"), ok);
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    sessions.note(
+        tx(
+            &format!("「{tab}」还没起来，稍后在卡片上点跳转"),
+            &format!("“{tab}” has not come up yet; use Jump on the card in a moment"),
+        ),
+        false,
+    );
+}

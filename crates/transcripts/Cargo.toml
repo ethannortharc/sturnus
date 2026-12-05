@@ -1,0 +1,20 @@
+[package]
+name = "sturnus-transcripts"
+description = "The agents' conversation files read: Claude Code, Codex and Cursor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+sturnus-base.workspace = true
+anyhow.workspace = true
+# (float_roundtrip: a number read exactly as Python reads it; without it the last digit of some floats may differ)
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+rusqlite.workspace = true
+regex.workspace = true
+chrono.workspace = true
+sha1.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,23 @@
+sturnus - one page for the Claude Code, Codex and Cursor sessions on this machine: what each is doing, where it
+is (its Zellij session and pane), what they say to each other. Jump to one, write to one, give it one name everywhere.
+
+  sturnus install [--from DIR]     install DIR's version (default: this one): the app, amail and its hooks, the Zellij
+                                   plugin, a user service serving http://127.0.0.1:7788 (and, with Tailscale,
+                                   https://<machine>.<tailnet>.ts.net:7443 for the owner's own devices)
+  sturnus token [--rotate]         the sign-in token every browser needs once (--rotate: a new one, all signed out)
+  sturnus pair                     a code to pair the Sturnus phone app with this machine (also in Settings → Access)
+  sturnus upgrade [--force] [--release]
+                                   the newest version: a git clone it was installed from is pulled first; one installed
+                                   from a release archive (or --release) takes the newest release on GitHub
+  sturnus uninstall [--purge]      take everything out again (--purge: its settings and caches too)
+  sturnus addon [add DIR | remove ID | on ID | off ID]
+                                   what other programs add to Sturnus (docs/addons.md): the ones here; put the one in
+                                   folder DIR in (again: replace it); take one out; switch one on or off
+  sturnus review [day|week|month|year] [KEY] [--make] [--look] [--json]
+                                   looking back: the report of a day, week, month or year (the last finished one; KEY
+                                   names another: 2026-11-28, 2026-W48, 2026-11, 2026, or -2 for two back). --make
+                                   writes it now if it is not there, --look adds a week's look outside
+  sturnus ls [--all]               the sessions: what each is called, its workspace, how it stands, its terminal
+  sturnus open NUMBER|TITLE        this terminal goes to that session's terminal; a stopped one is given a new
+                                   terminal first and goes on with its conversation
+  sturnus status | open | serve | version

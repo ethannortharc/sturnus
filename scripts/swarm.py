@@ -20,7 +20,7 @@ ap.add_argument('--quiet', action='store_true', help='only the summary')
 o = ap.parse_args()
 
 os.environ['AMAIL_HOME'] = o.home or tempfile.mkdtemp(prefix='amail-swarm-')
-spec = importlib.util.spec_from_loader('amail', importlib.machinery.SourceFileLoader('amail', os.path.join(os.path.dirname(__file__), '..', 'amail')))
+spec = importlib.util.spec_from_loader('amail', importlib.machinery.SourceFileLoader('amail', os.path.join(os.path.dirname(__file__), '..', 'reference', 'amail')))
 A = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(A)
 A.CLAUDE_SESSIONS = tempfile.mkdtemp(prefix='swarm-claude-')  # (none of this machine's real sessions)

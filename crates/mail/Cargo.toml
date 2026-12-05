@@ -1,0 +1,25 @@
+[package]
+name = "sturnus-mail"
+description = "amail: the mailbox and status board the agents' sessions share, its channels, tasks and push locks, the agents' hooks, and its command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "amail"
+path = "src/bin/amail.rs"
+
+[dependencies]
+sturnus-base.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+regex.workspace = true
+sha1.workspace = true
+libc.workspace = true
+getrandom.workspace = true
+unicode-normalization.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

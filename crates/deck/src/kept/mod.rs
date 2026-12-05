@@ -1,0 +1,189 @@
+//! `kept`: sessions that last. (`sturnus`: the class `Deck`'s `kept_view` to `kept_act`, `launch`, `subs_out`,
+//! `index_loop`, `new_session`, `started`, `type_in`, `_jump_when_up`, with the functions they stand on: a session's
+//! worktree and what it changed, `agent_argv`, `launch_session`; the actions and routes `api.rs` lists for this part.)
+//!
+//! The record (`sturnus_store::Book`) holds the sessions; this part shows them, copies their conversations into the
+//! record, starts and stops their terminals. What it needs of the world comes in through `With`: the terminals (and
+//! with them the processes and how a program is run), and how a process is told to end.
+
+mod git;
+mod launch;
+mod routes;
+mod talk;
+mod view;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde_json::Value;
+use sturnus_store::Book;
+use sturnus_terms::Terms;
+
+use crate::api::{self, Done, Late, Obj};
+use crate::config::Config;
+use crate::sessions::{at, has, text_at};
+use crate::util::transcript_of;
+
+pub use git::{
+    Merged, changes, git_status, main_branch, repo_of, worktree_add, worktree_done, worktree_gone,
+};
+pub use launch::{Launched, agent_argv, launch_session};
+pub use routes::{ACTS, Parts, plugin};
+pub use view::kept_words;
+
+/// What the part is made with: the settings, the world, the parts below it.
+pub struct With {
+    pub cfg: Arc<Config>,
+    pub terms: Arc<Terms>,
+    pub book: Arc<Book>,
+    pub sessions: Arc<dyn api::Sessions>,
+    pub accounts: Arc<dyn api::Accounts>,
+    pub summaries: Arc<dyn api::Summaries>,
+    pub tasks: Arc<dyn api::Tasks>,
+    /// A process told to end (`os.kill(pid, signal.SIGTERM)`).
+    pub kill: Arc<dyn Fn(i64) + Send + Sync>,
+}
+
+/// `os.kill(pid, signal.SIGTERM)`, for one process by its own number: never a group, never every process.
+pub fn sigterm(pid: i64) {
+    if pid > 1 {
+        // SAFETY: kill sends a signal to one process; a number that names none is an error it reports.
+        unsafe { libc::kill(pid as libc::pid_t, libc::SIGTERM) };
+    }
+}
+
+/// What the Python keeps in `self.items`: a conversation file -> ((its size, when it changed), its items).
+type Items = HashMap<String, ((u64, f64), Vec<Obj>)>;
+
+/// The sessions that last.
+pub struct Keep {
+    pub(crate) cfg: Arc<Config>,
+    pub(crate) terms: Arc<Terms>,
+    pub(crate) book: Arc<Book>,
+    pub(crate) sessions: Arc<dyn api::Sessions>,
+    pub(crate) accounts: Arc<dyn api::Accounts>,
+    pub(crate) summaries: Arc<dyn api::Summaries>,
+    pub(crate) tasks: Arc<dyn api::Tasks>,
+    kill: Arc<dyn Fn(i64) + Send + Sync>,
+    /// The phone's side, taken late: which prompt a session is at, for the keys a phone sends.
+    pub phone: Arc<Late<dyn api::Phone>>,
+    /// `self.kept`: the sessions as the page lists them, by id.
+    kept: RwLock<Arc<Obj>>,
+    /// `self.items`
+    items: Mutex<Items>,
+    /// `self.keep_lock`: one reading of a conversation's file into the record at a time.
+    keep_lock: Mutex<()>,
+    /// `self.recovered`: the restart whose sessions were offered and answered for (`book.meta('recover')`).
+    recovered: Mutex<Option<String>>,
+}
+
+/// `seg['path'] if seg['path'] and os.path.exists(seg['path']) else transcript_of({'kind': …, 'session': seg['conv']})`:
+/// the file of one of a session's conversations, where it is now.
+pub(crate) fn seg_file(seg: &Obj) -> Option<String> {
+    let path = text_at(seg, "path");
+    if has(seg, "path") && sturnus_base::py::exists(path) {
+        return Some(path.to_string());
+    }
+    let mut s = Obj::new();
+    s.insert("kind".into(), at(seg, "kind").clone());
+    s.insert("session".into(), at(seg, "conv").clone());
+    transcript_of(&s).filter(|p| !p.is_empty())
+}
+
+/// A list of dicts in a row of the record (`k['segs']`, `k['terms']`, `sp['places']`).
+pub(crate) fn rows_at<'a>(o: &'a Obj, k: &str) -> impl Iterator<Item = &'a Obj> {
+    at(o, k)
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+}
+
+impl Keep {
+    pub fn new(with: With) -> Keep {
+        // (`self.recovered = self.book.meta('recover')`: a record that cannot be read just now offers again)
+        let recovered = with.book.meta("recover", None).ok().flatten();
+        Keep {
+            cfg: with.cfg,
+            terms: with.terms,
+            book: with.book,
+            sessions: with.sessions,
+            accounts: with.accounts,
+            summaries: with.summaries,
+            tasks: with.tasks,
+            kill: with.kill,
+            phone: Late::new(),
+            kept: RwLock::new(Arc::new(Obj::new())),
+            items: Mutex::new(HashMap::new()),
+            keep_lock: Mutex::new(()),
+            recovered: Mutex::new(recovered),
+        }
+    }
+
+    /// `self.kept`
+    pub fn kept_now(&self) -> Arc<Obj> {
+        self.kept.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// `self.kept.get(kid)`
+    pub fn kept_row(&self, kid: &str) -> Option<Obj> {
+        self.kept_now().get(kid).and_then(Value::as_object).cloned()
+    }
+}
+
+impl api::Kept for Keep {
+    fn kept_view(&self, sessions: &mut [Obj]) -> anyhow::Result<(Vec<Obj>, Vec<Obj>)> {
+        Keep::kept_view(self, sessions)
+    }
+
+    fn recover_view(&self, kept: &[Obj]) -> Vec<String> {
+        Keep::recover_view(self, kept)
+    }
+
+    fn kept_refresh(&self) -> anyhow::Result<()> {
+        Keep::kept_refresh(self)
+    }
+
+    fn kept_words(&self, args: &[String]) -> String {
+        view::kept_words(args)
+    }
+
+    fn launch(
+        &self,
+        kid: &str,
+        prompt: &str,
+        group: &str,
+        kind: &str,
+        force: bool,
+    ) -> anyhow::Result<Done> {
+        Keep::launch(self, kid, prompt, group, kind, force)
+    }
+
+    fn new_session(&self, b: &Obj) -> anyhow::Result<Done> {
+        Keep::new_session(self, b)
+    }
+
+    fn rest_pass(&self, now: Option<f64>) -> anyhow::Result<Vec<String>> {
+        Keep::rest_pass(self, now)
+    }
+
+    fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool> {
+        Keep::stop(self, s, kid, why)
+    }
+
+    fn type_in(&self, s: Option<&Obj>, text: &str, enter: bool) -> (bool, String) {
+        Keep::type_in(self, s, text, enter)
+    }
+
+    fn kept_page(&self, kid: &str) -> anyhow::Result<Option<Obj>> {
+        Keep::kept_page(self, kid)
+    }
+
+    fn kept(&self) -> Arc<Obj> {
+        self.kept_now()
+    }
+
+    fn kept_of(&self, kid: &str) -> Option<Obj> {
+        self.kept_row(kid)
+    }
+}

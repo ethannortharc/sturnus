@@ -1,0 +1,20 @@
+[package]
+name = "sturnus-teams"
+description = "A team on a matter (a port of teams.py): a goal split into pieces, each done by a session in a worktree of its own, merged only when the check passes on the merged tree"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+rusqlite.workspace = true
+regex.workspace = true
+getrandom.workspace = true
+libc.workspace = true
+sturnus-base.workspace = true
+sturnus-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

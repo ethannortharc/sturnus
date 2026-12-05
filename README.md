@@ -13,7 +13,7 @@ Sturnus brings **Claude Code, Codex, and Cursor** sessions on one machine into a
 
 Use it when several agents are working across repositories: one is implementing an API, another is reviewing the same branch, and a third is building the UI. Sturnus keeps that work in view and gives you a place to decide what happens next.
 
-**Linux & macOS · Python standard library · Zellij & tmux · English & 中文**
+**Linux & macOS · one compiled program · Zellij & tmux · English & 中文**
 
 > Under active development. The media below shows the actual **0.13.1** interface with fictional workspace data. The tour demonstrates navigation; it does not run agents or send messages. [Demo notes and transcript →](docs/demo.md)
 >
@@ -65,11 +65,13 @@ Queued work can be sent automatically when ready, or held for your confirmation.
 
 ## Quick start
 
-You need **Linux or macOS, Python 3.9+**, and an installed coding-agent CLI. Use **Zellij or tmux** for terminal management. The Sturnus server has no pip dependencies; summaries and assistant features use a separately configured model.
+You need **Linux or macOS** and an installed coding-agent CLI. Use **Zellij or tmux** for terminal management. Sturnus is one compiled program and needs no runtime of its own; summaries and assistant features use a separately configured model.
+
+Download the newest [release archive](https://github.com/ethannortharc/sturnus/releases) (one archive covers Linux and macOS, Intel and ARM), then:
 
 ```sh
-git clone https://github.com/ethannortharc/sturnus.git
-cd sturnus
+tar -xzf sturnus-*.tar.gz
+cd sturnus-*/
 ./sturnus install
 ```
 
@@ -86,7 +88,7 @@ sturnus status  # check the service and available addresses
 3. Open **Settings → Assistant & models** to choose the models for summaries and the assistant. Defaults are Claude Haiku and Claude Sonnet, using your installed Claude CLI and the sign-in your Claude Code sessions keep fresh in `~/.claude/.credentials.json` (on macOS the service would otherwise read the login keychain, which sessions inside Zellij cannot reach).
 4. In **Settings → Display**, choose English or Chinese. The agents' working language is a separate setting for generated summaries, reports, replies, and drafts.
 
-You can also install from a [release archive](https://github.com/ethannortharc/sturnus/releases). See the [operations guide](docs/operations.md) for upgrades, service paths, remote access, and uninstalling.
+To build from source instead, you need [Rust](https://rustup.rs): `git clone https://github.com/ethannortharc/sturnus.git && cd sturnus && ./sturnus install` builds the program first (a few minutes the first time). See the [operations guide](docs/operations.md) for upgrades, service paths, remote access, and uninstalling.
 
 ## A small vocabulary
 

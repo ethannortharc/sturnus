@@ -1,0 +1,18 @@
+[package]
+name = "sturnus-addons"
+description = "What other programs add to Sturnus (a port of addons.py): add-ons in folders of their own, told of events, run by the clock, given their settings, asked how they stand"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+regex.workspace = true
+libc.workspace = true
+sturnus-base.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
