@@ -60,6 +60,11 @@ pub fn save_config(patch: &Map<String, Value>) -> std::io::Result<()> {
 }
 
 pub fn save_config_at(file: &Path, patch: &Map<String, Value>) -> std::io::Result<()> {
+    // (one save at a time in this process: what a save reads from the file and what it writes back are one step, so
+    // that a save does not write over what another has just changed; they also share the file written before the
+    // rename)
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
@@ -113,6 +118,18 @@ impl Config {
         }
     }
 
+    /// Set some of them only once they are saved: the file first, and the running deck when that held, so that a
+    /// change which did not reach the file does not hold in the running deck either (for a switch that lets the deck
+    /// spend: one that could not be saved is not on). Two such changes are saved in the order they hold.
+    pub fn set_saved(&self, patch: Map<String, Value>) -> std::io::Result<()> {
+        let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
+        save_config_at(&self.file, &patch)?;
+        if let Some(c) = value.as_object_mut() {
+            c.extend(patch);
+        }
+        Ok(())
+    }
+
     /// Set some of them for the running deck, and save those (`self.cfg[k] = v; save_config({k: v})`).
     pub fn set(&self, patch: Map<String, Value>) -> std::io::Result<()> {
         {
@@ -123,6 +140,57 @@ impl Config {
         }
         save_config_at(&self.file, &patch)
     }
+}
+
+// ---------- a project's package kept current by the deck ----------
+
+/// How the deck keeps packages current (`pack_auto`): `follow` the commits once they have stood a while (the usual),
+/// once a `daily` run, or `off`.
+pub const PACK_AUTO: [&str; 3] = ["follow", "daily", "off"];
+/// Steps a day that ask a model, for one package, at most (`pack_per_day`), when the settings say nothing of it.
+pub const PACK_PER_DAY: i64 = 6;
+
+/// The setting `pack_auto` as it holds: one of `PACK_AUTO`, the usual (`follow`) when it is not set or is none of them.
+pub fn pack_auto(cfg: &Value) -> &'static str {
+    let set = py::get(cfg, "pack_auto").as_str().unwrap_or("");
+    PACK_AUTO
+        .iter()
+        .find(|m| **m == set)
+        .copied()
+        .unwrap_or(PACK_AUTO[0])
+}
+
+/// Steps a day that ask a model, for all packages together, at most (`pack_all_per_day`), when the settings say
+/// nothing of it: with many projects followed, six a project is more than a person means to spend in a day.
+pub const PACK_ALL_PER_DAY: i64 = 12;
+
+/// A setting that is a whole number from 0 up, USUAL when it is not set or is none.
+fn whole(cfg: &Value, key: &str, usual: i64) -> i64 {
+    match py::get(cfg, key) {
+        Value::Number(n) => n
+            .as_i64()
+            .or_else(|| n.as_f64().map(|f| f as i64))
+            .unwrap_or(usual)
+            .max(0),
+        _ => usual,
+    }
+}
+
+/// The setting `pack_per_day` as it holds: a whole number from 0 up, `PACK_PER_DAY` when it is not set or is none.
+pub fn pack_per_day(cfg: &Value) -> i64 {
+    whole(cfg, "pack_per_day", PACK_PER_DAY)
+}
+
+/// The setting `pack_all_per_day` as it holds: a whole number from 0 up, `PACK_ALL_PER_DAY` when it is not set or is
+/// none.
+pub fn pack_all_per_day(cfg: &Value) -> i64 {
+    whole(cfg, "pack_all_per_day", PACK_ALL_PER_DAY)
+}
+
+/// The setting `pack_on` as it holds: whether the deck keeps packages at all (reads git for them, brings them up to
+/// date, shows their pages). On unless it is set to `false`: anything else there is not a word to turn it off by.
+pub fn pack_on(cfg: &Value) -> bool {
+    !matches!(py::get(cfg, "pack_on"), Value::Bool(false))
 }
 
 // ---------- the models each kind of work is given to ----------
@@ -290,6 +358,32 @@ mod tests {
                 .unwrap()
                 .contains("\n  \"port\": 7802")
         ); // (indented, as the Python writes it)
+    }
+
+    #[test]
+    fn the_package_settings_are_the_usual_ones_unless_set_as_they_may_be() {
+        assert_eq!(
+            (pack_auto(&json!({})), pack_per_day(&json!({}))),
+            ("follow", 6)
+        );
+        for (set, want) in [
+            ("daily", "daily"),
+            ("off", "off"),
+            ("follow", "follow"),
+            ("never", "follow"),
+        ] {
+            assert_eq!(pack_auto(&json!({"pack_auto": set})), want);
+        }
+        assert_eq!(pack_auto(&json!({"pack_auto": 1})), "follow");
+        for (set, want) in [
+            (json!(2), 2),
+            (json!(0), 0),
+            (json!(-3), 0),
+            (json!(3.7), 3),
+            (json!("9"), 6),
+        ] {
+            assert_eq!(pack_per_day(&json!({"pack_per_day": set})), want);
+        }
     }
 
     #[test]

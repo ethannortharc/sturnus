@@ -79,6 +79,13 @@ fn folder(p: &Value) -> String {
     py::realpath(&py::expanduser(py::strip(&py::py_str(&py::or(p, "")))))
 }
 
+/// A folder the person gave, made whole; none when nothing was given. (Fixed in 0.45.1: `realpath('')` is the deck's
+/// own working folder, `/` for the service; a path not given names no folder.)
+fn given(p: &Value) -> Option<String> {
+    let p = py::py_str(&py::or(p, ""));
+    (!py::strip(&p).is_empty()).then(|| folder(&Value::String(p)))
+}
+
 /// `K.norm(v)` of a session's folder: '' for none; Python's TypeError for what is no text.
 fn norm_of(v: &Value) -> anyhow::Result<String> {
     match v {
@@ -493,8 +500,8 @@ impl Spaces {
                     self.book.space_set(&sid, None, Some(&g), None)?;
                 }
                 "place_add" => {
-                    let p = folder(at(b, "path"));
-                    if !py::isdir(&p) {
+                    let p = given(at(b, "path")).unwrap_or_default();
+                    if p.is_empty() || !py::isdir(&p) {
                         let gone = tilde(&p);
                         return Ok(Some((
                             false,
@@ -509,11 +516,21 @@ impl Spaces {
                     }
                     self.book.place_add(&sid, &p)?;
                 }
-                "place_drop" => {
-                    self.book.place_drop(&sid, &folder(at(b, "path")))?;
-                    self.space_off(&[folder(at(b, "path"))])?;
+                "place_drop" | "place_main" => {
+                    // (no path given: no folder of this workspace, in the record's words for one it does not have)
+                    let Some(p) = given(at(b, "path")) else {
+                        return Ok(Some((
+                            false,
+                            Reply::Msg(self.kept.kept_words(&["place".into()])),
+                        )));
+                    };
+                    if what == "place_drop" {
+                        self.book.place_drop(&sid, &p)?;
+                        self.space_off(std::slice::from_ref(&p))?;
+                    } else {
+                        self.book.place_main(&sid, &p)?;
+                    }
                 }
-                "place_main" => self.book.place_main(&sid, &folder(at(b, "path")))?,
                 "archive" => {
                     let on = b.get("on").is_none_or(py::truthy);
                     self.book.space_set(&sid, None, None, Some(on))?;

@@ -3700,3 +3700,111 @@ fn the_plugin_answers_its_routes_and_its_action_and_goes_with_them() {
         );
     }));
 }
+
+// ---------- Fixed in 0.45.1 (faults the port had kept from the Python) ----------
+
+/// A page address in the record that `urlsplit` refuses (only a record changed by hand holds one) made every page a
+/// session asked to have shown fail, ValueError, where the pages kept are looked through for one beside it. Such a
+/// page is passed over.
+#[test]
+fn fixed_a_page_address_in_the_record_that_urlsplit_refuses_is_passed_over() {
+    let _one = serial();
+    let t = secretary("fix-show");
+    let d = &t.d;
+    d.cfg(json!({"port": 7788}));
+    d.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO pages (matter, name, url, made, at) VALUES (?, 'odd', 'http://[::1', 1, 1)",
+                [&t.other],
+            )?;
+            c.execute(
+                "INSERT INTO pages (matter, name, url, made, at) VALUES (?, 'console', 'http://127.0.0.1:8790/', 2, 2)",
+                [&t.mid],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let show = |now: f64, r: Value| d.d.show_page(&obj(r), None, Some(now));
+    // (the page beside one kept, at the same host and port: that matter's, as before)
+    let ev = show(
+        100.0,
+        json!({"from": "agent-1", "url": "http://127.0.0.1:8790/admin", "name": "admin"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (&ev["matter"], &ev["name"]),
+        (&json!(t.mid), &json!("admin"))
+    );
+    // (with nothing beside it: shown all the same, as nobody's)
+    let ev = show(
+        101.0,
+        json!({"from": "agent-1", "url": "http://127.0.0.1:6300/"}),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(
+        (&ev["matter"], &ev["url"]),
+        (&json!(""), &json!("http://127.0.0.1:6300/"))
+    );
+    // (the odd page is left as it is: nothing of the record is changed by passing it over)
+    let odd: Vec<String> = d
+        .book
+        .read(|c| {
+            let mut s = c.prepare("SELECT url FROM pages WHERE name = 'odd'")?;
+            let rows = s.query_map([], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .unwrap();
+    assert_eq!(odd, ["http://[::1"]);
+}
+
+/// A bot's judging that names no span (the bot's part always gives one, through `judge_read`; a part in its place
+/// need not) raised KeyError after the ask was written, so the words were noted as shown and nothing was shown. The
+/// span is decided before anything is written: the usual one, a day, as `judge_read` gives it.
+#[test]
+fn fixed_a_judging_with_no_span_is_shown_for_a_day_and_written_once() {
+    let _one = serial();
+    let t = looks("fix-span");
+    for (card, what) in [("board", "board"), ("review", "review:day")] {
+        let gid = t.gid.clone();
+        *lock(&t.d.bot.read) = Arc::new(move |_| {
+            Ok((
+                obj(json!({"kind": "show", "card": card, "matter": gid, "why": "asked"})),
+                vec![],
+            ))
+        });
+        let before = t.d.m.asks(0.0, Some("show"), 100).unwrap().len();
+        let got =
+            t.d.act(json!({"do": "tell", "text": format!("show me the {card}")}));
+        let v = r(&got);
+        assert!(got.0, "{card}: {v}");
+        assert_eq!(
+            (&v["kind"], &v["card"], &v["span"]),
+            (&json!("show"), &json!(card), &json!("day")),
+            "{card}"
+        );
+        let asks = t.d.m.asks(0.0, Some("show"), 100).unwrap();
+        assert_eq!(asks.len(), before + 1, "{card}: written once");
+        let a = asks
+            .iter()
+            .find(|a| a["text"] == json!(format!("show me the {card}")))
+            .unwrap();
+        assert_eq!((&a["state"], &a["why"]), (&json!("shown"), &json!(what)));
+    }
+    // (a judging with no reason given is refused before anything is written, as one with no matter or card is)
+    let gid = t.gid.clone();
+    *lock(&t.d.bot.read) = Arc::new(move |_| {
+        Ok((
+            obj(json!({"kind": "show", "card": "board", "matter": gid, "span": "day"})),
+            vec![],
+        ))
+    });
+    let before = t.d.m.asks(0.0, Some("show"), 100).unwrap().len();
+    let got = t.d.d.matter_act(&obj(
+        json!({"do": "tell", "text": "show me the board again"}),
+    ));
+    assert_eq!(got.err().map(|e| py::str_of(&e)), Some("'why'".to_string()));
+    assert_eq!(t.d.m.asks(0.0, Some("show"), 100).unwrap().len(), before);
+}

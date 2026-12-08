@@ -407,7 +407,9 @@ impl Desk {
             let mut had = Vec::new();
             for x in &pages {
                 let xu = py::text(py::at(x, "url"));
-                if xu == url || netloc(&xu)? == u_netloc {
+                // (an address urlsplit refuses, as only a record changed by hand holds, is beside nothing. Fixed in
+                // 0.45.1: it raised ValueError, and no page could be shown while it was there)
+                if xu == url || netloc(&xu).is_ok_and(|n| n == u_netloc) {
                     had.push(py::py_str(py::at(x, "matter")));
                 }
             }

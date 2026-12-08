@@ -801,3 +801,320 @@ fn a_part_loaded_quietly_serves_no_folder() {
         fiber.dispose().await;
     }));
 }
+
+// ---------- fixed in 0.45.1 (faults the port had kept from the Python) ----------
+
+/// A number among the terms the bot searched for made `steps_said` raise TypeError: the bot's whole reading was lost,
+/// and the words were judged once instead. Each term is read as its text.
+#[test]
+fn fixed_a_number_among_the_terms_searched_for_is_read_as_its_text() {
+    let _one = serial();
+    let t = looks("fix-terms");
+    let said =
+        t.d.bot
+            .steps_said(&[
+                json!({"tool": "search", "args": {"terms": ["page load", 7, 2.5]}}),
+                json!({"tool": "search", "args": {"terms": [1, 2]}}),
+                json!({"tool": "search", "args": {"terms": 7}}),
+            ])
+            .unwrap();
+    assert_eq!(
+        Value::from(said.into_iter().map(Value::Object).collect::<Vec<_>>()),
+        json!([
+            {"tool": "search", "arg": "page load · 7 · 2.5"},
+            {"tool": "search", "arg": "1 · 2"},
+            {"tool": "search", "arg": "7"}
+        ])
+    );
+    // (and the reading the agent gave stands: it is not judged once instead)
+    let gid = t.gid.clone();
+    t.d.machine.script(move |_, call| {
+        call("search", json!({"terms": ["touhu", 2026]}));
+        Ok(json!({"kind": "show", "card": "board", "matter": gid, "why": "its board"}).to_string())
+    });
+    let got =
+        t.d.act(json!({"do": "tell", "text": "how does touhu stand"}));
+    let v = r(&got);
+    assert!(got.0, "{v}");
+    assert_eq!((&v["kind"], &v["card"]), (&json!("show"), &json!("board")));
+    assert!(t.d.model.roles().is_empty(), "{:?}", t.d.model.roles());
+    assert!(lock(&t.d.sessions.notes).is_empty());
+    let a = t.d.m.asks(0.0, Some("show"), 100).unwrap()[0].clone();
+    assert_eq!(
+        a["looked"]["steps"],
+        json!([{"tool": "search", "arg": "touhu · 2026"}])
+    );
+}
+
+/// A page was held to its project's folder by the text of the path: `/x/game` took a page that resolves under
+/// `/x/game-other` (a build folder that is a link to the other's), and `found_pages` listed it, though it is not
+/// served. It is held by the path's parts.
+#[test]
+fn fixed_a_page_built_in_a_folder_whose_name_begins_alike_is_not_the_project_s() {
+    let _one = serial();
+    let (_tmp, dir) = p22::root("fix-built");
+    let at = |p: &str| dir.join(p).to_string_lossy().into_owned();
+    for f in ["game-other/dist/index.html", "game/public/index.html"] {
+        std::fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(f), "<title>x</title>").unwrap();
+    }
+    std::fs::create_dir_all(at("game")).unwrap();
+    std::os::unix::fs::symlink(at("game-other/dist"), at("game/dist")).unwrap();
+    assert_eq!(
+        sturnus_deck::bot::built_pages(&at("game")),
+        vec![("public/index.html".to_string(), 16)]
+    );
+    // (a page in the folder itself, and one in a folder of its own that is a link inside it, are still its own)
+    std::fs::create_dir_all(at("game/web")).unwrap();
+    std::fs::write(at("game/web/index.html"), "<title>w</title>").unwrap();
+    std::os::unix::fs::symlink(at("game/web"), at("game/site")).unwrap();
+    std::fs::write(at("game/index.html"), "<title>i</title>").unwrap();
+    assert_eq!(
+        sturnus_deck::bot::built_pages(&at("game")),
+        vec![
+            ("site/index.html".to_string(), 16),
+            ("public/index.html".to_string(), 16),
+            ("index.html".to_string(), 16)
+        ]
+    );
+}
+
+/// `found_pages` asked which servers run from the folder twice, so what listens on this machine was read twice (and
+/// once more for each address the files name). It is read once.
+#[test]
+fn fixed_what_listens_is_read_once_when_the_pages_of_a_product_are_found() {
+    let _one = serial();
+    let t = looks("fix-listen");
+    let m = &t.d.machine;
+    *lock(&m.listening) = vec![(5180, 4242), (6001, 4343)];
+    *lock(&m.cwd) = [(4242, t.bench.clone()), (4343, t.d.at(""))].into();
+    *lock(&m.args) = [4242, 4343]
+        .map(|pid| (pid, vec!["node".to_string(), "server.js".to_string()]))
+        .into();
+    std::fs::write(
+        format!("{}/README.md", t.bench),
+        "# Game workbench\n\nRuns at http://localhost:5180 and its API at http://127.0.0.1:6001/x.\n",
+    )
+    .unwrap();
+    *lock(&m.listened) = 0;
+    let found: Vec<Value> =
+        t.d.bot
+            .found_pages(&t.bid)
+            .unwrap()
+            .into_iter()
+            .map(Value::Object)
+            .collect();
+    assert_eq!(
+        Value::from(found),
+        json!([
+            {"url": "http://127.0.0.1:5180/", "what": "node server.js", "kind": "running"},
+            {"url": "http://127.0.0.1:6001/x", "what": "README.md", "kind": "named"}
+        ])
+    );
+    assert_eq!(*lock(&m.listened), 1);
+}
+
+/// The shelf had no time limit: a connection that never sent its request held a thread until the deck ended. One
+/// that says nothing for as long as the deck's own listener lets a connection wait for a request is closed, with
+/// nothing said (as a Python handler with a time limit closes it).
+#[test]
+fn fixed_a_connection_to_the_shelf_that_says_nothing_is_closed_in_the_deck_s_time() {
+    use std::io::{Read, Write};
+    use std::time::{Duration, Instant};
+    use sturnus_deck::bot::Shelf;
+    let _one = serial();
+    let (_tmp, dir) = p22::root("fix-wait");
+    std::fs::create_dir_all(dir.join("site")).unwrap();
+    std::fs::write(dir.join("site/index.html"), "<title>a</title>").unwrap();
+    let book = Arc::new(sturnus_store::Book::new(Some(&dir.join("sessions.db"))).unwrap());
+    // (the deck's own limits, by default)
+    let deck = sturnus_deck::web::listen::Waits::default();
+    let shelf = Shelf::new(book.clone());
+    assert_eq!(
+        (shelf.waits.next, shelf.waits.answer),
+        (deck.next, deck.answer)
+    );
+    // (here a short one, to be seen)
+    let mut shelf = shelf;
+    shelf.waits.next = 0.5;
+    let port = shelf
+        .serve(&dir.join("site").to_string_lossy())
+        .unwrap()
+        .unwrap();
+    let closed_in = |said: &[u8]| -> (Vec<u8>, Duration) {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(said).unwrap();
+        let began = Instant::now();
+        let mut out = Vec::new();
+        c.read_to_end(&mut out)
+            .expect("closed by the shelf, not left open");
+        (out, began.elapsed())
+    };
+    // (nothing at all; half a request line; a head not ended)
+    for said in [
+        &b""[..],
+        b"GET /index",
+        format!("GET /index.html HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n").as_bytes(),
+    ] {
+        let (out, took) = closed_in(said);
+        assert_eq!(out, b"", "{:?}", String::from_utf8_lossy(said));
+        assert!(
+            took >= Duration::from_millis(400) && took < Duration::from_secs(3),
+            "{took:?}"
+        );
+    }
+    // (the limit is for saying nothing: a request said in pieces, each within it, is answered)
+    let mut c = std::net::TcpStream::connect(("127.0.0.1", port as u16)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    for piece in [
+        "GET /index.html HTTP/1.1\r\n".to_string(),
+        format!("Host: 127.0.0.1:{port}\r\n"),
+        "\r\n".to_string(),
+    ] {
+        std::thread::sleep(Duration::from_millis(300));
+        c.write_all(piece.as_bytes()).unwrap();
+    }
+    let mut out = Vec::new();
+    c.read_to_end(&mut out).unwrap();
+    let out = String::from_utf8_lossy(&out);
+    assert!(out.starts_with("HTTP/1.0 200 OK\r\n"), "{out}");
+    assert!(out.ends_with("<title>a</title>"), "{out}");
+    shelf.close();
+}
+
+/// Fixed in 0.45.1, as the pages' proxy: the shelf takes a request of HTTP/1 only, its version written as HTTP writes
+/// one, and every refusal has a status line. (The Python's library took a line of two words for HTTP/0.9, and a
+/// version `int()` reads, `HTTP/0.9` or `HTTP/+1.1` among them; what it took for HTTP/0.9 it answered with a page and
+/// no status line or headers, a file's bytes bare.)
+#[test]
+fn fixed_the_shelf_takes_only_http_1_and_every_refusal_has_a_status_line() {
+    use sturnus_deck::bot::Shelf;
+    let _one = serial();
+    let (_tmp, dir) = p22::root("fix-http1");
+    std::fs::create_dir_all(dir.join("site")).unwrap();
+    std::fs::write(dir.join("site/index.html"), "<title>a</title>").unwrap();
+    let book = Arc::new(sturnus_store::Book::new(Some(&dir.join("sessions.db"))).unwrap());
+    let shelf = Shelf::new(book);
+    let port = shelf
+        .serve(&dir.join("site").to_string_lossy())
+        .unwrap()
+        .unwrap();
+    let ask = |head: String| String::from_utf8(p22::stand::ask_raw(port, &head)).unwrap();
+    let me = format!("Host: 127.0.0.1:{port}\r\n");
+    for (head, status) in [
+        // (two words: HTTP/0.9, with headers after it or none)
+        (
+            "GET /index.html\r\n".to_string(),
+            "HTTP/1.0 400 Bad request syntax ('GET /index.html')\r\n",
+        ),
+        (
+            format!("GET /index.html\r\n{me}\r\n"),
+            "HTTP/1.0 400 Bad request syntax ('GET /index.html')\r\n",
+        ),
+        (
+            "POST /index.html\r\n".to_string(),
+            "HTTP/1.0 400 Bad request syntax ('POST /index.html')\r\n",
+        ),
+        // (a version below 1.0, or not written in plain digits)
+        (
+            format!("GET /index.html HTTP/0.9\r\n{me}\r\n"),
+            "HTTP/1.0 400 Bad request version ('HTTP/0.9')\r\n",
+        ),
+        (
+            format!("GET /index.html HTTP/+1.1\r\n{me}\r\n"),
+            "HTTP/1.0 400 Bad request version ('HTTP/+1.1')\r\n",
+        ),
+        (
+            format!("GET /index.html HTTP/1_0.1\r\n{me}\r\n"),
+            "HTTP/1.0 400 Bad request version ('HTTP/1_0.1')\r\n",
+        ),
+        // (… and as before: HTTP/1 is answered, HTTP/2 is not this server's)
+        (
+            format!("GET /index.html HTTP/1.0\r\n{me}\r\n"),
+            "HTTP/1.0 200 OK\r\n",
+        ),
+        (
+            format!("GET /index.html HTTP/2.0\r\n{me}\r\n"),
+            "HTTP/1.0 505 Invalid HTTP version (2.0)\r\n",
+        ),
+    ] {
+        let got = ask(head.clone());
+        assert!(got.starts_with(status), "{head:?}: {got:?}");
+        assert!(got.contains("\r\nServer: Sturnus/"), "{head:?}: {got:?}");
+    }
+    shelf.close();
+}
+
+/// The shelf named itself as the Python's library does, `SimpleHTTP/0.6 Python/3.9.6`, on every machine, and its
+/// error pages named a code by Python 3.9's enum (`HTTPStatus.NOT_FOUND`). It names this program by the version the
+/// deck's state says, and a code by its words, as the pages' proxy does.
+#[test]
+fn fixed_the_shelf_names_itself_and_its_codes_as_the_proxy_does() {
+    use sturnus_deck::bot::Shelf;
+    let _one = serial();
+    let (_tmp, dir) = p22::root("fix-server");
+    std::fs::create_dir_all(dir.join("site")).unwrap();
+    std::fs::write(dir.join("site/index.html"), "<title>a</title>").unwrap();
+    let book = Arc::new(sturnus_store::Book::new(Some(&dir.join("sessions.db"))).unwrap());
+    let shelf = Shelf::new(book);
+    let port = shelf
+        .serve(&dir.join("site").to_string_lossy())
+        .unwrap()
+        .unwrap();
+    let ask = |head: String| String::from_utf8(p22::stand::ask_raw(port, &head)).unwrap();
+    let me = format!("Host: 127.0.0.1:{port}\r\n");
+    let server = format!("\r\nServer: Sturnus/{}\r\n", sturnus_deck::VERSION);
+    assert_eq!(
+        sturnus_deck::bot::shelf::SERVER,
+        sturnus_deck::pages::through::SERVER
+    );
+    for (head, status, said) in [
+        (
+            format!("GET /index.html HTTP/1.1\r\n{me}\r\n"),
+            "HTTP/1.0 200 OK\r\n",
+            "<title>a</title>",
+        ),
+        (
+            format!("GET /nothing.html HTTP/1.1\r\n{me}\r\n"),
+            "HTTP/1.0 404 Not Found\r\n",
+            "<p>Error code explanation: 404 - Nothing matches the given URI.</p>",
+        ),
+        (
+            format!("GET /index.html/ HTTP/1.1\r\n{me}\r\n"),
+            "HTTP/1.0 404 File not found\r\n",
+            "<p>Error code explanation: Not Found - Nothing matches the given URI.</p>",
+        ),
+        (
+            format!("POST /index.html HTTP/1.1\r\n{me}\r\n"),
+            "HTTP/1.0 501 Unsupported method ('POST')\r\n",
+            "<p>Error code explanation: Not Implemented - Server does not support this operation.</p>",
+        ),
+        (
+            format!("GET a b c HTTP/1.1\r\n{me}\r\n"),
+            "HTTP/1.0 400 Bad request syntax ('GET a b c HTTP/1.1')\r\n",
+            "<p>Error code explanation: Bad Request - Bad request syntax or unsupported method.</p>",
+        ),
+        (
+            "GET /index.html HTTP/1.1\r\nHost: evil.example\r\n\r\n".to_string(),
+            "HTTP/1.0 403 Forbidden\r\n",
+            "<p>Error code explanation: 403 - Request forbidden -- authorization will not help.</p>",
+        ),
+    ] {
+        let got = ask(head.clone());
+        assert!(got.starts_with(status), "{head:?}: {got}");
+        assert!(got.contains(&server), "{head:?}: {got}");
+        assert!(got.contains(said), "{head:?}: {got}");
+        assert!(
+            !got.contains("Python") && !got.contains("HTTPStatus"),
+            "{got}"
+        );
+        // (the length the head says is the page's)
+        if let Some((h, body)) = got.split_once("\r\n\r\n")
+            && let Some(n) = h.lines().find_map(|l| l.strip_prefix("Content-Length: "))
+        {
+            assert_eq!(n.parse::<usize>().unwrap(), body.len(), "{got}");
+        }
+    }
+    shelf.close();
+}

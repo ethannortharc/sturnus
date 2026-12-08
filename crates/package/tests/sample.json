@@ -1,0 +1,18 @@
+{"format": "sturnus.package/2",
+ "about": {"title": "示例", "aka": [], "intro": "一个例子。", "langs": [{"name": "Rust", "share": 0.8, "for": "后端"}, {"name": "JavaScript", "share": 0.2, "for": "网页"}], "stack": ["SQLite"], "runs": "一个程序。", "rev": "abc1234"},
+ "parts": [
+  {"id": "you", "kind": "outside", "title": "你", "does": "在网页上看和说。"},
+  {"id": "web", "kind": "module", "layer": "网页", "title": "网页", "does": "画出页面。", "code": "web/", "gives": [{"id": "web.page", "name": "#/desk", "form": "http", "sig": "地址 → 页面", "does": "桌面这一页。"}]},
+  {"id": "core", "kind": "module", "layer": "后端", "title": "核心", "does": "回答页面的请求。", "owns": ["记录"], "gives": [{"id": "core.state", "name": "GET /api/state", "form": "http", "sig": "→ JSON", "does": "页面的状态。"}]},
+  {"id": "core.rules", "kind": "module", "in": "core", "title": "规则", "does": "判断。"},
+  {"id": "base", "kind": "module", "layer": "基础", "title": "基础", "does": "路径和文件。"},
+  {"id": "db", "kind": "store", "title": "记录库", "does": "一个 SQLite 文件。"}],
+ "links": [{"from": "you", "to": "web", "kind": "call", "what": "看和说"}, {"from": "web", "to": "core", "kind": "call", "what": "取状态", "via": "core.state"},
+           {"from": "core", "to": "base", "kind": "call", "what": "找路径"}, {"from": "core", "to": "db", "kind": "write", "what": "记下来"}],
+ "features": [{"id": "f.see", "title": "看状态", "does": "打开就看到。", "by": ["web", "core"], "state": "done", "since": "0.1.0"}],
+ "needs": [],
+ "flows": [],
+ "deploys": [{"id": "mac", "title": "这台 Mac", "kind": "service", "where": "launchd `com.example.thing`", "url": "http://127.0.0.1:7000", "version": "0.1.0", "at": "2026-12-01"}],
+ "guides": [],
+ "issues": [],
+ "choices": []}

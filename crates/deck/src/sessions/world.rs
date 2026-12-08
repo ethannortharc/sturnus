@@ -78,7 +78,10 @@ impl Here {
             .env_of(pid, "AMAIL_HOME")
             .filter(|h| !h.is_empty())
             .unwrap_or_else(|| sturnus_mail::usual_home().to_string_lossy().into_owned());
-        let mine = sturnus_mail::home().to_string_lossy().into_owned();
+        // (as its world names it: a check keeps its mailbox in a copy, and is still of the world of the one copied)
+        let mine = sturnus_base::paths::mail_named()
+            .to_string_lossy()
+            .into_owned();
         (named, mine)
     }
 
@@ -100,10 +103,10 @@ impl Here {
         here
     }
 
-    /// The mailbox a Codex shared service here reports to, when it is not this deck's; else ''. That service (its
-    /// app-server) runs every thread of every window, hooks too, in the environment of whoever started it first:
-    /// started where AMAIL_HOME named another mailbox (a trial deck, a test), it sends all of them there, and this
-    /// deck hears of none.
+    /// The mailbox a Codex shared service here reports to, when it is neither this deck's nor the usual one; else ''.
+    /// That service (its app-server) runs every thread of every window, hooks too, in the environment of whoever
+    /// started it first: started where AMAIL_HOME named another mailbox (a trial deck, a test), it sends all of them
+    /// there, and this deck hears of none.
     pub fn codex_elsewhere(&self, ps: &[Proc]) -> String {
         for p in ps {
             if p.comm != "codex"
@@ -118,7 +121,12 @@ impl Here {
                 Some(home) => home,
                 None => {
                     let (named, mine) = self.homes(p.pid);
-                    let home = if py::realpath(&named) != py::realpath(&mine) {
+                    // (the usual mailbox is the installed deck's: a deck tried out on another does not tell of the
+                    // person's own service, and for a deck on it such a service is its own)
+                    let usual = sturnus_mail::usual_home().to_string_lossy().into_owned();
+                    let home = if py::realpath(&named) != py::realpath(&mine)
+                        && py::realpath(&named) != py::realpath(&usual)
+                    {
                         named
                     } else {
                         String::new()

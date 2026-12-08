@@ -36,6 +36,10 @@ pub const ROUTE: &str = "一个 AI 编码会话（{frm}）发了一条给「所�
 
 /// (pages sessions asked to have shown, taken up at one look of the loop: the rest wait for the next)
 pub const SHOWS_A_LOOK: usize = 20;
+/// Packages handed in (`amail pack FILE`) that one look takes in, and the most a file of one may be to be read (amail
+/// hands in none over half of it: `sturnus_mail::PACK_BYTES`).
+pub const PACKS_A_LOOK: usize = 20;
+pub const PACK_FILE_BYTES: u64 = 4 << 20;
 /// Waking for mail is tried no more often than this (seconds).
 pub const WAKE_GAP: f64 = 20.0;
 /// After a wake that went through, not again for this long (its hook has the mail by then).
@@ -48,7 +52,10 @@ pub const ACTS: [&str; 3] = ["wake", "mail_read", "mail_reply"];
 
 /// A mail's id, as the page names one (`[0-9a-f]{12}`).
 static MID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[0-9a-f]{12}\z").unwrap());
-/// `re.search(r'\{.*\}', out, re.S)`: a model's answer, from its first brace to its last.
+/// `re.search(r'\{.*\}', out, re.S)`: a model's answer, from its first brace to its last. It is read with
+/// `py::loads_answer`: its first whole value with a key at one of its braces, what follows it let go. (Fixed in
+/// 0.45.1: the Python read the whole stretch, and refused good JSON followed by words holding a `}` with "Extra
+/// data"; braces in the words before the JSON made it no answer, or `{}`.)
 static BRACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\{.*\}").unwrap());
 
 // ---------- what the part does to the world ----------
@@ -156,6 +163,9 @@ pub struct With {
     pub summaries: Arc<dyn api::Summaries>,
     pub kept: Arc<dyn api::Kept>,
     pub matters: Arc<dyn api::Matters>,
+    pub packs: Arc<dyn api::Packs>,
+    /// A matter's pages and files: what sessions hand in (`amail file`) is theirs to take in.
+    pub files: Arc<dyn api::Files>,
     pub model: Arc<dyn api::Model>,
     pub world: Arc<dyn World>,
     /// When this deck started (`STARTED`): a channel made since is read from its start, an older one from now.
@@ -173,18 +183,27 @@ pub struct Waking {
     pub said: f64,
 }
 
+/// A keeper's mail as `Minder::mail_since` gives it: the names of all of it, and what was read, each with its file and
+/// its name.
+pub type Mail = (HashSet<String>, Vec<(String, String, Option<Value>)>);
+
 /// What only the loop reads and writes, from one look to the next.
 #[derive(Default)]
 struct Own {
-    /// (calling sessions in: how far each channel was read, the posts looked at, when each was woken)
+    /// (calling sessions in: how far each channel was read, the posts looked at — each by its id, with its channel and
+    /// its time —, when each was woken)
     chan_at: HashMap<String, f64>,
-    chan_seen: HashMap<String, f64>,
+    chan_seen: HashMap<String, (String, f64)>,
     woke: HashMap<String, Vec<f64>>,
     /// (each session's standing at the last look, and when each stopped working)
     prev: HashMap<String, String>,
     stopped: HashMap<String, f64>,
     /// (a watch's id -> what was asked of the model last, and when)
     checked: HashMap<String, (Value, f64)>,
+    /// (a watch's file -> the names of its keeper's mail read and found to be no answer)
+    answers: HashMap<String, HashSet<String>>,
+    /// (files in the mailbox not as amail writes them, passed over: each said once while it is there)
+    odd: HashSet<String>,
     /// (the push locks at the last look; none before the first)
     lock_seen: Option<Obj>,
     /// (when the channels were last cut to their last posts)
@@ -197,6 +216,8 @@ pub struct Minder {
     summaries: Arc<dyn api::Summaries>,
     kept: Arc<dyn api::Kept>,
     matters: Arc<dyn api::Matters>,
+    packs: Arc<dyn api::Packs>,
+    files: Arc<dyn api::Files>,
     model: Arc<dyn api::Model>,
     world: Arc<dyn World>,
     started: f64,
@@ -259,32 +280,54 @@ fn msg(ok: bool, text: impl Into<String>) -> anyhow::Result<Done> {
 }
 
 /// A path under the mailbox, its folder made (`A.path(…)`), as text for `glob`.
+/// Whether a folder of the mail home that sessions leave files in for the deck is a folder of its own. One that is a
+/// link to elsewhere is not looked into: what the look finds in such a folder it reads and removes, and led by a
+/// link it would do so to another folder's files. (Fixed after 0.45.0 for `shows` and `route`, which the Python and
+/// 0.45.0 followed.)
+fn own_folder(name: &str) -> bool {
+    std::fs::symlink_metadata(sturnus_mail::home().join(name)).is_ok_and(|m| m.is_dir())
+}
+
 fn mailbox(p: &[&str]) -> anyhow::Result<String> {
     Ok(sturnus_mail::path(p)?.to_string_lossy().into_owned())
 }
 
-/// The names a model's `to` holds (`set(json.loads(…).get('to') or [])`); None where Python's `set()` raises, which
-/// sends the note to everyone.
-fn names_in(to: &Value) -> Option<HashSet<String>> {
-    if !py::truthy(to) {
-        return Some(HashSet::new());
-    }
+/// The names a model's `to` holds: the texts of a list, the keys of a dict (as Python's `set()` takes them), one text
+/// as one name; nothing for anything else. (Fixed in 0.45.1: the Python's `set()` took one text for its letters, and
+/// nobody got the note.)
+fn names_in(to: &Value) -> HashSet<String> {
     match to {
-        Value::String(s) => Some(s.chars().map(String::from).collect()),
-        Value::Array(a) => {
-            if a.iter().any(|x| x.is_array() || x.is_object()) {
-                return None; // (unhashable)
-            }
-            Some(
-                a.iter()
-                    .filter_map(Value::as_str)
-                    .map(String::from)
-                    .collect(),
-            )
-        }
-        Value::Object(o) => Some(o.keys().cloned().collect()),
-        _ => None, // (a number is not to be gone through)
+        Value::String(s) => HashSet::from([s.clone()]),
+        Value::Array(a) => a
+            .iter()
+            .filter_map(Value::as_str)
+            .map(String::from)
+            .collect(),
+        Value::Object(o) => o.keys().cloned().collect(),
+        _ => HashSet::new(),
     }
+}
+
+/// A watch as amail writes one, as far as the look reads it: a dict with whom it is on, whom it is for, since when
+/// (a number), and its id when it waits until something holds.
+fn watch_ok(w: &Value) -> bool {
+    w.as_object().is_some_and(|w| {
+        ["on", "by", "at"].iter().all(|k| w.contains_key(*k))
+            && py::num(at(w, "at")).is_some()
+            && (!py::truthy(at(w, "until")) || w.contains_key("id"))
+    })
+}
+
+/// A push lock as amail writes one, as far as the look reads it: a dict; with waiters, a list of them and the branch,
+/// the repository and the holder they wait on.
+fn lock_ok(l: &Value) -> bool {
+    l.as_object().is_some_and(|l| {
+        !py::truthy(at(l, "waiters"))
+            || (at(l, "waiters").is_array()
+                && ["branch", "repo", "holder"]
+                    .iter()
+                    .all(|k| l.contains_key(*k)))
+    })
 }
 
 impl Minder {
@@ -294,6 +337,8 @@ impl Minder {
             summaries: with.summaries,
             kept: with.kept,
             matters: with.matters,
+            packs: with.packs,
+            files: with.files,
             model: with.model,
             world: with.world,
             started: with.started,
@@ -321,8 +366,16 @@ impl Minder {
             .for_each(|w| w.iter_mut().for_each(|t| *t -= secs));
         own.stopped.values_mut().for_each(|t| *t -= secs);
         own.checked.values_mut().for_each(|(_, t)| *t -= secs);
-        own.chan_seen.values_mut().for_each(|t| *t -= secs);
+        // (the posts looked at keep the posts' own times, measured against how far their channel was read, which is
+        // a post's time too: no clock of the deck's)
         own.pruned -= secs;
+    }
+
+    /// How many channels this part remembers how far it read, and how many posts it remembers it looked at. (For
+    /// tests, as `age`.)
+    pub fn channels_kept(&self) -> (usize, usize) {
+        let own = lock(&self.own);
+        (own.chan_at.len(), own.chan_seen.len())
     }
 
     /// "Where a project's new session goes: the group most of its workspace's sessions are in." (A group that is
@@ -386,6 +439,13 @@ impl Minder {
         if text_at(s, "state") != "idle" {
             return Ok((false, "working"));
         }
+        // (a Codex thread is reached by its queue, any other by its pane. Fixed in 0.45.1: the pane is asked for before
+        // the trial switch, which said one that cannot be reached was woken too)
+        let by_queue = text_at(s, "kind") == "codex" && has(s, "session");
+        let loc = at(s, "loc");
+        if !by_queue && !py::truthy(loc) {
+            return Ok((false, "unreachable"));
+        }
         if paths::dry() {
             self.sessions.note(
                 tx(
@@ -396,7 +456,7 @@ impl Minder {
             );
             return Ok((true, ""));
         }
-        if text_at(s, "kind") == "codex" && has(s, "session") {
+        if by_queue {
             // (looked at, queued, and only then taken: what a queue that fails did not hand over still waits for it)
             let (mails, items) = (self.world.take(name, true, None)?, self.world.news(name)?);
             let mut text = vec![];
@@ -425,10 +485,6 @@ impl Minder {
             self.world.take(name, false, Some(&ids))?;
             self.world.news_taken(name, &items)?;
             return Ok((true, ""));
-        }
-        let loc = at(s, "loc");
-        if !py::truthy(loc) {
-            return Ok((false, "unreachable"));
         }
         if !asked && self.world.in_view(loc) {
             return Ok((false, "in view"));
@@ -527,7 +583,7 @@ impl Minder {
                     if own.chan_seen.contains_key(&id) {
                         continue;
                     }
-                    own.chan_seen.insert(id, p_at);
+                    own.chan_seen.insert(id, (k.clone(), p_at));
                     let a = own.chan_at.entry(k.clone()).or_insert(p_at);
                     if p_at > *a {
                         *a = p_at;
@@ -597,7 +653,17 @@ impl Minder {
         }
         let prune = {
             let mut own = lock(&self.own);
-            own.chan_seen.retain(|_, at| now - *at < 3600.0);
+            // (a post is forgotten once its channel's look back can no longer return it: never woken for twice. Fixed
+            // in 0.45.1: the Python forgot it an hour after it was written, while a quiet channel's look back still
+            // returned it, and who had still not read it was woken again)
+            let Own {
+                chan_seen, chan_at, ..
+            } = &mut *own;
+            chan_seen.retain(|_, (k, at)| {
+                chan_at
+                    .get(k)
+                    .is_none_or(|read| *at > read - sturnus_mail::LOOK)
+            });
             let due = now - own.pruned > 600.0;
             if due {
                 own.pruned = now;
@@ -605,9 +671,20 @@ impl Minder {
             due
         };
         if prune {
+            // (what is kept of a channel amail no longer lists is let go. Fixed in 0.45.1: how far it was read, and
+            // the posts looked at within its look back, were kept for good)
+            let chans = self.world.channels()?;
+            {
+                let mut own = lock(&self.own);
+                let Own {
+                    chan_seen, chan_at, ..
+                } = &mut *own;
+                chan_at.retain(|k, _| chans.contains_key(k));
+                chan_seen.retain(|_, (k, _)| chans.contains_key(k));
+            }
             // (a channel keeps its last 3000 posts, and discussions closed in the last three days)
             let home = sturnus_mail::home();
-            for k in self.world.channels()?.keys() {
+            for k in chans.keys() {
                 let d = home.join("channels").join(k).join("posts");
                 let mut old: Vec<String> = vec![];
                 if d.is_dir() {
@@ -646,6 +723,23 @@ impl Minder {
         Ok(())
     }
 
+    /// F, a file in the mailbox that is not as amail writes it (made or changed by hand): passed over, and said on the
+    /// page once while it is there. (Fixed in 0.45.1: the Python failed the whole look at such a file — a watch, a
+    /// mail, a lock — at every look while it was there, and nothing after it was done.)
+    fn passed_over(&self, f: &str) {
+        if lock(&self.own).odd.insert(f.to_string()) {
+            self.sessions.note(
+                tx(
+                    &format!("amail 跟进跳过了一个不是 amail 写的样子的文件（别的照做）：{f}"),
+                    &format!(
+                        "amail follow-up passed over a file not as amail writes it (and did the rest): {f}"
+                    ),
+                ),
+                false,
+            );
+        }
+    }
+
     /// One pass of `mind_loop`: a look, and what went wrong said on the page; then four seconds of rest.
     pub fn mind_step(&self) -> f64 {
         if let Err(e) = self.mind() {
@@ -679,19 +773,27 @@ impl Minder {
                 }
                 own.prev.insert(n.clone(), st.to_string());
             }
+            // (an odd file gone or put right is said again if it comes back)
+            own.odd.retain(|f| std::path::Path::new(f).exists());
         }
-        for f in py::glob(&mailbox(&["watches", "*.json"])?) {
-            let Some(w) = sturnus_mail::get(std::path::Path::new(&f)) else {
+        let watches = py::glob(&mailbox(&["watches", "*.json"])?);
+        for f in &watches {
+            let Some(w) = sturnus_mail::get(std::path::Path::new(f)) else {
                 continue;
             };
             if py::truthy(&w) {
+                if !watch_ok(&w) {
+                    self.passed_over(f);
+                    continue;
+                }
                 let t = item(&w, "on")?
                     .as_str()
                     .and_then(|on| ss.get(on))
                     .and_then(Value::as_object);
-                self.watch(&f, &w, t, now)?;
+                self.watch(f, &w, t, now)?;
             }
         }
+        lock(&self.own).answers.retain(|f, _| watches.contains(f));
         // (mail that should not wait — a question, a block, one sent to wake — wakes an idle reader)
         for bx in py::glob(&mailbox(&["mail", "*", "new"])?) {
             let name = py::basename(&py::dirname(&bx)).to_string();
@@ -705,8 +807,9 @@ impl Minder {
                     .unwrap_or_else(|| json!({}));
                 let kind = match &m {
                     Value::Object(o) => o.get("kind").cloned().unwrap_or_else(|| json!("fyi")),
-                    other => {
-                        return Err(dget(other, "kind").unwrap_err());
+                    _ => {
+                        self.passed_over(&f);
+                        continue;
                     }
                 };
                 if !py::eq(&kind, &json!("fyi")) {
@@ -729,6 +832,9 @@ impl Minder {
         // one look)
         let mut todo = vec![];
         let mut shows = py::glob(&mailbox(&["shows", "*.json"])?);
+        if !own_folder("shows") {
+            shows.clear();
+        }
         shows.sort();
         for f in shows {
             let link = std::fs::symlink_metadata(&f).is_ok_and(|m| m.file_type().is_symlink());
@@ -743,11 +849,9 @@ impl Minder {
             }
         }
         for f in todo {
-            // (not JSON, not text, nested without end, taken by another a moment ago: nothing)
-            let r = std::fs::metadata(&f)
-                .ok()
-                .filter(|m| m.len() <= 8192)
-                .and_then(|_| std::fs::read(&f).ok())
+            // (not JSON, not text, nested without end, taken by another a moment ago, become something else than the
+            // small file it was a moment ago: nothing)
+            let r = crate::util::read_own(std::path::Path::new(&f), 8192)
                 .and_then(|b| String::from_utf8(b).ok())
                 .and_then(|text| py::loads(&text).ok());
             let _ = std::fs::remove_file(&f);
@@ -764,12 +868,81 @@ impl Minder {
                 );
             }
         }
+        // (a project's package a session hands in (`amail pack FILE`): given to the package part, which puts it on its
+        // matter, and the session told what came of it. Read with the care the pages above are: a file of its own or
+        // not opened, not read when larger than a package is, gone once looked at, so many at a look. The folder is
+        // amail's to make)
+        let mut handed = if own_folder("packs") {
+            let packs = sturnus_mail::home().join("packs");
+            py::glob(&py::pjoin(&packs.to_string_lossy(), "*.json"))
+        } else {
+            vec![]
+        };
+        handed.sort();
+        let mut todo = vec![];
+        for f in handed {
+            let link = std::fs::symlink_metadata(&f).is_ok_and(|m| m.file_type().is_symlink());
+            if link || !py::isfile(&f) {
+                let _ = std::fs::remove_file(&f);
+                continue;
+            }
+            todo.push(f);
+            if todo.len() >= PACKS_A_LOOK {
+                break;
+            }
+        }
+        for f in todo {
+            let r = crate::util::read_own(std::path::Path::new(&f), PACK_FILE_BYTES)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|text| py::loads(&text).ok());
+            let _ = std::fs::remove_file(&f);
+            let Some(Value::Object(r)) = r else {
+                continue;
+            };
+            let told = self.packs.hand_in(&r).and_then(|text: String| {
+                // (told to a session there is, and to no other name: the name is the file's own word, and a mailbox
+                // is a folder by that name)
+                let from = r.get("from").and_then(Value::as_str).unwrap_or("");
+                if from != ME_NAME && ss.contains_key(from) {
+                    self.world
+                        .send("sturnus", from, &text, Some("fyi"), false)?;
+                }
+                Ok(())
+            });
+            if let Err(e) = told {
+                let e = repr_of(&e);
+                self.sessions.note(
+                    tx(
+                        &format!("一条会话交来的项目档案没有存成：{e}"),
+                        &format!("A package a session handed in was not kept: {e}"),
+                    ),
+                    false,
+                );
+            }
+        }
+        // (a file a session hands in (`amail file PATH`): given to the part of a matter's pages and files, which reads
+        // the mail home's `files/` with the care the pages above are read with, and takes everything of each hand-in
+        // away; what could not be kept is noted, as a page that could not be shown is)
+        for (zh, en) in self.files.handed(&ss) {
+            self.sessions.note(tx(&zh, &en), false);
+        }
         // (a note to all: to the sessions it concerns)
         let mut routes = py::glob(&mailbox(&["route", "*.json"])?);
+        if !own_folder("route") {
+            routes.clear();
+        }
         routes.sort();
         for f in routes {
             let r = sturnus_mail::get(std::path::Path::new(&f)).unwrap_or(Value::Null);
             std::fs::remove_file(&f)?;
+            if py::truthy(&r)
+                && !r
+                    .as_object()
+                    .is_some_and(|r| r.contains_key("from") && r.contains_key("text"))
+            {
+                self.passed_over(&f);
+                continue;
+            }
             if py::truthy(&r) {
                 for n in self.route(&r, &ss)? {
                     let (frm, text) =
@@ -786,6 +959,11 @@ impl Minder {
             let l = sturnus_mail::get(std::path::Path::new(&f))
                 .filter(py::truthy)
                 .unwrap_or_else(|| json!({}));
+            if !lock_ok(&l) {
+                // (amail's own reading takes it for no lock: those it turned away are told it is free)
+                self.passed_over(&f);
+                continue;
+            }
             locks.insert(py::basename(&f).to_string(), l);
         }
         let seen = lock(&self.own).lock_seen.clone().unwrap_or_default();
@@ -860,14 +1038,38 @@ impl Minder {
             return done(&format!("{on} has exited{about}. Last: {}", last("-")));
         }
         if asked {
-            let by = py::py_str(item(w, "by")?);
-            for m in Self::mail_of(&by)? {
-                if py::eq(dget(&m, "from")?, item(w, "on")?) && greater(item(&m, "at")?, w_at)? {
-                    // (it answered: nothing more to say)
-                    std::fs::remove_file(f)?;
-                    return Ok(());
+            // (its keeper's mail, each read once: one read and found to be no answer is not read again, and one named
+            // at or before the watch's start less amail's look back is never read, as a mail's `at` is no later than
+            // its name and the answer's is after the watch's. No clock of the deck's: a look that fails, or a mail
+            // moved in late under an older name, loses no answer. Fixed in 0.45.1: the Python read every mail the
+            // keeper ever got, the read ones too, at every look)
+            let (by, on_v) = (py::py_str(item(w, "by")?), item(w, "on")?);
+            let mut known = lock(&self.own).answers.get(f).cloned().unwrap_or_default();
+            let since = number(w_at, "-")? - sturnus_mail::LOOK;
+            let (names, mail) = Self::mail_since(&by, since, &known)?;
+            known.retain(|n| names.contains(n));
+            for (mf, name, m) in mail {
+                match m {
+                    Some(Value::Object(m)) => {
+                        if py::eq(at(&m, "from"), on_v) {
+                            if py::num(at(&m, "at")).is_none() {
+                                self.passed_over(&mf);
+                                continue;
+                            }
+                            if greater(at(&m, "at"), w_at)? {
+                                // (it answered: nothing more to say)
+                                std::fs::remove_file(f)?;
+                                return Ok(());
+                            }
+                        }
+                        known.insert(name);
+                    }
+                    Some(m) if py::truthy(&m) => self.passed_over(&mf),
+                    // (one that cannot be read, or an empty one: no answer, and looked at again)
+                    _ => {}
                 }
             }
+            lock(&self.own).answers.insert(f.to_string(), known);
         }
         let stop = lock(&self.own).stopped.get(&on).copied().unwrap_or(0.0);
         if st == "working" || (asked && stop <= number(w_at, "-")?) {
@@ -942,7 +1144,7 @@ impl Minder {
                 ],
             );
             let out = self.model.ask(&prompt, "assist", &Ask::default()).ok()?;
-            py::loads(BRACES.find(&out)?.as_str()).ok()
+            py::loads_answer(BRACES.find(&out)?.as_str()).ok()
         };
         let Some(r) = asked_model() else {
             return Ok(());
@@ -969,8 +1171,28 @@ impl Minder {
         Ok(out)
     }
 
+    /// The mail NAME was sent, the unread and the read, but for one named at or before SINCE (amail names each mail
+    /// by the moment it came; one whose name says no time is read) and one whose name is in KNOWN: each with its file
+    /// and its name, as amail wrote it (`None` for one that cannot be read). And the names of all the mail NAME has.
+    pub fn mail_since(name: &str, since: f64, known: &HashSet<String>) -> anyhow::Result<Mail> {
+        let (mut names, mut out) = (HashSet::new(), vec![]);
+        for bx in ["new", "cur"] {
+            for f in py::glob(&mailbox(&["mail", name, bx, "*.json"])?) {
+                let n = py::basename(&f).to_string();
+                let named = py::float_of(n.split('-').next().unwrap_or(""));
+                if !known.contains(&n) && !named.is_some_and(|t| t <= since) {
+                    let m = sturnus_mail::get(std::path::Path::new(&f));
+                    out.push((f, n.clone(), m));
+                }
+                names.insert(n);
+            }
+        }
+        Ok((names, out))
+    }
+
     /// The sessions a note to all concerns: with two at most besides its writer, those; else the ones a model picks
-    /// (in doubt: everyone, as before). R: the note; SS: the sessions by name.
+    /// (in doubt, or when it names only what is none of them: everyone; when it names nobody: nobody). R: the note;
+    /// SS: the sessions by name.
     pub fn route(&self, r: &Value, ss: &Obj) -> anyhow::Result<Vec<String>> {
         let mut live: Vec<&Obj> = vec![];
         for s in ss.values().filter_map(Value::as_object) {
@@ -999,7 +1221,7 @@ impl Minder {
                 py::text(at(s, "summary"))
             ));
         }
-        let picked = (|| -> Option<HashSet<String>> {
+        let said = (|| -> Option<Value> {
             let prompt = py::format(
                 ROUTE,
                 &[
@@ -1009,16 +1231,30 @@ impl Minder {
                 ],
             );
             let out = self.model.ask(&prompt, "assist", &Ask::default()).ok()?;
-            let said = py::loads(BRACES.find(&out)?.as_str()).ok()?;
-            names_in(dget(&said, "to").ok()?)
+            let said = py::loads_answer(BRACES.find(&out)?.as_str()).ok()?;
+            // (an answer that does not say whom to is no answer to the question. Fixed in 0.45.1, found by the second
+            // look at the fix round: the Python took what is missing for nobody, and nobody got the note)
+            said.as_object()?.get("to").cloned()
         })();
-        Ok(match picked {
-            Some(picked) => live
-                .iter()
-                .filter(|s| at(s, "name").as_str().is_some_and(|n| picked.contains(n)))
-                .map(|s| py::py_str(at(s, "name")))
-                .collect(),
-            None => names(&live), // (in doubt: everyone, as before)
+        let Some(to) = said else {
+            return Ok(names(&live)); // (in doubt: everyone, as before)
+        };
+        if !py::truthy(&to) {
+            // (the model named nobody: the note concerns none of them, and none gets it, as before)
+            return Ok(vec![]);
+        }
+        let picked = names_in(&to);
+        let picked: Vec<String> = live
+            .iter()
+            .filter(|s| at(s, "name").as_str().is_some_and(|n| picked.contains(n)))
+            .map(|s| py::py_str(at(s, "name")))
+            .collect();
+        // (fixed in 0.45.1: an answer that names someone and none of the live sessions is in doubt too, where the
+        // Python sent the note to nobody)
+        Ok(if picked.is_empty() {
+            names(&live)
+        } else {
+            picked
         })
     }
 
@@ -1173,12 +1409,16 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
             let summaries = ctx.get::<Arc<dyn api::Summaries>>(api::SUMMARIES)?;
             let kept = ctx.get::<Arc<dyn api::Kept>>(api::KEPT)?;
             let matters = ctx.get::<Arc<dyn api::Matters>>(api::MATTERS)?;
+            let packs = ctx.get::<Arc<dyn api::Packs>>(api::PACKAGE)?;
+            let files = ctx.get::<Arc<dyn api::Files>>(api::FILES)?;
             let model = ctx.get::<Arc<dyn api::Model>>(api::MODELS)?;
             let mind = Arc::new(Minder::new(With {
                 sessions: (*sessions).clone(),
                 summaries: (*summaries).clone(),
                 kept: (*kept).clone(),
                 matters: (*matters).clone(),
+                packs: (*packs).clone(),
+                files: (*files).clone(),
                 model: (*model).clone(),
                 world: parts.world.clone(),
                 started: now(),

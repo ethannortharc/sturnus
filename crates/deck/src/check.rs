@@ -72,6 +72,164 @@ fn len(state: &Obj, key: &str) -> anyhow::Result<usize> {
     }
 }
 
+/// What a check works on in place of what the deck keeps: a copy of the record, of the tasks, of the cache and of
+/// the mailbox, in a folder of its own that goes when the check is over (`aside`).
+pub struct Aside(std::path::PathBuf);
+
+impl Drop for Aside {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The folder FROM copied to TO, its files and its folders (no link); BUT, where it lies in FROM, is left out.
+fn copy_all(
+    from: &std::path::Path,
+    to: &std::path::Path,
+    but: &std::path::Path,
+) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)?.flatten() {
+        let (f, t) = (e.path(), to.join(e.file_name()));
+        if f == but {
+            continue;
+        }
+        match e.file_type() {
+            Ok(kind) if kind.is_dir() => copy_all(&f, &t, but)?,
+            // (a deck that runs may take a file away meanwhile)
+            Ok(kind) if kind.is_file() => {
+                let _ = std::fs::copy(&f, &t);
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Whether this process may do WHAT (`libc::R_OK`, `W_OK`, `X_OK`) at P: asked of the system, nothing opened.
+fn may(p: &std::path::Path, what: libc::c_int) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes())
+        // SAFETY: a C string that lives through the call.
+        .is_ok_and(|c| unsafe { libc::access(c.as_ptr(), what) } == 0)
+}
+
+/// That the deck can keep its record at P: the file, where there is one, is one it may read and write, and the
+/// folder it lies in (the nearest folder above that is there, where the deck has still to make the rest) one it
+/// may write in. Nothing is made and nothing opened: what is missing is the deck's to make, as the deck makes it.
+fn keepable(p: &std::path::Path) -> anyhow::Result<()> {
+    if p.is_file() {
+        anyhow::ensure!(
+            may(p, libc::R_OK | libc::W_OK),
+            "{} cannot be read and written",
+            p.display()
+        );
+    } else if p.exists() {
+        anyhow::bail!("{} is no file", p.display());
+    }
+    let mut folder = p.parent();
+    while let Some(d) = folder {
+        if std::fs::symlink_metadata(d).is_ok() {
+            break;
+        }
+        folder = d.parent();
+    }
+    match folder {
+        Some(d) if d.is_dir() && may(d, libc::W_OK | libc::X_OK) => Ok(()),
+        Some(d) => anyhow::bail!("{}: no folder a record can be kept in", d.display()),
+        None => anyhow::bail!("{}: no folder to keep it in", p.display()),
+    }
+}
+
+/// A check changes nothing it looks at: from here on this process keeps its record (`STURNUS_SESSIONS`), its tasks
+/// (`STURNUS_TASKS`), its cache (`STURNUS_CACHE`) and its mailbox (`AMAIL_HOME`) in copies made now, and the copies
+/// go with what is returned.
+///
+/// Why: a check reads the machine as the new version would, and a deck that reads writes: it binds sessions, moves
+/// the record's tables on, does once what is done once and holds it for done, takes up what sessions left for it in
+/// the mailbox (a task's change that a sandbox could not write), and tells amail how every session stands
+/// (`deck.json`). A check that is run before a version becomes the current one is not that version yet (the install
+/// may be given up, and the version in use goes on with all of it), and on macOS it sees less than the deck will
+/// (`paths::shut`): what it would write could be wrong for good, and what it would take up would be lost.
+///
+/// The record must be one the deck can keep where it is (`keepable`: a place where none can be fails the check, as
+/// a record that cannot be opened did when the check opened it). The tasks never held an install back (a deck
+/// whose task store fails says so on its page and goes on): what can be copied of them is.
+///
+/// The copies lie in the folder an install names (`STURNUS_CHECK_DIR`, which the install takes away when the check
+/// is over, however it ended), else in the temporary folder, where a check clears away what an earlier one that
+/// was ended left an hour ago or more.
+///
+/// To be called before any thread is started: it sets the process's environment.
+pub fn aside() -> anyhow::Result<Aside> {
+    use std::os::unix::fs::DirBuilderExt;
+    use sturnus_base::paths;
+    let tmp = std::env::var_os("STURNUS_CHECK_DIR")
+        .map(std::path::PathBuf::from)
+        .filter(|d| d.is_dir())
+        .unwrap_or_else(std::env::temp_dir);
+    for e in std::fs::read_dir(&tmp).into_iter().flatten().flatten() {
+        let old = e
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d.as_secs() > 3600);
+        if old
+            && e.file_name()
+                .to_string_lossy()
+                .starts_with("sturnus-check-")
+        {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let dir = tmp.join(format!(
+        "sturnus-check-{}-{}",
+        std::process::id(),
+        (now() * 1e6) as u64
+    ));
+    std::fs::DirBuilder::new().mode(0o700).create(&dir)?;
+    let aside = Aside(dir.clone());
+    // (as it really lies: it is left out of what is copied, were the temporary folder to lie in the cache)
+    let dir = dir.canonicalize()?;
+    let (record, tasks, cache, mail) = (
+        dir.join("sessions.db"),
+        dir.join("tasks.db"),
+        dir.join("cache"),
+        dir.join("mail"),
+    );
+    let from = std::path::absolute(paths::sessions_db())?;
+    keepable(&from)?;
+    if from.is_file() {
+        sturnus_store::snapshot(&from, &record)?;
+    }
+    let from = paths::tasks_db();
+    if from.is_file() && sturnus_store::snapshot(&from, &tasks).is_err() {
+        for end in ["", "-wal", "-journal"] {
+            let _ = std::fs::remove_file(format!("{}{end}", tasks.display()));
+        }
+    }
+    let (live, live_mail) = (paths::cache(), paths::mail_home());
+    for (from, to) in [(&live, &cache), (&live_mail, &mail)] {
+        if from.is_dir() {
+            copy_all(&from.canonicalize()?, to, &dir)?;
+        }
+    }
+    // (a place is also a name: the deck's own model runs are known by the cache they work in, its own windows by
+    // the mailbox the programs in them name. The copies stand for the places copied)
+    paths::cache_stands_for(&live.to_string_lossy());
+    paths::mail_stands_for(&live_mail.to_string_lossy());
+    // SAFETY: the caller starts no thread before this (`sturnus check` calls it first of all).
+    unsafe {
+        std::env::set_var("STURNUS_SESSIONS", &record);
+        std::env::set_var("STURNUS_TASKS", &tasks);
+        std::env::set_var("STURNUS_CACHE", &cache);
+        std::env::set_var("AMAIL_HOME", &mail);
+        std::env::remove_var("STURNUS_CHECK_DIR");
+    }
+    Ok(aside)
+}
+
 /// The check itself, on a deck that is loaded and not running: the line it says.
 pub fn look(cfg: &Config, sessions: &dyn Sessions) -> anyhow::Result<String> {
     // (a check names no panes)

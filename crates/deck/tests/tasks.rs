@@ -280,8 +280,8 @@ fn every_word_of_the_person_on_a_task_is_done_and_said() {
             &m,
             json!({"do": "archive", "ids": [tid, other, "t-nope", 5]})
         ),
-        (true, "归档了 4 件".into())
-    ); // (one that is not there is passed over)
+        (true, "归档了 2 件".into())
+    ); // (one that is not there is passed over; fixed in 0.45.1: and not counted)
     assert_eq!(
         act(&m, json!({"do": "unarchive", "ids": [other]})),
         (true, "1 件取消归档".into())
@@ -729,7 +729,11 @@ fn the_tasks_of_a_span_are_those_ended_or_touched_in_it() {
     };
     assert_eq!(ids(base - 1.0, base + 2.0 * DAY), ["t-span02", "t-span01"]);
     assert_eq!(ids(base + 2.0 * DAY, now()), ["t-span03"]);
-    assert_eq!(ids(0.0, now()), ["t-span01"]); // (from 0: the open ones only)
+    // (fixed in 0.45.1: 0 is a time like any other, the ended ones too; the Python gave the open ones only)
+    assert_eq!(
+        ids(0.0, now()),
+        ["t-span03", "t-span02", "t-span01", "t-span04"]
+    );
 }
 
 // ---------- the part as a plugin: its routes and its action on the web side ----------
@@ -1102,7 +1106,12 @@ fn plan(w: &World, base: f64) -> Vec<Value> {
         get("t-seed05"),
         act(json!({"do": "archive", "id": "t-seed05"})),
         act_en(json!({"do": "unarchive", "id": "t-seed05"})),
-        act(json!({"do": "aside", "ids": ["t-seed01", "t-nope", 5]})),
+        // (fixed in 0.45.1: those changed are counted, not the ids asked)
+        {
+            let mut x = act(json!({"do": "aside", "ids": ["t-seed01", "t-nope", 5]}));
+            x["level"] = json!(["/r/msg/n", "/r/msg/msg"]);
+            x
+        },
         act_en(json!({"do": "archive", "ids": ["t-seed02", "t-seed03"]})),
         act(json!({"do": "unarchive", "ids": ["t-seed02"]})),
         act(json!({"do": "unlink", "id": "t-seed01", "name": "cx-2"})),
@@ -1130,7 +1139,8 @@ fn plan(w: &World, base: f64) -> Vec<Value> {
         json!({"do": "tidy", "answers": ["{}"]}),
         json!({"do": "sweep", "sessions": s, "now": h(24.0 * 40.0)}),
         json!({"do": "between", "since": h(-1.0), "until": h(12.0)}),
-        json!({"do": "between", "since": 0.0, "until": h(12.0)}),
+        // (fixed in 0.45.1: from 0, the ended ones too; the Python gave the open ones only)
+        json!({"do": "between", "since": 0.0, "until": h(12.0), "level": ["/r"]}),
         json!({"do": "tick", "sessions": s}),
     ]);
     p
@@ -1409,4 +1419,109 @@ fn the_same_tasks_gone_through_by_the_python_and_by_this() {
         lib["asked"][0][0].as_str().unwrap().contains("「lib」"),
         "{lib}"
     );
+}
+
+// ---------- the faults the Python had here, put right in 0.45.1 ----------
+
+/// porting.md, "The tasks and the queue (brief 16)": what was kept as the Python had it, and is put right.
+mod fixed_in_0451 {
+    use super::*;
+
+    #[test]
+    fn a_tidying_answer_followed_by_more_words_holding_a_brace_is_read() {
+        // (good JSON, then words that hold a '}': the Python's greedy `\{.*\}` took both for one text, and the
+        // tidying failed with "Extra data")
+        let w = world();
+        let m = made(&w, vec![]);
+        let base = (now() - 2.0 * DAY).floor() - 1800.0;
+        for i in 0..6 {
+            task_do(json!({
+                "do": "add", "who": "summary", "id": format!("t-tidy2{i}"), "scope": "p-lib", "scope_name": "lib",
+                "title": format!("Thing {i}"), "at": base + 3600.0 * f64::from(i),
+            }));
+        }
+        m.model.answer(Ok(
+            "{\"merge\": [], \"done\": [{\"id\": \"t-tidy23\", \"now\": \"released\"}]}\n（格式：{merge, done}）".into(),
+        ));
+        m.tasks.tidy_tasks().unwrap();
+        assert_eq!(get("t-tidy23")["status"], json!("done"));
+    }
+
+    #[test]
+    fn several_at_once_counts_those_changed() {
+        // (the Python counted the ids asked: one not there, deleted, or already so, was counted too)
+        let w = world();
+        let m = made(&w, vec![]);
+        let app = m.places.pkey("app");
+        let add = |t: &str| {
+            task_do(
+                json!({"do": "add", "who": "person", "scope": app, "scope_name": "app", "title": t}),
+            )
+        };
+        let (a, b, c, d) = (add("A"), add("B"), add("C"), add("D"));
+        task_do(json!({"do": "set", "who": "person", "id": b, "status": "backlog"}));
+        task_do(json!({"do": "delete", "who": "person", "id": c}));
+        task_do(json!({"do": "archive", "who": "person", "id": d}));
+        assert_eq!(
+            act(&m, json!({"do": "aside", "ids": [a, b, c, "t-nope", 5]})),
+            (true, "1 件移到搁置".into())
+        );
+        assert_eq!(get(&a)["status"], "backlog");
+        let done = m
+            .tasks
+            .act_task(&obj(json!({"do": "archive", "ids": [a, b, c, d]})))
+            .unwrap();
+        assert_eq!(
+            (p16::answer(&done)["n"].clone(), line(&done).1),
+            (json!(2), "归档了 2 件".into())
+        );
+        assert_eq!(
+            with_lang(Some(Lang::En), || act(
+                &m,
+                json!({"do": "unarchive", "ids": [a, d, "t-nope"]})
+            )),
+            (true, "2 brought back".into())
+        );
+        assert!(!py::truthy(&get(&d)["archived"]));
+        // (none there: none counted, and the store asked nothing it cannot answer)
+        assert_eq!(
+            act(&m, json!({"do": "archive", "ids": ["t-nope"]})),
+            (true, "归档了 0 件".into())
+        );
+    }
+
+    #[test]
+    fn a_report_with_neither_a_title_nor_a_goal_is_passed_over_and_the_import_noted() {
+        let w = world();
+        let ws = w.p("ws");
+        let app = sturnus_mail::key_of("p", &format!("{ws}/app"));
+        let ss: Vec<Obj> = (1..=3)
+            .map(|i| {
+                session(json!({"id": format!("claude:s{i}"), "name": format!("work-{i}"), "cwd": format!("{ws}/app"), "project": app, "state": "working"}))
+            })
+            .collect();
+        let m = made(&w, ss.clone());
+        *m.summaries.reports.data.lock().unwrap() = obj(json!({
+            "claude:s1": {"name": "work-1", "kind": "claude", "at": now() - 60.0, "r": {"goal": "First", "now": "half", "next": ["more"]}},
+            "claude:s2": {"name": "work-2", "kind": "claude", "at": now() - 60.0, "r": {"goal": "  ", "now": "something", "next": ["x"]}},
+            "claude:s3": {"name": "work-3", "kind": "claude", "at": now() - 60.0, "r": {"goal": "Third", "now": "begun"}},
+        }));
+        // (the Python: ValueError('a task needs a title') at the second, `imported` never noted, and every hour the
+        // first written again over what was changed since)
+        m.tasks.import_tasks(&ss).unwrap();
+        assert_eq!(
+            sturnus_mail::task_meta("imported", None)
+                .unwrap()
+                .as_deref(),
+            Some("1")
+        );
+        let mut titles: Vec<String> =
+            sturnus_mail::tasks_query(None, Closed::All, None, 50, 5.0, None)
+                .unwrap()
+                .iter()
+                .map(|t| py::py_str(&t["title"]))
+                .collect();
+        titles.sort();
+        assert_eq!(titles, ["First", "Third"]);
+    }
 }

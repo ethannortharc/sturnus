@@ -464,6 +464,41 @@ fn the_same_actions_are_answered_alike_and_the_page_is_given_the_same() {
     assert_eq!(dumps(&Value::Array(mine), false), dumps(&got, false));
 }
 
+// (fixed in 0.45.1: the Rust read an add-on's answer with serde_json, which refuses NaN, Infinity, the escape of a
+// lone surrogate and more than 128 levels, and took such an answer for none ("its answer is not a JSON object"); it
+// reads as json.loads reads it now, as the Python does. Here every answer the add-on gives of how it stands holds all
+// of those, in what is not shown)
+#[test]
+fn an_answer_holding_what_serde_json_refuses_is_read_alike() {
+    let (_d, root) = root();
+    let (rs, py) = (Side::new(&root, "rs"), Side::new(&root, "py"));
+    let src = PathBuf::from(folder(&root, "sample", &manifest()));
+    let ad = rs.setup();
+    add(&ad, &src).unwrap().unwrap();
+    py.python("add", &json!([src.to_string_lossy()]));
+    for s in [&rs, &py] {
+        std::fs::write(s.root.join("keep/odd"), "").unwrap();
+    }
+    let acts = json!([
+        ["en", {"addon": "sample", "values": {"server": "https://archive.example", "token": "good"}}],
+        ["zh", {"addon": "sample", "on": true}],
+        ["en", {"look": true}],
+        ["en", {"addon": "sample", "on": false}], // (and off again: when its task is next is the clock's)
+    ]);
+    let got = py.python("acts", &acts);
+    let a = Addons::new(ad.clone(), None, None, Some(Arc::new(lang_now))).unwrap();
+    let mut mine = Vec::new();
+    for x in acts.as_array().unwrap() {
+        let lang = if x[0] == "en" { Lang::En } else { Lang::Zh };
+        let (ok, msg) = with_lang(Some(lang), || a.act(&x[1]).unwrap());
+        mine.push(json!([ok, msg]));
+    }
+    let view = a.view();
+    assert_eq!(view[0]["ready"], true, "{}", view[0]); // (taken: an answer, not a failure)
+    mine.push(Value::Array(view));
+    assert_eq!(dumps(&Value::Array(mine), false), dumps(&got, false));
+}
+
 #[test]
 fn the_real_hook_of_amail_leaves_what_is_handed_over_here() {
     let (_d, root) = root();

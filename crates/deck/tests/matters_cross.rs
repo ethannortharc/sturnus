@@ -980,7 +980,10 @@ fn what_is_said_at_the_line() {
         // (the bot looks first, on the agent it is set to)
         json!({"do": "cfg", "set": {"models": {"bot": {"source": "scripted"}, "summary": {"source": "claude"}, "assist": {"source": "claude"}}}}),
         json!({"do": "runner", "source": "scripted"}),
-        json!({"do": "bot", "set": {"read": {"j": {"kind": "show", "card": "product", "matter": "$rm", "url": "file:dist/index.html", "why": "it is the repo",
+        // (fixed in 0.45.1: a judging with no span is shown for a day, where the Python raised KeyError after the ask
+        // was written; the bot's part always names one, and so does this: held by tests/matters.rs,
+        // fixed_a_judging_with_no_span_is_shown_for_a_day_and_written_once)
+        json!({"do": "bot", "set": {"read": {"j": {"kind": "show", "card": "product", "span": "day", "matter": "$rm", "url": "file:dist/index.html", "why": "it is the repo",
                                                    "note": "its built page, opened in a card"},
                                               "steps": [{"tool": "matters", "args": {}}, {"tool": "pages", "args": {"id": "$rm"}}]},
                                      "take": "Built page (dist/index.html)"}}),
@@ -1299,9 +1302,10 @@ fn every_word_on_a_matter_and_the_routes() {
         show(108.0, json!({"from": "agent-1", "url": "http://127.0.0.1:7788/#/desk"})),
         show(108.0, json!({"from": "agent-1", "url": "http://x.example/", "name": 7})),
         show(108.0, json!({"from": "agent-1", "url": "http://[::1"})),
-        json!({"do": "sql", "q": "INSERT INTO pages (matter, name, url, made, at) VALUES (?, 'odd', 'http://[::1', 1, 1)", "args": ["$lib"]}),
+        // (fixed in 0.45.1: a page in the record whose address urlsplit refuses is passed over, where the Python raised
+        // ValueError at every page shown; that page is no longer put in the record here: held by tests/matters.rs,
+        // fixed_a_page_address_in_the_record_that_urlsplit_refuses_is_passed_over)
         show(109.0, json!({"from": "agent-9", "url": "http://127.0.0.1:6300/"})),
-        json!({"do": "sql", "q": "DELETE FROM pages WHERE name = 'odd'"}),
         json!({"do": "shows"}),
         // (a team's sessions, through the deck)
         json!({"do": "new_answer", "a": {"mode": "kept"}}),

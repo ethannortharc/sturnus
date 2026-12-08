@@ -146,7 +146,8 @@ impl Hub {
         };
         let mut topics = Vec::new();
         for mut t in ts {
-            let n = sturnus_mail::topic_n(&key, &t)?;
+            // (only read: fixed in 0.45.1, as the state's view of the channels)
+            let n = sturnus_mail::topic_count(&key, &t)?;
             t.insert("n".into(), n.into());
             topics.push(Value::Object(t));
         }

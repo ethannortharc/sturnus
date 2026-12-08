@@ -4,8 +4,12 @@
 //!
 //! It is the part of the deck that speaks to the network for others, so it is the Python's on the wire, byte for
 //! byte: what it reads of a request and what it leaves unread, what it hands on and what it answers, a refusal's
-//! status line and headers (the Python's own `Server` header among them) and the time each wait is given. Only the
-//! `Date` header differs, as the time does.
+//! status line and headers and the time each wait is given. Only the `Date` header differs, as the time does; and,
+//! since 0.45.1, where the Python's was a fault (`docs/design/porting.md`, "Pages passed on"): a head with a line
+//! that is no header, or a bare CR, is refused, from the browser or the page; only HTTP/1 is passed on, and every
+//! refusal has a status line; an upgrade goes through only as asked, to a browser that waits for its 101; what a
+//! browser still says after its request is read and let go of before the connection is closed; and the proxy's own
+//! answers name it (`SERVER`).
 
 use std::collections::HashMap;
 use std::io;
@@ -37,9 +41,14 @@ pub const THROUGH_WAIT: f64 = 60.0;
 pub const THROUGH_TIMEOUT: f64 = 15.0;
 /// (seconds one piece of a request's body may take to come, and one answer to be sent: `ANSWER_WAIT`)
 const ANSWER_WAIT: f64 = 3600.0;
-/// The `Server` header of the answers the proxy makes itself: the Python deck's word for itself (`BaseHTTPRequestHandler`
-/// on the person's Python 3.9.6), kept so that the bytes are the same.
-pub const SERVER: &str = "BaseHTTP/0.6 Python/3.9.6";
+/// The `Server` header of the answers the proxy makes itself: this program, by the version the deck's state says.
+/// (Fixed in 0.45.1: the Python's was its library's word for itself, `BaseHTTP/0.6 Python/3.9.6`, on every machine.)
+pub const SERVER: &str = concat!("Sturnus/", env!("CARGO_PKG_VERSION"));
+/// (seconds, and bytes, that what a browser still says once it has its answer is read and let go of before its
+/// connection is closed: one closed with bytes unread is reset, and the reset can take the answer's end with it)
+const LINGER: f64 = 2.0;
+/// (bytes: see `LINGER`)
+pub const LINGER_MOST: usize = 65536;
 
 /// So many at a time and no more: a `BoundedSemaphore` taken without waiting.
 pub struct Slots(AtomicUsize);
@@ -354,7 +363,7 @@ fn serve_forever(listener: TcpListener, to: Arc<ThroughTo>, stop: Arc<AtomicBool
                 if let Ok(sock) = Sock::new(conn) {
                     let mut h = Through::new(sock, peer, &to);
                     h.handle_one_request();
-                    shutdown_request(h.sock.stream);
+                    linger(h.sock);
                 }
             });
     }
@@ -364,6 +373,29 @@ fn serve_forever(listener: TcpListener, to: Arc<ThroughTo>, stop: Arc<AtomicBool
 fn shutdown_request(conn: TcpStream) {
     let _ = conn.shutdown(Shutdown::Write);
     drop(conn);
+}
+
+/// The end of a connection that was handled: its writing side shut (the browser has all of the answer), then what
+/// the browser still says is read and let go of, until it closes its side, for `LINGER` seconds and `LINGER_MOST`
+/// bytes at most (each read asks for no more than what is left of them); then it is closed. (Fixed in 0.45.1: the
+/// Python closed at once, and a connection closed with the browser's bytes unread is reset, which the browser could
+/// meet before it had read the answer's end.)
+fn linger(mut sock: Sock) {
+    sock.shutdown(Shutdown::Write);
+    let end = std::time::Instant::now() + Duration::from_secs_f64(LINGER);
+    let (mut got, mut buf) = (0, vec![0u8; 16384]);
+    while got < LINGER_MOST {
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        sock.settimeout(Some(left.as_secs_f64()));
+        let most = buf.len().min(LINGER_MOST - got);
+        match sock.recv_into(&mut buf[..most]) {
+            Ok(n) if n > 0 => got += n,
+            _ => break,
+        }
+    }
 }
 
 /// Whether something listens at an address already: asked by going there, as the address may be another program's by
@@ -436,55 +468,28 @@ static CHUNK: LazyLock<regex::bytes::Regex> = LazyLock::new(|| {
 });
 static STATUS_1XX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^1[0-9][0-9]$").unwrap());
 
-/// (`HTTPStatus`: a code's phrase, its description, and its name)
-fn status(code: u16) -> (&'static str, &'static str, &'static str) {
+/// (`HTTPStatus`: a code's phrase and its description)
+fn status(code: u16) -> (&'static str, &'static str) {
     match code {
-        400 => (
-            "Bad Request",
-            "Bad request syntax or unsupported method",
-            "BAD_REQUEST",
-        ),
-        401 => (
-            "Unauthorized",
-            "No permission -- see authorization schemes",
-            "UNAUTHORIZED",
-        ),
-        414 => (
-            "Request-URI Too Long",
-            "URI is too long",
-            "REQUEST_URI_TOO_LONG",
-        ),
+        400 => ("Bad Request", "Bad request syntax or unsupported method"),
+        401 => ("Unauthorized", "No permission -- see authorization schemes"),
+        414 => ("Request-URI Too Long", "URI is too long"),
         431 => (
             "Request Header Fields Too Large",
             "The server is unwilling to process the request because its header fields are too large",
-            "REQUEST_HEADER_FIELDS_TOO_LARGE",
         ),
-        501 => (
-            "Not Implemented",
-            "Server does not support this operation",
-            "NOT_IMPLEMENTED",
-        ),
-        502 => (
-            "Bad Gateway",
-            "Invalid responses from another server/proxy",
-            "BAD_GATEWAY",
-        ),
+        501 => ("Not Implemented", "Server does not support this operation"),
+        502 => ("Bad Gateway", "Invalid responses from another server/proxy"),
         503 => (
             "Service Unavailable",
             "The server cannot process the request due to a high load",
-            "SERVICE_UNAVAILABLE",
         ),
         504 => (
             "Gateway Timeout",
             "The gateway server did not receive a timely response",
-            "GATEWAY_TIMEOUT",
         ),
-        505 => (
-            "HTTP Version Not Supported",
-            "Cannot fulfill request",
-            "HTTP_VERSION_NOT_SUPPORTED",
-        ),
-        _ => ("???", "???", "???"),
+        505 => ("HTTP Version Not Supported", "Cannot fulfill request"),
+        _ => ("???", "???"),
     }
 }
 
@@ -521,7 +526,6 @@ struct Through<'a> {
     to: &'a ThroughTo,
     command: Option<String>,
     path: String,
-    request_version: String,
     headers: Vec<(String, String)>,
     headers_buffer: Vec<u8>,
     https: bool,
@@ -538,7 +542,6 @@ impl<'a> Through<'a> {
             to,
             command: None,
             path: String::new(),
-            request_version: "HTTP/0.9".into(),
             headers: Vec::new(),
             headers_buffer: Vec::new(),
             https: false,
@@ -553,7 +556,6 @@ impl<'a> Through<'a> {
             return; // (a read timed out: the connection is let go of)
         };
         if raw.len() > 65536 {
-            self.request_version.clear();
             self.command = Some(String::new());
             let _ = self.send_error(414, None, None);
             return;
@@ -579,9 +581,13 @@ impl<'a> Through<'a> {
     }
 
     /// Whether the request could be read; when not, it has been answered. Err: a read failed (or timed out).
+    ///
+    /// (Fixed in 0.45.1: only a request of HTTP/1 is taken, its version written as HTTP writes one, two numbers of
+    /// ASCII digits. The Python took a line of two words, HTTP/0.9, and a version `int()` reads, `HTTP/-1.5` or
+    /// `HTTP/0.9` among them, passed them on as HTTP/1.1, and answered a request it took for HTTP/0.9 with no status
+    /// line.)
     fn parse_request(&mut self, raw: &[u8]) -> io::Result<bool> {
         self.command = None;
-        self.request_version = "HTTP/0.9".into();
         let line = latin1(raw);
         let requestline = line.trim_end_matches(['\r', '\n']).to_string();
         let words: Vec<String> = py::split(&requestline)
@@ -593,14 +599,16 @@ impl<'a> Through<'a> {
         }
         if words.len() >= 3 {
             let version = &words[words.len() - 1];
+            let digits = |n: &str| -> Option<u64> {
+                (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| n.parse().ok())
+                    .flatten()
+            };
             let number = version.strip_prefix("HTTP/").and_then(|base| {
-                let parts: Vec<&str> = base.split('.').collect();
-                if parts.len() != 2 {
-                    return None;
-                }
-                Some((py::int_str(parts[0]).ok()?, py::int_str(parts[1]).ok()?))
+                let (major, minor) = base.split_once('.')?;
+                Some((digits(major)?, digits(minor)?))
             });
-            let Some(number) = number else {
+            let Some(number) = number.filter(|n| *n >= (1, 0)) else {
                 let _ = self.send_error(
                     400,
                     Some(format!("Bad request version ({})", py::repr_str(version))),
@@ -613,9 +621,8 @@ impl<'a> Through<'a> {
                 let _ = self.send_error(505, Some(format!("Invalid HTTP version ({base})")), None);
                 return Ok(false);
             }
-            self.request_version = version.clone();
         }
-        if !(2..=3).contains(&words.len()) {
+        if words.len() != 3 {
             let _ = self.send_error(
                 400,
                 Some(format!(
@@ -627,25 +634,19 @@ impl<'a> Through<'a> {
             return Ok(false);
         }
         let (command, mut path) = (words[0].clone(), words[1].clone());
-        if words.len() == 2 && command != "GET" {
-            let _ = self.send_error(
-                400,
-                Some(format!(
-                    "Bad HTTP/0.9 request type ({})",
-                    py::repr_str(&command)
-                )),
-                None,
-            );
-            return Ok(false);
-        }
         self.command = Some(command);
         // (gh-87389: a path that begins with '//' is reduced to one '/', as clients take //path for an address)
         if path.starts_with("//") {
             path = format!("/{}", path.trim_start_matches('/'));
         }
         self.path = path;
-        match http::read_headers(&mut self.rfile, &mut self.sock) {
-            Ok(head) => self.headers = http::parse_headers(&head),
+        match http::read_headers_with(&mut self.rfile, &mut self.sock, &http::header_line) {
+            Ok(Some(head)) => self.headers = http::parse_headers(&head),
+            Ok(None) => {
+                // (a line that is no header: fixed in 0.45.1, see `header_line`)
+                let _ = self.send_error(400, Some("Bad header line".into()), None);
+                return Ok(false);
+            }
             Err(http::HeadError::LineTooLong(e)) => {
                 let _ = self.send_error(431, Some("Line too long".into()), Some(e));
                 return Ok(false);
@@ -660,30 +661,23 @@ impl<'a> Through<'a> {
     }
 
     fn send_header(&mut self, keyword: &str, value: &str) {
-        if self.request_version != "HTTP/0.9" {
-            self.headers_buffer
-                .extend(latin1_bytes(&format!("{keyword}: {value}\r\n")));
-        }
+        self.headers_buffer
+            .extend(latin1_bytes(&format!("{keyword}: {value}\r\n")));
     }
 
     fn send_response(&mut self, code: u16, message: Option<&str>) {
-        if self.request_version != "HTTP/0.9" {
-            let message = message.unwrap_or(status(code).0);
-            self.headers_buffer
-                .extend(latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
-        }
+        let message = message.unwrap_or(status(code).0);
+        self.headers_buffer
+            .extend(latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
         self.send_header("Server", SERVER);
         self.send_header("Date", &http::http_date(now()));
     }
 
     /// (`BaseHTTPRequestHandler.end_headers`)
     fn end_headers(&mut self) -> io::Result<()> {
-        if self.request_version != "HTTP/0.9" {
-            self.headers_buffer.extend_from_slice(b"\r\n");
-            let head = std::mem::take(&mut self.headers_buffer);
-            self.sock.sendall(&head)?;
-        }
-        Ok(())
+        self.headers_buffer.extend_from_slice(b"\r\n");
+        let head = std::mem::take(&mut self.headers_buffer);
+        self.sock.sendall(&head)
     }
 
     /// (`Handler.end_headers`: never inside a frame, its own included)
@@ -701,15 +695,17 @@ impl<'a> Through<'a> {
         message: Option<String>,
         explain: Option<String>,
     ) -> io::Result<()> {
-        let (short, long, name) = status(code);
+        let (short, long) = status(code);
         let message = message.unwrap_or_else(|| short.to_string());
         let explain = explain.unwrap_or_else(|| long.to_string());
         self.send_response(code, Some(&message));
         self.send_header("Connection", "close");
         let mut body = None;
         if code >= 200 && ![204, 205, 304].contains(&code) {
+            // (the code by its words: fixed in 0.45.1, where Python 3.9 wrote `str()` of its enum,
+            // `HTTPStatus.BAD_REQUEST`)
             let content = format!(
-                "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\"\n        \"http://www.w3.org/TR/html4/strict.dtd\">\n<html>\n    <head>\n        <meta http-equiv=\"Content-Type\" content=\"text/html;charset=utf-8\">\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: {code}</p>\n        <p>Message: {}.</p>\n        <p>Error code explanation: HTTPStatus.{name} - {}.</p>\n    </body>\n</html>\n",
+                "<!DOCTYPE HTML PUBLIC \"-//W3C//DTD HTML 4.01//EN\"\n        \"http://www.w3.org/TR/html4/strict.dtd\">\n<html>\n    <head>\n        <meta http-equiv=\"Content-Type\" content=\"text/html;charset=utf-8\">\n        <title>Error response</title>\n    </head>\n    <body>\n        <h1>Error response</h1>\n        <p>Error code: {code}</p>\n        <p>Message: {}.</p>\n        <p>Error code explanation: {short} - {}.</p>\n    </body>\n</html>\n",
                 escape(&message),
                 escape(&explain)
             );
@@ -811,6 +807,21 @@ impl<'a> Through<'a> {
         let _ = self.carry();
     }
 
+    /// Whether the browser has said anything past its request: read ahead already, or waiting to be read. (Looked at
+    /// once, with nothing waited for; what was there is taken.)
+    fn said_more(&mut self) -> bool {
+        if self.rfile.ahead() > 0 {
+            return true;
+        }
+        self.sock.setblocking(false);
+        let more = self
+            .rfile
+            .read1(&mut self.sock, 1)
+            .is_ok_and(|b| !b.is_empty());
+        self.sock.settimeout(Some(self.to.wait));
+        more
+    }
+
     fn carry(&mut self) -> Result<(), Stop> {
         let (scheme, host, port) = self.to.to.clone();
         let usual = if scheme == "https" { 443 } else { 80 };
@@ -847,17 +858,25 @@ impl<'a> Through<'a> {
             .collect();
         let chunked = coded == ["chunked"];
         let lengths = get_all(&self.headers, "Content-Length");
+        // (a length is digits, with white space about them that `int()` reads past too: fixed in 0.45.1, where the
+        // Python took the 0x1c to 0x1f that `strip()` takes and `int()` does not, and closed with no answer)
+        let length = |v: &str| {
+            LENGTH_OK
+                .is_match(py::strip(v))
+                .then(|| py::int_str(v).ok())
+                .flatten()
+        };
         if !PATH_OK.is_match(&self.path)
             || (!coded.is_empty() && !chunked)
             || lengths.len() > 1
-            || (!lengths.is_empty() && !LENGTH_OK.is_match(py::strip(lengths[0])))
+            || (!lengths.is_empty() && length(lengths[0]).is_none())
             || (!upgrade.is_empty() && !UPGRADE_OK.is_match(&upgrade))
         {
             self.refuse(400, "bad request")?;
             return Ok(());
         }
         let mut n = if !lengths.is_empty() && !chunked {
-            py::int_str(lengths[0]).map_err(|_| Stop)?.max(0) as u64
+            length(lengths[0]).unwrap_or(0).max(0) as u64
         } else {
             0
         };
@@ -947,6 +966,7 @@ impl<'a> Through<'a> {
             &head,
             &mut n,
             chunked,
+            !upgrade.is_empty(),
         );
         drop(under);
         drop(up);
@@ -964,6 +984,7 @@ impl<'a> Through<'a> {
         head: &[String],
         n: &mut u64,
         chunked: bool,
+        upgrade: bool,
     ) -> Result<(), Stop> {
         up.settimeout(Some(self.to.wait));
         self.sock.settimeout(Some(self.to.wait));
@@ -1093,6 +1114,32 @@ impl<'a> Through<'a> {
             let code = lines[0].split(' ').nth(1);
             tunnel = code == Some("101");
             let before = code.is_some_and(|c| STATUS_1XX.is_match(c)) && !tunnel;
+            // (a CR in it that does not end a line: this reading ends lines at LF, a browser may end one there too,
+            // and read a header hidden behind another's value, a `Set-Cookie: deck=…` among them. And a 101 to a
+            // request that asked for no socket of its own (it went with `Connection: close`). Neither is an answer
+            // to pass on: fixed in 0.45.1, where the Python passed on both)
+            let bare_cr = top
+                .char_indices()
+                .any(|(i, c)| c == '\r' && !top[i + 1..].starts_with('\n'));
+            if bare_cr || (tunnel && !upgrade) {
+                if !said {
+                    self.refuse(
+                        502,
+                        tx(
+                            "这个页面的服务没有答完，或者答得不像样。",
+                            "What serves this page did not finish its answer, or answered what is no answer.",
+                        ),
+                    )?;
+                }
+                return Ok(());
+            }
+            // (a browser says nothing more until it has the 101: what it said before, past its request, is no part
+            // of the socket, and a page that read on as HTTP would take it for a second request. The connection
+            // ends, nothing of it handed on: fixed in 0.45.1, where the Python handed it on as the socket's first
+            // words)
+            if tunnel && self.said_more() {
+                return Ok(());
+            }
             let mut out = vec![lines[0].to_string()];
             for line in &lines[1..] {
                 let (k, v) = line.split_once(':').unwrap_or((line, ""));
@@ -1145,15 +1192,8 @@ impl<'a> Through<'a> {
         if !rest.is_empty() {
             self.sock.sendall(&rest)?;
         }
-        // (… and the rest as it comes. A socket of the page's own: both ways, until either side is done)
-        if tunnel {
-            self.sock.setblocking(false);
-            let early = self.rfile.read1(&mut self.sock, 65536).unwrap_or_default();
-            self.sock.settimeout(Some(self.to.wait));
-            if !early.is_empty() {
-                up.sendall(&early)?;
-            }
-        }
+        // (… and the rest as it comes. A socket of the page's own: both ways, until either side is done; nothing of
+        // the browser's is read ahead by now, see `said_more`)
         loop {
             let (from_up, from_browser) = if up.pending() {
                 (true, false)

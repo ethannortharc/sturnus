@@ -74,6 +74,51 @@ fn set(s: &mut Obj, k: &str, v: impl Into<Value>) {
     s.insert(k.into(), v.into());
 }
 
+/// (renamed in its own CLI: its places on channels go with it, to the name it has now, once.) A Claude Code session
+/// renamed leaves its old entry on the board beside the one its next hook makes, gone: two rows of one id. The name it
+/// has now is the one of the row that has not ended, else of the one that stirred last; its other names, and the name
+/// it had at the last collect, hand their places over to it when that name is new, and not again. (A window the hooks
+/// have not named has no places.)
+fn names_follow(own: &mut Own, sessions: &[Obj]) -> anyhow::Result<()> {
+    let mut ids: Vec<(String, Vec<&Obj>)> = Vec::new();
+    let mut place: HashMap<String, usize> = HashMap::new();
+    for s in sessions.iter().filter(|s| !has(s, "unknown")) {
+        let id = py::py_str(at(s, "id"));
+        match place.get(&id) {
+            Some(&i) => ids[i].1.push(s),
+            None => {
+                place.insert(id.clone(), ids.len());
+                ids.push((id, vec![s]));
+            }
+        }
+    }
+    for (id, rows) in ids {
+        let rank = |s: &Obj| (!over(s), py::num0(at(s, "at")));
+        // (the first of those that tie)
+        let now = rows
+            .iter()
+            .copied()
+            .reduce(|a, b| if rank(b) > rank(a) { b } else { a })
+            .expect("one row at least");
+        let name = py::py_str(at(now, "name"));
+        let was = own.names.get(&id).cloned();
+        if name.is_empty() || was.as_deref() == Some(name.as_str()) {
+            continue;
+        }
+        let mut olds: Vec<String> = Vec::new();
+        for o in rows.iter().map(|s| py::py_str(at(s, "name"))).chain(was) {
+            if !o.is_empty() && o != name && !olds.contains(&o) {
+                olds.push(o);
+            }
+        }
+        for o in &olds {
+            sturnus_mail::move_member(o, &name)?;
+        }
+        own.names.insert(id, name);
+    }
+    Ok(())
+}
+
 impl Hub {
     /// When a session began: its conversation's first timestamp, else its process's start, else when this deck first
     /// saw it.
@@ -100,6 +145,7 @@ impl Hub {
         let own = &mut *own;
         let t = &self.terms;
         let cache = paths::cache().to_string_lossy().into_owned();
+        let cache_was = paths::cache_was();
         let ps = t.procs();
         let born: Born = ps.iter().map(|p| (p.pid, p.start)).collect();
         let raw = sturnus_mail::board()?;
@@ -111,7 +157,8 @@ impl Hub {
         let mut sessions: Vec<Obj> = Vec::new();
         for (name, e) in &rows {
             let Some(e) = e.as_object() else { continue };
-            if py::text(at(e, "cwd")).starts_with(&cache) {
+            let cwd = py::text(at(e, "cwd"));
+            if cwd.starts_with(&cache) || cache_was.as_deref().is_some_and(|c| cwd.starts_with(c)) {
                 continue; // (the deck's own model runs: a summary, a check, a draft)
             }
             let kind = if has(e, "kind") {
@@ -294,16 +341,37 @@ impl Hub {
         let mut shown: HashSet<i64> = HashSet::new();
         let mut newest_first: Vec<usize> = (0..tuis.len()).collect();
         newest_first.sort_by(|&a, &b| tuis[b].start.total_cmp(&tuis[a].start));
-        for w in newest_first.iter().map(|&i| &tuis[i]) {
-            // (the newest window first: a thread begun since it opened is its)
-            let mut hit = w.thread().and_then(|th| {
+        // (a thread a window may be given by folder and time: no window's yet, no one's sub-agent, and not a headless run,
+        // which has the pane it was started from for its origin)
+        let free = |w: &Tui, s: &Obj| {
+            may_show(w, s)
+                && !has(s, "loc")
+                && !has(s, "parent")
+                && !has(s, "sub")
+                && !has(s, "from")
+        };
+        let give = |codex: &mut [Obj], shown: &mut HashSet<i64>, w: &Tui, h: usize| {
+            set(&mut codex[h], "loc", loc_value(w.loc.as_ref()));
+            set(&mut codex[h], "window_pid", w.pid);
+            shown.insert(w.pid);
+        };
+        // (each window keeps the thread it has: first the threads the windows name by their resume id, then, the newest
+        // window first, a thread begun since a window opened (it is that window's), then the thread a window showed at
+        // the last collect, and only then are the rest given by folder and time to windows that have none, the newest
+        // first. A new window so takes no thread another window holds. A window outside any multiplexer is known by its
+        // resume id only)
+        let mut hits: Vec<Option<usize>> = vec![None; tuis.len()];
+        let mut elsewhere: Vec<bool> = vec![false; tuis.len()];
+        for &k in &newest_first {
+            let w = &tuis[k];
+            let Some(h) = w.thread().and_then(|th| {
                 codex
                     .iter()
                     .position(|s| at(s, "session").as_str() == Some(th))
-            });
-            if let Some(h) = hit
-                && codex_run_elsewhere(&codex[h], &w.to_obj(), ps_as_rows())
-            {
+            }) else {
+                continue;
+            };
+            if codex_run_elsewhere(&codex[h], &w.to_obj(), ps_as_rows()) {
                 // (a window opened on a thread that an app of its own is running: locked there, and no terminal of the
                 // thread's. The thread stays where it runs; the window is told of beside it, to be looked at or closed)
                 set(
@@ -312,29 +380,81 @@ impl Hub {
                     json!({"pid": w.pid, "loc": loc_value(w.loc.as_ref())}),
                 );
                 shown.insert(w.pid);
+                elsewhere[k] = true;
                 continue;
             }
-            if hit.is_none() && w.loc.is_some() {
-                // (a window outside any multiplexer is known by its resume id only)
-                let mut best: Option<(usize, (bool, f64))> = None;
-                for (j, s) in codex.iter().enumerate() {
-                    if !(may_show(w, s) && !has(s, "loc") && !has(s, "parent") && !has(s, "sub")) {
-                        continue;
-                    }
-                    let key = (
-                        self.began(own, s, &born) >= w.start - 5.0,
-                        py::num0(at(s, "at")),
-                    );
-                    if best.is_none_or(|(_, k)| key > k) {
+            give(&mut codex, &mut shown, w, h);
+            hits[k] = Some(h);
+        }
+        let open = |k: usize, hits: &[Option<usize>]| {
+            hits[k].is_none() && !elsewhere[k] && tuis[k].loc.is_some()
+        };
+        for &k in &newest_first {
+            if !open(k, &hits) {
+                continue;
+            }
+            let w = &tuis[k];
+            let mut best: Option<(usize, f64)> = None;
+            for (j, s) in codex.iter().enumerate() {
+                if free(w, s) && self.began(own, s, &born) >= w.start - 5.0 {
+                    let key = py::num0(at(s, "at"));
+                    if best.is_none_or(|(_, b)| key > b) {
                         best = Some((j, key));
                     }
                 }
-                hit = best.map(|(j, _)| j);
             }
-            if let Some(h) = hit {
-                set(&mut codex[h], "loc", loc_value(w.loc.as_ref()));
-                set(&mut codex[h], "window_pid", w.pid);
-                shown.insert(w.pid);
+            if let Some((h, _)) = best {
+                give(&mut codex, &mut shown, w, h);
+                hits[k] = Some(h);
+            }
+        }
+        let held = std::mem::take(&mut own.held);
+        for &k in &newest_first {
+            let w = &tuis[k];
+            if !open(k, &hits) {
+                continue;
+            }
+            let Some(h) = held
+                .get(&(w.pid, w.start.to_bits()))
+                .and_then(|id| codex.iter().position(|s| at(s, "id").as_str() == Some(id)))
+                .filter(|&h| free(w, &codex[h]))
+            else {
+                continue;
+            };
+            give(&mut codex, &mut shown, w, h);
+            hits[k] = Some(h);
+        }
+        for &k in &newest_first {
+            if !open(k, &hits) {
+                continue;
+            }
+            let w = &tuis[k];
+            let mut best: Option<(usize, (bool, f64))> = None;
+            for (j, s) in codex.iter().enumerate() {
+                if !free(w, s) {
+                    continue;
+                }
+                let key = (
+                    self.began(own, s, &born) >= w.start - 5.0,
+                    py::num0(at(s, "at")),
+                );
+                if best.is_none_or(|(_, b)| key > b) {
+                    best = Some((j, key));
+                }
+            }
+            if let Some((h, _)) = best {
+                give(&mut codex, &mut shown, w, h);
+                hits[k] = Some(h);
+            }
+        }
+        for &k in &newest_first {
+            let w = &tuis[k];
+            if elsewhere[k] {
+                continue;
+            }
+            if let Some(h) = hits[k] {
+                own.held
+                    .insert((w.pid, w.start.to_bits()), py::py_str(at(&codex[h], "id")));
                 let marker = w.marker.clone().unwrap_or_default();
                 let want = self
                     .pending
@@ -559,18 +679,8 @@ impl Hub {
                     Value::Array(subs.into_iter().map(Value::Object).collect()),
                 );
             }
-            let (id, name) = (py::py_str(at(s, "id")), py::py_str(at(s, "name")));
-            if let Some(was) = own
-                .names
-                .get(&id)
-                .filter(|was| !was.is_empty() && **was != name)
-                && !has(s, "unknown")
-            {
-                // (renamed in its own CLI: its places on channels go with it)
-                sturnus_mail::move_member(was, &name)?;
-            }
-            own.names.insert(id, name);
         }
+        names_follow(own, &sessions)?;
         let by_name: HashMap<String, usize> = sessions
             .iter()
             .enumerate()
@@ -849,9 +959,12 @@ impl Hub {
                 .filter(|s| has(s, "home") || has(s, "cwd"))
                 .map(|s| py::py_str(&or(at(s, "home"), at(s, "cwd"))))
                 .collect();
-            let mut more: Vec<String> = py::glob(&py::expanduser("~/projects/*"))
+            let mut more: Vec<String> = Some(py::expanduser("~/projects"))
+                .filter(|all| !paths::is_shut_real(all))
+                .map(|all| py::glob(&format!("{all}/*")))
+                .unwrap_or_default()
                 .into_iter()
-                .filter(|d| py::isdir(d))
+                .filter(|d| !paths::is_shut_real(d) && py::isdir(d))
                 .collect();
             more.sort();
             dirs.extend(more);
@@ -859,7 +972,7 @@ impl Hub {
             let mut seen = HashSet::new();
             own.dirs = dirs
                 .iter()
-                .filter(|d| py::isdir(d))
+                .filter(|d| !paths::is_shut_real(d) && py::isdir(d))
                 .map(|d| d.replacen(&home, "~", 1))
                 .filter(|d| seen.insert(d.clone()))
                 .take(60)

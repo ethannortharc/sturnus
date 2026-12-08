@@ -284,7 +284,12 @@ fn window_name(mins: i64) -> String {
 
 /// How much of the Codex account's windows is used: Codex writes it into a thread's conversation file with every
 /// answer, so the newest word among the files last written to is the account's ([{k, mins, pct, resets}], when said).
-/// (When said: whole seconds, the int 0 with no window, as the Python gives it.)
+/// (When said: whole seconds, the int 0 with no window, as the Python gives it.) The files last written to are
+/// looked for under every day: a thread is filed under the day it began, and one begun weeks ago and still in use
+/// has the newest word (the Python looked under the last three days only, and went on showing an older figure). They
+/// are gone through newest first, and the six newest that give a word are read, out of 24 at most. (Fixed in 0.45.1:
+/// the six last written to were read, and a thread just begun, or a run that had not answered yet, took one of the
+/// six places: with several begun at once, the page showed no Codex limits, or an old word, until one answered.)
 pub fn codex_limits(now: Option<f64>) -> Result<(Vec<Obj>, Value)> {
     let now = now_or(now);
     let home = codex_home();
@@ -293,9 +298,8 @@ pub fn codex_limits(now: Option<f64>) -> Result<(Vec<Obj>, Value)> {
         "*",
     ));
     days.sort();
-    let days = &days[days.len().saturating_sub(3)..];
     let mut files: Vec<(f64, String)> = vec![];
-    for d in days {
+    for d in &days {
         for f in py::glob(&py::pjoin(d, "rollout-*.jsonl")) {
             if let Ok(m) = py::getmtime(&f) {
                 files.push((m, f));
@@ -303,44 +307,25 @@ pub fn codex_limits(now: Option<f64>) -> Result<(Vec<Obj>, Value)> {
         }
     }
     files.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    // (a word found back past a line that says nothing is compared with the others and takes none of the six
+    // places: the going through ends where it did when such a file gave no word. Found by the third look at the fix
+    // round: it took a place, and a newer word in a file written to earlier was not reached)
+    let mut words: Vec<(i64, Obj)> = vec![];
+    let mut last_words = 0;
+    for (_, f) in files.iter().rev().take(24) {
+        if last_words == 6 {
+            break;
+        }
+        if let Some((at_, rl, last)) = codex_word(f) {
+            words.push((at_, rl));
+            last_words += usize::from(last);
+        }
+    }
+    // (the newest word, by the line's own time; of two as new, the file written to first)
     let mut best: (i64, Option<Obj>) = (0, None);
-    for (_, f) in &files[files.len().saturating_sub(6)..] {
-        let Ok(tail) = tail_of(f, 600_000) else {
-            continue;
-        };
-        let Some(i) = rfind(&tail, b"\"rate_limits\"") else {
-            continue;
-        };
-        let start = tail[..i]
-            .iter()
-            .rposition(|b| *b == b'\n')
-            .map_or(0, |j| j + 1);
-        let end = tail[i..]
-            .iter()
-            .position(|b| *b == b'\n')
-            .map_or(tail.len(), |j| i + j);
-        let Ok(d) = py::loads_bytes(&tail[start..end]) else {
-            continue;
-        };
-        let Value::Object(d) = d else {
-            return Err(raise(
-                "AttributeError",
-                format!("'{}' object has no attribute 'get'", py::py_type(&d)),
-            ));
-        };
-        let stamp = py::py_str(at(&d, "timestamp"));
-        let Some(t) = py::strptime(py_slice(&stamp, 0, 19), ':') else {
-            continue;
-        };
-        let at_ = py::timegm(t);
-        let rl = match d.get("payload") {
-            Some(Value::Object(p)) => p.get("rate_limits"),
-            _ => None,
-        };
-        if let Some(Value::Object(rl)) = rl
-            && at_ > best.0
-        {
-            best = (at_, Some(rl.clone()));
+    for (at_, rl) in words.into_iter().rev() {
+        if at_ > best.0 {
+            best = (at_, Some(rl));
         }
     }
     let (at_, rl) = best;
@@ -351,8 +336,15 @@ pub fn codex_limits(now: Option<f64>) -> Result<(Vec<Obj>, Value)> {
         let Some(used) = py::num(at(w, "used_percent")) else {
             continue;
         };
-        let mins = py::int_or(w.get("window_minutes"), 0)?;
-        let r = float0(at(w, "resets_at"))?;
+        // (a length that is no number: that limit is left out, where the Python raised and the account went from the
+        // page; fixed in 0.45.1)
+        let Ok(mins) = py::int_or(w.get("window_minutes"), 0) else {
+            continue;
+        };
+        // (… and so is one whose end is no number)
+        let Ok(r) = float0(at(w, "resets_at")) else {
+            continue;
+        };
         let resets = if r != 0.0 {
             json!(r)
         } else if let Some(s) = py::num(at(w, "resets_in_seconds")) {
@@ -369,6 +361,53 @@ pub fn codex_limits(now: Option<f64>) -> Result<(Vec<Obj>, Value)> {
     out.sort_by_key(|w| w["mins"].as_i64().unwrap_or(0));
     let at_ = if out.is_empty() { json!(0) } else { json!(at_) };
     Ok((out, at_))
+}
+
+/// (the most lines naming `rate_limits` that are read back from a file's end for one that says them)
+const CODEX_LINES: usize = 64;
+
+/// What a Codex conversation file last said of the account's limits: the last of its lines naming `rate_limits` that
+/// is an object with a time and the limits as an object: (when, the limits, whether that is the last line naming
+/// them). The lines are gone through from the file's end back, past those that name the limits and say nothing
+/// (`null`, a line cut short), 64 of them at most. (Fixed in 0.45.1, found by the second look at the fix round: the
+/// file's word was its last line naming them, whatever that line said.)
+fn codex_word(f: &str) -> Option<(i64, Obj, bool)> {
+    let tail = tail_of(f, 600_000).ok()?;
+    let mut to = tail.len();
+    for n in 0..CODEX_LINES {
+        let i = rfind(&tail[..to], b"\"rate_limits\"")?;
+        let start = tail[..i]
+            .iter()
+            .rposition(|b| *b == b'\n')
+            .map_or(0, |j| j + 1);
+        let end = tail[i..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map_or(tail.len(), |j| i + j);
+        if let Some((at_, rl)) = codex_line(&tail[start..end]) {
+            return Some((at_, rl, n == 0));
+        }
+        to = start;
+    }
+    None
+}
+
+/// What one line of a Codex conversation file says of the limits, when it says them.
+fn codex_line(line: &[u8]) -> Option<(i64, Obj)> {
+    // (a line that is JSON and no object: passed over, where the Python raised and the account went from the page;
+    // fixed in 0.45.1)
+    let Value::Object(d) = py::loads_bytes(line).ok()? else {
+        return None;
+    };
+    let stamp = py::py_str(at(&d, "timestamp"));
+    let t = py::strptime(py_slice(&stamp, 0, 19), ':')?;
+    match d.get("payload") {
+        Some(Value::Object(p)) => match p.get("rate_limits") {
+            Some(Value::Object(rl)) => Some((py::timegm(t), rl.clone())),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 /// The last N bytes of a file (all of it when it is shorter).
@@ -432,8 +471,8 @@ pub fn claude_costs(now: Option<f64>) -> Result<Obj> {
     let mut out: Vec<(String, [f64; 4])> = vec![];
     let costs = sturnus_mail::home().join("costs").join("claude-*.json");
     for f in py::glob(&costs.to_string_lossy()) {
-        // (what the Python passes over: OSError, ValueError, TypeError; the AttributeError of a note that is no dict
-        // it does not, and nothing is kept of this reading)
+        // (what the Python passes over: OSError, ValueError, TypeError; and a note that is no dict, where the Python
+        // raised and no sign-in showed a cost while it was there: fixed in 0.45.1)
         if sweep {
             let Ok(m) = py::getmtime(&f) else { continue };
             if now - m > 45.0 * 86400.0 {
@@ -441,7 +480,7 @@ pub fn claude_costs(now: Option<f64>) -> Result<Obj> {
                 continue;
             }
         }
-        let d = or_dict(get(&f))?;
+        let Ok(d) = or_dict(get(&f)) else { continue };
         let days = match d.get("days") {
             Some(Value::Object(days)) => days.clone(),
             _ => Obj::new(),

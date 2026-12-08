@@ -106,18 +106,24 @@ pub struct Queue {
     pub kept: Arc<dyn api::Kept>,
     /// `<cache>/queue.json`
     pub qfile: PathBuf,
-    /// What waits, the oldest first (all of this run's; the file keeps the last 300).
+    /// What waits, the oldest first: the last 300, as the file keeps them. (Fixed in 0.45.1: the Python kept all of a
+    /// run's in memory.)
     queue: Mutex<Vec<Obj>>,
+    /// Held for the whole of a pass: when one begins, no check is under way.
+    pass: Mutex<()>,
+    /// Whether this deck has made a pass yet.
+    passed: std::sync::atomic::AtomicBool,
 }
 
 impl Queue {
-    /// The queue as the file left it (`A.get(self.qfile, []) or []`; what is in it and no dict is left out).
+    /// The queue as the file left it (`A.get(self.qfile, []) or []`; what is in it and no dict is left out; the last 300
+    /// of a longer one).
     pub fn new(with: With) -> Queue {
         let qfile = paths::cache().join("queue.json");
         let read = py::read_text(&qfile.to_string_lossy())
             .ok()
             .and_then(|t| py::loads(&t).ok());
-        let queue = match read {
+        let mut queue: Vec<Obj> = match read {
             Some(Value::Array(items)) => items
                 .into_iter()
                 .filter_map(|x| match x {
@@ -127,6 +133,7 @@ impl Queue {
                 .collect(),
             _ => Vec::new(),
         };
+        Self::keep_last(&mut queue);
         Queue {
             cfg: with.cfg,
             model: with.model,
@@ -135,6 +142,8 @@ impl Queue {
             kept: with.kept,
             qfile,
             queue: Mutex::new(queue),
+            pass: Mutex::new(()),
+            passed: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -142,16 +151,39 @@ impl Queue {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The last 300 written to the file (`A.put(self.qfile, self.queue[-300:])`), with the queue held.
-    fn save(&self, q: &[Obj]) -> std::io::Result<()> {
-        let last = &q[q.len().saturating_sub(KEEP)..];
-        sturnus_mail::put(&self.qfile, &json!(last), None)
+    /// Whether an item still waits: to be looked at, to be sent, or for the person.
+    fn pending(x: &Obj) -> bool {
+        matches!(
+            at(x, "status").as_str(),
+            Some("waiting" | "checking" | "held" | "ready")
+        )
+    }
+
+    /// Q cut to the 300 it keeps: of what is over (sent, dropped) the oldest go first. What still waits is never let
+    /// go (`add` takes no more once 300 wait). (Fixed in 0.45.1, found by the review of the fix round: the cut took
+    /// the oldest whatever it was.)
+    fn keep_last(q: &mut Vec<Obj>) {
+        let mut over = q.len().saturating_sub(KEEP);
+        q.retain(|x| {
+            let goes = over > 0 && !Self::pending(x);
+            if goes {
+                over -= 1;
+            }
+            !goes
+        });
+    }
+
+    /// The last 300 written to the file (`A.put(self.qfile, self.queue[-300:])`), with the queue held, and what the file
+    /// does not keep let go here too.
+    fn save(&self, q: &mut Vec<Obj>) -> std::io::Result<()> {
+        Self::keep_last(q);
+        sturnus_mail::put(&self.qfile, &json!(q), None)
     }
 
     /// `qsave`.
     pub fn qsave(&self) -> std::io::Result<()> {
-        let q = self.held();
-        self.save(&q)
+        let mut q = self.held();
+        self.save(&mut q)
     }
 
     /// The item the pass or an action took at place I with id ID, as the list holds it now: there, else the first of
@@ -164,13 +196,57 @@ impl Queue {
     }
 
     /// FIELDS laid over that item, and the queue saved (`item.update(…); self.qsave()`). One taken off the list
-    /// meanwhile is changed nowhere: the Python's change goes to a dict no list holds any more.
+    /// meanwhile is changed nowhere: the Python's change goes to a dict no list holds any more. (`sending` given as
+    /// null takes the mark off the item: one that was sent holds no trace of it.)
     fn update(&self, i: usize, id: &Value, fields: Obj) -> std::io::Result<()> {
         let mut q = self.held();
         if let Some(j) = Self::find(&q, i, id) {
             q[j].extend(fields);
+            if at(&q[j], "sending").is_null() {
+                q[j].shift_remove("sending");
+            }
         }
-        self.save(&q)
+        self.save(&mut q)
+    }
+
+    /// What a pass does to an item it took up, laid over it only while the item is still as the pass left it (its
+    /// status one of WAS): whether it was. One the person dropped, put back, sent or deleted meanwhile (the assistant
+    /// takes seconds to answer) stays as they made it. (Fixed in 0.45.1, found by the second look at the fix round:
+    /// the Python laid the assistant's verdict over whatever the item had become, and sent one that was dropped or
+    /// deleted while it was asked.)
+    fn settle(&self, i: usize, id: &Value, was: &[&str], fields: Obj) -> std::io::Result<bool> {
+        let mut q = self.held();
+        let still = Self::find(&q, i, id).filter(|j| {
+            at(&q[*j], "status")
+                .as_str()
+                .is_some_and(|s| was.contains(&s))
+        });
+        let Some(j) = still else {
+            return Ok(false);
+        };
+        q[j].extend(fields);
+        self.save(&mut q)?;
+        Ok(true)
+    }
+
+    /// The item marked, on disk, as being sent to session T, before its words go (`checking`, with whom to and
+    /// when): a deck that stops between this and the saving of what came of it finds the mark, and does not send the
+    /// words a second time by itself (see the start of `queue_pass`). Whether it was marked: one that is no longer
+    /// as the pass left it (`settle`) is not, and is not sent.
+    fn sending(
+        &self,
+        i: usize,
+        id: &Value,
+        was: &[&str],
+        t: &Obj,
+        now_: f64,
+    ) -> std::io::Result<bool> {
+        self.settle(
+            i,
+            id,
+            was,
+            obj(json!({"status": "checking", "sending": {"to": at(t, "name"), "at": now_}})),
+        )
     }
 
     /// Hand a session the text: into its terminal when it is in a pane, else into its amail box.
@@ -217,7 +293,54 @@ impl Queue {
     /// once their session stops; a reminder is made ready; the rest is checked by the assistant, who sends it, holds
     /// it back with its reason, or drops it.
     pub fn queue_pass(&self) -> anyhow::Result<()> {
+        let _pass = self.pass.lock().unwrap_or_else(|e| e.into_inner());
+        // (an item still `checking` when a pass begins was left so by a deck that stopped mid-check, or by a pass that
+        // failed there. After a stop it waits again and is looked at now. After a failure it is held, as one the
+        // assistant held back is: looked at again in ten minutes, not at every pass, since what failed once on what
+        // the item holds fails again. Fixed in 0.45.1: the Python left it `checking` for good)
         let now_ = now();
+        let first = !self.passed.swap(true, std::sync::atomic::Ordering::SeqCst);
+        {
+            let mut q = self.held();
+            let mut left = false;
+            for x in q.iter_mut().filter(|x| at(x, "status") == "checking") {
+                if truthy(at(x, "sending")) {
+                    // (it was being sent: its words may have arrived, and are not sent again from here. It is the
+                    // person's to send again, as a reminder that is ready is. Found by the review of the fix round)
+                    let to = py::get(at(x, "sending"), "to").clone();
+                    let name = py::py_str(&to);
+                    x.insert("status".into(), "ready".into());
+                    x.insert("ready_to".into(), to);
+                    x.shift_remove("sending");
+                    x.insert("checked".into(), json!(now_));
+                    x.insert(
+                        "note".into(),
+                        tx(
+                            &format!("发给 {name} 时中断了：它可能已经收到。先看一眼，没收到再发"),
+                            &format!("Sending this to {name} was cut short: it may have arrived. Look first; send it again if it did not"),
+                        )
+                        .into(),
+                    );
+                } else if first {
+                    x.insert("status".into(), "waiting".into());
+                } else {
+                    x.insert("status".into(), "held".into());
+                    x.insert("checked".into(), json!(now_));
+                    x.insert(
+                        "note".into(),
+                        tx(
+                            "上次检查中途出错，十分钟后再试",
+                            "Its last check failed partway; it will be tried again in ten minutes",
+                        )
+                        .into(),
+                    );
+                }
+                left = true;
+            }
+            if left {
+                self.save(&mut q)?;
+            }
+        }
         let state = self.sessions.state();
         let sessions: Vec<Obj> = at(&state, "sessions")
             .as_array()
@@ -277,6 +400,9 @@ impl Queue {
                         && !truthy(at(&t, "unknown"))
                     {
                         let text = py::py_str(key(&item, "text")?);
+                        if !self.sending(here, &id, &["waiting", "held"], &t, now_)? {
+                            continue;
+                        }
                         let (ok, msg) = self.deliver(&t, &text)?;
                         let note = if ok {
                             tx(
@@ -299,6 +425,7 @@ impl Queue {
                                 "sent_at": if ok { json!(now_) } else { Value::Null },
                                 "checked": now_,
                                 "note": note,
+                                "sending": null,
                             })),
                         )?;
                     }
@@ -340,11 +467,12 @@ impl Queue {
             let decisions = self.summaries.sums().decisions();
             let mut decs = Vec::new();
             for d in &decisions[decisions.len().saturating_sub(12)..] {
-                decs.push(format!(
-                    "- {}（{}）",
-                    py::py_str(key(d, "what")?),
-                    py::py_str(key(d, "name")?)
-                ));
+                // (one lacking what it decided or who: passed over. Fixed in 0.45.1: KeyError in the Python, with the
+                // item saved `checking` just before)
+                let (Some(what), Some(name)) = (d.get("what"), d.get("name")) else {
+                    continue;
+                };
+                decs.push(format!("- {}（{}）", py::py_str(what), py::py_str(name)));
             }
             let decs = if decs.is_empty() {
                 "（没有）".to_string()
@@ -392,7 +520,8 @@ impl Queue {
                 .model
                 .ask(&prompt, "assist", &api::Ask::default())
                 .and_then(|out| match BRACED.find(&out) {
-                    Some(m) => py::loads(m.as_str()),
+                    // (its first whole object with a key: fixed in 0.45.1, see `BRACED`)
+                    Some(m) => py::loads_answer(m.as_str()),
                     None => Ok(json!({})),
                 });
             let r = match asked {
@@ -406,9 +535,10 @@ impl Queue {
                         ),
                         160,
                     );
-                    self.update(
+                    self.settle(
                         here,
                         &id,
+                        &["checking"],
                         obj(json!({"status": "waiting", "note": note, "checked": now_})),
                     )?;
                     continue;
@@ -417,6 +547,7 @@ impl Queue {
             let verdict = py::get(&r, "verdict");
             let reason = cut(&py::text(py::get(&r, "reason")), 160);
             let mut fields = obj(json!({"checked": now_}));
+            let mut went = false;
             if verdict == "drop" {
                 fields.insert("status".into(), "dropped".into());
                 fields.insert(
@@ -454,7 +585,11 @@ impl Queue {
                     "" => py::py_str(key(&live, "text")?),
                     s => s.to_string(),
                 };
+                if !self.sending(here, &id, &["checking"], &t, now_)? {
+                    continue;
+                }
                 let (ok, msg) = self.deliver(&t, &text)?;
+                went = true;
                 let name = at(&t, "name").clone();
                 let note = if ok {
                     tx(
@@ -472,6 +607,7 @@ impl Queue {
                     "sent_at": if ok { json!(now_) } else { Value::Null },
                     "sent_text": if ok { json!(text) } else { Value::Null },
                     "note": cut(&note, 200),
+                    "sending": null,
                 }));
                 if ok {
                     let name = py::py_str(&name);
@@ -494,7 +630,12 @@ impl Queue {
                     .into(),
                 );
             }
-            self.update(here, &id, fields)?;
+            if went {
+                // (its words went, or were tried: what came of it is written whatever the item has become since)
+                self.update(here, &id, fields)?;
+            } else {
+                self.settle(here, &id, &["checking"], fields)?;
+            }
         }
         Ok(())
     }
@@ -521,8 +662,18 @@ impl Queue {
             }));
             {
                 let mut q = self.held();
+                if q.iter().filter(|x| Self::pending(x)).count() >= KEEP {
+                    // (what waits is never let go to make room: see `keep_last`)
+                    return msg(
+                        false,
+                        tx(
+                            &format!("排着的事已经有 {KEEP} 件了：先发掉或删掉一些"),
+                            &format!("{KEEP} items are waiting already: send or delete some first"),
+                        ),
+                    );
+                }
                 q.push(item);
-                self.save(&q)?;
+                self.save(&mut q)?;
             }
             if mode == "plain" {
                 return msg(
@@ -595,7 +746,7 @@ impl Queue {
                 if let Some(j) = Self::find(&q, i, &id) {
                     if what == "delete" {
                         q.remove(j);
-                        self.save(&q)?;
+                        self.save(&mut q)?;
                         return msg(true, tx("删掉了", "Deleted"));
                     }
                     let x = &mut q[j];
@@ -622,7 +773,7 @@ impl Queue {
                         }
                     }
                 }
-                self.save(&q)?;
+                self.save(&mut q)?;
             }
             "send" => {
                 let name = py::or_ref(

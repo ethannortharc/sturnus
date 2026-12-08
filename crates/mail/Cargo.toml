@@ -12,6 +12,7 @@ path = "src/bin/amail.rs"
 
 [dependencies]
 sturnus-base.workspace = true
+sturnus-package.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 rusqlite.workspace = true

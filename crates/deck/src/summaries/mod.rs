@@ -158,6 +158,11 @@ pub(crate) fn json_in(out: &str) -> Option<&str> {
 }
 
 /// `json.loads(re.search(r'\{.*\}', out, re.S).group(0))`: with Python's words for an answer with no JSON in it.
+///
+/// (Read with `py::loads_answer`: the first whole value of that stretch, what follows it let go, at the first of its
+/// braces where one with a key begins. Fixed in 0.45.1: the Python read the whole stretch, and refused good JSON
+/// followed by words holding a `}` with "Extra data"; and braces in the words before it made the answer no answer, or
+/// `{}`.)
 pub(crate) fn answer_of(out: &str) -> anyhow::Result<Value> {
     let Some(j) = json_in(out) else {
         return Err(py::raise(
@@ -165,7 +170,7 @@ pub(crate) fn answer_of(out: &str) -> anyhow::Result<Value> {
             "'NoneType' object has no attribute 'group'",
         ));
     };
-    py::loads(j)
+    py::loads_answer(j)
 }
 
 /// `(d or {}).get(k)`: None for what is false, a dict's value, and for anything else Python's AttributeError.

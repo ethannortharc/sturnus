@@ -297,16 +297,24 @@ fn a_text_that_is_no_text_is_refused_as_the_python_refuses_it() {
 fn the_file_keeps_the_last_three_hundred_and_a_new_queue_reads_it() {
     let w = world();
     let m = made(&w, vec![]);
-    for i in 0..305 {
+    for i in 0..300 {
         act(&m, json!({"do": "add", "text": format!("item {i}")}));
     }
-    assert_eq!(m.queue.queue().len(), 305); // (all of this run's)
+    // (fixed in 0.45.1: what is kept in memory is what the file keeps, 300; the Python kept all of the run's. And
+    // what still waits is never let go to make room: once 300 wait, no more is taken)
+    for i in 300..305 {
+        assert_eq!(
+            act(&m, json!({"do": "add", "text": format!("item {i}")})),
+            (false, "排着的事已经有 300 件了：先发掉或删掉一些".into())
+        );
+    }
     let kept = file(&w);
     assert_eq!(kept.len(), 300);
     assert_eq!(
         (&kept[0]["text"], &kept[299]["text"]),
-        (&json!("item 5"), &json!("item 304"))
+        (&json!("item 0"), &json!("item 299"))
     );
+    assert_eq!(m.queue.queue(), kept);
     let again = made(&w, vec![]);
     assert_eq!(again.queue.queue(), kept);
     // (a file that is no list, or no JSON, is an empty queue; what in it is no dict is left out)
@@ -973,4 +981,379 @@ fn a_reminder_s_ready_and_a_held_item_are_said_in_the_request_s_language() {
     m.queue.queue_pass().unwrap();
     assert_eq!(m.queue.queue()[1]["status"], "sent");
     assert_eq!(m.kept.typed(), [(Some("gone-9".into()), "y".into(), true)]);
+}
+
+// ---------- the faults the Python had here, put right in 0.45.1 ----------
+
+/// porting.md, "The tasks and the queue (brief 16)": what was kept as the Python had it, and is put right.
+mod fixed_in_0451 {
+    use super::*;
+
+    #[test]
+    fn a_decision_lacking_what_or_name_is_passed_over_and_the_item_checked() {
+        // (the Python raised KeyError building the decisions' lines, after the item was saved `checking`: there for good)
+        let w = world();
+        let m = made(&w, vec![s("work-1", json!({}))]);
+        *m.summaries.sums.decisions.lock().unwrap() = vec![
+            obj(json!({"what": "use a token", "name": "work-1"})),
+            obj(json!({"what": "no name"})),
+            obj(json!({"name": "work-1"})),
+            obj(json!({"what": "keep the form", "name": "cx-2"})),
+        ];
+        act(
+            &m,
+            json!({"do": "add", "text": "look at the tests", "to": "work-1"}),
+        );
+        m.model
+            .answer(Ok("{\"verdict\": \"send\", \"reason\": \"needed\"}".into()));
+        m.queue.queue_pass().unwrap();
+        let q = m.queue.queue();
+        assert_eq!(q[0]["status"], "sent");
+        let prompt = &m.model.asked()[0].0;
+        assert!(
+            prompt.ends_with("最近的决定：\n- use a token（work-1）\n- keep the form（cx-2）\n"),
+            "{prompt}"
+        );
+    }
+
+    #[test]
+    fn an_item_left_checking_is_looked_at_again_by_the_next_pass() {
+        let w = world();
+        // (a pass that failed after the item was saved `checking`: here a free session with no name among those it
+        // could go to)
+        let nameless =
+            obj(json!({"id": "claude:x", "kind": "claude", "state": "idle", "loc": pane("work")}));
+        let m = made(&w, vec![nameless]);
+        act(
+            &m,
+            json!({"do": "add", "text": "for anyone", "group": "work"}),
+        );
+        assert!(m.queue.queue_pass().is_err());
+        assert_eq!(m.queue.queue()[0]["status"], "checking");
+        assert_eq!(file(&w)[0]["status"], "checking");
+        // (the next pass: held with the reason, not asked about at every pass)
+        m.sessions.set(vec![s("work-1", json!({}))]);
+        m.model.answer(Ok(
+            "{\"verdict\": \"send\", \"reason\": \"still needed\"}".into()
+        ));
+        m.queue.queue_pass().unwrap();
+        m.queue.queue_pass().unwrap();
+        assert_eq!(m.model.asked().len(), 0);
+        let held = m.queue.queue()[0].clone();
+        assert_eq!(
+            (&held["status"], &held["note"]),
+            (&json!("held"), &json!("上次检查中途出错，十分钟后再试"))
+        );
+        assert_eq!(file(&w)[0]["status"], "held");
+        // (… and ten minutes on, as any held one: looked at again, checked and sent)
+        let mut items = file(&w);
+        let before = items[0]["checked"].as_f64().unwrap() - 700.0;
+        items[0].insert("checked".into(), json!(before));
+        std::fs::write(
+            w.dir.join("cache/queue.json"),
+            serde_json::to_string(&items).unwrap(),
+        )
+        .unwrap();
+        let m = made(&w, vec![s("work-1", json!({}))]);
+        m.model.answer(Ok(
+            "{\"verdict\": \"send\", \"reason\": \"still needed\"}".into()
+        ));
+        m.queue.queue_pass().unwrap();
+        assert_eq!(m.model.asked().len(), 1);
+        assert_eq!(
+            (
+                &m.queue.queue()[0]["status"],
+                &m.queue.queue()[0]["sent_to"]
+            ),
+            (&json!("sent"), &json!("work-1"))
+        );
+        // one left `checking` by a deck that stopped mid-check: waiting again when the deck starts its first pass
+        let mut items = file(&w);
+        items[0].extend(obj(
+            json!({"status": "checking", "note": "was being checked"}),
+        ));
+        std::fs::write(
+            w.dir.join("cache/queue.json"),
+            serde_json::to_string(&items).unwrap(),
+        )
+        .unwrap();
+        let m = made(&w, vec![s("busy-3", json!({"state": "working"}))]);
+        m.queue.queue_pass().unwrap();
+        assert_eq!(m.model.asked().len(), 0); // (no session free for it yet)
+        assert_eq!(
+            (&m.queue.queue()[0]["status"], &file(&w)[0]["status"]),
+            (&json!("waiting"), &json!("waiting"))
+        );
+        assert_eq!(m.queue.queue()[0]["note"], "was being checked");
+    }
+
+    #[test]
+    fn the_assistant_s_verdict_followed_by_more_words_holding_a_brace_is_read() {
+        // (good JSON, then words that hold a '}': the Python's greedy `\{.*\}` took both for one text, could not
+        // read it, and the item waited with "the assistant did not answer")
+        let w = world();
+        let m = made(&w, vec![s("work-1", json!({}))]);
+        act(
+            &m,
+            json!({"do": "add", "text": "for anyone", "group": "work"}),
+        );
+        m.model.answer(Ok(
+            "{\"verdict\": \"send\", \"reason\": \"needed\"}\n（格式：{verdict, reason}）".into(),
+        ));
+        m.queue.queue_pass().unwrap();
+        let item = m.queue.queue()[0].clone();
+        assert_eq!(
+            (&item["status"], item.get("sent_to")),
+            (&json!("sent"), Some(&json!("work-1"))),
+            "{item:?}"
+        );
+    }
+
+    /// Found by the review of the fix round. An item is marked as being sent, on disk, before its words go: a deck
+    /// that stops between the two finds the mark when it starts, and does not look at the item again by itself (its
+    /// words may have arrived: sent once more they would arrive twice). It is the person's to send again.
+    #[test]
+    fn an_item_being_sent_is_marked_first_and_one_found_so_is_the_person_s_to_send_again() {
+        let w = world();
+        let m = made(&w, vec![s("work-1", json!({}))]);
+        let seen: Arc<std::sync::Mutex<Vec<Obj>>> = Arc::default();
+        let (dir, seen_) = (w.dir.clone(), seen.clone());
+        *m.kept.at_typing.lock().unwrap() = Some(Box::new(move || {
+            let text = std::fs::read_to_string(dir.join("cache/queue.json")).unwrap();
+            let items = py::loads(&text).unwrap();
+            seen_.lock().unwrap().extend(
+                items
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_object().unwrap().clone()),
+            );
+        }));
+        // (one the assistant sends, and the person's own words to a session that has stopped)
+        act(
+            &m,
+            json!({"do": "add", "text": "for anyone", "group": "work"}),
+        );
+        m.model
+            .answer(Ok("{\"verdict\": \"send\", \"reason\": \"needed\"}".into()));
+        m.queue.queue_pass().unwrap();
+        act(
+            &m,
+            json!({"do": "add", "text": "as I said", "to": "work-1", "mode": "plain"}),
+        );
+        m.queue.queue_pass().unwrap();
+        assert_eq!(m.kept.typed().len(), 2);
+        let seen = seen.lock().unwrap().clone();
+        // (at each typing: the item being typed is `checking`, with whom it goes to)
+        for (text, at) in [("for anyone", 0), ("as I said", 2)] {
+            let x = &seen[at];
+            assert_eq!(
+                (&x["text"], &x["status"], &x["sending"]["to"]),
+                (&json!(text), &json!("checking"), &json!("work-1")),
+                "{x:?}"
+            );
+        }
+        for x in m.queue.queue() {
+            assert_eq!(
+                (&x["status"], x.get("sending")),
+                (&json!("sent"), None),
+                "{x:?}"
+            );
+        }
+        assert_eq!(file(&w), m.queue.queue());
+        // a deck that stopped while one was being sent: the next finds it so
+        let mut items = file(&w);
+        items[1].extend(obj(
+            json!({"status": "checking", "sending": {"to": "work-1", "at": 5}, "note": ""}),
+        ));
+        std::fs::write(
+            w.dir.join("cache/queue.json"),
+            serde_json::to_string(&items).unwrap(),
+        )
+        .unwrap();
+        let m = made(&w, vec![s("work-1", json!({}))]);
+        m.model
+            .answer(Ok("{\"verdict\": \"send\", \"reason\": \"needed\"}".into()));
+        m.queue.queue_pass().unwrap();
+        m.queue.queue_pass().unwrap();
+        assert_eq!((m.model.asked().len(), m.kept.typed().len()), (0, 0));
+        assert!(mail(&w).is_empty());
+        let x = m.queue.queue()[1].clone();
+        assert_eq!(
+            (&x["status"], &x["ready_to"], &x["note"], x.get("sending")),
+            (
+                &json!("ready"),
+                &json!("work-1"),
+                &json!("发给 work-1 时中断了：它可能已经收到。先看一眼，没收到再发"),
+                None
+            )
+        );
+        assert_eq!(file(&w), m.queue.queue());
+        assert_eq!(
+            with_lang(Some(Lang::En), || {
+                std::fs::write(
+                    w.dir.join("cache/queue.json"),
+                    serde_json::to_string(&items).unwrap(),
+                )
+                .unwrap();
+                let m = made(&w, vec![]);
+                m.queue.queue_pass().unwrap();
+                m.queue.queue()[1]["note"].clone()
+            }),
+            json!(
+                "Sending this to work-1 was cut short: it may have arrived. Look first; send it again if it did not"
+            )
+        );
+    }
+
+    /// Found by the second look at the fix round. The assistant takes a few seconds over an item, and the person can
+    /// act on it in that while: what they did stands, whatever the assistant then says. An item they dropped, put
+    /// back, deleted or sent themselves is not sent by the pass and not given another status.
+    #[test]
+    fn what_the_person_did_to_an_item_while_the_assistant_was_asked_stands() {
+        for (what, verdict, status) in [
+            ("drop", "send", Some("dropped")),
+            ("drop", "hold", Some("dropped")),
+            ("drop", "drop", Some("dropped")),
+            ("drop", "", Some("dropped")),
+            ("restore", "send", Some("waiting")),
+            ("delete", "send", None),
+            ("send", "send", Some("sent")),
+            ("send", "drop", Some("sent")),
+        ] {
+            let w = world();
+            let m = made(&w, vec![s("work-1", json!({}))]);
+            act(
+                &m,
+                json!({"do": "add", "text": "for anyone", "group": "work"}),
+            );
+            let id = m.queue.queue()[0]["id"].clone();
+            let (q, id_) = (m.queue.clone(), id.clone());
+            *m.model.at_asking.lock().unwrap() = Some(Box::new(move || {
+                let b = json!({"do": what, "id": id_, "to": "work-1"});
+                assert!(q.queue_act(b.as_object().unwrap()).unwrap().0, "{what}");
+            }));
+            // (no verdict: the assistant did not answer)
+            m.model.answer(match verdict {
+                "" => Err(py::raise("RuntimeError", "no answer")),
+                v => Ok(format!("{{\"verdict\": \"{v}\", \"reason\": \"so\"}}")),
+            });
+            m.queue.queue_pass().unwrap();
+            // (typed once when the person sent it themselves, and never by the pass)
+            let typed = m.kept.typed().len();
+            assert_eq!(typed, usize::from(what == "send"), "{what} {verdict}");
+            assert!(mail(&w).is_empty(), "{what} {verdict}");
+            let q = m.queue.queue();
+            assert_eq!(
+                q.first().map(|x| x["status"].as_str().unwrap()),
+                status,
+                "{what} {verdict}: {q:?}"
+            );
+            if let Some(x) = q.first() {
+                assert_eq!(x.get("sending"), None, "{what} {verdict}");
+                if what == "drop" {
+                    assert_eq!(x["note"], json!("你取消了"), "{verdict}");
+                }
+            }
+            assert_eq!(file(&w), q, "{what} {verdict}");
+        }
+        // (changed and not taken away: the assistant's verdict is for the item as it stands now, as before)
+        let w = world();
+        let m = made(&w, vec![s("work-1", json!({}))]);
+        act(
+            &m,
+            json!({"do": "add", "text": "for anyone", "group": "work"}),
+        );
+        let (q, id) = (m.queue.clone(), m.queue.queue()[0]["id"].clone());
+        *m.model.at_asking.lock().unwrap() = Some(Box::new(move || {
+            let b = json!({"do": "edit", "id": id, "text": "said better"});
+            assert!(q.queue_act(b.as_object().unwrap()).unwrap().0);
+        }));
+        m.model
+            .answer(Ok("{\"verdict\": \"send\", \"reason\": \"so\"}".into()));
+        m.queue.queue_pass().unwrap();
+        assert_eq!(m.kept.typed()[0].1, "said better");
+        assert_eq!(m.queue.queue()[0]["status"], json!("sent"));
+    }
+
+    /// A verdict with braces in the words before it is read (as the other readers of a model's answer read theirs).
+    #[test]
+    fn a_verdict_with_a_braced_word_before_it_is_read() {
+        let w = world();
+        let m = made(&w, vec![s("work-1", json!({}))]);
+        act(
+            &m,
+            json!({"do": "add", "text": "for anyone", "group": "work"}),
+        );
+        m.model.answer(Ok(
+            "Use {name} as the label. {\"verdict\": \"drop\", \"reason\": \"done already\"}".into(),
+        ));
+        m.queue.queue_pass().unwrap();
+        let x = m.queue.queue()[0].clone();
+        assert_eq!(
+            (&x["status"], &x["note"]),
+            (&json!("dropped"), &json!("助手觉得不用发了：done already"))
+        );
+    }
+
+    /// Found by the review of the fix round: to keep 300, what is over goes first, the oldest of it; what still
+    /// waits is never let go (the cut took the oldest whatever it was, an item still waiting too).
+    #[test]
+    fn what_still_waits_is_never_let_go_to_keep_three_hundred() {
+        let w = world();
+        let many: Vec<Value> = (0..300)
+            .map(|i| {
+                let status = match i {
+                    0 => "waiting",
+                    1 => "held",
+                    2 => "ready",
+                    3 => "checking",
+                    5 => "dropped",
+                    _ => "sent",
+                };
+                json!({"id": format!("{i:010}"), "text": format!("old {i}"), "status": status, "created": 5, "to": "", "group": "", "mode": "auto"})
+            })
+            .collect();
+        std::fs::write(
+            w.dir.join("cache/queue.json"),
+            serde_json::to_string(&many).unwrap(),
+        )
+        .unwrap();
+        let m = made(&w, vec![]);
+        for n in ["one", "two"] {
+            assert!(act(&m, json!({"do": "add", "text": format!("new {n}")})).0);
+        }
+        let q = m.queue.queue();
+        let texts: Vec<&str> = q.iter().map(|x| x["text"].as_str().unwrap()).collect();
+        assert_eq!(q.len(), 300);
+        assert_eq!(
+            texts[..6],
+            ["old 0", "old 1", "old 2", "old 3", "old 6", "old 7"]
+        );
+        assert_eq!(texts[298..], ["new one", "new two"]);
+        assert_eq!(file(&w), q);
+    }
+
+    #[test]
+    fn the_queue_kept_in_memory_is_what_the_file_keeps() {
+        let w = world();
+        let many: Vec<Value> = (0..320)
+            .map(|i| json!({"id": format!("{i:010}"), "text": format!("old {i}"), "status": "sent", "created": 5}))
+            .collect();
+        std::fs::write(
+            w.dir.join("cache/queue.json"),
+            serde_json::to_string(&many).unwrap(),
+        )
+        .unwrap();
+        let m = made(&w, vec![]);
+        assert_eq!(m.queue.queue().len(), 300); // (a file longer than it keeps, written by hand)
+        assert_eq!(m.queue.queue()[0]["text"], "old 20");
+        act(&m, json!({"do": "add", "text": "new one"}));
+        let q = m.queue.queue();
+        assert_eq!(
+            (q.len(), &q[0]["text"], &q[299]["text"]),
+            (300, &json!("old 21"), &json!("new one"))
+        );
+        assert_eq!(file(&w), q);
+    }
 }

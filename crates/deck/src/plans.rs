@@ -120,8 +120,15 @@ impl Plans {
         let mut did = || -> anyhow::Result<Option<Done>> {
             match what.as_str().unwrap_or("") {
                 "add" => {
-                    let folder = py::realpath(&py::expanduser(py::strip(&word(b, "folder"))));
-                    if !py::isdir(&folder) {
+                    // (fixed in 0.45.1: no folder is no folder, not the deck's own working folder, which
+                    // `realpath('')` gives: `/` for the service)
+                    let given = py::strip(&word(b, "folder")).to_string();
+                    let folder = if given.is_empty() {
+                        given
+                    } else {
+                        py::realpath(&py::expanduser(&given))
+                    };
+                    if folder.is_empty() || !py::isdir(&folder) {
                         let gone = tilde(&folder);
                         return Ok(Some(says(
                             false,
@@ -142,9 +149,19 @@ impl Plans {
                         None,
                     )?;
                 }
-                "set" => self
-                    .book
-                    .plan_set(&pid, Some(py::truthy(at(b, "on"))), None)?,
+                "set" => {
+                    // (fixed in 0.45.1: the record refuses a plan that is gone with the code of one with no name; it
+                    // is said gone, as one run now is)
+                    if let Err(e) = self
+                        .book
+                        .plan_set(&pid, Some(py::truthy(at(b, "on"))), None)
+                    {
+                        if e.downcast_ref::<No>().is_some_and(|no| no.code() == "plan") {
+                            return Ok(Some(says(false, "没有这一项了", "That one is gone")));
+                        }
+                        return Err(e);
+                    }
+                }
                 "delete" => self.book.plan_drop(&pid)?,
                 "run" => {
                     let p = self
@@ -223,7 +240,9 @@ impl Plans {
             .into(),
         );
         let (ok, r) = match self.kept.new_session(&b) {
-            Ok(done) => done,
+            // (fixed in 0.45.1: a session said started in words, not as data, is a run that failed, said as the
+            // others are; the Python raised AttributeError after the run was noted)
+            Ok((ok, r)) => (ok && matches!(r, Reply::Data(_)), r),
             Err(e) => (false, Reply::Msg(repr_of(&e))),
         };
         // (run or not, its next time is set: one that fails is not tried again every half minute)
@@ -247,15 +266,9 @@ impl Plans {
             );
         }
         self.plans_shown()?;
-        if !ok {
-            return Ok((false, r));
-        }
-        let Reply::Data(d) = r else {
-            // (`r.get('kept')` of words)
-            return Err(py::raise(
-                "AttributeError",
-                "'str' object has no attribute 'get'",
-            ));
+        let d = match r {
+            Reply::Data(d) if ok => d,
+            r => return Ok((false, r)),
         };
         let mut out = Obj::new();
         out.insert("kept".into(), d.get("kept").cloned().unwrap_or(Value::Null));

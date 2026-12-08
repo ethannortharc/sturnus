@@ -2,10 +2,12 @@
 //! `SHELF_BASE`, `SHELF_SPAN`, `shelf_handler`, `Shelf`.)
 //!
 //! What each server answers is `SimpleHTTPRequestHandler`'s with the Python's `Shelved` over it, on the wire, to the
-//! status line and the headers (the `Server` header the Python's own, as the pages' proxy keeps it): one request on
-//! a connection (HTTP/1.0), GET and HEAD only, by this machine's own name for it, nothing outside the folder, no
-//! list of a folder's files, `If-Modified-Since` heeded, `Cache-Control: no-cache` on every answer. Only the `Date`
-//! header differs, as the time does.
+//! status line and the headers: one request on a connection (HTTP/1.0), GET and HEAD only, by this machine's own
+//! name for it, nothing outside the folder, no list of a folder's files, `If-Modified-Since` heeded,
+//! `Cache-Control: no-cache` on every answer. Only the `Date` header differs, as the time does; and, since 0.45.1, as
+//! the pages' proxy does: the `Server` header names this program (`SERVER`), an error page names a code by its words
+//! where Python 3.9 wrote its enum, and a connection that says nothing for as long as the deck's own listener lets
+//! one wait is closed (`Shelf::waits`).
 
 use std::collections::HashMap;
 use std::io::{self, Read};
@@ -20,14 +22,16 @@ use sturnus_base::py;
 use sturnus_store::Book;
 
 use crate::pages::http::{self, PyReader, Sock, Wire, latin1, latin1_bytes};
+use crate::web::listen::Waits;
 
 /// (the ports pages built in a folder are served on: one of these each, the same one each time while it is free)
 pub const SHELF_BASE: i64 = 28900;
 pub const SHELF_SPAN: i64 = 600;
 
-/// The `Server` header: `SimpleHTTPRequestHandler`'s on the person's Python 3.9.6, kept so that the bytes are the same
-/// (a Python names its own version there: on another machine the Python's says another number, this one says 3.9.6).
-pub const SERVER: &str = "SimpleHTTP/0.6 Python/3.9.6";
+/// The `Server` header: this program, by the version the deck's state says, as the pages' proxy says it
+/// (`pages::through::SERVER`). (Fixed in 0.45.1: the Python's was its library's word for itself, `SimpleHTTP/0.6
+/// Python/3.9.6`, on every machine.)
+pub const SERVER: &str = concat!("Sturnus/", env!("CARGO_PKG_VERSION"));
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -87,6 +91,11 @@ pub struct Shelf {
     on: Mutex<Vec<(String, i64, Server)>>,
     /// The part has gone: no folder is served any more (the Python's shelf goes with its process).
     closed: AtomicBool,
+    /// How long a connection may say nothing while its request is said (`next`), and one piece of its answer may
+    /// wait to be taken (`answer`): the deck's own listener's, so that a connection that never sends its request
+    /// does not hold a thread for good. (Fixed in 0.45.1: the Python's shelf had no limit.) Read as a folder is
+    /// served.
+    pub waits: Waits,
 }
 
 impl Shelf {
@@ -95,6 +104,7 @@ impl Shelf {
             book,
             on: Mutex::new(Vec::new()),
             closed: AtomicBool::new(false),
+            waits: Waits::default(),
         }
     }
 
@@ -159,7 +169,7 @@ impl Shelf {
             let Ok(listener) = listen(SocketAddr::from(([127, 0, 0, 1], port16)), 5) else {
                 continue;
             };
-            let server = start(listener, root.clone(), port)?;
+            let server = start(listener, root.clone(), port, self.waits)?;
             on.push((root.clone(), port, server));
             if mine != Some(port) {
                 let mut all = Map::new();
@@ -236,8 +246,8 @@ fn listen(addr: SocketAddr, backlog: i32) -> io::Result<TcpListener> {
 }
 
 /// The server's loop on a thread of its own (`serve_forever`, half a second between looks at whether it is to stop),
-/// each connection on another (`ThreadingHTTPServer`, its threads daemons).
-fn start(listener: TcpListener, root: String, port: i64) -> anyhow::Result<Server> {
+/// each connection on another (`ThreadingHTTPServer`, its threads daemons), with the time limits WAITS.
+fn start(listener: TcpListener, root: String, port: i64, waits: Waits) -> anyhow::Result<Server> {
     let (stop, live) = (Arc::new(AtomicBool::new(false)), Arc::new(Live::default()));
     let (stopped, under) = (stop.clone(), live.clone());
     let thread = std::thread::Builder::new()
@@ -261,8 +271,11 @@ fn start(listener: TcpListener, root: String, port: i64) -> anyhow::Result<Serve
                     .name("shelf".into())
                     .spawn(move || {
                         let id = under.add(&conn);
-                        if let Ok(sock) = Sock::new(conn) {
-                            let mut h = Shelved::new(sock, &root, port);
+                        if let Ok(mut sock) = Sock::new(conn) {
+                            // (a request that does not come in time is not waited for: the connection is closed,
+                            // nothing said, as a handler with a time limit closes it)
+                            sock.settimeout(Some(waits.next));
+                            let mut h = Shelved::new(sock, &root, port, waits.answer);
                             h.handle_one_request();
                             // (`shutdown_request`: the writing side shut, then closed)
                             let _ = h.sock.stream.shutdown(Shutdown::Write);
@@ -278,53 +291,30 @@ fn start(listener: TcpListener, root: String, port: i64) -> anyhow::Result<Serve
     })
 }
 
-/// (`BaseHTTPRequestHandler.responses` and `HTTPStatus`: a code's phrase, its description and its name, for the
-/// codes this server answers with)
-fn status(code: u16) -> (&'static str, &'static str, &'static str) {
+/// (`BaseHTTPRequestHandler.responses` and `HTTPStatus`: a code's phrase and its description, for the codes this
+/// server answers with)
+fn status(code: u16) -> (&'static str, &'static str) {
     match code {
-        200 => ("OK", "Request fulfilled, document follows", "OK"),
+        200 => ("OK", "Request fulfilled, document follows"),
         301 => (
             "Moved Permanently",
             "Object moved permanently -- see URI list",
-            "MOVED_PERMANENTLY",
         ),
-        304 => (
-            "Not Modified",
-            "Document has not changed since given time",
-            "NOT_MODIFIED",
-        ),
-        400 => (
-            "Bad Request",
-            "Bad request syntax or unsupported method",
-            "BAD_REQUEST",
-        ),
+        304 => ("Not Modified", "Document has not changed since given time"),
+        400 => ("Bad Request", "Bad request syntax or unsupported method"),
         403 => (
             "Forbidden",
             "Request forbidden -- authorization will not help",
-            "FORBIDDEN",
         ),
-        404 => ("Not Found", "Nothing matches the given URI", "NOT_FOUND"),
-        414 => (
-            "Request-URI Too Long",
-            "URI is too long",
-            "REQUEST_URI_TOO_LONG",
-        ),
+        404 => ("Not Found", "Nothing matches the given URI"),
+        414 => ("Request-URI Too Long", "URI is too long"),
         431 => (
             "Request Header Fields Too Large",
             "The server is unwilling to process the request because its header fields are too large",
-            "REQUEST_HEADER_FIELDS_TOO_LARGE",
         ),
-        501 => (
-            "Not Implemented",
-            "Server does not support this operation",
-            "NOT_IMPLEMENTED",
-        ),
-        505 => (
-            "HTTP Version Not Supported",
-            "Cannot fulfill request",
-            "HTTP_VERSION_NOT_SUPPORTED",
-        ),
-        _ => ("???", "???", "???"),
+        501 => ("Not Implemented", "Server does not support this operation"),
+        505 => ("HTTP Version Not Supported", "Cannot fulfill request"),
+        _ => ("???", "???"),
     }
 }
 
@@ -335,7 +325,7 @@ fn escape(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
-/// How a code was given to `send_error`: as an `HTTPStatus` (written by its name in the page) or a plain number.
+/// How a code was given to `send_error`: as an `HTTPStatus` (written by its words in the page) or a plain number.
 #[derive(Clone, Copy)]
 enum Code {
     Status(u16),
@@ -357,20 +347,22 @@ impl From<io::Error> for Raised {
 struct Shelved<'a> {
     sock: Sock,
     rfile: PyReader,
+    /// (seconds one piece of the answer may wait to be taken, once the request is read)
+    answer_wait: f64,
     root: &'a str,
     hosts: [String; 3],
     command: Option<String>,
-    request_version: String,
     path: String,
     headers: Vec<(String, String)>,
     headers_buffer: Vec<u8>,
 }
 
 impl<'a> Shelved<'a> {
-    fn new(sock: Sock, root: &'a str, port: i64) -> Shelved<'a> {
+    fn new(sock: Sock, root: &'a str, port: i64, answer_wait: f64) -> Shelved<'a> {
         Shelved {
             sock,
             rfile: PyReader::new(),
+            answer_wait,
             root,
             hosts: [
                 format!("127.0.0.1:{port}"),
@@ -378,7 +370,6 @@ impl<'a> Shelved<'a> {
                 format!("[::1]:{port}"),
             ],
             command: None,
-            request_version: "HTTP/0.9".into(),
             path: String::new(),
             headers: Vec::new(),
             headers_buffer: Vec::new(),
@@ -394,7 +385,6 @@ impl<'a> Shelved<'a> {
     fn one(&mut self) -> Result<(), Raised> {
         let raw = self.rfile.readline(&mut self.sock, 65537)?;
         if raw.len() > 65536 {
-            self.request_version.clear();
             self.command = Some(String::new());
             return self.send_error(Code::Status(414), None, None);
         }
@@ -404,6 +394,8 @@ impl<'a> Shelved<'a> {
         if !self.parse_request(&raw)? {
             return Ok(());
         }
+        // (the request read: the answer may take as long as a large file over a slow link needs)
+        self.sock.settimeout(Some(self.answer_wait));
         let command = self.command.clone().unwrap_or_default();
         match command.as_str() {
             "GET" | "HEAD" => self.send_head(command == "GET"),
@@ -416,9 +408,12 @@ impl<'a> Shelved<'a> {
     }
 
     /// Whether the request could be read; when not, it has been answered.
+    ///
+    /// (Fixed in 0.45.1, as the pages' proxy: only a request of HTTP/1 is taken, its version written as HTTP writes
+    /// one, two numbers of ASCII digits. The Python took a line of two words, HTTP/0.9, and a version `int()` reads,
+    /// `HTTP/0.9` or `HTTP/+1.1` among them, and answered what it took for HTTP/0.9 with no status line or headers.)
     fn parse_request(&mut self, raw: &[u8]) -> Result<bool, Raised> {
         self.command = None;
-        self.request_version = "HTTP/0.9".into();
         let line = latin1(raw);
         let requestline = line.trim_end_matches(['\r', '\n']).to_string();
         let words: Vec<String> = py::split(&requestline)
@@ -430,14 +425,16 @@ impl<'a> Shelved<'a> {
         }
         if words.len() >= 3 {
             let version = &words[words.len() - 1];
+            let digits = |n: &str| -> Option<u64> {
+                (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+                    .then(|| n.parse().ok())
+                    .flatten()
+            };
             let number = version.strip_prefix("HTTP/").and_then(|base| {
-                let parts: Vec<&str> = base.split('.').collect();
-                if parts.len() != 2 {
-                    return None;
-                }
-                Some((py::int_str(parts[0]).ok()?, py::int_str(parts[1]).ok()?))
+                let (major, minor) = base.split_once('.')?;
+                Some((digits(major)?, digits(minor)?))
             });
-            let Some(number) = number else {
+            let Some(number) = number.filter(|n| *n >= (1, 0)) else {
                 let msg = format!("Bad request version ({})", py::repr_str(version));
                 self.send_error(Code::Status(400), Some(msg), None)?;
                 return Ok(false);
@@ -448,19 +445,13 @@ impl<'a> Shelved<'a> {
                 self.send_error(Code::Status(505), Some(msg), None)?;
                 return Ok(false);
             }
-            self.request_version = version.clone();
         }
-        if !(2..=3).contains(&words.len()) {
+        if words.len() != 3 {
             let msg = format!("Bad request syntax ({})", py::repr_str(&requestline));
             self.send_error(Code::Status(400), Some(msg), None)?;
             return Ok(false);
         }
         let (command, mut path) = (words[0].clone(), words[1].clone());
-        if words.len() == 2 && command != "GET" {
-            let msg = format!("Bad HTTP/0.9 request type ({})", py::repr_str(&command));
-            self.send_error(Code::Status(400), Some(msg), None)?;
-            return Ok(false);
-        }
         self.command = Some(command);
         // (gh-87389: a path that begins with '//' is reduced to one '/', as clients take //path for an address)
         if path.starts_with("//") {
@@ -483,18 +474,14 @@ impl<'a> Shelved<'a> {
     }
 
     fn send_header(&mut self, keyword: &str, value: &str) {
-        if self.request_version != "HTTP/0.9" {
-            self.headers_buffer
-                .extend(latin1_bytes(&format!("{keyword}: {value}\r\n")));
-        }
+        self.headers_buffer
+            .extend(latin1_bytes(&format!("{keyword}: {value}\r\n")));
     }
 
     fn send_response(&mut self, code: u16, message: Option<&str>) {
-        if self.request_version != "HTTP/0.9" {
-            let message = message.unwrap_or(status(code).0);
-            self.headers_buffer
-                .extend(latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
-        }
+        let message = message.unwrap_or(status(code).0);
+        self.headers_buffer
+            .extend(latin1_bytes(&format!("HTTP/1.0 {code} {message}\r\n")));
         self.send_header("Server", SERVER);
         self.send_header("Date", &http::http_date(sturnus_base::now()));
     }
@@ -502,11 +489,9 @@ impl<'a> Shelved<'a> {
     /// (`Shelved.end_headers`: `Cache-Control: no-cache` on every answer, then `BaseHTTPRequestHandler`'s)
     fn end_headers(&mut self) -> Result<(), Raised> {
         self.send_header("Cache-Control", "no-cache");
-        if self.request_version != "HTTP/0.9" {
-            self.headers_buffer.extend_from_slice(b"\r\n");
-            let head = std::mem::take(&mut self.headers_buffer);
-            self.sock.sendall(&head)?;
-        }
+        self.headers_buffer.extend_from_slice(b"\r\n");
+        let head = std::mem::take(&mut self.headers_buffer);
+        self.sock.sendall(&head)?;
         Ok(())
     }
 
@@ -519,16 +504,17 @@ impl<'a> Shelved<'a> {
         let n = match code {
             Code::Status(n) | Code::Int(n) => n,
         };
-        let (short, long, name) = status(n);
+        let (short, long) = status(n);
         let message = message.unwrap_or_else(|| short.to_string());
         let explain = explain.unwrap_or_else(|| long.to_string());
         self.send_response(n, Some(&message));
         self.send_header("Connection", "close");
         let mut body = None;
         if n >= 200 && ![204, 205, 304].contains(&n) {
-            // (`%(code)s`: an HTTPStatus by its name, a plain number as it is)
+            // (`%(code)s`: an HTTPStatus by its words, a plain number as it is. Fixed in 0.45.1, as the pages' proxy:
+            // Python 3.9 wrote `str()` of its enum, `HTTPStatus.NOT_FOUND`)
             let code_text = match code {
-                Code::Status(_) => format!("HTTPStatus.{name}"),
+                Code::Status(_) => short.to_string(),
                 Code::Int(n) => n.to_string(),
             };
             let content = format!(

@@ -24,8 +24,8 @@ use sturnus_store::Book;
 
 use crate::py::{
     Row, at, digits, dumps, format, get, gethostname, getuser, in_keys, int, isdecimal, isdigit,
-    islower, isspace, item, iterate, join, join_all, loads, localtime, mktime, num, num0, or,
-    ordered, py_int, py_str, raise, repr_str, shown, squash, strip, text, truthy,
+    islower, isspace, item, iterate, join, join_all, loads, loads_answer, localtime, mktime, num,
+    num0, or, ordered, py_int, py_str, raise, repr_str, shown, squash, strip, text, truthy,
 };
 
 pub const DAY_AT: u32 = 4; // (the hour a day begins: what is done after midnight belongs to the evening before)
@@ -168,6 +168,12 @@ fn of<'a>(table: &[(&str, &'a str)], k: &str) -> Option<&'a str> {
 
 fn keys(table: &[(&'static str, &'static str)]) -> Vec<&'static str> {
     table.iter().map(|(k, _)| *k).collect()
+}
+
+/// `v in table` of a work entry's state or a task's status, where what is no text names none of it. (Fixed in 0.45.1:
+/// the Python's `in` raised TypeError for a list or a dict, and the whole report failed.)
+fn named_in(v: &Value, table: &[(&str, &str)]) -> bool {
+    v.as_str().is_some_and(|v| of(table, v).is_some())
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -697,7 +703,7 @@ pub fn tidy(r: &Value, tags: &HashMap<String, String>) -> Result<Value> {
         .take(5)
         .collect();
         let state = get(&x, "state");
-        let state = if in_keys(state, &keys(&STATE))? {
+        let state = if named_in(state, &STATE) {
             state.clone()
         } else {
             json!("going")
@@ -746,10 +752,14 @@ pub fn tidy(r: &Value, tags: &HashMap<String, String>) -> Result<Value> {
     )
 }
 
-/// The JSON in a model's answer.
+/// The JSON in a model's answer: from its first '{' to its last '}', the first whole value there with a key at one of
+/// its braces (`loads_answer`); what follows that value is let go. (Fixed in 0.45.1: the Python read the whole
+/// stretch, `\{.*\}` being greedy, and refused good JSON followed by text holding a '}' with "Extra data"; braces in
+/// the words before the JSON made it no answer, or `{}`.) What cannot be read is refused in the Python's words, as
+/// before.
 pub fn answer(out: &str) -> Result<Value> {
     match (out.find('{'), out.rfind('}')) {
-        (Some(i), Some(j)) if j > i => loads(&out[i..=j]),
+        (Some(i), Some(j)) if j > i => loads_answer(&out[i..=j]),
         _ => Err(raise(
             "ValueError",
             format!("not JSON: {}", py_slice(&squash(out), 0, 80)),
@@ -1024,7 +1034,8 @@ fn web_address(url: &str) -> bool {
 
 /// What a search found, by the number of its subject: {1: [{title, url, when, what, use}]}; a link is a web address.
 ///
-/// (A number written in digits `int()` cannot read, superscripts and the like: ValueError, as in the Python.)
+/// (A number written in digits `int()` cannot read, superscripts and the like: that find is passed over. Fixed in
+/// 0.45.1: the Python raised ValueError there, and the whole look outside failed.)
 pub fn tidy_finds(r: &Value, n: usize) -> Result<HashMap<usize, Vec<Value>>> {
     let mut out: HashMap<usize, Vec<Value>> = HashMap::new();
     let finds = match get(r, "finds") {
@@ -1037,12 +1048,9 @@ pub fn tidy_finds(r: &Value, n: usize) -> Result<HashMap<usize, Vec<Value>>> {
         if !x.is_object() || !isdigit(ns) {
             continue;
         }
-        let i = py_int(ns).ok_or_else(|| {
-            raise(
-                "ValueError",
-                format!("invalid literal for int() with base 10: {}", repr_str(ns)),
-            )
-        })?;
+        let Some(i) = py_int(ns) else {
+            continue;
+        };
         let url = get(x, "url").as_str().unwrap_or("");
         if 1 <= i
             && i as u64 <= n as u64
@@ -1089,9 +1097,14 @@ impl Tried {
 
 /// What failed, as it was kept: `[[a, b, n, t], …]`, those of the last week. Anything that is not that, read as
 /// nothing (the Python's TypeError and ValueError).
+///
+/// (A count of Infinity is a count too high to try again: held at the end of the numbers, as a number past them is,
+/// and -Infinity at the other end; the rest is read as ever. Fixed in 0.45.1: the Python's `int(inf)` raised
+/// OverflowError, which nothing caught, and the deck did not start; read as JSON here, Infinity was None and all that
+/// was kept was forgotten.)
 fn tried_of(saved: Option<&str>, week: f64) -> Tried {
     let s = saved.filter(|s| !s.is_empty()).unwrap_or("[]");
-    let Ok(Value::Array(items)) = loads(s) else {
+    let Ok(Value::Array(items)) = loads(&infinities_held(s)) else {
         return Tried::default();
     };
     let mut out = Tried::default();
@@ -1128,6 +1141,39 @@ fn tried_of(saved: Option<&str>, week: f64) -> Tried {
         }
     }
     out
+}
+
+/// JSON as Python writes it, its `Infinity` and `-Infinity` (outside strings) as the ends of a 64-bit number: what a
+/// JSON value can hold.
+fn infinities_held(s: &str) -> std::borrow::Cow<'_, str> {
+    if !s.contains("Infinity") {
+        return s.into();
+    }
+    let (mut out, mut rest, mut in_text) = (String::with_capacity(s.len()), s, false);
+    while let Some(c) = rest.chars().next() {
+        if in_text {
+            if c == '\\' {
+                let n = rest.chars().nth(1).map_or(1, |x| 1 + x.len_utf8());
+                out.push_str(&rest[..n]);
+                rest = &rest[n..];
+                continue;
+            }
+            in_text = c != '"';
+        } else if c == '"' {
+            in_text = true;
+        } else if let Some(r) = rest.strip_prefix("-Infinity") {
+            out.push_str(&i64::MIN.to_string());
+            rest = r;
+            continue;
+        } else if let Some(r) = rest.strip_prefix("Infinity") {
+            out.push_str(&i64::MAX.to_string());
+            rest = r;
+            continue;
+        }
+        out.push(c);
+        rest = &rest[c.len_utf8()..];
+    }
+    out.into()
 }
 
 /// BOOK is the lasting record (kept.Book). ASK(prompt) is a model with no tools; SEARCH(prompt) the same with the web
@@ -1296,7 +1342,9 @@ impl Reviews {
     /// Whether what failed may be tried again: after ten minutes, forty, then some hours; four times in all.
     pub fn may(&self, what: &What, now: f64) -> bool {
         let (n, t) = lock(&self.tried).get(what).unwrap_or((0, 0.0));
-        n == 0 || (n < 4 && now - t > 600.0 * 4f64.powi((n - 1) as i32))
+        // (a count far below zero, kept by hand, is no overflow)
+        let exp = n.saturating_sub(1).clamp(i32::MIN.into(), i32::MAX.into()) as i32;
+        n == 0 || (n < 4 && now - t > 600.0 * 4f64.powi(exp))
     }
 
     /// The first of what a span is read from that is not written, or is behind: it is written first. Not one of
@@ -1472,7 +1520,11 @@ impl Reviews {
 
     pub fn fail(&self, w: &What, e: &anyhow::Error) -> bool {
         lock(&self.errors).insert(w.clone(), py_slice(&shown(e), 0, 300).to_string());
-        let n = lock(&self.tried).get(w).map_or(0, |x| x.0) + 1;
+        // (a count kept at its end stays there)
+        let n = lock(&self.tried)
+            .get(w)
+            .map_or(0, |x| x.0)
+            .saturating_add(1);
         let t = self.now();
         lock(&self.tried).set(w.clone(), (n, t));
         self.keep_tried();
@@ -1601,7 +1653,7 @@ impl Reviews {
         }
         let mut going = Vec::new();
         for t in &ts {
-            if in_keys(at(t, "status"), &keys(&TASK))? && between(since, at(t, "at"), until)? {
+            if named_in(at(t, "status"), &TASK) && between(since, at(t, "at"), until)? {
                 going.push(t);
             }
         }

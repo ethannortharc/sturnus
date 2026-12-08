@@ -203,6 +203,73 @@ fn url_ok(url: &str) -> bool {
     true
 }
 
+/// The most a package may be to be handed in, as JSON written tight (sturnus reads no file over twice this).
+pub const PACK_BYTES: usize = 2 << 20;
+
+/// A project's package (`amail pack format` says what one is) handed to sturnus, which puts it on the matter of the
+/// repository FOLDER is in (none given: the folder this is run in; one not whole: from that folder) and sends a note
+/// back saying what changed, or why it was not kept. The caller has checked DOC against the format. The text to
+/// print. ValueError: more than a package may be.
+pub fn pack(me: &str, doc: &Value, folder: &str, cwd: Option<&str>) -> anyhow::Result<String> {
+    let title = match doc["about"]["title"].as_str() {
+        Some(t) if !t.is_empty() => format!("the package of {t}"),
+        _ => "the package".into(),
+    };
+    hand(me, "doc", doc, &title, folder, cwd)
+}
+
+/// A patch of a project's package (only what changed: `amail pack format`, "A patch") handed to sturnus, as `pack`
+/// hands a whole one: sturnus lays it over the package it keeps for the repository FOLDER is in, and sends a note back
+/// saying what changed, or why it was not kept. The caller has checked PATCH's form. The text to print. ValueError:
+/// more than a package may be.
+pub fn pack_patch(
+    me: &str,
+    patch: &Value,
+    folder: &str,
+    cwd: Option<&str>,
+) -> anyhow::Result<String> {
+    hand(me, "patch", patch, "a patch of the package", folder, cwd)
+}
+
+/// A package (KEY `doc`) or a patch of one (`patch`) left in the mail home for sturnus to take in, and what to print.
+fn hand(
+    me: &str,
+    key: &str,
+    what: &Value,
+    title: &str,
+    folder: &str,
+    cwd: Option<&str>,
+) -> anyhow::Result<String> {
+    let cwd = match cwd.filter(|c| !c.is_empty()) {
+        Some(c) => c.to_string(),
+        None => crate::path_str(&std::env::current_dir()?),
+    };
+    let folder = match py::strip(folder) {
+        "" => cwd.clone(),
+        f => crate::path_str(&std::path::Path::new(&cwd).join(f)),
+    };
+    if serde_json::to_string(what)?.len() > PACK_BYTES {
+        return Err(value_error(
+            "pack: more than a package may be (2 MiB of JSON): not handed in",
+        ));
+    }
+    let f = path(&[
+        "packs",
+        &format!("{:.3}-{}.json", now(), std::process::id()),
+    ])?;
+    let mut r = json!({"from": me, "for": folder, "cwd": cwd, "at": now()});
+    r[key] = what.clone();
+    put(&f, &r, None)?;
+    if deck().is_none() {
+        return Ok(format!(
+            "noted, but sturnus is not running, so nothing takes it in until it does: {title}"
+        ));
+    }
+    Ok(format!(
+        "handed to sturnus: {title} goes on the matter of the repository {folder} is in (within a few seconds); a note comes back to you saying what changed, or why it was not kept"
+    ))
+}
+
 /// A web page put in front of the person: handed to sturnus, which opens it in a card on their desk and keeps it
 /// as a page of the matter it belongs to (the one named; else the repository of the folder this is run in, the one
 /// that has the address already, or where my last words went). The text to print. ValueError: no address a browser
@@ -261,6 +328,165 @@ pub fn show(
     };
     Ok(format!(
         "handed to sturnus: {url}{named} opens in a card on the person's desk (within a few seconds, once the address answers and lets itself be shown inside another page) and is kept as a page of its matter. They ask for it again by its name."
+    ))
+}
+
+/// The most a file handed in with `amail file` may be (sturnus keeps none larger).
+pub const FILE_BYTES: u64 = 32 << 20;
+
+/// A file made for the person to read (a report, a table, a picture, a page of HTML) handed to sturnus, which keeps
+/// it with the matter it belongs to (the one named; else the repository of the folder this is run in, or where my
+/// last words went): listed where it is when it lies in that matter's folder, else kept as a copy. This reads the
+/// file itself (a link is followed), as the session that runs it: a plain file of 32 MiB at most. It leaves in
+/// `files/` of the mail home a copy of the bytes and, last and under another name renamed into place, a small JSON
+/// that says what it is (`NAME.data`, `NAME.json`); the folder is the user's alone (0700), and so is each file
+/// (0600). NAME: what the person will see it as (none: the file's own name without its ending). The text to print.
+/// ValueError: a name or a line that cannot be, a file that cannot be read, is no plain file, or is too large.
+pub fn hand_file(
+    me: &str,
+    file_path: &str,
+    name: Option<&str>,
+    note: &str,
+    matter: &str,
+    cwd: Option<&str>,
+) -> anyhow::Result<String> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    let name = name.map(py::squash).filter(|n| !n.is_empty());
+    if let Some(n) = &name
+        && (sturnus_base::py_len(n) > 40
+            || n.chars()
+                .any(|c| "<>\"`\\".contains(c) || (c as u32) < 0x20 || c as u32 == 0x7f))
+    {
+        return Err(value_error(
+            "file: a name is one line of at most 40 characters",
+        ));
+    }
+    let note = py::squash(note);
+    if sturnus_base::py_len(&note) > 120 || note.chars().any(char::is_control) {
+        return Err(value_error(
+            "file: a note is one line of at most 120 characters",
+        ));
+    }
+    let cwd = match cwd.filter(|c| !c.is_empty()) {
+        Some(c) => c.to_string(),
+        None => crate::path_str(&std::env::current_dir()?),
+    };
+    let matter = py::head(&py::squash(matter), 80).to_string();
+    let no = |why: String| value_error(format!("file: {file_path}: {why}"));
+    // (opened as it is, a link followed, and never waited on: then what was opened asked what it is)
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(file_path)
+        .map_err(|e| no(format!("cannot be read ({e})")))?;
+    let m = f
+        .metadata()
+        .map_err(|e| no(format!("cannot be read ({e})")))?;
+    if !m.is_file() {
+        return Err(no("not a file".into()));
+    }
+    if m.len() > FILE_BYTES {
+        return Err(no("more than 32 MiB: not handed in".into()));
+    }
+    let real = std::fs::canonicalize(file_path).map_err(|e| no(format!("cannot be read ({e})")))?;
+    let own = std::path::Path::new(file_path)
+        .file_name()
+        .or_else(|| real.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_string();
+    if own.is_empty() || own.len() > 255 || own.chars().any(char::is_control) {
+        return Err(no(
+            "its name cannot be kept (255 bytes at most, no control character)".into(),
+        ));
+    }
+    // (the mail home's folder for files: a folder of its own, never one a link leads to)
+    let home = crate::home().join("files");
+    match std::fs::symlink_metadata(&home) {
+        Ok(md) if !md.is_dir() => {
+            return Err(value_error(
+                "file: the mail home's files/ is not a folder of its own: not handed in",
+            ));
+        }
+        Ok(_) => {}
+        Err(_) => {
+            crate::makedirs(&home, 0o700)?;
+            std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+    let mut r = [0u8; 4];
+    getrandom::fill(&mut r).map_err(|e| anyhow::anyhow!("{e}"))?;
+    let stem = format!(
+        "{:.3}-{}-{}",
+        now(),
+        std::process::id(),
+        r.iter().map(|b| format!("{b:02x}")).collect::<String>()
+    );
+    let data = format!("{stem}.data");
+    let create = |p: &std::path::Path| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(p)
+    };
+    // (the bytes as they are now, no more than may be: one that grew past them is not handed in)
+    let copy = home.join(&data);
+    let wrote = (|| -> anyhow::Result<u64> {
+        let mut out = create(&copy)?;
+        let n = std::io::copy(&mut f.take(FILE_BYTES + 1), &mut out)?;
+        out.flush()?;
+        Ok(n)
+    })();
+    let size = match wrote {
+        Ok(n) if n <= FILE_BYTES => n,
+        Ok(_) => {
+            let _ = std::fs::remove_file(&copy);
+            return Err(no("more than 32 MiB: not handed in".into()));
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&copy);
+            return Err(e);
+        }
+    };
+    let shown = name.clone().unwrap_or_else(|| {
+        let stem = match own.rsplit_once('.') {
+            Some((s, _)) if !py::squash(s).is_empty() => s,
+            _ => own.as_str(),
+        };
+        let s: String = py::squash(stem).chars().take(40).collect();
+        match py::squash(&s) {
+            s if s.is_empty() => "file".to_string(),
+            s => s,
+        }
+    });
+    let said = json!({"from": me, "name": shown, "named": name.is_some(), "note": note, "for": matter, "cwd": cwd,
+                      "at": now(), "file": own, "path": crate::path_str(&real), "size": size, "data": data});
+    let tmp = home.join(format!(".{stem}.json.part"));
+    let put_json = (|| -> anyhow::Result<()> {
+        let mut out = create(&tmp)?;
+        out.write_all(crate::pyjson::dumps(&said, crate::pyjson::TEXT).as_bytes())?;
+        out.flush()?;
+        std::fs::rename(&tmp, home.join(format!("{stem}.json")))?;
+        Ok(())
+    })();
+    if let Err(e) = put_json {
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(&copy);
+        return Err(e);
+    }
+    if deck().is_none() {
+        return Ok(format!(
+            "noted, but sturnus is not running, so nothing keeps it until it does: {own}"
+        ));
+    }
+    let named = match &name {
+        Some(n) => format!(" as “{n}”"),
+        None => String::new(),
+    };
+    Ok(format!(
+        "handed to sturnus: {own}{named} is kept with its matter (within a few seconds); the person finds it among the matter's pages and files"
     ))
 }
 

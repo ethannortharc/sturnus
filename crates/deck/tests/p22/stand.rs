@@ -448,6 +448,8 @@ pub struct Machine {
     pub clock: Arc<Mutex<Option<f64>>>,
     /// `listening()`
     pub listening: Arc<Mutex<Vec<(i64, i64)>>>,
+    /// How many times `listening()` was read.
+    pub listened: Arc<Mutex<usize>>,
     /// `T.cwd_of`
     pub cwd: Arc<Mutex<HashMap<i64, String>>>,
     /// `A.proc_args`: by pid.
@@ -474,6 +476,7 @@ impl Machine {
         Machine {
             clock: Arc::default(),
             listening: Arc::default(),
+            listened: Arc::default(),
             cwd: Arc::default(),
             args: Arc::default(),
             probe: Arc::default(),
@@ -500,6 +503,7 @@ impl Machine {
     }
 
     pub fn world(&self) -> bot::World {
+        let listened = self.listened.clone();
         let (
             clock,
             listening,
@@ -529,7 +533,10 @@ impl Machine {
         );
         bot::World {
             clock: Arc::new(move || lock(&clock).unwrap_or_else(sturnus_base::now)),
-            listening: Arc::new(move || lock(&listening).clone()),
+            listening: Arc::new(move || {
+                *lock(&listened) += 1;
+                lock(&listening).clone()
+            }),
             cwd_of: Arc::new(move |pid| lock(&cwd).get(&pid).cloned()),
             proc_args: Arc::new(move |pid| lock(&args).get(&pid).cloned()),
             probe: Arc::new(move |url| {

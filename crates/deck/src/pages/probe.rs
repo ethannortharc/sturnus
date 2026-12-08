@@ -50,28 +50,12 @@ fn obj(v: Value) -> Obj {
     }
 }
 
-/// (`HTTPConnection._get_hostport`: with no port given, one after the last ':' of the host, as it reads it)
-fn get_hostport(host: &str, port: Option<u16>, default: u16) -> Result<(String, i64), Raised> {
-    if let Some(port) = port {
-        return Ok((host.to_string(), i64::from(port)));
-    }
-    let (mut host, mut port) = (host.to_string(), i64::from(default));
-    let (i, j) = (host.rfind(':'), host.rfind(']'));
-    if let Some(i) = i
-        && j.is_none_or(|j| i > j)
-    {
-        let after = host[i + 1..].to_string();
-        match py::int_str(&after) {
-            Ok(p) => port = p,
-            Err(_) if after.is_empty() => {}
-            Err(_) => return Err(raised("InvalidURL")),
-        }
-        host.truncate(i);
-    }
-    if host.starts_with('[') && host.ends_with(']') && host.len() >= 2 {
-        host = host[1..host.len() - 1].to_string();
-    }
-    Ok((host, port))
+/// Where an address is asked: its host, at the port it gives or else its scheme's usual one. (Fixed in 0.45.1: the
+/// Python handed the host alone to `HTTPConnection`, which reads a port after its last ':', so an IPv6 address with no
+/// port given, `http://[::1]/`, was asked for at host `:` port 1.)
+fn asked_at(host: &str, port: Option<u16>, https: bool) -> (String, i64) {
+    let usual = if https { 443 } else { 80 };
+    (host.to_string(), port.map_or(usual, i64::from))
 }
 
 /// (`socket.create_connection((host, port), timeout)`: each address the name is at, in turn, the last failure raised)
@@ -164,10 +148,22 @@ pub fn web_ask(
     owns: &[String],
     resolve: &Resolve,
 ) -> Result<Obj, Raised> {
+    let address = || obj(json!({"ok": false, "why": "address"}));
+    // (an origin that is no address: no page can be judged against it, one that names who may frame it (its sources
+    // are matched against the origin) no more than one that says SAMEORIGIN (it is compared with it) or nothing (any
+    // origin may): the same answer for all, the one for an address that is none, and nothing asked of the page on its
+    // strength. Fixed in 0.45.1: the Python failed a page with a `frame-ancestors` (`down`, `ValueError`) and judged
+    // the others)
+    if py::urlsplit(origin).is_err() {
+        return Ok(address());
+    }
     let mut url = url.to_string();
     for _ in 0..4 {
-        let u = py::urlsplit(&url).map_err(|_| raised("ValueError"))?;
-        let address = || obj(json!({"ok": false, "why": "address"}));
+        // (an address `urlsplit` refuses, given or sent on to, is no whole address: fixed in 0.45.1, where the Python
+        // said `down`, `ValueError`)
+        let Ok(u) = py::urlsplit(&url) else {
+            return Ok(address());
+        };
         let Ok(host) = py::idna_encode(&u.hostname().unwrap_or_default()) else {
             return Ok(address());
         };
@@ -179,7 +175,7 @@ pub fn web_ask(
         }
         let https = u.scheme == "https";
         let default = if https { 443 } else { 80 };
-        let (host, port) = get_hostport(&host, port, default)?;
+        let (host, port) = asked_at(&host, port, https);
         // (`_validate_host`: no control characters, no space)
         if host.chars().any(|c| c <= ' ' || c == '\x7f') {
             return Err(raised("InvalidURL"));
@@ -241,7 +237,10 @@ pub fn web_ask(
         if [301, 302, 303, 307, 308].contains(&status)
             && let Some(location) = location
         {
-            url = py::urljoin(&url, location).map_err(|_| raised("ValueError"))?;
+            let Ok(next) = py::urljoin(&url, location) else {
+                return Ok(address());
+            };
+            url = next;
             continue;
         }
         let here = format!("{}://{}", u.scheme, u.netloc);
@@ -325,21 +324,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_host_without_a_port_is_read_as_http_client_reads_it() {
+    fn an_address_is_asked_at_the_port_it_gives_or_its_scheme_s_usual_one() {
         assert_eq!(
-            get_hostport("example.com", None, 80).ok(),
-            Some(("example.com".into(), 80))
+            asked_at("example.com", None, false),
+            ("example.com".into(), 80)
         );
-        // (an IPv6 address with no port given: its last group is taken for one, as the Python's library does)
-        assert_eq!(get_hostport("::1", None, 80).ok(), Some((":".into(), 1)));
-        assert_eq!(
-            get_hostport("fd00::7", None, 80).ok(),
-            Some(("fd00:".into(), 7))
-        );
-        assert_eq!(
-            get_hostport("::1", Some(8080), 80).ok(),
-            Some(("::1".into(), 8080))
-        );
-        assert!(get_hostport("fe80::1%en0", None, 80).is_err());
+        // (an IPv6 address with no port given: at the usual port; its last group is no port, as the Python's
+        // library took it to be)
+        assert_eq!(asked_at("::1", None, false), ("::1".into(), 80));
+        assert_eq!(asked_at("fd00::7", None, true), ("fd00::7".into(), 443));
+        assert_eq!(asked_at("::1", Some(8080), false), ("::1".into(), 8080));
+        assert_eq!(asked_at("h", Some(0), true), ("h".into(), 0));
     }
 }

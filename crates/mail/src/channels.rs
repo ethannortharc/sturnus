@@ -248,6 +248,18 @@ pub fn topic_n(key: &str, t: &Obj) -> std::io::Result<i64> {
     Ok(n)
 }
 
+/// How many posts a discussion has, only read: its kept count, else its posts counted, the count not kept and nothing
+/// made (for what only reads the mailbox, as the deck's state does: `topic_n` keeps the count).
+pub fn topic_count(key: &str, t: &Obj) -> std::io::Result<i64> {
+    if let Some(n) = t.get("n").and_then(py::as_int) {
+        return Ok(n);
+    }
+    if !at(&["channels", key, "posts"]).is_dir() {
+        return Ok(0);
+    }
+    Ok(topic_posts(key, t)?.len() as i64)
+}
+
 /// A channel's discussions, the newest first.
 pub fn topics(key: &str) -> std::io::Result<Vec<Obj>> {
     let d = dir(&["channels", key, "topics"])?;

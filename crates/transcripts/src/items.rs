@@ -10,8 +10,8 @@ use sturnus_base::{py_len, tx};
 
 use crate::cursor::cursor_lines;
 use crate::py::{
-    self, NULL, Obj, S, at, get, head, loads, lstrip, or_ref, py_str, splitlines, squash, str_or,
-    strip, tail, truthy,
+    self, NULL, Obj, S, at, get, head, loads, lstrip, or_ref, py_str, squash, str_or, strip, tail,
+    truthy,
 };
 use crate::read::lines_of;
 
@@ -369,8 +369,12 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
 }
 
 /// A conversation's end as items {who: user|assistant|tool, text, at}, oldest first, for reading on the page: the
-/// last LIMIT of them (`out[-limit:]`, so 0 is all of them; the Python's default is 120).
+/// last LIMIT of them (`out[-limit:]`; the Python's default is 120). A LIMIT of 0 is none of them: fixed in 0.45.1,
+/// the Python's `out[-0:]` gave them all.
 pub fn transcript_items(path: &str, limit: i64) -> Vec<Obj> {
+    if limit == 0 {
+        return vec![];
+    }
     let mut out = vec![];
     for line in lines_of(path, 1_500_000) {
         if let Some(d) = loads(&line) {
@@ -380,8 +384,6 @@ pub fn transcript_items(path: &str, limit: i64) -> Vec<Obj> {
     let n = out.len() as i64;
     let from = if limit > 0 {
         (n - limit).max(0)
-    } else if limit == 0 {
-        0
     } else {
         (-limit).min(n)
     };
@@ -519,8 +521,11 @@ pub fn opening(path: &str, budget: usize) -> Vec<String> {
             return vec![];
         }
         let text = String::from_utf8_lossy(&buf);
-        let mut lines: Vec<String> = splitlines(&text).into_iter().map(str::to_owned).collect();
-        lines.pop(); // (the last may be cut short)
+        // (a line is what ends with '\n': the piece after the last one is a line not ended yet, which may be cut
+        // short, or nothing. Fixed in 0.45.1: the Python cut with `splitlines()[:-1]`, which dropped the last line
+        // when it was whole too, and broke lines at U+2028, U+2029 and U+0085, which JSON allows raw in a string)
+        let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+        lines.pop();
         if path.contains("/.cursor/projects/") {
             cursor_lines(&lines)
         } else {

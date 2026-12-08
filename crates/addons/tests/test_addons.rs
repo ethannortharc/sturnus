@@ -922,3 +922,54 @@ fn test_the_deck_tells_the_page() {
         json!([["sample", true]]),
     );
 }
+
+// (fixed in 0.45.1: an add-on's answer is read as json.loads reads it, no longer with serde_json, which took one holding
+// a NaN, an Infinity, a lone surrogate's escape or more than 128 levels for none. What a JSON value here cannot hold
+// is read as near as it can be: where the Python has nan, -inf, the half character and the int itself, here are None,
+// None, U+FFFD and the float nearest it. The page is given none of these: what the deck takes of an answer is its ok
+// and note, and of how the add-on stands its ready, status, rows, links and settings)
+#[test]
+fn added_an_answer_is_read_as_json_loads_reads_it() {
+    let t = t();
+    let (a, it) = t.connected(json!({}));
+    std::fs::write(t.root.join("keep/odd"), "").unwrap();
+    let ans = a.call(&it, "state", None, None).unwrap();
+    assert_eq!((&ans["ok"], &ans["ready"]), (&json!(true), &json!(true)));
+    assert_eq!(
+        (&ans["n"], &ans["m"], &ans["x"]),
+        (&Value::Null, &Value::Null, &json!("\u{fffd}"))
+    );
+    assert_eq!(ans["big"], json!(12345678901234567890123.0));
+    let mut d = &ans["d"];
+    for _ in 0..200 {
+        d = &d[0];
+    }
+    assert_eq!(*d, json!([])); // (201 levels deep, read whole)
+}
+
+// (said in porting.md to be put right by the port: `tasks` or `settings` that is a number or true makes the Python's
+// read() raise TypeError at every scan (`for t in 5`), and `sturnus addon` fails until the folder is mended by hand.
+// Here that add-on is refused, in the words of one whose tasks or settings are not as they should be; 0 and false are
+// none, as `or []` makes them in the Python)
+#[test]
+fn added_tasks_or_settings_that_are_a_number_or_true_refuse_the_addon() {
+    let t = t();
+    for (change, why) in [
+        (json!({"tasks": 5}), "each task needs an id"),
+        (json!({"tasks": true}), "each task needs an id"),
+        (json!({"tasks": 1.5}), "each task needs an id"),
+        (
+            json!({"settings": 3}),
+            "each setting needs an id and a kind",
+        ),
+        (
+            json!({"settings": true}),
+            "each setting needs an id and a kind",
+        ),
+    ] {
+        let said = read(&t.source(None, "src", change.clone())).unwrap_err();
+        assert!(said.contains(why), "{change}: {said}");
+    }
+    let m = read(&t.source(None, "src", json!({"tasks": 0, "settings": false}))).unwrap();
+    assert!(m.tasks.is_empty() && m.settings.is_empty());
+}

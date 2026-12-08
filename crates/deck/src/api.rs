@@ -115,11 +115,18 @@ pub const PAGES: &str = "pages";
 pub const PLANS: &str = "plans";
 /// The phone's side: a part with routes of its own, of which one thing is asked (`Phone`).
 pub const PHONE: &str = "phone";
+/// A project's package (`package`): its record, what git says of it, its routes, its action, and its loop that keeps
+/// packages current. A part of no Python; `mind` gives it the packages sessions hand in.
+pub const PACKAGE: &str = "package";
+/// A matter's pages and files (`files`): the files sessions hand in (`amail file`) and the person puts there, kept
+/// beside the matter's pages, its routes, and the person's actions on both. A part of no Python; `mind` gives it what
+/// sessions leave in the mail home, and `matters` its actions on `/api/matter`.
+pub const FILES: &str = "files";
 
 /// Every part and service, in an order they can be loaded in: each needs only those before it.
 pub const PARTS: &[&str] = &[
     CONFIG, MODELS, STORE, ACCESS, WEB, ACCOUNTS, PAGES, SESSIONS, SUMMARIES, TASKS, KEPT, QUEUE,
-    SPACES, MATTERS, BOT, MIND, PLANS, PHONE,
+    SPACES, MATTERS, PACKAGE, FILES, BOT, MIND, PLANS, PHONE,
 ];
 
 /// What a part injects: the services it calls or whose state it reads, each loaded before it. (A call the other way
@@ -140,9 +147,13 @@ pub fn needs(part: &str) -> &'static [&'static str] {
         SPACES => &[STORE, WEB, SESSIONS, ACCOUNTS, KEPT],
         MATTERS => &[CONFIG, MODELS, STORE, WEB, SESSIONS, PAGES, TASKS, KEPT],
         BOT => &[CONFIG, MODELS, STORE, WEB, SESSIONS, SUMMARIES, MATTERS],
-        MIND => &[CONFIG, MODELS, WEB, SESSIONS, SUMMARIES, KEPT, MATTERS],
+        MIND => &[
+            CONFIG, MODELS, WEB, SESSIONS, SUMMARIES, KEPT, MATTERS, PACKAGE, FILES,
+        ],
         PLANS => &[CONFIG, STORE, WEB, SESSIONS, KEPT],
         PHONE => &[STORE, ACCESS, WEB, SESSIONS, SUMMARIES, TASKS, KEPT],
+        PACKAGE => &[CONFIG, MODELS, STORE, WEB, MATTERS],
+        FILES => &[STORE, WEB, KEPT, MATTERS],
         _ => &[],
     }
 }
@@ -181,6 +192,7 @@ pub const LATE: &[(&str, &str, &[&str])] = &[
         BOT,
         &["bot_read", "found_pages", "product_found", "steps_said"],
     ),
+    (MATTERS, FILES, &["file_act"]),
 ];
 
 // ---------- where the Python's chains put the routes and actions ----------
@@ -239,6 +251,12 @@ pub const GET: &[Place] = &[
     at(160, "/api/search", KEPT, false, 8396),
     at(170, "/api/pic?", KEPT, false, 8399),
     at(180, "/api/transcript", KEPT, false, 8420),
+    // (no branch of the Python's: after its chain, at the line where what no branch took goes to the page's files)
+    at(190, "/api/pack", PACKAGE, true, 8444),
+    at(190, "/api/packs", PACKAGE, true, 8444),
+    at(190, "/api/overview", PACKAGE, true, 8444),
+    at(200, "/api/files", FILES, true, 8444),
+    at(200, "/api/file", FILES, true, 8444),
 ];
 
 /// `Handler._post` (8460), after the gate and the page's header, on the path without its query. Then: a path that is
@@ -250,6 +268,8 @@ pub const POST: &[Place] = &[
     at(30, "/api/phone/actions/", PHONE, false, 8489),
     at(40, "/api/app/pair", PHONE, true, 8494),
     at(50, "/api/access", WEB, true, 8510),
+    // (no branch of the Python's: a path of one word, which its chain gives to `act`, where it is an unknown action)
+    at(60, "/api/file", FILES, true, 8510),
 ];
 
 /// Every `what` of `Deck.act` (4540): the part that puts it on `web.action`, and the line of its branch.
@@ -295,6 +315,8 @@ pub const ACTIONS: &[(&str, &str, u32)] = &[
     ("work_lang", SUMMARIES, 4826),
     ("addon", PLANS, 4831),
     ("titles", SESSIONS, 4836),
+    // (no branch of the Python's: at the line where a name no branch took is said to be unknown)
+    ("pack", PACKAGE, 4840),
 ];
 
 // ---------- the parts ----------
@@ -469,6 +491,32 @@ pub trait Summaries: Send + Sync {
     /// "For the first page and the sidebar: the latest finished day and week in a line each, and what is being
     /// written" (`self.reviews.brief()`, review.py 678; `reviews` 3400). The state's `review` (3707).
     fn reviews_brief(&self) -> Value;
+}
+
+/// What `package` provides (`Arc<dyn api::Packs>`). Not in the Python: the part came after it.
+pub trait Packs: Send + Sync {
+    /// A project's package a session handed in (`amail pack FILE`): `{from, for, cwd, at, doc}`. Put on the matter of the
+    /// repository its folder is in (`for`; none: `cwd`, where the session stood), as the action `pack` puts one by its
+    /// path: checked first, and no matter is made for it. What the session is told of it, in English (it is an agent's
+    /// to read): what changed, that nothing did, the checker's faults, or that the folder has no matter yet. Called by
+    /// `mind` (its look at the mail home), which sends it and notes what this raises.
+    fn hand_in(&self, r: &Obj) -> anyhow::Result<String>;
+}
+
+/// What `files` provides (`Arc<dyn api::Files>`). Not in the Python: the part came after it.
+pub trait Files: Send + Sync {
+    /// The person's word on an item of a matter's pages and files, sent with the action `matter` (`file_name`,
+    /// `file_pin`, `file_drop`, `file_back`, `file_move`, `file_ref`): `{ok, msg}` and the item as it now is where
+    /// there is one. Called by `matters` (`matter_act`), which takes this part late; without it the six are unknown
+    /// actions.
+    fn file_act(&self, b: &Obj) -> anyhow::Result<Done>;
+
+    /// The files sessions handed in (`amail file`) that lie in the mail home (`files/`), taken in: each kept with the
+    /// matter it belongs to (listed in place when it lies in that matter's folder, else its copy kept), and everything
+    /// of it taken out of the mail home whatever it held. A few at a look; the rest wait for the next. SS: the sessions
+    /// by name (whose last words name a matter). What could not be kept, a line each in Chinese and in English, for
+    /// the deck's notes. Called by `mind` (its look at the mail home).
+    fn handed(&self, ss: &Obj) -> Vec<(String, String)>;
 }
 
 /// `mind`: waking sessions for their mail, calling them in to channels, watches, routed notes, the pages sessions ask
@@ -1173,7 +1221,7 @@ mod tests {
         // (every part of the brief, and those beside them, is a part)
         for p in [
             SESSIONS, SUMMARIES, MIND, TASKS, QUEUE, SPACES, ACCOUNTS, KEPT, MATTERS, BOT, PAGES,
-            PLANS, PHONE,
+            PLANS, PHONE, PACKAGE, FILES,
         ] {
             place(p);
         }
@@ -1201,7 +1249,7 @@ mod tests {
     #[test]
     fn every_action_has_one_part_and_the_routes_keep_the_chain_s_order() {
         let whats: HashSet<_> = ACTIONS.iter().map(|(w, _, _)| *w).collect();
-        assert_eq!((ACTIONS.len(), whats.len()), (41, 41));
+        assert_eq!((ACTIONS.len(), whats.len()), (42, 42));
         assert!(
             ACTIONS.windows(2).all(|w| w[0].2 <= w[1].2),
             "the actions go as act's chain does"

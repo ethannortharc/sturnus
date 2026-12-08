@@ -398,6 +398,89 @@ mod tests {
         );
     }
 
+    /// A machine on a made-up tailnet: its address 100.64.0.1, the owner's phone at 100.64.0.7.
+    struct Made;
+    impl Tailnet for Made {
+        fn this(&self) -> (Option<String>, Option<String>) {
+            (
+                Some("box.tail0000.ts.net".into()),
+                Some("someone@example.com".into()),
+            )
+        }
+        fn ips(&self) -> Vec<String> {
+            vec!["100.64.0.1".into()]
+        }
+        fn login(&self, ip: &str) -> Option<(Option<String>, Option<String>)> {
+            (ip == "100.64.0.7").then(|| {
+                (
+                    Some("someone@example.com".into()),
+                    Some("their-phone".into()),
+                )
+            })
+        }
+    }
+
+    /// Fixed in 0.45.1: with the setting `tailnet` off and `https` on, what `tailscale serve` hands on under this
+    /// machine's name with the owner's login is let in (the Python's door asked Tailscale whatever the setting said;
+    /// the deck answered "forbidden"). Nothing that comes straight from the tailnet is, as nothing of the deck listens
+    /// there; and this machine is itself whatever the settings say.
+    #[test]
+    fn with_the_tailnet_off_what_tailscale_serve_hands_on_still_comes_in() {
+        use crate::tailnet::deck_kind;
+        let net = |cfg: Value| deck_kind(&cfg, false, false).over(std::sync::Arc::new(Made));
+        let (whole, served, off) = (
+            net(json!({"https": true})),
+            net(json!({"tailnet": false, "https": true})),
+            net(json!({"tailnet": false, "https": false})),
+        );
+        let via = |headers: &[(&str, &str)], peer: &str, t: &dyn Tailnet| {
+            who(&Req::new("GET", "/", peer, headers), t).map(|c| (c.via, c.https))
+        };
+        let handed = |host: &'static str, login: &'static str| {
+            [
+                ("Host", "box.tail0000.ts.net"),
+                ("X-Forwarded-Host", host),
+                ("X-Forwarded-For", "100.64.0.7"),
+                ("X-Forwarded-Proto", "https"),
+                ("Tailscale-User-Login", login),
+            ]
+        };
+        let owner = handed("box.tail0000.ts.net:7443", "someone@example.com");
+        let came = Some(("100.64.0.7（someone@example.com）".to_string(), true));
+        assert_eq!(via(&owner, "127.0.0.1", served.as_ref()), came);
+        assert_eq!(via(&owner, "127.0.0.1", whole.as_ref()), came);
+        assert_eq!(via(&owner, "127.0.0.1", off.as_ref()), None);
+        // (another login, or another host named: not)
+        let guest = handed("box.tail0000.ts.net:7443", "guest@example.com");
+        assert_eq!(via(&guest, "127.0.0.1", served.as_ref()), None);
+        let elsewhere = handed("elsewhere.example:7443", "someone@example.com");
+        assert_eq!(via(&elsewhere, "127.0.0.1", served.as_ref()), None);
+        // (straight from the owner's phone to this machine's tailnet address or name: in only where the deck stands on
+        // the tailnet itself)
+        for host in ["100.64.0.1:7788", "box:7788", "box.tail0000.ts.net:7788"] {
+            let straight = [("Host", host)];
+            let phone = Some(("their-phone（100.64.0.7）".to_string(), false));
+            assert_eq!(
+                via(&straight, "100.64.0.7", whole.as_ref()),
+                phone,
+                "{host}"
+            );
+            assert_eq!(
+                via(&straight, "100.64.0.7", served.as_ref()),
+                None,
+                "{host}"
+            );
+            assert_eq!(via(&straight, "100.64.0.7", off.as_ref()), None, "{host}");
+        }
+        // (this machine, with nothing handed on: itself in all three)
+        for t in [&whole, &served, &off] {
+            assert_eq!(
+                via(&[ME], "127.0.0.1", t.as_ref()),
+                Some(("本机".into(), false))
+            );
+        }
+    }
+
     #[test]
     fn only_the_deck_s_own_page_asks_the_api() {
         let (_d, a) = access();

@@ -365,14 +365,16 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
         "{told:?}"
     );
     // a web page put in front of the person: handed over as a file sturnus takes up; what is no address is refused
-    check!(
-        ctx(&ev(
-            "codex",
-            "SessionStart",
-            json!({"session_id": "sess-codex-show-01"})
-        )?)
-        .contains("do not open a browser: amail show URL")
-    );
+    let started = ctx(&ev(
+        "codex",
+        "SessionStart",
+        json!({"session_id": "sess-codex-show-01"}),
+    )?);
+    check!(started.contains("do not open a browser: amail show URL"));
+    // (not the Python's: a file made for the person to read is handed in with amail file, and the session is told so)
+    check!(started.contains(
+        "A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH [--name NAME] and is kept with the matter."
+    ));
     check!(
         show(
             "lead",
@@ -430,6 +432,62 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
         "a name too long was taken"
     );
     check!(listdir(&shows)?.len() == 1);
+    // (not the Python's: a file handed in leaves its copy and, beside it, what it is; what cannot be is refused)
+    let made = home.join("selftest-week.md");
+    std::fs::write(&made, "# the week\n")?;
+    check!(
+        hand_file(
+            "lead",
+            &made.to_string_lossy(),
+            Some(" the   week "),
+            "what was done",
+            "The App",
+            Some("/work/app")
+        )?
+        .contains("sturnus is not running")
+    );
+    let handed = home.join("files");
+    let mut names = listdir(&handed)?;
+    names.sort();
+    check!(
+        names.len() == 2 && names[0].ends_with(".data") && names[1].ends_with(".json"),
+        "{names:?}"
+    );
+    let said = get_obj(&handed.join(&names[1])).unwrap_or_default();
+    check!(
+        (
+            said.str_or("from", ""),
+            said.str_or("name", ""),
+            said.get("named").cloned(),
+            said.str_or("note", ""),
+            said.str_or("for", ""),
+            said.str_or("cwd", ""),
+            said.str_or("file", ""),
+            said.get("size").cloned(),
+            said.str_or("data", ""),
+        ) == (
+            "lead".into(),
+            "the week".into(),
+            Some(json!(true)),
+            "what was done".into(),
+            "The App".into(),
+            "/work/app".into(),
+            "selftest-week.md".into(),
+            Some(json!(11)),
+            names[0].clone(),
+        ),
+        "{said:?}"
+    );
+    check!(std::fs::read(handed.join(&names[0]))? == b"# the week\n");
+    for (path, name) in [
+        ("/no/such/file.md", None),
+        (home.to_str().unwrap_or("/"), None),
+        (made.to_str().unwrap_or(""), Some("n".repeat(41))),
+    ] {
+        let r = hand_file("lead", path, name.as_deref(), "", "", None);
+        check!(r.is_err_and(|e| is_value_error(&e)), "handed in: {path}");
+    }
+    check!(listdir(&handed)?.len() == 2);
     check!(
         got.iter().map(|m| m.str_or("kind", "")).collect::<Vec<_>>() == ["wake"]
             && mail_text("codex-456789", &got).contains("for you to act on now")

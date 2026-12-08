@@ -33,10 +33,16 @@ if verb == 'set':
         json.dump(v, open(f, 'w'))
         print(json.dumps({'ok': True, 'note': {'zh': '已连上', 'en': 'Connected'}}))
 elif verb == 'state':
-    print(json.dumps({'ready': bool(have), 'status': {'zh': '已连上' if have else '还没连上', 'en': 'Connected' if have else 'Not connected'},
-                      'rows': [{'name': {'zh': '设备', 'en': 'Device'}, 'value': 'mac <b>'}, 'not a row'],
-                      'links': [{'name': 'Open', 'url': have.get('server', 'https://x.example')}, {'name': 'Bad', 'url': 'javascript:alert(1)'}],
-                      'settings': {'server': have.get('server', ''), 'token': have.get('token', '')}}))
+    out = {'ready': bool(have), 'status': {'zh': '已连上' if have else '还没连上', 'en': 'Connected' if have else 'Not connected'},
+           'rows': [{'name': {'zh': '设备', 'en': 'Device'}, 'value': 'mac <b>'}, 'not a row'],
+           'links': [{'name': 'Open', 'url': have.get('server', 'https://x.example')}, {'name': 'Bad', 'url': 'javascript:alert(1)'}],
+           'settings': {'server': have.get('server', ''), 'token': have.get('token', '')}}
+    if os.path.exists(os.path.join(keep, 'odd')):  # (and, in what is not shown, what JSON's readers do not all take)
+        deep = []
+        for _ in range(200):
+            deep = [deep]
+        out.update(n=float('nan'), m=float('-inf'), x='\ud800', d=deep, big=12345678901234567890123)
+    print(json.dumps(out))
 elif verb == 'task' and os.path.exists(os.path.join(keep, 'fail')):
     sys.exit('the disk is full')
 elif verb == 'task' and arg == 'slow':

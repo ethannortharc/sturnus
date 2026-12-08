@@ -30,8 +30,8 @@ use sturnus_deck::pages::{RealServe, Served};
 use sturnus_deck::tailnet::{self, NoTailnet, Tailnet, Tailscale};
 
 pub use install::{
-    AMAIL_AT_BIN, FILES, PLUGIN_GRANTS, adopt, grant_zellij, install, move_into, ungrant_zellij,
-    uninstall,
+    AMAIL_AT_BIN, FILES, PLUGIN_GRANTS, adopt, grant_zellij, install, move_into, service_program,
+    ungrant_zellij, uninstall,
 };
 pub use release::{RELEASES, fetch_release, git_source, latest_release, newer, platform, upgrade};
 pub use service::{

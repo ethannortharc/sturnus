@@ -599,11 +599,14 @@ fn the_summaries_asks_and_decisions_are_the_python_s() {
             json!({"do": "answers", "list": [{"say": r#"{"title": ["a", "b"], "summary": 5, "status": 7, "needs_you": "无需处理", "decisions": "abc"}"#}]}),
             json!({"do": "sums.make", "s": s1i, "basis": "b7"}),
             json!({"do": "answers", "list": [{"say": r#"{"needs_you": "None needed", "resolved": ["²"]}"#}]}),
-            json!({"do": "sums.make", "s": s1i, "basis": "b8"}),
+            // (fixed in 0.45.1: a resolved index int() cannot read is passed over, and the summary is kept)
+            json!({"do": "sums.make", "s": s1i, "basis": "b8", "level": ["/r/error", "/r/row"]}),
             json!({"do": "answers", "list": [{"say": r#"{"needs_you": "看一下", "decisions": {"what": "x"}}"#}]}),
             json!({"do": "sums.make", "s": s1i, "basis": "b9"}),
-            json!({"do": "answers", "list": [{"say": r#"{"title": "x"} and then {"y": 1}"#}]}),
-            json!({"do": "sums.make", "s": s1i, "basis": "b10"}),
+            // (fixed in 0.45.1: an answer `{"title": "x"} and then {"y": 1}`, basis b10, is no longer gone through
+            // by both: its first whole value is read here, where the Python refused the whole with "Extra data", and
+            // the summary it leaves is in every step after. Held by `an_answer_followed_by_more_words_holding_a_brace_
+            // is_read` in summaries.rs)
             json!({"do": "answers", "list": [{"raise": ["RuntimeError", "the model is down"]}]}),
             json!({"do": "sums.make", "s": s1i, "basis": "b11"}),
             // (nothing to read yet: noted all the same)
@@ -691,7 +694,8 @@ fn the_reports_and_the_tasks_they_tell_are_the_python_s() {
             json!({"do": "answers", "list": [{"say": report}]}),
             json!({"do": "reports.make", "s": s1, "decisions": [{"sid": "claude:one", "name": "work-1", "what": "旧的决定", "by": "user", "at": 1.0}],
                    "story": {"topics": [{"topic": "版本", "now": "0.45", "by": "user"}, {"topic": "测试", "now": "用假模型", "by": "agent"}]}, "scope": ["p-1", "sturnus"]}),
-            json!({"do": "ops"}),
+            // (fixed in 0.45.1: the scope's gone tasks asked once, not twice)
+            json!({"do": "ops", "drop": ["/r/2"]}),
             file.clone(),
             json!({"do": "reports.due", "s": s1}),
             // (it moved on, and half an hour went by: due again)
@@ -699,10 +703,13 @@ fn the_reports_and_the_tasks_they_tell_are_the_python_s() {
             json!({"do": "clock", "t": T0 + 2000.0}),
             json!({"do": "reports.due", "s": s1}),
             json!({"do": "answers", "list": [{"say": "no json"}]}),
+            // (fixed in 0.45.1: the conversation's last line, whole, is part of how it began: 还有一件 is among the
+            // earliest asks in the prompt; the Python's opening dropped it)
             json!({"do": "reports.make", "s": s1, "decisions": [
                 {"sid": "claude:one", "name": "work-1", "what": "a", "by": "user", "at": 1.0},
                 {"sid": "claude:other", "name": "x", "what": "not its", "by": "user", "at": 1.0},
-                {"sid": "claude:one", "name": "work-1", "what": "b", "by": "agent", "at": 2.0}], "story": null, "scope": null}),
+                {"sid": "claude:one", "name": "work-1", "what": "b", "by": "agent", "at": 2.0}], "story": null, "scope": null,
+                "level": ["/asked/0/1"]}),
             json!({"do": "answers", "list": [{"say": r#"{"goal": 5, "done": "abc", "decisions": [{"what": "x", "by": "user"}], "next": 7}"#}]}),
             json!({"do": "reports.make", "s": s2, "decisions": [], "story": {"topics": []}, "scope": ["w-1", "software"]}),
             json!({"do": "reports.due", "s": s2}),
@@ -989,7 +996,8 @@ fn the_assistant_the_settings_and_the_actions_are_the_python_s() {
             json!({"do": "answers", "list": [{"say": r#"{"to": "work-1", "why": "它在做这个", "new": {"kind": "pi", "cwd": "/elsewhere", "name": "bad name!", "why": "也可以新开"}}"#}]}),
             json!({"do": "recommend", "text": "修 bug", "group": "", "project": "p1"}),
             json!({"do": "answers", "list": [{"say": r#"{"to": null, "new": {}}"#}]}),
-            json!({"do": "recommend", "text": "修 bug", "group": "tmux:play", "project": ""}),
+            // (fixed in 0.45.1: an empty new session is none)
+            json!({"do": "recommend", "text": "修 bug", "group": "tmux:play", "project": "", "level": ["/r/1/new"]}),
             json!({"do": "answers", "list": [{"say": r#"{"to": "ghost", "why": 5, "new": {"kind": "codex", "name": "fix-1", "cwd": "~/x"}}"#}]}),
             json!({"do": "recommend", "text": "修 bug", "group": "", "project": "p1"}),
             json!({"do": "answers", "list": [{"say": r#"{"to": "codex-1", "new": {"kind": "cursor", "name": 7}}"#}]}),
@@ -1065,7 +1073,8 @@ fn the_assistant_the_settings_and_the_actions_are_the_python_s() {
             json!({"do": "act", "what": "review", "body": {"set": {"on": false, "look": 1, "flows": [{"id": "a", "name": "n", "ask": "what", "on": false}, {"id": "b", "name": "no ask"}, 7]}}}),
             json!({"do": "review_cfg"}),
             json!({"do": "act", "what": "review", "body": {"set": {"flows": null}}}),
-            json!({"do": "act", "what": "review", "body": {"set": "x"}}),
+            // (fixed in 0.45.1: settings that are no object are refused, not saved unchanged)
+            json!({"do": "act", "what": "review", "body": {"set": "x"}, "level": ["/r"]}),
             json!({"do": "review_cfg"}),
             json!({"do": "act", "what": "review", "body": {"span": "hour"}}),
             json!({"do": "act", "what": "review", "body": {"span": "day", "key": "2999-01-01"}}),
@@ -1151,7 +1160,12 @@ fn voice_input_asks_the_services_as_the_python_does() {
             json!({"do": "http", "list": [{"raw": ""}, {"raw": "[1, 2]"}, {"json": {"text": null}}]}),
             tr(v("openai", "", "", ""), "k", "audio/wav"),
             tr(v("openai", "", "", ""), "k", "audio/wav"),
-            tr(v("openai", "", "", ""), "k", "audio/wav"),
+            // (fixed in 0.45.1: a service that heard nothing, `"text": null`, is an empty text, not None)
+            {
+                let mut x = tr(v("openai", "", "", ""), "k", "audio/wav");
+                x["level"] = json!(["/r"]);
+                x
+            },
             json!({"do": "calls"}),
             // (no key: refused before anything is asked; a server of one's own may want none)
             tr(v("elevenlabs", "", "", ""), "", "audio/wav"),

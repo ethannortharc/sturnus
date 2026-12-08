@@ -294,7 +294,8 @@ impl Hub {
                 for k2 in ["id", "title", "closed", "members", "at", "max", "by"] {
                     row.insert(k2.into(), at(t, k2).clone());
                 }
-                row.insert("n".into(), sturnus_mail::topic_n(&k, t)?.into());
+                // (only read: fixed in 0.45.1, the Python kept a discussion's count in its file as the page read it)
+                row.insert("n".into(), sturnus_mail::topic_count(&k, t)?.into());
                 topics.push(Value::Object(row));
             }
             let members: Vec<String> = sturnus_mail::members(&k)?

@@ -464,10 +464,9 @@ fn plan() -> Vec<Value> {
             json!({"steps": [{"tool": "pages", "args": {"id": ["unhashable"]}}]}),
         ),
         step("steps", json!({"steps": [{"args": {}}]})),
-        step(
-            "steps",
-            json!({"steps": [{"tool": "search", "args": {"terms": [1, 2]}}]}),
-        ),
+        // (fixed in 0.45.1: a number among the terms searched for is read as its text, where the Python raised
+        // TypeError; that step is no longer compared: held by tests/bot.rs,
+        // fixed_a_number_among_the_terms_searched_for_is_read_as_its_text)
     ];
     // (the bot's reading: the agent looks and answers; fails; runs on each source)
     let show = json!({"kind": "show", "card": "product", "matter": "$MID:game", "url": "file:dist/index.html", "why": "一壶千年就是 touhu", "note": "在桌面的卡片里打开了"});
@@ -1134,10 +1133,13 @@ fn the_shelf_answers_as_the_python_s_on_the_wire() {
     shelf.close();
     let date = regex::Regex::new(r"\r\nDate: [^\r\n]*\r\n").unwrap();
     let alike = |s: &str| date.replace(s, "\r\nDate: (when)\r\n").into_owned();
-    // (a Python names its own version in `Server`; the Rust says the one of the person's Python on every machine)
+    // (fixed in 0.45.1: the shelf names itself by this program and its version, where a Python named its library and
+    // its own version, and an error page names a code by its words, where Python 3.9 wrote its enum: both levelled in
+    // the Python's answers, the rest of them compared. Held by tests/bot.rs,
+    // fixed_the_shelf_names_itself_and_its_codes_as_the_proxy_does)
     let server = regex::Regex::new(r"\r\nServer: SimpleHTTP/0\.6 Python/[0-9.]+\r\n").unwrap();
     let named = format!("\r\nServer: {}\r\n", bot::shelf::SERVER);
-    let python_s = |s: &str| server.replace(&alike(s), named.as_str()).into_owned();
+    let python_s = |s: &str| by_its_words(&server.replace(&alike(s), named.as_str())).into_owned();
     // Where the Pythons part among themselves the Rust does as the better of them, and the Python at hand may be the
     // other one, which says nothing at all: (what marks the request, the request whose answer the Rust's is to be)
     let parted = [
@@ -1167,6 +1169,21 @@ fn the_shelf_answers_as_the_python_s_on_the_wire() {
         );
         lone.insert(i);
     }
+    // (fixed in 0.45.1: the shelf takes a request of HTTP/1 only, and every refusal has a status line, where the
+    // Python's library answers these five with a page and no status line or headers. They are not compared; each is
+    // seen to be answered with a status line here and with none by the Python. Held by tests/bot.rs,
+    // fixed_the_shelf_takes_only_http_1_and_every_refusal_has_a_status_line)
+    let fixed = [
+        "GET /index.html HTTP/2.0\r\n",
+        "GET /index.html HTTP/x\r\n",
+        "GET /index.html HTTP/1.1.1\r\n",
+        "GET /index.html\r\n",
+        "POST /index.html\r\n",
+    ];
+    for mark in fixed {
+        let n = reqs.iter().filter(|r| r.starts_with(mark)).count();
+        assert_eq!(n, 1, "{mark:?} marks {n} requests");
+    }
     let mut differ = vec![];
     for (i, (want, got)) in py_side["answers"]
         .as_array()
@@ -1177,6 +1194,13 @@ fn the_shelf_answers_as_the_python_s_on_the_wire() {
     {
         let (want, got) = (python_s(want.as_str().unwrap()), alike(got));
         if want.is_empty() && lone.contains(&i) {
+            continue;
+        }
+        if fixed.iter().any(|mark| reqs[i].starts_with(mark)) {
+            assert!(
+                got.starts_with("HTTP/1.0 ") && !want.starts_with("HTTP/1.0 "),
+                "request {i} is no longer apart: {want:?} / {got:?}"
+            );
             continue;
         }
         if want != got {
@@ -1211,9 +1235,9 @@ fn the_shelf_answers_as_the_python_s_on_the_wire() {
         "Content-type: text/javascript\r\n",
         "Content-type: application/gzip\r\n",
         "Location: /sub/?x=1#f\r\n",
-        "Server: SimpleHTTP/0.6 Python/3.9.6\r\n",
+        "Server: Sturnus/",
         "Error code explanation: 403 - Request forbidden",
-        "Error code explanation: HTTPStatus.NOT_FOUND - Nothing matches the given URI.",
+        "Error code explanation: Not Found - Nothing matches the given URI.",
     ] {
         assert!(all.contains(want), "no answer holds {want:?}");
     }
@@ -1222,6 +1246,36 @@ fn the_shelf_answers_as_the_python_s_on_the_wire() {
         2,
         "the empty line, and nothing at all"
     );
+}
+
+/// An answer of the Python's shelf with an error page's code said by its words, as the Rust says it since 0.45.1
+/// (Python 3.9 wrote `str()` of its enum there, `HTTPStatus.NOT_FOUND`), and the length its head gives made the
+/// page's again. Anything else as it is.
+fn by_its_words(s: &str) -> std::borrow::Cow<'_, str> {
+    let said = regex::Regex::new(r"Error code explanation: HTTPStatus\.([A-Z_]+) - ").unwrap();
+    let Some(m) = said.captures(s) else {
+        return s.into();
+    };
+    let words = match &m[1] {
+        "BAD_REQUEST" => "Bad Request",
+        "NOT_FOUND" => "Not Found",
+        "REQUEST_URI_TOO_LONG" => "Request-URI Too Long",
+        "REQUEST_HEADER_FIELDS_TOO_LARGE" => "Request Header Fields Too Large",
+        "NOT_IMPLEMENTED" => "Not Implemented",
+        "HTTP_VERSION_NOT_SUPPORTED" => "HTTP Version Not Supported",
+        other => panic!("an error page of a code not known here: {other}"),
+    };
+    let was = format!("HTTPStatus.{}", &m[1]);
+    let s = s.replacen(&was, words, 1);
+    let length = regex::Regex::new(r"\r\nContent-Length: ([0-9]+)\r\n").unwrap();
+    match length.captures(&s) {
+        Some(l) => {
+            let n: usize = l[1].parse().unwrap();
+            let fixed = format!("\r\nContent-Length: {}\r\n", n + words.len() - was.len());
+            s.replacen(&l[0], &fixed, 1).into()
+        }
+        None => s.into(),
+    }
 }
 
 /// Every path under a folder, the folder's own first.

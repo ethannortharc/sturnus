@@ -87,6 +87,20 @@ fn urlsplit(url: &str) -> Option<Split> {
 /// The pages by the name they are told apart by, the first that has each.
 type Named = Vec<(String, Row)>;
 
+/// What a part keeps beside a page, written in the change that writes the page: given the connection of that change
+/// and the matter the page's row then belongs to.
+pub type Then<'a> = &'a dyn Fn(&Connection, &str) -> Result<()>;
+
+/// The same for a page renamed or moved: given also the row as it was, its matter and its name. That is the row the
+/// record found in the change itself, the one that was written, whatever the caller read before.
+pub type Moved<'a> = &'a dyn Fn(&Connection, (&str, &str), &str) -> Result<()>;
+
+/// An error of what a part writes beside a page is an error of its own: never taken for a name given twice, which
+/// is what the record answers with false.
+fn beside(done: Result<()>) -> Result<()> {
+    done.map_err(|e| anyhow::anyhow!("what is kept beside the page could not be written: {e:#}"))
+}
+
 impl Matters {
     /// A page's name as it is kept: one line of at most forty characters, or None for what is no name (not text,
     /// longer, or with what a line does not hold). '' is the name of the page that was given none.
@@ -162,6 +176,155 @@ impl Matters {
             }
         }
         Ok((got, have))
+    }
+
+    /// A page given to a matter as a new one, and only as that: the person's own (BY ''), or as a session gave it
+    /// (BY, ASK: one put back as it was). Nothing that is there is changed: false when a page of the matter, or of
+    /// one merged into it (also one that stands behind another of its name), has the name or the address, or when
+    /// together they are as many pages as a matter has. THEN runs in the same change, after the page is written,
+    /// with the matter it was written to: what a part keeps beside a page is written with it, or neither is.
+    #[allow(clippy::too_many_arguments)]
+    pub fn product_add(
+        &self,
+        mid: &str,
+        url: &str,
+        name: &str,
+        by: &str,
+        ask: bool,
+        now: Option<f64>,
+        then: Then<'_>,
+    ) -> Result<bool> {
+        let rows = self.rows()?;
+        let mid = self.real(&rows, mid);
+        let url = strip(url).to_string();
+        let (Some(name), Some(_)) = (
+            Self::page_name(&json!(name)),
+            Self::web_address(&json!(url)),
+        ) else {
+            return Ok(false);
+        };
+        if !rows.contains_key(&mid) {
+            return Ok(false);
+        }
+        let by: String = by.chars().filter(|ch| *ch as u32 >= 32).take(80).collect();
+        let now = or_now(now);
+        let key = Self::_name_key;
+        // (http://host:port and http://host:port/ are one address)
+        let bare = |x: &str| {
+            if x.ends_with('/') && x.matches('/').count() == 3 {
+                x[..x.len() - 1].to_string()
+            } else {
+                x.to_string()
+            }
+        };
+        let done = self.book.tx(|c| {
+            let (got, named) = self._pages(c, &rows, &mid)?;
+            if got.len() >= PAGES_MAX
+                || named.iter().any(|(k, _)| *k == key(&name))
+                || got.iter().any(|r| bare(&text(&r["url"])) == bare(&url))
+            {
+                return Ok(false);
+            }
+            c.execute(
+                "INSERT INTO pages (matter, name, url, made, at, by, ask) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                params![mid, name, url, now, now, by, i64::from(!by.is_empty() && ask)],
+            )?;
+            beside(then(c, &mid))?;
+            Ok(true)
+        });
+        match done {
+            // (two at once gave one name: the second is not taken)
+            Err(e)
+                if e.downcast_ref::<rusqlite::Error>()
+                    .and_then(rusqlite::Error::sqlite_error_code)
+                    == Some(ErrorCode::ConstraintViolation) =>
+            {
+                Ok(false)
+            }
+            other => other,
+        }
+    }
+
+    /// A page of a matter given another name by the person, or moved to another matter (TO; the matter itself: only
+    /// renamed), and nothing else of it changed: its address, who gave it, and whether it still waits for the
+    /// person's word (a new name or another matter is no word on whether it may be loaded). One row, changed once:
+    /// a page moved is never in both matters, nor in neither. False when the page is not there, when another page
+    /// where it goes has the name, or, for one that goes to another matter, when that matter has its pages already
+    /// or one of the same address. THEN runs in the same change, after the row is written, with the row as
+    /// it was (its matter, its name) and the matter it now belongs to: what a part keeps beside a page goes with it,
+    /// or neither changes.
+    pub fn product_move(
+        &self,
+        mid: &str,
+        was: &str,
+        to: &str,
+        name: &str,
+        now: Option<f64>,
+        then: Moved<'_>,
+    ) -> Result<bool> {
+        let rows = self.rows()?;
+        let (mid, to) = (self.real(&rows, mid), self.real(&rows, to));
+        let (Some(was), Some(name)) = (Self::page_name(&json!(was)), Self::page_name(&json!(name)))
+        else {
+            return Ok(false);
+        };
+        if !rows.contains_key(&mid) || !rows.contains_key(&to) {
+            return Ok(false);
+        }
+        let now = or_now(now);
+        let key = Self::_name_key;
+        // (http://host:port and http://host:port/ are one address)
+        let bare = |x: &str| {
+            if x.ends_with('/') && x.matches('/').count() == 3 {
+                x[..x.len() - 1].to_string()
+            } else {
+                x.to_string()
+            }
+        };
+        let done = self.book.tx(|c| {
+            let (_, have) = self._pages(c, &rows, &mid)?;
+            let Some(old) = have
+                .iter()
+                .find(|(k, _)| *k == key(&was))
+                .map(|(_, r)| r.clone())
+            else {
+                return Ok(false);
+            };
+            let itself = |r: &Row| (&r["matter"], &r["name"]) == (&old["matter"], &old["name"]);
+            let (got, named) = self._pages(c, &rows, &to)?;
+            if named.iter().any(|(k, r)| *k == key(&name) && !itself(r)) {
+                return Ok(false);
+            }
+            let home = if to == mid {
+                text(&old["matter"])
+            } else {
+                if got.len() >= PAGES_MAX
+                    || got
+                        .iter()
+                        .any(|r| bare(&text(&r["url"])) == bare(&text(&old["url"])))
+                {
+                    return Ok(false);
+                }
+                to.clone()
+            };
+            c.execute(
+                "UPDATE pages SET matter = ?, name = ?, at = ? WHERE matter = ? AND name = ?",
+                params![home, name, now, Arg(&old["matter"]), Arg(&old["name"])],
+            )?;
+            beside(then(c, (&text(&old["matter"]), &text(&old["name"])), &home))?;
+            Ok(true)
+        });
+        match done {
+            // (two at once gave one name: the second is not taken)
+            Err(e)
+                if e.downcast_ref::<rusqlite::Error>()
+                    .and_then(rusqlite::Error::sqlite_error_code)
+                    == Some(ErrorCode::ConstraintViolation) =>
+            {
+                Ok(false)
+            }
+            other => other,
+        }
     }
 
     /// A page of a matter's product given, by its name ('' for the one with no name), or taken away (no address):
@@ -481,9 +644,11 @@ impl Matters {
         let notes = self.book.tx(|c| {
             let mut args: Vec<Value> = vec![json!(mid)];
             args.extend(want.iter().map(|n| json!(n)));
+            // (made in the same moment, as a page sends several at once: in the order they were made. Fixed in 0.45.1:
+            // they went in the order of their ids, which are made by chance)
             let notes = dicts(
                 c,
-                &format!("SELECT * FROM notes WHERE matter = ? AND state = 'open' AND id IN ({}) ORDER BY at", vec!["?"; want.len()].join(",")),
+                &format!("SELECT * FROM notes WHERE matter = ? AND state = 'open' AND id IN ({}) ORDER BY at, rowid", vec!["?"; want.len()].join(",")),
                 params_from_iter(args.iter().map(Arg)),
             )?;
             for n in &notes {

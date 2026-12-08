@@ -166,17 +166,22 @@ pub fn adopt(s: &Setup, with_service: bool) -> anyhow::Result<String> {
     {
         return Ok(String::new());
     }
-    // (its service may be running on these files: leave it all)
-    if !with_service && py::exists(&old.unit) {
+    // (its service may be running on these files: leave it all. Where systemd is, that is: on macOS its unit file is
+    // a leftover that runs nothing, and agentdeck is taken over all the same. Fixed in 0.45.1: there too it was said
+    // to be "still installed with its service")
+    if !with_service && !s.mac && py::exists(&old.unit) {
         return Ok("agentdeck is still installed with its service: `./sturnus install` with the service takes it over".into());
     }
-    if with_service && py::exists(&old.unit) {
+    // (systemctl only where systemd is: on macOS a unit file of agentdeck's is a leftover, and is only removed. Fixed
+    // in 0.45.1: the Python ran systemctl there too)
+    let systemd = with_service && !s.mac;
+    if systemd && py::exists(&old.unit) {
         // (before this one's service takes the port)
         systemctl(s, &["disable", "--now", "agentdeck.service"]);
     }
     if py::exists(&old.unit) {
         remove(&old.unit)?;
-        if with_service {
+        if systemd {
             systemctl(s, &["daemon-reload"]);
         }
     }
@@ -207,22 +212,24 @@ pub fn adopt(s: &Setup, with_service: bool) -> anyhow::Result<String> {
     )
 }
 
-/// The version's folder made from SRC: the program first, beside it (the one running may be the one in DEST, which
-/// is about to go), then the folder anew with what `FILES` names.
-fn put_version(s: &Setup, src: &str, dest: &str) -> anyhow::Result<()> {
-    let versions = py::dirname(dest);
-    makedirs(&versions)?;
-    let program = py::pjoin(&versions, &format!(".sturnus-{}.new", std::process::id()));
-    copy2(&s.exe, &program)?;
+/// Where a version's folder DEST is made before its check: beside it, `versions/.<version>.new`. (A name of its own,
+/// with no number of the process in it: one left by an install that was stopped is emptied by the next.)
+fn beside(dest: &str) -> String {
+    py::pjoin(&py::dirname(dest), &format!(".{}.new", py::basename(dest)))
+}
+
+/// A version's folder made anew at AT from SRC, with what `FILES` names: the program a copy of this one, `amail` a link
+/// to it, `VERSION` written, the rest copied from SRC where it is there. What fails takes AT away again.
+fn put_version(s: &Setup, src: &str, at: &str) -> anyhow::Result<()> {
+    makedirs(&py::dirname(at))?;
+    // (what an install that was stopped left there, a folder or a link: taken away as what it is)
+    take_away(at)?;
     let made = (|| {
-        py::rmtree(dest.as_ref());
-        makedirs_new(dest)?;
+        makedirs_new(at)?;
         for f in FILES {
-            let to = py::pjoin(dest, f);
+            let to = py::pjoin(at, f);
             match f {
-                "sturnus" => {
-                    std::fs::rename(&program, &to).map_err(|e| os_err2(e, &program, &to))?
-                }
+                "sturnus" => copy2(&s.exe, &to)?,
                 "amail" => symlink("sturnus", &to)?,
                 "VERSION" => write_text(&to, &format!("{}\n", s.version))?,
                 _ => {
@@ -238,9 +245,192 @@ fn put_version(s: &Setup, src: &str, dest: &str) -> anyhow::Result<()> {
         anyhow::Ok(())
     })();
     if made.is_err() {
-        let _ = std::fs::remove_file(&program);
+        py::rmtree(at.as_ref());
     }
     made
+}
+
+/// Where what was at DEST is set aside while a new folder is moved in, where the two cannot change places in one
+/// step: beside it, `versions/.<version>.old`.
+fn aside(dest: &str) -> String {
+    py::pjoin(&py::dirname(dest), &format!(".{}.old", py::basename(dest)))
+}
+
+/// What is at P taken away, a link or a folder.
+fn take_away(p: &str) -> anyhow::Result<()> {
+    if islink(p) {
+        remove(p)?;
+    } else {
+        py::rmtree(p.as_ref());
+    }
+    Ok(())
+}
+
+/// A and B change places in one step, where the system can do that (`renamex_np` with `RENAME_SWAP` on macOS,
+/// `renameat2` with `RENAME_EXCHANGE` on Linux): whether they did. Where it cannot (an older system, a file system
+/// without it), nothing has changed.
+fn exchange(a: &str, b: &str) -> bool {
+    let (Ok(a), Ok(b)) = (
+        std::ffi::CString::new(a.as_bytes()),
+        std::ffi::CString::new(b.as_bytes()),
+    ) else {
+        return false;
+    };
+    // SAFETY: both are NUL-ended paths that live through the call, which changes two names in the file system and
+    // nothing of this process.
+    #[cfg(target_os = "macos")]
+    let r = unsafe { libc::renamex_np(a.as_ptr(), b.as_ptr(), libc::RENAME_SWAP) };
+    #[cfg(target_os = "linux")]
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            libc::AT_FDCWD,
+            a.as_ptr(),
+            libc::AT_FDCWD,
+            b.as_ptr(),
+            libc::RENAME_EXCHANGE,
+        )
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let r = {
+        let _ = (&a, &b);
+        -1
+    };
+    r == 0
+}
+
+/// The folder MADE (checked) moved to DEST in place of what is there. The two change places in one step, so that at
+/// no moment is there nothing at DEST (`current` points at it, and the program running may be the one in it,
+/// installing itself again), and what was there is then taken away. Where the system cannot do that, what was there
+/// is set aside first (`aside`), and put back where the move fails; an install stopped between those two moves is
+/// put right by the next (`put_back`).
+fn move_in(made: &str, dest: &str) -> anyhow::Result<()> {
+    if !py::lexists(dest) {
+        return std::fs::rename(made, dest).map_err(|e| os_err2(e, made, dest));
+    }
+    if exchange(made, dest) {
+        return take_away(made); // (what was at DEST is at MADE now)
+    }
+    let old = aside(dest);
+    take_away(&old)?;
+    std::fs::rename(dest, &old).map_err(|e| os_err2(e, dest, &old))?;
+    if let Err(e) = std::fs::rename(made, dest) {
+        let _ = std::fs::rename(&old, dest);
+        return Err(os_err2(e, made, dest));
+    }
+    take_away(&old)
+}
+
+/// What installs that were stopped while a folder was being moved in set aside (`versions/.<version>.old`), of
+/// whichever version: put back where its place is empty, so that the version in use is whole again; else a leftover,
+/// taken away. Done before anything else of an install, whatever that install then comes to. (Found by the second
+/// look at the fix round: it was done for the version being installed alone, and after its source was looked at.)
+fn put_back(s: &Setup) -> anyhow::Result<()> {
+    let versions = py::pjoin(&s.share, "versions");
+    let Ok(there) = std::fs::read_dir(&versions) else {
+        return Ok(());
+    };
+    for name in there.filter_map(|e| e.ok()?.file_name().into_string().ok()) {
+        let Some(version) = name
+            .strip_prefix('.')
+            .and_then(|n| n.strip_suffix(".old"))
+            .filter(|v| !v.is_empty())
+        else {
+            continue;
+        };
+        let (old, dest) = (py::pjoin(&versions, &name), py::pjoin(&versions, version));
+        if py::lexists(&dest) {
+            take_away(&old)?;
+        } else {
+            std::fs::rename(&old, &dest).map_err(|e| os_err2(e, &old, &dest))?;
+        }
+    }
+    Ok(())
+}
+
+/// Three versions kept to go back to: the older ones taken away, never DEST (the one just installed).
+fn keep_three(s: &Setup, dest: &str) -> anyhow::Result<()> {
+    let mut old: Vec<(f64, String)> = Vec::new();
+    for v in py::glob(&py::pjoin(&py::pjoin(&s.share, "versions"), "*")) {
+        old.push((py::getmtime(&v).map_err(|e| os_err(e, &v))?, v));
+    }
+    old.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let keep = old.len().saturating_sub(3);
+    for (_, v) in &old[..keep] {
+        if py::realpath(v) != py::realpath(dest) {
+            py::rmtree(v.as_ref());
+        }
+    }
+    Ok(())
+}
+
+/// Where the program the service runs stands on macOS: one place for every version (`<share>/sturnus`), a copy of
+/// the version's own. macOS keeps what the person allowed a program (to read their Documents folder, and the like) by
+/// the place the program is at and by who signed it: run from `versions/<version>/sturnus`, every version was a new
+/// program to it, and the person was asked again at each install. Here a program signed with a developer's identity
+/// (a release's) is asked about once; one signed by the linker alone (built from the source) is known by its very
+/// bytes, and is asked about after every build wherever it stands. (The program finds its page from here by
+/// `sturnus_deck::app_from`.) On Linux nothing keeps such a list, and the service runs `current/sturnus` as before.
+pub fn service_program(s: &Setup) -> String {
+    py::pjoin(&s.share, "sturnus")
+}
+
+/// The program of the version at DEST copied to where the service runs it (`service_program`), put there in one step: a
+/// service running the older copy keeps its own file until it is started again. The place it now stands at.
+fn put_service_program(s: &Setup, dest: &str) -> anyhow::Result<String> {
+    // (made ready under a name of this install's own, so that two installs at once never write one file; what an
+    // install that was ended left under such a name an hour ago or more is cleared away)
+    let (to, tmp) = (
+        service_program(s),
+        py::pjoin(&s.share, &format!(".sturnus.new.{}", std::process::id())),
+    );
+    for e in std::fs::read_dir(&s.share).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let old = e
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d.as_secs() > 3600);
+        if (name == ".sturnus.new" || name.starts_with(".sturnus.new.")) && old {
+            if e.file_type().is_ok_and(|kind| kind.is_dir()) {
+                let _ = std::fs::remove_dir_all(e.path());
+            } else {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    if py::lexists(&tmp) {
+        remove(&tmp)?;
+    }
+    copy2(&py::pjoin(dest, "sturnus"), &tmp)?;
+    if let Err(e) = std::fs::rename(&tmp, &to) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(os_err2(e, &tmp, &to));
+    }
+    Ok(to)
+}
+
+/// A folder for what the check copies to look at (`STURNUS_CHECK_DIR`: `sturnus_deck::check::aside`), in the share
+/// folder under a name of this install's own; what an install that was ended left under such a name an hour ago or
+/// more is cleared away. None where it cannot be made: the check then keeps its copies in the temporary folder.
+fn check_dir(s: &Setup) -> Option<String> {
+    use std::os::unix::fs::DirBuilderExt;
+    for e in std::fs::read_dir(&s.share).into_iter().flatten().flatten() {
+        let old = e
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d.as_secs() > 3600);
+        if old && e.file_name().to_string_lossy().starts_with(".check.") {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let dir = py::pjoin(&s.share, &format!(".check.{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::DirBuilder::new().mode(0o700).create(&dir).ok()?;
+    Some(dir)
 }
 
 /// Install this program, with the files beside it taken from SRC (where its page, its skills and its Zellij plugin
@@ -249,6 +439,7 @@ fn put_version(s: &Setup, src: &str, dest: &str) -> anyhow::Result<()> {
 /// the service) the service written, started and waited for, https and the tailnet's addresses. What it did, a line
 /// each.
 pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<String> {
+    put_back(s)?;
     let src = py::realpath(src);
     if !py::isfile(&py::pjoin(&src, "web/index.html")) {
         return Err(Exit(format!(
@@ -258,18 +449,50 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
     }
     let ver = s.version.clone();
     let dest = py::pjoin(&py::pjoin(&s.share, "versions"), &ver);
-    if py::realpath(&dest) != src {
-        put_version(s, &src, &dest)?;
+    // (made beside its place and checked there, moved in only once its check has passed: a check that fails leaves
+    // what was there, the folder of the version in use too. Fixed in 0.45.1: the Python emptied it first)
+    let made = (py::realpath(&dest) != src).then(|| beside(&dest));
+    if let Some(made) = &made {
+        put_version(s, &src, made)?;
     }
-    // (the new version proves it can read this machine before it becomes the current one)
-    let chk = (s.run)(&Run::new([py::pjoin(&dest, "sturnus"), "check".into()]).timeout(120.0));
+    let checked = made.as_deref().unwrap_or(&dest);
+    // (the new version proves it can read this machine before it becomes the current one. What it copies to look
+    // at lies in a folder of this install's, taken away when the check is over however it ended: a check that
+    // runs over its time is ended, and clears nothing away itself)
+    let aside = check_dir(s);
+    let mut chk = Run::new([py::pjoin(checked, "sturnus"), "check".into()]).timeout(120.0);
+    if let Some(aside) = &aside {
+        let mut env: sturnus_base::run::Env = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        env.insert("STURNUS_CHECK_DIR".into(), aside.clone());
+        chk = chk.env(env);
+    }
+    let chk = (s.run)(&chk);
+    if let Some(aside) = &aside {
+        let _ = std::fs::remove_dir_all(aside);
+    }
     if chk.returncode != 0 {
+        if let Some(made) = &made {
+            py::rmtree(made.as_ref());
+        }
         return Err(Exit(format!(
             "sturnus {ver} failed its check, the current version stays:\n{}",
             py::tail(chk.said(), 1500)
         ))
         .into());
     }
+    if let Some(made) = &made {
+        move_in(made, &dest)?;
+    }
+    // (on macOS the service's own copy, at the place that stays: with the service, and wherever there is one already,
+    // so that an install with no service leaves the service the version it will find current at its next start. Made
+    // before `current` is switched: where it cannot be made, the version in use stays)
+    let program = if s.mac && (with_service || py::lexists(&service_program(s))) {
+        Some(put_service_program(s, &dest)?)
+    } else {
+        None
+    };
     let cur = py::pjoin(&s.share, "current");
     let tmp = format!("{cur}.new");
     if py::lexists(&tmp) {
@@ -309,13 +532,15 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
     }
     let hooks = py::strip(&hooks.stdout).to_string();
     if !with_service {
+        // (three kept here too. Fixed in 0.45.1: the Python pruned only with the service)
+        keep_three(s, &dest)?;
         return Ok(lines(&[
             format!("sturnus {ver} installed (no service)"),
             took,
             hooks,
         ]));
     }
-    write_unit(s, &cur)?;
+    write_unit(s, &program.unwrap_or_else(|| py::pjoin(&cur, "sturnus")))?;
     service(s, "start");
     let mut down = String::new();
     let mut up = false;
@@ -344,30 +569,23 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
         save_config_at(s.conf.as_ref(), &on).map_err(|e| os_err(e, &s.conf))?;
     }
     let reach = tailnet_urls(&s.config(), &*s.tailnet);
-    let reach = lines(&[
+    // (why https could not be set up, on a line of its own. Fixed in 0.45.1: with no tailnet addresses the Python
+    // glued it to the address)
+    let reach = [
         if reach.is_empty() {
             String::new()
         } else {
             format!("\ntailnet (your own devices): {reach}")
         },
-        if https.starts_with("https://") {
+        if https.is_empty() || https.starts_with("https://") {
             String::new()
         } else {
-            https
+            format!("\n{https}")
         },
-    ]);
+    ]
+    .concat();
     // (keep three to go back to)
-    let mut old: Vec<(f64, String)> = Vec::new();
-    for v in py::glob(&py::pjoin(&py::pjoin(&s.share, "versions"), "*")) {
-        old.push((py::getmtime(&v).map_err(|e| os_err(e, &v))?, v));
-    }
-    old.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let keep = old.len().saturating_sub(3);
-    for (_, v) in &old[..keep] {
-        if py::realpath(v) != py::realpath(&dest) {
-            py::rmtree(v.as_ref());
-        }
-    }
+    keep_three(s, &dest)?;
     let cfg = s.config();
     Ok(lines(&[
         format!(
@@ -380,6 +598,42 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
         took,
         hooks,
     ]))
+}
+
+/// The command line of the pre-push hook amail writes, whichever program wrote it: the Python's, its interpreter on
+/// the stable path (`exec "<python>" "<…>/amail" prepush "$@"`), and this one's, the stable path alone (`exec
+/// "<…>/amail" prepush "$@"`).
+static AMAIL_S_HOOK: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r#"^exec (?:"[^"]*" )?"([^"]*/amail)" prepush "\$@"$"#).expect("a pattern")
+});
+/// The line before it in the hook amail writes: nothing is done where amail is not there.
+static AMAIL_S_GUARD: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r#"^\[ -e "([^"]*/amail)" \] \|\| exit 0$"#).expect("a pattern")
+});
+
+/// Whether a pre-push hook is the one amail wrote, and nothing else: its command, once, and beside it only what
+/// amail writes around it (the line that does nothing without amail, once at most and for the same amail as the
+/// command's; comments; empty lines). A hook that holds a line of the person's own is theirs, amail's command in it or
+/// not, and is left whole. (Fixed in 0.45.1: the Python looked for `amail prepush`, which the hook amail writes never
+/// holds, `"…/amail" prepush`, and which a hook of the person's own may; and it took any file with amail's comment in
+/// it for amail's.)
+fn amail_s_hook(text: &str) -> bool {
+    let (mut commands, mut guards): (Vec<&str>, Vec<&str>) = (vec![], vec![]);
+    for line in text.lines().map(str::trim_end) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // (the amail a line names: the pattern's one group)
+        let named = |re: &Regex| re.captures(line).and_then(|c| c.get(1)).map(|m| m.as_str());
+        if let Some(amail) = named(&AMAIL_S_GUARD) {
+            guards.push(amail);
+        } else if let Some(amail) = named(&AMAIL_S_HOOK) {
+            commands.push(amail);
+        } else {
+            return false;
+        }
+    }
+    commands.len() == 1 && guards.len() <= 1 && guards.iter().all(|g| *g == commands[0])
 }
 
 /// `c.get('lock_repos', [])`, gone through: the folders named in it. (What is not text in it is passed over.)
@@ -405,14 +659,24 @@ pub fn uninstall(s: &Setup, purge: bool, with_service: bool) -> anyhow::Result<S
         service(s, "stop");
         serve_https(&s.config(), false, &*s.served.serve, &*s.tailnet);
         relays_off(Path::new(&s.relays), &s.served).map_err(|e| os_err(e, &s.relays))?;
-    }
-    if py::exists(&s.unit) {
-        remove(&s.unit)?;
-        if with_service {
+        if py::exists(&s.unit) {
+            remove(&s.unit)?;
             service(s, "gone");
         }
+        out.push("service removed".into());
+    } else {
+        // (`--no-service`: nothing of the service is touched, its file included. Fixed in 0.45.1: the Python removed
+        // the file of a service it had not stopped, and on Linux reloaded nothing, while it said "service removed")
+        out.push("service left as it is (--no-service)".into());
+        if py::exists(&s.unit) {
+            // (what it runs goes with the rest below: said, so that a service that fails at its next start is no
+            // surprise)
+            out.push(format!(
+                "its file is still there and starts nothing now: {}",
+                s.unit
+            ));
+        }
     }
-    out.push("service removed".into());
     // (the service's log goes with it)
     if s.mac && with_service && py::exists(&s.log) {
         remove(&s.log)?;
@@ -430,9 +694,7 @@ pub fn uninstall(s: &Setup, purge: bool, with_service: bool) -> anyhow::Result<S
                 continue;
             };
             let text = String::from_utf8_lossy(&text);
-            if (text.contains("amail prepush") || text.contains("amail: refuse a push"))
-                && std::fs::remove_file(&hook).is_ok()
-            {
+            if amail_s_hook(&text) && std::fs::remove_file(&hook).is_ok() {
                 out.push(format!("removed {hook}"));
             }
         }
@@ -470,4 +732,56 @@ pub fn uninstall(s: &Setup, purge: bool, with_service: bool) -> anyhow::Result<S
         out.push("settings, caches, mail, tasks and the record of sessions removed".into());
     }
     Ok(lines(&out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two folders change places in one step, or nothing changes. (On macOS the step is always there; on Linux a file
+    /// system may lack it, and `move_in` then sets the old folder aside.)
+    #[test]
+    fn two_folders_change_places_in_one_step_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        for (d, f) in [("a", "one"), ("b", "two")] {
+            std::fs::create_dir(at(d)).unwrap();
+            std::fs::write(at(&format!("{d}/{f}")), f).unwrap();
+        }
+        let did = exchange(&at("a"), &at("b"));
+        if cfg!(target_os = "macos") {
+            assert!(did);
+        }
+        let (in_a, in_b) = if did { ("two", "one") } else { ("one", "two") };
+        assert_eq!(
+            std::fs::read_to_string(at(&format!("a/{in_a}"))).unwrap(),
+            in_a
+        );
+        assert_eq!(
+            std::fs::read_to_string(at(&format!("b/{in_b}"))).unwrap(),
+            in_b
+        );
+        // (one of the two not there: nothing changes)
+        assert!(!exchange(&at("a"), &at("none")));
+        assert!(Path::new(&at("a")).is_dir() && !Path::new(&at("none")).exists());
+    }
+
+    /// `move_in` leaves the new folder at its place and nothing beside it, whether there was one before or not.
+    #[test]
+    fn a_folder_moved_in_leaves_nothing_beside_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        for round in ["first", "second"] {
+            std::fs::create_dir(at(".v.new")).unwrap();
+            std::fs::write(at(".v.new/said"), round).unwrap();
+            move_in(&at(".v.new"), &at("v")).unwrap();
+            assert_eq!(std::fs::read_to_string(at("v/said")).unwrap(), round);
+            let mut names: Vec<_> = std::fs::read_dir(dir.path())
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            assert_eq!(names, ["v"], "{round}");
+        }
+    }
 }

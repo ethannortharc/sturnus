@@ -335,6 +335,8 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-part a.row:hover span { color: var(--dk-go-ink); }
 .dk-part .acts { margin-top: 14px; }
 .dk-brief { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+/* (what is the matter's own, then its package, then what is done with it: three blocks, each a column of its lines) */
+.dk-bown, .dk-bdo { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .dk-bh { display: flex; align-items: flex-start; gap: 8px; }
 .dk-bh h1 { flex: 1; min-width: 0; font-size: 20px; line-height: 27px; font-weight: 700; overflow-wrap: anywhere; }
 .dk-bh .dk-chip { margin-top: 4px; }
@@ -484,9 +486,22 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .ks-chip.dk-back { font-weight: 600; }
 
 @media (max-width: 1180px) {
-  .dk-m { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); }
-  .dk-brief { grid-column: 1 / -1; order: -1; flex-direction: row; flex-wrap: wrap; align-items: center; overflow: visible; }
-  .dk-brief > * { flex: 1 1 220px; }
+  /* (the matter's block is as tall as what it says, and the lists under it take the rest of the window) */
+  .dk-m { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); grid-template-rows: auto minmax(220px, 1fr); overflow-y: auto; }
+  /* (the matter's block across the page: what is its own on the left with what is done with it under that, its
+     package on the right; with no package, what is its own in a row) */
+  .dk-brief { grid-column: 1 / -1; order: -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px 28px; align-items: start; overflow: visible; min-height: auto; }   /* (never shorter than what it says: in a low window the page scrolls, the block does not lie over the lists) */
+  .dk-brief:has(> .pk-brief:not(.none)) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .dk-brief:has(> .pk-brief:not(.none)) > .dk-bown { grid-area: 1 / 1; }
+  .dk-brief:has(> .pk-brief:not(.none)) > .pk-brief { grid-area: 1 / 2 / 3 / 3; }
+  .dk-brief:has(> .pk-brief:not(.none)) > .dk-bdo { grid-area: 2 / 1; align-self: end; }
+  .dk-brief:not(:has(> .pk-brief:not(.none))) > .dk-bown { flex-direction: row; flex-wrap: wrap; align-items: center; }
+  .dk-brief:not(:has(> .pk-brief:not(.none))) > .dk-bown > * { flex: 1 1 220px; }
+}
+@media (max-width: 720px) {
+  /* (a narrow window: what is the matter's own, then its package, then what is done with it, one under the other) */
+  .dk-brief:has(> .pk-brief:not(.none)) { grid-template-columns: minmax(0, 1fr); }
+  .dk-brief:has(> .pk-brief:not(.none)) > .dk-bown, .dk-brief:has(> .pk-brief:not(.none)) > .pk-brief, .dk-brief:has(> .pk-brief:not(.none)) > .dk-bdo { grid-area: auto; }
 }
 @media (max-width: 900px) {
   .dk-desk { flex-direction: column; overflow: auto; }
@@ -656,8 +671,16 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk.ph { padding: 8px 8px max(8px, env(safe-area-inset-bottom)); gap: 8px; font-size: 14px; }
 .dk.ph .dk-bar { height: 46px; gap: 6px; padding: 0 6px; }
 .dk.ph .dk-brand b, .dk.ph .dk-bar-r .dk-ib[data-dk-find] { display: none; }
-.dk.ph .dk-tabs { flex: 1; }
-.dk.ph .dk-tabs a { flex: 1; justify-content: center; padding: 0 6px; }
+/* (on a phone the ways in are a strip that slides when they do not all fit: none of them lies under what stands
+   beside the strip, and the one that is open is brought into sight: dkDrawBar) */
+.dk.ph .dk-tabs { flex: 1; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.dk.ph .dk-tabs::-webkit-scrollbar { display: none; }
+.dk.ph .dk-tabs a { flex: 1 0 auto; justify-content: center; padding: 0 5px; }
+.dk.ph .dk-tabs .sep { margin: 0 2px; }
+.dk.ph .dk-bar-r { gap: 4px; }
+/* (what is going on, on a phone: its sign and how many; the word is in its title) */
+.dk.ph .dk-pill.live { font-size: 0; }
+.dk.ph .dk-pill.live b { font-size: 13px; }
 .dk.ph .dk-here { display: none; }
 .dk.ph .dk-bar .sp { display: none; }
 .dk.ph .dk-pill { padding: 0 9px; gap: 5px; }

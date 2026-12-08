@@ -16,8 +16,21 @@ pub fn run<I: IntoIterator<Item = S>, S: Into<String>>(argv: I) -> Ran {
     Run::new(argv).go()
 }
 
-/// When this machine started: a terminal from before then ended with the restart.
+/// When this machine started: a terminal from before then ended with the restart. Asked of the system once for the
+/// life of the process (the Python's is `functools.cache`d); an answer that could not be had (0) is asked again.
 pub fn boot_time() -> f64 {
+    static KNOWN: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
+    if let Some(t) = KNOWN.get() {
+        return *t;
+    }
+    let t = boot_time_asked();
+    if t > 0.0 {
+        let _ = KNOWN.set(t);
+    }
+    t
+}
+
+fn boot_time_asked() -> f64 {
     if cfg!(target_os = "macos") {
         let said = run(["sysctl", "-n", "kern.boottime"]).stdout;
         return said
@@ -129,9 +142,23 @@ pub fn git(cwd: &str, args: &[&str]) -> Option<String> {
 }
 
 pub fn git_within(cwd: &str, args: &[&str], timeout: f64) -> Option<String> {
+    git_with(cwd, args, timeout, &[])
+}
+
+/// `git_within`, with MORE set in git's environment over the deck's own.
+pub fn git_with(cwd: &str, args: &[&str], timeout: f64, more: &[(&str, &str)]) -> Option<String> {
     let mut argv = vec!["git".to_string(), "-C".to_string(), cwd.to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
-    let r = Run::new(argv).timeout(timeout).go();
+    let mut run = Run::new(argv).timeout(timeout);
+    if !more.is_empty() {
+        // (the deck's own environment, as far as it is text, and these over it)
+        let mut env: sturnus_base::run::Env = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+        run = run.env(env);
+    }
+    let r = run.go();
     (r.returncode == 0).then(|| py::strip(&r.stdout).to_string())
 }
 
@@ -270,6 +297,57 @@ pub fn repr_of(e: &anyhow::Error) -> String {
         return format!("{name}({n}, {})", py::repr_str(&py::strerror(n)));
     }
     format!("{name}({})", py::repr_str(&words))
+}
+
+/// A file read whole, when it is a plain file of its own of at most CAP bytes: for what any session may have left in
+/// a folder the deck looks into. Opened once, without following a link and without waiting (a pipe would hold the
+/// reader), and judged by what was opened, not by what a look at the path said a moment before; never more than CAP
+/// bytes are taken, whatever the file grows to meanwhile. None for anything else.
+pub fn read_own(path: &std::path::Path, cap: u64) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(path)
+        .ok()?;
+    let m = f.metadata().ok()?;
+    if !m.is_file() || m.len() > cap {
+        return None;
+    }
+    let mut b = Vec::new();
+    f.take(cap + 1).read_to_end(&mut b).ok()?;
+    (b.len() as u64 <= cap).then_some(b)
+}
+
+#[cfg(test)]
+mod read_own_tests {
+    use super::read_own;
+
+    #[test]
+    fn only_a_plain_file_of_its_own_within_the_cap_is_read() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        std::fs::write(p("small"), b"twelve bytes").unwrap();
+        assert_eq!(
+            read_own(&p("small"), 12).as_deref(),
+            Some(&b"twelve bytes"[..])
+        );
+        // (a byte more than may be; nothing there; a folder)
+        assert_eq!(read_own(&p("small"), 11), None);
+        assert_eq!(read_own(&p("none"), 100), None);
+        std::fs::create_dir(p("dir")).unwrap();
+        assert_eq!(read_own(&p("dir"), 100), None);
+        // (by way of another name: not opened, though what it leads to could be)
+        std::os::unix::fs::symlink(p("small"), p("link")).unwrap();
+        assert_eq!(read_own(&p("link"), 100), None);
+        // (a pipe nobody writes to: it is not waited for)
+        let fifo = std::ffi::CString::new(p("pipe").to_string_lossy().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let began = std::time::Instant::now();
+        assert_eq!(read_own(&p("pipe"), 100), None);
+        assert!(began.elapsed().as_secs() < 2);
+    }
 }
 
 #[cfg(test)]

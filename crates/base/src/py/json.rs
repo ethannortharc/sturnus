@@ -498,8 +498,9 @@ impl Scanner<'_> {
     }
 }
 
-/// `json.loads(s)`, a surrogate that stands alone read as LONE says.
-pub fn loads_as(s: &str, lone: Lone) -> Result<Value> {
+/// The first value of S and where what follows it begins (past the white space after the value): the reading
+/// `json.loads` does before it looks at what is left.
+fn first(s: &str, lone: Lone) -> Result<(Value, usize)> {
     if s.starts_with('\u{feff}') {
         return Err(json_error(
             "Unexpected UTF-8 BOM (decode using utf-8-sig)",
@@ -518,11 +519,76 @@ pub fn loads_as(s: &str, lone: Lone) -> Result<Value> {
         Err(Stop::At(i)) => return Err(json_error("Expecting value", s, i)),
         Err(Stop::Err(e)) => return Err(e),
     };
-    let end = sc.skip(end);
+    Ok((v, sc.skip(end)))
+}
+
+/// `json.loads(s)`, a surrogate that stands alone read as LONE says.
+pub fn loads_as(s: &str, lone: Lone) -> Result<Value> {
+    let (v, end) = first(s, lone)?;
     if end != s.len() {
         return Err(json_error("Extra data", s, end));
     }
     Ok(v)
+}
+
+/// The first whole value of S, what follows it let go: `json.loads(s)` wherever that reads S or refuses it before
+/// a value's end (in the same words), and where it would say "Extra data", the value before the extra
+/// (`json.JSONDecoder().raw_decode(s.lstrip())[0]`). For a model's answer, which may go on after its JSON.
+pub fn loads_first(s: &str) -> Result<Value> {
+    first(s, Lone::Replace).map(|(v, _)| v)
+}
+
+/// (the most braces `loads_answer` tries a value at)
+const ANSWER_STARTS: usize = 64;
+
+/// A model's answer, which may have braces in the words before its JSON (`Use {branch} for the label. {…}`, `Here {}
+/// is it: {…}`): the first whole object with at least one key that begins at a `{` of the text.
+///
+/// The braces are gone through from the first, at most 64 of them:
+/// - one that no key follows (after it comes no `"`: `{branch}`, `{ x`) belongs to the words, and is passed over;
+/// - an empty object (`{}`) is passed over too, and remembered: when nothing else is found, the answer is that (an
+///   answer that is just `{}` is `{}`);
+/// - **one that a key follows and that cannot be read is the answer, broken**: it is refused with its own error. No
+///   object inside it or after it is taken for the answer (a list's item, in an answer cut short, would be).
+///
+/// When nothing was read, the error is the first try's, which is what `loads_first` says of a text that begins at its
+/// first `{`. A text with no `{` is read as `loads_first` reads it. (Fixed in 0.45.1: the readers took the first
+/// whole value from the first `{`, and so refused the first example and read the second as `{}`.)
+pub fn loads_answer(s: &str) -> Result<Value> {
+    answer_tried(s).0
+}
+
+/// `loads_answer`, and how many braces it tried.
+fn answer_tried(s: &str) -> (Result<Value>, usize) {
+    let (mut kept, mut tried, mut from): (Option<Result<Value>>, usize, usize) = (None, 0, 0);
+    while tried < ANSWER_STARTS {
+        let Some(i) = s[from..].find('{').map(|j| from + j) else {
+            break;
+        };
+        tried += 1;
+        match first(&s[i..], Lone::Replace) {
+            Ok((Value::Object(o), _)) if !o.is_empty() => return (Ok(Value::Object(o)), tried),
+            Ok((v, end)) => {
+                if !matches!(kept, Some(Ok(_))) {
+                    kept = Some(Ok(v));
+                }
+                from = i + end.max(1);
+            }
+            Err(e) => {
+                let key_follows = s[i + 1..]
+                    .trim_start_matches([' ', '\t', '\n', '\r'])
+                    .starts_with('"');
+                if key_follows {
+                    return (Err(e), tried);
+                }
+                if kept.is_none() {
+                    kept = Some(Err(e));
+                }
+                from = i + 1;
+            }
+        }
+    }
+    (kept.unwrap_or_else(|| loads_first(s)), tried)
 }
 
 /// `json.loads(s)`: Python's reading of JSON and its words when it cannot (a surrogate that stands alone read as
@@ -544,9 +610,114 @@ pub fn loads_bytes(b: &[u8]) -> Result<Value> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ASCII, COMPACT_ASCII, INDENT2, TEXT};
+    use super::{ASCII, COMPACT_ASCII, INDENT2, TEXT, answer_tried};
     use crate::py::*;
     use serde_json::json;
+
+    #[test]
+    fn the_first_whole_value_is_read_and_what_follows_it_let_go() {
+        // (what `loads` reads, the same)
+        for t in ["{\"a\": 1}", " [1, 2] \n", "3", "\"x\""] {
+            assert_eq!(loads_first(t).unwrap(), loads(t).unwrap(), "{t}");
+        }
+        // (what `loads` refuses for what follows a value: the value)
+        for (t, v) in [
+            ("{\"a\": 1} and then {\"b\": 2}", json!({"a": 1})),
+            (
+                "{\"a\": {\"b\": \"}\"}}\n（格式：{a}）",
+                json!({"a": {"b": "}"}}),
+            ),
+            ("1 2", json!(1)),
+        ] {
+            assert!(
+                loads(t).unwrap_err().to_string().contains("Extra data"),
+                "{t}"
+            );
+            assert_eq!(loads_first(t).unwrap(), v, "{t}");
+        }
+        // (what is refused before a value's end: in `loads`'s words)
+        for t in ["", "{an example} {\"a\": 1}", "{\"a\": ", "\u{feff}{}"] {
+            assert_eq!(
+                loads_first(t).unwrap_err().to_string(),
+                loads(t).unwrap_err().to_string(),
+                "{t}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_model_s_answer_is_the_first_object_with_a_key_at_one_of_its_braces() {
+        // (braces in the words before the JSON: `loads_first` refused the first, and read the second as `{}`)
+        for (t, v) in [
+            (
+                "{branch} for the label. {\"verdict\": \"send\"}",
+                json!({"verdict": "send"}),
+            ),
+            ("{} is it: {\"title\": \"x\"}", json!({"title": "x"})),
+            ("{\"a\": {\"b\": 1}} {\"c\": 2}", json!({"a": {"b": 1}})),
+            ("{\"a\": 1} and then {\"b\": 2}", json!({"a": 1})),
+        ] {
+            assert_eq!(loads_answer(t).unwrap(), v, "{t}");
+        }
+        // (none with a key: the first whole value that was read; an answer that is just `{}` is `{}`)
+        for t in ["{}", "{} and {}", "{x} {} {", "{ }"] {
+            assert_eq!(loads_answer(t).unwrap(), json!({}), "{t}");
+        }
+        // (none read: the first try's error, what `loads_first` says of a text that begins at its first brace)
+        for t in ["{an example} {word}", "{", "{\"a\": 1", "{ x } and { y"] {
+            assert_eq!(
+                loads_answer(t).unwrap_err().to_string(),
+                loads_first(t).unwrap_err().to_string(),
+                "{t}"
+            );
+        }
+    }
+
+    /// What begins as an object (a key's quote after its brace) and cannot be read is the answer, broken: it is
+    /// refused with its own error, and no object inside it or after it is taken for the answer.
+    #[test]
+    fn a_broken_answer_is_refused_and_nothing_inside_it_is_taken_for_it() {
+        for (t, broken) in [
+            // (cut short, with whole objects inside)
+            ("{\"merge\": [{\"keep\": \"t-1\"}, {\"keep\": ", 0),
+            // (a word that is no JSON after whole objects inside)
+            ("{\"title\": \"x\", \"items\": [{\"k\": 1}], oops}", 0),
+            // (a quote not escaped in a text, and a whole object after it)
+            (
+                "{\"title\": \"he said \"hi\"\", \"parts\": [{\"a\": 1}]}",
+                0,
+            ),
+            ("{ \"a\": } and {\"b\": 1}", 0),
+            // (words with braces before it: skipped, and the broken answer's error is its own)
+            ("{an example} {\"a\": ", 13),
+            ("{} is it: {\"title\": \"x", 10),
+            ("{x} {} {\"a\": [{\"b\": 1}], }", 7),
+        ] {
+            assert_eq!(
+                loads_answer(t).unwrap_err().to_string(),
+                loads_first(&t[broken..]).unwrap_err().to_string(),
+                "{t}"
+            );
+        }
+        // (a brace among the words is passed over only when no key begins after it)
+        assert_eq!(loads_answer("{ x } {\"b\": 1}").unwrap(), json!({"b": 1}));
+    }
+
+    #[test]
+    fn a_model_s_answer_is_looked_for_at_64_braces_at_most() {
+        let braces = "{".repeat(100_000);
+        let (got, tried) = answer_tried(&braces);
+        assert_eq!(tried, 64);
+        assert_eq!(
+            got.unwrap_err().to_string(),
+            loads_first(&braces).unwrap_err().to_string()
+        );
+        // (the 64th brace is tried, the 65th is not)
+        let at = |n: usize| format!("{}{{\"a\": 1}}", "{x".repeat(n - 1));
+        assert_eq!(loads_answer(&at(64)).unwrap(), json!({"a": 1}));
+        assert!(loads_answer(&at(65)).is_err());
+        assert_eq!(answer_tried(&at(65)).1, 64);
+    }
 
     /// `f'{type(e).__name__}: {e}'` of what was raised (`sturnus_store::py::shown` names SQLite's errors too).
     fn shown(e: &anyhow::Error) -> String {

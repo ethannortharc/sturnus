@@ -23,7 +23,9 @@ use regex::Regex;
 use serde_json::{Value, json};
 use sturnus_base::{Lang, now, py, with_lang};
 use sturnus_deck::api::{self, Obj, Sessions};
-use sturnus_deck::mind::{self, Minder, SHOWS_A_LOOK, WAKE_MAX, WAKE_REST, With};
+use sturnus_deck::mind::{
+    self, Minder, PACK_FILE_BYTES, PACKS_A_LOOK, SHOWS_A_LOOK, WAKE_MAX, WAKE_REST, With,
+};
 use sturnus_deck::web::Reply;
 
 // ---------- the world of a test ----------
@@ -477,10 +479,62 @@ impl mind::World for Rec {
     }
 }
 
+/// The package part as the look sees it: what is handed in is kept, and answered with a line on it; a document
+/// titled "boom" fails.
+#[derive(Default)]
+struct Packer {
+    handed: Mutex<Vec<Obj>>,
+}
+
+impl Packer {
+    fn titles(&self) -> Vec<Value> {
+        self.handed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r["doc"]["about"]["title"].clone())
+            .collect()
+    }
+}
+
+impl api::Packs for Packer {
+    fn hand_in(&self, r: &Obj) -> anyhow::Result<String> {
+        self.handed.lock().unwrap().push(r.clone());
+        let title = py::py_str(&r["doc"]["about"]["title"]);
+        if title == "boom" {
+            return Err(py::raise("KeyError", "'boom'"));
+        }
+        Ok(format!("the package of {title} was updated"))
+    }
+}
+
+/// The part of a matter's pages and files as the look sees it: how many times it was asked to take in what sessions
+/// handed in, with which sessions, and what it says it could not keep (each time).
+#[derive(Default)]
+struct Filer {
+    asked: Mutex<Vec<Vec<String>>>,
+    why: Mutex<Vec<(String, String)>>,
+}
+
+impl api::Files for Filer {
+    fn file_act(&self, _b: &Obj) -> anyhow::Result<api::Done> {
+        unreachable!("mind sends no action of a matter's files")
+    }
+    fn handed(&self, ss: &Obj) -> Vec<(String, String)> {
+        self.asked
+            .lock()
+            .unwrap()
+            .push(ss.keys().cloned().collect());
+        self.why.lock().unwrap().clone()
+    }
+}
+
 // ---------- the part, made for a test ----------
 
 struct Made {
     mind: Arc<Minder>,
+    packer: Arc<Packer>,
+    filer: Arc<Filer>,
     rows: Arc<Rows>,
     reports: Arc<Reported>,
     typer: Arc<Typer>,
@@ -496,6 +550,8 @@ fn made_since(rows: Vec<Obj>, started: f64) -> Made {
         can_type: AtomicBool::new(true),
     });
     let (desk, model) = (Arc::new(Desk::default()), Arc::new(Answers::default()));
+    let packer = Arc::new(Packer::default());
+    let filer = Arc::new(Filer::default());
     let rec = Arc::new(Rec {
         queued: Mutex::default(),
         viewed: Mutex::default(),
@@ -507,6 +563,8 @@ fn made_since(rows: Vec<Obj>, started: f64) -> Made {
         summaries: Arc::new(Summed(reports.clone())),
         kept: typer.clone(),
         matters: desk.clone(),
+        packs: packer.clone(),
+        files: filer.clone(),
         model: model.clone(),
         world: rec.clone(),
         started,
@@ -514,6 +572,8 @@ fn made_since(rows: Vec<Obj>, started: f64) -> Made {
     rows_.set(rows);
     Made {
         mind,
+        packer,
+        filer,
         rows: rows_,
         reports,
         typer,
@@ -578,6 +638,204 @@ fn mails(name: &str, bx: &str) -> Vec<(String, String, String)> {
             (s("from"), s("text"), s("kind"))
         })
         .collect()
+}
+
+// ---------- a package handed in (`amail pack FILE`): not in the Python ----------
+
+#[test]
+fn a_package_a_session_hands_in_is_given_to_the_package_part_and_the_session_told() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-idle")]);
+    let home = sturnus_mail::home().join("packs");
+    // (nothing handed in yet: the look makes no folder for it)
+    m.mind.mind().unwrap();
+    assert!(!home.exists());
+    std::fs::create_dir_all(&home).unwrap();
+    let put = |name: &str, data: &[u8]| std::fs::write(home.join(name), data).unwrap();
+    let ok = |from: &str, title: &str| {
+        json!({"from": from, "for": "/made/up", "cwd": "/made/up", "doc": {"about": {"title": title}}})
+            .to_string()
+            .into_bytes()
+    };
+    put("01.json", &ok("wk-idle", "one"));
+    put(
+        "02.json",
+        &[b"[".repeat(100000), b"]".repeat(100000)].concat(),
+    ); // (nested without end)
+    for (i, junk) in [
+        &b"[1, 2]"[..],
+        b"\"text\"",
+        b"7",
+        b"null",
+        b"not json",
+        b"\xff\xfe\x00",
+        b"",
+    ]
+    .iter()
+    .enumerate()
+    {
+        put(&format!("03-{i}.json"), junk);
+    }
+    // (more than a package is: not read)
+    put(
+        "04.json",
+        &ok("wk-idle", &"a".repeat(PACK_FILE_BYTES as usize)),
+    );
+    std::fs::create_dir(home.join("05.json")).unwrap(); // (not a file)
+    std::fs::write(home.join("elsewhere.txt"), ok("wk-idle", "linked")).unwrap();
+    std::os::unix::fs::symlink(home.join("elsewhere.txt"), home.join("06.json")).unwrap(); // (by way of another name)
+    put("07.json", &ok("wk-idle", "boom")); // (one the package part fails on)
+    // (from names that are no session: taken in, and nobody written to: a mailbox is a folder by that name)
+    put("08.json", &ok("../../../out", "two"));
+    put("09.json", &ok("user", "three"));
+    put("10.json", &ok("gone-session", "four"));
+    m.mind.mind().unwrap();
+    let listed = || {
+        let mut l: Vec<String> = std::fs::read_dir(&home)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        l.sort();
+        l
+    };
+    assert_eq!(
+        (m.packer.titles(), listed(), m.rows.notes()),
+        (
+            vec![
+                json!("one"),
+                json!("boom"),
+                json!("two"),
+                json!("three"),
+                json!("four")
+            ],
+            vec!["05.json".to_string(), "elsewhere.txt".into()],
+            vec!["一条会话交来的项目档案没有存成：KeyError('boom')".to_string()]
+        )
+    );
+    // (the session that handed one in is told what came of it, by the deck's own name)
+    assert_eq!(
+        mails("wk-idle", "new"),
+        [(
+            "sturnus".into(),
+            "the package of one was updated".into(),
+            "fyi".into()
+        )]
+    );
+    // (the mailboxes there are; `*` is the folder the look's own search for mail leaves, as the Python's does)
+    let boxes = || {
+        let mut l: Vec<String> = std::fs::read_dir(sturnus_mail::home().join("mail"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n != "*")
+            .collect();
+        l.sort();
+        l
+    };
+    assert_eq!(boxes(), ["wk-idle"]);
+    assert!(!w.dir.join("out").exists() && !sturnus_mail::home().join("out").exists());
+    // (the next look: nothing of them again, and nothing in its way)
+    m.mind.mind().unwrap();
+    assert_eq!((m.packer.titles().len(), m.rows.notes().len()), (5, 1));
+    assert_eq!(
+        (boxes(), mails("wk-idle", "new").len()),
+        (vec!["wk-idle".to_string()], 1)
+    );
+    // (a great many at once: so many at a look, the rest at the next)
+    m.packer.handed.lock().unwrap().clear();
+    for i in 0..PACKS_A_LOOK + 5 {
+        put(&format!("m{i:02}.json"), &ok("gone-session", "many"));
+    }
+    m.mind.mind().unwrap();
+    assert_eq!((m.packer.titles().len(), listed().len()), (PACKS_A_LOOK, 7));
+    m.mind.mind().unwrap();
+    assert_eq!(
+        (m.packer.titles().len(), listed().len()),
+        (PACKS_A_LOOK + 5, 2)
+    );
+}
+
+// ---------- a file handed in (`amail file PATH`): not in the Python ----------
+
+#[test]
+fn the_files_sessions_hand_in_are_given_to_their_part_at_each_look_and_what_was_not_kept_is_noted()
+{
+    let _w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-idle"), with_state("wk-busy", "working")]);
+    // (at each look, with the sessions by name: whose last words name a matter)
+    m.mind.mind().unwrap();
+    assert_eq!(
+        m.filer.asked.lock().unwrap().clone(),
+        [vec!["wk-idle".to_string(), "wk-busy".into()]]
+    );
+    assert!(m.rows.notes().is_empty());
+    // (what it could not keep: noted, in the page's words, as a page that could not be shown is)
+    *m.filer.why.lock().unwrap() = vec![(
+        "会话 wk-idle 交来的文件「x.md」没有存成：不知道它属于哪件事".into(),
+        "A file wk-idle handed in (x.md) was not kept: no matter was found for it".into(),
+    )];
+    m.mind.mind().unwrap();
+    assert_eq!(
+        m.rows.notes(),
+        ["会话 wk-idle 交来的文件「x.md」没有存成：不知道它属于哪件事"]
+    );
+    assert_eq!(m.filer.asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_folder_of_the_mail_home_that_is_a_link_to_elsewhere_is_not_looked_into() {
+    // (what the look finds in `shows`, `packs` and `route` it reads and removes: led by a link to another folder, it
+    // would have read and removed that folder's `*.json` files. The mail home is any session's to write in)
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-idle")]);
+    let home = sturnus_mail::home();
+    std::fs::create_dir_all(&home).unwrap();
+    let theirs = w.dir.join("theirs");
+    std::fs::create_dir_all(&theirs).unwrap();
+    let files = [
+        (
+            "show.json",
+            json!({"from": "wk-idle", "url": "http://127.0.0.1:1/"}),
+        ),
+        (
+            "pack.json",
+            json!({"from": "wk-idle", "cwd": "/made/up", "doc": {"about": {"title": "one"}}}),
+        ),
+        ("note.json", json!({"from": "x", "text": "to all"})),
+        ("settings.json", json!({"theirs": true})),
+    ];
+    for (name, v) in &files {
+        std::fs::write(theirs.join(name), v.to_string()).unwrap();
+    }
+    for spool in ["shows", "packs", "route"] {
+        let _ = std::fs::remove_dir_all(home.join(spool));
+        std::os::unix::fs::symlink(&theirs, home.join(spool)).unwrap();
+    }
+    m.mind.mind().unwrap();
+    m.mind.mind().unwrap();
+    let mut left: Vec<String> = std::fs::read_dir(&theirs)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["note.json", "pack.json", "settings.json", "show.json"]
+    );
+    assert_eq!(
+        (
+            m.desk.urls(),
+            m.packer.titles(),
+            mails("wk-idle", "new"),
+            m.rows.notes()
+        ),
+        (vec![], vec![], vec![], Vec::<String>::new())
+    );
 }
 
 // ---------- the Python's tests (class Waking) ----------
@@ -1144,22 +1402,26 @@ fn a_note_to_all_goes_to_the_sessions_a_model_picks_or_to_everyone() {
             ]
         )
     );
-    // (in doubt: everyone, as before)
+    // (in doubt: everyone, as before. An answer that does not say whom to is in doubt too. Fixed in 0.45.1, found by
+    // the second look at the fix round: the Python took what is missing for nobody, and nobody got the note)
     let everyone = ["wk-idle", "wk-view", "wk-cx"];
     for answer in [
         None,
         Some("no JSON here"),
         Some(r#"{"to": 5}"#),
         Some(r#"{"to": [["x"]]}"#),
+        Some(r#"{"reason": "cannot tell"}"#),
     ] {
         *m.model.answer.lock().unwrap() = answer.map(String::from);
         assert_eq!(route(r.clone()), everyone, "{answer:?}");
     }
-    // (a name given as text is its letters; a dict, its keys; nothing at all: nobody)
+    // (a name given as text is that name; a dict, its keys; nobody named: nobody. Fixed in 0.45.1: the Python took a
+    // text for its letters and sent the note to nobody)
     for (answer, to) in [
-        (r#"{"to": "wk-view"}"#, vec![]),
+        (r#"{"to": "wk-view"}"#, vec!["wk-view"]),
         (r#"{"to": {"wk-cx": 1}}"#, vec!["wk-cx"]),
         (r#"{"to": []}"#, vec![]),
+        (r#"{"to": null, "reason": "for none of them"}"#, vec![]),
     ] {
         *m.model.answer.lock().unwrap() = Some(answer.into());
         assert_eq!(route(r.clone()), to, "{answer}");
@@ -1412,20 +1674,543 @@ fn the_group_a_project_s_new_session_goes_to() {
 fn a_look_that_fails_says_so_on_the_page_and_the_next_goes_on() {
     let w = world();
     let m = made(vec![idle("wk-idle")]);
-    let f = sturnus_mail::path(&["watches", "w7.json"]).unwrap();
-    sturnus_mail::put(&f, &json!([1, 2]), None).unwrap();
+    // (a file where the watches' folder should be: the mailbox cannot be read. A watch that is no dict made a look
+    // fail before 0.45.1; it is passed over now: a_file_in_the_mailbox_that_is_not_as_amail_writes_it_is_passed_over…)
+    let f = sturnus_mail::home().join("watches");
+    std::fs::write(&f, "").unwrap();
     assert_eq!(m.mind.mind_step(), 4.0);
     assert_eq!(
         m.rows.notes.lock().unwrap().clone(),
         [(
-            "amail 跟进出错：TypeError('list indices must be integers or slices, not str')"
-                .to_string(),
+            "amail 跟进出错：FileExistsError(17, 'File exists')".to_string(),
             false
         )]
     );
     std::fs::remove_file(&f).unwrap();
     m.mind.mind_step();
     assert_eq!(m.rows.notes().len(), 1);
+    w.nothing_ran();
+}
+
+// ---------- faults kept from the Python, put right in 0.45.1 ----------
+
+/// The sessions by name, as the look gives them to `route` (`ss`).
+fn by_name(rows: &[Obj]) -> Obj {
+    let mut ss = Obj::new();
+    for s in rows {
+        ss.insert(py::py_str(&s["name"]), Value::Object(s.clone()));
+    }
+    ss
+}
+
+/// A watch kept by `lead`, written as amail writes one.
+fn watch_file(id: &str, v: Value) {
+    sturnus_mail::put(
+        &sturnus_mail::path(&["watches", &format!("{id}.json")]).unwrap(),
+        &v,
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_model_s_answer_followed_by_more_words_holding_a_brace_is_read() {
+    // (the Python's greedy `\{.*\}` took good JSON and the words after it for one text, and refused it with "Extra
+    // data": a watch's "is it met" was never told, and a note to all went to everyone)
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let m = made(vec![row(
+        "wk-view",
+        "idle",
+        "claude",
+        pane(),
+        json!({"title": "Tests", "summary": "all green", "summary_at": t0 - 500.0}),
+    )]);
+    watch_file(
+        "w5",
+        json!({"id": "w5", "by": "lead", "on": "wk-view", "until": "the tests pass", "about": null, "at": t0 - 50.0}),
+    );
+    *m.model.answer.lock().unwrap() =
+        Some(r#"{"met": true, "why": "CI is green"} (as asked: {met, why})"#.into());
+    m.mind.mind().unwrap();
+    assert_eq!(
+        mails("lead", "new"),
+        [(
+            "sturnus".into(),
+            "wk-view: the tests pass — yes: CI is green".into(),
+            "question".into()
+        )]
+    );
+    let rows = vec![idle("a"), idle("b"), idle("c"), idle("d")];
+    m.rows.set(rows.clone());
+    *m.model.answer.lock().unwrap() = Some(r#"{"to": ["c"]} — picked from {to}"#.into());
+    assert_eq!(
+        m.mind
+            .route(&json!({"from": "a", "text": "x"}), &by_name(&rows))
+            .unwrap(),
+        ["c"]
+    );
+    w.nothing_ran();
+}
+
+#[test]
+fn a_note_to_all_named_by_one_text_goes_to_that_one_and_one_naming_nobody_here_to_everyone() {
+    // (the Python took a text in `to` for its letters, and nobody got the note; and a note the model gave only to
+    // names that are no live session reached nobody, where "in doubt, everyone" was meant. A model that names nobody
+    // (`to` given, and empty) has answered: the note concerns none of them, and none gets it, as before)
+    let w = world();
+    let _in_use = InUse::new();
+    let rows = vec![
+        idle("wk-lead"),
+        idle("wk-view"),
+        idle("wk-idle"),
+        idle("wk-far"),
+    ];
+    let m = made(rows.clone());
+    let everyone = ["wk-view", "wk-idle", "wk-far"];
+    for (answer, to) in [
+        (r#"{"to": "wk-idle"}"#, vec!["wk-idle"]),
+        (r#"{"to": ["wk-idle", "nobody"]}"#, vec!["wk-idle"]),
+        (r#"{"to": "nobody"}"#, everyone.to_vec()),
+        (r#"{"to": ["nobody", "wk-lead"]}"#, everyone.to_vec()),
+        (r#"{"to": 5}"#, everyone.to_vec()),
+        (r#"{"to": [5]}"#, everyone.to_vec()),
+        (r#"{"to": []}"#, vec![]),
+        (r#"{"to": ""}"#, vec![]),
+        (r#"{"to": null}"#, vec![]),
+        // (an answer that does not say whom to has not answered: in doubt. Found by the second look at the fix round)
+        (r#"{"who": ["wk-idle"]}"#, everyone.to_vec()),
+    ] {
+        *m.model.answer.lock().unwrap() = Some(answer.into());
+        assert_eq!(
+            m.mind
+                .route(&json!({"from": "wk-lead", "text": "x"}), &by_name(&rows))
+                .unwrap(),
+            to,
+            "{answer}"
+        );
+    }
+    w.nothing_ran();
+}
+
+#[test]
+fn a_post_on_a_quiet_channel_wakes_whom_it_calls_once_however_long_it_stays_unread() {
+    // (the Python forgot a post an hour after it was written, while the channel's look back, which moves on only with
+    // new posts, still returned it: who had still not read it was woken again, an hour later and every hour after)
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made_since(vec![idle("wk-view"), idle("wk-idle")], now() - 100.0);
+    let key = "p-aaaaaaaaaaa2";
+    sturnus_mail::chan_ensure(&obj(
+        json!({"key": key, "name": "room", "path": w.p("home/room"), "kind": "project"}),
+    ))
+    .unwrap();
+    for n in ["wk-view", "wk-idle"] {
+        sturnus_mail::join(n, key, None, false).unwrap();
+    }
+    sturnus_mail::post("wk-idle", key, "over to @wk-view", None, None).unwrap();
+    m.mind.mind().unwrap();
+    assert_eq!(m.typer.names(), ["wk-view"], "called: woken");
+    for _ in 0..3 {
+        // (an hour on, and still unread: the post is the same, nobody is woken for it again)
+        m.mind.age(3601.0);
+        m.mind.mind().unwrap();
+        m.mind.mind().unwrap();
+    }
+    assert_eq!(m.typer.names(), ["wk-view"], "not woken twice for one post");
+    assert!(
+        !sturnus_mail::news("wk-view", false, false, None)
+            .unwrap()
+            .is_empty()
+    );
+    // (a new post calls it again)
+    sturnus_mail::post("wk-idle", key, "@wk-view, are you there?", None, None).unwrap();
+    m.mind.mind().unwrap();
+    assert_eq!(m.typer.names(), ["wk-view", "wk-view"]);
+    w.nothing_ran();
+}
+
+#[test]
+fn what_the_waking_remembers_of_a_channel_that_is_gone_is_let_go_at_the_prune() {
+    // (a post looked at was remembered while its time was within the look back of how far its channel was read, and
+    // how far a channel was read was never let go: for a channel no longer there, both were kept for good)
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made_since(vec![idle("wk-view"), idle("wk-idle")], now() - 100.0);
+    let keys = ["p-aaaaaaaaaaa3", "p-aaaaaaaaaaa4"];
+    for (i, key) in keys.iter().enumerate() {
+        sturnus_mail::chan_ensure(&obj(
+            json!({"key": key, "name": format!("room{i}"), "path": w.p(&format!("home/room{i}")), "kind": "project"}),
+        ))
+        .unwrap();
+        for n in ["wk-view", "wk-idle"] {
+            sturnus_mail::join(n, key, None, false).unwrap();
+        }
+        sturnus_mail::post("wk-idle", key, "over to @wk-view", None, None).unwrap();
+    }
+    m.mind.mind().unwrap();
+    assert_eq!(
+        m.mind.channels_kept(),
+        (2, 2),
+        "two channels read, a post on each"
+    );
+    // (one channel is taken away; at the next prune, ten minutes on, what was kept of it is let go)
+    std::fs::remove_dir_all(sturnus_mail::home().join("channels").join(keys[0])).unwrap();
+    m.mind.mind().unwrap();
+    assert_eq!(m.mind.channels_kept(), (2, 2), "not before the prune");
+    m.mind.age(601.0);
+    m.mind.mind().unwrap();
+    assert_eq!(
+        m.mind.channels_kept(),
+        (1, 1),
+        "only the channel amail still lists"
+    );
+    w.nothing_ran();
+}
+
+/// A mail in the read mail of `lead`, named after the moment NAMED, holding V.
+fn lead_mail(named: f64, id: &str, v: Value) -> PathBuf {
+    let f = sturnus_mail::path(&["mail", "lead", "cur", &format!("{named:.6}-{id}.json")]).unwrap();
+    sturnus_mail::put(&f, &v, None).unwrap();
+    f
+}
+
+#[test]
+fn a_watch_waiting_for_an_answer_reads_only_the_mail_its_keeper_got_since_its_last_look() {
+    // (the Python read every mail the keeper ever got, the read ones too, at every look while it waited. A watch now
+    // reads a mail once: one read and found no answer is not read again, and one named before the watch began, less
+    // amail's look back, is never read. No clock of the deck's: a reply moved in late under an older name is read)
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let m = made(vec![with_state("wk-busy", "working")]);
+    watch_file(
+        "w1",
+        json!({"id": "w1", "by": "lead", "on": "wk-busy", "until": null, "about": "which branch?", "at": t0 - 50.0}),
+    );
+    let watched = |id: &str| {
+        sturnus_mail::path(&["watches", &format!("{id}.json")])
+            .unwrap()
+            .exists()
+    };
+    // (the keeper's mail: one from another, since the watch began; one named before it began and further back than
+    // amail's look back, which says it is the answer: a name and an `at` that disagree, a file changed by hand)
+    let other = lead_mail(
+        t0 - 40.0,
+        "aaaaaaaaaaaa",
+        json!({"id": "aaaaaaaaaaaa", "from": "wk-other", "to": "lead", "text": "hi", "at": t0 - 40.0, "all": false, "kind": "fyi"}),
+    );
+    lead_mail(
+        t0 - 61.0,
+        "bbbbbbbbbbbb",
+        json!({"id": "bbbbbbbbbbbb", "from": "wk-busy", "to": "lead", "text": "main", "at": t0 - 20.0, "all": false, "kind": "fyi"}),
+    );
+    m.mind.mind().unwrap();
+    assert!(watched("w1"), "no answer yet");
+    // (the one read and found no answer is not read again: were it, it would be the answer now)
+    sturnus_mail::put(
+        &other,
+        &json!({"id": "aaaaaaaaaaaa", "from": "wk-busy", "to": "lead", "text": "main", "at": t0 - 40.0, "all": false, "kind": "fyi"}),
+        None,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    assert!(watched("w1"), "what was read is not read again");
+    // (a mail gone is forgotten: one that comes under its name again is read)
+    let back = std::fs::read(&other).unwrap();
+    std::fs::remove_file(&other).unwrap();
+    m.mind.mind().unwrap();
+    std::fs::write(&other, &back).unwrap();
+    m.mind.mind().unwrap();
+    assert!(!watched("w1"), "it answered: nothing more to say");
+    std::fs::remove_file(&other).unwrap();
+    // (a reply its writer named before the last look and moved in after it: read, as its name is after the watch began)
+    watch_file(
+        "w2",
+        json!({"id": "w2", "by": "lead", "on": "wk-busy", "until": null, "about": "which branch?", "at": t0 - 50.0}),
+    );
+    m.mind.mind().unwrap();
+    assert!(watched("w2"), "no answer yet");
+    lead_mail(
+        t0 - 30.0,
+        "cccccccccccc",
+        json!({"id": "cccccccccccc", "from": "wk-busy", "to": "lead", "text": "dev", "at": t0 - 30.0, "all": false, "kind": "fyi"}),
+    );
+    m.mind.mind().unwrap();
+    assert!(!watched("w2"), "it answered");
+    // (what comes since is read)
+    watch_file(
+        "w3",
+        json!({"id": "w3", "by": "lead", "on": "wk-busy", "until": null, "about": "and now?", "at": now()}),
+    );
+    m.mind.mind().unwrap();
+    assert!(watched("w3"), "the mail of before is no answer to it");
+    sturnus_mail::send("wk-busy", "lead", "on dev", None, false).unwrap();
+    m.mind.mind().unwrap();
+    assert!(!watched("w3"), "it answered");
+    w.nothing_ran();
+}
+
+#[test]
+fn a_look_that_fails_while_a_watch_reads_its_keeper_s_mail_loses_no_answer() {
+    // (the watch's last look was set before its keeper's mail was read: a look that failed after it still moved it on,
+    // and an answer named before it was never read)
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let m = made(vec![with_state("wk-busy", "working")]);
+    watch_file(
+        "w1",
+        json!({"id": "w1", "by": "lead", "on": "wk-busy", "until": null, "about": "which branch?", "at": t0 - 50.0}),
+    );
+    let watched = || {
+        sturnus_mail::path(&["watches", "w1.json"])
+            .unwrap()
+            .exists()
+    };
+    // (the answer in the keeper's unread mail; a file where its read mail's folder should be: the look fails)
+    sturnus_mail::put(
+        &sturnus_mail::path(&["mail", "lead", "new", &format!("{:.6}-aaaaaaaaaaaa.json", t0 - 30.0)]).unwrap(),
+        &json!({"id": "aaaaaaaaaaaa", "from": "wk-busy", "to": "lead", "text": "main", "at": t0 - 30.0, "all": false, "kind": "fyi"}),
+        None,
+    )
+    .unwrap();
+    let cur = sturnus_mail::home().join("mail").join("lead").join("cur");
+    std::fs::write(&cur, "").unwrap();
+    assert!(m.mind.mind().is_err(), "the look fails");
+    assert!(watched());
+    std::fs::remove_file(&cur).unwrap();
+    m.mind.mind().unwrap();
+    assert!(!watched(), "the answer is read at the next look");
+    w.nothing_ran();
+}
+
+/// What the look says of a file in the mailbox it passes over.
+fn passed_over(f: &Path) -> String {
+    format!(
+        "amail 跟进跳过了一个不是 amail 写的样子的文件（别的照做）：{}",
+        f.display()
+    )
+}
+
+#[test]
+fn a_file_in_the_mailbox_that_is_not_as_amail_writes_it_is_passed_over_and_said_once() {
+    // (the Python failed the whole look at such a file — a watch, a mail, a lock — at every look while it was there:
+    // nothing after it was done, no waking for mail, no page shown, no lock let go told)
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let m = made(vec![idle("wk-idle"), with_state("wk-busy", "working")]);
+    let at = |p: &[&str]| sturnus_mail::path(p).unwrap();
+    let notes = || {
+        let mut n = m.rows.notes();
+        n.sort();
+        n
+    };
+    let sorted = |fs: &[PathBuf]| {
+        let mut n: Vec<String> = fs.iter().map(|f| passed_over(f)).collect();
+        n.sort();
+        n
+    };
+    // (watches: no dict; no `on`, no `by`, no `at`; an `at` that is no number; one waited on until something holds
+    // with no id. And one as amail writes it, after them: done)
+    let odd = [
+        ("w0", json!([1, 2])),
+        (
+            "w1",
+            json!({"id": "w1", "by": "lead", "until": null, "about": null, "at": t0}),
+        ),
+        (
+            "w2",
+            json!({"id": "w2", "on": "wk-idle", "until": null, "about": null, "at": t0}),
+        ),
+        (
+            "w3",
+            json!({"id": "w3", "by": "lead", "on": "wk-idle", "until": null, "about": null}),
+        ),
+        (
+            "w4",
+            json!({"id": "w4", "by": "lead", "on": "wk-idle", "until": null, "about": null, "at": "noon"}),
+        ),
+        (
+            "w5",
+            json!({"by": "lead", "on": "wk-idle", "until": "it holds", "about": null, "at": t0}),
+        ),
+    ];
+    for (id, v) in &odd {
+        watch_file(id, v.clone());
+    }
+    watch_file(
+        "w9",
+        json!({"id": "w9", "by": "lead", "on": "wk-gone", "until": null, "about": null, "at": t0 - 4000.0}),
+    );
+    m.mind.mind().unwrap();
+    let mut said: Vec<PathBuf> = odd
+        .iter()
+        .map(|(id, _)| at(&["watches", &format!("{id}.json")]))
+        .collect();
+    assert_eq!(notes(), sorted(&said));
+    assert_eq!(
+        mails("lead", "new"),
+        [(
+            "sturnus".into(),
+            "wk-gone is nowhere to be seen; stopped watching it".into(),
+            "question".into()
+        )]
+    );
+    m.mind.mind().unwrap();
+    assert_eq!(notes(), sorted(&said), "said once");
+    // (a mail that is no dict in a reader's unread mail; the mail to act on of another still wakes it)
+    let mail = at(&[
+        "mail",
+        "wk-busy",
+        "new",
+        &format!("{:.6}-bbbbbbbbbbbb.json", t0),
+    ]);
+    sturnus_mail::put(&mail, &json!(["no", "mail"]), None).unwrap();
+    sturnus_mail::send(
+        "lead",
+        "wk-idle",
+        "please take the release over",
+        Some("wake"),
+        false,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    said.push(mail);
+    assert_eq!(m.typer.names(), ["wk-idle"]);
+    // (a watch waiting for an answer, its keeper's mail holding one that is no dict and one from the session watched
+    // with no time)
+    watch_file(
+        "w6",
+        json!({"id": "w6", "by": "lead", "on": "wk-busy", "until": null, "about": "which branch?", "at": t0 - 50.0}),
+    );
+    let (no_dict, no_time) = (
+        at(&[
+            "mail",
+            "lead",
+            "cur",
+            &format!("{:.6}-cccccccccccc.json", t0),
+        ]),
+        at(&[
+            "mail",
+            "lead",
+            "cur",
+            &format!("{:.6}-dddddddddddd.json", t0),
+        ]),
+    );
+    sturnus_mail::put(&no_dict, &json!([1]), None).unwrap();
+    sturnus_mail::put(
+        &no_time,
+        &json!({"id": "dddddddddddd", "from": "wk-busy", "to": "lead", "text": "main", "kind": "fyi"}),
+        None,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    said.extend([no_dict, no_time]);
+    assert!(at(&["watches", "w6.json"]).exists(), "no answer: it waits");
+    // (a lock file that is no dict, one with waiters and no branch; a lock let go beside them is told)
+    let (lock_list, lock_half) = (
+        at(&["locks", "eeeeeeeeeeee.json"]),
+        at(&["locks", "ffffffffffff.json"]),
+    );
+    sturnus_mail::put(&lock_list, &json!(["wk-idle"]), None).unwrap();
+    sturnus_mail::put(
+        &lock_half,
+        &json!({"holder": "wk-busy", "waiters": ["wk-idle"]}),
+        None,
+    )
+    .unwrap();
+    let held = at(&["locks", "aaaaaaaaaaaa.json"]);
+    sturnus_mail::put(
+        &held,
+        &json!({"repo": "/r/demo", "branch": "main", "holder": "wk-busy", "waiters": ["wk-idle"]}),
+        None,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    std::fs::remove_file(&held).unwrap();
+    m.mind.mind().unwrap();
+    said.extend([lock_list, lock_half]);
+    assert!(
+        mails("wk-idle", "new").contains(&(
+            "sturnus".into(),
+            "main of /r/demo is free now (wk-busy let go of it)".into(),
+            "question".into()
+        )),
+        "{:?}",
+        mails("wk-idle", "new")
+    );
+    // (a note to all that is no dict: taken away, as before)
+    let route = at(&["route", "r1.json"]);
+    sturnus_mail::put(&route, &json!(["all"]), None).unwrap();
+    m.mind.mind().unwrap();
+    said.push(route.clone());
+    assert!(!route.exists());
+    // (one as amail writes it, with an empty text, is no odd file: it goes where it is routed)
+    sturnus_mail::put(
+        &at(&["route", "r2.json"]),
+        &json!({"from": "wk-idle", "text": "", "kind": "question"}),
+        None,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    assert!(mails("wk-busy", "new").contains(&("wk-idle".into(), "".into(), "question".into())));
+    m.mind.mind().unwrap();
+    assert_eq!(
+        notes(),
+        sorted(&said),
+        "each said once, and nothing else said"
+    );
+    w.nothing_ran();
+}
+
+#[test]
+fn a_deck_to_try_things_on_says_a_session_it_cannot_reach_cannot_be_reached() {
+    // (the Python asked the trial switch before it asked for a pane: a session that could not be reached was said to
+    // be woken too, on the page and in the trial's note)
+    let w = world();
+    let m = made(vec![
+        row("wk-far", "idle", "claude", Value::Null, json!({})),
+        row(
+            "wk-cx0",
+            "idle",
+            "codex",
+            Value::Null,
+            json!({"session": null}),
+        ),
+        idle("wk-idle"),
+        row("wk-cx", "idle", "codex", Value::Null, json!({})),
+    ]);
+    assert_eq!(
+        ["wk-far", "wk-cx0", "wk-idle", "wk-cx"].map(|n| m.mind.wake_how(n, false).unwrap()),
+        [
+            (false, "unreachable"),
+            (false, "unreachable"),
+            (true, ""),
+            (true, "")
+        ]
+    );
+    assert_eq!(
+        m.rows.notes(),
+        [
+            "（试用，没有真的叫醒）wk-idle",
+            "（试用，没有真的叫醒）wk-cx"
+        ]
+    );
+    assert_eq!(
+        line(m.mind.act("wake", &obj(json!({"id": "claude:wk-far"})))),
+        (
+            false,
+            "wk-far 不在 Zellij 或 tmux 里，这里够不着它的终端：它下一次工作时读到".into()
+        )
+    );
+    assert!(m.typer.names().is_empty() && m.rec.queued.lock().unwrap().is_empty());
+    assert!(
+        m.rec.viewed.lock().unwrap().is_empty(),
+        "no terminal is asked by a deck to try things on"
+    );
     w.nothing_ran();
 }
 
@@ -1467,6 +2252,8 @@ fn the_plugin_answers_the_page_and_looks_every_few_seconds() {
         desk,
         model,
         rec,
+        packer,
+        filer,
         ..
     } = m;
 
@@ -1505,6 +2292,11 @@ fn the_plugin_answers_the_page_and_looks_every_few_seconds() {
                 api::MATTERS,
                 Arc::new(desk_.clone() as Arc<dyn api::Matters>),
             )?;
+            ctx.provide(
+                api::PACKAGE,
+                Arc::new(packer.clone() as Arc<dyn api::Packs>),
+            )?;
+            ctx.provide(api::FILES, Arc::new(filer.clone() as Arc<dyn api::Files>))?;
             Ok(())
         });
         root.plugin(&below, Value::Null)
@@ -2142,6 +2934,31 @@ impl Side {
     }
 }
 
+/// A step whose result differs from the Python's by decision (fixed in 0.45.1): the fields its POINTERS name (JSON
+/// pointers into the step's result) are not compared, the Rust's own test holding what they are now.
+fn fixed(mut st: Value, pointers: &[&str]) -> Value {
+    st["fixed"] = json!(pointers);
+    st
+}
+
+/// The Python's side with the fields the plan's fixed steps name levelled: the Rust's value in its place.
+fn levelled(plan: &[Value], py_side: &str, rust_side: &[Value]) -> String {
+    let mut py_side: Value = py::loads(py_side).unwrap();
+    for (i, st) in plan.iter().enumerate() {
+        for p in st["fixed"].as_array().into_iter().flatten() {
+            let p = p.as_str().unwrap();
+            let mine = rust_side[i]
+                .pointer(p)
+                .unwrap_or_else(|| panic!("step {i} has no {p} here"))
+                .clone();
+            *py_side[i]
+                .pointer_mut(p)
+                .unwrap_or_else(|| panic!("step {i} has no {p} in the Python's side")) = mine;
+        }
+    }
+    py::dumps(&py_side, true)
+}
+
 /// The plan gone through on both sides, each in a world of its own, and what each step gave compared.
 fn both_sides(plan: Vec<Value>) {
     let held = p13::serial();
@@ -2191,7 +3008,7 @@ fn both_sides(plan: Vec<Value>) {
     }
     drop(side);
     w.nothing_ran();
-    p13::same(&plan, &py_side, &rust_side);
+    p13::same(&plan, &levelled(&plan, &py_side, &rust_side), &rust_side);
 }
 
 #[test]
@@ -2245,7 +3062,9 @@ fn waking_gone_through_by_the_python_and_by_this() {
         wake_how("wk-left", false),
         wake_how("wk-busy", false),
         wake_how("wk-menu", false),
-        wake_how("wk-far", false),
+        // fixed in 0.45.1: one in no pane cannot be reached, and a deck to try things on says so where the Python said
+        // it was woken (a_deck_to_try_things_on_says_a_session_it_cannot_reach_cannot_be_reached)
+        fixed(wake_how("wk-far", false), &["/0", "/1/notes"]),
         wake_how("wk-unk", false),
         wake_how("wk-idle", false),
         wake_how("wk-cx", false),
@@ -2394,9 +3213,11 @@ fn waking_gone_through_by_the_python_and_by_this() {
         ]}),
         mind(),
         bx("lead"),
-        // a watch that is no dict stops the look there, and is said
+        // a watch that is no dict stops the look there, and is said. Fixed in 0.45.1: it is passed over and said once,
+        // and the rest of the look goes on (a_file_in_the_mailbox_that_is_not_as_amail_writes_it_is_passed_over…);
+        // what the look says of it is not compared
         put("watches/w7.json", json!([1, 2])),
-        mind(),
+        fixed(mind(), &["/0/notes"]),
         json!({"do": "rm", "p": "<R>/mail/watches/w7.json"}),
         // mail that should not wait wakes an idle reader; a note does not until it is made one to act on
         json!({"do": "rows", "rows": rows1}),
@@ -2455,7 +3276,12 @@ fn waking_gone_through_by_the_python_and_by_this() {
         bx("wk-far"),
         bx("wk-cx"),
         flags(json!({"answer": "{\"to\": \"wk-view\"}"})),
-        json!({"do": "route", "r": {"from": "wk-busy", "text": "t"}}),
+        // fixed in 0.45.1: one text is one name, where the Python took its letters and sent the note to nobody
+        // (a_note_to_all_named_by_one_text_goes_to_that_one_and_one_naming_nobody_here_to_everyone)
+        fixed(
+            json!({"do": "route", "r": {"from": "wk-busy", "text": "t"}}),
+            &["/0"],
+        ),
         flags(json!({"answer": "{\"to\": 5}"})),
         json!({"do": "route", "r": {"from": "wk-busy", "text": "t"}}),
         flags(json!({"answer": "{\"to\": {\"wk-view\": 1}}"})),
@@ -2514,8 +3340,10 @@ fn waking_gone_through_by_the_python_and_by_this() {
         json!({"do": "dry", "on": true}),
         age(1000.0),
         send("lead", "wk-idle", "one more question?", Value::Null),
-        mind(),
-        json!({"do": "waking"}),
+        // fixed in 0.45.1: wk-far (in no pane) still has the question of the lock let go unread; it cannot be reached,
+        // and the Python's trial said it was woken and counted the wake (the same test as above)
+        fixed(mind(), &["/0/notes"]),
+        fixed(json!({"do": "waking"}), &["/wk-far/ok"]),
     ]);
     both_sides(plan);
 }

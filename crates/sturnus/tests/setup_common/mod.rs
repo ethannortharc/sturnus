@@ -373,9 +373,16 @@ pub fn run_by(case: &Value, root: &str, rec: &Rec) -> Arc<setup::RunFn> {
         if no_git && argv.first().map(String::as_str) == Some("git") {
             return Ran::new(1, "", "[Errno 2] No such file or directory: 'git'");
         }
+        // (a plan names the check by the version's folder; the Rust runs it in the folder made beside it, which is
+        // moved there once the check has passed: fixed in 0.45.1)
+        let v = case["version"].as_str().unwrap_or("");
+        let matched: Vec<String> = shown
+            .iter()
+            .map(|a| a.replace(&format!("/versions/.{v}.new/"), &format!("/versions/{v}/")))
+            .collect();
         for (i, rule) in case["said"].as_array().into_iter().flatten().enumerate() {
             let want: Vec<String> = serde_json::from_value(rule["argv"].clone()).unwrap();
-            if shown.len() >= want.len() && shown[..want.len()] == want[..] {
+            if matched.len() >= want.len() && matched[..want.len()] == want[..] {
                 let n = {
                     let mut counts = lk(&rec.counts);
                     let n = counts.entry(i).or_insert(0);
@@ -609,7 +616,16 @@ pub fn run_step(s: &Setup, st: &Value, root: &str, rec: &Rec) -> Value {
             };
             done(setup::ungrant_zellij(s, &wasm))
         }
-        "write_unit" => done(setup::write_unit(s, &text(&st["cur"]))),
+        // (the Python's is given the folder of the version in use; this one's the program the service is to run,
+        // the one `install` gives it: on macOS the copy at the place that stays, elsewhere the current version's)
+        "write_unit" => {
+            let program = if s.mac {
+                setup::service_program(s)
+            } else {
+                format!("{}/sturnus", text(&st["cur"]))
+            };
+            done(setup::write_unit(s, &program))
+        }
         "service" => {
             let what = st["what"].as_str().unwrap();
             Ok(if what == "state" {

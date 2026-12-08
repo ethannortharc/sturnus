@@ -465,6 +465,36 @@ fn test_a_shared_service_that_reports_to_another_mailbox_is_noticed() {
     );
 }
 
+#[test]
+fn a_trial_deck_does_not_tell_of_the_person_s_own_codex_service() {
+    // `codex_silent` reads the environment of every `codex app-server --listen` on the machine: a deck tried out on a
+    // mailbox of its own found the person's own service (it names no mailbox: the usual one) and said its silent
+    // windows report "elsewhere", where the page's advice (restart that service in a plain terminal) would cut off the
+    // person's Codex sessions and change nothing for the trial. A deck on the usual mailbox (the installed service has
+    // nothing else in its environment) is told as before: for it such a service is its own.
+    let w = world();
+    assert_ne!(
+        sturnus_base::py::realpath(&w.p("mail")),
+        sturnus_base::py::realpath(&sturnus_mail::usual_home().to_string_lossy())
+    );
+    let service = proc(3, "codex", &["codex", "app-server", "--listen", "unix://"]);
+    let (t, table, _) = terms(vec![service]);
+    let ps = t.procs();
+    let here = Here::new(t.clone());
+    assert_eq!(here.codex_elsewhere(&ps), ""); // (none named: the usual mailbox, the person's own)
+    assert_eq!(here.codex_silent(&ps), json!({"why": "hooks"}));
+    table.env(
+        3,
+        "AMAIL_HOME",
+        &sturnus_mail::usual_home().to_string_lossy(),
+    );
+    here.forget();
+    assert_eq!(here.codex_elsewhere(&ps), ""); // (named outright: the same)
+    table.env(3, "AMAIL_HOME", "/tmp/st-other-trial/mail");
+    here.forget();
+    assert_eq!(here.codex_elsewhere(&ps), "/tmp/st-other-trial/mail"); // (one another trial started still is)
+}
+
 // ---------- this port's own ----------
 
 #[test]
@@ -548,6 +578,36 @@ fn what_claude_code_sessions_tell_each_other_is_read_once_from_where_the_last_re
     assert_eq!(all[1]["at"], json!(1767323045.0)); // (the file's time is UTC)
     assert_eq!(all[1]["key"], "c:a:b:1767323045:5");
     talk.scan_claude("b", &w.p("none.jsonl")).unwrap(); // (a file that is not there: nothing)
+}
+
+/// Fixed in 0.45.1: a message between Claude Code sessions is read to its line's end, and timed exactly. (The Python
+/// cut what it read with `splitlines()`, which breaks a line at U+2028, U+2029 and U+0085 too, characters JSON allows
+/// raw in a string: a message holding one was lost. And it read the line's time, which is UTC, as local time less
+/// `time.timezone`: an hour early while summer time is in force.)
+#[test]
+fn fixed_a_message_between_claude_code_sessions_is_read_whole_and_timed_exactly() {
+    let w = world();
+    let f = w.p("c.jsonl");
+    let said = "<cross-session-message from-name=\"a\" kind=\"note\">one\u{2028}two\u{0085}three\u{2029}four</cross-session-message>";
+    let row = json!({"timestamp": "2026-07-02T03:04:05.000Z", "message": {"content": [{"type": "text", "text": said}]}});
+    std::fs::write(&f, row.to_string() + "\n").unwrap();
+    // (the characters stand raw in the file, as Claude Code writes them)
+    let raw = std::fs::read(&f).unwrap();
+    assert!(raw.windows(3).any(|b| b == "\u{2028}".as_bytes()));
+    let mut talk = Talk::new();
+    talk.scan_claude("b", &f).unwrap();
+    let all = talk.all();
+    assert_eq!(all.len(), 1, "{all:?}");
+    let text = all[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("one") && text.ends_with("four"),
+        "{text:?}"
+    );
+    // (a day of July: summer time where the machine keeps it, and the time is the file's all the same)
+    assert_eq!(
+        all[0]["at"],
+        json!(sturnus_base::py::timegm((2026, 7, 2, 3, 4, 5)) as f64)
+    );
 }
 
 #[test]
@@ -971,6 +1031,551 @@ fn the_person_posts_to_a_channel_and_starts_and_ends_a_discussion() {
     );
 }
 
+// ---------- faults kept from the Python, put right in 0.45.1 ----------
+
+/// A hub in the test's world over a table of processes of its own, with nothing seeded.
+fn hub_over(w: &World, table: Vec<P>) -> (Arc<Hub>, Arc<Table>) {
+    let (terms, table, _) = terms(table);
+    let hub = Arc::new(Hub::new(With {
+        cfg: Arc::new(Config::load()),
+        terms,
+        book: Arc::new(Book::new(Some(&w.dir.join("state/sessions.db"))).unwrap()),
+        projects: Arc::new(OneProject {
+            ws: w.p("ws"),
+            manual: Mutex::default(),
+        }),
+        accounts: Arc::new(NoAccounts),
+        amail: vec!["/usr/bin/false".into()],
+    }));
+    (hub, table)
+}
+
+/// A moment as the agents write it in their files: UTC, `2026-12-04T10:00:00.000Z`.
+fn iso(t: f64) -> String {
+    let secs = t.floor() as i64;
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // (days since 1970-01-01 as a date: Howard Hinnant's `civil_from_days`)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// A Codex thread's conversation file as Codex begins it (its first line says where it began and who runs it), under
+/// the test's home where a thread is found by its id; in a day's folder no window of a test opened on.
+fn rollout(w: &World, id: &str, began: f64, meta: Value) -> String {
+    let f = w.dir.join(format!(
+        "home/.codex/sessions/2026/01/01/rollout-2026-01-01T00-00-00-{id}.jsonl"
+    ));
+    let mut payload = obj(json!({"id": id, "timestamp": iso(began)}));
+    payload.extend(obj(meta));
+    let first = json!({"timestamp": iso(began), "type": "session_meta", "payload": payload});
+    std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+    std::fs::write(&f, first.to_string() + "\n").unwrap();
+    f.to_string_lossy().into_owned()
+}
+
+/// A Codex window: the TUI's process in a Zellij pane of the group "work", started where FOLDER is, reporting to the
+/// test's mailbox.
+fn codex_window(w: &World, pid: i64, args: &[&str], pane: &str, folder: &str, start: f64) -> P {
+    let mut p = proc(pid, "codex", args);
+    p.start = start;
+    p.cwd = Some(folder.into());
+    for (k, v) in [
+        ("ZELLIJ_SESSION_NAME", "work"),
+        ("ZELLIJ_PANE_ID", pane),
+        ("AMAIL_HOME", &w.p("mail")),
+    ] {
+        p.env.insert(k.into(), v.into());
+    }
+    p
+}
+
+/// A session of everyone the last collect saw, by its id.
+fn row(hub: &Hub, id: &str) -> Obj {
+    hub.everyone()
+        .iter()
+        .find(|s| s["id"] == id)
+        .cloned()
+        .unwrap_or_else(|| panic!("no row {id}"))
+}
+
+/// The ids of the sessions the page is shown.
+fn shown_ids(hub: &Hub) -> Vec<String> {
+    let mut ids: Vec<String> = hub.state()["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap().to_string())
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// (a session's pane, as the page has it: its group and pane, or nothing)
+fn pane_of(s: &Obj) -> Option<(String, String)> {
+    s.get("loc")
+        .and_then(Value::as_object)
+        .map(|l| (py_s(&l["session"]), py_s(&l["pane"])))
+}
+
+fn py_s(v: &Value) -> String {
+    v.as_str().unwrap_or("").to_string()
+}
+
+#[test]
+fn a_claude_code_session_renamed_in_its_own_cli_takes_its_channel_places_to_its_new_name_once() {
+    // Renamed with /rename, a Claude Code session's next hook makes board/<new name>.json beside the old entry (gone):
+    // two rows of one id. The places went from one name to the other and back at every collect, the discussion's
+    // file written anew every two seconds, and where they rested went by the order the board's folder is listed in.
+    let w = world();
+    let now = sturnus_base::now();
+    let me = i64::from(std::process::id());
+    let folder = w.p("ws/demo");
+    let registry = w.dir.join(format!("claude/{me}.json"));
+    let listed = |name: &str| {
+        put(
+            &registry,
+            &json!({"pid": me, "sessionId": "C-renamed", "name": name, "cwd": folder, "status": "idle",
+                    "kind": "interactive", "entrypoint": "cli", "updatedAt": (now - 60.0) * 1000.0,
+                    "statusUpdatedAt": (now - 90.0) * 1000.0}),
+        )
+    };
+    let entry = |name: &str, at: f64| {
+        put(
+            w.dir.join(format!("mail/board/{name}.json")),
+            &json!({"name": name, "kind": "claude", "session": "C-renamed", "state": "idle", "since": at,
+                    "at": at, "cwd": folder}),
+        )
+    };
+    entry("before", now - 600.0);
+    listed("before");
+    // (its place on its project's channel, and in a discussion there, under the name it had)
+    let (hub, _) = hub_over(&w, vec![]);
+    let key = sturnus_mail::key_of("p", &folder);
+    sturnus_mail::chan_ensure(&obj(
+        json!({"key": key, "name": "demo", "path": folder, "kind": "project"}),
+    ))
+    .unwrap();
+    sturnus_mail::join("before", &key, None, false).unwrap();
+    let t = sturnus_mail::topic_new("user", &key, "who does what", "", &["before".into()], None)
+        .unwrap();
+    let topic = w.dir.join(format!(
+        "mail/channels/{key}/topics/{}.json",
+        t["id"].as_str().unwrap()
+    ));
+    let seen = |name: &str| {
+        w.dir
+            .join(format!("mail/channels/{key}/seen/{name}.json"))
+            .exists()
+    };
+    let members = || -> Vec<String> {
+        sturnus_base::get(&topic).unwrap()["members"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(py_s)
+            .collect()
+    };
+    let written = || std::fs::metadata(&topic).unwrap().modified().unwrap();
+    let long_ago = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    let set_long_ago = || {
+        std::fs::File::options()
+            .write(true)
+            .open(&topic)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap()
+    };
+    hub.collect().unwrap();
+    assert!(seen("before") && members() == ["before", "user"]); // (nothing renamed yet: nothing moved)
+
+    // renamed in its own CLI: the next hook's entry beside the old one
+    listed("after");
+    entry("after", now - 5.0);
+    hub.collect().unwrap();
+    assert!(seen("after") && !seen("before"));
+    assert_eq!(members(), ["after", "user"]);
+    assert_eq!(
+        shown_ids(&hub),
+        ["claude:C-renamed"],
+        "the old entry is gone from the page"
+    );
+    assert_eq!(hub.find("claude:C-renamed").unwrap()["name"], "after");
+    // a pass that changes nothing writes nothing, and the places stay at the name it has now
+    set_long_ago();
+    for _ in 0..3 {
+        hub.collect().unwrap();
+    }
+    assert_eq!(
+        written(),
+        long_ago,
+        "the discussion's file was written again"
+    );
+    assert!(seen("after") && !seen("before"));
+    assert_eq!(members(), ["after", "user"]);
+
+    // a deck started after the rename finds the places under the old name: they go to the name it has now, once
+    let restarted = || hub_over(&w, vec![]).0;
+    std::fs::rename(
+        w.dir.join(format!("mail/channels/{key}/seen/after.json")),
+        w.dir.join(format!("mail/channels/{key}/seen/before.json")),
+    )
+    .unwrap();
+    let mut t = sturnus_base::get(&topic).unwrap();
+    t["members"] = json!(["before", "user"]);
+    put(&topic, &t);
+    let again = restarted();
+    again.collect().unwrap();
+    assert!(seen("after") && !seen("before"));
+    assert_eq!(members(), ["after", "user"]);
+    set_long_ago();
+    again.collect().unwrap();
+    assert_eq!(written(), long_ago);
+
+    // renamed once more: the places follow, from the name it had to the one it has
+    listed("third");
+    entry("third", now - 1.0);
+    again.collect().unwrap();
+    assert!(seen("third") && !seen("after") && !seen("before"));
+    assert_eq!(members(), ["third", "user"]);
+    assert_eq!(shown_ids(&again), ["claude:C-renamed"]);
+}
+
+#[test]
+fn a_codex_window_is_never_given_the_thread_of_a_headless_run() {
+    // A window with no thread of its own yet took whatever thread had stirred in its folder since it opened: a
+    // `codex exec` started from another pane (its hooks name the pane it came from) was shown in the window, typed
+    // into there, and the window had no row of its own.
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = w.p("ws/demo");
+    let run = "11111111-2222-7333-8444-0000000000a2";
+    let file = rollout(
+        &w,
+        run,
+        now - 30.0,
+        json!({"cwd": folder, "originator": "codex_exec", "source": "exec"}),
+    );
+    put(
+        w.dir.join("mail/board/codex-run.json"),
+        &json!({"name": "codex-run", "kind": "codex", "session": run, "state": "working", "since": now - 30.0,
+                "at": now - 2.0, "cwd": folder, "transcript": file,
+                "from": {"zellij": {"session": "work", "pane": "2"}}, "parent": null}),
+    );
+    let window = codex_window(&w, 701, &["codex"], "1", &folder, now - 60.0);
+    let (hub, _) = hub_over(&w, vec![window]);
+    hub.collect().unwrap();
+    let r = row(&hub, &format!("codex:{run}"));
+    assert_eq!(
+        (r.get("window_pid"), pane_of(&r)),
+        (None, None),
+        "the run was given the window: {r:?}"
+    );
+    assert!(r["from"].is_object()); // (it keeps the pane it was started from)
+    let own = row(&hub, "codex-window:701");
+    assert_eq!(
+        (&own["unknown"], &own["session"], pane_of(&own)),
+        (
+            &json!(true),
+            &Value::Null,
+            Some(("work".into(), "1".into()))
+        )
+    );
+    assert!(shown_ids(&hub).contains(&"codex-window:701".to_string()));
+}
+
+#[test]
+fn a_guardian_check_that_names_no_parent_hangs_under_no_headless_run() {
+    // A guardian check of an older Codex names no parent: it is given to the thread of the person's in its folder that
+    // stirred last, and a headless run started there was taken for one. With no thread of the person's there it hangs
+    // under nothing (a sub-agent whose starter is not here is not on the page).
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = w.p("ws/demo");
+    let run = "11111111-2222-7333-8444-0000000000f2";
+    let file = rollout(
+        &w,
+        run,
+        now - 30.0,
+        json!({"cwd": folder, "originator": "codex_exec", "source": "exec"}),
+    );
+    put(
+        w.dir.join("mail/board/codex-run.json"),
+        &json!({"name": "codex-run", "kind": "codex", "session": run, "state": "working", "since": now - 30.0,
+                "at": now - 2.0, "cwd": folder, "transcript": file,
+                "from": {"zellij": {"session": "work", "pane": "2"}}, "parent": null}),
+    );
+    let check = "11111111-2222-7333-8444-0000000000f3";
+    let file = rollout(
+        &w,
+        check,
+        now - 10.0,
+        json!({"cwd": folder, "source": {"subagent": "guardian"}}),
+    );
+    put(
+        w.dir.join("mail/board/codex-check.json"),
+        &json!({"name": "codex-check", "kind": "codex", "session": check, "state": "working", "since": now - 10.0,
+                "at": now - 1.0, "cwd": folder, "transcript": file}),
+    );
+    let (hub, _) = hub_over(&w, vec![]);
+    hub.collect().unwrap();
+    let c = row(&hub, &format!("codex:{check}"));
+    assert_eq!(
+        (&c["parent"], &c["hidden"]),
+        (&Value::Null, &json!(true)),
+        "{c:?}"
+    );
+}
+
+/// A thread a Codex window shows (its hooks named it: it stirred ten seconds ago), begun at BEGAN in FOLDER.
+fn tui_thread(w: &World, name: &str, id: &str, began: f64, folder: &str) {
+    let now = sturnus_base::now();
+    let file = rollout(
+        w,
+        id,
+        began,
+        json!({"cwd": folder, "originator": "codex-tui", "source": "cli"}),
+    );
+    put(
+        w.dir.join(format!("mail/board/{name}.json")),
+        &json!({"name": name, "kind": "codex", "session": id, "state": "idle", "since": now - 20.0,
+                "at": now - 10.0, "cwd": folder, "transcript": file}),
+    );
+}
+
+#[test]
+fn a_new_codex_window_takes_no_thread_a_window_holds_by_its_id() {
+    // A window resumed on its thread by id, and a new window opened beside it: the new one, matched first, took that
+    // thread by its folder, lost it again in the same pass to the window that names it, and had no row of its own.
+    // (A new window opened from the page would have given that thread the name asked for the new one.) So did a
+    // window resumed on a thread no hook has named yet (the state differ's window X6, a case taken out of it).
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = w.p("ws/demo");
+    let a = "11111111-2222-7333-8444-0000000000a3";
+    tui_thread(&w, "codex-a", a, now - 7200.0, &folder);
+    let unnamed = "11111111-2222-7333-8444-0000000000d3";
+    let unnamed_file = rollout(
+        &w,
+        unnamed,
+        now - 7200.0,
+        json!({"cwd": folder, "originator": "codex-tui", "source": "cli"}),
+    );
+    let resumed = codex_window(&w, 711, &["codex", "resume", a], "1", &folder, now - 3600.0);
+    let fresh = codex_window(&w, 712, &["codex"], "2", &folder, now - 60.0);
+    let on_unnamed = codex_window(
+        &w,
+        713,
+        &["codex", "resume", unnamed],
+        "3",
+        &folder,
+        now - 50.0,
+    );
+    let (hub, _) = hub_over(&w, vec![resumed, fresh, on_unnamed]);
+    hub.collect().unwrap();
+    let r = row(&hub, &format!("codex:{a}"));
+    assert_eq!(
+        (&r["window_pid"], pane_of(&r)),
+        (&json!(711), Some(("work".into(), "1".into())))
+    );
+    assert_eq!(
+        pane_of(&row(&hub, "codex-window:712")),
+        Some(("work".into(), "2".into())),
+        "the new window has a row of its own"
+    );
+    let x6 = row(&hub, "codex-window:713");
+    assert_eq!(
+        (&x6["session"], &x6["transcript"], pane_of(&x6)),
+        (
+            &json!(unnamed),
+            &json!(unnamed_file),
+            Some(("work".into(), "3".into()))
+        )
+    );
+    assert!(shown_ids(&hub).contains(&"codex-window:713".to_string()));
+}
+
+#[test]
+fn a_new_codex_window_takes_no_thread_begun_before_it_opened_that_another_window_holds() {
+    // A window that holds the thread begun as it opened, and a new window opened beside it later: the new one took
+    // that thread (it stirred since the new one opened), and the window that has it was left without it.
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = w.p("ws/demo");
+    let b = "11111111-2222-7333-8444-0000000000b3";
+    // (begun two hours after the window opened: a thread's start is read an hour early while summer time is in force)
+    let w1 = codex_window(&w, 721, &["codex"], "1", &folder, now - 4.0 * 3600.0);
+    tui_thread(&w, "codex-b", b, now - 2.0 * 3600.0, &folder);
+    let (hub, table) = hub_over(&w, vec![w1]);
+    hub.collect().unwrap();
+    assert_eq!(row(&hub, &format!("codex:{b}"))["window_pid"], 721);
+    table
+        .0
+        .lock()
+        .unwrap()
+        .push(codex_window(&w, 722, &["codex"], "2", &folder, now - 30.0));
+    hub.collect().unwrap();
+    let r = row(&hub, &format!("codex:{b}"));
+    assert_eq!(
+        (&r["window_pid"], pane_of(&r)),
+        (&json!(721), Some(("work".into(), "1".into())))
+    );
+    assert_eq!(row(&hub, "codex-window:722")["session"], Value::Null);
+    // (a deck that starts with both open tells them apart the same way)
+    let (fresh_deck, _) = hub_over(
+        &w,
+        vec![
+            codex_window(&w, 721, &["codex"], "1", &folder, now - 4.0 * 3600.0),
+            codex_window(&w, 722, &["codex"], "2", &folder, now - 30.0),
+        ],
+    );
+    fresh_deck.collect().unwrap();
+    assert_eq!(row(&fresh_deck, &format!("codex:{b}"))["window_pid"], 721);
+    assert!(
+        fresh_deck
+            .everyone()
+            .iter()
+            .any(|s| s["id"] == "codex-window:722")
+    );
+}
+
+#[test]
+fn a_codex_window_keeps_the_older_thread_it_went_back_to_when_a_new_window_opens_beside_it() {
+    // A window that went back to an older thread from inside (/resume) holds it by its folder alone; a new window
+    // opened beside it took it at the next collect.
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = w.p("ws/demo");
+    let c = "11111111-2222-7333-8444-0000000000c3";
+    tui_thread(&w, "codex-c", c, now - 86400.0, &folder);
+    let (hub, table) = hub_over(
+        &w,
+        vec![codex_window(
+            &w,
+            731,
+            &["codex"],
+            "1",
+            &folder,
+            now - 3600.0,
+        )],
+    );
+    hub.collect().unwrap();
+    assert_eq!(row(&hub, &format!("codex:{c}"))["window_pid"], 731);
+    table
+        .0
+        .lock()
+        .unwrap()
+        .push(codex_window(&w, 732, &["codex"], "2", &folder, now - 30.0));
+    for _ in 0..2 {
+        hub.collect().unwrap();
+        let r = row(&hub, &format!("codex:{c}"));
+        assert_eq!(
+            (&r["window_pid"], pane_of(&r)),
+            (&json!(731), Some(("work".into(), "1".into())))
+        );
+        assert!(hub.everyone().iter().any(|s| s["id"] == "codex-window:732"));
+    }
+}
+
+#[test]
+fn when_the_machine_started_is_asked_of_the_system_once() {
+    // `bind` asks `boot_time()` at every collect, and on macOS that ran `sysctl` every two seconds. (No other test of
+    // this file asks it: what this one sees is the process's first ask.)
+    let w = world();
+    let bin = w.dir.join("bin");
+    let asked = w.dir.join("sysctl.asked");
+    std::fs::create_dir_all(&bin).unwrap();
+    let standin = bin.join("sysctl");
+    std::fs::write(
+        &standin,
+        format!(
+            "#!/bin/sh\n# a stand-in\necho asked >> '{}'\necho '{{ sec = 1234567890, usec = 5 }} Fri Feb 13 23:31:30 2009'\n",
+            asked.display()
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&standin, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let mut ours = std::ffi::OsString::from(bin.as_os_str());
+    ours.push(":");
+    ours.push(&path);
+    // SAFETY: the tests of this file hold SERIAL while they run (`world()`).
+    unsafe { std::env::set_var("PATH", &ours) };
+    let first = sturnus_deck::util::boot_time();
+    let again: Vec<f64> = (0..3)
+        .map(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(25));
+            sturnus_deck::util::boot_time()
+        })
+        .collect();
+    // SAFETY: as above.
+    unsafe { std::env::set_var("PATH", &path) };
+    assert!(first > 0.0);
+    assert_eq!(again, [first; 3]);
+    if cfg!(target_os = "macos") {
+        assert_eq!(first, 1_234_567_890.0);
+        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "asked\n");
+    }
+}
+
+#[test]
+fn reading_the_channels_for_the_page_writes_nothing_in_the_mailbox() {
+    // (`boards_view` counted the posts of a discussion made before amail kept their count with `topic_n`, which takes
+    // the discussion's lock and writes the count into its file: the page's reading wrote to the mailbox)
+    let w = world();
+    let m = made(&w);
+    let pk = m.projects.pkey();
+    sturnus_mail::chan_ensure(&m.projects.demo()).unwrap();
+    let t = sturnus_mail::topic_new("user", &pk, "who does what", "first", &[], None).unwrap();
+    let tid = t["id"].as_str().unwrap().to_string();
+    sturnus_mail::post("codex-1", &pk, "I take the tests", Some(&tid), None).unwrap();
+    // (as amail left a discussion before it kept the count)
+    let topic = w.dir.join(format!("mail/channels/{pk}/topics/{tid}.json"));
+    let mut old = sturnus_base::get(&topic).unwrap();
+    old.as_object_mut().unwrap().remove("n");
+    put(&topic, &old);
+    let topics = w.dir.join(format!("mail/channels/{pk}/topics"));
+    let listed = || {
+        let mut l: Vec<String> = std::fs::read_dir(&topics)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        l.sort();
+        l
+    };
+    let (before, files) = (std::fs::read_to_string(&topic).unwrap(), listed());
+    m.hub.collect().unwrap();
+    let boards = m.hub.state()["boards"].clone();
+    assert_eq!(
+        (
+            &boards[&pk]["topics"][0]["id"],
+            &boards[&pk]["topics"][0]["n"]
+        ),
+        (&json!(tid), &json!(2)),
+        "counted"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&topic).unwrap(),
+        before,
+        "the discussion's file as it was"
+    );
+    assert_eq!(listed(), files, "no lock left beside it");
+}
+
 // ---------- the part as a plugin: its routes and actions on the web side, its collect as a loop ----------
 
 #[test]
@@ -1188,6 +1793,21 @@ fn the_plugin_answers_the_page_and_goes_with_its_routes() {
             ),
             (&json!("demo"), &json!("大家好"), &json!("user"))
         );
+        // (opening a channel only reads. Fixed in 0.45.1: a discussion made before amail kept its count had the count
+        // written into its file as the page read it)
+        let t = sturnus_mail::topic_new("user", &pk, "who does what", "first", &[], None).unwrap();
+        let tid = t["id"].as_str().unwrap().to_string();
+        let topic = w.dir.join(format!("mail/channels/{pk}/topics/{tid}.json"));
+        let mut old = sturnus_base::get(&topic).unwrap();
+        old.as_object_mut().unwrap().remove("n");
+        put(&topic, &old);
+        let before = std::fs::read_to_string(&topic).unwrap();
+        let b = json_of(&ask("GET", &format!("/api/board?key={pk}"), &[], None));
+        assert_eq!(
+            (&b["topics"][0]["id"], &b["topics"][0]["n"]),
+            (&json!(tid), &json!(1))
+        );
+        assert_eq!(std::fs::read_to_string(&topic).unwrap(), before);
         assert_eq!(b["members"], json!([])); // (the person is not listed among its sessions)
 
         // the part goes: its routes and actions with it

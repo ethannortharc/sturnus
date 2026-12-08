@@ -321,9 +321,68 @@ fn left(end: Option<Instant>) -> Duration {
     })
 }
 
+/// How long a program past its time is given to stop once asked (SIGTERM), before it and its group are ended for good
+/// (SIGKILL); and how long its end is then waited for.
+pub const STOP_GRACE: Duration = Duration::from_secs(5);
+pub const KILL_GRACE: Duration = Duration::from_secs(2);
+
 /// A program's exit as Python's `returncode` has it: its code, or minus the signal that ended it.
 pub fn returncode(s: std::process::ExitStatus) -> i32 {
     s.code().unwrap_or_else(|| -s.signal().unwrap_or(0))
+}
+
+thread_local! {
+    /// For tests: the runs begun on this thread go as on a system that refuses to watch a program's end without
+    /// taking its exit.
+    #[doc(hidden)]
+    pub static NO_WATCH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Waits until the program PID, a child of this process, has ended, and leaves its exit to be taken (`waitid` with
+/// `WNOWAIT`). While its exit is not taken the system gives its number to no other program, and to no other group:
+/// a signal to its group reaches nothing that is not its own. Whether it was seen to end: where the system refuses
+/// the watching (REFUSED stands for that in tests), it was not, and nothing is known of it.
+fn ended_not_taken(pid: i32, refused: bool) -> bool {
+    if refused {
+        return false;
+    }
+    loop {
+        // SAFETY: waitid writes what it found into INFO, which is this frame's and zeroed; PID is a child of this
+        // process, and nothing of it is taken.
+        let r = unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(
+                libc::P_PID,
+                pid as libc::id_t,
+                &mut info,
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        if r == 0 {
+            return true;
+        }
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted {
+            return false;
+        }
+    }
+}
+
+/// The exit of a program whose end cannot be watched, asked for every few moments until END: none when END came
+/// first. (Its exit is taken by this thread alone, so that until then its number is its own.)
+fn asked_until(
+    child: &mut std::process::Child,
+    end: Option<Instant>,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        let rest = left(end);
+        if rest.is_zero() {
+            return Ok(None);
+        }
+        std::thread::sleep(rest.min(Duration::from_millis(20)));
+    }
 }
 
 /// An agent's command line run to its end, the prompt on its input: its output lines. One that takes longer than
@@ -402,9 +461,15 @@ pub fn run_cli(
         });
     }
     drop(tx);
-    let (wtx, wrx) = mpsc::channel();
+    // (its end is watched for by a thread, and its exit taken here, after the last signal to its group has gone: see
+    // `ended_not_taken`. Fixed in 0.45.1, found by the review of the fix round: the thread took the exit at once.
+    // What the thread sends: whether it saw the end. Where the system refuses the watching it says no at once, and
+    // the exit is asked for from here, every few moments: no signal goes to a number that may no longer be the
+    // program's, and this thread waits no longer than its time)
+    let (wtx, wrx) = mpsc::channel::<bool>();
+    let refused = NO_WATCH.with(std::cell::Cell::get);
     std::thread::spawn(move || {
-        let _ = wtx.send(child.wait());
+        let _ = wtx.send(ended_not_taken(pid, refused));
     });
     let end = deadline(timeout);
     let (mut out, mut err) = (None, None);
@@ -424,7 +489,15 @@ pub fn run_cli(
         None
     } else {
         match wrx.recv_timeout(left(end)) {
-            Ok(s) => Some(s),
+            Ok(true) => Some(child.wait()),
+            Ok(false) => match asked_until(&mut child, end) {
+                Ok(Some(status)) => Some(Ok(status)),
+                Ok(None) => {
+                    late = true;
+                    None
+                }
+                Err(e) => Some(Err(e)),
+            },
             Err(_) => {
                 late = true;
                 None
@@ -432,18 +505,53 @@ pub fn run_cli(
         }
     };
     if late {
+        // (asked to stop, the program and all it started in its group; given a few seconds; then ended for good,
+        // whatever of the group is left. The wait always ends: what left the group and holds its output open cannot be
+        // reached from here, and is not waited for past the last few seconds. fixed in 0.45.1: the Python waits
+        // with no limit after asking, so one that ignored the request held the deck's thread for good)
+        let mut ended = false;
+        // (whether all of it is over: the program waited for, and both of its outputs read to their ends)
+        let mut wait_until = |end: Instant| -> bool {
+            while out.is_none() || err.is_none() {
+                match rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                    Ok((1, b)) => out = Some(b),
+                    Ok((_, b)) => err = Some(b),
+                    Err(RecvTimeoutError::Timeout) => return false,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                }
+            }
+            if !ended {
+                // (seen to end. One whose end cannot be watched is not known to have ended: it is given its whole
+                // time, and its exit is taken after, by a thread of its own)
+                ended = matches!(
+                    wrx.recv_timeout(end.saturating_duration_since(Instant::now())),
+                    Ok(true)
+                );
+            }
+            ended && out.is_some() && err.is_some()
+        };
         // SAFETY: killpg sends a signal to the group the program leads; nothing of this process is touched.
         unsafe {
             libc::killpg(pid, libc::SIGTERM);
         }
-        while out.is_none() || err.is_none() {
-            match rx.recv() {
-                Ok((1, b)) => out = Some(b),
-                Ok((_, b)) => err = Some(b),
-                Err(_) => break,
+        // (once all of it is over nothing more is sent. Until its exit is taken, below, its number is its own, and
+        // so is its group's: whatever of the group is left is what it started)
+        if !wait_until(Instant::now() + STOP_GRACE) {
+            // SAFETY: as above.
+            unsafe {
+                libc::killpg(pid, libc::SIGKILL);
             }
+            wait_until(Instant::now() + KILL_GRACE);
         }
-        let _ = wrx.recv();
+        // (its exit taken, now that no signal is still to go; one that has still not ended is waited for by a thread
+        // of its own, so that nothing of it stays on the system's table)
+        if ended {
+            let _ = child.wait();
+        } else {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        }
         bail!("took longer than {} s", secs(timeout));
     }
     let code = returncode(status.ok_or_else(|| anyhow!("it was not waited for"))??);
@@ -466,11 +574,12 @@ pub fn run_cli(
     Ok(splitlines(&out).into_iter().map(String::from).collect())
 }
 
-/// The lines that are JSON objects, as objects; the rest passed over.
+/// The lines that are JSON objects, as objects; the rest passed over. (Read as json.loads reads them: a NaN in one is
+/// None, not a reason to pass the line over.)
 pub fn events(lines: &[String]) -> impl Iterator<Item = Map<String, Value>> + '_ {
     lines
         .iter()
-        .filter_map(|line| match serde_json::from_str::<Value>(line) {
+        .filter_map(|line| match crate::py::loads(line) {
             Ok(Value::Object(e)) => Some(e),
             _ => None,
         })
@@ -607,7 +716,8 @@ impl Runner for ClaudeCode {
             cwd,
             job.timeout,
         )?);
-        if let Some(s) = strayed.filter(|s| !s.is_empty()) {
+        // (a stray is one even when its name is empty. fixed in 0.45.1: the Python's `if strayed:` let that one by)
+        if let Some(s) = strayed {
             bail!("it used a tool of its own ({s}): its answer was not taken");
         }
         if strip(&text).is_empty() {
@@ -752,7 +862,8 @@ impl Runner for Codex {
                 cwd,
                 job.timeout,
             )?;
-            if let Some(s) = Self::strayed(&lines).filter(|s| !s.is_empty()) {
+            // (an item of an empty type too. fixed in 0.45.1: the Python's `if strayed:` let that one by)
+            if let Some(s) = Self::strayed(&lines) {
                 bail!("it did something of its own ({s}): its answer was not taken");
             }
             Ok(match std::fs::read(&out) {
@@ -954,7 +1065,7 @@ impl Runner for OpenAICompatible {
                 headers.push(("Authorization", auth.as_str()));
             }
             let raw = post(&url, &dumps(&body, true), &headers, (end - now()).max(5.0))?;
-            let got: Value = serde_json::from_slice(&raw)?;
+            let got: Value = crate::py::loads_bytes(&raw)?; // (read as json.loads reads it: a NaN is None)
             let msg = at(first(at(&got, "choices")?)?, "message")?;
             let Value::Object(m) = msg else {
                 return Err(no_get(msg));
@@ -979,11 +1090,14 @@ impl Runner for OpenAICompatible {
                     return Err(no_get(&f));
                 };
                 let raw = or(f.get("arguments").unwrap_or(&NULL), "{}");
-                let args = match &raw {
-                    Value::String(s) => serde_json::from_str(s).unwrap_or(json!({})),
+                let args = match raw {
+                    Value::String(s) => crate::py::loads(&s).unwrap_or(json!({})),
+                    // (fixed in 0.45.1: arguments a model gives as an object already are taken as they are; the
+                    // Python reads only text, and failed the job)
+                    Value::Object(o) => Value::Object(o),
                     other => bail!(
                         "the JSON object must be str, bytes or bytearray, not {}",
-                        py_type(other)
+                        py_type(&other)
                     ),
                 };
                 let args = args.as_object().cloned().unwrap_or_default();
@@ -1159,8 +1273,8 @@ pub fn mcp_serve(
     };
     for line in rd.split(b'\n') {
         let line = line?;
-        let Ok(Value::Object(m)) = serde_json::from_str::<Value>(&String::from_utf8_lossy(&line))
-        else {
+        // (read as json.loads reads it)
+        let Ok(Value::Object(m)) = crate::py::loads(&String::from_utf8_lossy(&line)) else {
             continue;
         };
         let Some(mid) = m.get("id").cloned() else {

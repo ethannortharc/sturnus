@@ -61,14 +61,10 @@ pub fn tasks_between(
     since: f64,
     until: f64,
 ) -> anyhow::Result<Vec<Obj>> {
-    // (`closed=since`: a time, or none at all when it is 0)
-    let closed = if since != 0.0 {
-        Closed::Since(since)
-    } else {
-        Closed::No
-    };
+    // (`closed=since`: those ended since then too, 0 being a time like any other. Fixed in 0.45.1: the Python's
+    // `closed=0` is false, and asked for the open ones only)
     Ok(tasks
-        .query(closed, None, 3000)?
+        .query(Closed::Since(since), None, 3000)?
         .into_iter()
         .filter(|t| {
             let ended = py::num0(py::or_ref(at(t, "closed"), at(t, "at")));
@@ -873,16 +869,22 @@ impl Hub {
             }
         };
         let to = live.iter().find(|s| at(s, "name") == py::get(&r, "to"));
+        // (an empty object offers no new session. Fixed in 0.45.1: the Python gave back `new: {}`, and the page offered
+        // "a new undefined session")
         let mut new = match py::get(&r, "new") {
-            Value::Object(n) => Some(n.clone()),
+            Value::Object(n) if !n.is_empty() => Some(n.clone()),
             _ => None,
         };
-        if let Some(n) = new.as_ref().filter(|n| !n.is_empty()) {
+        if let Some(n) = new.as_ref() {
             let to_cwd = to.map_or(&Value::Null, |t| at(t, "cwd"));
             let mut cwd = py::or(&py::or(at(n, "cwd"), to_cwd.clone()), "~");
             if let Some(p) = &proj {
+                // (in the project by the path's parts. Fixed in 0.45.1: it was by its text, and `/x/game-other` passed
+                // for a folder in `/x/game`)
                 let real = py::realpath(&py::expanduser(&py::py_str(&cwd)));
-                if !real.starts_with(&py::py_str(at(p, "path"))) {
+                let root = py::py_str(at(p, "path"));
+                let under = format!("{}/", root.trim_end_matches('/'));
+                if !(real == root.trim_end_matches('/') || real.starts_with(&under)) {
                     cwd = at(p, "path").clone();
                 }
             }
@@ -1037,9 +1039,10 @@ impl Hub {
 
     fn act_review(&self, b: &Obj) -> anyhow::Result<Done> {
         if b.contains_key("set") {
-            let set = match at(b, "set") {
-                Value::Object(o) => o.clone(),
-                _ => Obj::new(),
+            // (settings that are no object are refused, as a span that is none is. Fixed in 0.45.1: the Python saved
+            // the settings unchanged and said they were saved)
+            let Value::Object(set) = at(b, "set").clone() else {
+                return msg(false, tx("没有这样的设置", "No such settings"));
             };
             let mut r = match self.cfg.get("review") {
                 Value::Object(o) => o,

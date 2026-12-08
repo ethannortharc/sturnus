@@ -1931,33 +1931,50 @@ fn test_what_is_passed_on_goes_to_the_one_signed_in_as_the_page_gives_it_and_to_
         ),
         (true, true, false, b"data: two\n\n".to_vec())
     );
-    // (a socket of the page's own: both ways, for as long as both stay, with what the browser said right behind its
-    // asking)
+    // (a socket of the page's own: both ways, for as long as both stay. Fixed in 0.45.1: the browser says nothing
+    // before it has the 101, as a browser waits for it; the Python's test said its first words right behind its
+    // asking, which the Python handed on as the socket's first data and the Rust takes for the end of the
+    // connection, below)
+    let asking = format!(
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: http://127.0.0.1:{q}\r\n\r\n"
+    );
     let mut c = TcpStream::connect(("127.0.0.1", q)).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-    c.write_all(format!("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nOrigin: http://127.0.0.1:{q}\r\n\r\nhello").as_bytes()).unwrap();
+    c.write_all(asking.as_bytes()).unwrap();
     let mut head = Vec::new();
     while !has(&head, b"\r\n\r\n") {
         let n = c.read(&mut buf).unwrap();
+        assert!(n > 0, "ended before the 101: {}", shown(&head));
         head.extend_from_slice(&buf[..n]);
     }
     let at = head.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
-    let mut tail = head[at + 4..].to_vec();
-    if tail.is_empty() {
-        let n = c.read(&mut buf).unwrap();
-        tail = buf[..n].to_vec();
-    }
     assert_eq!(
         (
             head.starts_with(b"HTTP/1.1 101 Switching Protocols\r\n"),
             has(&head, b"Connection: Upgrade"),
-            tail
+            head[at + 4..].to_vec()
         ),
-        (true, true, b"HELLO".to_vec())
+        (true, true, Vec::new())
     );
+    c.write_all(b"hello").unwrap();
+    let n = c.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"HELLO");
     c.write_all(b"again").unwrap();
     let n = c.read(&mut buf).unwrap();
     assert_eq!(&buf[..n], b"AGAIN");
+    drop(c);
+    // (fixed in 0.45.1: said right behind the asking, before the 101: the connection ends, nothing handed on)
+    let mut c = TcpStream::connect(("127.0.0.1", q)).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    c.write_all(format!("{asking}hello").as_bytes()).unwrap();
+    let mut back = Vec::new();
+    while let Ok(n) = c.read(&mut buf) {
+        if n == 0 {
+            break;
+        }
+        back.extend_from_slice(&buf[..n]);
+    }
+    assert_eq!(shown(&back), "");
     drop(c);
     let ws = p
         .got()

@@ -20,7 +20,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use serde_json::Value;
 use sturnus_base::{now, py, tx};
-use sturnus_store::Book;
+use sturnus_store::{Book, No};
 
 use crate::access::Access;
 use crate::api::{self, Obj};
@@ -281,10 +281,15 @@ impl PhoneSide {
             if !has(&s, "kept") {
                 return said(409, gone);
             }
-            self.book.set(
+            // (a row gone from the record meanwhile: the thing has changed, as one no longer in the list has. Fixed in
+            // 0.45.1: the phone got a 500 with the record's error)
+            match self.book.set(
                 &py::py_str(at(&s, "kept")),
                 &serde_json::json!({"seen": true}),
-            )?;
+            ) {
+                Err(e) if e.downcast_ref::<No>().is_some() => return said(409, gone),
+                r => r?,
+            };
             self.kept.kept_refresh()?;
             done.insert(iid.to_string(), now);
             return said(200, tx("记下了：已读", "Marked as read"));
@@ -319,11 +324,15 @@ impl PhoneSide {
         if ok {
             done.insert(iid.to_string(), now);
             if has(&s, "kept") {
-                // (answered: read)
-                self.book.set(
+                // (answered: read. The words went whatever the record says to it: a row gone from it, or one it cannot
+                // write now, is no reason to tell the phone they did not. Fixed in 0.45.1: the phone got a 500)
+                if let Err(e) = self.book.set(
                     &py::py_str(at(&s, "kept")),
                     &serde_json::json!({"seen": true}),
-                )?;
+                ) && e.downcast_ref::<No>().is_none()
+                {
+                    tracing::warn!("a session answered from the phone was not marked read: {e}");
+                }
             }
         }
         let msg = if py::truthy(&msg) {

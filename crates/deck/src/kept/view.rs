@@ -174,7 +174,7 @@ impl Keep {
             let places: Vec<Value> = rows_at(&sp, "places")
                 .map(|p| {
                     let path = text_at(p, "path");
-                    json!({"path": at(p, "path"), "show": tilde(path), "main": at(p, "main"), "there": py::isdir(path)})
+                    json!({"path": at(p, "path"), "show": tilde(path), "main": at(p, "main"), "there": !sturnus_base::paths::is_shut_real(path) && py::isdir(path)})
                 })
                 .collect();
             spaces.push(obj(json!({

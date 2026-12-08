@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1135,7 +1135,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-addons"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1148,7 +1148,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-agents"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1161,7 +1161,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-base"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1175,7 +1175,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-deck"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1197,6 +1197,7 @@ dependencies = [
  "sturnus-kernel",
  "sturnus-mail",
  "sturnus-matters",
+ "sturnus-package",
  "sturnus-reviews",
  "sturnus-store",
  "sturnus-teams",
@@ -1210,7 +1211,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-kernel"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "futures",
@@ -1222,7 +1223,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-mail"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1232,13 +1233,14 @@ dependencies = [
  "serde_json",
  "sha1",
  "sturnus-base",
+ "sturnus-package",
  "tempfile",
  "unicode-normalization",
 ]
 
 [[package]]
 name = "sturnus-matters"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "fancy-regex",
@@ -1255,8 +1257,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sturnus-package"
+version = "0.45.1"
+dependencies = [
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "sturnus-reviews"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1271,7 +1281,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-store"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1285,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-teams"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1300,7 +1310,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-terms"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1317,7 +1327,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-transcripts"
-version = "0.45.0"
+version = "0.45.1"
 dependencies = [
  "anyhow",
  "chrono",

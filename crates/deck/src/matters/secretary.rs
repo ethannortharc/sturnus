@@ -285,8 +285,15 @@ impl Desk {
             }
             let matter = it(&j, "matter")?;
             let card = it(&j, "card")?;
+            // (all of it decided before anything is written: a judging with no span is shown for the usual one, a
+            // day, as judge_read gives it. Fixed in 0.45.1: it raised KeyError after the ask was written)
+            let span = match py::get(&j, "span") {
+                Value::Null => json!("day"),
+                s => s.clone(),
+            };
+            let why = it(&j, "why")?;
             let what = if card == "review" {
-                format!("{}:{}", py::py_str(&card), py::py_str(&it(&j, "span")?))
+                format!("{}:{}", py::py_str(&card), py::py_str(&span))
             } else {
                 py::text(&card)
             };
@@ -299,9 +306,7 @@ impl Desk {
                 Some(self.now()),
                 looked.as_ref(),
             )?;
-            let span = it(&j, "span")?;
             let page = py::or(py::get(&j, "page"), "");
-            let why = it(&j, "why")?;
             let shown = self.shown(&card, &span, &matter, Some(page), &why)?;
             return Ok(Some((
                 true,

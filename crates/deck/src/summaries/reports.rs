@@ -246,17 +246,18 @@ impl Reports {
                 )
             })
             .collect();
-        // (asked twice, as the Python asks: whether there are any, then what they are)
+        // (asked once. Fixed in 0.45.1: the Python asked twice, whether there were any, then what they were)
         let gone = match key {
-            Some(k) if !self.world.tasks.gone(k)?.is_empty() => self
-                .world
-                .tasks
-                .gone(k)?
-                .iter()
+            Some(k) => self.world.tasks.gone(k)?,
+            None => vec![],
+        };
+        let gone = if gone.is_empty() {
+            "（无）".to_string()
+        } else {
+            gone.iter()
                 .map(|x| format!("- {x}"))
                 .collect::<Vec<_>>()
-                .join("\n"),
-            _ => "（无）".to_string(),
+                .join("\n")
         };
         let or = |v: String, none: &str| if v.is_empty() { none.to_string() } else { v };
         let scope_text = match sname {

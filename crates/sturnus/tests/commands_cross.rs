@@ -494,12 +494,17 @@ fn open_by_number_id_title_and_words_and_each_refusal() {
         cases.push(c("none", &["open", "nothing", "like", "this"], json!({})));
         cases.push(c("running-elsewhere", &["open", "在别处跑的"], json!({})));
         cases.push(c("running-nowhere", &["open", "no", "origin"], json!({})));
-        // (by its name: in a Zellij that does not run here, so launched)
-        cases.push(c(
-            "name-zellij",
-            &["open", "quiet-one"],
-            json!({"launch": opened_in_tmux()}),
-        ));
+        // (by its name: in a Zellij that does not run here, so launched. Fixed in 0.45.1: with no zellij on the PATH
+        // whether its pane is there cannot be told, and the Rust starts nothing where the Python launches; held by
+        // `a_session_running_where_it_cannot_be_told_is_not_started_again` in tests/commands.rs, and compared here
+        // only where zellij is on the PATH)
+        if sturnus_terms::which("zellij").is_some() {
+            cases.push(c(
+                "name-zellij",
+                &["open", "quiet-one"],
+                json!({"launch": opened_in_tmux()}),
+            ));
+        }
         cases.push(c("archived", &["open", "Gone 不在"], json!({})));
         cases.push(c(
             "stripped",

@@ -299,10 +299,10 @@ def cases():
     def date_case(s):
         try:
             d = email.utils.parsedate_to_datetime(s)
-        except (TypeError, IndexError, OverflowError, ValueError):
+        except (TypeError, IndexError, OverflowError, ValueError, UnboundLocalError):
+            # (UnboundLocalError: 3.9.6's own fault in `_parsedate_tz`, for a time cut by dots into four; a later
+            # Python takes it for no date, and so does base::py)
             return f'({rs(s)}, Err(DateFault::Ill))'
-        except UnboundLocalError:
-            return f'({rs(s)}, Err(DateFault::Unbound))'
         off = d.utcoffset()
         at = calendar.timegm(d.timetuple())  # (the date and time as written, read as UTC)
         return f'({rs(s)}, Ok(({at}, {"None" if off is None else "Some(" + str(int(off.total_seconds())) + ")"})))'

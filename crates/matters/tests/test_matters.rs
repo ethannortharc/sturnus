@@ -5363,6 +5363,376 @@ fn kept_skills_tools_and_the_whole_page() {
     );
 }
 
+// ---------- Fixed in 0.45.1 (faults the port had kept from the Python) ----------
+
+/// A lightweight tag on a commit with no message has an empty subject; git's output was stripped whole, and `\x1f`
+/// is white space to Python's strip, so the last tag listed lost its empty field and was left out.
+#[test]
+fn fixed_the_last_tag_listed_is_kept_when_its_subject_is_empty() {
+    let _s = serial();
+    let h = Home::new(&["app"]);
+    let (app, now) = (h.repo("app"), now() as i64);
+    t_date(Some(format!("{} +0000", now - 10 * 86400)));
+    git(
+        &app,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--allow-empty-message",
+            "-m",
+            "",
+        ],
+    );
+    git(&app, &["tag", "v0.1"]); // (lightweight: its subject is the commit's, which is empty)
+    t_date(Some(format!("{} +0000", now - 5 * 86400)));
+    git(
+        &app,
+        &["commit", "-q", "--allow-empty", "-m", "the next change"],
+    );
+    git(&app, &["tag", "-a", "v1.0", "-m", "Release 1.0"]);
+    t_date(None);
+    let tags = h.m.repo.tags(&app, 6, None);
+    same(
+        pick(&json!(tags), &["name", "text"]),
+        json!([["v1.0", "Release 1.0"], ["v0.1", ""]]),
+    );
+    // (the same of a commit with no message listed last: what a release added, what is not released)
+    same(
+        pick(
+            &json!(h.m.repo.log(&app, "refs/heads/main", 2, &[])),
+            &["text"],
+        ),
+        json!(["the next change", ""]),
+    );
+    let (prev, commits) = h.m.repo.release(&app, "v0.1");
+    same(
+        json!([prev, pick(&json!(commits), &["text"])]),
+        json!(["", ["", "change 0"]]),
+    );
+    same(
+        pick(
+            &json!(h.m.repo.log(&app, "refs/tags/v0.1", 1, &[])),
+            &["text"],
+        ),
+        json!([""]),
+    );
+    // (and as the only one: the oldest is the last listed whatever comes before it)
+    git(&app, &["tag", "-d", "v1.0"]);
+    same(
+        pick(&json!(h.m.repo.tags(&app, 6, None)), &["name", "text"]),
+        json!([["v0.1", ""]]),
+    );
+}
+
+/// Remarks made in the same moment (a page that sends several at once) went to the session in the order of their
+/// ids, which are made by chance. They go in the order they were made.
+#[test]
+fn fixed_remarks_made_in_the_same_moment_go_in_the_order_they_were_made() {
+    let _s = serial();
+    let h = Home::new(&["app"]);
+    let mid = h.m.add("Remarks", None).unwrap().unwrap();
+    let n = Value::Null;
+    let at = now();
+    let words: Vec<String> = (1..=8).map(|i| format!("remark {i}")).collect();
+    let ids: Vec<String> = words
+        .iter()
+        .map(|w| {
+            h.m.note_add(&mid, &json!(w), &json!(""), &n, &n, &n, &n, Some(at))
+                .unwrap()
+                .unwrap()
+        })
+        .collect();
+    let mut by_id = ids.clone();
+    by_id.sort();
+    assert_ne!(
+        by_id, ids,
+        "(the ids happen to be in order: the test shows nothing)"
+    );
+    let mut asked = ids.clone();
+    asked.reverse(); // (the page names them in any order)
+    let (_, said, text) = h.m.notes_take(&mid, &json!(asked)).unwrap();
+    assert_eq!(texts(&said, "text"), words);
+    assert_eq!(texts(&said, "id"), ids);
+    let lines: Vec<String> = (1..=8).map(|i| format!("{i}. remark {i}")).collect();
+    assert_eq!(
+        text,
+        format!("Remarks on the product:\n{}", lines.join("\n"))
+    );
+}
+
+// ---------- Put right by the port, held here (the Python's faults in matters.py the Rust does not have) ----------
+
+/// `Repo.show`: a commit with an empty message raised IndexError in the Python (the output stripped of the separators
+/// that held the empty fields), so its page failed. Its text and body are empty.
+#[test]
+fn port_a_commit_with_an_empty_message_has_a_page() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, app) = (&w.h, &w.app);
+    git(
+        app,
+        &[
+            "commit",
+            "-q",
+            "--allow-empty",
+            "--allow-empty-message",
+            "-m",
+            "",
+        ],
+    );
+    let id = git(app, &["rev-parse", "HEAD"]);
+    h.index();
+    let c = h.m.commit(&w.mid(), &id).unwrap().unwrap();
+    same(
+        json!([c["id"], c["text"], c["body"], c["by"], c["files"]]),
+        json!([id, "", "", "T", []]),
+    );
+    assert!(c["at"].is_i64() && c["h"].as_str().is_some_and(|x| id.starts_with(x)));
+    // (a subject and no body: the body empty, as before)
+    git(
+        app,
+        &["commit", "-q", "--allow-empty", "-m", "only a subject"],
+    );
+    let id = git(app, &["rev-parse", "HEAD"]);
+    let c = h.m.repo.show(app, &id).unwrap();
+    same(json!([c["text"], c["body"]]), json!(["only a subject", ""]));
+}
+
+/// A task's decision that is no dict (a string) raised AttributeError in the Python's desk, view, model, part and
+/// remembered, and the whole page failed. It is passed over in each; the decisions that are dicts are shown.
+#[test]
+fn port_a_decision_that_is_no_dict_is_passed_over() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, app, now) = (&w.h, w.mid(), w.now);
+    h.index();
+    let mut tasks = w.tasks.clone();
+    let decisions = json!(["not a dict", 7, null, ["a list"], {"what": "keep it short", "by": "agent", "at": now - 600.0}]);
+    tasks[4]["decisions"] = decisions;
+    let desk = h.m.desk(&json!({}), &tasks, Some(now)).unwrap();
+    assert_eq!(pick(&desk["decided"], &["what"]), json!(["keep it short"]));
+    let view = h.view(&app, json!({}), &tasks, Some(now)).unwrap();
+    assert_eq!(pick(&view["settled"], &["what"]), json!(["keep it short"]));
+    let model = h.m.model(&tasks).unwrap();
+    let became = model["ties"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["verb"] == "became")
+        .unwrap()
+        .clone();
+    assert_eq!(became["n"], json!(0));
+    let part =
+        h.m.part(&app, "t:reports", &tasks, Some(now))
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        part["decisions"],
+        json!([{"what": "keep it short", "topic": "", "by": "agent", "at": now - 600.0}])
+    );
+    let rem = Remembered::new(
+        Some(&format!("{}/none", h.home)),
+        Some(&format!("{}/none", h.home)),
+    );
+    let r = h.m.remembered(&tasks, &rem, Some(now)).unwrap();
+    assert_eq!(pick(&r["decided"], &["what"]), json!(["keep it short"]));
+}
+
+/// A model's reply with a surrogate standing alone (`\ud800`): the Python kept the half character in `judge_read`'s
+/// `why` and `terms`, and writing that `why` (ask_add) raised UnicodeEncodeError. It is left out as the reply is read,
+/// and the ask is written.
+#[test]
+fn port_a_half_character_in_a_model_s_reply_is_left_out_and_the_ask_is_written() {
+    let _s = serial();
+    let h = Home::new(&["app"]);
+    let j = h.m.judge_read(
+        r#"{"kind": "ask", "why": "half \ud800 a char", "terms": ["ab\udfff", "cd"]}"#,
+        &HashSet::new(),
+        None,
+        None,
+    );
+    assert_eq!(j["kind"], json!("ask"));
+    let why = j["why"].as_str().unwrap().to_string();
+    assert!(why.starts_with("half") && why.ends_with("a char"), "{why}");
+    assert_eq!(j["terms"], json!(["ab", "cd"]));
+    let aid =
+        h.m.ask_add(
+            "what is it",
+            "ask",
+            "",
+            &why,
+            "answering",
+            Some(now()),
+            None,
+        )
+        .unwrap();
+    assert_eq!(h.m.ask(&aid).unwrap().unwrap()["why"], json!(why));
+}
+
+/// A `.git` file is read no further than its beginning (the Python's `read(600)` took one chunk of it; the port read it
+/// whole, however large, with the record of roots held), and a path longer than any the system takes is walked up from
+/// the longest folder above it that can be one (each folder on the way was remembered whole: a path of megabytes, as a
+/// file handed in may name, held the deck and its memory).
+#[test]
+fn a_git_file_s_beginning_alone_is_read_and_an_endless_path_is_walked_from_where_a_folder_can_be() {
+    let _s = serial();
+    let h = Home::two();
+    let lib = h.repo("lib");
+    git(
+        &lib,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &format!("{}/lib-topic", h.ws),
+            "-b",
+            "topic",
+        ],
+    );
+    // (megabytes after the line that names the checkout, some of them no text at all)
+    let file = format!("{}/lib-topic/.git", h.ws);
+    let mut b = std::fs::read(&file).unwrap();
+    b.extend(std::iter::repeat_n(b'x', 9000));
+    b.extend(b"\xff\xfe");
+    b.extend(std::iter::repeat_n(b'x', 3 << 20));
+    std::fs::write(&file, &b).unwrap();
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{}/lib-topic/a.py", h.ws)),
+        Some(lib.clone())
+    );
+    // (a character cut in two by the end of what is read: what stands before it is the text)
+    let odd = format!("{}/odd", h.ws);
+    std::fs::create_dir_all(&odd).unwrap();
+    let mut b = format!("gitdir: {lib}/.git/worktrees/lib-topic\n").into_bytes();
+    b.resize(8191, b' ');
+    b.extend("是".repeat(100).as_bytes());
+    std::fs::write(format!("{odd}/.git"), &b).unwrap();
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{odd}/a.py")),
+        Some(odd.clone())
+    ); // (the worktree's own record names the first folder, not this one: its own checkout)
+    // (a path of two megabytes under a repository: found, and at once)
+    let app = h.repo("app");
+    let began = std::time::Instant::now();
+    assert_eq!(
+        h.roots.of(&format!("{app}/{}f.py", "d/".repeat(1 << 20))),
+        Some(app.clone())
+    );
+    assert_eq!(h.roots.of(&format!("/{}", "是".repeat(1 << 20))), None);
+    assert!(began.elapsed().as_secs_f64() < 2.0, "{:?}", began.elapsed());
+}
+
+/// `Roots._top`: a `.git` file that is no UTF-8 raised UnicodeDecodeError in the Python (only OSError was caught), so
+/// going through a session whose steps name a path in that folder failed, and the index with it. Such a file names
+/// nothing: the folder is its own checkout.
+#[test]
+fn port_a_git_file_that_is_no_text_names_nothing() {
+    let _s = serial();
+    let h = Home::two();
+    let odd = format!("{}/odd", h.ws);
+    std::fs::create_dir_all(&odd).unwrap();
+    std::fs::write(
+        format!("{odd}/.git"),
+        b"gitdir: \xff\xfe/nowhere/.git/worktrees/x\n",
+    )
+    .unwrap();
+    assert_eq!(h.roots.of(&format!("{odd}/a.py")), Some(odd.clone()));
+    // (a worktree whose own record of its folder is no text: not believed either)
+    let lib = h.repo("lib");
+    git(
+        &lib,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            &format!("{}/lib-topic", h.ws),
+            "-b",
+            "topic",
+        ],
+    );
+    std::fs::write(
+        format!("{lib}/.git/worktrees/lib-topic/gitdir"),
+        b"\xff\xfe\n",
+    )
+    .unwrap();
+    assert_eq!(
+        Roots::new(Some(&h.home), &[]).of(&format!("{}/lib-topic/a.py", h.ws)),
+        Some(format!("{}/lib-topic", h.ws))
+    );
+    // (and a session whose steps name a path there is gone through, and the index made)
+    let now = now();
+    let k = h.session("the odd one", None, now - 100.0);
+    h.say(&k, "user", "mend the odd one", json!(now - 90.0));
+    h.say(&k, "tool", &format!("Edit({odd}/a.py)"), json!(now - 89.0));
+    h.index();
+    assert_eq!(h.went(&k).len(), 1);
+}
+
+/// `Remembered.rule_set`: `.aside.json` was opened before `plain_file` was asked, so a pipe standing in its place
+/// would have made it wait for ever. It is asked first: a pipe there is read as nothing, and replaced by the file.
+#[test]
+fn port_a_pipe_where_the_lines_put_aside_are_kept_is_not_waited_on() {
+    let _s = serial();
+    let k = Kept::new();
+    let mem = k.mem.clone();
+    mkfifo(&format!("{mem}/.aside.json"));
+    let rid = k.r.rules(None)[0]["id"].as_str().unwrap().to_string();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let (claude, codex) = (k.claude.clone(), format!("{}/none", k.h.home));
+    std::thread::spawn(move || {
+        let r = Remembered::new(Some(&claude), Some(&codex));
+        let _ = tx.send(r.rule_set(&rid, &json!(false)).unwrap());
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("not waited on")
+    );
+    let kept: Value = serde_json::from_str(&read(&format!("{mem}/.aside.json"))).unwrap();
+    assert_eq!(
+        kept,
+        json!({"reply-in-chinese.md": ["- [Reply in Chinese](reply-in-chinese.md) — every reply\n"]})
+    );
+}
+
+/// `part`: a task's sessions were gathered in a set in the Python, so with two or more their order followed Python's
+/// string hashing and changed from run to run. They come in the order the task names them, each once.
+#[test]
+fn port_a_task_s_sessions_come_in_the_order_it_names_them() {
+    let _s = serial();
+    let w = Way::new();
+    let (h, app, now) = (&w.h, w.mid(), w.now);
+    let names = ["zeta", "alpha", "mu", "beta"];
+    for n in names {
+        let k = h.session(&format!("session {n}"), None, now - 100.0);
+        h.book
+            .tx(|c| Ok(c.execute("UPDATE kept SET name = ? WHERE id = ?", [n, k.as_str()])?))
+            .unwrap();
+    }
+    let sessions: Vec<Value> = ["mu", "zeta", "beta", "alpha", "mu"]
+        .iter()
+        .map(|n| json!({"name": n}))
+        .collect();
+    let p =
+        h.m.part(
+            &app,
+            "t:reports",
+            &[merged(&w.tasks[4], json!({"sessions": sessions}))],
+            Some(now),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        pick(&p["sessions"], &["title"]),
+        json!([
+            "session mu",
+            "session zeta",
+            "session beta",
+            "session alpha"
+        ])
+    );
+}
+
 // ---------- Shipped ----------
 
 #[test]

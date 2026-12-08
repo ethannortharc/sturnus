@@ -323,8 +323,9 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 api::MATTERS,
                 Arc::new(desk.clone() as Arc<dyn api::Matters>),
             )?;
-            // (the bot, above this part: taken as it loads)
+            // (the bot, above this part: taken as it loads; and the matters' pages and files)
             api::late(ctx, api::BOT, &desk.bot)?;
+            api::late(ctx, api::FILES, &desk.files)?;
             for path in PATHS {
                 let d = desk.clone();
                 part::route(ctx, &web, 100, "GET", path, Arc::new(move |a| d.answer(a)))?;

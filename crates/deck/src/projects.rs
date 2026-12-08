@@ -132,7 +132,10 @@ pub fn lasting(w: &str) -> bool {
         }
     }
     let real = format!("{}/", py::realpath(w));
-    py::isdir(w) && !tmp.iter().any(|t| real.starts_with(t)) && !w.starts_with(&cache_dir())
+    py::isdir(w)
+        && !tmp.iter().any(|t| real.starts_with(t))
+        && !w.starts_with(&cache_dir())
+        && !sturnus_base::paths::cache_was().is_some_and(|c| w.starts_with(&c))
 }
 
 /// (`$` of a Python pattern: the end, or a line's end that ends it)
@@ -226,6 +229,12 @@ fn subfolders(p: &str) -> Option<Vec<String>> {
         let Ok(name) = e.file_name().into_string() else {
             continue;
         };
+        // (a link is followed to see whether it leads to a folder: not one that leads into a folder that is shut)
+        if e.file_type().is_ok_and(|t| t.is_symlink())
+            && sturnus_base::paths::is_shut_real(&py::pjoin(p, &name))
+        {
+            continue;
+        }
         if entry_is_dir(&e) && !name.starts_with('.') {
             out.push(py::pjoin(p, &name));
         }
@@ -233,16 +242,87 @@ fn subfolders(p: &str) -> Option<Vec<String>> {
     Some(out)
 }
 
-/// Whether a folder holds two git repositories or more, right in it.
+/// The repository a folder is, by its `.git`: a folder of its own, or for a worktree the repository its `.git` file
+/// names (git's common folder of it, one for all its worktrees). None when it has no `.git`. A `.git` file that names
+/// nothing git can read stands for a repository of its own.
+fn repository_of(d: &str) -> Option<String> {
+    let dotgit = py::pjoin(d, ".git");
+    if py::isdir(&dotgit) {
+        return Some(py::realpath(&dotgit));
+    }
+    if !py::exists(&dotgit) {
+        return None;
+    }
+    Some(sturnus_mail::git_common(d).unwrap_or_else(|| py::realpath(&dotgit)))
+}
+
+/// Whether a folder holds two git repositories or more, right in it: worktrees of one repository are one.
 pub fn holds_projects(p: &str) -> bool {
+    holds_but(p, &|_| false)
+}
+
+/// `holds_projects`, the folders in it that SKIP names passed over.
+fn holds_but(p: &str, skip: &dyn Fn(&str) -> bool) -> bool {
     let Some(mut subs) = subfolders(p) else {
         return false;
     };
     subs.truncate(80);
-    subs.iter()
-        .filter(|d| py::exists(&py::pjoin(d, ".git")))
-        .count()
-        >= 2
+    let repos: HashSet<String> = subs
+        .iter()
+        .filter(|d| !skip(d))
+        .filter_map(|d| repository_of(d))
+        .collect();
+    repos.len() >= 2
+}
+
+/// Where git reads when it is asked about the folder D, by D's own `.git` and nothing more: the `.git` itself; for a
+/// `.git` file (a worktree's) the folder it names, taken from D as git takes it, and the folder that one's
+/// `commondir` names (the worktree's repository, wherever the worktree lies). Nothing is read in a folder that is
+/// shut: a place there is named and that is all. Empty where D has no `.git`.
+fn git_dirs_at(d: &str) -> Vec<String> {
+    let dotgit = py::pjoin(d, ".git");
+    if !py::lexists(&dotgit) {
+        return vec![];
+    }
+    let mut all = vec![dotgit.clone()];
+    if sturnus_base::paths::is_shut_real(&dotgit) || !py::isfile(&dotgit) {
+        return all;
+    }
+    let Some(named) = py::read_text(&dotgit).ok().and_then(|t| {
+        t.lines()
+            .next()
+            .and_then(|l| l.strip_prefix("gitdir:"))
+            .map(|g| g.trim().to_string())
+    }) else {
+        return all;
+    };
+    // (as they are written, a `..` in them taken where it stands: so git takes them, and so they are asked about)
+    let gitdir = py::pjoin(d, &named);
+    all.push(gitdir.clone());
+    let common = py::pjoin(&gitdir, "commondir");
+    if sturnus_base::paths::is_shut_real(&common) {
+        // (the file itself lies there, by a link: git would read it)
+        all.push(common);
+    } else if let Ok(named) = py::read_text(&common) {
+        all.push(py::pjoin(&gitdir, named.trim()));
+    }
+    all
+}
+
+/// `git_dirs_at`, of the nearest `.git` at P or above it. Empty where no `.git` is found.
+fn git_dirs_named(p: &str) -> Vec<String> {
+    let mut d = p.to_string();
+    loop {
+        let all = git_dirs_at(&d);
+        if !all.is_empty() {
+            return all;
+        }
+        let up = py::dirname(&d);
+        if up == d {
+            return vec![];
+        }
+        d = up;
+    }
 }
 
 /// A project as amail's channel (its key is the project's).
@@ -300,13 +380,15 @@ impl Projects {
         let cache = cache_dir();
         let efile = py::pjoin(&cache, "workspaces.json");
         let mfile = py::pjoin(&cache, "attrib.json");
-        let ever = get(&efile)
-            .filter(truthy)
-            .and_then(|v| py::iterate(&v).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|w| w.as_str().map(String::from))
-            .collect();
+        // (the list it writes; a file of another shape is nothing kept, where the Python took a text's letters, a
+        // dict's keys: fixed in 0.45.1)
+        let ever = match get(&efile) {
+            Some(Value::Array(a)) => a
+                .into_iter()
+                .filter_map(|w| w.as_str().map(String::from))
+                .collect(),
+            _ => BTreeSet::new(),
+        };
         let manual = match get(&mfile) {
             Some(Value::Object(m)) => m,
             _ => Obj::new(),
@@ -323,6 +405,42 @@ impl Projects {
             }),
             writing: Mutex::new(()),
         }
+    }
+
+    /// Whether P is a folder that is shut, or lies below one (`paths::shut`: in a check, the folders macOS asks the
+    /// person about): no git is run there, no folder listed, no file read; a place there is nowhere, as a folder
+    /// that is not there. (P as it is written: a caller that has it made real asks of that too.)
+    fn closed(&self, p: &str) -> bool {
+        sturnus_base::paths::is_shut(p)
+    }
+
+    /// Whether any folder is shut.
+    fn shuts(&self) -> bool {
+        sturnus_base::paths::shuts()
+    }
+
+    /// `closed`, of P as it is written and as it really lies.
+    fn closed_real(&self, p: &str) -> bool {
+        sturnus_base::paths::is_shut_real(p)
+    }
+
+    /// Whether git may be asked about the folder P: not when what it would read (`git_dirs_named`: the checkout's
+    /// `.git`, a worktree's repository) lies in a folder that is shut. Asked before every question put to git, and
+    /// before amail's own reading of a `.git` (`git_common`), while folders are shut.
+    fn git_open(&self, p: &str) -> bool {
+        !self.shuts() || !git_dirs_named(p).iter().any(|g| self.closed_real(g))
+    }
+
+    /// `holds_projects`, of a folder that may be looked into, the folders in it that may not passed over: one that
+    /// lies in a folder that is shut, and a checkout whose repository does (a worktree is read in its repository).
+    pub fn holds(&self, p: &str) -> bool {
+        if !self.shuts() {
+            return holds_projects(p);
+        }
+        !self.closed_real(p)
+            && holds_but(p, &|d| {
+                self.closed_real(d) || git_dirs_at(d).iter().any(|g| self.closed_real(g))
+            })
     }
 
     /// What it keeps, for a moment (the collect reads `wpaths`, `known`, `ever` and `facts` so).
@@ -362,8 +480,17 @@ impl Projects {
             .collect()
     }
 
+    /// Not a folder nothing is looked for at or above: the home folder, the root, or a temporary folder of the system's
+    /// (`/tmp`, `/var/folders`, `tempfile.gettempdir()`, as the system names them). A repository right in one is in no
+    /// workspace, and none of them is a folder of projects.
     fn not_top(&self, p: &str) -> bool {
-        p != self.user_home && p != "/"
+        static TEMP: LazyLock<Vec<String>> = LazyLock::new(|| {
+            ["/tmp", "/var/folders", gettempdir()]
+                .iter()
+                .map(|t| py::realpath(t))
+                .collect()
+        });
+        p != self.user_home && p != "/" && !TEMP.iter().any(|t| t == p)
     }
 
     /// The workspace a project's folder is in: a configured one around it, else the nearest folder called "workspace"
@@ -387,8 +514,12 @@ impl Projects {
     pub fn named_ws(&self, p: &str) -> Option<String> {
         let mut p = p.to_string();
         while self.not_top(&p) {
+            if self.closed(&p) {
+                return None;
+            }
             if py::basename(&p) == WS_FOLDER {
-                return if sturnus_mail::git_common(&p).is_some() {
+                // (a checkout whose repository is shut is in a repository, and that is all that is asked here)
+                return if !self.git_open(&p) || sturnus_mail::git_common(&p).is_some() {
                     None
                 } else {
                     Some(p)
@@ -419,7 +550,7 @@ impl Projects {
         {
             return true;
         }
-        holds_projects(p)
+        self.holds(p)
     }
 
     /// Where a folder is: {project: {key, name, path, git, workspace} | None, work: worktree path, branch, workspace}.
@@ -430,10 +561,20 @@ impl Projects {
             o.insert("workspace".into(), Value::Null);
             return o;
         }
-        let mut p = py::realpath(&py::expanduser(p));
+        // (a folder that was shut is nowhere: asked of the name before anything is read of it, and of where it
+        // really lies)
+        let named = py::expanduser(p);
+        if self.closed_real(&named) {
+            return nowhere();
+        }
+        let mut p = py::realpath(&named);
         // (a folder since removed, a worktree merged: where it was)
         while !py::isdir(&p) && p != "/" && p != self.user_home {
             p = py::dirname(&p);
+        }
+        // (a worktree that lies elsewhere, of a repository in a folder that was shut: git would read there)
+        if !self.git_open(&p) {
+            return nowhere();
         }
         {
             let mut st = self.st();
@@ -551,6 +692,9 @@ impl Projects {
             };
             let p = p.trim_matches(|c| c == '"' || c == '\'');
             let p = py::normpath(&py::pjoin(&cwd, &py::expanduser(p)));
+            if self.closed_real(&p) {
+                return;
+            }
             let d = if py::isdir(&p) { p } else { py::dirname(&p) };
             let at = self.r#where(&d);
             if let Some(Value::Object(proj)) = at.get("project") {
@@ -858,7 +1002,12 @@ impl Projects {
                     .filter_map(Value::as_str)
                     .map(String::from),
             );
-            all.extend(st.ever.iter().filter(|w| py::isdir(w)).cloned());
+            all.extend(
+                st.ever
+                    .iter()
+                    .filter(|w| !self.closed_real(w) && py::isdir(w))
+                    .cloned(),
+            );
         }
         let mut seen = HashSet::new();
         all.retain(|w| !w.is_empty() && seen.insert(w.clone()));
@@ -886,11 +1035,17 @@ impl Projects {
         {
             return out.clone();
         }
+        if self.closed_real(ws) {
+            return vec![];
+        }
         let mut subs = subfolders(ws).unwrap_or_default();
         subs.sort();
         subs.truncate(120);
         let mut out = vec![];
         for d in subs {
+            if self.closed_real(&d) {
+                continue;
+            }
             let d = py::realpath(&d);
             if py::isdir(&py::pjoin(&d, ".git")) {
                 if let Some(Value::Object(p)) = self.r#where(&d).get("project") {
@@ -914,6 +1069,9 @@ impl Projects {
     /// upstream, last tag, remote page. Err: what the Python raises (git's numbers that are no numbers).
     pub fn git_facts(&self, p: &Obj) -> anyhow::Result<Option<Obj>> {
         let root = s_of(at(p, "path"));
+        if self.closed_real(root) || !self.git_open(root) {
+            return Ok(None);
+        }
         let rows = git(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
         let mut works: Vec<Obj> = vec![];
         for line in py::splitlines(&rows) {
@@ -953,10 +1111,11 @@ impl Projects {
                 Value::Null
             };
             w.insert("dirty".into(), dirty);
+            // (git's line cut at NUL, which a commit's message cannot hold and white space taken off its ends is not)
             let last = if there {
-                git(&path, &["log", "-1", "--format=%ct%x09%h%x09%s"])
+                git(&path, &["log", "-1", "--format=%ct%x00%h%x00%s"])
                     .unwrap_or_default()
-                    .split('\t')
+                    .splitn(3, '\0')
                     .map(String::from)
                     .collect()
             } else {
@@ -1109,7 +1268,7 @@ impl api::Projects for Projects {
     }
 
     fn holds_projects(&self, p: &str) -> bool {
-        holds_projects(p)
+        self.holds(p)
     }
 
     fn places_clear(&self) {

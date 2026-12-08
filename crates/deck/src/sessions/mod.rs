@@ -89,6 +89,8 @@ pub(crate) struct Own {
     pub origins: HashMap<Option<i64>, String>,
     /// (a session's id -> its name: a Claude session renamed takes its channel places along)
     pub names: HashMap<String, String>,
+    /// (a Codex window, by its process and when that started -> the id of the thread it showed: it keeps it)
+    pub held: HashMap<(i64, u64), String>,
     /// (a session's id -> when it began: found once, so the column's order holds still)
     pub born_at: HashMap<String, f64>,
     /// (a pane -> when to try its title again)

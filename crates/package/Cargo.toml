@@ -1,0 +1,11 @@
+[package]
+name = "sturnus-package"
+description = "A project's package: its format (`sturnus.package/2`), the document that says it, and the check of a document against it"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+regex.workspace = true

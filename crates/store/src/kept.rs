@@ -25,7 +25,7 @@ use sturnus_base::{now as time, py_len, py_slice};
 
 use crate::py::{
     Arg, Row, at, dicts, dumps, eq, expanduser, get, int, isspace, localtime, makedirs, max,
-    mktime, num0, one, operational, or, realpath, strip, text, truthy,
+    mktime, num0, one, or, realpath, strip, text, truthy,
 };
 
 /// (beside the tasks; a deck to try things on, with its own tasks, gets its own sessions with no more said)
@@ -141,12 +141,19 @@ fn no<S: Into<String>>(args: impl IntoIterator<Item = S>) -> anyhow::Error {
     No::new(args).into()
 }
 
+/// A folder made whole (`os.path.realpath(os.path.expanduser(p))`); one that is shut (`paths::shut`: in a check, the
+/// folders macOS asks the person about) with its home put in and its dots taken out, no link in it followed and
+/// nothing of it looked at.
 pub fn norm(p: &str) -> String {
     if p.is_empty() {
-        String::new()
-    } else {
-        realpath(&expanduser(p))
+        return String::new();
     }
+    let p = expanduser(p);
+    // (asked of the path as it is written: a `..` in it is taken where it stands, as `realpath` takes it)
+    if sturnus_base::paths::is_shut_real(&p) {
+        return sturnus_base::py::normpath(&p);
+    }
+    realpath(&p)
 }
 
 /// One line of text, as it may be shown in a list or a terminal.
@@ -350,6 +357,16 @@ fn objects(rows: Vec<Row>) -> Value {
     Value::Array(rows.into_iter().map(Value::Object).collect())
 }
 
+/// Whether an error making the words' index says this SQLite cannot have it: no FTS5, or no trigram tokenizer
+/// ("no such module: fts5", "no such tokenizer: trigram"), which SQLite says with its plain error, SQLITE_ERROR. A
+/// lock waited for in vain, a disk full, a file that cannot be written are no such thing: errors, as they are of the
+/// statements before it. (Fixed in 0.45.1: the Python's `except sqlite3.OperationalError` took "database is locked"
+/// for it too, and a Book opened while another process held the file searched without the index and indexed no words
+/// for its whole life.)
+pub(crate) fn no_index(e: &rusqlite::Error) -> bool {
+    matches!(e, rusqlite::Error::SqliteFailure(f, _) if f.extended_code & 0xff == rusqlite::ffi::SQLITE_ERROR)
+}
+
 fn columns(c: &Connection, table: &str) -> Result<HashSet<String>> {
     Ok(dicts(c, &format!("PRAGMA table_info({table})"), [])?
         .iter()
@@ -402,7 +419,7 @@ impl Book {
         // (searching by any three characters in a row: where this SQLite has it; else a plain look through)
         book.fts = match c.execute_batch(WORDS) {
             Ok(()) => true,
-            Err(e) if operational(&e) => false,
+            Err(e) if no_index(&e) => false,
             Err(e) => return Err(e.into()),
         };
         Ok(book)

@@ -124,6 +124,9 @@ pub struct Desk {
     pub teams: Arc<Teams>,
     /// The bot, taken late: it looks things up before what was said at the line is judged.
     pub bot: Arc<Late<dyn api::Bot>>,
+    /// A matter's pages and files, taken late: the person's actions on an item come with this part's action
+    /// (`file_*`), and are that part's.
+    pub files: Arc<Late<dyn api::Files>>,
     /// `self.matters_tasks_at, self.matters_tasks_got`
     tasks_got: Mutex<(f64, Arc<Vec<Value>>)>,
     /// `self.matter_lock`: one sending at a time.
@@ -254,6 +257,7 @@ impl Desk {
             remembered: with.remembered,
             teams: Arc::new(teams),
             bot: Late::new(),
+            files: Late::new(),
             tasks_got: Mutex::new((0.0, Arc::new(Vec::new()))),
             matter_lock: Mutex::new(()),
             shows: Mutex::new(Vec::new()),

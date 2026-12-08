@@ -440,6 +440,105 @@ mod model_here {
         );
         assert!(asked[1].2.get("tools").is_some()); // (a call left: the tools still offered)
     }
+
+    /// A model at an address of the test's own that answers with each of ANSWERS in turn (the raw body), and what it
+    /// was asked each time.
+    fn scripted(answers: Vec<Vec<u8>>) -> (common::Server, Arc<Mutex<Vec<Value>>>) {
+        let asked: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+        let a2 = asked.clone();
+        let srv = serve(move |r| {
+            let mut asked = a2.lock().unwrap();
+            asked.push(serde_json::from_slice(&r.body).unwrap());
+            (
+                200,
+                answers[(asked.len() - 1).min(answers.len() - 1)].clone(),
+            )
+        });
+        (srv, asked)
+    }
+
+    fn answer(msg: Value) -> Vec<u8> {
+        dumps(&json!({"choices": [{"message": msg}]}), true).into_bytes()
+    }
+
+    fn drive(
+        srv: &common::Server,
+        seen: &common::Seen,
+    ) -> anyhow::Result<(String, Vec<sturnus_agents::Step>)> {
+        let runs = Runs::default();
+        run(
+            "api",
+            &Job {
+                model: "m".into(),
+                url: format!("{}/v1", srv.url()),
+                ..Job::new("p", tools(seen)[..2].to_vec())
+            },
+            &runs,
+            "",
+            &[],
+            std::path::Path::new(""),
+            None,
+        )
+    }
+
+    // (fixed in 0.45.1: the Python reads `arguments` only as text, and one a model gave as an object already failed the
+    // job (TypeError); an object is taken as it is)
+    #[test]
+    fn added_arguments_a_model_gives_as_an_object_are_taken_as_they_are() {
+        let (srv, asked) = scripted(vec![
+            answer(
+                json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "pages", "arguments": {"id": "m-1"}}}]}),
+            ),
+            answer(json!({"role": "assistant", "content": "seen"})),
+        ]);
+        let seen = seen();
+        let (text, steps) = drive(&srv, &seen).unwrap();
+        assert_eq!(text, "seen");
+        assert_eq!(
+            steps
+                .iter()
+                .map(|s| (s.tool.as_str(), Value::Object(s.args.clone())))
+                .collect::<Vec<_>>(),
+            [("pages", json!({"id": "m-1"}))]
+        );
+        let asked = asked.lock().unwrap();
+        assert_eq!(
+            *asked[1]["messages"].as_array().unwrap().last().unwrap(),
+            json!({"role": "tool", "tool_call_id": "c1", "content": "file:dist/index.html for m-1"})
+        );
+        // (and what is still no text nor object fails the job, as before: a list)
+        let (srv, _) = scripted(vec![answer(
+            json!({"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "function": {"name": "pages", "arguments": [1]}}]}),
+        )]);
+        let e = drive(&srv, &seen).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the JSON object must be str, bytes or bytearray, not list"
+        );
+    }
+
+    // (fixed in 0.45.1: what a model answers, and the arguments it gives as text, are read as the Python's json.loads
+    // reads them: a NaN, an Infinity or a lone surrogate's escape no longer makes the answer unreadable (the job failed)
+    // or the arguments nothing (the tool asked with none). A NaN is read as None, a lone surrogate as U+FFFD)
+    #[test]
+    fn added_what_a_model_answers_is_read_as_json_loads_reads_it() {
+        let first = br#"{"choices": [{"message": {"role": "assistant", "content": "", "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "pages", "arguments": "{\"id\": \"m-1 \\ud800\", \"n\": NaN}"}}]}}], "usage": {"cost": Infinity}}"#;
+        let (srv, _) = scripted(vec![
+            first.to_vec(),
+            br#"{"choices": [{"message": {"role": "assistant", "content": "seen"}}], "usage": {"cost": NaN}}"#.to_vec(),
+        ]);
+        let seen = seen();
+        let (text, steps) = drive(&srv, &seen).unwrap();
+        assert_eq!(text, "seen");
+        assert_eq!(
+            Value::Object(steps[0].args.clone()),
+            json!({"id": "m-1 \u{fffd}", "n": null})
+        );
+        // (an answer that is no JSON at all is said in json's words, as the Python's JSONDecodeError)
+        let (srv, _) = scripted(vec![b"<html>no</html>".to_vec()]);
+        let e = drive(&srv, &seen).unwrap_err();
+        assert_eq!(e.to_string(), "Expecting value: line 1 column 1 (char 0)");
+    }
 }
 
 /// Not in the Python (which has the token itself on the agent's command line): the token handed over in a file.
@@ -483,7 +582,7 @@ else:
 
     /// A folder holding TEXT as `claude` and as `codex`, and the PATH that finds programs there and in the system's
     /// own folders only (no agent a person installed is on it).
-    fn standins(text: &str) -> (tempfile::TempDir, String) {
+    pub(super) fn standins(text: &str) -> (tempfile::TempDir, String) {
         use std::os::unix::fs::PermissionsExt;
         let bin = tempfile::Builder::new()
             .prefix("sturnus-standin-")
@@ -498,7 +597,7 @@ else:
         (bin, path)
     }
 
-    fn folder() -> tempfile::TempDir {
+    pub(super) fn folder() -> tempfile::TempDir {
         tempfile::Builder::new()
             .prefix("sturnus-cwd-")
             .tempdir()
@@ -611,5 +710,136 @@ else:
         );
         assert!(!bin.path().join("held").exists());
         assert!(runs.runs.lock().unwrap().is_empty());
+    }
+}
+
+/// What an agent did that was not the deck's, seen in what it printed.
+mod strays {
+    use super::handed::{folder, standins};
+    use super::*;
+
+    /// A stand-in for `claude` and `codex` that prints, as each prints it, a tool of its own with an empty name (an
+    /// item of an empty type for Codex), and then an answer.
+    const EMPTY: &str = r#"#!/bin/sh
+cat > /dev/null
+case "$(basename "$0")" in
+codex)
+  while [ $# -gt 0 ]; do if [ "$1" = "-o" ]; then printf 'an answer' > "$2"; fi; shift; done
+  echo '{"type": "item.completed", "item": {"type": "", "text": "x"}}'
+  ;;
+*)
+  echo '{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "", "input": {}}]}}'
+  echo '{"type": "result", "subtype": "success", "result": "an answer"}'
+  ;;
+esac
+"#;
+
+    // (fixed in 0.45.1: the Python takes a stray only when its name is not empty (`if strayed:`), so a tool of the
+    // agent's own with an empty name, or a Codex item of an empty type, let its answer be taken. Now it is a stray like
+    // any other: the job fails and its answer is not taken)
+    #[test]
+    fn added_a_tool_of_its_own_with_an_empty_name_is_a_stray_too() {
+        let (_bin, path) = standins(EMPTY);
+        for (agent, said) in [
+            (
+                "claude",
+                "it used a tool of its own (): its answer was not taken",
+            ),
+            (
+                "codex",
+                "it did something of its own (): its answer was not taken",
+            ),
+        ] {
+            let runs = Runs::default();
+            let cwd = folder();
+            let e = run(
+                agent,
+                &Job {
+                    timeout: 30.0,
+                    ..Job::new("p", tools(&seen())[..1].to_vec())
+                },
+                &runs,
+                "http://127.0.0.1:1",
+                &here(),
+                cwd.path(),
+                Some(&[("PATH".to_string(), path.clone())]),
+            )
+            .unwrap_err();
+            assert_eq!(e.to_string(), said, "{agent}");
+        }
+        // (what each reader gives is as it was: a stray named '', or None where there is none)
+        let line = |e: Value| dumps(&e, true);
+        assert_eq!(
+            ClaudeCode::result(&[
+                line(
+                    json!({"type": "assistant", "message": {"content": [{"type": "tool_use", "name": ""}]}})
+                ),
+                line(json!({"type": "result", "result": "x"})),
+            ]),
+            ("x".to_string(), Some(String::new()))
+        );
+        assert_eq!(
+            Codex::strayed(&[line(json!({"item": {"type": ""}}))]),
+            Some(String::new())
+        );
+    }
+}
+
+/// What an agent writes (its stream of events, its MCP client's lines) read as the Python's json.loads reads it.
+mod read_as_python {
+    use super::*;
+
+    // (fixed in 0.45.1: these lines were read with serde_json, which refuses NaN, Infinity and the escape of a lone
+    // surrogate: such a line was passed over, so its answer was lost ("no answer") or a stray in it went unseen)
+    #[test]
+    fn added_an_agent_s_events_are_read_as_json_loads_reads_them() {
+        let result = r#"{"type": "result", "result": "an \ud800 answer", "total_cost_usd": NaN}"#
+            .to_string();
+        assert_eq!(
+            ClaudeCode::result(&[result]),
+            ("an \u{fffd} answer".to_string(), None)
+        );
+        let used = r#"{"type": "assistant", "message": {"content": [{"type": "tool_use", "name": "Bash"}]}, "usage": {"n": Infinity}}"#.to_string();
+        assert_eq!(ClaudeCode::result(&[used]).1, Some("Bash".to_string()));
+        let ran =
+            r#"{"type": "item.completed", "item": {"type": "command_execution", "exit": NaN}}"#
+                .to_string();
+        assert_eq!(Codex::strayed(&[ran]), Some("command_execution".into()));
+    }
+
+    #[test]
+    fn added_what_an_agent_s_mcp_client_writes_is_read_as_json_loads_reads_it() {
+        let (runs, seen) = (Arc::new(Runs::default()), seen());
+        let tok = runs
+            .open(&Job::new("p", tools(&seen)[..2].to_vec()))
+            .unwrap();
+        let srv = deck_for(runs.clone());
+        let input = [
+            r#"{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25", "x": NaN}}"#,
+            r#"{"jsonrpc": "2.0", "id": 2, "method": "ping", "params": {"at": -Infinity}}"#,
+            r#"{"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "pages", "arguments": {"id": "m-1", "n": NaN}}}"#,
+        ]
+        .join("\n")
+            + "\n";
+        let mut out = Vec::new();
+        sturnus_agents::mcp_serve(&srv.url(), &tok, input.as_bytes(), &mut out).unwrap();
+        let got: Vec<Value> = String::from_utf8(out)
+            .unwrap()
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(
+            got.iter().map(|r| r["id"].clone()).collect::<Vec<_>>(),
+            [json!(1), json!(2), json!(3)]
+        );
+        assert_eq!(got[0]["result"]["protocolVersion"], "2025-11-25");
+        assert_eq!(
+            got[2]["result"],
+            json!({"content": [{"type": "text", "text": "file:dist/index.html for m-1"}], "isError": false})
+        );
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [("pages".to_string(), obj(json!({"id": "m-1", "n": null})))]
+        );
     }
 }

@@ -9,8 +9,8 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::py::{
-    Obj, S, at, exists, get, getmtime, glob, head, loads_bytes, lock, mktime, or_ref, pjoin,
-    py_str, readline, std_offset, strip, strptime, truthy, under_home,
+    Obj, S, at, exists, get, getmtime, glob, head, loads_bytes, lock, or_ref, pjoin, py_str,
+    readline, strip, strptime, timegm, truthy, under_home,
 };
 use crate::read::tail_lines;
 
@@ -78,12 +78,10 @@ pub fn first_time(path: &str) -> Option<f64> {
         let Some(ts) = ts.as_str() else {
             continue;
         };
-        let Some(t) = strptime(head(ts, 19), ':') else {
-            continue;
-        };
-        let (y, mo, d, h, mi, s) = t;
-        if let Some(t) = mktime(y, mo, d, h, mi, s) {
-            return Some(t + std_offset() as f64);
+        // (the time is UTC, read as `stamp` reads it. Fixed in 0.45.1: the Python read it as local time and took off
+        // `time.timezone`, an hour early while summer time was in force)
+        if let Some(t) = strptime(head(ts, 19), ':') {
+            return Some(timegm(t) as f64);
         }
     }
     None

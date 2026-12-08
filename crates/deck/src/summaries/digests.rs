@@ -129,9 +129,9 @@ impl Digests {
         *lock(&self.busy) = Some(wkey.clone());
         let ok = match self.write(w, &wkey, ss, pname) {
             Ok(()) => true,
-            Err((e, ok)) => {
+            Err(e) => {
                 lock(&self.errors).insert(wkey.clone(), json!(described(&e)));
-                ok
+                false
             }
         };
         *lock(&self.busy) = None;
@@ -139,14 +139,16 @@ impl Digests {
         lock(&self.next).insert(wkey, next);
     }
 
-    /// The `try` of `make`; Err: what failed, and whether it failed after the overview was made (`ok` was set).
+    /// The `try` of `make`; Err: what failed. The overview is made only once its file is written. (Fixed in 0.45.1: the
+    /// Python counted it made when only writing its file failed, the next in two minutes, and with the sessions as they
+    /// were it was never made again.)
     fn write(
         &self,
         w: &Obj,
         wkey: &str,
         ss: &[Obj],
         pname: &dyn Fn(&Obj) -> Value,
-    ) -> Result<(), (anyhow::Error, bool)> {
+    ) -> anyhow::Result<()> {
         let now = self.world.now();
         let row = |s: &Obj| -> String {
             let st = standing(s).0;
@@ -196,23 +198,19 @@ impl Digests {
                 ("rows", &rows.join("\n")),
             ],
         );
-        let fail = |e: anyhow::Error| (e, false);
-        let out = self
-            .model
-            .ask(&prompt, "summary", &Ask::default())
-            .map_err(fail)?;
-        let r = answer_of(&out).map_err(fail)?;
+        let out = self.model.ask(&prompt, "summary", &Ask::default())?;
+        let r = answer_of(&out)?;
         let mut by: HashMap<String, Value> = HashMap::new();
         for s in ss {
             by.insert(py::py_str(at(s, "name")), at(s, "id").clone());
         }
         let (mut seen, mut items): (HashSet<String>, Vec<Value>) = (HashSet::new(), Vec::new());
-        for x in each(py::get(&r, "items")).map_err(fail)? {
+        for x in each(py::get(&r, "items"))? {
             if !x.is_object() {
                 continue;
             }
             let mut names: Vec<String> = Vec::new();
-            for n in each(py::get(&x, "sessions")).map_err(fail)? {
+            for n in each(py::get(&x, "sessions"))? {
                 if let Value::String(n) = n
                     && !names.contains(&n)
                 {
@@ -231,26 +229,24 @@ impl Digests {
                 items.push(json!({"thing": thing, "now": one_line(py::get(&x, "now"), 120), "sessions": ids}));
             }
         }
-        // (a new dict, not changed in place: the state is read from it meanwhile)
+        // (a new dict, not changed in place: the state is read from it meanwhile; put in place once it is written)
         let week = self.world.now() - 7.0 * DAY;
-        let all = {
-            let mut data = self.data.write().unwrap_or_else(|e| e.into_inner());
-            let mut kept: Obj = data
-                .iter()
-                .filter(|(_, v)| py::num0(py::get(v, "at")) > week)
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            kept.insert(
-                wkey.to_string(),
-                json!({"at": self.world.now(), "basis": Self::basis(ss), "headline": one_line(py::get(&r, "headline"), 140), "items": items}),
-            );
-            *data = Arc::new(kept);
-            data.clone()
-        };
+        let mut data = self.data.write().unwrap_or_else(|e| e.into_inner());
+        let mut kept: Obj = data
+            .iter()
+            .filter(|(_, v)| py::num0(py::get(v, "at")) > week)
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        kept.insert(
+            wkey.to_string(),
+            json!({"at": self.world.now(), "basis": Self::basis(ss), "headline": one_line(py::get(&r, "headline"), 140), "items": items}),
+        );
+        makedirs(&self.world.cache)?;
+        write_json(&self.file, &Value::Object(kept.clone()))?;
+        *data = Arc::new(kept);
+        drop(data);
         lock(&self.errors).shift_remove(wkey);
-        let done = |e: anyhow::Error| (e, true);
-        makedirs(&self.world.cache).map_err(done)?;
-        write_json(&self.file, &Value::Object((*all).clone())).map_err(done)
+        Ok(())
     }
 
     /// A workspace's dashboard is open (`self.digests.wanted[key] = time.time()`, the route `/api/digest`).

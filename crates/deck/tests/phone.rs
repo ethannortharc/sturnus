@@ -1114,6 +1114,29 @@ fn test_words_go_the_way_the_page_sends_them_and_an_answered_reply_is_read() {
     assert!(typed(&d).is_empty());
 }
 
+/// Fixed in 0.45.1: words sent to a session whose row is gone from the record are said to have gone; marking it read
+/// cannot be done and is let go. (The phone got a 500 with the record's error, for words that had gone.)
+#[test]
+fn a_reply_to_a_session_gone_from_the_record_is_said_to_have_gone() {
+    let w = world();
+    let (d, _) = answering(
+        &w,
+        vec![session(
+            json!({"unseen": true, "replied": 70, "kept": "s-gone"}),
+        )],
+        Some("idle"),
+        None,
+    );
+    assert!(d.book.get("s-gone").unwrap().is_none());
+    assert_eq!(answer(&d, "reply", "Call it Columba"), (200, json!("said")));
+    assert_eq!(
+        *d.deck.said.lock().unwrap(),
+        [obj(json!({"id": "claude:abc", "text": "Call it Columba"}))]
+    );
+    assert_eq!(answer(&d, "reply", "Again").0, 409, "answered once");
+    assert_eq!(d.deck.said.lock().unwrap().len(), 1);
+}
+
 #[test]
 fn test_read_marks_its_record_and_types_nothing() {
     let w = world();
@@ -1131,6 +1154,27 @@ fn test_read_marks_its_record_and_types_nothing() {
     assert_eq!(*d.lasting.refreshed.lock().unwrap(), 1);
     assert!(typed(&d).is_empty() && d.deck.said.lock().unwrap().is_empty());
     assert_eq!(answer(&d, "done", "").0, 409, "once");
+}
+
+/// Fixed in 0.45.1: marking as read a session whose row is gone from the record says that the thing has changed, as
+/// for any row that is no longer what the phone shows. (The phone got a 500 with the record's error.)
+#[test]
+fn read_on_a_session_gone_from_the_record_says_it_has_changed() {
+    let w = world();
+    let (d, _) = answering(
+        &w,
+        vec![session(
+            json!({"unseen": true, "replied": 70, "kept": "s-gone"}),
+        )],
+        Some("idle"),
+        None,
+    );
+    assert!(d.book.get("s-gone").unwrap().is_none());
+    let changed = (409, json!("这件事已经变了，刷新看看现在的样子"));
+    assert_eq!(answer(&d, "done", ""), changed);
+    assert_eq!(*d.lasting.refreshed.lock().unwrap(), 0);
+    // (not taken for answered: the same word again, not "answered already")
+    assert_eq!(answer(&d, "done", ""), changed);
 }
 
 #[test]

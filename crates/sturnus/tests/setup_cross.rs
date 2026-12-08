@@ -486,12 +486,15 @@ fn installs() -> Vec<Value> {
             vec![ins(false)],
             json!({"said": [version_check(true), hooks_said()], "alike": alike}),
         ),
+        // (fixed in 0.45.1: the version's folder is made beside its place and moved in once its check has passed; one
+        // that fails is taken away again, where the Python's stays: "check fails" takes it out of the Python's tree.
+        // Held by `a_version_s_folder_is_moved_in_only_once_its_check_has_passed` in tests/setup.rs)
         case(
             "install, no service, a check that fails",
             true,
             [program_and_source(), vec![settings(json!({"port": 7811}))]].concat(),
             vec![ins(false)],
-            json!({"said": [version_check(false)], "alike": alike}),
+            json!({"said": [version_check(false)], "alike": ["version", "unit", "access", "check fails"]}),
         ),
         case(
             "install with the service, mac, no tailscale",
@@ -514,6 +517,9 @@ fn installs() -> Vec<Value> {
             vec![ins(true)],
             json!({"said": [version_check(true), hooks_said(), running, on_tailnet()], "tailscale": true, "alike": alike}),
         ),
+        // (fixed in 0.45.1: why https could not be set up is on a line of its own, where the Python glues it to the
+        // address: "https apart" puts the Python's on its line. Held by
+        // `https_that_could_not_be_set_up_is_said_on_a_line_of_its_own` in tests/setup.rs)
         case(
             "install with the service, mac, tailscale refuses",
             true,
@@ -521,7 +527,7 @@ fn installs() -> Vec<Value> {
             vec![ins(true)],
             json!({"said": [version_check(true), hooks_said(), running,
                             said(&["<root>/no-such/tailscale", "serve"], json!([[1, "", "Access denied: serve config denied\n"]]))],
-                   "tailscale": true, "alike": alike}),
+                   "tailscale": true, "alike": ["version", "unit", "access", "https apart"]}),
         ),
         case(
             "install with the service, linux, it never starts",
@@ -532,8 +538,11 @@ fn installs() -> Vec<Value> {
             ]
             .concat(),
             vec![ins(true)],
+            // (fixed in 0.45.1: with the tailnet off the Rust asks Tailscale nothing, where the Python asks `status
+            // --json` and throws the answer away: "tailnet off" takes that one ask out of the Python's; held by
+            // `with_the_tailnet_off_it_is_not_asked` in the deck's tailnet.rs)
             json!({"said": [version_check(true), hooks_said(), said(&["systemctl", "--user", "is-active"], json!([[3, "activating\n", ""]]))],
-                   "tailscale": true, "alike": alike}),
+                   "tailscale": true, "alike": ["version", "unit", "access", "tailnet off"]}),
         ),
     ];
     // (an install over an install, with three older versions there: the oldest goes, three are kept)
@@ -613,8 +622,12 @@ fn installed(mac: bool) -> Vec<Value> {
         file(unit, "<plist/>\n"),
         file("home/Library/Logs/sturnus.log", "log\n"),
         file(grants, &format!("\"<root>/{}\" {{\n    ReadCliPipes\n}}\n\"/opt/x.wasm\" {{\n    WriteToStdin\n}}\n", share("zellij-jump.wasm"))),
-        file("home/projects/one/.git/hooks/pre-push", "#!/bin/sh\nexec \"/usr/bin/python3\" \"/x/amail\" prepush \"$@\"\n"),
-        file("home/projects/group/two/.git/hooks/pre-push", "#!/bin/sh\n# amail: refuse a push to a branch another session holds the lock on (amail lock). Without amail: no-op.\nexec x\n"),
+        // (fixed in 0.45.1: a hook with amail's command and no comment line, `exec "/usr/bin/python3" "/x/amail"
+        // prepush "$@"`, is amail's to the Rust and stays with the Python; and one with amail's comment and a command
+        // that is not amail's (`exec x`) is the person's to the Rust and amail's to the Python. Both are out of what
+        // is compared: the hook here is the one amail writes, whole. Held by
+        // `uninstall_takes_the_hook_amail_wrote_by_its_command` in tests/setup.rs)
+        file("home/projects/group/two/.git/hooks/pre-push", "#!/bin/sh\n# amail: refuse a push to a branch another session holds the lock on (amail lock). Without amail: no-op.\n[ -e \"/x/amail\" ] || exit 0\nexec \"/usr/bin/python3\" \"/x/amail\" prepush \"$@\"\n"),
         file("home/projects/three/.git/hooks/pre-push", "#!/bin/sh\n# the person's own\n"),
         file("home/projects/.hidden/.git/hooks/pre-push", "amail prepush\n"),
         settings(json!({"port": 7811, "https": true, "https_port": 7443})),
@@ -630,6 +643,11 @@ fn installed(mac: bool) -> Vec<Value> {
     ]
 }
 
+/// (fixed in 0.45.1: `uninstall --no-service` touches nothing of the service, its file included, and says so in its
+/// first line (and in a second, where that file is there, that it starts nothing now), where the Python removes the
+/// file and says "service removed": "service kept" sets the Rust's down as the Python's, its unit file seen to be
+/// there as it was. Held by
+/// `uninstall_with_no_service_leaves_the_service_as_it_is` in tests/setup.rs)
 fn uninstalls() -> Vec<Value> {
     let un = |purge: bool, ws: bool| json!({"do": "uninstall", "purge": purge, "with_service": ws});
     let amail = said(
@@ -660,14 +678,14 @@ fn uninstalls() -> Vec<Value> {
             false,
             installed(false),
             vec![un(false, false)],
-            json!({"said": [amail], "tailscale": true}),
+            json!({"said": [amail], "tailscale": true, "alike": ["service kept"]}),
         ),
         case(
             "uninstall, no service, purge, linux",
             false,
             installed(false),
             vec![un(true, false)],
-            json!({"said": [amail]}),
+            json!({"said": [amail], "alike": ["service kept"]}),
         ),
         case(
             "uninstall, nothing installed",
@@ -867,7 +885,11 @@ fn fetches(archives: &Value) -> Vec<Value> {
     };
     let mut out: Vec<Value> = [
         "good", "gnu", "ustar", "global", "nonative", "outside", "dotdot", "absolute", "symlink",
-        "hardlink", "device", "fifo", "empty", "notgzip", "garbage", "notar",
+        "hardlink", "device", "fifo", "notgzip", "garbage",
+        "notar",
+        // (fixed in 0.45.1: "empty", an archive with nothing in it, is refused by the Rust where the Python gives back
+        // a folder that is not there; taken out of what is compared, held by
+        // `a_release_archive_that_holds_nothing_is_refused` in tests/setup.rs)
     ]
     .iter()
     .map(|n| with(&format!("fetch, {n}"), n, None))
@@ -1047,14 +1069,15 @@ fn mains() -> Vec<Value> {
             true,
             [program_and_source(), vec![settings(json!({"port": 7811}))]].concat(),
             vec![m(&["install", "--no-service"])],
-            json!({"said": [version_check(false)], "alike": ["version"]}),
+            json!({"said": [version_check(false)], "alike": ["version", "check fails"]}),
         ),
         case(
             "main, uninstall --purge --no-service",
             false,
             installed(false),
             vec![m(&["uninstall", "--purge", "--no-service"])],
-            json!({"said": [said(&[&format!("<root>/{}", share("current/amail")), "uninstall"], json!([[0, "no hooks found\n", ""]]))]}),
+            json!({"said": [said(&[&format!("<root>/{}", share("current/amail")), "uninstall"], json!([[0, "no hooks found\n", ""]]))],
+                   "alike": ["service kept"]}),
         ),
     ]
 }
@@ -1123,6 +1146,20 @@ fn alike_tree(tree: &[Value], case: &Value, rust: bool, problems: &mut Vec<Strin
         if p.starts_with("co/.git") || p.starts_with("co.git") {
             continue;
         }
+        // (on macOS the service's own copy of the program, at the place that stays from version to version: the
+        // Python has no such file. Seen to be the program installed, and then not compared)
+        if rust && p == share("sturnus") && e[1] == "f" {
+            let program = tree.iter().find(|x| rel(x) == "prog/sturnus");
+            if case["mac"].as_bool() != Some(true)
+                || program.is_some_and(|program| e[3] != program[3] || e[2] != program[2])
+            {
+                problems.push(format!(
+                    "{}: the service's copy is not the program installed, or stands where none is made: {e}",
+                    case["name"]
+                ));
+            }
+            continue;
+        }
         if alike.contains(&"version")
             && let Some(name) = p.strip_prefix(&folder)
         {
@@ -1151,6 +1188,21 @@ fn alike_tree(tree: &[Value], case: &Value, rust: bool, problems: &mut Vec<Strin
                 continue;
             }
         }
+        if alike.contains(&"check fails")
+            && !rust
+            && (p == folder.trim_end_matches('/') || p.starts_with(&folder))
+        {
+            continue;
+        }
+        if alike.contains(&"service kept") && rust && unit(p) {
+            if e[1] != "f" || e[4] != json!("<plist/>\n".len()) {
+                problems.push(format!(
+                    "{}: the service's file is not as it was: {e}",
+                    case["name"]
+                ));
+            }
+            continue;
+        }
         if alike.contains(&"unit") && unit(p) {
             continue;
         }
@@ -1169,9 +1221,15 @@ fn alike_tree(tree: &[Value], case: &Value, rust: bool, problems: &mut Vec<Strin
 }
 
 /// The service's file of each side made alike: the Python's command (its interpreter on its script) and its
-/// `PYTHONUTF8` taken out.
+/// `PYTHONUTF8` taken out, and the program of the Rust's launchd job (its copy at the place that stays from version
+/// to version, which `plists_read` sees to) named as the Python's script is, in the version in use.
 fn alike_unit(text: &str) -> String {
-    let mut t = text.replace("\t\t<key>PYTHONUTF8</key>\n\t\t<string>1</string>\n", "");
+    let mut t = text
+        .replace("\t\t<key>PYTHONUTF8</key>\n\t\t<string>1</string>\n", "")
+        .replace(
+            &format!("<string><root>/{}</string>", share("sturnus")),
+            &format!("<string><root>/{}</string>", share("current/sturnus")),
+        );
     if let Some(i) = t.find("<key>ProgramArguments</key>\n\t<array>\n") {
         let start = i + "<key>ProgramArguments</key>\n\t<array>\n".len();
         let end = start + t[start..].find('\n').unwrap() + 1;
@@ -1240,6 +1298,56 @@ fn compare(
                 .replace("/target/release/sturnus", "/sturnus");
             b[0] = json!(program);
         }
+    }
+    if alike.contains(&"version") {
+        // (the check run in the folder made beside the version's place, as the Python's in the version's folder)
+        let made = format!("<root>/{}", share(&format!("versions/.{V}.new/sturnus")));
+        let at = format!("<root>/{}", share(&format!("versions/{V}/sturnus")));
+        for r in rs["ran"].as_array_mut().unwrap() {
+            if r[0][0] == json!(made) && r[0][1] == "check" {
+                r[0][0] = json!(at);
+            }
+        }
+    }
+    if alike.contains(&"https apart") {
+        let v = py["value"].as_str().unwrap_or("");
+        let glued = ":7811https: not set up (";
+        if !v.contains(glued) {
+            problems.push(format!(
+                "{name}: the Python's https line is no longer glued: {v}"
+            ));
+        }
+        py["value"] = json!(v.replace(glued, ":7811\nhttps: not set up ("));
+    }
+    if alike.contains(&"service kept") {
+        for key in ["value", "out"] {
+            if let Some(t) = rs[key].as_str() {
+                if let Some(rest) = t.strip_prefix("service left as it is (--no-service)\n") {
+                    // (… and its second line where the service's file is there: that it starts nothing now)
+                    let rest = match rest
+                        .strip_prefix("its file is still there and starts nothing now: ")
+                    {
+                        Some(after) => after.split_once('\n').map_or("", |(_, r)| r),
+                        None => rest,
+                    };
+                    rs[key] = json!(format!("service removed\n{rest}"));
+                } else if !t.is_empty() {
+                    problems.push(format!(
+                        "{name}: {key} does not say the service was left: {t}"
+                    ));
+                }
+            }
+        }
+    }
+    if alike.contains(&"tailnet off") {
+        let asks = |r: &Value| r[0] == json!(["<root>/no-such/tailscale", "status", "--json"]);
+        let ran = py["ran"].as_array().unwrap();
+        if ran.iter().filter(|r| asks(r)).count() != 1 {
+            problems.push(format!(
+                "{name}: the Python did not ask Tailscale once: {ran:?}"
+            ));
+        }
+        py["ran"] = json!(ran.iter().filter(|r| !asks(r)).cloned().collect::<Vec<_>>());
     }
     if alike.contains(&"native")
         && let Some(b) = rs["became"].get_mut(0)
@@ -1336,7 +1444,9 @@ fn plists_read(base: &Path, roots: &[(String, String)], problems: &mut Vec<Strin
         let (mut p, mut r) = (read(py_root), read(rs_root));
         let args = |v: &Value| v["ProgramArguments"].clone();
         let (pa, ra) = (args(&p), args(&r));
-        if ra != json!([format!("{rs_root}/{}", share("current/sturnus")), "serve"]) {
+        // (the Rust's job runs its own copy of the program, at the place that stays from version to version: macOS
+        // keeps what the person allowed a program by the place it is at. The Python's ran the system's interpreter)
+        if ra != json!([format!("{rs_root}/{}", share("sturnus")), "serve"]) {
             problems.push(format!("the Rust's job runs {ra}"));
         }
         if pa.as_array().unwrap()[1..]

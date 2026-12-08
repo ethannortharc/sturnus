@@ -10,6 +10,7 @@ as JSON: values, their types, the order of keys.
 Every call is made under several time zones and in both languages. Exit status 0 when the two agree on all of them.
 --keep leaves the temporary folder (its path is printed)."""
 import base64
+import calendar
 import datetime
 import hashlib
 import importlib.machinery
@@ -37,12 +38,65 @@ L1 = lambda b: b.decode('latin1')  # (bytes travel as text, one character per by
 
 # ---------- the Python side ----------
 
+def fixed(S):
+    """fixed in 0.45.1: where the Rust now does what the Python did wrong (each held by the Rust's own tests,
+    crates/transcripts/tests/fixed_in_0451.rs), the Python's function is replaced by one that does what the Rust does,
+    and what calls it follows (first_ask and the lists of conversations call opening, subagents_of calls first_time,
+    last_said calls transcript_items): the rest is compared as strictly as before."""
+    was_opening, was_items = S.opening, S.transcript_items
+
+    def opening(path, budget=2500):
+        # (fixed in 0.45.1: a line is what ends with '\n', and only a last one not ended is left out; the Python cut
+        # with splitlines()[:-1])
+        if path.endswith('/store.db'):
+            return was_opening(path, budget)
+        try:
+            with open(path, 'rb') as f:
+                lines = f.read(600000).decode('utf-8', 'replace').split('\n')[:-1]
+        except OSError:
+            return []
+        if '/.cursor/projects/' in path:
+            lines = S.cursor_lines(lines)
+        out, n = [], 0
+        for who, t in S.items_of(lines):
+            if who != '用户' or t.lstrip().startswith('<'):
+                continue
+            line = f'用户: {t[:900]}'
+            if n + len(line) > budget or len(out) == 6:
+                break
+            out.append(line)
+            n += len(line)
+        return out
+
+    def first_time(path):
+        # (fixed in 0.45.1: the timestamp read as UTC, as stamp reads it; the Python read it as local time and took off
+        # time.timezone)
+        try:
+            with open(path, 'rb') as f:
+                for _ in range(20):
+                    line = f.readline(400000)
+                    if not line:
+                        return None
+                    try:
+                        ts = json.loads(line).get('timestamp')
+                        if ts:
+                            return float(calendar.timegm(time.strptime(ts[:19], '%Y-%m-%dT%H:%M:%S')))
+                    except Exception:
+                        continue
+        except Exception:
+            return None
+
+    S.opening, S.first_time = opening, first_time
+    S.transcript_items = lambda path, limit=120: was_items(path, limit) if limit else []  # (fixed in 0.45.1: a count of 0 is none)
+
+
 def python_side():
     sys.path.insert(0, os.path.join(REFERENCE, 'tests'))
     import standin  # noqa: F401  (no test starts the real Zellij, nor an agent)
     loader = importlib.machinery.SourceFileLoader('sturnus', os.path.join(REFERENCE, 'sturnus'))
     S = importlib.util.module_from_spec(importlib.util.spec_from_loader('sturnus', loader))
     loader.exec_module(S)
+    fixed(S)
     req = json.load(sys.stdin)
     S._REQ.lang = req['lang']
 
@@ -100,7 +154,23 @@ def python_side():
             try:
                 return getattr(S, f)(known)
             except Exception:
+                if a.get('healed') is None:
+                    return {'error': 'raised'}
+            # fixed in 0.45.1: the Python raises out of the whole list of Codex threads on one odd line of its index; it
+            # is asked again with that line taken away (HEALED: the index without it), and the Rust's answer must be
+            # what it gives then. The index is put back before the Rust is asked
+            index = os.path.expanduser('~/.codex/session_index.jsonl')
+            with open(index, 'rb') as h:
+                was = h.read()
+            try:
+                with open(index, 'wb') as h:
+                    h.write(a['healed'].encode('latin1'))
+                return getattr(S, f)(known)
+            except Exception:
                 return {'error': 'raised'}
+            finally:
+                with open(index, 'wb') as h:
+                    h.write(was)
         if f == 'dumps':
             return json.dumps(a['v'])
         if f == 'py_str':
@@ -138,6 +208,7 @@ BAD_UTF8 = b'bad: \xe2\x82 | \xf0\x80\x80 | \xed\xa0\x80 | \xff | \xc0\xaf | \xf
 
 
 AGES = []  # (the sub-agents' files, and how long ago each was written to: set again before each run)
+HEALED_LIST = J({'id': 'a', 'thread_name': 'Thread a'})  # (the whole line of an index that holds one odd line besides)
 
 
 def freshen():
@@ -274,10 +345,12 @@ def build(tmp):
         J({'type': 'session_meta', 'payload': {'id': 'prev-day', 'cwd': work, 'source': 'cli'}}), ri(msg('user', it('yesterday')), 1)))
     write(f'{home}/.codex/session_index.jsonl', lines(J({'id': N, 'thread_name': 'Named thread'}), J({'id': R, 'thread_name': ''}), 'not json', J({'thread_name': 'no id'}),
                                                       J({'id': [1], 'thread_name': 'x'})))
-    # homes where reading Codex's index raises (a line that is JSON and no object; text that is no UTF-8)
-    for name, data in (('home_list', lines(J({'id': 'a'}), '[1]')), ('home_bytes', b'{"id": "\xff"}\n')):
+    # homes where reading Codex's index raises (a line that is JSON and no object; text that is no UTF-8), each with a
+    # healthy thread to list: named by the index's whole line, and asked something (its title where the index is lost)
+    for name, data in (('home_list', lines(HEALED_LIST, '[1]')), ('home_bytes', b'{"id": "\xff"}\n')):
         write(f'{tmp}/{name}/.codex/session_index.jsonl', data)
-        write(f'{tmp}/{name}/.codex/sessions/2026/07/04/rollout-2026-07-04T10-00-00-x.jsonl', lines(J({'type': 'session_meta', 'payload': {'id': 'a', 'cwd': work, 'source': 'cli'}})))
+        write(f'{tmp}/{name}/.codex/sessions/2026/07/04/rollout-2026-07-04T10-00-00-x.jsonl', lines(
+            J({'type': 'session_meta', 'payload': {'id': 'a', 'cwd': work, 'source': 'cli'}}), ri(msg('user', it('the healthy one')), 1)))
     # Cursor: a transcript file its hooks name, and chat stores
     CID = 'cccccccc-1111-4222-8333-444444444444'
     f['cursor'] = write(f'{home}/.cursor/projects/p/agent-transcripts/{CID}/{CID}.jsonl', lines(
@@ -490,17 +563,19 @@ def calls(tmp, home, work, f, zone):
     for known in ([], [['claude', 'bbbbbbbb-0000-4000-8000-000000000009'], ['codex', '11111111-2222-7333-8444-000000000004']]):
         add('claude_convs', known=known)
         add('codex_convs', known=known)
-    add('codex_convs', home=f'{tmp}/home_list', known=[])
-    add('codex_convs', home=f'{tmp}/home_bytes', known=[])
+    # (fixed in 0.45.1: where the Python raises on the index's one odd line, its answer is the one it gives with that line
+    # taken away: `healed`, the index without it)
+    add('codex_convs', home=f'{tmp}/home_list', known=[], healed=L1(lines(HEALED_LIST)))
+    add('codex_convs', home=f'{tmp}/home_bytes', known=[], healed='')
     add('transcript_of', home=f'{tmp}/home_list', s={'kind': 'claude', 'session': A})  # (found before: the file kept in mind)
     return out
 
 
 # ---------- the comparison ----------
 
-def known(c, py):
+def known(c, py, rs=None):
     """Why a difference is meant, or None. (Each is where the Python would raise at the value's first use: the Rust
-    gives a value that cannot fail instead. They are listed in the port's report.)"""
+    gives a value that cannot fail instead. They are listed in the port's report.) RS: the Rust's answer."""
     if c['f'] == 'codex_meta' and not isinstance(py, dict):
         return 'a first line whose payload is no object: the Python keeps it (and raises at its first .get); the Rust reads {}'
     return None
@@ -548,7 +623,7 @@ def main():
                 total += 1
                 diffs = []
                 same(a, b, c['f'], diffs)
-                why = diffs and known(c, a)
+                why = diffs and known(c, a, b)
                 if why:
                     meant[why] = meant.get(why, 0) + 1
                 elif diffs:

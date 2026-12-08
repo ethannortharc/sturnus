@@ -250,19 +250,17 @@ fn a_check_that_fails_leaves_the_version_in_use() {
             "sturnus {V} failed its check, the current version stays:\nthe record cannot be read\n\n"
         ))
     );
+    // (checked in the folder made beside its place)
     assert_eq!(
         argvs(&out),
         vec![vec![
-            format!("<root>/{}", share(&format!("versions/{V}/sturnus"))),
+            format!("<root>/{}", share(&format!("versions/.{V}.new/sturnus"))),
             "check".to_string()
         ]]
     );
-    // (all as it was but the new version's folder, made and checked: the Python's leaves it too)
-    let now: Vec<Value> = tree(&root)
-        .into_iter()
-        .filter(|e| !e[0].as_str().unwrap().contains(&format!("versions/{V}")))
-        .collect();
-    assert_eq!(now, before);
+    // (all as it was: the folder made and checked is taken away again. Fixed in 0.45.1: the Python leaves the new
+    // version's folder there)
+    assert_eq!(tree(&root), before);
 }
 
 #[test]
@@ -286,14 +284,14 @@ fn install_with_the_service_runs_these_and_only_these() {
         &rec,
     );
     assert_eq!(out["raised"], Value::Null, "{out}");
-    let dest = format!("<root>/{}", share(&format!("versions/{V}")));
+    let made = format!("<root>/{}", share(&format!("versions/.{V}.new")));
     let cur = format!("<root>/{}", share("current"));
     let unit = "<root>/home/Library/LaunchAgents/com.giomni.sturnus.plist".to_string();
     let print = vec!["launchctl".into(), "print".into(), job.clone()];
     assert_eq!(
         argvs(&out),
         vec![
-            vec![format!("{dest}/sturnus"), "check".into()],
+            vec![format!("{made}/sturnus"), "check".into()],
             vec![format!("{cur}/amail"), "install".into()],
             vec!["launchctl".into(), "bootout".into(), job.clone()],
             vec![
@@ -338,16 +336,23 @@ fn install_with_the_service_runs_these_and_only_these() {
         "{root}/home/Library/LaunchAgents/com.giomni.sturnus.plist"
     ))
     .unwrap();
+    // (on macOS the job runs the copy at the place that stays from version to version, and the copy is this
+    // version's program)
     assert_eq!(
         job_text,
         setup::plist(
-            &[
-                format!("{root}/{}", share("current/sturnus")),
-                "serve".into()
-            ],
+            &[format!("{root}/{}", share("sturnus")), "serve".into()],
             &format!("{root}/home/Library/Logs/sturnus.log"),
             "/usr/bin:/bin"
         )
+        .unwrap()
+    );
+    assert_eq!(
+        std::fs::read(format!("{root}/{}", share("sturnus"))).unwrap(),
+        std::fs::read(format!(
+            "{root}/{}",
+            share(&format!("versions/{V}/sturnus"))
+        ))
         .unwrap()
     );
     let settings: Value =
@@ -620,7 +625,7 @@ fn a_release_with_no_program_for_this_platform_is_not_installed() {
 
 #[test]
 fn the_program_in_use_can_install_itself_again() {
-    // (the program is the one in its version's folder, which install empties and makes anew)
+    // (the program is the one in its version's folder, which install replaces by one made and checked beside it)
     let (_dir, root) = base();
     let mut files = source();
     files.push(json!({"path": share(&format!("versions/{V}/sturnus")), "file": "#!the program in use\n", "mode": 0o755}));
@@ -779,6 +784,805 @@ fn the_service_is_the_account_s_and_another_home_may_not_touch_it() {
     }
     // (an account the system knows no folder for: nothing to hold HOME against)
     assert_eq!(not_this_account(&other, None, &words(&["install"])), None);
+}
+
+// ---------- fixed in 0.45.1 ----------
+
+/// What the service answers on Linux when asked how it stands: running.
+fn active() -> Value {
+    json!({"argv": ["systemctl", "--user", "is-active"], "answers": [[0, "active\n", ""]]})
+}
+
+/// What `tailscale status --json` says of a machine on a made-up tailnet.
+fn on_tailnet() -> Value {
+    json!({"argv": ["<root>/no-such/tailscale", "status", "--json"], "answers": [[0, json!({
+        "Self": {"DNSName": "deck-box.example-tail.ts.net.", "UserID": 7, "TailscaleIPs": ["100.64.0.9"]},
+        "User": {"7": {"LoginName": "someone@example.invalid"}}}).to_string(), ""]]})
+}
+
+/// Fixed in 0.45.1: `install` with the service and the setting `tailnet` off asks Tailscale nothing, for https or for
+/// the addresses of its last line. (The Python asked `tailscale status --json` and threw the answer away.)
+#[test]
+fn install_with_the_tailnet_off_asks_tailscale_nothing() {
+    let (_dir, root) = base();
+    let mut files = source();
+    files.push(file(
+        "conf/config.json",
+        "{\"port\": 7811, \"tailnet\": false}",
+    ));
+    let c = case(
+        false,
+        files,
+        json!({"said": [check(0), active(), on_tailnet()], "tailscale": true}),
+    );
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let out = run_step(
+        &s,
+        &json!({"do": "install", "src": "<root>/src", "with_service": true}),
+        &root,
+        &rec,
+    );
+    assert_eq!(
+        (&out["raised"], &out["code"]),
+        (&Value::Null, &json!(0)),
+        "{out}"
+    );
+    let asked: Vec<Vec<String>> = argvs(&out)
+        .into_iter()
+        .filter(|a| a[0].ends_with("/tailscale"))
+        .collect();
+    assert_eq!(asked, Vec::<Vec<String>>::new());
+    assert_eq!(
+        out["value"],
+        json!(format!(
+            "sturnus {V} installed: http://127.0.0.1:7811\nsign in with the token from: sturnus token"
+        ))
+    );
+    // (on Linux nothing keeps a list of programs by the place they are at: the service runs the current version's,
+    // and no copy of it is made)
+    assert!(!Path::new(&format!("{root}/{}", share("sturnus"))).exists());
+    let unit = std::fs::read_to_string(format!("{root}/home/.config/systemd/user/sturnus.service"))
+        .unwrap();
+    assert!(
+        unit.contains(&format!(
+            "ExecStart={root}/{} serve\n",
+            share("current/sturnus")
+        )),
+        "{unit}"
+    );
+}
+
+/// Fixed in 0.45.1: why https could not be set up is said on a line of its own (it was glued to the address when the
+/// machine had no tailnet addresses to name: `http://127.0.0.1:7811https: not set up (…)`).
+#[test]
+fn https_that_could_not_be_set_up_is_said_on_a_line_of_its_own() {
+    let refused = json!({"argv": ["<root>/no-such/tailscale", "serve"], "answers": [[1, "", "Access denied: serve config denied\n"]]});
+    let why = "https: not set up (Access denied: serve config denied; sudo tailscale set --operator=$USER lets this user run it)";
+    for (tailnet, reach) in [
+        (None, String::new()),
+        (
+            Some(on_tailnet()),
+            "\ntailnet (your own devices): http://deck-box:7811  ·  http://100.64.0.9:7811"
+                .to_string(),
+        ),
+    ] {
+        let (_dir, root) = base();
+        let mut files = source();
+        files.push(file("conf/config.json", "{\"port\": 7811}"));
+        let mut said = vec![check(0), active(), refused.clone()];
+        said.extend(tailnet);
+        let c = case(false, files, json!({"said": said, "tailscale": true}));
+        lay(&root, &c["lay"]);
+        let (s, rec) = setup_for(&c, &root);
+        let out = run_step(
+            &s,
+            &json!({"do": "install", "src": "<root>/src", "with_service": true}),
+            &root,
+            &rec,
+        );
+        assert_eq!(
+            out["value"],
+            json!(format!(
+                "sturnus {V} installed: http://127.0.0.1:7811{reach}\n{why}\nsign in with the token from: sturnus token"
+            )),
+            "{out}"
+        );
+    }
+}
+
+/// Fixed in 0.45.1: `uninstall` knows the pre-push hook amail wrote by its command, whichever program wrote it (the
+/// Python's, its interpreter on the stable path; the Rust's, the stable path alone), with its comment line or without;
+/// a hook of the person's own that only names `amail prepush` stays. (`'amail prepush' in hook` never matched the
+/// hook amail writes, and matched the person's.)
+#[test]
+fn uninstall_takes_the_hook_amail_wrote_by_its_command() {
+    let (_dir, root) = base();
+    let stable = format!("{root}/home/.local/bin/amail");
+    let hook = |at: &str| format!("home/projects/{at}/.git/hooks/pre-push");
+    let mut files = source();
+    files.extend(in_use());
+    files.push(file(
+        &hook("py"),
+        &format!("#!/bin/sh\nexec \"/usr/bin/python3\" \"{stable}\" prepush \"$@\"\n"),
+    ));
+    files.push(file(
+        &hook("group/rs"),
+        &format!("#!/bin/sh\n[ -e \"{stable}\" ] || exit 0\nexec \"{stable}\" prepush \"$@\"\n"),
+    ));
+    files.push(file(
+        &hook("whole"),
+        &format!(
+            "#!/bin/sh\n# amail: refuse a push to a branch another session holds the lock on (amail lock). Without amail: no-op.\n[ -e \"{stable}\" ] || exit 0\nexec \"{stable}\" prepush \"$@\"\n"
+        ),
+    ));
+    files.push(file(
+        &hook("mine"),
+        "#!/bin/sh\n# my own: run amail prepush by hand first\nmake check\n",
+    ));
+    // (the person's own checks, then amail's command: the file is theirs, and stays whole)
+    files.push(file(
+        &hook("own-first"),
+        &format!("#!/bin/sh\nmake check || exit 1\nexec \"{stable}\" prepush \"$@\"\n"),
+    ));
+    // (amail's file with a line of the person's added to it: theirs too)
+    files.push(file(
+        &hook("group/added"),
+        &format!(
+            "#!/bin/sh\n# amail: refuse a push to a branch another session holds the lock on (amail lock). Without amail: no-op.\n[ -e \"{stable}\" ] || exit 0\nmake check || exit 1\nexec \"{stable}\" prepush \"$@\"\n"
+        ),
+    ));
+    // (amail's command behind a guard that looks for another amail, or behind two guards: not as amail writes it)
+    files.push(file(
+        &hook("other-guard"),
+        &format!(
+            "#!/bin/sh\n[ -e \"/opt/team/amail\" ] || exit 0\nexec \"{stable}\" prepush \"$@\"\n"
+        ),
+    ));
+    files.push(file(
+        &hook("two-guards"),
+        &format!("#!/bin/sh\n[ -e \"{stable}\" ] || exit 0\n[ -e \"{stable}\" ] || exit 0\nexec \"{stable}\" prepush \"$@\"\n"),
+    ));
+    // (amail's comment and no command of amail's)
+    files.push(file(
+        &hook("marked"),
+        "#!/bin/sh\n# amail: refuse a push to a branch another session holds the lock on (amail lock). Without amail: no-op.\nmake check\n",
+    ));
+    let c = case(true, files, json!({}));
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let out = run_step(
+        &s,
+        &json!({"do": "uninstall", "purge": false, "with_service": false}),
+        &root,
+        &rec,
+    );
+    assert_eq!(
+        (&out["raised"], &out["code"]),
+        (&Value::Null, &json!(0)),
+        "{out}"
+    );
+    for at in ["py", "group/rs", "whole"] {
+        assert!(!Path::new(&format!("{root}/{}", hook(at))).exists(), "{at}");
+        assert!(
+            out["value"]
+                .as_str()
+                .unwrap()
+                .contains(&format!("removed <root>/{}", hook(at))),
+            "{out}"
+        );
+    }
+    for at in [
+        "mine",
+        "own-first",
+        "group/added",
+        "marked",
+        "other-guard",
+        "two-guards",
+    ] {
+        assert!(Path::new(&format!("{root}/{}", hook(at))).exists(), "{at}");
+    }
+}
+
+/// Fixed in 0.45.1: a version's folder is made beside its place, checked there, and moved in only once its check has
+/// passed. A reinstall of the version in use whose check fails leaves its folder as it was (the Python emptied and
+/// made it anew first, so that "the current version stays" held for the link alone); one whose check passes replaces
+/// it, nothing made beside it left.
+#[test]
+fn a_version_s_folder_is_moved_in_only_once_its_check_has_passed() {
+    let (_dir, root) = base();
+    let dest = share(&format!("versions/{V}"));
+    let mut files = source();
+    files.push(
+        json!({"path": format!("{dest}/sturnus"), "file": "#!the program in use\n", "mode": 0o755}),
+    );
+    files.push(json!({"path": format!("{dest}/amail"), "link": "sturnus"}));
+    files.push(file(&format!("{dest}/stale"), "x"));
+    files.push(json!({"path": share("current"), "link": format!("<root>/{dest}")}));
+    files.push(file("conf/config.json", "{\"port\": 7811}"));
+    let beside = format!("<root>/{}", share(&format!("versions/.{V}.new/sturnus")));
+    let c = case(true, files.clone(), json!({"said": [check(1)]}));
+    lay(&root, &c["lay"]);
+    let before = tree(&root);
+    let (s, rec) = setup_for(&c, &root);
+    let step = json!({"do": "install", "src": "<root>/src", "with_service": false});
+    let out = run_step(&s, &step, &root, &rec);
+    assert_eq!(out["code"], json!(1), "{out}");
+    assert!(
+        out["err"].as_str().unwrap().starts_with(&format!(
+            "sturnus {V} failed its check, the current version stays:\n"
+        )),
+        "{out}"
+    );
+    // (checked where it was made: beside the folder in use, which is not touched)
+    assert_eq!(argvs(&out), vec![vec![beside.clone(), "check".to_string()]]);
+    assert_eq!(tree(&root), before);
+    // (a check that passes: the folder replaced, the program copied, nothing left beside it)
+    let (_dir2, root) = base();
+    let c = case(true, files, json!({"said": [check(0)]}));
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let out = run_step(&s, &step, &root, &rec);
+    assert_eq!(
+        (&out["raised"], &out["code"]),
+        (&Value::Null, &json!(0)),
+        "{out}"
+    );
+    assert_eq!(argvs(&out)[0], vec![beside, "check".to_string()]);
+    assert_eq!(
+        std::fs::read_to_string(format!("{root}/{dest}/sturnus")).unwrap(),
+        "#!a made-up program\n"
+    );
+    assert!(!Path::new(&format!("{root}/{dest}/stale")).exists());
+    let versions: Vec<String> = std::fs::read_dir(format!("{root}/{}", share("versions")))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(versions, [V]);
+}
+
+/// An install stopped between setting the old folder aside and moving the new one in (which can only be where the
+/// two cannot change places in one step) left no folder where `current` points, and the old one beside it as
+/// `.<version>.old`. The next install puts the old one back first: a check that fails then leaves the version in use
+/// as it was, and one that passes replaces it, with nothing left beside it.
+#[test]
+fn what_an_install_that_was_stopped_set_aside_is_put_back_by_the_next() {
+    let dest = share(&format!("versions/{V}"));
+    let aside = share(&format!("versions/.{V}.old"));
+    let mut files = source();
+    files.push(
+        json!({"path": format!("{aside}/sturnus"), "file": "#!the program in use\n", "mode": 0o755}),
+    );
+    files.push(json!({"path": format!("{aside}/amail"), "link": "sturnus"}));
+    files.push(json!({"path": share("current"), "link": format!("<root>/{dest}")}));
+    files.push(file("conf/config.json", "{\"port\": 7811}"));
+    let step = json!({"do": "install", "src": "<root>/src", "with_service": false});
+    let versions = |root: &str| {
+        let mut v: Vec<String> = std::fs::read_dir(format!("{root}/{}", share("versions")))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    };
+    for (code, program) in [(1, "#!the program in use\n"), (0, "#!a made-up program\n")] {
+        let (_dir, root) = base();
+        let c = case(true, files.clone(), json!({"said": [check(code)]}));
+        lay(&root, &c["lay"]);
+        assert!(!Path::new(&format!("{root}/{}", share("current/sturnus"))).exists());
+        let (s, rec) = setup_for(&c, &root);
+        let out = run_step(&s, &step, &root, &rec);
+        assert_eq!(out["code"], json!(code), "{out}");
+        assert_eq!(
+            std::fs::read_to_string(format!("{root}/{}", share("current/sturnus"))).unwrap(),
+            program,
+            "check {code}: {out}"
+        );
+        assert_eq!(versions(&root), [V], "check {code}");
+    }
+}
+
+/// Found by the second look at the fix round. What a stopped install set aside is put back before anything else
+/// is looked at, and for whichever version it was: an install of another version, and one that is refused at once
+/// (its folder holds no Sturnus), leave the version in use whole again all the same.
+#[test]
+fn what_was_set_aside_is_put_back_first_whatever_is_installed_next() {
+    const WAS: &str = "0.9.0-was";
+    let dest = share(&format!("versions/{WAS}"));
+    let aside = share(&format!("versions/.{WAS}.old"));
+    let mut files = source();
+    files.push(
+        json!({"path": format!("{aside}/sturnus"), "file": "#!the program in use\n", "mode": 0o755}),
+    );
+    files.push(json!({"path": share("current"), "link": format!("<root>/{dest}")}));
+    // (one more left aside, whose version is there: a leftover)
+    files.push(file(&share("versions/0.8.0-older/sturnus"), "#!older\n"));
+    files.push(file(
+        &share("versions/.0.8.0-older.old/sturnus"),
+        "#!left over\n",
+    ));
+    files.push(file("conf/config.json", "{\"port\": 7811}"));
+    files.push(file("empty/readme", "no Sturnus here\n"));
+    for (src, code) in [("<root>/empty", 1), ("<root>/src", 1), ("<root>/src", 0)] {
+        let (_dir, root) = base();
+        let c = case(true, files.clone(), json!({"said": [check(code)]}));
+        lay(&root, &c["lay"]);
+        assert!(!Path::new(&format!("{root}/{}", share("current/sturnus"))).exists());
+        let (s, rec) = setup_for(&c, &root);
+        let step = json!({"do": "install", "src": src, "with_service": false});
+        let out = run_step(&s, &step, &root, &rec);
+        assert_eq!(out["code"], json!(code), "{src}: {out}");
+        assert_eq!(
+            std::fs::read_to_string(format!("{root}/{dest}/sturnus")).unwrap(),
+            "#!the program in use\n",
+            "{src} {code}: {out}"
+        );
+        for gone in [
+            aside.clone(),
+            share("versions/.0.8.0-older.old"),
+            share(&format!("versions/.{V}.new")),
+        ] {
+            assert!(!Path::new(&format!("{root}/{gone}")).exists(), "{gone}");
+        }
+        assert_eq!(
+            std::fs::read_to_string(format!("{root}/{}", share("versions/0.8.0-older/sturnus")))
+                .unwrap(),
+            "#!older\n"
+        );
+    }
+}
+
+/// Found by the second look at the fix round. Where a version's folder is made, a link can be left (two folders that
+/// changed places, one of them a link, by an install stopped just then): it is taken away as a link, and the install
+/// goes on (emptied as a folder it stayed, and the folder could not be made).
+#[test]
+fn a_link_left_where_a_version_is_made_is_taken_away() {
+    let (_dir, root) = base();
+    let mut files = source();
+    files.push(file("elsewhere/keep", "not the install's\n"));
+    files.push(json!({"path": share(&format!("versions/.{V}.new")), "link": "<root>/elsewhere"}));
+    let c = case(true, files, json!({"said": [check(0)]}));
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let step = json!({"do": "install", "src": "<root>/src", "with_service": false});
+    let out = run_step(&s, &step, &root, &rec);
+    assert_eq!(
+        (&out["raised"], &out["code"]),
+        (&Value::Null, &json!(0)),
+        "{out}"
+    );
+    assert!(
+        Path::new(&format!(
+            "{root}/{}",
+            share(&format!("versions/{V}/sturnus"))
+        ))
+        .is_file()
+    );
+    assert!(!Path::new(&format!("{root}/{}", share(&format!("versions/.{V}.new")))).exists());
+    assert_eq!(
+        std::fs::read_to_string(format!("{root}/elsewhere/keep")).unwrap(),
+        "not the install's\n"
+    );
+}
+
+/// Fixed in 0.45.1: a release archive that holds nothing is refused, saying so (the folder to install from that was
+/// given back did not exist).
+#[test]
+fn a_release_archive_that_holds_nothing_is_refused() {
+    let (_dir, b) = base();
+    let archives = archives(&b);
+    let root = format!("{b}/root");
+    std::fs::create_dir_all(&root).unwrap();
+    let c = case(
+        true,
+        in_use(),
+        json!({"fetch": release(&archives, "empty")}),
+    );
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let tar = format!("https://example.invalid/sturnus-{NEW}.tar.gz");
+    let out = run_step(
+        &s,
+        &json!({"do": "fetch_release", "v": NEW, "tar": tar, "sha": format!("{tar}.sha256")}),
+        &root,
+        &rec,
+    );
+    assert_eq!(
+        out["raised"],
+        json!([
+            "ValueError",
+            format!("sturnus-{NEW}.tar.gz holds nothing: not installed")
+        ]),
+        "{out}"
+    );
+    assert!(!Path::new(&format!("{root}/{}", share("src"))).exists());
+    let out = run_step(
+        &s,
+        &json!({"do": "upgrade", "argv": ["upgrade", "--release"]}),
+        &root,
+        &rec,
+    );
+    assert_eq!(
+        (&out["code"], &out["out"], &out["err"], &out["became"]),
+        (
+            &json!(1),
+            &json!(""),
+            &json!(format!(
+                "sturnus: could not get release {NEW}: sturnus-{NEW}.tar.gz holds nothing: not installed\n"
+            )),
+            &json!([])
+        )
+    );
+}
+
+/// Fixed in 0.45.1: taking over agentdeck runs `systemctl` only where systemd is: on macOS its unit file (if one is
+/// there) is removed and nothing is run.
+#[test]
+fn taking_over_agentdeck_on_macos_runs_no_systemctl() {
+    let (_dir, root) = base();
+    let files = vec![
+        file("home/.local/share/agentdeck/agentdeck", "#!old\n"),
+        file("home/.config/agentdeck/config.json", "{\"port\": 7790}"),
+        file("home/.config/systemd/user/agentdeck.service", "[Service]\n"),
+        json!({"path": "conf", "dir": true}),
+    ];
+    let c = case(true, files, json!({}));
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let out = run_step(
+        &s,
+        &json!({"do": "adopt", "with_service": true}),
+        &root,
+        &rec,
+    );
+    assert_eq!(
+        (&out["raised"], &out["code"]),
+        (&Value::Null, &json!(0)),
+        "{out}"
+    );
+    assert_eq!(out["ran"], json!([]));
+    assert!(
+        !Path::new(&format!(
+            "{root}/home/.config/systemd/user/agentdeck.service"
+        ))
+        .exists()
+    );
+    assert!(!Path::new(&format!("{root}/home/.local/share/agentdeck")).exists());
+    assert_eq!(
+        std::fs::read_to_string(format!("{root}/conf/config.json")).unwrap(),
+        "{\"port\": 7790}"
+    );
+}
+
+/// Fixed in 0.45.1: `install --no-service` keeps three versions to go back to, as `install` with the service does (it
+/// pruned none).
+#[test]
+fn install_with_no_service_keeps_three_versions() {
+    let (_dir, root) = base();
+    let mut files = source();
+    files.push(file("conf/config.json", "{\"port\": 7811}"));
+    for (v, t) in [
+        ("0.1.0", 1_600_000_000),
+        ("0.2.0", 1_600_100_000),
+        ("0.3.0", 1_600_200_000),
+    ] {
+        files.push(file(&share(&format!("versions/{v}/sturnus")), "old\n"));
+        files.push(json!({"path": share(&format!("versions/{v}")), "mtime": t}));
+    }
+    files.push(
+        json!({"path": share("current"), "link": format!("<root>/{}", share("versions/0.3.0"))}),
+    );
+    let c = case(true, files, json!({"said": [check(0)]}));
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let out = run_step(
+        &s,
+        &json!({"do": "install", "src": "<root>/src", "with_service": false}),
+        &root,
+        &rec,
+    );
+    assert_eq!(
+        (&out["raised"], &out["code"]),
+        (&Value::Null, &json!(0)),
+        "{out}"
+    );
+    let mut versions: Vec<String> = std::fs::read_dir(format!("{root}/{}", share("versions")))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    versions.sort();
+    let mut want = vec!["0.2.0", "0.3.0", V];
+    want.sort();
+    assert_eq!(versions, want);
+}
+
+/// Fixed in 0.45.1: on macOS the service's program is a copy at one place for every version (macOS keeps what the
+/// person allowed a program by the place it is at: run from `versions/<version>/sturnus`, every version was asked
+/// about anew). An install with no service makes no such copy where there is none, and brings one that is there to
+/// the new version, so that the service finds at its next start what it would have found through `current`.
+#[test]
+fn an_install_with_no_service_brings_the_service_s_copy_along_only_where_there_is_one() {
+    for there in [false, true] {
+        let (_dir, root) = base();
+        let mut files = [source(), in_use()].concat();
+        if there {
+            files.push(file(&share("sturnus"), "#!the old program\n"));
+        }
+        let c = case(true, files, json!({"said": [check(0)]}));
+        lay(&root, &c["lay"]);
+        let (s, rec) = setup_for(&c, &root);
+        let out = run_step(
+            &s,
+            &json!({"do": "install", "src": "<root>/src", "with_service": false}),
+            &root,
+            &rec,
+        );
+        assert_eq!(
+            (&out["raised"], &out["code"]),
+            (&Value::Null, &json!(0)),
+            "{out}"
+        );
+        let copy = format!("{root}/{}", share("sturnus"));
+        if there {
+            assert_eq!(
+                std::fs::read(&copy).unwrap(),
+                std::fs::read(format!(
+                    "{root}/{}",
+                    share(&format!("versions/{V}/sturnus"))
+                ))
+                .unwrap()
+            );
+        } else {
+            assert!(!Path::new(&copy).exists());
+        }
+        assert!(!Path::new(&format!("{root}/{}", share(".sturnus.new"))).exists());
+    }
+}
+
+/// The copy is made before `current` is switched and before anything of the service is touched: where it cannot be
+/// made, the version in use stays the one in use, and nothing is left beside it.
+#[test]
+fn where_the_service_s_copy_cannot_be_made_the_version_in_use_stays() {
+    let (_dir, root) = base();
+    let mut files = [source(), in_use()].concat();
+    // (a folder that holds something stands where the copy goes: a file cannot take its place)
+    files.push(file(&share("sturnus/kept"), "x\n"));
+    let c = case(true, files, json!({"said": [check(0)]}));
+    lay(&root, &c["lay"]);
+    let (s, rec) = setup_for(&c, &root);
+    let out = run_step(
+        &s,
+        &json!({"do": "install", "src": "<root>/src", "with_service": true}),
+        &root,
+        &rec,
+    );
+    assert_ne!(out["raised"], Value::Null, "{out}");
+    assert_eq!(
+        std::fs::read_link(format!("{root}/{}", share("current"))).unwrap(),
+        Path::new(&format!("{root}/{}", share("versions/0.3.0")))
+    );
+    assert_eq!(made_ready(&root), Vec::<String>::new());
+    assert!(Path::new(&format!("{root}/{}", share("sturnus/kept"))).exists());
+    assert!(
+        argvs(&out)
+            .iter()
+            .all(|a| a[0] != "launchctl" && !a[0].ends_with("/amail")),
+        "{out}"
+    );
+}
+
+/// What stands in the share folder under a name the copy is made ready by (`.sturnus.new`, `.sturnus.new.<n>`).
+fn made_ready(root: &str) -> Vec<String> {
+    let mut all: Vec<String> = std::fs::read_dir(format!("{root}/{}", share("")))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".sturnus.new"))
+        .collect();
+    all.sort();
+    all
+}
+
+/// The copy is made ready under a name of the install's own (two installs at once never write one file), and what
+/// an install that was ended left under such a name, a file or a folder, is cleared away once it is an hour old;
+/// one that is newer may be another install's at work, and is left.
+#[test]
+fn what_an_ended_install_left_where_the_copy_is_made_is_cleared_when_it_is_old() {
+    let (_dir, root) = base();
+    let mut files = [source(), in_use()].concat();
+    files.push(file(&share(".sturnus.new"), "half a program\n"));
+    files.push(file(&share(".sturnus.new.7/kept"), "x\n"));
+    files.push(file(&share(".sturnus.new.8"), "another's, at work\n"));
+    let c = case(true, files, json!({"said": [check(0)]}));
+    lay(&root, &c["lay"]);
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    for old in [".sturnus.new", ".sturnus.new.7"] {
+        std::fs::File::open(format!("{root}/{}", share(old)))
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+    }
+    let (s, rec) = setup_for(&c, &root);
+    let out = run_step(
+        &s,
+        &json!({"do": "install", "src": "<root>/src", "with_service": true}),
+        &root,
+        &rec,
+    );
+    assert_eq!(out["raised"], Value::Null, "{out}");
+    assert_eq!(made_ready(&root), [".sturnus.new.8"]);
+    assert_eq!(
+        std::fs::read(format!("{root}/{}", share("sturnus"))).unwrap(),
+        std::fs::read(format!("{root}/{}", share("current/sturnus"))).unwrap()
+    );
+}
+
+/// What the check copies to look at lies in a folder the install gives it (`STURNUS_CHECK_DIR`, in the share folder,
+/// the person's alone), and the install takes the folder away when the check is over: a check that runs over its
+/// time is ended and clears nothing away itself (here it leaves a copy of the mailbox behind). What an install that
+/// was itself ended left under such a name is cleared away once it is an hour old.
+#[test]
+fn the_folder_a_check_copies_into_is_the_install_s_to_give_and_to_take_away() {
+    let (_dir, root) = base();
+    let mut files = [source(), in_use()].concat();
+    files.push(file(&share(".check.7/sturnus-check-7-1/mail/x"), "left\n"));
+    files.push(file(
+        &share(".check.8/sturnus-check-8-1/mail/x"),
+        "another's, at work\n",
+    ));
+    let c = case(true, files, json!({"said": [check(1)]}));
+    lay(&root, &c["lay"]);
+    let long_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 3600);
+    std::fs::File::open(format!("{root}/{}", share(".check.7")))
+        .unwrap()
+        .set_modified(long_ago)
+        .unwrap();
+    let (mut s, rec) = setup_for(&c, &root);
+    let seen: Arc<std::sync::Mutex<Vec<(String, u32, bool)>>> = Arc::default();
+    let (run, saw) = (s.run.clone(), seen.clone());
+    s.run = Arc::new(move |r: &sturnus_base::run::Run| {
+        if r.argv().last().map(String::as_str) == Some("check") {
+            let env = r.env_given().cloned().unwrap_or_default();
+            let dir = env.get("STURNUS_CHECK_DIR").cloned().unwrap_or_default();
+            let mode = std::fs::metadata(&dir).map_or(0, |m| m.permissions().mode() & 0o777);
+            std::fs::create_dir_all(format!("{dir}/sturnus-check-1-1/mail")).unwrap();
+            std::fs::write(format!("{dir}/sturnus-check-1-1/mail/x"), "a letter\n").unwrap();
+            // (the rest of what the check is given is this process's own environment)
+            let rest = std::env::vars().all(|(k, v)| env.get(&k) == Some(&v));
+            saw.lock().unwrap().push((dir, mode, rest));
+        }
+        run(r)
+    });
+    let out = run_step(
+        &s,
+        &json!({"do": "install", "src": "<root>/src", "with_service": false}),
+        &root,
+        &rec,
+    );
+    assert_eq!(out["code"], json!(1), "{out}");
+    let seen = seen.lock().unwrap().clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (dir, mode, rest) = &seen[0];
+    assert_eq!(
+        dir,
+        &format!(
+            "{root}/{}",
+            share(&format!(".check.{}", std::process::id()))
+        )
+    );
+    assert_eq!((*mode, *rest), (0o700, true));
+    let mut left: Vec<String> = std::fs::read_dir(format!("{root}/{}", share("")))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with(".check"))
+        .collect();
+    left.sort();
+    assert_eq!(left, [".check.8"]);
+}
+
+/// Fixed in 0.45.1: on macOS agentdeck's unit file is a leftover, no service that may be running, so an install with
+/// `--no-service` takes agentdeck over too. (It said "agentdeck is still installed with its service" and left all of
+/// it, as it rightly does where systemd is.)
+#[test]
+fn taking_over_agentdeck_with_no_service_waits_only_where_its_service_may_run() {
+    for mac in [true, false] {
+        let (_dir, root) = base();
+        let files = vec![
+            file("home/.local/share/agentdeck/agentdeck", "#!old\n"),
+            file("home/.config/agentdeck/config.json", "{\"port\": 7790}"),
+            file("home/.config/systemd/user/agentdeck.service", "[Service]\n"),
+            json!({"path": "conf", "dir": true}),
+        ];
+        let c = case(mac, files, json!({}));
+        lay(&root, &c["lay"]);
+        let (s, rec) = setup_for(&c, &root);
+        let out = run_step(
+            &s,
+            &json!({"do": "adopt", "with_service": false}),
+            &root,
+            &rec,
+        );
+        assert_eq!(
+            (&out["raised"], &out["code"]),
+            (&Value::Null, &json!(0)),
+            "{out}"
+        );
+        assert_eq!(out["ran"], json!([]), "mac {mac}");
+        let value = out["value"].as_str().unwrap();
+        let unit = format!("{root}/home/.config/systemd/user/agentdeck.service");
+        let old = format!("{root}/home/.local/share/agentdeck");
+        if mac {
+            assert!(value.starts_with("took over agentdeck"), "{value}");
+            assert!(!Path::new(&unit).exists() && !Path::new(&old).exists());
+            assert_eq!(
+                std::fs::read_to_string(format!("{root}/conf/config.json")).unwrap(),
+                "{\"port\": 7790}"
+            );
+        } else {
+            assert!(
+                value.starts_with("agentdeck is still installed with its service"),
+                "{value}"
+            );
+            assert!(Path::new(&unit).exists() && Path::new(&old).exists());
+        }
+    }
+}
+
+/// Fixed in 0.45.1: `uninstall --no-service` touches nothing of the service, its file included, and says so (it
+/// removed the unit file, and on Linux reloaded nothing, while it said "service removed").
+#[test]
+fn uninstall_with_no_service_leaves_the_service_as_it_is() {
+    for mac in [false, true] {
+        let (_dir, root) = base();
+        let unit = if mac {
+            "home/Library/LaunchAgents/com.giomni.sturnus.plist"
+        } else {
+            "home/.config/systemd/user/sturnus.service"
+        };
+        let mut files = in_use();
+        files.push(file(unit, "[Service]\n"));
+        files.push(file("home/Library/Logs/sturnus.log", "log\n"));
+        let c = case(mac, files, json!({"tailscale": true}));
+        lay(&root, &c["lay"]);
+        let (s, rec) = setup_for(&c, &root);
+        let out = run_step(
+            &s,
+            &json!({"do": "uninstall", "purge": true, "with_service": false}),
+            &root,
+            &rec,
+        );
+        assert_eq!(
+            (&out["raised"], &out["code"]),
+            (&Value::Null, &json!(0)),
+            "{out}"
+        );
+        let value = out["value"].as_str().unwrap().to_string();
+        assert_eq!(
+            value.lines().next(),
+            Some("service left as it is (--no-service)"),
+            "{value}"
+        );
+        assert!(!value.contains("service removed"), "{value}");
+        // (… and that its file, still there, now starts nothing)
+        assert_eq!(
+            value.lines().nth(1),
+            Some(format!("its file is still there and starts nothing now: <root>/{unit}").as_str()),
+            "{value}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(format!("{root}/{unit}")).unwrap(),
+            "[Service]\n"
+        );
+        assert!(Path::new(&format!("{root}/home/Library/Logs/sturnus.log")).exists());
+        // (amail's own uninstall is run: nothing of the service manager or Tailscale)
+        for a in argvs(&out) {
+            assert!(
+                !["launchctl", "systemctl"].contains(&a[0].as_str())
+                    && !a[0].ends_with("/tailscale"),
+                "{a:?}"
+            );
+        }
+        assert!(!Path::new(&format!("{root}/{SHARE}")).exists());
+    }
 }
 
 #[test]

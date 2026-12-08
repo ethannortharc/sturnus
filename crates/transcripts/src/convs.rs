@@ -11,8 +11,8 @@ use serde_json::Value;
 use crate::codex::codex_meta;
 use crate::items::opening;
 use crate::py::{
-    self, Obj, TextFile, at, basename, float_repr, getmtime, glob, head, isdir, loads, loads_bytes,
-    py_str, readline, squash, strptime, timegm, truthy, under_home,
+    self, Obj, at, basename, float_repr, getmtime, glob, head, isdir, loads, loads_bytes, py_str,
+    readline, squash, strptime, timegm, truthy, under_home,
 };
 
 /// An ISO time from a conversation file (UTC), as seconds.
@@ -153,6 +153,7 @@ pub fn claude_run(f: &str, own_entry: &dyn Fn(&str) -> bool) -> bool {
 /// folder still there. KNOWN: the (kind, conversation) pairs the record has.
 pub fn claude_convs(known: &HashSet<(String, String)>) -> Vec<Obj> {
     let cache = sturnus_base::paths::cache().to_string_lossy().into_owned();
+    let cache_was = sturnus_base::paths::cache_was();
     let mut out = vec![];
     for f in glob(&under_home(".claude/projects/*/*.jsonl")) {
         let name = basename(&f);
@@ -173,7 +174,10 @@ pub fn claude_convs(known: &HashSet<(String, String)>) -> Vec<Obj> {
         let Some(dir) = folder.as_str() else {
             continue;
         };
-        if dir.starts_with(&cache) || !isdir(dir) {
+        if dir.starts_with(&cache)
+            || cache_was.as_deref().is_some_and(|c| dir.starts_with(c))
+            || !isdir(dir)
+        {
             continue;
         }
         let ask = first_ask(&f);
@@ -220,29 +224,24 @@ fn hash_key(v: &Value) -> Option<String> {
 }
 
 /// Codex's threads on disk likewise: a window's or the desktop app's, not a run with no window or a sub-agent's.
-/// An error where the Python raises: Codex's index of names unreadable as text or holding a line that is JSON but no
-/// object, a thread's id that is a list or a dict, a thread's file gone between being found and being timed.
+/// What is odd costs only what it touches: a line of Codex's index of names that is no UTF-8, no JSON or no object
+/// names no thread; a thread whose id is a list or a dict, or whose file is gone between being found and being timed,
+/// is passed over. (Fixed in 0.45.1: in the Python each of these raised out of the whole listing, and the deck's look
+/// through the disk failed with it, Claude Code's conversations too. The result is never an error now.)
 pub fn codex_convs(known: &HashSet<(String, String)>) -> anyhow::Result<Vec<Obj>> {
     let mut names: HashMap<String, Value> = HashMap::new();
-    // (read as text: a byte that is no UTF-8 raises out of the Python's loop; another error of reading ends it, and
-    // what was read stands)
-    if let Ok(mut f) = TextFile::open(&under_home(".codex/session_index.jsonl")) {
-        loop {
-            let l = match f.readline() {
-                Ok(Some(l)) => l,
-                Ok(None) => break,
-                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                    anyhow::bail!("UnicodeDecodeError: {e}")
-                }
-                Err(_) => break,
-            };
-            let Some(d) = loads(&l) else {
+    // (read whole; each line taken as the Python's text reading would take it — '\r' ends one too — and decoded by
+    // itself: one that is no UTF-8 is passed over, the rest stand)
+    let index = fs::read(under_home(".codex/session_index.jsonl")).unwrap_or_default();
+    for raw in index.split(|b| *b == b'\n') {
+        let Ok(raw) = std::str::from_utf8(raw) else {
+            continue;
+        };
+        for l in raw.split('\r') {
+            let Some(Value::Object(d)) = loads(l) else {
                 continue;
             };
-            let Some(d) = d.as_object() else {
-                anyhow::bail!("AttributeError: a line of Codex's session index is no object");
-            };
-            let name = at(d, "thread_name");
+            let name = at(&d, "thread_name");
             let name = if truthy(name) {
                 name.clone()
             } else {
@@ -261,7 +260,7 @@ pub fn codex_convs(known: &HashSet<(String, String)>) -> anyhow::Result<Vec<Obj>
             continue;
         }
         let Some(key) = hash_key(conv) else {
-            anyhow::bail!("TypeError: unhashable type: a thread's id");
+            continue;
         };
         if conv
             .as_str()
@@ -278,7 +277,9 @@ pub fn codex_convs(known: &HashSet<(String, String)>) -> anyhow::Result<Vec<Obj>
             _ => Value::from(first_ask(&f)),
         };
         if truthy(&title) {
-            let at = getmtime(&f)?;
+            let Ok(at) = getmtime(&f) else {
+                continue;
+            };
             let mut c = Obj::new();
             c.insert("kind".into(), "codex".into());
             c.insert("conv".into(), conv.clone());

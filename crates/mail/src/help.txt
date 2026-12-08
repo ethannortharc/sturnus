@@ -37,6 +37,19 @@ amail - mail and a status board for the Claude Code, Codex and Cursor sessions o
                               used there, and keeps it as a page of the matter it belongs to (what you built and run, a
                               console, a demo). NAME: what the person will call it (「控制台」, "admin"); MATTER: the
                               matter's name, when the folder you are in does not say it
+  amail file PATH [--name NAME] [--note TEXT] [--for MATTER]
+                              hand in a file you made for the person to read (a report, a table, a picture, a page of
+                              HTML): sturnus keeps it with the matter it belongs to, among the matter's pages and files
+                              (listed where it is when it lies in the matter's folder, else kept as a copy; 32 MiB at
+                              most). Handed in again under the same NAME, it replaces what you gave. NAME: what the
+                              person will see it as; TEXT: one line on what it is; MATTER: as for show
+  amail pack FILE [--for FOLDER] / amail pack patch FILE [--for FOLDER] / amail pack check FILE / amail pack format
+                              a project's package: what it is, how it is built (parts, links, interfaces), what was
+                              asked of it, where it runs, as one JSON file sturnus keeps beside the project's matter
+                              and draws for the person. format: what the file holds; check: its faults, none handed
+                              in; FILE: handed to sturnus for the repository FOLDER is in (none: where you are), and a
+                              note comes back saying what changed. Hand it in again whenever the project changes;
+                              patch FILE: only what changed, laid over the package sturnus keeps
   amail lock [REPO] [--branch B] [--note T] / unlock [REPO] [--force] / locks
                               a push lock on REPO's branch (default main) that the git pre-push hook honours
   amail whoami / amail rename NEW     my name on the board (a Codex window's default is codex-<end of its id>)

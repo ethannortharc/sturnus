@@ -322,6 +322,16 @@ impl From<io::Error> for HeadError {
 
 /// `http.client._read_headers`: the lines of a head, to the blank one (or the end), as they came.
 pub fn read_headers(r: &mut PyReader, w: &mut dyn Wire) -> Result<Vec<u8>, HeadError> {
+    read_headers_with(r, w, &|_| true).map(Option::unwrap_or_default)
+}
+
+/// `read_headers`, each line but the last looked at by OK as soon as it has come: one it does not take ends the
+/// reading there, whatever would follow (None).
+pub fn read_headers_with(
+    r: &mut PyReader,
+    w: &mut dyn Wire,
+    ok: &dyn Fn(&[u8]) -> bool,
+) -> Result<Option<Vec<u8>>, HeadError> {
     let mut all = Vec::new();
     let mut count = 0;
     loop {
@@ -331,6 +341,10 @@ pub fn read_headers(r: &mut PyReader, w: &mut dyn Wire) -> Result<Vec<u8>, HeadE
                 "got more than {MAXLINE} bytes when reading header line"
             )));
         }
+        let last = line == b"\r\n" || line == b"\n" || line.is_empty();
+        if !last && !ok(&line) {
+            return Ok(None);
+        }
         all.extend_from_slice(&line);
         count += 1;
         if count > MAXHEADERS {
@@ -338,10 +352,30 @@ pub fn read_headers(r: &mut PyReader, w: &mut dyn Wire) -> Result<Vec<u8>, HeadE
                 "got more than {MAXHEADERS} headers"
             )));
         }
-        if line == b"\r\n" || line == b"\n" || line.is_empty() {
-            return Ok(all);
+        if last {
+            return Ok(Some(all));
         }
     }
+}
+
+/// Whether a line of a request's head, as it was read (to its `\n`), is one a head may hold, read the same by
+/// whoever reads it: a header (a name of the characters the `email` package takes in one, then a colon), a line
+/// folded onto the one before, or one the `email` package passes over (an envelope's `From `), and no CR in it but
+/// the one before its LF. Anything else is no header: the `email` package would end the head at it and drop every
+/// header after it unseen (a `Cookie`, a `Content-Length`), and a bare CR ends a line for it, and for a browser,
+/// where it does not end one for `http.client`. (Fixed in 0.45.1: such a head is refused, where the Python read up to
+/// that line and dropped the rest.)
+pub fn header_line(line: &[u8]) -> bool {
+    let bare_cr = line
+        .iter()
+        .enumerate()
+        .any(|(i, &b)| b == b'\r' && line.get(i + 1) != Some(&b'\n'));
+    let text = latin1(line);
+    let text = text
+        .strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(&text);
+    !bare_cr && header_like(text)
 }
 
 /// Bytes as text, one character for each (`decode('iso-8859-1')`).

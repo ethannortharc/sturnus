@@ -37,11 +37,36 @@ pub struct Roots {
     state: Mutex<State>,
 }
 
+/// How much of a file is read to have its first 600 characters: one chunk of it, as the Python's reader takes.
+const CHUNK: usize = 8192;
+
+/// The longest path a system takes (Linux's; a Mac's is shorter): a longer one names no folder.
+const PATH_BYTES: usize = 4096;
+
 /// What `open(p).read(600)` gives of a small file of git's: its first 600 characters, line ends read as \n. A file
-/// that is no text reads as nothing.
+/// that is no text reads as nothing. No more than the first chunk of the file is read, however large it is (a `.git`
+/// in a folder a path names may be anything), and nothing but a plain file, without waiting for it.
 fn read600(p: &str) -> Option<String> {
-    let b = std::fs::read(p).ok()?;
-    let t = String::from_utf8(b).ok()?;
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(p)
+        .ok()?;
+    if !f.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut b = Vec::with_capacity(CHUNK);
+    f.take(CHUNK as u64).read_to_end(&mut b).ok()?;
+    let t = match std::str::from_utf8(&b) {
+        Ok(t) => t,
+        // (a character cut in two by the end of the chunk, more of the file behind it: what stands before it)
+        Err(e) if b.len() == CHUNK && e.error_len().is_none() => {
+            std::str::from_utf8(&b[..e.valid_up_to()]).ok()?
+        }
+        Err(_) => return None,
+    };
     let t = t.replace("\r\n", "\n").replace('\r', "\n");
     Some(t.chars().take(600).collect())
 }
@@ -176,6 +201,17 @@ impl Roots {
         } else {
             p.to_string()
         });
+        // (a path longer than any the system takes names no folder, nor does any folder above it that is as long: the
+        // walk begins at the longest one above it that can be one, where going up through the others would come to
+        // as well — without holding each of them, megabytes long, on the way)
+        let p = if p.len() > PATH_BYTES {
+            match p.as_bytes()[..=PATH_BYTES].iter().rposition(|b| *b == b'/') {
+                Some(i) if i > 0 => p[..i].to_string(),
+                _ => return None,
+            }
+        } else {
+            p
+        };
         let (mut d, mut seen, mut r) = (p, Vec::new(), None);
         while !d.is_empty() && d != "/" {
             if let Some(hit) = st.cache.get(&d) {

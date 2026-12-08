@@ -247,6 +247,92 @@ fn a_launched_terminal_found_in_its_server_is_entered() {
     assert_eq!(rec.table.marks(), 0); // (its place came with it: nothing was looked for)
 }
 
+/// Fixed in 0.45.1: a session the record shows running in Zellij, where whether its pane is still there cannot be told
+/// (no zellij on the PATH, or Zellij gives no list of panes), is not started again: that is said, and nothing is
+/// started or entered. (A second agent on one conversation would have been started beside the first.)
+#[test]
+fn a_session_running_where_it_cannot_be_told_is_not_started_again() {
+    let (_d, root) = made(json!({"work_lang": "en"}));
+    let kid = session(&root, "In Zellij", "working", None);
+    let book = Book::new(Some(&root.join("state/sessions.db"))).unwrap();
+    book.tx(|c| {
+        c.execute_batch(&format!(
+            "INSERT INTO terms (kept, n, mux, grp, pane, sock, origin, began) VALUES ('{kid}', 1, 'zellij', 'work', '3', '', '', 900)"
+        ))?;
+        Ok(())
+    })
+    .unwrap();
+    // (its Zellij server among the processes; asked for its panes, Zellij says nothing that is a list)
+    let sockets = std::env::var("ZELLIJ_SOCKET_DIR").unwrap_or_else(|_| "/nonexistent/zj".into());
+    let plan = json!({
+        "procs": [{"pid": 4242, "comm": "zellij", "args": ["zellij", "--server", format!("{sockets}/0.0.0/work")], "start": 1.0}],
+        "said": {"zellij": [0, "", ""]},
+        "launch": {"ok": true, "msg": "Opened “In Zellij” in work", "marker": "m-zj", "loc": {"mux": "zellij", "session": "work", "pane": "9"}},
+    });
+    let (w, rec) = common::world(&root, &plan);
+    let loc =
+        sturnus_terms::Loc::from_value(&json!({"mux": "zellij", "session": "work", "pane": "3"}));
+    assert_eq!(
+        w.terms.there(loc.as_ref()),
+        None,
+        "whether it is there can be told"
+    );
+    let (code, out, err) = main(&w, &["open", "In Zellij"]);
+    assert_eq!(
+        (code, out.as_str(), err.as_str()),
+        (
+            1,
+            "",
+            "This session is running in Zellij, but whether its pane is still there cannot be told from here: nothing was started\n"
+        )
+    );
+    assert!(lk(&rec.launched).is_empty() && lk(&rec.entered).is_empty());
+    let (_, _, err) = main(&common::world(&root, &plan).0, &["open", &kid]);
+    assert!(
+        err.starts_with("This session is running in Zellij"),
+        "{err}"
+    );
+    std::fs::write(root.join("conf/config.json"), "{}").unwrap();
+    let (_, _, err) = main(&w, &["open", "In Zellij"]);
+    assert_eq!(
+        err,
+        "这条会话在 Zellij 里跑着，但这里看不出它的窗格还在不在：没有再开一个\n"
+    );
+}
+
+/// Fixed in 0.45.1: with the setting `tailnet` off, `status` and `pair` ask the tailnet nothing, whichever tailnet the
+/// world holds.
+#[test]
+fn with_the_tailnet_off_status_and_pair_ask_it_nothing() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct Counted(std::sync::Arc<AtomicUsize>);
+    impl sturnus_deck::tailnet::Tailnet for Counted {
+        fn this(&self) -> (Option<String>, Option<String>) {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            (
+                Some("deck-box.example-tail.ts.net".into()),
+                Some("someone@example.invalid".into()),
+            )
+        }
+        fn ips(&self) -> Vec<String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            vec!["100.64.0.9".into()]
+        }
+        fn login(&self, _ip: &str) -> Option<(Option<String>, Option<String>)> {
+            None
+        }
+    }
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    let (mut w, _) = common::world(&root, &json!({}));
+    let asked = std::sync::Arc::new(AtomicUsize::new(0));
+    w.tailnet = std::sync::Arc::new(Counted(asked.clone()));
+    let (code, out, _) = main(&w, &["status"]);
+    assert!(code == 0 && !out.contains("tailnet"), "{out}");
+    let (code, out, _) = main(&w, &["pair"]);
+    assert!(code == 0 && out.contains("not on Tailscale"), "{out}");
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+}
+
 #[test]
 fn a_state_the_record_should_not_hold_is_listed_as_it_is() {
     // (the Python stops at it with a KeyError, `words[r["state"]]`)
@@ -368,8 +454,38 @@ const STANDINS: [&str; 12] = [
 
 /// `sturnus ARGS` run as the program, in ROOT's home: (exit code, stdout, stderr, what the stand-ins were asked).
 fn program(root: &Path, args: &[&str]) -> (i32, String, String, String) {
+    program_under(root, &[], args)
+}
+
+/// `program`, the program started by UNDER (a command that runs what follows it; none: by itself). A program a signal
+/// ended has the code -1.
+fn program_under(root: &Path, under: &[&str], args: &[&str]) -> (i32, String, String, String) {
+    let argv: Vec<&str> = under
+        .iter()
+        .copied()
+        .chain([env!("CARGO_BIN_EXE_sturnus")])
+        .chain(args.iter().copied())
+        .collect();
+    started(root, &argv)
+}
+
+/// The command ARGV run in ROOT's home, with the stand-ins first on its PATH: (exit code, stdout, stderr, what the
+/// stand-ins were asked).
+fn started(root: &Path, argv: &[&str]) -> (i32, String, String, String) {
+    let got = command(root, argv).output().unwrap();
+    (
+        got.status.code().unwrap_or(-1),
+        String::from_utf8(got.stdout).unwrap(),
+        String::from_utf8(got.stderr).unwrap(),
+        std::fs::read_to_string(root.join("asked.log")).unwrap_or_default(),
+    )
+}
+
+/// The command ARGV as `started` runs it, not yet run.
+fn command(root: &Path, argv: &[&str]) -> Command {
     let bin = root.join("bin");
     std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
     for n in STANDINS {
         let f = bin.join(n);
         let body = match n {
@@ -393,11 +509,12 @@ fn program(root: &Path, args: &[&str]) -> (i32, String, String, String) {
         bin.display(),
         std::env::var("PATH").unwrap_or_default()
     );
-    let got = Command::new(env!("CARGO_BIN_EXE_sturnus"))
-        .args(args)
+    let mut made = Command::new(argv[0]);
+    made.args(&argv[1..])
         .env_clear()
         .env("PATH", path)
         .env("HOME", root.join("home"))
+        .env("TMPDIR", root.join("tmp"))
         .env("STURNUS_CONF", root.join("conf/config.json"))
         .env("STURNUS_CACHE", root.join("cache"))
         .env("STURNUS_TASKS", root.join("state/tasks.db"))
@@ -407,15 +524,8 @@ fn program(root: &Path, args: &[&str]) -> (i32, String, String, String) {
         .env("ZELLIJ_SOCKET_DIR", root.join("zj"))
         .env("TMUX_TMPDIR", root.join("tm"))
         .env("STURNUS_DRY", "1")
-        .env("LANG", "en_US.UTF-8")
-        .output()
-        .unwrap();
-    (
-        got.status.code().unwrap_or(-1),
-        String::from_utf8(got.stdout).unwrap(),
-        String::from_utf8(got.stderr).unwrap(),
-        std::fs::read_to_string(root.join("asked.log")).unwrap_or_default(),
-    )
+        .env("LANG", "en_US.UTF-8");
+    made
 }
 
 #[test]
@@ -498,6 +608,407 @@ fn pair_as_the_program_in_a_home_of_its_own() {
             .unwrap();
     assert_eq!(access["codes"].as_object().unwrap().len(), 1);
     assert!(access["codes"].get(&key).is_none());
+}
+
+/// A session on the board of ROOT's mailbox, at work in the folder CWD (a repository made there).
+#[cfg(target_os = "macos")]
+fn at_work_in(root: &Path, name: &str, cwd: &Path) {
+    std::fs::create_dir_all(cwd).unwrap();
+    for args in [
+        &["init", "-q", "-b", "main"][..],
+        &["commit", "-q", "--allow-empty", "-m", "First"],
+    ] {
+        let done = Command::new("/usr/bin/git")
+            .args(["-C", cwd.to_str().unwrap()])
+            .args(args)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Test Person")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Test Person")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+    std::fs::write(cwd.join("README"), "made up\n").unwrap();
+    std::fs::create_dir_all(root.join("mail/board")).unwrap();
+    std::fs::write(
+        root.join(format!("mail/board/{name}.json")),
+        json!({"name": name, "kind": "codex", "session": format!("thread-{name}"), "state": "idle",
+               "cwd": cwd, "at": sturnus_base::now(), "since": sturnus_base::now()})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// On macOS a check opens nothing in the folders macOS asks the person about (`paths::asked`), whatever works there:
+/// an install runs the check before the version becomes the current one, as a program at a place macOS has not seen,
+/// and its question on a screen nobody sits at held the check until the install gave up (2026-12-07).
+///
+/// The check is run under macOS's sandbox with a rule that ends, at once, any program that reads anything below the
+/// home's Documents (a file, what a folder holds, even a name or a date, which is more than macOS asks about), and
+/// with a `git` first on its PATH that writes down what it is asked. On the board, and in the record, a session
+/// that works in a repository there, and a workspace whose folder is there; a session at work in a repository
+/// elsewhere is the measure: git is asked about that one. (With the folders not shut the check is ended by the rule: it lists the folder itself, as it
+/// did on the person's machine.)
+#[cfg(target_os = "macos")]
+#[test]
+fn a_check_opens_nothing_in_a_folder_macos_asks_the_person_about() {
+    use std::os::unix::process::ExitStatusExt;
+    let (_d, root) = made(json!({"tailnet": false}));
+    let docs = root.join("home/Documents");
+    at_work_in(&root, "guarded", &docs.join("garden"));
+    at_work_in(&root, "open", &root.join("elsewhere/shed"));
+    // (and one in a repository of its own inside a worktree, called "workspace", of the repository there: asked
+    // whether that folder is a repository, git would read where the worktree's repository is)
+    std::fs::create_dir_all(root.join("elsewhere/yard")).unwrap();
+    let added = Command::new("/usr/bin/git")
+        .args(["-C", docs.join("garden").to_str().unwrap()])
+        .args(["worktree", "add", "-q", "-b", "side"])
+        .arg(root.join("elsewhere/yard/workspace"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .output()
+        .unwrap();
+    assert!(added.status.success(), "{added:?}");
+    at_work_in(
+        &root,
+        "nested",
+        &root.join("elsewhere/yard/workspace/scratch"),
+    );
+    let on_board = |name: &str, cwd: String| {
+        std::fs::write(
+            root.join(format!("mail/board/{name}.json")),
+            json!({"name": name, "kind": "codex", "session": format!("thread-{name}"), "state": "idle",
+                   "cwd": cwd, "at": sturnus_base::now(), "since": sturnus_base::now()})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    // (and one whose folder is written by way of a link into Documents and `..`: as it is written it folds to a
+    // folder elsewhere, as the system takes it it is the repository there)
+    std::fs::create_dir_all(docs.join("deep")).unwrap();
+    std::os::unix::fs::symlink(docs.join("deep"), root.join("elsewhere/link")).unwrap();
+    on_board(
+        "dotted",
+        format!("{}/elsewhere/link/../garden", root.display()),
+    );
+    // (and links to the repository there among what open folders hold: a folder's entries are looked at, to see
+    // which of them are folders)
+    for at in [
+        "elsewhere/peek",
+        "elsewhere/shed/peek",
+        "elsewhere/yard/workspace/peek",
+    ] {
+        std::os::unix::fs::symlink(docs.join("garden"), root.join(at)).unwrap();
+    }
+    // (and one in a worktree put together by hand, whose `commondir` is a link to a file there: git would read it)
+    let hand = root.join("elsewhere/hand");
+    std::fs::create_dir_all(&hand).unwrap();
+    std::fs::create_dir_all(root.join("elsewhere/handgd")).unwrap();
+    std::fs::write(hand.join(".git"), "gitdir: ../handgd\n").unwrap();
+    std::fs::write(docs.join("pointer"), "../../home/Documents/garden/.git\n").unwrap();
+    std::os::unix::fs::symlink(
+        docs.join("pointer"),
+        root.join("elsewhere/handgd/commondir"),
+    )
+    .unwrap();
+    on_board("hand", hand.display().to_string());
+    // (and in the record, a session that was stopped there)
+    let book = Book::new(Some(&root.join("state/sessions.db"))).unwrap();
+    let kid = book
+        .add(
+            "stopped there",
+            docs.join("garden").to_str().unwrap(),
+            "claude",
+            None,
+            "keeper",
+            Some(1000.0),
+        )
+        .unwrap();
+    book.tx(|c| {
+        c.execute_batch(&format!(
+            "UPDATE kept SET state = 'stopped' WHERE id = '{kid}'"
+        ))?;
+        Ok(())
+    })
+    .unwrap();
+    // (and a workspace of the person's whose folder is there)
+    book.space_add(
+        "garden",
+        &[docs.join("garden").to_str().unwrap()],
+        None,
+        "",
+        None,
+    )
+    .unwrap();
+    assert_eq!(book.meta("spaces", None).unwrap(), None);
+    drop(book);
+    let log = root.join("git.log");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    let rec = root.join("bin/git");
+    std::fs::write(
+        &rec,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec /usr/bin/git \"$@\"\n",
+            log.display()
+        ),
+    )
+    .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // (the folder's path as a pattern: the dots in it are dots)
+    let rule = format!(
+        "(version 1)(allow default)(deny file-read* (regex #\"^{}/\") (with send-signal SIGKILL))",
+        docs.display().to_string().replace('.', "[.]")
+    );
+    let under = ["/usr/bin/sandbox-exec", "-p", rule.as_str()];
+    // (the rule holds here: a program that reads there is ended by it, one that reads elsewhere is not. Where no
+    // sandbox can be had, in a sandbox of the test's runner for one, nothing is proved and the test says so)
+    let cat = |f: PathBuf| {
+        Command::new(under[0])
+            .args(&under[1..])
+            .arg("/bin/cat")
+            .arg(f)
+            .output()
+            .unwrap()
+    };
+    let outside = cat(root.join("elsewhere/shed/README"));
+    if !outside.status.success() {
+        eprintln!(
+            "a_check_opens_nothing_in_a_folder_macos_asks_the_person_about: no sandbox to be had here, nothing was proved: {}",
+            String::from_utf8_lossy(&outside.stderr)
+        );
+        return;
+    }
+    assert_eq!(cat(docs.join("garden/README")).status.signal(), Some(9));
+
+    let (code, out, err, _) = program_under(&root, &under, &["check"]);
+    // (the line it says counts the sessions that run, which these two do not)
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.starts_with("ok: "), "{out}");
+    let asked = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(
+        asked.contains(root.join("elsewhere/shed").to_str().unwrap()),
+        "{asked}"
+    );
+    assert!(!asked.contains("/Documents"), "{asked}");
+    assert!(!asked.contains("yard/workspace "), "{asked}");
+    assert!(!asked.contains("elsewhere/link"), "{asked}");
+    assert!(!asked.contains("elsewhere/hand"), "{asked}");
+    // (what a deck does once and then holds for done, the workspaces it used to find by itself made the person's
+    // own, is not held for done by a check that saw only some of them)
+    let book = Book::new(Some(&root.join("state/sessions.db"))).unwrap();
+    assert_eq!(book.meta("spaces", None).unwrap(), None);
+}
+
+/// Every file and folder below DIR, by its path from there: a file with what it holds.
+fn all_in(dir: &Path) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+    fn walk(top: &Path, dir: &Path, all: &mut std::collections::BTreeMap<String, Option<Vec<u8>>>) {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let p = e.unwrap().path();
+            let name = p.strip_prefix(top).unwrap().display().to_string();
+            if p.is_dir() {
+                all.insert(name, None);
+                walk(top, &p, all);
+            } else {
+                all.insert(name, Some(std::fs::read(&p).unwrap()));
+            }
+        }
+    }
+    let mut all = Default::default();
+    walk(dir, dir, &mut all);
+    all
+}
+
+/// A check changes nothing it looks at (`check::aside`): it works on copies of the record, the tasks, the cache and
+/// the mailbox, which go when it is over. The version checked is not the current one yet, and the version in use
+/// goes on with all of it whatever becomes of the install; what a deck writes as it reads (sessions bound, a step
+/// done once and held for done, the tables moved on, a task's change that a sandbox left taken up, how the sessions
+/// stand told to amail) is the deck's to write.
+#[test]
+fn a_check_changes_nothing_it_looks_at() {
+    let (_d, root) = made(json!({"tailnet": false}));
+    session(&root, "kept", "stopped", None);
+    std::fs::create_dir_all(root.join("cache")).unwrap();
+    std::fs::write(root.join("cache/titles.json"), "{}").unwrap();
+    // (in the mailbox: a task's change that a sandbox could not write and left for the deck, one that makes no
+    // sense, which a deck throws away, and how the deck that runs said the sessions stand)
+    std::fs::create_dir_all(root.join("mail/task-ops")).unwrap();
+    std::fs::write(
+        root.join("mail/task-ops/1-abcdef.json"),
+        json!({"do": "add", "who": "kept", "title": "left by a sandbox", "at": 1.0}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(root.join("mail/task-ops/2-abcdef.json"), "no sense").unwrap();
+    std::fs::write(
+        root.join("mail/deck.json"),
+        json!({"at": 1.0, "sessions": {}, "reports": {}}).to_string(),
+    )
+    .unwrap();
+    let mail = all_in(&root.join("mail"));
+    let record = root.join("state/sessions.db");
+    let before = std::fs::read(&record).unwrap();
+    let (code, out, err, _) = program(&root, &["check"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(out.starts_with("ok: "), "{out}");
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+    assert_eq!(all_in(&root.join("mail")), mail);
+    assert!(!root.join("state/tasks.db").exists());
+    let cache: Vec<String> = std::fs::read_dir(root.join("cache"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(cache, ["titles.json"]);
+    assert_eq!(
+        std::fs::read_to_string(root.join("cache/titles.json")).unwrap(),
+        "{}"
+    );
+    // (the step done once was done on the copy: the record does not hold it for done)
+    let book = Book::new(Some(&record)).unwrap();
+    assert_eq!(book.meta("spaces", None).unwrap(), None);
+    // (and the copies are gone)
+    assert_eq!(std::fs::read_dir(root.join("tmp")).unwrap().count(), 0);
+    // (in the folder an install gives for them, they lie there, and are gone from there too)
+    std::fs::create_dir_all(root.join("given")).unwrap();
+    let got = command(&root, &[env!("CARGO_BIN_EXE_sturnus"), "check"])
+        .env("STURNUS_CHECK_DIR", root.join("given"))
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{got:?}");
+    assert_eq!(std::fs::read_dir(root.join("given")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(root.join("tmp")).unwrap().count(), 0);
+    assert_eq!(std::fs::read(&record).unwrap(), before);
+    assert_eq!(all_in(&root.join("mail")), mail);
+
+    // (a record that is no database is set aside and a new one begun, by the deck: a check does it to its copy,
+    // says so, and leaves the file where it is)
+    drop(book);
+    for f in std::fs::read_dir(root.join("state")).unwrap() {
+        std::fs::remove_file(f.unwrap().path()).unwrap();
+    }
+    std::fs::write(&record, "no database").unwrap();
+    let (code, out, err, _) = program(&root, &["check"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(err.contains("could not be read"), "{err}");
+    assert_eq!(std::fs::read(&record).unwrap(), b"no database");
+    assert_eq!(std::fs::read_dir(root.join("state")).unwrap().count(), 1);
+    // (and where no record can be made, the check fails as ever: the copy stands for what is there)
+    std::fs::remove_file(&record).unwrap();
+    std::fs::write(root.join("state/plain"), "").unwrap();
+    let got = command(&root, &[env!("CARGO_BIN_EXE_sturnus"), "check"])
+        .env("STURNUS_TASKS", root.join("state/plain/x/tasks.db"))
+        .output()
+        .unwrap();
+    assert_eq!(
+        (
+            got.status.code(),
+            String::from_utf8_lossy(&got.stdout).as_ref()
+        ),
+        (Some(1), ""),
+        "{got:?}"
+    );
+    assert_eq!(std::fs::read_dir(root.join("tmp")).unwrap().count(), 0);
+    // (the tasks never held an install back: with a record that can be kept, tasks that can be kept nowhere do
+    // not fail the check. And a check makes nothing where the record will be: that is the deck's to make)
+    let got = command(&root, &[env!("CARGO_BIN_EXE_sturnus"), "check"])
+        .env("STURNUS_TASKS", root.join("state/plain/x/tasks.db"))
+        .env("STURNUS_SESSIONS", root.join("state/later/sessions.db"))
+        .output()
+        .unwrap();
+    assert_eq!(got.status.code(), Some(0), "{got:?}");
+    assert_eq!(std::fs::read_dir(root.join("state")).unwrap().count(), 1);
+    // (a folder the record cannot be written in fails it, as the deck's first write there would fail)
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::remove_file(root.join("state/plain")).unwrap();
+    std::fs::set_permissions(root.join("state"), std::fs::Permissions::from_mode(0o555)).unwrap();
+    let (code, out, err, _) = program(&root, &["check"]);
+    std::fs::set_permissions(root.join("state"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!((code, out.as_str()), (1, ""), "{err}");
+    assert!(err.contains("no folder a record can be kept in"), "{err}");
+    assert_eq!(std::fs::read_dir(root.join("state")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(root.join("tmp")).unwrap().count(), 0);
+}
+
+/// The service's copy becomes what `current` names when that is another program (`hand_over`): an older installer
+/// puts `current` back and knows nothing of the copy, and the service is to run what the person installed, be it
+/// another version or another build that says this one. (The other program here is a few lines that say what they
+/// were started with: were the copy to serve by itself, the test would wait for it and end it.)
+#[cfg(target_os = "macos")]
+#[test]
+fn the_service_s_copy_becomes_what_current_names_when_that_is_another_program() {
+    for version in ["0.0.1", env!("CARGO_PKG_VERSION")] {
+        the_copy_hands_over_to(version);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn the_copy_hands_over_to(version: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, root) = made(json!({"tailnet": false, "port": 7793}));
+    let share = root.join("home/.local/share/sturnus");
+    let other = share.join("versions").join(version);
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("VERSION"), format!("{version}\n")).unwrap();
+    std::fs::write(
+        other.join("sturnus"),
+        "#!/bin/sh\necho \"the other version: $*\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(
+        other.join("sturnus"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&other, share.join("current")).unwrap();
+    let copy = share.join("sturnus");
+    std::fs::copy(env!("CARGO_BIN_EXE_sturnus"), &copy).unwrap();
+    let mut child = command(&root, &[copy.to_str().unwrap(), "serve"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let began = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() {
+        if began.elapsed().as_secs() > 30 {
+            child.kill().unwrap();
+            let _ = child.wait();
+            panic!("the copy served by itself");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let got = child.wait_with_output().unwrap();
+    assert_eq!(
+        (
+            got.status.code(),
+            String::from_utf8_lossy(&got.stdout).as_ref(),
+            String::from_utf8_lossy(&got.stderr).as_ref()
+        ),
+        (Some(0), "the other version: serve\n", "")
+    );
+}
+
+/// The copy of the program a macOS service runs stands above the versions (`setup::service_program`), with no page
+/// beside it: run from there, the program's own files are its version's.
+#[test]
+fn the_copy_a_service_runs_finds_its_own_version_s_files() {
+    let (_d, root) = made(json!({"tailnet": false, "port": 7792}));
+    let share = root.join("home/.local/share/sturnus");
+    let v = env!("CARGO_PKG_VERSION");
+    let own = share.join("versions").join(v);
+    std::fs::create_dir_all(own.join("web")).unwrap();
+    std::fs::write(own.join("web/index.html"), "<!doctype html>").unwrap();
+    let copy = share.join("sturnus");
+    std::fs::copy(env!("CARGO_BIN_EXE_sturnus"), &copy).unwrap();
+    let (code, out, err, _) = started(&root, &[copy.to_str().unwrap(), "status"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert_eq!(
+        out.lines().next(),
+        Some(format!("sturnus {v} ({})", own.display()).as_str())
+    );
 }
 
 #[test]

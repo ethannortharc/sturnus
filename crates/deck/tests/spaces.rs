@@ -1170,6 +1170,68 @@ fn the_person_s_word_on_a_workspace() {
     assert_eq!(py::str_of(&e), "'int' object is not iterable");
 }
 
+/// Fixed in 0.45.1: a folder added to a workspace, taken out of it or made its default with no path given is refused,
+/// in the words each uses for a folder that is not there (or not in the workspace). It named the deck's own working
+/// folder (`os.path.realpath('')`): `/` for the service, the folder it was started in by hand.
+#[test]
+fn a_workspace_s_folder_with_no_path_is_refused() {
+    let w = world();
+    let code = w.folder("home/code");
+    let m = made(&w);
+    let refreshed = || *m.lasts.refreshed.lock().unwrap();
+    let sid = m.book.space_add("Work", &[&code], None, "", None).unwrap();
+    let here = py::realpath(&std::env::current_dir().unwrap().to_string_lossy());
+    let no_path = [
+        json!({}),
+        json!({"path": ""}),
+        json!({"path": " \t "}),
+        json!({"path": null}),
+    ];
+    let with = |what: &str, more: &Value| {
+        let mut b = obj(json!({"do": what, "id": sid}));
+        b.extend(obj(more.clone()));
+        Value::Object(b)
+    };
+    for more in &no_path {
+        assert_eq!(
+            act(&m, with("place_add", more)),
+            (false, json!("没有这个目录：")),
+            "{more}"
+        );
+    }
+    assert_eq!(places_of(&m.book, &sid), [code.as_str()]);
+    // (the deck's own folder in the workspace: neither made its default nor taken out by a path not given)
+    m.book.place_add(&sid, &here).unwrap();
+    for what in ["place_main", "place_drop"] {
+        for more in &no_path {
+            assert_eq!(
+                act(&m, with(what, more)),
+                (
+                    false,
+                    json!(sturnus_deck::kept::kept_words(&["place".into()]))
+                ),
+                "{what} {more}"
+            );
+        }
+    }
+    assert_eq!(places_of(&m.book, &sid), [code.clone(), here.clone()]);
+    assert!(!off(&m.book, &here));
+    let en = sturnus_base::with_lang(Some(sturnus_base::Lang::En), || {
+        (
+            act(&m, with("place_add", &json!({"path": ""}))),
+            act(&m, with("place_drop", &json!({"path": ""}))),
+        )
+    });
+    assert_eq!(
+        en,
+        (
+            (false, json!("No such folder: ")),
+            (false, json!("That folder is not in this workspace"))
+        )
+    );
+    assert_eq!(refreshed(), 0);
+}
+
 // ---------- the part as a plugin ----------
 
 #[test]

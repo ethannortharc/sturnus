@@ -211,9 +211,14 @@ fn look_listening() -> Vec<(i64, i64)> {
 
 /// The servers running from FOLDER (their process's folder is it or under it): [(port, pid, command)].
 pub fn servers_in(world: &World, folder: &str) -> Vec<(i64, i64, String)> {
+    servers_among(world, folder, &(world.listening)())
+}
+
+/// `servers_in`, of what was heard listening (`listening()`, read once by the caller).
+pub fn servers_among(world: &World, folder: &str, heard: &[(i64, i64)]) -> Vec<(i64, i64, String)> {
     let base = format!("{}/", py::realpath(folder).trim_end_matches('/'));
     let mut out = Vec::new();
-    for (port, pid) in (world.listening)() {
+    for &(port, pid) in heard {
         let cwd = (world.cwd_of)(pid).unwrap_or_default();
         if !cwd.is_empty() && format!("{}/", py::realpath(&cwd)).starts_with(&base) {
             let args = (world.proc_args)(pid).unwrap_or_default();
@@ -233,10 +238,14 @@ pub const BUILT: [&str; 7] = ["dist", "build", "out", "www", "site", "_site", "p
 /// building is no page until it is built). Plain files only, none that is a link out of the folder.
 pub fn built_pages(folder: &str) -> Vec<(String, i64)> {
     let root = py::realpath(folder);
+    // (in the folder by the path's parts: fixed in 0.45.1, it was by its text, and `/x/game` took a page that
+    // resolves under `/x/game-other`)
+    let under = format!("{}/", root.trim_end_matches('/'));
     let plain = |rel: &str| -> Option<i64> {
         let p = py::pjoin(folder, rel);
         let st = std::fs::symlink_metadata(&p).ok()?;
-        (st.file_type().is_file() && py::realpath(&py::dirname(&p)).starts_with(&root))
+        let at = py::realpath(&py::dirname(&p));
+        (st.file_type().is_file() && (at == root || at.starts_with(&under)))
             .then(|| st.size() as i64)
     };
     let mut out = Vec::new();

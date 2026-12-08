@@ -34,7 +34,10 @@ pub const TIDY: &str = r#"你在整理「{name}」的任务列表，让它一直
 只输出 JSON：{{"merge": [{{"keep": "留下的 id", "drop": ["并进去的 id"]}}], "done": [{{"id": "任务 id", "now": "为什么算做完，一句话，照它的现状写"}}]}}
 merge：明确是同一件事、只是说法不同的才合并，留下说得最清楚的那个。done：现状已经写明做完了、只是状态没改的才算。拿不准就不动，什么都不用动就给两个空列表。"#;
 
-/// `re.search(r'\{.*\}', out, re.S)`: what a model's answer holds between its first `{` and its last `}`.
+/// `re.search(r'\{.*\}', out, re.S)`: what a model's answer holds between its first `{` and its last `}`. It is read
+/// with `py::loads_answer`: its first whole value with a key at one of its braces, what follows it let go. (Fixed in
+/// 0.45.1: the Python read the whole stretch, and refused good JSON followed by words holding a `}` with "Extra
+/// data"; braces in the words before the JSON made it no answer, or `{}`.)
 pub(crate) static BRACED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)\{.*\}").unwrap());
 
 // ---------- what the Python does without saying, as this part meets it ----------
@@ -120,13 +123,9 @@ pub fn sessions_by(sessions: &[Obj]) -> (HashMap<&str, &Obj>, HashMap<&str, &Obj
 /// "The tasks ended, or last touched, from SINCE up to UNTIL (a task says only when it was last changed)." (161: what
 /// the reports of days and weeks are given.)
 pub fn tasks_between(since: f64, until: f64) -> anyhow::Result<Vec<Obj>> {
-    // (`closed=since`: a time of 0 asks for the open ones only)
-    let closed = if since != 0.0 {
-        Closed::Since(since)
-    } else {
-        Closed::No
-    };
-    let ts = sturnus_mail::tasks_query(None, closed, None, 3000, 5.0, None)?;
+    // (`closed=since`: those ended since then too, 0 being a time like any other. Fixed in 0.45.1: the Python's
+    // `closed=0` is false, and asked for the open ones only)
+    let ts = sturnus_mail::tasks_query(None, Closed::Since(since), None, 3000, 5.0, None)?;
     Ok(ts
         .into_iter()
         .filter(|t| {
@@ -138,6 +137,26 @@ pub fn tasks_between(since: f64, until: f64) -> anyhow::Result<Vec<Obj>> {
             (since <= ended && ended < until) || (since <= touched && touched < until)
         })
         .collect())
+}
+
+/// How a task stands in the store as far as the words on several at once change it: (put away, status); None for one
+/// it does not hold, or holds deleted.
+fn standing_of(c: &rusqlite::Connection, id: &str) -> Option<(bool, String)> {
+    c.query_row(
+        "SELECT * FROM tasks WHERE id = ? AND deleted IS NULL",
+        [id],
+        |r| {
+            // (a store no version that archives has written yet has no such column: none put away)
+            let away = r
+                .get::<_, rusqlite::types::Value>("archived")
+                .is_ok_and(|v| v != rusqlite::types::Value::Null);
+            Ok((
+                away,
+                r.get::<_, Option<String>>("status")?.unwrap_or_default(),
+            ))
+        },
+    )
+    .ok()
 }
 
 /// "How a task stands as the person sees it: what its sessions do now, over what was written down." (a static
@@ -484,6 +503,12 @@ impl Tasks {
                 let sum = summaries.sums().get(sid).unwrap_or_default();
                 py::or(at(&sum, "title"), dget(r, "goal")?.clone())
             };
+            if sturnus_mail::task_line(Some(&title), 120).is_empty() {
+                // (neither a summary's title nor a goal: nothing a task can be called, passed over. Fixed in 0.45.1:
+                // the store's ValueError stopped the import before `imported` was noted, and every hour the reports
+                // before this one were written again over what had changed since)
+                continue;
+            }
             let next = py::join("；", &py::or(dget(r, "next")?, json!([])))?;
             let mut decisions = Vec::new();
             for d in py::iterate(&py::or(dget(r, "decisions")?, json!([])))? {
@@ -621,25 +646,37 @@ impl Tasks {
             .as_str()
             .filter(|d| matches!(*d, "archive" | "unarchive" | "aside"));
         if let (Some(d), Some(ids)) = (several, at(b, "ids").as_array()) {
-            // (several at once: put away, brought back, or put aside)
+            // (several at once: put away, brought back, or put aside; each counted only when it changed: there, not
+            // deleted, and not so already. Fixed in 0.45.1: the Python counted the ids asked)
             let ids: Vec<String> = ids.iter().take(1000).map(py::py_str).collect();
+            let store = sturnus_mail::tasks_read(5.0).ok().flatten();
+            let stands = |x: &str| store.as_ref().and_then(|c| standing_of(c, x));
+            let mut n = 0;
             for x in &ids {
+                let before = stands(x);
                 let op = if d == "aside" {
                     json!({"do": "set", "who": "person", "id": x, "status": "backlog"})
                 } else {
                     json!({"do": d, "who": "person", "id": x})
                 };
-                match sturnus_mail::task_do(op) {
+                let took = match sturnus_mail::task_do(op) {
                     Err(e)
                         if value_error(&e)
                             || e.downcast_ref::<py::Raised>()
-                                .is_some_and(|r| r.kind == "KeyError") => {}
+                                .is_some_and(|r| r.kind == "KeyError") =>
+                    {
+                        false
+                    }
                     r => {
                         r?;
+                        true
                     }
+                };
+                // (with no store to read before the first word, what it took is what changed)
+                if took && (store.is_none() || before.is_some_and(|b| Some(b) != stands(x))) {
+                    n += 1;
                 }
             }
-            let n = ids.len();
             let said = match d {
                 "archive" => tx(&format!("归档了 {n} 件"), &format!("{n} archived")).to_string(),
                 "unarchive" => {
@@ -1017,7 +1054,7 @@ impl api::Tasks for Tasks {
                     "'NoneType' object has no attribute 'group'",
                 )
             })?;
-            let r = py::loads(found.as_str())?;
+            let r = py::loads_answer(found.as_str())?;
             let ids: Vec<&str> = ts.iter().filter_map(|t| at(t, "id").as_str()).collect();
             for m in py::iterate(&py::or(py::get(&r, "merge"), json!([])))? {
                 let Some(m) = m.as_object() else { continue };

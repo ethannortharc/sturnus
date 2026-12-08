@@ -44,6 +44,61 @@ fn or0(v: Option<&Value>) -> anyhow::Result<f64> {
     }
 }
 
+/// A session id as Claude Code gives one (letters, digits, `-` and `_`, of a sane length): a name fit for a file.
+fn session_id(d: &Obj) -> Option<&str> {
+    d.get("session_id").and_then(Value::as_str).filter(|s| {
+        let n = sturnus_base::py_len(s);
+        let bare: String = s.chars().filter(|c| *c != '-' && *c != '_').collect();
+        (6..=80).contains(&n) && !bare.is_empty() && bare.chars().all(char::is_alphanumeric)
+    })
+}
+
+/// What a session's own word on the limits is kept under: its id, or with none its conversation file's path (hashed).
+fn said_key(d: &Obj) -> Option<String> {
+    if let Some(s) = session_id(d) {
+        return Some(s.to_string());
+    }
+    match d.get("transcript_path") {
+        Some(Value::String(t)) if !t.is_empty() => Some(format!(
+            "t{}",
+            &Sha1::digest(t.as_bytes())
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()[..16]
+        )),
+        _ => None,
+    }
+}
+
+/// The sessions' own words that are older than any window lasts are removed, once a day at most (a file `.swept`
+/// in the folder says when). Whatever fails here is let go: the next day tries again.
+fn sweep_said(dir: &Path, now: f64) {
+    let age = |f: &Path| {
+        std::fs::metadata(f)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|t| now - t.as_secs_f64())
+    };
+    let mark = dir.join(".swept");
+    if age(&mark).is_some_and(|a| a < 86400.0) {
+        return;
+    }
+    let _ = std::fs::write(&mark, b"");
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let (f, name) = (e.path(), e.file_name().to_string_lossy().into_owned());
+        if name.starts_with("claude-")
+            && name.ends_with(".json")
+            && age(&f).is_some_and(|a| a > 8.0 * 86400.0)
+        {
+            let _ = std::fs::remove_file(&f);
+        }
+    }
+}
+
 /// The limits and the cost noted, from what Claude Code handed over (D).
 fn note(d: &Value) -> anyhow::Result<()> {
     let Value::Object(d) = d else {
@@ -104,11 +159,13 @@ fn note(d: &Value) -> anyhow::Result<()> {
             }
             _ => {}
         }
-        // (every session writes here what its own status line was last told, and one that has been idle was told
-        // long ago: its figure is older, so lower, than what a session at work knows. Within one window the figure
-        // only goes up, so a lower one is taken only from a session heard from more lately than the one that gave
-        // what is noted (by when its conversation was last written); and a window that began before the noted one,
-        // or whose time has come, is an idle session's memory)
+        // (every session writes here what its own status line was last told, and goes on saying it for as long as it
+        // hears nothing new: one idle since before a window was started anew ahead of its time still says the old
+        // figure. So the word taken is the newest one, and how new a word is, is when its session's own figure last
+        // changed: that is noted by session, in limits/said/. A session met for the first time is dated by when its
+        // conversation was last written. The newest word is the window's whether its figure is higher or lower than
+        // what was noted, and whether its window ends sooner or later; a window whose time has come is an idle
+        // session's memory)
         let heard = match d.get("transcript_path") {
             Some(Value::String(t)) => std::fs::metadata(t)
                 .map(|m| {
@@ -118,42 +175,67 @@ fn note(d: &Value) -> anyhow::Result<()> {
                 .unwrap_or(0.0),
             _ => 0.0,
         };
+        let said_f = said_key(d).map(|k| {
+            home.join("limits")
+                .join("said")
+                .join(format!("claude-{k}.json"))
+        });
+        let said_old = match said_f.as_deref().and_then(read_obj) {
+            Some(Value::Object(mut o)) => match o.remove("windows") {
+                Some(Value::Object(w)) => w,
+                _ => Obj::new(),
+            },
+            _ => Obj::new(),
+        };
+        let mut said = Obj::new();
         for (k, used, resets) in got {
-            let o = win
-                .get(&k)
-                .and_then(Value::as_object)
-                .filter(|o| !o.is_empty())
-                .cloned();
             if resets != 0.0 && resets <= now {
                 continue;
             }
-            if let Some(o) = &o
-                && resets != 0.0
-                && or0(o.get("resets_at"))? > resets + 120.0
+            let since = match said_old.get(&k).and_then(Value::as_object) {
+                Some(p)
+                    if p.get("used_percentage").and_then(py::num) == Some(used)
+                        && (p.get("resets_at").and_then(py::num).unwrap_or(0.0) - resets).abs()
+                            <= 120.0 =>
+                {
+                    p.get("since").and_then(py::num).unwrap_or(0.0).min(now)
+                }
+                Some(_) => now,
+                None => heard.min(now),
+            };
+            said.insert(
+                k.clone(),
+                json!({"used_percentage": used, "resets_at": resets, "since": since}),
+            );
+            let was = match win
+                .get(&k)
+                .and_then(Value::as_object)
+                .filter(|o| !o.is_empty())
             {
+                Some(o) => {
+                    let h = match o.get("heard") {
+                        Some(x) if py::truthy(x) => float(x)?,
+                        _ => 0.0,
+                    };
+                    // (a time yet to come is no time a word was said at)
+                    Some(if h > now + 60.0 { 0.0 } else { h })
+                }
+                None => None,
+            };
+            if was.is_some_and(|w| since < w) {
                 continue;
             }
-            let same = match &o {
-                Some(o) => resets == 0.0 || (or0(o.get("resets_at"))? - resets).abs() <= 120.0,
-                None => false,
-            };
-            let was = match (&o, same) {
-                (Some(o), true) => match o.get("heard") {
-                    Some(x) if py::truthy(x) => float(x)?,
-                    _ => 0.0,
-                },
-                _ => 0.0,
-            };
-            if same {
-                let o_used = match o.as_ref().and_then(|o| o.get("used_percentage")) {
-                    Some(x) if py::truthy(x) => float(x)?,
-                    _ => 0.0,
-                };
-                if used < o_used && heard <= was {
-                    continue;
-                }
-            }
-            win.insert(k, json!({"used_percentage": used, "resets_at": resets, "heard": if was > heard { was } else { heard }}));
+            win.insert(
+                k,
+                json!({"used_percentage": used, "resets_at": resets, "heard": since}),
+            );
+        }
+        if let Some(sf) = &said_f
+            && !said.is_empty()
+            && said != said_old
+        {
+            write(sf, &json!({"at": now, "windows": said}))?;
+            sweep_said(sf.parent().unwrap_or(Path::new(".")), now);
         }
         let changed = !py::eq(
             &Value::Object(win.clone()),
@@ -186,11 +268,7 @@ fn note(d: &Value) -> anyhow::Result<()> {
         .cloned()
         .unwrap_or_default();
     let total = cost.get("total_cost_usd").and_then(py::plain_num);
-    let sid = d.get("session_id").and_then(Value::as_str).filter(|s| {
-        let n = sturnus_base::py_len(s);
-        let bare: String = s.chars().filter(|c| *c != '-' && *c != '_').collect();
-        (6..=80).contains(&n) && !bare.is_empty() && bare.chars().all(char::is_alphanumeric)
-    });
+    let sid = session_id(d);
     if let (Some(sid), Some(total)) = (sid, total.filter(|t| (0.0..1e6).contains(t))) {
         let total_v = cost["total_cost_usd"].clone();
         let f = home.join("costs").join(format!("claude-{sid}.json"));

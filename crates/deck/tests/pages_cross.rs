@@ -981,7 +981,26 @@ fn the_probe_says_what_the_python_s_says_of_the_same_pages() {
     .unwrap();
     let resolve = resolve();
     let mut differ = Vec::new();
+    let mut fixed = 0;
     for (i, c) in list.iter().enumerate() {
+        // (the cases where the Rust no longer does as the Python does: held by the Rust's own tests,
+        // `an_address_or_an_origin_urlsplit_refuses_is_no_address_to_the_probe` and
+        // `the_probe_asks_an_ipv6_address_with_no_port_at_its_scheme_s_usual_port`)
+        let (url, origin) = (s(&c["url"]), s(&c["origin"]));
+        if origin == "http://[::1" {
+            fixed += 1;
+            continue; // fixed in 0.45.1: an origin urlsplit refuses is no address, whatever the page says
+        }
+        if url == "http://[::1" || url == format!("{at}/badloc") {
+            fixed += 1;
+            continue; // fixed in 0.45.1: an address urlsplit refuses, or a redirect to one, is no address
+        }
+        if ["http://[::1]/", "http://[fe80::1%25en0]/"].contains(&url)
+            || url == format!("{at}/to-ipv6")
+        {
+            fixed += 1;
+            continue; // fixed in 0.45.1: an IPv6 address with no port is asked at its scheme's usual port
+        }
         let owns: Vec<String> = c.get("owns").map(texts).unwrap_or_default();
         let secs = c
             .get("seconds")
@@ -1008,9 +1027,10 @@ fn the_probe_says_what_the_python_s_says_of_the_same_pages() {
         differ.is_empty(),
         "{} of {} differ:\n{}",
         differ.len(),
-        list.len(),
+        list.len() - fixed,
         differ.join("\n")
     );
+    assert_eq!(fixed, 25, "the cases taken out of the comparison");
     let mut kinds: Vec<String> = python
         .as_array()
         .unwrap()
@@ -1027,8 +1047,8 @@ fn the_probe_says_what_the_python_s_says_of_the_same_pages() {
     kinds.sort();
     kinds.dedup();
     eprintln!(
-        "{} probes, the same in both; answers seen: {}",
-        list.len(),
+        "{} probes, the same in both ({fixed} more no longer compared: fixed in 0.45.1); answers seen: {}",
+        list.len() - fixed,
         kinds.join(" ")
     );
 }
@@ -1062,6 +1082,10 @@ fn far_script(far_port: Arc<std::sync::Mutex<u16>>) -> Script {
             "ws" => Act::Upper(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nKeep-Alive: x\r\n\r\n".to_vec()),
             "ws-early" => Act::Upper(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\nfrom the page".to_vec()),
             "crinside" => Act::Say(b"HTTP/1.1 200 OK\r\nX-A: a\rSet-Cookie: deck=evil\r\nContent-Length: 2\r\n\r\nok".to_vec()),
+            "crcrlf" => Act::Say(b"HTTP/1.1 200 OK\r\nX-A: a\r\r\nSet-Cookie: deck=evil\r\nContent-Length: 2\r\n\r\nok".to_vec()),
+            "early-cr" => Act::Say(b"HTTP/1.1 103 Early Hints\r\nLink: x\rSet-Cookie: deck=evil\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec()),
+            "late-cr" => Act::Say(b"HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nX-A: a\rSet-Cookie: deck=evil\r\nContent-Length: 2\r\n\r\nok".to_vec()),
+            "crbody" => Act::Say(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\na\rb".to_vec()),
             "nostatus" => say("garbage line\r\nX: 1\r\n\r\nrest".into()),
             "highbytes" => Act::Say(b"HTTP/1.1 200 OK\r\nX-L: \xe9\xff\x80\r\nX-C: a\x0bb\r\n\r\nok".to_vec()),
             "stream" => Act::Hold(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: keep-alive\r\n\r\ndata: one\n\n".to_vec()),
@@ -1092,10 +1116,11 @@ fn raw(b: &[u8]) -> Sent {
 /// is back first is the machine's timing.
 ///
 /// (Where the client says more after its request, the page is made to keep its answer open: had it closed it, the
-/// proxy, the Python's as much as the Rust's, would find both the page's end and the client's bytes waiting, take the
-/// page's first, and close with the client's bytes unread, which resets the connection; whether the client reads the
-/// end before the reset is the machine's timing. `how_a_connection_ends_when_more_is_said_after_the_request` counts
-/// it: the same for both.)
+/// Python's proxy would find both the page's end and the client's bytes waiting, take the page's first, and close with
+/// the client's bytes unread, which resets the connection; whether the client reads the end before the reset is the
+/// machine's timing. `how_a_connection_ends_when_more_is_said_after_the_request` counts it. Fixed in 0.45.1 in the
+/// Rust's, which reads what is still said and lets it go before it closes:
+/// `the_answer_arrives_whole_when_more_is_said_after_the_request`.)
 fn tripping() -> Vec<(&'static str, Sent)> {
     let me = "Host: 127.0.0.1:{q}\nCookie: deck=good\n";
     let r = |head: String| req(&head);
@@ -1239,6 +1264,70 @@ fn tripping() -> Vec<(&'static str, Sent)> {
     v
 }
 
+/// The requests where the Rust no longer answers as the Python does, taken out of the comparison by name: what the
+/// Rust answers to each is held by its own test (below, under "fixed in 0.45.1"), named beside it.
+const FIXED: &[&str] = &[
+    // fixed in 0.45.1: a page's answer with a bare CR in its head is not passed on (a_page_s_answer_with_a_bare_cr…)
+    "a bare CR inside a line of the answer",
+    // fixed in 0.45.1: what is said before the page's 101 ends the connection; a 101 not asked for is not passed on
+    // (an_upgrade_is_handed_on_only_where_it_was_asked_for…)
+    "an upgrade to a socket of the page's own",
+    "an upgrade asked with a body",
+    "an upgrade with no Connection: upgrade",
+    // fixed in 0.45.1: a request head with a line that is no header is refused at once
+    // (a_request_head_with_a_line_that_is_no_header…)
+    "a header line with no colon in the middle",
+    "a header line with a space before its colon",
+    "a bare CR inside a header line",
+    "a bare CR inside the Host line",
+    "CR CR LF ends",
+    // fixed in 0.45.1: a Content-Length `int()` does not read is refused (a_content_length_that_is_no_number…)
+    "Content-Length with a separator 0x1c",
+    // fixed in 0.45.1: only HTTP/1 is passed on, and every refusal has a status line (only_a_request_of_http_1…)
+    "HTTP/0.9",
+    "HTTP/0.9 with headers, signed in",
+    "HTTP/0.9 POST",
+    "a client that stops in the request line",
+    "HTTP/-1.5, signed in",
+    "HTTP/\u{ff11}.\u{ff11}, signed in",
+    "HTTP/2.0",
+    "HTTX/1.1",
+    "HTTP/1.1.1",
+    "HTTP/1.x",
+    "one word",
+];
+
+/// An error page of the Python's (`send_error`) with its code said by its words, as the Rust says it since 0.45.1
+/// (Python 3.9 wrote `str()` of its enum there, `HTTPStatus.BAD_REQUEST`), and the length its head gives made the
+/// page's again. Anything else as it is.
+fn by_its_words(b: &[u8]) -> Vec<u8> {
+    let s: String = b.iter().map(|&c| c as char).collect();
+    let said = regex::Regex::new(r"Error code explanation: HTTPStatus\.([A-Z_]+) - ").unwrap();
+    let Some(m) = said.captures(&s) else {
+        return b.to_vec();
+    };
+    let words = match &m[1] {
+        "BAD_REQUEST" => "Bad Request",
+        "REQUEST_URI_TOO_LONG" => "Request-URI Too Long",
+        "REQUEST_HEADER_FIELDS_TOO_LARGE" => "Request Header Fields Too Large",
+        "NOT_IMPLEMENTED" => "Not Implemented",
+        "HTTP_VERSION_NOT_SUPPORTED" => "HTTP Version Not Supported",
+        other => panic!("an error page of a code not known here: {other}"),
+    };
+    let was = format!("HTTPStatus.{}", &m[1]);
+    let s = s.replacen(&was, words, 1);
+    let length = regex::Regex::new(r"\r\nContent-Length: ([0-9]+)\r\n").unwrap();
+    let s = match length.captures(&s) {
+        Some(l) => {
+            let n: usize = l[1].parse().unwrap();
+            let fixed = format!("\r\nContent-Length: {}\r\n", n + words.len() - was.len());
+            s.replacen(&l[0], &fixed, 1)
+        }
+        None => s,
+    };
+    s.chars().map(|c| c as u8).collect()
+}
+
 /// The Rust's proxy in front of TO, as the Python's side runs its own.
 fn rust_through(dir: &std::path::Path, to: pages::To, wait: f64, timeout: f64) -> ThroughServer {
     let mut t = ThroughTo::new(
@@ -1322,6 +1411,11 @@ fn the_proxy_is_the_python_s_on_the_wire_for_every_request_made_to_trip_it() {
     ];
     let mut differ = Vec::new();
     let mut table = Vec::new();
+    let names: Vec<&str> = tripping().iter().map(|(n, _)| *n).collect();
+    assert!(
+        FIXED.iter().all(|f| names.contains(f)),
+        "every request taken out of the comparison is one of them"
+    );
     for (name, send) in tripping() {
         let got: Vec<(Back, Vec<Vec<u8>>)> = std::thread::scope(|sc| {
             let runs: Vec<_> = (0..2)
@@ -1380,7 +1474,7 @@ fn the_proxy_is_the_python_s_on_the_wire_for_every_request_made_to_trip_it() {
             rs.0.end,
             rs.1.iter().map(|b| format!("{} bytes", b.len())).collect::<Vec<_>>().join(", ")
         ));
-        // (what the Python does that the record says of it: both do it, as seen here)
+        // (what the Python does that the record says of it, as seen here; the Rust no longer does it, see FIXED)
         if name == "a bare CR inside a line of the answer" {
             assert!(
                 has(&py.0.bytes, b"X-A: a\rSet-Cookie: deck=evil\r\n"),
@@ -1395,11 +1489,17 @@ fn the_proxy_is_the_python_s_on_the_wire_for_every_request_made_to_trip_it() {
                 py.1.iter().map(|b| shown(b)).collect::<Vec<_>>()
             );
         }
-        if py.0.bytes != rs.0.bytes || py.1 != rs.1 || py.0.end != rs.0.end {
+        if FIXED.contains(&name) {
+            continue; // fixed in 0.45.1: not compared, see FIXED
+        }
+        // (fixed in 0.45.1: an error page names its code by its words, where Python 3.9 wrote its enum: levelled in
+        // the Python's answer, and the rest of it compared)
+        let py_bytes = by_its_words(&py.0.bytes);
+        if py_bytes != rs.0.bytes || py.1 != rs.1 || py.0.end != rs.0.end {
             differ.push(format!(
                 "{name}:\n  python said back ({}): {}\n  rust said back ({}):   {}\n  python's far side got: {:?}\n  rust's far side got:   {:?}",
                 py.0.end,
-                py::head(&shown(&py.0.bytes), 1500),
+                py::head(&shown(&py_bytes), 1500),
                 rs.0.end,
                 py::head(&shown(&rs.0.bytes), 1500),
                 py.1.iter().map(|b| py::head(&shown(b), 1500).to_string()).collect::<Vec<_>>(),
@@ -1410,19 +1510,24 @@ fn the_proxy_is_the_python_s_on_the_wire_for_every_request_made_to_trip_it() {
     if let Ok(path) = std::env::var("PAGES_CROSS_TABLE") {
         std::fs::write(path, table.join("\n")).unwrap();
     }
-    // (what the comparison levels in the Python's answers; the word itself is the person's to decide)
+    // (what the comparison levels in the Python's answers, `normal`: fixed in 0.45.1, the proxy names itself by this
+    // program and its version, where the Python named its library)
     assert_eq!(
         sturnus_deck::pages::through::SERVER,
-        "BaseHTTP/0.6 Python/3.9.6"
+        format!("Sturnus/{}", sturnus_deck::VERSION)
     );
     assert!(
         differ.is_empty(),
         "{} of {} differ:\n{}",
         differ.len(),
-        table.len(),
+        table.len() - FIXED.len(),
         differ.join("\n\n")
     );
-    eprintln!("{} requests, the same on the wire from both", table.len());
+    eprintln!(
+        "{} requests, the same on the wire from both ({} more no longer compared: fixed in 0.45.1)",
+        table.len() - FIXED.len(),
+        FIXED.len()
+    );
 }
 
 #[test]
@@ -1544,7 +1649,8 @@ fn a_page_that_speaks_https_is_passed_on_and_probed_as_the_python_does() {
 }
 
 /// (not run with the rest: a count of how a connection ends when the client says more after its request, the page
-/// having answered and closed. Run it by name, with `--ignored --nocapture`)
+/// having answered and closed. Run it by name, with `--ignored --nocapture`. Since 0.45.1 the Rust's ends closed, the
+/// answer whole, every time: held by `the_answer_arrives_whole_when_more_is_said_after_the_request`)
 #[test]
 #[ignore]
 fn how_a_connection_ends_when_more_is_said_after_the_request() {
@@ -1600,4 +1706,584 @@ fn how_a_connection_ends_when_more_is_said_after_the_request() {
         }
         eprintln!("{who}: {ends:?}");
     }
+}
+
+// ---------- where the Rust no longer does as the Python does (fixed in 0.45.1) ----------
+//
+// The requests taken out of the comparisons above, and more of their kind: what the Rust's proxy and probe answer to
+// them now. Nothing of the Python is run here.
+
+/// The Rust's proxy in front of a far side of `far_script`'s, with a time limit of TIMEOUT for a request to be said:
+/// (the far side, the proxy, where the test's world is).
+fn rust_alone(name: &str, timeout: f64) -> (Far, ThroughServer, tempfile::TempDir) {
+    let (tmp, dir) = home(name);
+    let port = Arc::new(std::sync::Mutex::new(0));
+    let far = Far::start(far_script(port.clone()), Duration::from_millis(120));
+    *port.lock().unwrap() = far.port;
+    let through = rust_through(
+        &dir,
+        ("http".into(), "127.0.0.1".into(), far.port),
+        1.5,
+        timeout,
+    );
+    (far, through, tmp)
+}
+
+/// SEND played to the proxy at Q, `{q}` and `{far}` filled in: what came back.
+fn played(q: u16, far: u16, send: &Sent) -> Back {
+    let fill = |b: &[u8]| -> Vec<u8> {
+        let s: String = b.iter().map(|&c| c as char).collect();
+        s.replace("{q}", &q.to_string())
+            .replace("{far}", &far.to_string())
+            .chars()
+            .map(|c| c as u8)
+            .collect()
+    };
+    play(q, send, &fill)
+}
+
+/// The proxy's own words for an answer of the page's it cannot pass on, in the language it speaks here.
+fn no_answer() -> &'static [u8] {
+    sturnus_base::tx(
+        "这个页面的服务没有答完，或者答得不像样。",
+        "What serves this page did not finish its answer, or answered what is no answer.",
+    )
+    .as_bytes()
+}
+
+#[test]
+fn a_page_s_answer_with_a_bare_cr_in_its_head_is_not_passed_on() {
+    let (far, through, _tmp) = rust_alone("bare-cr", 1.0);
+    let q = through.addr.port();
+    let me = "Host: 127.0.0.1:{q}\nCookie: deck=good\n";
+    // (a CR inside a line, and a CR before a line's CR LF: a browser that ended the line there would read a
+    // `Set-Cookie: deck=…` behind another header's value)
+    for path in ["crinside", "crcrlf", "early-cr"] {
+        let back = played(
+            q,
+            far.port,
+            &req(&format!("GET /s/{path} HTTP/1.1\n{me}\n")),
+        );
+        assert!(
+            back.bytes.starts_with(b"HTTP/1.0 502 Bad Gateway\r\n")
+                && back.bytes.ends_with(no_answer())
+                && !has(&back.bytes, b"deck=evil"),
+            "{path}: {}",
+            shown(&back.bytes)
+        );
+    }
+    // (an answer before the answer handed on already: the head after it, with a bare CR, is not; the connection ends)
+    let back = played(
+        q,
+        far.port,
+        &req(&format!("GET /s/late-cr HTTP/1.1\n{me}\n")),
+    );
+    assert_eq!(
+        (shown(&back.bytes), back.end.as_str()),
+        (
+            shown(b"HTTP/1.1 103 Early Hints\r\nLink: </app.js>; rel=preload\r\n\r\n"),
+            "closed"
+        )
+    );
+    // (a CR in the body is the body's: passed on as it is)
+    let back = played(
+        q,
+        far.port,
+        &req(&format!("GET /s/crbody HTTP/1.1\n{me}\n")),
+    );
+    assert!(
+        back.bytes.starts_with(b"HTTP/1.1 200 OK\r\n") && back.bytes.ends_with(b"\r\n\r\na\rb"),
+        "{}",
+        shown(&back.bytes)
+    );
+}
+
+#[test]
+fn an_upgrade_is_handed_on_only_where_it_was_asked_for_to_a_browser_that_waits_for_it() {
+    let (far, through, _tmp) = rust_alone("upgrade", 1.0);
+    let q = through.addr.port();
+    let asked = "GET /s/ws HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n";
+    // (the browser says nothing more until it has the 101: a socket of the page's own, both ways)
+    let back = played(
+        q,
+        far.port,
+        &Sent {
+            pieces: vec![
+                (0, asked.as_bytes().to_vec()),
+                (500, b"hello".to_vec()),
+                (300, Vec::new()),
+            ],
+            half_close: true,
+            read_for: Duration::from_secs(3),
+        },
+    );
+    assert!(
+        back.bytes.starts_with(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        ) && back.bytes.ends_with(b"\r\n\r\nHELLO"),
+        "{}",
+        shown(&back.bytes)
+    );
+    far.take();
+    // (said before the 101, right behind the asking, or past the length the request gave: no browser does that, and
+    // a page that answers 101 and goes on reading HTTP would read it as a second request. The connection ends;
+    // nothing of it, nor of the page's socket, is handed on)
+    for (name, said, first, more) in [
+        (
+            "right behind the asking",
+            format!("{asked}hello"),
+            &b"Upgrade: websocket\r\n\r\n"[..],
+            &b"hello"[..],
+        ),
+        (
+            "past the request's length",
+            "POST /s/ws HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nConnection: upgrade\r\nUpgrade: x\r\nContent-Length: 3\r\n\r\nabcdef".into(),
+            &b"\r\n\r\nabc"[..],
+            &b"def"[..],
+        ),
+    ] {
+        let back = played(
+            q,
+            far.port,
+            &Sent {
+                pieces: vec![(0, said.into_bytes()), (300, Vec::new())],
+                half_close: true,
+                read_for: Duration::from_secs(3),
+            },
+        );
+        let reached = far.take();
+        assert_eq!(
+            (shown(&back.bytes), back.end.as_str()),
+            (String::new(), "closed"),
+            "{name}"
+        );
+        assert!(
+            reached.len() == 1 && has(&reached[0], first) && !has(&reached[0], more),
+            "{name}: {:?}",
+            reached.iter().map(|b| shown(b)).collect::<Vec<_>>()
+        );
+    }
+    // (a 101 to a request that asked for none: the proxy said `Connection: close`; no answer to pass on)
+    let back = played(
+        q,
+        far.port,
+        &req("GET /s/ws HTTP/1.1\nHost: 127.0.0.1:{q}\nCookie: deck=good\nUpgrade: websocket\n\n"),
+    );
+    let reached = far.take();
+    assert!(
+        back.bytes.starts_with(b"HTTP/1.0 502 Bad Gateway\r\n")
+            && back.bytes.ends_with(no_answer()),
+        "{}",
+        shown(&back.bytes)
+    );
+    assert!(
+        reached.len() == 1
+            && has(&reached[0], b"\r\nConnection: close\r\n")
+            && !has(&reached[0], b"Upgrade"),
+        "{:?}",
+        reached.iter().map(|b| shown(b)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_request_head_with_a_line_that_is_no_header_is_refused_at_once() {
+    // (a long time to say a request in: a refusal that waited it out would be seen)
+    let (far, through, _tmp) = rust_alone("head", 5.0);
+    let q = through.addr.port();
+    for (name, said) in [
+        (
+            "no colon",
+            &b"GET /s/plain HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nno colon here\r\nCookie: deck=good\r\n\r\n"[..],
+        ),
+        (
+            "a space before the colon",
+            b"GET /s/plain HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie : deck=good\r\nCookie: deck=good\r\n\r\n",
+        ),
+        (
+            "a bare CR inside a line",
+            b"POST /s/plain HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nX-A: a\rContent-Length: 5\r\n\r\nhello",
+        ),
+        (
+            "a bare CR inside the Host line",
+            b"GET /s/plain HTTP/1.1\r\nHost: evil.example\rHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\n\r\n",
+        ),
+        (
+            "lines that end in CR CR LF",
+            b"GET /s/plain HTTP/1.1\r\r\nHost: 127.0.0.1:{q}\r\r\nCookie: deck=good\r\r\n\r\r\n",
+        ),
+        (
+            "a line that is no header, by bare LF",
+            b"GET /s/plain HTTP/1.1\nHost: 127.0.0.1:{q}\n[x]\nCookie: deck=good\n\n",
+        ),
+    ] {
+        let began = std::time::Instant::now();
+        let back = played(q, far.port, &raw(said));
+        assert!(
+            back.bytes.starts_with(b"HTTP/1.0 400 Bad header line\r\n")
+                && has(&back.bytes, b"<p>Message: Bad header line.</p>")
+                && began.elapsed() < Duration::from_secs(2),
+            "{name} ({:?}): {}",
+            began.elapsed(),
+            shown(&back.bytes)
+        );
+    }
+    assert_eq!(far.take().len(), 0, "nothing reached the page");
+    // (what the `email` package reads whole as it stands is passed on as before: a folded line, a header with no
+    // name, an envelope's line)
+    let back = played(
+        q,
+        far.port,
+        &req(
+            "GET /s/plain HTTP/1.1\nHost: 127.0.0.1:{q}\nX-A: one\n two\n: nameless\nFrom x\nCookie: deck=good\n\n",
+        ),
+    );
+    assert!(
+        back.bytes.starts_with(b"HTTP/1.1 200 OK\r\n"),
+        "{}",
+        shown(&back.bytes)
+    );
+    let reached = far.take();
+    assert!(
+        reached.len() == 1 && has(&reached[0], b"\r\nX-A: one two\r\n"),
+        "{:?}",
+        reached.iter().map(|b| shown(b)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_content_length_that_is_no_number_to_int_is_refused() {
+    let (far, through, _tmp) = rust_alone("length", 1.0);
+    let q = through.addr.port();
+    for c in [0x1c_u8, 0x1d, 0x1e, 0x1f] {
+        for value in [vec![c, b'3'], vec![b'3', c]] {
+            let mut said =
+                b"POST /s/plain HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nContent-Length: "
+                    .to_vec();
+            said.extend_from_slice(&value);
+            said.extend_from_slice(b"\r\n\r\nabc");
+            let back = played(q, far.port, &raw(&said));
+            assert!(
+                back.bytes.starts_with(b"HTTP/1.0 400 Bad Request\r\n")
+                    && back.bytes.ends_with(b"\r\n\r\nbad request"),
+                "{}: {}",
+                shown(&value),
+                shown(&back.bytes)
+            );
+        }
+    }
+    assert_eq!(far.take().len(), 0, "nothing reached the page");
+}
+
+#[test]
+fn only_a_request_of_http_1_is_passed_on_and_every_refusal_has_a_status_line() {
+    let (far, through, _tmp) = rust_alone("version", 1.0);
+    let q = through.addr.port();
+    let me = "Host: 127.0.0.1:{q}\r\nCookie: deck=good\r\n";
+    // (what is said is read as Latin-1, a character a byte; the message is said back in the status line as such,
+    // and in the page as UTF-8, as the Python's `send_error` writes them)
+    let latin = |b: &[u8]| b.iter().map(|&c| c as char).collect::<String>();
+    let syntax = |line: &str| {
+        format!(
+            "Bad request syntax ({})",
+            py::repr_str(&latin(line.as_bytes()))
+        )
+    };
+    let version = |v: &str| {
+        format!(
+            "Bad request version ({})",
+            py::repr_str(&latin(v.as_bytes()))
+        )
+    };
+    for (said, status, message) in [
+        // (two words, HTTP/0.9: with headers, without, and not a GET)
+        (
+            format!("GET /s/plain\r\n{me}\r\n"),
+            "400 Bad Request",
+            syntax("GET /s/plain"),
+        ),
+        (
+            "GET /s/plain\r\n\r\n".into(),
+            "400 Bad Request",
+            syntax("GET /s/plain"),
+        ),
+        (
+            "POST /s/plain\r\n\r\n".into(),
+            "400 Bad Request",
+            syntax("POST /s/plain"),
+        ),
+        // (a version that is not HTTP's two numbers, or is below 1.0)
+        (
+            format!("GET /s/plain HTTP/-1.5\r\n{me}\r\n"),
+            "400 Bad Request",
+            version("HTTP/-1.5"),
+        ),
+        (
+            format!("GET /s/plain HTTP/\u{ff11}.\u{ff11}\r\n{me}\r\n"),
+            "400 Bad Request",
+            version("HTTP/\u{ff11}.\u{ff11}"),
+        ),
+        (
+            format!("GET /s/plain HTTP/1_0.1\r\n{me}\r\n"),
+            "400 Bad Request",
+            version("HTTP/1_0.1"),
+        ),
+        (
+            format!("GET /s/plain HTTP/0.9\r\n{me}\r\n"),
+            "400 Bad Request",
+            version("HTTP/0.9"),
+        ),
+        (
+            format!("GET /s/plain HTTP/+1.1\r\n{me}\r\n"),
+            "400 Bad Request",
+            version("HTTP/+1.1"),
+        ),
+        (
+            "GET /s/plain HTTX/1.1\r\n\r\n".into(),
+            "400 Bad Request",
+            version("HTTX/1.1"),
+        ),
+        (
+            "GET /s/plain HTTP/1.x\r\n\r\n".into(),
+            "400 Bad Request",
+            version("HTTP/1.x"),
+        ),
+        (
+            "GET /s/plain HTTP/2.0\r\n\r\n".into(),
+            "505 HTTP Version Not Supported",
+            "Invalid HTTP version (2.0)".into(),
+        ),
+        ("GET\r\n\r\n".into(), "400 Bad Request", syntax("GET")),
+    ] {
+        let back = played(q, far.port, &raw(said.as_bytes()));
+        let text = latin(&back.bytes);
+        let (code, phrase) = status.split_once(' ').unwrap();
+        let explain = if code == "505" {
+            "Cannot fulfill request"
+        } else {
+            "Bad request syntax or unsupported method"
+        };
+        assert!(
+            text.starts_with(&format!("HTTP/1.0 {code} {message}\r\nServer: "))
+                && text.contains(&format!(
+                    "<p>Message: {}.</p>",
+                    latin(
+                        message
+                            .replace('&', "&amp;")
+                            .replace('<', "&lt;")
+                            .replace('>', "&gt;")
+                            .as_bytes()
+                    )
+                ))
+                && text.contains(&format!(
+                    "<p>Error code explanation: {phrase} - {explain}.</p>"
+                ))
+                && !text.contains("HTTPStatus"),
+            "{said:?}: {}",
+            shown(&back.bytes)
+        );
+    }
+    assert_eq!(far.take().len(), 0, "nothing reached the page");
+    // (HTTP/1.0 and 1.1 are passed on, as HTTP/1.1)
+    for v in ["HTTP/1.0", "HTTP/1.1", "HTTP/01.01"] {
+        let back = played(
+            q,
+            far.port,
+            &raw(format!("GET /s/plain {v}\r\n{me}\r\n").as_bytes()),
+        );
+        assert!(
+            back.bytes.starts_with(b"HTTP/1.1 200 OK\r\n"),
+            "{v}: {}",
+            shown(&back.bytes)
+        );
+    }
+    let reached = far.take();
+    assert!(
+        reached.len() == 3
+            && reached
+                .iter()
+                .all(|b| b.starts_with(b"GET /s/plain HTTP/1.1\r\n")),
+        "{:?}",
+        reached.iter().map(|b| shown(b)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn the_answer_arrives_whole_when_more_is_said_after_the_request() {
+    // (the page answers and closes at once; the browser has said more after its request. Closed with those bytes
+    // unread, the connection was reset, and the reset could come before the answer was read: 28 times in 30 on this
+    // machine. What it still says is read and let go of before the proxy closes)
+    let (far, through, _tmp) = rust_alone("more", 1.0);
+    let q = through.addr.port();
+    let send = Sent {
+        pieces: vec![
+            (0, b"POST /s/plain HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\nContent-Length: 3\r\n\r\nabc".to_vec()),
+            (60, b"GET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n".to_vec()),
+        ],
+        half_close: false,
+        read_for: Duration::from_secs(3),
+    };
+    let mut ends = Vec::new();
+    for _ in 0..20 {
+        let back = played(q, far.port, &send);
+        let whole = back.bytes.starts_with(b"HTTP/1.1 200 OK\r\n")
+            && back.bytes.ends_with(b"\r\n\r\nhello");
+        ends.push(format!(
+            "{} bytes, {}{}",
+            back.bytes.len(),
+            back.end,
+            if whole { "" } else { ", not whole" }
+        ));
+        far.take();
+    }
+    assert!(ends.iter().all(|e| e.ends_with(", closed")), "{ends:?}");
+    // (nothing of what was said after the request reached the page)
+    let back = played(q, far.port, &send);
+    let reached = far.take();
+    assert!(back.end == "closed" && reached.len() == 1 && !has(&reached[0], b"smuggled"));
+}
+
+#[test]
+fn what_is_said_after_the_request_is_taken_up_to_its_limit_and_no_further() {
+    // (the reading before the connection is closed asked for a whole piece of 16 KiB each time, and could take as much
+    // as a piece past `LINGER_MOST`. A browser that says one byte more than it after its request: that byte is left
+    // unread, and the connection closed with it unread is reset; of exactly as many, every byte is taken, and the
+    // connection is closed. A first piece is taken alone, so that the rest comes in pieces that do not end at the limit)
+    let most = sturnus_deck::pages::through::LINGER_MOST;
+    let (far, through, _tmp) = rust_alone("most", 1.0);
+    let q = through.addr.port();
+    let ended = |more: usize| -> (bool, bool) {
+        use std::io::{Read, Write};
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", q)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        let head =
+            format!("GET /s/plain HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=good\r\n\r\n");
+        for (pause, piece) in [
+            (0, head.into_bytes()),
+            (400, vec![b'x'; 1000]),
+            (400, vec![b'x'; more - 1000]),
+        ] {
+            std::thread::sleep(Duration::from_millis(pause));
+            c.write_all(&piece).unwrap();
+        }
+        // (time for the proxy to take it and close)
+        std::thread::sleep(Duration::from_millis(300));
+        let (mut bytes, mut buf) = (Vec::new(), [0u8; 65536]);
+        let mut reset = loop {
+            match c.read(&mut buf) {
+                Ok(0) => break false,
+                Ok(n) => bytes.extend_from_slice(&buf[..n]),
+                Err(e) => break e.kind() == std::io::ErrorKind::ConnectionReset,
+            }
+        };
+        // (a reset met after the end was read is the socket's error still: Linux reads the end first)
+        reset |= matches!(c.take_error(), Ok(Some(e)) if e.kind() == std::io::ErrorKind::ConnectionReset);
+        (bytes.ends_with(b"\r\n\r\nhello"), reset)
+    };
+    assert_eq!(ended(most), (true, false), "all of it taken: closed");
+    assert!(ended(most + 1).1, "one byte left unread: reset");
+    far.take();
+}
+
+#[test]
+fn the_proxy_s_own_answers_name_sturnus_and_its_version() {
+    assert_eq!(
+        sturnus_deck::pages::through::SERVER,
+        format!("Sturnus/{}", sturnus_deck::VERSION)
+    );
+    let (far, through, _tmp) = rust_alone("server", 1.0);
+    let q = through.addr.port();
+    let back = played(
+        q,
+        far.port,
+        &req("GET /s/plain HTTP/1.1\nHost: 127.0.0.1:{q}\n\n"),
+    );
+    assert!(
+        back.bytes.starts_with(
+            format!(
+                "HTTP/1.0 401 Unauthorized\r\nServer: Sturnus/{}\r\nDate: ",
+                sturnus_deck::VERSION
+            )
+            .as_bytes()
+        ),
+        "{}",
+        shown(&back.bytes)
+    );
+}
+
+#[test]
+fn the_probe_asks_an_ipv6_address_with_no_port_at_its_scheme_s_usual_port() {
+    let port_of = Arc::new(std::sync::Mutex::new(0));
+    let far = Far::start(probe_script(port_of.clone()), Duration::from_millis(30));
+    *port_of.lock().unwrap() = far.port;
+    let r = resolve();
+    // (the Python asked it at host `:` port 1, by a name that is none: every such page was down by `gaierror`. Asked
+    // at [::1]:80 now: where nothing listens there it is down because nothing answers)
+    for url in [
+        "http://[::1]/".to_string(),
+        "https://[::1]/".to_string(),
+        format!("http://127.0.0.1:{}/to-ipv6", far.port),
+    ] {
+        let got = pages::web_probe_in(
+            &json!(url),
+            &json!("http://127.0.0.1:7788"),
+            true,
+            &[],
+            &r,
+            5.0,
+        );
+        assert!(
+            got.get("msg") != Some(&json!("gaierror")) && got["why"] != json!("address"),
+            "{url}: {got:?}"
+        );
+    }
+}
+
+#[test]
+fn an_address_or_an_origin_urlsplit_refuses_is_no_address_to_the_probe() {
+    let port_of = Arc::new(std::sync::Mutex::new(0));
+    let far = Far::start(probe_script(port_of.clone()), Duration::from_millis(30));
+    *port_of.lock().unwrap() = far.port;
+    let at = format!("http://127.0.0.1:{}", far.port);
+    let r = resolve();
+    let probe = |url: &str, origin: &str| {
+        Value::Object(pages::web_probe_in(
+            &json!(url),
+            &json!(origin),
+            true,
+            &[],
+            &r,
+            5.0,
+        ))
+    };
+    let address = json!({"ok": false, "why": "address"});
+    // (an address the WEB pattern takes and urlsplit refuses; a redirect to one)
+    assert_eq!(probe("http://[::1", "http://127.0.0.1:7788"), address);
+    assert_eq!(
+        probe(&format!("{at}/badloc"), "http://127.0.0.1:7788"),
+        address
+    );
+    far.take();
+    // (an origin urlsplit refuses: the same answer whatever the page says of who may frame it, and nothing asked of
+    // the page on its strength. A page that names who may frame it would match its sources against that origin, a
+    // page that says SAMEORIGIN would compare it with its own, and one that says nothing lets any origin in: none of
+    // them can be judged against what is no origin. The Python failed the first (`down`, `ValueError`) and passed the
+    // last)
+    let csp = |v: &str| format!("{at}/csp/{}", py::url_quote(v, ""));
+    for url in [
+        csp("frame-ancestors 'none'"),
+        csp("frame-ancestors *"),
+        csp("default-src 'self'"),
+        format!("{at}/xfo/sameorigin"),
+        format!("{at}/plain"),
+    ] {
+        for origin in ["http://[::1", "https://[a", "http://a]b"] {
+            assert_eq!(probe(&url, origin), address, "{url} {origin}");
+        }
+    }
+    assert_eq!(far.take().len(), 0, "nothing was asked of the page");
+    // (an origin urlsplit takes is judged as before)
+    assert_eq!(
+        probe(&format!("{at}/plain"), "http://127.0.0.1:7788"),
+        json!({"ok": true, "why": "", "status": 200})
+    );
 }

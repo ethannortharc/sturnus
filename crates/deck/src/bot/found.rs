@@ -10,7 +10,7 @@ use sturnus_base::{py, py_slice, tx};
 use sturnus_matters::py::clipv;
 
 use super::Bot;
-use super::folders::{built_pages, listens, mentioned_addresses, port_of, servers_in};
+use super::folders::{built_pages, mentioned_addresses, port_of, servers_among};
 use super::looks::kb;
 use crate::api::Obj;
 
@@ -88,15 +88,15 @@ impl Bot {
                 out.push(o);
             }
         };
-        let ports: HashSet<i64> = servers_in(&self.world, &folder)
-            .into_iter()
-            .map(|(port, _, _)| port)
-            .collect();
-        for (port, _, cmd) in servers_in(&self.world, &folder) {
+        // (what listens on this machine, read once for all of it. Fixed in 0.45.1: it was read for each question)
+        let heard = (self.world.listening)();
+        let servers = servers_among(&self.world, &folder, &heard);
+        let ports: HashSet<i64> = servers.iter().map(|(port, _, _)| *port).collect();
+        for (port, _, cmd) in &servers {
             there(
                 &mut out,
                 &format!("http://127.0.0.1:{port}/"),
-                &cmd,
+                cmd,
                 "running",
             );
         }
@@ -105,7 +105,9 @@ impl Bot {
         }));
         for (u, f) in mentioned_addresses(&folder) {
             // (one that runs from the folder is listed as running already)
-            if listens(&self.world, &u) && port_of(&u).is_some_and(|p| !ports.contains(&p)) {
+            if port_of(&u)
+                .is_some_and(|p| heard.iter().any(|(q, _)| *q == p) && !ports.contains(&p))
+            {
                 there(&mut out, &u, &f, "named");
             }
         }
@@ -140,7 +142,13 @@ impl Bot {
                     .find(|x| id.is_string() && py::get(x, "id") == id)
                     .map_or_else(|| id.clone(), |x| py::get(x, "title").clone())
             } else if py::truthy(terms) {
-                json!(py::join(" · ", terms)?)
+                // (each term as its text: fixed in 0.45.1, a number among them raised TypeError, and the bot's whole
+                // reading was lost)
+                let each = match terms {
+                    Value::Number(_) | Value::Bool(_) => vec![terms.clone()],
+                    other => py::items(other),
+                };
+                json!(each.iter().map(py::py_str).collect::<Vec<_>>().join(" · "))
             } else {
                 py::or(py::at(a, "q"), "")
             };

@@ -238,7 +238,8 @@ impl Summaries {
                 tx(&format!("不是 JSON：{said}"), &format!("Not JSON: {said}")),
             ));
         };
-        let r = py::loads(j)?;
+        // (its first whole value with a key: fixed in 0.45.1, see `answer_of`)
+        let r = py::loads_answer(j)?;
         let get = |k: &str| py::get(&r, k);
         let mut need = py::strip(&py::text(get("needs_you"))).to_string();
         let mut status = py::or(get("status"), "");
@@ -321,9 +322,11 @@ impl Summaries {
         };
         if let Value::Array(resolved) = resolved {
             for i in resolved {
+                // (an index in digits `int()` cannot read, '²' and the like, is passed over. Fixed in 0.45.1: the
+                // Python raised ValueError here, inside the lock, and the whole summary was lost)
                 let i = if py::isdigit(py::strip(&py::py_str(i))) {
                     match i {
-                        Value::String(t) => py::int_str(t)?,
+                        Value::String(t) => py::int_str(t).unwrap_or(0),
                         v => py::int(v),
                     }
                 } else {

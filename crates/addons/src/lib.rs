@@ -1010,9 +1010,9 @@ impl Addons {
         if raw.len() <= ANSWER {
             let text = String::from_utf8_lossy(&raw);
             let text = strip(&text);
-            if let Ok(Value::Object(m)) =
-                serde_json::from_str::<Value>(if text.is_empty() { "{}" } else { text })
-            {
+            // (read as json.loads reads it: a NaN, an Infinity, a lone surrogate's escape, nesting past 128 do not make
+            // it no answer. fixed in 0.45.1: read with serde_json, such an answer was taken for none)
+            if let Ok(Value::Object(m)) = py::loads(if text.is_empty() { "{}" } else { text }) {
                 ans = Some(m);
             }
         }

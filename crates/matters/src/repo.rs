@@ -77,6 +77,26 @@ fn digits(s: &str) -> i64 {
     s.parse().unwrap_or(0)
 }
 
+/// git's output, a row a line, each cut at `\x1f` into its fields. The output was stripped whole (as `git` gives it),
+/// and `\x1f` is white space to that strip: the empty fields at the end of the last row went with it. That row is
+/// given back its N fields. (Fixed in 0.45.1: a lightweight tag on a commit with no message, or such a commit, was
+/// left out when it came last.)
+fn rows(out: &str, n: usize) -> Vec<Vec<&str>> {
+    let lines = crate::py::splitlines(out);
+    let last = lines.len().saturating_sub(1);
+    lines
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let mut x: Vec<&str> = r.split('\x1f').collect();
+            if i == last && x.len() < n {
+                x.resize(n, "");
+            }
+            x
+        })
+        .collect()
+}
+
 /// What a repository itself says of its way: its releases (tags), and what is done and not released (the commits
 /// of its main branch since the last tag on it). Read at most once in two minutes for each. Names go to git in full
 /// (refs/tags/…, refs/heads/…) and after --end-of-options; a tag whose name is not a plain one is left out.
@@ -106,10 +126,9 @@ impl Repo {
         args.extend_from_slice(more);
         args.extend_from_slice(&["--end-of-options", span]);
         let out = (self.git)(root, &args).unwrap_or_default();
-        crate::py::splitlines(&out)
+        rows(&out, 4)
             .into_iter()
-            .filter_map(|r| {
-                let x: Vec<&str> = r.split('\x1f').collect();
+            .filter_map(|x| {
                 (x.len() == 4 && isdigits(x[2]))
                     .then(|| json!({"id": x[0], "h": x[1], "at": digits(x[2]), "text": x[3]}))
             })
@@ -132,8 +151,8 @@ impl Repo {
         args.push("refs/tags");
         let out = (self.git)(root, &args).unwrap_or_default();
         let mut tags = Vec::new();
-        for r in crate::py::splitlines(&out).into_iter() {
-            let x: Vec<&str> = r.split('\x1f').collect(); // (the name in full: a short one is spelled another way when a branch has the same)
+        for x in rows(&out, 3) {
+            // (the name in full: a short one is spelled another way when a branch has the same)
             if x.len() == 3
                 && isdigits(x[1])
                 && let Some(name) = x[0].strip_prefix("refs/tags/")

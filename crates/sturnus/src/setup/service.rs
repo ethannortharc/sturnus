@@ -25,11 +25,12 @@ pub fn systemctl(s: &Setup, args: &[&str]) -> Ran {
     (s.run)(&Run::new(argv).timeout(20.0))
 }
 
-/// The service's file for this version: launchd's job (a property list, as `plistlib.dump` writes one) or systemd's
-/// unit. Its command is this version's program, serving (`[<cur>/sturnus, serve]`): the Python's is its interpreter on
-/// its script, and its job sets `PYTHONUTF8`, which this one has no use for.
-pub fn write_unit(s: &Setup, cur: &str) -> anyhow::Result<()> {
-    let argv = [py::pjoin(cur, "sturnus"), "serve".into()];
+/// The service's file: launchd's job (a property list, as `plistlib.dump` writes one) or systemd's unit. Its command
+/// is PROGRAM, serving (`[PROGRAM, serve]`): on Linux the current version's (`<current>/sturnus`), on macOS the copy
+/// at the place that stays (`install::service_program`). The Python's is its interpreter on its script, and its job sets
+/// `PYTHONUTF8`, which this one has no use for.
+pub fn write_unit(s: &Setup, program: &str) -> anyhow::Result<()> {
+    let argv = [program.to_string(), "serve".into()];
     makedirs(&py::dirname(&s.unit))?;
     // (made whole before the file is opened: a value plistlib cannot write leaves the file as it was)
     let text = if s.mac {

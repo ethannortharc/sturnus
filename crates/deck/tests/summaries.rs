@@ -589,12 +589,13 @@ fn the_tasks_of_a_span_are_those_ended_or_touched_in_it() {
     };
     assert_eq!(ids(100.0, 200.0), ["b", "d"]);
     assert_eq!(ids(0.0, 100.0), ["a", "d", "e"]);
-    // (`closed=since`: those ended since then too; with 0, the open ones alone)
+    // (`closed=since`: those ended since then too; fixed in 0.45.1: 0 is a time like any other, where the Python asked
+    // for the open ones alone)
     assert_eq!(
         lock(&store.ops).clone(),
         vec![
             json!(["query", 100.0, null, 3000]),
-            json!(["query", false, null, 3000])
+            json!(["query", 0.0, null, 3000])
         ]
     );
 }
@@ -847,6 +848,13 @@ fn the_plugin_answers_the_page_writes_what_is_due_and_goes_with_its_routes() {
         assert_eq!(
             json_of(&stt()),
             json!({"ok": true, "via": "OpenAI 兼容接口 · gpt-4o-mini-transcribe", "text": "heard it"})
+        );
+        // (fixed in 0.45.1: a service that heard nothing, `"text": null`, is an empty text, which the page says as
+        // 没听清; the Python answered "没转成文字：'NoneType' object has no attribute 'strip'")
+        *lock(&net.answers) = [json!({"json": {"text": null}})].into_iter().collect();
+        assert_eq!(
+            json_of(&stt()),
+            json!({"ok": true, "via": "OpenAI 兼容接口 · gpt-4o-mini-transcribe", "text": ""})
         );
         let call = lock(&net.calls)[0].clone();
         assert_eq!(
@@ -1134,4 +1142,398 @@ fn the_reports_of_spans_are_given_the_model_for_reports_and_the_search_only_wher
         ]
     );
     assert_eq!(d.review_cfg()["look"], json!(true));
+}
+
+// ---------- the faults the Python had here, put right in 0.45.1 ----------
+
+/// porting.md, "The summaries (brief 17)": what was kept as the Python had it, and is put right.
+mod fixed_in_0451 {
+    use super::*;
+    use sturnus_base::{Lang, with_lang};
+    use sturnus_deck::api::{Digests as _, Sums as _};
+    use sturnus_deck::summaries::Digests;
+
+    /// A part in a world of the test's own: its clock, its model, its sessions, its store of tasks and its service.
+    pub(super) struct Part {
+        pub h: Here,
+        pub clock: Arc<Mutex<f64>>,
+        pub model: Arc<Canned>,
+        pub store: Arc<Store>,
+        pub net: Arc<Net>,
+        pub hub: Arc<Hub>,
+        pub desk: Arc<Desk>,
+    }
+
+    pub(super) fn part(tag: &str, cfg: Value) -> Part {
+        part_then(tag, cfg, |_| {})
+    }
+
+    /// The same, with BEFORE given the world's folder before the part is made.
+    pub(super) fn part_then(tag: &str, cfg: Value, before: impl FnOnce(&Path)) -> Part {
+        let h = here(tag);
+        std::fs::write(h.root.join("conf/config.json"), cfg.to_string()).unwrap();
+        before(&h.root);
+        let clock = Arc::new(Mutex::new(T0));
+        let (model, desk) = (Canned::new(), Desk::new());
+        let (store, net) = (Arc::new(Store::default()), Arc::new(Net::default()));
+        let world = p17::stand::world(&h.root, clock.clone(), store.clone(), net.clone());
+        let hub = hub(&h.root, world, &model, &desk);
+        Part {
+            h,
+            clock,
+            model,
+            store,
+            net,
+            hub,
+            desk,
+        }
+    }
+
+    /// A session at work on a conversation of two lines.
+    pub(super) fn session(p: &Part) -> Obj {
+        let t = p.h.root.join("t/one.jsonl");
+        std::fs::write(
+            &t,
+            cc("user", "pick a colour") + &cc("assistant", "Red or blue?"),
+        )
+        .unwrap();
+        obj(
+            json!({"id": "claude:one", "kind": "claude", "name": "work-1", "cwd": "/r/app", "state": "idle", "at": T0, "transcript": t}),
+        )
+    }
+
+    #[test]
+    fn a_resolved_index_int_cannot_read_is_passed_over_and_the_summary_kept() {
+        let p = part("fixed-resolved", json!({}));
+        let s = session(&p);
+        p.model.say(r#"{"title": "颜色", "summary": "问颜色", "status": "waiting_user", "needs_you": "选一个颜色", "ask_quote": "Red or blue?"}"#);
+        p.hub.sums.make(&s, "b1");
+        assert_eq!(p.hub.sums.open_asks("claude:one").len(), 1);
+        // ('²'.isdigit() is True and int('²') raises: the Python lost this whole summary)
+        p.model.say(r#"{"title": "选好了", "summary": "蓝色", "status": "working", "needs_you": "", "resolved": ["²", "①", "1"]}"#);
+        p.hub.sums.make(&s, "b2");
+        assert_eq!(p.hub.sums.error(), "");
+        let row = p.hub.sums.data()["claude:one"].clone();
+        assert_eq!(
+            (&row["title"], &row["basis"]),
+            (&json!("选好了"), &json!("b2"))
+        );
+        assert_eq!(p.hub.sums.open_asks("claude:one"), Vec::<Obj>::new()); // (the index that is one: resolved)
+        assert_eq!(p.hub.sums.asks()[0]["by"], json!("seen"));
+    }
+
+    #[test]
+    fn an_answer_followed_by_more_words_holding_a_brace_is_read() {
+        // (good JSON, then words that hold a '}': the Python's greedy `\{.*\}` took both for one text, and refused
+        // it with "Extra data")
+        let p = part("fixed-first-value", json!({}));
+        let s = session(&p);
+        p.model.say(
+            r#"好的：{"title": "颜色", "summary": "问颜色", "status": "working", "needs_you": ""} 以上（格式 {title, summary}）"#,
+        );
+        p.hub.sums.make(&s, "b1");
+        assert_eq!(p.hub.sums.error(), "");
+        assert_eq!(p.hub.sums.data()["claude:one"]["title"], json!("颜色"));
+        // (… and so a report's: the same reader, `answer_of`)
+        p.model.say(
+            r#"{"goal": "选颜色", "done": [], "now": "", "next": [], "refs": [], "decisions": [], "tasks": []} (as {goal, done})"#,
+        );
+        p.hub.reports.make(&s, &[], None, None).unwrap();
+    }
+
+    #[test]
+    fn an_answer_with_a_braced_word_before_it_is_read() {
+        // (words before the JSON that hold a brace: read from the first `{`, the answer was refused, here and in the
+        // Python)
+        let p = part("fixed-braced-word", json!({}));
+        let s = session(&p);
+        p.model.say(
+            r#"Use {branch} for the label. {"title": "颜色", "summary": "问颜色", "status": "working", "needs_you": ""}"#,
+        );
+        p.hub.sums.make(&s, "b1");
+        assert_eq!(p.hub.sums.error(), "");
+        assert_eq!(p.hub.sums.data()["claude:one"]["title"], json!("颜色"));
+    }
+
+    #[test]
+    fn an_answer_with_empty_braces_before_it_is_read_and_not_the_braces() {
+        // (`{}` in the words before the JSON: read from the first `{`, the answer was the empty object, and a summary
+        // with empty fields was kept where the Python refused the answer)
+        let p = part("fixed-empty-braces", json!({}));
+        let s = session(&p);
+        p.model.say(
+            r#"Here {} is it: {"title": "颜色", "summary": "问颜色", "status": "working", "needs_you": ""}"#,
+        );
+        p.hub.sums.make(&s, "b1");
+        assert_eq!(p.hub.sums.error(), "");
+        let row = p.hub.sums.data()["claude:one"].clone();
+        assert_eq!(
+            (&row["title"], &row["summary"]),
+            (&json!("颜色"), &json!("问颜色"))
+        );
+    }
+
+    #[test]
+    fn a_report_asks_amail_for_a_scope_s_gone_tasks_once() {
+        let p = part("fixed-gone", json!({}));
+        let s = session(&p);
+        *lock(&p.store.gone) = obj(json!({"p-1": ["旧任务", "删掉的"]}));
+        p.model.say(
+            r#"{"goal": "选颜色", "done": [], "now": "", "next": [], "refs": [], "decisions": [], "tasks": []}"#,
+        );
+        p.hub
+            .reports
+            .make(&s, &[], None, Some(("p-1".into(), "app".into())))
+            .unwrap();
+        let gone: Vec<Value> = lock(&p.store.ops)
+            .iter()
+            .filter(|op| op[0] == "gone")
+            .cloned()
+            .collect();
+        assert_eq!(gone, [json!(["gone", "p-1", 20])]);
+        let asked = p.model.taken();
+        assert!(
+            py::py_str(&asked[0][1]).contains("- 旧任务\n- 删掉的"),
+            "{asked:?}"
+        );
+    }
+
+    #[test]
+    fn a_service_that_heard_no_text_gives_an_empty_one() {
+        // (the Python gave back None for {"text": null}, and /api/stt said "'NoneType' object has no attribute 'strip'")
+        let p = part("fixed-stt", json!({}));
+        let wav = b"RIFF\0\0\0\0";
+        let v = |prov: &str| obj(json!({"provider": prov, "model": "", "url": "", "lang": ""}));
+        *lock(&p.net.answers) = [
+            json!({"json": {"text": null}}),
+            json!({"json": {"text": null}}),
+            json!({"json": {"id": "file-1"}}),
+            json!({"json": {"id": "tx-1"}}),
+            json!({"json": {"status": "completed"}}),
+            json!({"json": {"text": null}}),
+            json!({"json": {}}),
+            json!({"json": {}}),
+        ]
+        .into_iter()
+        .collect();
+        for prov in ["openai", "elevenlabs", "soniox"] {
+            assert_eq!(
+                p.hub
+                    .voice
+                    .transcribe(wav, "audio/wav", &v(prov), "k")
+                    .unwrap(),
+                json!(""),
+                "{prov}"
+            );
+        }
+        // (a text that is there is given as it is)
+        *lock(&p.net.answers) = [json!({"json": {"text": " heard "}})].into_iter().collect();
+        assert_eq!(
+            p.hub
+                .voice
+                .transcribe(wav, "audio/wav", &v("openai"), "k")
+                .unwrap(),
+            json!(" heard ")
+        );
+    }
+
+    #[test]
+    fn an_overview_whose_file_could_not_be_written_is_not_made_and_is_tried_again() {
+        let p = part("fixed-digest", json!({}));
+        // (where the file goes there is a folder: writing it fails, all else works)
+        std::fs::create_dir_all(p.h.root.join("cache/digests.json")).unwrap();
+        let ss: Vec<Obj> = ["a", "b"]
+            .iter()
+            .map(|n| obj(json!({"id": format!("claude:{n}"), "name": format!("work-{n}"), "workspace": "w1", "state": "idle", "at": T0, "title": n})))
+            .collect();
+        let w = obj(json!({"key": "w1", "name": "garden"}));
+        let pname = |_: &Obj| Value::Null;
+        let answer = r#"{"headline": "两件事", "items": [{"thing": "前台", "now": "在做", "sessions": ["work-a", "work-b"]}]}"#;
+        p.hub.digests.want("w1");
+        assert!(p.hub.digests.due("w1", &ss));
+        p.model.say(answer);
+        p.hub.digests.make(&w, &ss, &pname);
+        // (the Python counted it made: the next in two minutes, and never again while the sessions stay as they are)
+        assert_eq!(p.hub.digests.next_of("w1"), Some(T0 + 600.0));
+        assert!(!p.hub.digests.data().contains_key("w1"));
+        assert!(p.hub.digests.view().is_empty());
+        let e = py::py_str(&p.hub.digests.errors()["w1"]);
+        assert!(e.contains("Error"), "{e}");
+        *lock(&p.clock) = T0 + 300.0;
+        p.hub.digests.want("w1");
+        assert!(!p.hub.digests.due("w1", &ss)); // (not hammered)
+        *lock(&p.clock) = T0 + 601.0;
+        p.hub.digests.want("w1");
+        assert!(p.hub.digests.due("w1", &ss)); // (tried again, as after any failure)
+        // once the file can be written, it is made, and kept
+        std::fs::remove_dir(p.h.root.join("cache/digests.json")).unwrap();
+        p.model.say(answer);
+        p.hub.digests.make(&w, &ss, &pname);
+        assert_eq!(p.hub.digests.next_of("w1"), Some(T0 + 601.0 + 120.0));
+        assert_eq!(p.hub.digests.data()["w1"]["headline"], json!("两件事"));
+        assert!(!p.hub.digests.errors().contains_key("w1"));
+        assert!(!p.hub.digests.due("w1", &ss));
+        let again = Digests::new(
+            p17::stand::world(&p.h.root, p.clock.clone(), p.store.clone(), p.net.clone()),
+            p.model.clone(),
+        );
+        assert_eq!(again.data()["w1"]["headline"], json!("两件事"));
+    }
+
+    #[test]
+    fn a_suggestion_with_an_empty_new_session_offers_none() {
+        let p = part("fixed-recommend", json!({}));
+        p.model
+            .say(r#"{"to": null, "why": "没有合适的", "new": {}}"#);
+        let (ok, got) = line(p.hub.recommend("看看测试", "", "").unwrap());
+        assert!(ok);
+        assert_eq!(got, json!({"to": null, "why": "没有合适的", "new": null}));
+    }
+
+    #[test]
+    fn a_new_session_s_folder_beside_the_project_s_and_named_alike_is_not_in_it() {
+        // (in the project by the path's parts. Fixed in 0.45.1: it was by its text, `/x/game-other` passed for a
+        // folder in `/x/game`, and the new session was offered there, outside the project asked about)
+        let p = part("fixed-new-folder", json!({}));
+        for d in ["game/web", "game-other"] {
+            std::fs::create_dir_all(p.h.root.join(d)).unwrap();
+        }
+        let path = py::realpath(&p.h.root.join("game").to_string_lossy());
+        *lock(&p.desk.known.0) = obj(json!({"p1": {"path": path, "name": "game"}}));
+        for (cwd, want) in [
+            (format!("{path}-other"), path.clone()),
+            (format!("{path}/web"), format!("{path}/web")),
+            (path.clone(), path.clone()),
+            (format!("{path}/"), format!("{path}/")),
+        ] {
+            let said = json!({"to": null, "why": "新开", "new": {"kind": "claude", "cwd": cwd, "name": "fix-1"}});
+            p.model.say(&said.to_string());
+            let (ok, got) = line(p.hub.recommend("修 bug", "", "p1").unwrap());
+            assert!(ok, "{got}");
+            assert_eq!(got["new"]["cwd"], json!(want), "{cwd}");
+        }
+    }
+
+    #[test]
+    fn review_settings_that_are_no_object_are_refused_and_nothing_is_saved() {
+        let p = part("fixed-review-set", json!({"theme": "dark"}));
+        let file = p.h.root.join("conf/config.json");
+        let before = std::fs::read_to_string(&file).unwrap();
+        let review = p.hub.cfg.get("review");
+        for set in [json!("x"), json!(null), json!([1]), json!(5)] {
+            assert_eq!(
+                line(p.hub.act("review", &obj(json!({"set": set}))).unwrap()),
+                (false, json!("没有这样的设置")),
+                "{set}"
+            );
+        }
+        assert_eq!(
+            with_lang(Some(Lang::En), || line(
+                p.hub.act("review", &obj(json!({"set": "x"}))).unwrap()
+            )),
+            (false, json!("No such settings"))
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), before);
+        assert_eq!(p.hub.cfg.get("review"), review);
+        // (settings that are an object are saved as ever)
+        assert_eq!(
+            line(
+                p.hub
+                    .act("review", &obj(json!({"set": {"on": false}})))
+                    .unwrap()
+            ),
+            (true, json!("已保存"))
+        );
+        assert_eq!(p.hub.cfg.get("review")["on"], json!(false));
+        assert!(
+            std::fs::read_to_string(&file)
+                .unwrap()
+                .contains("\"review\"")
+        );
+    }
+}
+
+/// porting.md, "The summaries (brief 17)": "Raises in the Python that stop a pass, a page or the collect, where the Rust
+/// carries on". Three of its cases, each checked.
+mod carries_on {
+    use super::fixed_in_0451::{part, part_then, session};
+    use super::*;
+    use sturnus_deck::api::Sums as _;
+
+    #[test]
+    fn settings_whose_voice_is_null_are_read_as_the_usual() {
+        // (the Python: `….get('voice', {}).get('provider')` of None in `voice_key`, AttributeError at every
+        // `voice_view`, so at every collect)
+        // (one world at a time: the settings with no voice at all first, then with a voice that is null)
+        let p = part_then("carries-voice", json!({}), |r| {
+            std::fs::write(
+                r.join("conf/secrets.json"),
+                json!({"voice": "sk-old-0123456789"}).to_string(),
+            )
+            .unwrap()
+        });
+        let usual = p.hub.voice_view();
+        std::fs::write(
+            p.h.root.join("conf/config.json"),
+            json!({"voice": null}).to_string(),
+        )
+        .unwrap();
+        let world = p17::stand::world(&p.h.root, p.clock.clone(), p.store.clone(), p.net.clone());
+        let null = hub(&p.h.root, world, &p.model, &Desk::new());
+        assert_eq!(null.cfg.all()["voice"], Value::Null);
+        assert_eq!(null.voice.voice_key("openai"), "");
+        assert_eq!(null.voice_view(), usual);
+    }
+
+    #[test]
+    fn summary_and_report_files_that_are_no_object_are_read_as_nothing_kept() {
+        // (the Python: `A.get(file, {}) or {}` keeps a list or a text as it is, and the first `.get` of it fails, at
+        // every collect)
+        let p = part_then("carries-files", json!({}), |r| {
+            std::fs::write(r.join("cache/summaries.json"), "[1, 2]").unwrap();
+            std::fs::write(r.join("cache/reports.json"), "\"x\"").unwrap();
+        });
+        assert!(p.hub.sums.data().is_empty());
+        assert_eq!(p.hub.sums.get("claude:one"), None);
+        assert_eq!(
+            api::Reports::get(p.hub.reports.as_ref(), "claude:one"),
+            None
+        );
+        // (and what is made next is kept as it should be)
+        let s = session(&p);
+        p.model
+            .say(r#"{"title": "t", "summary": "s", "status": "working", "needs_you": ""}"#);
+        p.hub.sums.make(&s, "b1");
+        let kept: Value = serde_json::from_str(
+            &std::fs::read_to_string(p.h.root.join("cache/summaries.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(kept["claude:one"]["title"], json!("t"));
+    }
+
+    #[test]
+    fn a_model_s_role_source_or_key_that_is_no_text_is_refused_or_left_out_in_words() {
+        // (the Python: `role not in ROLES` of a list, `'…' not in key` of a number: TypeError, which the action's
+        // `except ValueError` lets through)
+        let p = part("carries-models", json!({}));
+        let act = |b: Value| line(p.hub.act("models", &obj(b)).unwrap());
+        assert_eq!(
+            act(json!({"role": ["summary"], "source": "codex"})),
+            (false, json!("不认识的模型用途"))
+        );
+        assert_eq!(
+            act(json!({"role": "summary", "source": {"codex": 1}})),
+            (false, json!("选一个来源"))
+        );
+        let (ok, said) =
+            act(json!({"role": "summary", "source": "codex", "model": "gpt-x", "key": 5}));
+        assert!(ok, "{said}");
+        assert_eq!(
+            p.hub.models_view()["summary"]["label"],
+            json!("gpt-x · Codex")
+        );
+        let secrets =
+            std::fs::read_to_string(p.h.root.join("conf/secrets.json")).unwrap_or_default();
+        assert!(!secrets.contains("summary"), "{secrets}"); // (no key taken from a number)
+    }
 }

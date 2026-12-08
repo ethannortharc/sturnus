@@ -507,6 +507,25 @@ fn channel_cmd(me: &str, c: &str, a: &[String], out: &mut Out) -> anyhow::Result
     Ok(if wait { 2 } else { 0 })
 }
 
+const FILE_USAGE: &str = "usage: amail file PATH [--name NAME] [--note TEXT] [--for MATTER]";
+
+const PACK_USAGE: &str = "usage: amail pack FILE [--for FOLDER] / amail pack patch FILE [--for FOLDER] / amail pack check FILE / amail pack format";
+
+/// A package's file read: the JSON in it. Exit: a file that cannot be read, is more than a package may be, or is not
+/// JSON.
+fn pack_file(file: &str) -> anyhow::Result<Value> {
+    let no = |why: String| exit(format!("amail: pack: {file}: {why}"));
+    let size = std::fs::metadata(file)
+        .map_err(|e| no(format!("cannot be read ({e})")))?
+        .len();
+    if size > 2 * crate::PACK_BYTES as u64 {
+        return Err(no("more than a package may be".into()));
+    }
+    let text = std::fs::read_to_string(file).map_err(|e| no(format!("cannot be read ({e})")))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        .map_err(|e| no(format!("not JSON ({e})")))
+}
+
 fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
     let mut argv = argv;
     let mut as_: Option<&str> = None;
@@ -574,6 +593,19 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
             out.print(&crate::uninstall()?);
             return Ok(0);
         }
+        // (a project's package: what one is, and a file checked against it, are anyone's to ask)
+        "pack" if a.first().is_some_and(|x| x == "format") && a.len() == 1 => {
+            out.print(sturnus_package::DOC.trim_end());
+            return Ok(0);
+        }
+        "pack" if a.first().is_some_and(|x| x == "check") => {
+            if a.len() != 2 {
+                return Err(exit(PACK_USAGE));
+            }
+            let (faults, counts) = sturnus_package::check(&pack_file(&a[1])?);
+            out.print(sturnus_package::said(&faults, &counts).trim_end());
+            return Ok(if faults.is_empty() { 0 } else { 1 });
+        }
         "uninstall-git" => {
             out.print(&crate::uninstall_git(
                 a.first().map(String::as_str).unwrap_or("."),
@@ -618,6 +650,11 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
             return Err(exit("usage: amail rename NEW (letters, digits, _ . -)"));
         }
         let new = a[0].as_str();
+        if new == me {
+            // (fixed in 0.45.1: the Python wrote board/<name>.json and then removed it, and the entry was gone)
+            out.print(&format!("{me} is already called {new}"));
+            return Ok(0);
+        }
         if rows()?.contains_key(new) && new != me {
             return Err(exit(format!("amail: {new} is taken")));
         }
@@ -685,6 +722,74 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
             return Err(exit("usage: amail show URL [--name NAME] [--for MATTER]"));
         }
         match show(me, rest[0], o("--name"), o("--for"), None) {
+            Ok(s) => out.print(&s),
+            Err(e) if is_value_error(&e) => return Err(exit(format!("amail: {e}"))),
+            Err(e) => return Err(e),
+        }
+        return Ok(0);
+    }
+    if c == "file" {
+        // (a file made for the person to read, kept with its matter)
+        let rest = words(a, &["--name", "--note", "--for"], &[]);
+        if rest.len() != 1 {
+            return Err(exit(FILE_USAGE));
+        }
+        let o = |k: &str| opt(a, k).unwrap_or("");
+        match crate::hand_file(
+            me,
+            &rest[0],
+            opt(a, "--name"),
+            o("--note"),
+            o("--for"),
+            None,
+        ) {
+            Ok(s) => out.print(&s),
+            Err(e) if is_value_error(&e) => return Err(exit(format!("amail: {e}"))),
+            Err(e) => return Err(e),
+        }
+        return Ok(0);
+    }
+    if c == "pack"
+        && words(a, &["--for"], &[])
+            .first()
+            .is_some_and(|x| x == "patch")
+    {
+        // (a patch: only what changed. Its form is checked here, as it would be laid over an empty package; whether the
+        // package it makes is a good one is sturnus's to say, which has the package)
+        let rest = words(a, &["--for"], &[]);
+        if rest.len() != 2 {
+            return Err(exit(PACK_USAGE));
+        }
+        let patch = pack_file(&rest[1])?;
+        if let Err(faults) = sturnus_package::apply(&json!({}), &patch) {
+            for f in &faults {
+                out.print(&format!("- {f}"));
+            }
+            return Err(exit(
+                "amail: pack patch: not handed in: the file is not as a patch's form says (amail pack format, \"A patch\")",
+            ));
+        }
+        match crate::pack_patch(me, &patch, opt(a, "--for").unwrap_or(""), None) {
+            Ok(s) => out.print(&s),
+            Err(e) if is_value_error(&e) => return Err(exit(format!("amail: {e}"))),
+            Err(e) => return Err(e),
+        }
+        return Ok(0);
+    }
+    if c == "pack" {
+        let rest = words(a, &["--for"], &[]);
+        if rest.len() != 1 {
+            return Err(exit(PACK_USAGE));
+        }
+        let doc = pack_file(&rest[0])?;
+        let (faults, counts) = sturnus_package::check(&doc);
+        if !faults.is_empty() {
+            out.print(sturnus_package::said(&faults, &counts).trim_end());
+            return Err(exit(
+                "amail: pack: not handed in: the file is not as the format says (amail pack format)",
+            ));
+        }
+        match crate::pack(me, &doc, opt(a, "--for").unwrap_or(""), None) {
             Ok(s) => out.print(&s),
             Err(e) if is_value_error(&e) => return Err(exit(format!("amail: {e}"))),
             Err(e) => return Err(e),

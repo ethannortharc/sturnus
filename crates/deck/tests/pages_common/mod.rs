@@ -560,8 +560,8 @@ pub fn shown(b: &[u8]) -> String {
 }
 
 /// Bytes with every place a number stands replaced by its name (the ports, which differ between the two runs), and
-/// the time a refusal says it was made; and the version a Python names for itself in `Server` (its own, another on
-/// another machine) as the one the Rust says on every machine.
+/// the time a refusal says it was made; and the Python's `Server` (its library's word for itself, with the version
+/// of the Python that runs it) as the Rust's. (Fixed in 0.45.1: the Rust's proxy names itself, `Sturnus/<version>`.)
 pub fn normal(b: &[u8], names: &HashMap<String, String>) -> Vec<u8> {
     let mut s: String = b.iter().map(|&c| c as char).collect();
     for (num, name) in names {
@@ -571,6 +571,7 @@ pub fn normal(b: &[u8], names: &HashMap<String, String>) -> Vec<u8> {
         regex::Regex::new(r"Date: [A-Z][a-z]{2}, \d\d [A-Z][a-z]{2} \d{4} \d\d:\d\d:\d\d GMT\r\n")
             .unwrap();
     let s = re.replace_all(&s, "Date: (the time)\r\n").into_owned();
+    // fixed in 0.45.1: the proxy's own name in the Python's answers levelled to the Rust's
     let re = regex::Regex::new(r"Server: BaseHTTP/0\.6 Python/\d+\.\d+\.\d+\r\n").unwrap();
     let said = format!("Server: {}\r\n", sturnus_deck::pages::through::SERVER);
     let s = re.replace_all(&s, said.as_str()).into_owned();

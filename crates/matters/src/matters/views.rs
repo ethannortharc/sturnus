@@ -1,6 +1,6 @@
 //! What is read: everything counted in one reading, a matter's way, the desk, the words, a matter opened.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::{Connection, params, params_from_iter};
@@ -10,7 +10,7 @@ use sturnus_store::py::{Arg, Row, dicts, one};
 use super::{Matters, Rows, among, at};
 use crate::py::{basename, clipv, eq, get, int, items, lower, num0, or, pylen, text, truthy};
 use crate::words::Counter;
-use crate::{ACTIVE, STAGES, day_start};
+use crate::{ACTIVE, STAGES, day_start, day_starts};
 
 /// Everything counted that the views are made of, in one reading (`gather`'s dict): the matters with their names and
 /// workspaces, each session's matter (that of its last word), and each matter's words (how many, the last one's time).
@@ -60,6 +60,32 @@ impl Matters {
         let mut v: Vec<Value> = rows.into_iter().map(|(_, m)| m).collect();
         v.sort_by(|a, b| num0(at(a, "pos")).total_cmp(&num0(at(b, "pos"))));
         Ok(v)
+    }
+
+    /// How many of the person's words went to each matter on each of the last N days (the machine's days, the last
+    /// entry today): `{matter: [n, …]}`, a matter merged into another counted as that one. Only the matters with a
+    /// word in those days are there, and only the words said up to NOW: one that comes in while this is read is of
+    /// the next answer, and not counted into a day that had ended before it was said.
+    pub fn days(&self, now: f64, n: usize) -> Result<HashMap<String, Vec<i64>>> {
+        let n = n.max(1);
+        // (each day's own beginning, 04:00 by the clock on the wall)
+        let starts = day_starts(now, n);
+        let first = starts[0];
+        self.book.read(|c| {
+            let rows = self.rows_c(c)?;
+            let mut out: HashMap<String, Vec<i64>> = HashMap::new();
+            for r in dicts(
+                c,
+                "SELECT matter, at FROM went WHERE matter != '' AND at >= ? AND at <= ?",
+                [first, now],
+            )? {
+                let said = num0(&r["at"]);
+                let day = starts.partition_point(|s| *s <= said).saturating_sub(1);
+                out.entry(self.real(&rows, &text(&r["matter"])))
+                    .or_insert_with(|| vec![0; n])[day.min(n - 1)] += 1;
+            }
+            Ok(out)
+        })
     }
 
     /// The workspace a matter is in: the one whose folder holds its repository, or its session's.
@@ -781,8 +807,10 @@ impl Matters {
                 .filter(|w| ks.contains(&text(&w["kept"])))
                 .take(60)
                 .collect();
+            // (one that is no dict is passed over, as everywhere else: fixed in 0.45.1, it was shown as an empty one)
             let decisions: Vec<Value> = items(get(t, "decisions"))
                 .iter()
+                .filter(|d| d.is_object())
                 .map(|d| json!({"what": clipv(get(d, "what"), 300), "topic": clipv(get(d, "topic"), 40), "by": if get(d, "by") == "user" { "you" } else { "agent" }, "at": get(d, "at")}))
                 .collect();
             return Ok(Some(

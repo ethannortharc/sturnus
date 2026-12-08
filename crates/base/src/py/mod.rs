@@ -43,7 +43,10 @@ pub use bytes::*;
 pub use errors::*;
 pub use fs::*;
 pub use ip::*;
-pub use json::{JSON_DEPTH, Lone, Style, dumps, loads, loads_as, loads_bytes, sort_keys};
+pub use json::{
+    JSON_DEPTH, Lone, Style, dumps, loads, loads_answer, loads_as, loads_bytes, loads_first,
+    sort_keys,
+};
 pub use paths::*;
 pub use repr::*;
 pub use shlex::*;

@@ -1,0 +1,173 @@
+/* Sturnus: a matter's pages and files (files.js). The page stands in the desk's frame on the package pages' own panel
+   (pk-page, pk-root, pk-head) and takes every colour, radius and shade from the desk's (desk.css: --dk-*). Two panes
+   where there is room, the list and the item open; one under 900 px, the list or the item. Every name, line, path
+   and address is cut with an ellipsis where it would leave its box, and said whole in its title. */
+
+.fl-root { position: relative; }
+.fl-root :focus-visible { outline: 2px solid var(--dk-go); outline-offset: 2px; border-radius: 6px; }
+.fl-root ol, .fl-root ul { margin: 0; padding: 0; list-style: none; }
+.fl-q { margin: 0; padding: 4px 10px 12px; font-size: 12.5px; line-height: 19px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.fl-root input[type="text"], .fl-root input[type="url"], .fl-root select { min-width: 0; height: 32px; padding: 0 11px; border-radius: 10px; border: 1px solid var(--dk-hair); background: color-mix(in srgb, var(--dk-track) 35%, transparent); color: var(--dk-ink); font: inherit; font-size: 13px; }
+.fl-root input:focus-visible, .fl-root select:focus-visible { outline: none; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dk-ink) 30%, transparent); border-radius: 10px; }
+.fl-root .dk-btn.on { box-shadow: inset 0 0 0 1.5px var(--dk-key); }
+.fl-root .dk-btn:disabled { opacity: .5; cursor: default; box-shadow: none; }
+
+/* ---------- the head ---------- */
+.fl-head .t { flex: 0 1 auto; min-width: 0; }
+.fl-head .up { flex: 0 1 auto; min-width: 0; max-width: min(42vw, 420px); overflow: hidden; text-overflow: ellipsis; }
+.fl-head h1 { flex: none; white-space: nowrap; }
+.fl-n { flex: 0 1 auto; min-width: 0; display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12.5px; color: var(--dk-mut); font-variant-numeric: tabular-nums; }
+.fl-n .up-ing { font-style: normal; color: var(--dk-go-ink); }
+.fl-n .stale { font-style: normal; }
+.fl-head .r { margin-left: auto; display: flex; flex-wrap: wrap; gap: 6px; }
+.fl-adds { flex: none; padding: 12px 24px; border-bottom: 1px solid var(--dk-hair); background: var(--dk-still); }
+.fl-adds[hidden] { display: none; }
+.fl-addf { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.fl-addf > input { flex: 3 1 260px; font-family: var(--pk-mono); font-size: 12px; }
+.fl-addf input.n { flex: 1 1 160px; font-family: inherit; font-size: 13px; }
+.fl-ref { flex: 1 1 520px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; min-width: 0; }
+.fl-ref .l { flex: 1 1 100%; font-size: 12.5px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.fl-ref input { flex: 3 1 220px; font-family: var(--pk-mono); font-size: 12px; }
+.fl-ref input.n { flex: 1 1 140px; font-family: inherit; font-size: 13px; }
+
+/* ---------- the two panes ---------- */
+.fl-body { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(300px, 1fr) minmax(0, 2.4fr); }
+.fl-list { min-width: 0; min-height: 0; overflow: auto; padding: 14px 12px 24px; scrollbar-width: thin; }
+.fl-view { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-left: 1px solid var(--dk-hair); }
+.fl-sh { display: flex; align-items: baseline; gap: 8px; margin: 6px 10px 6px !important; font-size: 12px; line-height: 18px; font-weight: 600; letter-spacing: .04em; color: var(--dk-faint); }
+.fl-sh span { font-weight: 500; font-variant-numeric: tabular-nums; }
+.fl-rows + .fl-sh, .fl-q + .fl-sh { margin-top: 18px !important; }
+
+/* a row: its sign, its name and line (the link, which takes the whole row), and a grey line with what it is and,
+   when it is pointed at or has the keys, what can be done with it */
+.fl-row { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 10px; align-items: start; padding: 8px 10px; border-radius: 12px; }
+.fl-row:hover { background: color-mix(in srgb, var(--dk-track) 60%, transparent); }
+.fl-row.on { background: var(--dk-card); box-shadow: var(--dk-on-shade); }
+.fl-row .sg { grid-row: 1 / 3; display: grid; place-items: center; width: 20px; height: 20px; margin-top: 1px; color: var(--dk-mut); }
+.fl-row .sg svg, .fl-brief .sg svg, .fl-card .sg svg { width: 16px; height: 16px; }
+.fl-row .go { min-width: 0; display: flex; flex-direction: column; color: var(--dk-ink); }
+.fl-row .go::after { content: ''; position: absolute; inset: 0; border-radius: inherit; }
+.fl-row .go:focus-visible { outline: none; }
+.fl-row .go:focus-visible::after { outline: 2px solid var(--dk-go); outline-offset: -2px; }
+.fl-row .nm { display: flex; align-items: center; gap: 4px; min-width: 0; font-size: 13.5px; line-height: 20px; font-weight: 600; }
+.fl-row .nm span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-row .nm .pn { flex: none; display: grid; color: var(--dk-mut); }
+.fl-row .nm .pn svg { width: 13px; height: 13px; }
+.fl-row .note { min-width: 0; font-size: 12.5px; line-height: 18px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-row .ml { grid-column: 2; display: flex; align-items: center; gap: 4px 10px; min-width: 0; min-height: 22px; font-size: 12px; line-height: 18px; color: var(--dk-faint); }
+.fl-row .ml .meta { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-row .ml .path { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--pk-mono); font-size: 11.5px; }
+.fl-row .acts { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; max-width: 0; overflow: hidden; opacity: 0; }
+.fl-row:hover .acts, .fl-row:focus-within .acts { max-width: 420px; overflow: visible; opacity: 1; }
+.fl-row .acts button { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 7px; background: none; font: inherit; font-size: 12px; color: var(--dk-mut); white-space: nowrap; cursor: pointer; }
+.fl-row .acts button:hover { background: var(--dk-track); color: var(--dk-ink); }
+.fl-row .acts button:focus-visible { outline-offset: 0; }
+@media (hover: none) {
+  .fl-row .ml { flex-wrap: wrap; }
+  .fl-row .acts { flex-basis: 100%; max-width: none; overflow: visible; opacity: 1; margin-left: -7px; }
+}
+/* renaming in place, and moving to another matter */
+.fl-row.edit { display: block; background: var(--dk-card); box-shadow: var(--dk-on-shade); }
+.fl-edit, .fl-move { position: relative; z-index: 1; grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; min-width: 0; }
+.fl-move { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--dk-hair); }
+.fl-edit label, .fl-move label { flex: 1 1 180px; min-width: 0; display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; color: var(--dk-faint); }
+.fl-edit label span, .fl-move label span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-edit input, .fl-move select { width: 100%; max-width: 100%; }
+.fl-edit .b, .fl-move .b { flex: none; display: flex; gap: 6px; }
+
+/* ---------- the item open ---------- */
+.fl-none { flex: 1; display: grid; place-items: center; padding: 32px; text-align: center; font-size: 13px; color: var(--dk-faint); }
+.fl-none p { max-width: 360px; overflow-wrap: anywhere; }
+#flVH { flex: none; }
+.fl-vh { display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 14px 22px 12px; border-bottom: 1px solid var(--dk-hair); }
+.fl-vh .t { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.fl-vh .nm { flex: 0 1 auto; min-width: 0; font-size: 16px; line-height: 24px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-vh .t .dk-lnk { flex: none; }
+.fl-vh .note { min-width: 0; font-size: 13px; line-height: 19px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-vh .meta { display: flex; gap: 2px 12px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dk-faint); }
+.fl-vh .meta span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-vh .meta .path { flex: 1 1 0; font-family: var(--pk-mono); font-size: 11.5px; }
+.fl-back { display: none; align-items: center; gap: 4px; align-self: flex-start; margin: 0 0 6px -4px; font-size: 12.5px; color: var(--dk-mut); }
+.fl-back svg { width: 15px; height: 15px; }
+.fl-back:hover { color: var(--dk-ink); }
+.fl-vb { flex: 1; min-height: 0; overflow: auto; padding: 18px 22px 28px; scrollbar-width: thin; }
+.fl-vb.pg { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.fl-vb.pg > .dk-cprod > .u { padding: 8px 12px 8px 22px; }
+.fl-vb.pg .fl-point { height: 24px; margin-left: 6px; padding: 0 10px; font-size: 12px; opacity: 1; }
+.fl-md { max-width: 1040px; font-size: 14px; line-height: 23px; }
+.fl-md .md table { max-width: 100%; }
+.fl-md .md ul { list-style: disc; padding-left: 22px; } .fl-md .md ol { list-style: decimal; padding-left: 22px; }
+.fl-md .md li.tk { list-style: none; }
+.fl-pre { max-width: 100%; margin: 0; font: 12.5px/20px var(--pk-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dk-ink); }
+.fl-tblw { max-width: 100%; overflow-x: auto; border: 1px solid var(--dk-hair); border-radius: 12px; }
+.fl-tbl { border-collapse: collapse; font-size: 12.5px; line-height: 19px; font-variant-numeric: tabular-nums; }
+.fl-tbl th, .fl-tbl td { max-width: 360px; padding: 6px 12px; border-top: 1px solid var(--dk-hair); text-align: left; vertical-align: top; overflow-wrap: anywhere; }
+.fl-tbl th { border-top: 0; font-weight: 600; color: var(--dk-mut); background: color-mix(in srgb, var(--dk-track) 45%, transparent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fl-tblw + .fl-q { padding: 10px 0 0; }
+.fl-pic { display: grid; place-items: center; min-height: 100%; }
+.fl-img { display: block; max-width: 100%; max-height: calc(100vh - 260px); object-fit: contain; border-radius: 10px; background: var(--dk-still); }
+/* a file that is not drawn here: what it is, and the two ways to it */
+.fl-card { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; max-width: 520px; min-width: 0; padding: 18px 20px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); }
+.fl-card .sg { color: var(--dk-mut); }
+.fl-card .nm { max-width: 100%; font-size: 14px; line-height: 21px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-card .q { font-size: 12px; color: var(--dk-faint); }
+.fl-card p { font-size: 13px; line-height: 20px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.fl-card .dk-acts { margin-top: 6px; }
+
+/* ---------- the foot, and files dragged over the page ---------- */
+.fl-foot { flex: none; display: flex; align-items: center; gap: 10px; min-width: 0; padding: 8px 14px 8px 24px; border-top: 1px solid var(--dk-hair); font-size: 13px; color: var(--dk-mut); }
+.fl-foot[hidden] { display: none; }
+.fl-foot .say { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-foot .say b { font-weight: 600; color: var(--dk-ink); }
+.fl-foot .dk-btn { flex: none; }
+.fl-x { flex: none; display: grid; place-items: center; width: 26px; height: 26px; margin-left: auto; padding: 0; border: 0; border-radius: 8px; background: none; color: var(--dk-faint); cursor: pointer; }
+.fl-x:hover { background: var(--dk-track); color: var(--dk-ink); }
+.fl-x svg { width: 14px; height: 14px; }
+.fl-drop { position: absolute; inset: 8px; z-index: 5; display: grid; place-items: center; border: 2px dashed var(--dk-faint); border-radius: var(--dk-r-panel); background: color-mix(in srgb, var(--dk-panel) 88%, transparent); pointer-events: none; }
+.fl-drop[hidden] { display: none; }
+.fl-drop p { font-size: 15px; font-weight: 600; color: var(--dk-ink); }
+
+/* ---------- on the matter's own page ---------- */
+.fl-brief { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; padding: 12px 14px 12px; border-radius: 14px; background: var(--dk-still); border: var(--dk-still-line); }
+.fl-brief h3 { display: flex; align-items: baseline; gap: 6px 9px; min-width: 0; margin: 0; font-size: 13px; line-height: 20px; font-weight: 700; }
+.fl-brief h3 > a:first-child { flex: none; }
+.fl-brief h3 a:hover { text-decoration: underline; }
+.fl-brief h3 .n { flex: 0 1 auto; min-width: 0; font-size: 12px; font-weight: 400; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-brief h3 .all { flex: none; margin-left: auto; font-size: 12px; font-weight: 400; color: var(--dk-go-ink); }
+.fl-brief ul { margin: 0 -8px; padding: 0; list-style: none; }
+.fl-brief li a { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 4px 8px; border-radius: 9px; font-size: 13px; line-height: 20px; }
+.fl-brief li a:hover { background: var(--dk-card); box-shadow: var(--dk-on-shade); }
+.fl-brief li .sg { flex: none; display: grid; place-items: center; width: 16px; color: var(--dk-mut); }
+.fl-brief li .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-brief li small { flex: none; margin-left: auto; font-size: 11.5px; color: var(--dk-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fl-brief p { font-size: 12.5px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.fl-brief .dk-acts { margin-top: 2px; }
+@media (max-width: 1180px) {
+  /* (the matter's block across the page: at the left what is its own, its pages and files, what is done with it; its
+     package at the right, as tall as the three) */
+  .dk-brief:has(> .pk-brief:not(.none)) > .fl-brief { grid-area: 2 / 1; }
+  .dk-brief:has(> .pk-brief:not(.none)):has(> .fl-brief) > .dk-bdo { grid-area: 3 / 1; }
+  .dk-brief:has(> .pk-brief:not(.none)):has(> .fl-brief) > .pk-brief { grid-area: 1 / 2 / 4 / 3; }
+}
+@media (max-width: 720px) {
+  .dk-brief:has(> .pk-brief:not(.none)) > .fl-brief, .dk-brief:has(> .pk-brief:not(.none)):has(> .fl-brief) > .dk-bdo, .dk-brief:has(> .pk-brief:not(.none)):has(> .fl-brief) > .pk-brief { grid-area: auto; }
+}
+
+/* ---------- one pane ---------- */
+@media (max-width: 900px) {
+  .fl-body { grid-template-columns: minmax(0, 1fr); }
+  .fl-root.has-item .fl-list, .fl-root:not(.has-item) .fl-view { display: none; }
+  .fl-view { border-left: 0; }
+  .fl-back { display: inline-flex; }
+  .fl-head { padding: 12px 16px; gap: 8px 16px; }
+  .fl-adds { padding: 12px 16px; }
+  .fl-list { padding: 10px 6px 20px; }
+  .fl-vh { padding: 10px 16px 10px; }
+  .fl-vb { padding: 14px 16px 24px; }
+  .fl-vb.pg > .dk-cprod > .u { padding-left: 16px; }
+  .fl-foot { padding-left: 16px; }
+}
+@media (max-width: 560px) {
+  .fl-head .r { margin-left: 0; }
+  .fl-head .up { max-width: 60vw; }
+}

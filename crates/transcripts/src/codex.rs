@@ -19,21 +19,29 @@ pub(crate) fn forget() {
 }
 
 /// A Codex thread's first line's payload (what the thread is: its id, folder, source, who started it), or {}.
-/// Read once for each file. (A first line that is not written yet is read as {}, and stays so.)
+/// Read once for each file whose first line is whole. A file with no whole first line yet (not there, empty, half
+/// written, or not to be read as text) is read as {} and read again when next asked: fixed in 0.45.1, the Python kept
+/// that {} for the life of the deck, and a thread met before its first line was written was never a sub-agent, had no
+/// folder and was never listed by `codex_convs`.
 pub fn codex_meta(path: &str) -> Obj {
     if let Some(m) = lock(&SEEN).get(path) {
         return m.clone();
     }
     // (read as text, its first line; a payload that is no object is taken as none: in the Python it would raise at
     // its first use)
-    let m = TextFile::open(path)
+    let line = TextFile::open(path)
         .ok()
         .and_then(|mut f| f.readline().ok())
-        .and_then(|l| crate::py::loads(&l.unwrap_or_default()))
+        .flatten();
+    let whole = line.as_ref().is_some_and(|l| l.ends_with('\n'));
+    let m = line
+        .and_then(|l| crate::py::loads(&l))
         .and_then(|d| d.as_object().map(|d| at(d, "payload").clone()))
         .and_then(|p| p.as_object().cloned())
         .unwrap_or_default();
-    lock(&SEEN).insert(path.into(), m.clone());
+    if whole {
+        lock(&SEEN).insert(path.into(), m.clone());
+    }
     m
 }
 
@@ -117,7 +125,8 @@ pub fn codex_fileless(s: &Obj, file_of: &dyn Fn(&Obj) -> Option<String>) -> bool
 /// Codex's sub-agent threads among its live ones, each given to the thread that started it: marked 'sub' (what to
 /// call it) and, where that thread is among them, 'parent' (its name). One whose file names no parent (a review, a
 /// guardian check of older Codex versions) is given to the thread of the person's in the same folder that stirred
-/// last; one with no such thread keeps the mark alone, and is no session of its own. (A thread marked before it is
+/// last (a headless run started there is none of the person's); one with no such thread keeps the mark alone, and is
+/// no session of its own. (A thread marked before it is
 /// called — one that keeps no conversation — is left as it is: no thread's sub-agent, and no one's starter.)
 /// Returns where the sub-agent threads are in CODEX.
 pub fn codex_family(codex: &mut [Obj], meta_of: &dyn Fn(&Obj) -> Obj) -> Vec<usize> {
@@ -136,8 +145,11 @@ pub fn codex_family(codex: &mut [Obj], meta_of: &dyn Fn(&Obj) -> Obj) -> Vec<usi
             subs.push((i, sub));
         }
     }
+    // (the person's own threads: no sub-agent's, and no headless run's, which has the pane it was started from for
+    // its origin (`from`). Fixed in 0.45.1: the Python took a run started in the folder for one of them, and a check
+    // that names no parent was hung under it)
     let mine: Vec<usize> = (0..codex.len())
-        .filter(|i| !truthy(at(&codex[*i], "sub")))
+        .filter(|i| !truthy(at(&codex[*i], "sub")) && !truthy(at(&codex[*i], "from")))
         .collect();
     let home = |s: &Obj| {
         let m = meta_of(s);

@@ -228,6 +228,19 @@ pub fn day_start(now: f64) -> f64 {
     py::mktime(d.year, d.mon, d.mday - back, DAY_AT, 0, 0).unwrap_or(now)
 }
 
+/// When each of the last N days up to the one NOW is in began, the oldest first. Each day's own beginning: a day is 23
+/// or 25 hours long when the clocks are put forward or back, so the days are walked back one by one and not counted
+/// off in 24 hours.
+pub fn day_starts(now: f64, n: usize) -> Vec<f64> {
+    let mut starts = vec![day_start(now)];
+    while starts.len() < n.max(1) {
+        let s = starts[starts.len() - 1];
+        starts.push(day_start(s - 12.0 * 3600.0));
+    }
+    starts.reverse();
+    starts
+}
+
 /// A word by what it says: what a placing of the person's is kept by, since a word's number changes when its
 /// conversation is read again from further back.
 pub fn fp(text: &str) -> String {

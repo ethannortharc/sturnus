@@ -1109,3 +1109,92 @@ mod keeping {
         );
     }
 }
+
+mod fixed_in_0451 {
+    //! Faults the port kept from the Python (porting.md, "Found on the way", kept.py), put right in 0.45.1, and those
+    //! the port put right as it went, held by a test each.
+    use super::*;
+    use std::time::Duration;
+
+    /// A record as an SQLite without the words' index leaves it (every table but that one), and another connection
+    /// to it holding the right to write (BEGIN IMMEDIATE), as another process's change does. (A reader may go on.)
+    fn held_without_the_index() -> (tempfile::TempDir, std::path::PathBuf, rusqlite::Connection) {
+        let (dir, b) = book();
+        let path = b.path.clone();
+        b.tx(|c| Ok(c.execute_batch("DROP TABLE words")?)).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        (dir, path, other)
+    }
+
+    fn has_words(path: &std::path::Path) -> bool {
+        let c = rusqlite::Connection::open(path).unwrap();
+        c.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE name = 'words'",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap()
+            == 1
+    }
+
+    #[test]
+    fn a_lock_held_for_a_moment_is_waited_for_and_the_index_made() {
+        let (_d, path, other) = held_without_the_index();
+        let let_go = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(600));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        let b = Book::new(Some(&path)).unwrap();
+        let_go.join().unwrap();
+        assert!(b.fts);
+        assert!(has_words(&path));
+    }
+
+    #[test]
+    fn a_lock_held_past_the_wait_is_an_error_not_a_book_without_its_index() {
+        // (the Python's `except sqlite3.OperationalError` took "database is locked" for an SQLite that cannot have
+        // the index: that Book searched without it and indexed no words for its whole life)
+        let (_d, path, other) = held_without_the_index();
+        let got = Book::new(Some(&path));
+        other.execute_batch("COMMIT").unwrap();
+        let e = match got {
+            Ok(b) => panic!("a Book with fts = {} where an error was due", b.fts),
+            Err(e) => e,
+        };
+        // (as any other statement's lock is: the deck waits and opens it again)
+        assert_eq!(sturnus_store::py::name_of(&e), "OperationalError");
+        assert!(sturnus_store::py::str_of(&e).contains("locked"), "{e}");
+        let b = Book::new(Some(&path)).unwrap();
+        assert!(b.fts);
+        assert!(has_words(&path));
+    }
+
+    #[test]
+    fn a_conversation_or_terminal_whose_session_row_is_gone_is_passed_over() {
+        // (the Python raised KeyError at `kept[kid]` pass after pass, and nothing was bound until the row was mended
+        // by hand; nothing in the program leaves such rows, `drop` takes all of a session's rows together)
+        let (_t, b) = book();
+        let kid = bind(&b, &[r()], 1000.0)["claude:c1"].clone();
+        b.tx(|c| Ok(c.execute("DELETE FROM kept WHERE id = ?", [&kid])?))
+            .unwrap();
+        let other = row(
+            json!({"id": "claude:c2", "session": "c2", "pid": 600, "pid_at": 75, "transcript": "/t/c2.jsonl",
+                   "loc": {"mux": "zellij", "session": "work", "pane": "4"}}),
+        );
+        // (its conversation seen again, and a new conversation in its terminal's process)
+        let again = row(json!({"id": "claude:c1b", "session": "c1b"}));
+        let got = bind(&b, &[r(), again, other], 1010.0);
+        assert!(!got.contains_key("claude:c1"));
+        assert!(!got.contains_key("claude:c1b"));
+        let k2 = got["claude:c2"].clone();
+        same(json!(get(&b, &k2)["segs"][0]["conv"]), json!("c2"));
+        // after a restart, the terminal of the session that is gone is ended where it began: its row has no last stir
+        bind_with(&b, &[], 1100.0, 1050.0, None);
+        let t = b
+            .read(|c| sturnus_store::one(c, "SELECT ended, why FROM terms WHERE kept = ?", [&kid]))
+            .unwrap()
+            .unwrap();
+        same(json!([t["ended"], t["why"]]), json!([70, "restart"]));
+    }
+}

@@ -220,9 +220,11 @@ fn no_thread_of_the_proxy_stops_whatever_bytes_come_and_every_place_is_given_bac
     // eight browsers at once, a hundred and fifty requests each: whole ones now and then, the rest broken; some say
     // all they have and shut their side, some stop in the middle and wait
     let answered = AtomicUsize::new(0);
+    // (a head handed to the browser with a CR in it that ends no line: none, since 0.45.1, whatever the page said)
+    let bare: Mutex<Vec<String>> = Mutex::new(Vec::new());
     std::thread::scope(|sc| {
         for n in 0..8u64 {
-            let answered = &answered;
+            let (answered, bare) = (&answered, &bare);
             sc.spawn(move || {
                 let mut d = Drawn(0x2545_f491_4f6c_dd1d ^ (n + 1).wrapping_mul(0x9e37_79b9));
                 let all = asks(q);
@@ -248,6 +250,14 @@ fn no_thread_of_the_proxy_stops_whatever_bytes_come_and_every_place_is_given_bac
                     let back = play(q, &sent, &|b: &[u8]| b.to_vec());
                     if back.bytes.starts_with(b"HTTP/1.") {
                         answered.fetch_add(1, Ordering::SeqCst);
+                        let b = &back.bytes;
+                        let end = b
+                            .windows(4)
+                            .position(|w| w == b"\r\n\r\n")
+                            .unwrap_or(b.len());
+                        if (0..end).any(|i| b[i] == b'\r' && b.get(i + 1) != Some(&b'\n')) {
+                            bare.lock().unwrap().push(shown(&b[..end]));
+                        }
                     }
                 }
             });
@@ -263,6 +273,13 @@ fn no_thread_of_the_proxy_stops_whatever_bytes_come_and_every_place_is_given_bac
     assert!(
         answered.load(Ordering::SeqCst) > 300,
         "most of them were answered in words: {}",
+        answered.load(Ordering::SeqCst)
+    );
+    let bare = bare.into_inner().unwrap();
+    assert!(bare.is_empty(), "heads with a bare CR handed on: {bare:?}");
+    eprintln!(
+        "1200 requests (one in ten whole, the rest broken), the page's answers broken as drawn: {} answered in words, \
+         no head with a bare CR, no fault in a thread of the proxy",
         answered.load(Ordering::SeqCst)
     );
 

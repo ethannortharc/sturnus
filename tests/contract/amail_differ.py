@@ -503,6 +503,36 @@ def left(root):
     return {'dirs': sorted(dirs), 'files': sorted(files, key=lambda x: (x[0], str(x[2]))), 'rows': rows}, sorted(form), names
 
 
+# Added after the Python: `amail pack` (a project's package handed to sturnus) and `amail file` (a file made for the
+# person to read, kept with its matter). The Python has no such commands, so their lines of the help are this
+# program's alone: they are taken out of the help as printed (an entry is its line and the indented lines under it),
+# and the rest of the help is compared to the character as before. So is the one sentence a session is told at its
+# start of `amail file` (`ADDED_INTRO`): taken out of what a hook prints, the rest compared as before.
+# crates/mail/tests/pack.rs and crates/mail/tests/file.rs hold the commands and their lines of the help. `reference/`
+# is unchanged.
+ADDED = ('  amail pack ', '  amail file ')
+ADDED_INTRO = (' A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH'
+               ' [--name NAME] and is kept with the matter.')
+HELP_HEAD = 'amail - mail and a status board'
+
+
+def without_added(text):
+    """The help without the entries of commands the Python does not have; what a hook prints without the sentence of
+    them a session is told at its start."""
+    text = text.replace(ADDED_INTRO, '')
+    if not text.startswith(HELP_HEAD):
+        return text
+    out, skip = [], False
+    for line in text.split('\n'):
+        if line.startswith('  amail '):
+            skip = line.startswith(ADDED)
+        elif skip and not line.startswith(' ' * 30):
+            skip = False
+        if not skip:
+            out.append(line)
+    return '\n'.join(out)
+
+
 def said(out, names):
     """What each step printed, put in words."""
     res = []
@@ -511,7 +541,8 @@ def said(out, names):
             res.append(None)
             continue
         err = s['stderr']
-        res.append({'argv': [names.text(a) for a in s['argv']], 'code': s['code'], 'stdout': names.text(s['stdout']),
+        res.append({'argv': [names.text(a) for a in s['argv']], 'code': s['code'],
+                    'stdout': without_added(names.text(s['stdout'])),
                     'stderr': None if 'Traceback' in err else names.text(err)})
     return res
 

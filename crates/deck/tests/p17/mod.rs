@@ -139,7 +139,42 @@ pub fn python(dir: &Path, script: &str, args: &[&str], env: &[(&str, String)]) -
     String::from_utf8(got.stdout).unwrap()
 }
 
-/// What two sides gave, step by step: each step's result as the JSON the Python writes of it (`json.dumps`).
+/// Where a step meets a fault of the Python's put right in 0.45.1 (the Python is left as it was), its result on the
+/// Python's side is levelled at exactly the places the step names, each with a comment `fixed in 0.45.1: …` beside
+/// the step in its plan: `"drop"`, JSON pointers to items of a list the Python's side has and this side has not;
+/// `"level"`, JSON pointers whose value is taken from this side's, which must differ there (else the level is not
+/// needed). Every other place of the step is compared as ever.
+pub fn level(step: &serde_json::Value, py: &mut serde_json::Value, rust: &serde_json::Value) {
+    let pointers = |k: &str| -> Vec<String> {
+        step.get(k)
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().map(|p| p.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    for p in pointers("drop") {
+        let (list, i) = p.rsplit_once('/').unwrap();
+        let list = py
+            .pointer_mut(list)
+            .and_then(serde_json::Value::as_array_mut)
+            .unwrap_or_else(|| panic!("no list at {list} on the Python's side"));
+        let i: usize = i.parse().unwrap();
+        assert!(i < list.len(), "no item {p} on the Python's side");
+        list.remove(i);
+    }
+    for p in pointers("level") {
+        let r = rust
+            .pointer(&p)
+            .unwrap_or_else(|| panic!("nothing at {p} on this side"));
+        let slot = py
+            .pointer_mut(&p)
+            .unwrap_or_else(|| panic!("nothing at {p} on the Python's side"));
+        assert_ne!(&*slot, r, "levelled at {p}, where the two agree");
+        *slot = r.clone();
+    }
+}
+
+/// What two sides gave, step by step: each step's result as the JSON the Python writes of it (`json.dumps`), levelled
+/// where a step says so (`level`).
 pub fn same(plan: &[serde_json::Value], py_side: &str, rust_side: &[serde_json::Value]) {
     // (P17_SHOW=<folder>: both sides written there, to be read by a person)
     if let Some(dir) = std::env::var_os("P17_SHOW") {
@@ -148,8 +183,8 @@ pub fn same(plan: &[serde_json::Value], py_side: &str, rust_side: &[serde_json::
         let _ = std::fs::write(Path::new(&dir).join("rust.json"), all(rust_side));
         let _ = std::fs::write(Path::new(&dir).join("plan.json"), all(plan));
     }
-    let py_side = sturnus_base::py::loads(py_side).unwrap();
-    let py_side = py_side.as_array().unwrap();
+    let mut py_side = sturnus_base::py::loads(py_side).unwrap();
+    let py_side = py_side.as_array_mut().unwrap();
     assert_eq!(
         py_side.len(),
         plan.len(),
@@ -158,6 +193,7 @@ pub fn same(plan: &[serde_json::Value], py_side: &str, rust_side: &[serde_json::
     assert_eq!(rust_side.len(), plan.len());
     let mut differ = vec![];
     for (i, step) in plan.iter().enumerate() {
+        level(step, &mut py_side[i], &rust_side[i]);
         let (a, b) = (
             sturnus_base::py::dumps(&py_side[i], false),
             sturnus_base::py::dumps(&rust_side[i], false),

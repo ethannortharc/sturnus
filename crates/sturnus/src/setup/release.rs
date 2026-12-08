@@ -196,6 +196,13 @@ pub fn fetch_release(s: &Setup, v: &str, tar: &str, sha: &str) -> anyhow::Result
     let (top, dest) = (format!("sturnus-{v}"), py::pjoin(&s.share, "src"));
     let buf = gunzip(&data)?;
     let all = members(&buf)?;
+    // (an archive with nothing in it is no release. Fixed in 0.45.1: the Python gave back a folder that was not there)
+    if all.is_empty() {
+        return Err(py::raise(
+            "ValueError",
+            format!("sturnus-{v}.tar.gz holds nothing: not installed"),
+        ));
+    }
     // (only plain files and folders inside its own folder)
     for m in &all {
         let parts: Vec<&str> = m.name.split('/').collect();

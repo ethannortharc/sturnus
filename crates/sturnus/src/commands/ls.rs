@@ -335,7 +335,30 @@ pub fn open_session(w: &World, words: &str, out: &mut dyn Write) -> Result<Optio
             .to_string(),
         ));
     }
-    let entered = loc.is_some() && state != "stopped" && w.terms.there(loc.as_ref()) == Some(true);
+    let there = if state != "stopped" {
+        w.terms.there(loc.as_ref())
+    } else {
+        Some(false)
+    };
+    if let (Some(at), None) = (&loc, there) {
+        // (running where it cannot be told whether its pane is still there: another terminal on the same conversation
+        // would be a second agent writing it. Fixed in 0.45.1: the Python launched it again)
+        let mux = if at.mux == "zellij" {
+            "Zellij"
+        } else {
+            at.mux.as_str()
+        };
+        return Ok(Some(
+            tx(
+                &format!("这条会话在 {mux} 里跑着，但这里看不出它的窗格还在不在：没有再开一个"),
+                &format!(
+                    "This session is running in {mux}, but whether its pane is still there cannot be told from here: nothing was started"
+                ),
+            )
+            .to_string(),
+        ));
+    }
+    let entered = loc.is_some() && there == Some(true);
     if !entered {
         let prefer = py::text(py::get(at(&k, "last_term"), "grp"));
         let id = py::py_str(at(&k, "id"));

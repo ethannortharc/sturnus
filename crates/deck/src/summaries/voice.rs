@@ -318,7 +318,10 @@ impl Voice {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect()
         };
-        let text_of = |r: &Value| rget(r, "text", json!(""));
+        // (a service that heard nothing and says `"text": null` gives an empty text, as one that says "" does. Fixed in
+        // 0.45.1: the Python gave back None, and /api/stt said "'NoneType' object has no attribute 'strip'")
+        let text_of =
+            |r: &Value| rget(r, "text", json!("")).map(|t| if t.is_null() { json!("") } else { t });
         if p == "openai" {
             let mut fields = vec![("model", model.as_str())];
             if !lang.is_empty() {

@@ -449,10 +449,11 @@ fn what_runs_by_the_clock_is_added_switched_run_and_deleted() {
     assert!(act(&m, json!({"do": "set", "id": other, "on": true})).0);
     let next = plan_of(&m, &other).unwrap()["next"].as_f64().unwrap();
     assert!((next - sturnus_base::now() - 7200.0).abs() < 60.0);
-    // (one that is not there: the record's refusal, in the words the Python gives that code)
+    // (one that is not there: said gone, as one run now is; fixed in 0.45.1, the Python gave the words of a plan
+    // with no name)
     assert_eq!(
         act(&m, json!({"do": "set", "id": "p-none", "on": true})),
-        (false, json!("要有名字，和要做的事"))
+        (false, json!("没有这一项了"))
     );
     // run now: a session started through the sessions that last; its next time not moved
     let (ok, ran) = act(&m, json!({"do": "run", "id": other}));
@@ -558,21 +559,108 @@ fn a_run_starts_a_session_and_the_record_keeps_it() {
             ),
         ]
     );
-    // a session started, said in words and not as data: Python's AttributeError, after the run was kept
+    // a session started, said in words and not as data: a run that failed (fixed in 0.45.1: Python's
+    // AttributeError, after the run was noted)
     m.lasts
         .says
         .lock()
         .unwrap()
         .push_back(Says::Done(true, json!("started")));
-    let Err(e) = m.plans.plan_run(&p, false) else {
-        panic!("words were taken for data")
-    };
     assert_eq!(
-        sturnus_deck::util::repr_of(&e),
-        "AttributeError(\"'str' object has no attribute 'get'\")"
+        answer(m.plans.plan_run(&p, false)),
+        (false, json!("started"))
     );
     assert_eq!(runs(), 2);
-    assert!(m.rows.take().is_empty());
+    assert_eq!(
+        m.rows.take(),
+        vec![("定时的「Tidy」没开起来：started".to_string(), false)]
+    );
+}
+
+/// Fixed in 0.45.1: a plan given no folder is refused, in the words for a folder that is not there. (It was set to
+/// run in the deck's own working folder, `os.path.realpath('')`: `/` for the service.)
+#[test]
+fn a_plan_with_no_folder_is_refused() {
+    let w = world();
+    let m = made(&w, sturnus_base::now());
+    let good = json!({"do": "add", "title": "Morning build", "prompt": "Look at the build", "kind": "codex", "every": "daily 09:30"});
+    let with = |more: Value| {
+        let mut b = obj(good.clone());
+        b.extend(obj(more));
+        Value::Object(b)
+    };
+    for b in [
+        good.clone(),
+        with(json!({"folder": ""})),
+        with(json!({"folder": "  \t "})),
+        with(json!({"folder": null})),
+    ] {
+        assert_eq!(act(&m, b.clone()), (false, json!("没有这个目录：")), "{b}");
+    }
+    let en = sturnus_base::with_lang(Some(sturnus_base::Lang::En), || {
+        act(&m, with(json!({"folder": ""})))
+    });
+    assert_eq!(en, (false, json!("No such folder: ")));
+    assert!(m.book.plans().unwrap().is_empty() && m.rows.st("plans").is_null());
+}
+
+/// Fixed in 0.45.1: a plan switched on or off that is gone is said to be gone, as one run now is. (It was answered
+/// "It needs a name, and what to do": the record refuses both with the one code.)
+#[test]
+fn a_plan_that_is_gone_is_said_gone_when_switched() {
+    let w = world();
+    let m = made(&w, sturnus_base::now());
+    for on in [json!(true), json!(false)] {
+        assert_eq!(
+            act(&m, json!({"do": "set", "id": "p-none", "on": on})),
+            (false, json!("没有这一项了"))
+        );
+    }
+    let en = sturnus_base::with_lang(Some(sturnus_base::Lang::En), || {
+        act(&m, json!({"do": "set", "id": "p-none", "on": true}))
+    });
+    assert_eq!(en, (false, json!("That one is gone")));
+    assert!(m.rows.st("plans").is_null() && m.rows.take().is_empty());
+}
+
+/// Fixed in 0.45.1: a session said to be started in words, not as data, is a run that failed, said as the others
+/// are; nothing is raised. (Python's AttributeError, after the run was noted.)
+#[test]
+fn a_run_answered_in_words_is_a_run_that_failed() {
+    let w = world();
+    let app = w.folder("home/app");
+    let m = made(&w, 1_764_000_000.0);
+    let pid = m
+        .book
+        .plan_add(
+            "Tidy",
+            "Tidy the notes",
+            "claude",
+            &app,
+            "hours 3",
+            None,
+            None,
+        )
+        .unwrap();
+    let p = plan_of(&m, &pid).unwrap();
+    m.lasts
+        .says
+        .lock()
+        .unwrap()
+        .push_back(Says::Done(true, json!("started")));
+    assert_eq!(
+        answer(m.plans.plan_run(&p, true)),
+        (false, json!("started"))
+    );
+    assert_eq!(
+        m.rows.take(),
+        vec![("定时的「Tidy」没开起来：started".to_string(), false)]
+    );
+    // (no run kept, and its next time set: one that fails is not tried again every half minute; the page told)
+    let after = plan_of(&m, &pid).unwrap();
+    assert_eq!(after["runs"], json!([]));
+    assert!((after["next"].as_f64().unwrap() - sturnus_base::now() - 3.0 * 3600.0).abs() < 60.0);
+    assert_eq!(m.rows.st("plans")[0]["id"], json!(pid));
 }
 
 /// A pass of `plan_loop` with the clock given: what is due runs (one failing holds up no other), the sessions it
@@ -618,12 +706,13 @@ fn a_pass_of_the_clock_runs_what_is_due_and_stops_what_it_started_and_left_at_re
         .map(|b| py::text(&b["prompt"]))
         .collect();
     assert_eq!(asked, ["x", "y"]);
+    // (a session said started in words: a run that failed; fixed in 0.45.1, the Python's AttributeError was the
+    // loop's to say)
     let notes = m.rows.take();
     assert_eq!(
         notes,
         vec![(
-            "定时的「Fails」出错：AttributeError(\"'str' object has no attribute 'get'\")"
-                .to_string(),
+            "定时的「Fails」没开起来：words, not data".to_string(),
             false
         )]
     );
@@ -1111,7 +1200,20 @@ fn both_sides(plan: Vec<Value>) {
         plan_tags(&m.book, &mut known);
         rust_side.push(said_of(r, &root, &known));
     }
-    p13::same(&plan, &py_side, &rust_side);
+    // (a step with `fixed`, [what the Python answers, what this answers]: the answer, and nothing else of that step,
+    // differs by decision; the Python's is checked to be what it was, then levelled)
+    let mut py_side: Value = py::loads(&py_side).unwrap();
+    for (i, st) in plan.iter().enumerate() {
+        if let Some([was, now]) = st.get("fixed").and_then(Value::as_array).map(Vec::as_slice) {
+            let said = &mut py_side[i][0][1];
+            assert_eq!(
+                said, was,
+                "step {i}: the Python's answer is no longer the one levelled"
+            );
+            *said = now.clone();
+        }
+    }
+    p13::same(&plan, &py::dumps(&py_side, true), &rust_side);
 }
 
 #[test]
@@ -1152,13 +1254,20 @@ fn what_runs_by_the_clock_as_the_python_s_does() {
             json!({"title": "  Nightly \u{7}tidy\n of notes ", "prompt": format!("  {}  ", "x".repeat(8100)), "kind": "claude", "folder": "~/lib/", "every": weekdays, "space": ""}),
         ),
         add(json!({"title": "Hourly", "every": "hours 12", "space": null, "kind": "cursor"})),
-        add(json!({"title": "Here", "folder": ""})),
+        // (fixed in 0.45.1: an empty folder is refused, no longer the deck's own working folder; held by
+        // `a_plan_with_no_folder_is_refused`)
+        add(json!({"title": "Here"})),
         json!({"do": "plans"}),
         // switched off and on
         act(json!({"do": "set", "id": "<P1>", "on": false})),
         act(json!({"do": "set", "id": "<P1>", "on": "yes"})),
         act(json!({"do": "set", "id": "<P3>"})),
-        act(json!({"do": "set", "id": "p-none", "on": true})),
+        // (fixed in 0.45.1: one that is gone is said gone; held by `a_plan_that_is_gone_is_said_gone_when_switched`)
+        {
+            let mut st = act(json!({"do": "set", "id": "p-none", "on": true}));
+            st["fixed"] = json!(["要有名字，和要做的事", "没有这一项了"]);
+            st
+        },
         // run now: started; refused; failed; answered with data; with words where data was meant
         act(json!({"do": "run", "id": "<P1>"})),
         json!({"do": "says", "says": [

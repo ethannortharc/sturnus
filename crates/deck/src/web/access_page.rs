@@ -165,6 +165,83 @@ mod tests {
         assert_eq!(ask(&web, &phone, json!({})).0, 401);
     }
 
+    /// Fixed in 0.45.1: with the setting `tailnet` off and `https` on, a browser that came through `tailscale serve`
+    /// signs in (a cookie marked Secure) and is let in by that cookie after (the deck answered "forbidden"); the page
+    /// still shows no address of the tailnet and gives a phone none, as with the setting off.
+    #[test]
+    fn with_the_tailnet_off_a_browser_through_tailscale_serve_signs_in() {
+        let cfg = json!({"port": 7788, "tailnet": false, "https": true});
+        let dir = tempfile::tempdir().unwrap();
+        let conf = dir.path().join("config.json");
+        std::fs::write(&conf, cfg.to_string()).unwrap();
+        let access = Arc::new(Access::open(&dir.path().join("access.json")).unwrap());
+        let tailnet = crate::tailnet::deck_kind(&cfg, false, false).over(Arc::new(Net));
+        let web = Web::new(access.clone(), tailnet.clone(), dir.path().join("web"));
+        let cfg = Arc::new(Config::load_at(&conf));
+        web.route_exact(50, "POST", "/api/access", route(cfg, access, tailnet));
+        web.route_exact(
+            50,
+            "GET",
+            "/api/state",
+            Arc::new(|asked| Answer::json(asked.req, &json!({"via": asked.came.via}), 200)),
+        );
+        // (as `tailscale serve` hands a request on: from this machine, under the machine's tailnet name, the browser
+        // saying it is the deck's own page asking)
+        let served = [
+            ("Host", "box.example-net.ts.net"),
+            ("X-Forwarded-Host", "box.example-net.ts.net:7443"),
+            ("X-Forwarded-For", "100.64.0.7"),
+            ("X-Forwarded-Proto", "https"),
+            ("Tailscale-User-Login", "me@example.invalid"),
+            ("Origin", "https://box.example-net.ts.net:7443"),
+            ("Sec-Fetch-Site", "same-origin"),
+            ("X-Deck", "1"),
+        ];
+        let mut login = Req::new("POST", "/api/login", "127.0.0.1", &served);
+        login.body = json!({"token": web.access.token()})
+            .to_string()
+            .into_bytes();
+        let a = web.handle(&login);
+        assert_eq!(a.status, 200, "{}", String::from_utf8_lossy(&a.body));
+        let set: Vec<&String> = a
+            .headers
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
+            .map(|(_, v)| v)
+            .collect();
+        assert_eq!(set.len(), 1);
+        assert!(set[0].ends_with("; Secure"), "{}", set[0]);
+        let sid = set[0]
+            .strip_prefix("deck=")
+            .and_then(|v| v.split(';').next())
+            .unwrap();
+        let cookie = format!("deck={sid}");
+        let mut with = served.to_vec();
+        with.push(("Cookie", cookie.as_str()));
+        let state = web.handle(&Req::new("GET", "/api/state", "127.0.0.1", &with));
+        assert_eq!(
+            (
+                state.status,
+                serde_json::from_slice::<Value>(&state.body).unwrap()
+            ),
+            (200, json!({"via": "100.64.0.7（me@example.invalid）"}))
+        );
+        // (no address of the tailnet shown, none given to a phone)
+        let (status, j, _) = ask(&web, &with, json!({}));
+        assert_eq!((status, &j["tailnet"]), (200, &json!("")));
+        let (_, j, _) = ask(&web, &with, json!({"do": "pair"}));
+        assert_eq!((&j["url"], &j["link"]), (&json!(""), &json!("")));
+        // (the same handed on with another login: not let in)
+        let mut guest = served.to_vec();
+        guest[4] = ("Tailscale-User-Login", "guest@example.invalid");
+        guest.push(("Cookie", cookie.as_str()));
+        assert_eq!(
+            web.handle(&Req::new("GET", "/api/state", "127.0.0.1", &guest))
+                .status,
+            403
+        );
+    }
+
     #[test]
     fn signing_out_over_https_takes_back_a_cookie_marked_secure() {
         let (_dir, web) = web(json!({"port": 7788, "https": true}));

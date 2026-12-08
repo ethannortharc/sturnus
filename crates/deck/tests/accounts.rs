@@ -358,7 +358,11 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
     let tell = |pct: i64, resets: f64, who: &str, age: f64| -> i64 {
         let path = home.join(format!("{who}.jsonl"));
         utime(&path, now - age);
-        let told = json!({"rate_limits": {"seven_day": {"used_percentage": pct, "resets_at": resets}}, "transcript_path": path.to_string_lossy(), "version": "2.1.332", "model": {"display_name": "M"}});
+        let mut told = json!({"rate_limits": {"seven_day": {"used_percentage": pct, "resets_at": resets}}, "transcript_path": path.to_string_lossy(), "version": "2.1.332", "model": {"display_name": "M"}});
+        if who == "busy" {
+            // (one of them is known by its id, as Claude Code names a session; the others by their files alone)
+            told["session_id"] = json!("sess-busy-0001");
+        }
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -399,6 +403,11 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
             .unwrap() as i64
     };
     let week = now + 3.0 * 86400.0;
+    // (what sessions said long ago and what they said the other day, kept from before)
+    let said = home.join("limits/said");
+    std::fs::create_dir_all(&said).unwrap();
+    utime(&said.join("claude-long-gone.json"), now - 9.0 * 86400.0);
+    utime(&said.join("claude-the-other-day.json"), now - 2.0 * 86400.0);
     // (all three redraw; two were told long ago)
     assert_eq!(
         [
@@ -408,11 +417,40 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
         ],
         [21, 21, 21]
     );
-    assert_eq!(tell(22, week, "idle-b", 9000.0), 22); // (a higher figure in the same window is the truer one, whoever has it)
-    assert_eq!(tell(20, week, "busy", 0.0), 20); // (a lower one only from the session heard from most lately)
+    // (fixed in 0.45.1: the newest word is the window's, and how new a word is, is when its session's own figure last
+    // changed, not how high it is. The Python took a higher figure from whoever had it: after a window was started
+    // anew ahead of its time, every idle session's old figure came back at its next redraw, and two sessions at work
+    // a point apart took turns every few seconds)
+    assert_eq!(tell(22, week, "idle-b", 9000.0), 22); // (a session told something new: its figure changed)
+    assert_eq!(tell(20, week, "busy", 0.0), 20); // (… and so is one told a lower figure: the window began anew)
+    assert_eq!(tell(22, week, "idle-b", 9000.0), 20); // (one that only says its older, higher figure again does not bring it back)
     assert_eq!(tell(90, now - 60.0, "idle-a", 40000.0), 20); // (a window whose time has come)
+    assert_eq!(tell(4, week - 86400.0, "busy", 0.0), 4); // (told of a window that ends sooner: the newest word all the same)
+    assert_eq!(tell(22, week, "idle-b", 9000.0), 4);
     assert_eq!(tell(2, week + 7.0 * 86400.0, "busy", 0.0), 2); // (a new window begins low)
-    assert_eq!(tell(60, week, "idle-a", 40000.0), 2); // (… and the window before it is an idle session's memory)
+    assert_eq!(tell(3, week, "idle-a", 40000.0), 2); // (… and the window before it, said again, is an idle session's memory)
+    // (each session's own word is kept under its id, or with none under its conversation file; what is older than
+    // any window lasts was swept as the first was written)
+    let mut kept: Vec<String> = std::fs::read_dir(&said)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    assert_eq!(kept.len(), 5, "{kept:?}");
+    for name in [
+        ".swept",
+        "claude-sess-busy-0001.json",
+        "claude-the-other-day.json",
+    ] {
+        assert!(kept.iter().any(|n| n == name), "{name} among {kept:?}");
+    }
+    let by_file = kept
+        .iter()
+        .filter(|n| n.starts_with("claude-t") && n.len() == "claude-t.json".len() + 16)
+        .count();
+    assert_eq!(by_file, 2, "{kept:?}");
+    let own = sturnus_base::get(said.join("claude-sess-busy-0001.json")).unwrap();
+    py_eq(&own["windows"]["seven_day"]["used_percentage"], &json!(2.0));
     // (the deck reads the same file, by its own mailbox: here that one, so what it reads is said too)
     let mut env = EnvGuard::new();
     env.set("AMAIL_HOME", &home);
@@ -425,6 +463,88 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
     py_eq(
         &f["windows"]["seven_day"]["resets_at"],
         &json!(week + 7.0 * 86400.0),
+    );
+}
+
+#[test]
+fn test_codex_s_newest_word_is_found_under_the_day_its_thread_began() {
+    // (fixed in 0.45.1: a thread is filed under the day it began. The Python read the files of the last three days
+    // that have any, so with a thread begun weeks ago and still in use, the page went on showing what a later, shorter
+    // thread had said hours before: a window started anew, or filling up, was not seen)
+    let _one = serial();
+    let t = case();
+    let now = py::timegm((2026, 11, 20, 12, 0, 0)) as f64;
+    let roll = |day: &str, name: &str, stamp: &str, pct: f64, resets: f64, age: f64| {
+        let f = t.d.join(format!(
+            "codex/sessions/2026/11/{day}/rollout-2026-11-{day}T{name}.jsonl"
+        ));
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let lines = [
+            json!({"type": "session_meta", "payload": {"id": name, "cli_version": "0.169.1"}}),
+            json!({"type": "event_msg", "timestamp": stamp, "payload": {"type": "token_count", "rate_limits": {"primary": {"used_percent": pct, "window_minutes": 10080, "resets_at": resets}, "secondary": null}}}),
+        ];
+        std::fs::write(
+            &f,
+            lines
+                .map(|l| serde_json::to_string(&l).unwrap() + "\n")
+                .concat(),
+        )
+        .unwrap();
+        utime(&f, now - age);
+    };
+    // (three later days, each with a thread that ended: the window as it was before it was started anew)
+    roll(
+        "17",
+        "a",
+        "2026-11-17T09:00:00.000Z",
+        31.0,
+        now + 2.0 * 86400.0,
+        3.0 * 86400.0,
+    );
+    roll(
+        "18",
+        "b",
+        "2026-11-18T09:00:00.000Z",
+        44.0,
+        now + 2.0 * 86400.0,
+        2.0 * 86400.0,
+    );
+    roll(
+        "20",
+        "c",
+        "2026-11-20T03:00:00.000Z",
+        7.0,
+        now + 6.0 * 86400.0,
+        9.0 * 3600.0,
+    );
+    // (… and the thread begun ten days ago, written to a quarter of an hour ago)
+    roll(
+        "10",
+        "long",
+        "2026-11-20T11:45:00.000Z",
+        30.0,
+        now + 6.0 * 86400.0,
+        900.0,
+    );
+    let (w, at) = codex_limits(Some(now)).unwrap();
+    py_eq(
+        &json!([w, at]),
+        &json!([[{"k": "7d", "mins": 10080, "pct": 30.0, "resets": now + 6.0 * 86400.0}], now - 900.0]),
+    );
+    // (the six files last written to are read, wherever they are filed: seven newer ones with nothing newer to say)
+    for i in 0..7 {
+        roll(
+            "19",
+            &format!("s{i}"),
+            "2026-11-19T10:00:00.000Z",
+            50.0,
+            now + 2.0 * 86400.0,
+            60.0 + i as f64,
+        );
+    }
+    py_eq(
+        &json!(codex_limits(Some(now)).unwrap().0[0]["pct"]),
+        &json!(50.0),
     );
 }
 
@@ -752,6 +872,290 @@ fn files_not_as_expected_leave_their_account_out_and_say_so_in_python_s_words() 
     assert!(
         !v.contains_key("claude:l") && !v.contains_key("claude:ok"),
         "{v:?}"
+    );
+}
+
+#[test]
+fn a_note_of_costs_that_is_no_dict_is_passed_over_and_the_others_are_added_up() {
+    // `claude_costs` passed over a note it could not read (no JSON, a day's figure it cannot take) but raised at one
+    // that is JSON and no dict: then no sign-in showed any cost on the page, and the folder was read again at every
+    // call for as long as that file was there.
+    let _one = serial();
+    let t = case();
+    let now = now();
+    let costs = t.d.join("mailbox/costs");
+    write(
+        &costs.join("claude-s1.json"),
+        &json!({"config": "", "days": {py::day_text(now, false): 1.5}, "at": now - 10.0}),
+    );
+    std::fs::write(costs.join("claude-list.json"), "[1]").unwrap();
+    std::fs::write(costs.join("claude-words.json"), "\"words\"").unwrap();
+    let got = claude_costs(Some(now)).unwrap();
+    py_eq(&json!(got.keys().collect::<Vec<_>>()), &json!([""]));
+    py_eq(
+        &got[""],
+        &json!({"today": 1.5, "week": 1.5, "month": 1.5, "at": now - 10.0}),
+    );
+    // (kept a moment, as any reading is)
+    std::fs::remove_file(costs.join("claude-s1.json")).unwrap();
+    py_eq(
+        &claude_costs(Some(now + 5.0)).unwrap()[""]["today"],
+        &json!(1.5),
+    );
+    // (and on the page, the sign-in's cost)
+    write(
+        &costs.join("claude-s1.json"),
+        &json!({"config": "", "days": {py::day_text(now, false): 2.0}}),
+    );
+    costs_forget();
+    let v = t.accounts(Arc::new(|_: &str| None)).accounts_view(now);
+    py_eq(&v["claude"]["cost"]["today"], &json!(2.0));
+}
+
+#[test]
+fn a_codex_limit_whose_window_is_no_number_is_left_out_and_the_account_stays() {
+    // A `window_minutes` that is no number made `codex_limits` raise, and the whole Codex account (who is signed in,
+    // its other limit) was gone from the page.
+    let _one = serial();
+    let t = case();
+    write(
+        &t.d.join("codex/auth.json"),
+        &json!({"OPENAI_API_KEY": "sk-x", "tokens": null}),
+    );
+    let now = py::timegm((2026, 11, 20, 12, 0, 0)) as f64;
+    let lines = [
+        json!({"type": "session_meta", "payload": {"id": "x", "cli_version": "0.169.1"}}),
+        json!({"type": "event_msg", "timestamp": "2026-11-20T11:30:00.000Z", "payload": {"type": "token_count",
+               "rate_limits": {"primary": {"used_percent": 4, "window_minutes": "x"},
+                               "secondary": {"used_percent": 31.5, "window_minutes": 300, "resets_in_seconds": 3600}}}}),
+    ];
+    std::fs::write(
+        t.d.join("codex/sessions/2026/11/20/rollout-2026-11-20T11-00-00-x.jsonl"),
+        lines
+            .map(|l| serde_json::to_string(&l).unwrap() + "\n")
+            .concat(),
+    )
+    .unwrap();
+    let at = now - 1800.0;
+    let (wins, when) = codex_limits(Some(now)).unwrap();
+    py_eq(
+        &json!([wins, when]),
+        &json!([[{"k": "5h", "mins": 300, "pct": 31.5, "resets": at + 3600.0}], at]),
+    );
+    let v = t.accounts(Arc::new(|_: &str| None)).accounts_view(now);
+    py_eq(
+        &json!([v["codex"]["plan"], v["codex"]["limits"][0]["k"]]),
+        &json!(["API key", "5h"]),
+    );
+}
+
+#[test]
+fn a_codex_limit_that_cannot_be_read_is_left_out_and_the_account_stays() {
+    // Two more words Codex's files may hold that made `codex_limits` raise, and the whole Codex account go from the
+    // page: a limit whose `resets_at` is no number, and a line that names "rate_limits" and is JSON but no object.
+    // (Fixed in 0.45.1: that limit is left out; that file's word is passed over and the others' read.)
+    let _one = serial();
+    let t = case();
+    write(
+        &t.d.join("codex/auth.json"),
+        &json!({"OPENAI_API_KEY": "sk-x", "tokens": null}),
+    );
+    let now = py::timegm((2026, 11, 20, 12, 0, 0)) as f64;
+    let lines = [
+        json!({"type": "session_meta", "payload": {"id": "x", "cli_version": "0.169.1"}}),
+        json!({"type": "event_msg", "timestamp": "2026-11-20T11:30:00.000Z", "payload": {"type": "token_count",
+               "rate_limits": {"primary": {"used_percent": 4, "window_minutes": 300, "resets_at": "soon"},
+                               "secondary": {"used_percent": 31.5, "window_minutes": 10080, "resets_in_seconds": 3600}}}}),
+    ];
+    let day = t.d.join("codex/sessions/2026/11/20");
+    std::fs::write(
+        day.join("rollout-2026-11-20T11-00-00-x.jsonl"),
+        lines
+            .map(|l| serde_json::to_string(&l).unwrap() + "\n")
+            .concat(),
+    )
+    .unwrap();
+    // (written to last: the newest file, whose word is no object)
+    std::fs::write(
+        day.join("rollout-2026-11-20T11-40-00-y.jsonl"),
+        "[\"rate_limits\"]\n",
+    )
+    .unwrap();
+    let at = now - 1800.0;
+    let (wins, when) = codex_limits(Some(now)).unwrap();
+    py_eq(
+        &json!([wins, when]),
+        &json!([[{"k": "7d", "mins": 10080, "pct": 31.5, "resets": at + 3600.0}], at]),
+    );
+    let v = t.accounts(Arc::new(|_: &str| None)).accounts_view(now);
+    py_eq(
+        &json!([v["codex"]["plan"], v["codex"]["limits"][0]["k"]]),
+        &json!(["API key", "7d"]),
+    );
+}
+
+#[test]
+fn codex_s_word_is_found_past_the_newest_files_that_have_not_said_it() {
+    // (the six files last written to were read, and one with no usable `rate_limits` line — a thread just begun, a
+    // run that has not answered yet — took one of the six places: with several threads begun at once, the page showed
+    // no Codex limits, or an old word, until one had answered. The six newest that give a word are read now, out of 24
+    // files at most)
+    let _one = serial();
+    let t = case();
+    let now = py::timegm((2026, 11, 20, 12, 0, 0)) as f64;
+    let day = t.d.join("codex/sessions/2026/11/20");
+    let meta =
+        |id: &str| json!({"type": "session_meta", "payload": {"id": id, "cli_version": "0.169.1"}});
+    let roll = |name: &str, lines: &[Value], age: f64| {
+        let f = day.join(format!("rollout-2026-11-20T{name}.jsonl"));
+        std::fs::write(
+            &f,
+            lines
+                .iter()
+                .map(|l| serde_json::to_string(l).unwrap() + "\n")
+                .collect::<String>(),
+        )
+        .unwrap();
+        utime(&f, now - age);
+    };
+    // (an older thread that has answered)
+    roll(
+        "10-00-00-old",
+        &[
+            meta("old"),
+            json!({"type": "event_msg", "timestamp": "2026-11-20T11:00:00.000Z", "payload": {"type": "token_count",
+                   "rate_limits": {"primary": {"used_percent": 12.0, "window_minutes": 300, "resets_at": now + 3600.0}, "secondary": null}}}),
+        ],
+        3600.0,
+    );
+    // (newer ones that have said nothing yet: begun, or counted with no limits)
+    let silent = |i: usize| {
+        let id = format!("new{i:02}");
+        let mut lines = vec![meta(&id)];
+        if i % 2 == 1 {
+            lines.push(json!({"type": "event_msg", "timestamp": "2026-11-20T11:59:00.000Z", "payload": {"type": "token_count", "rate_limits": null}}));
+        }
+        roll(&format!("11-59-{i:02}-{id}"), &lines, 60.0 - i as f64);
+    };
+    let word =
+        json!([[{"k": "5h", "mins": 300, "pct": 12.0, "resets": now + 3600.0}], now - 3600.0]);
+    for i in 0..8 {
+        silent(i);
+    }
+    let (w, at) = codex_limits(Some(now)).unwrap();
+    py_eq(&json!([w, at]), &word);
+    // (no more than 24 files are read: past 23 newer ones that say nothing it is found, past 24 no longer)
+    for i in 8..23 {
+        silent(i);
+    }
+    let (w, at) = codex_limits(Some(now)).unwrap();
+    py_eq(&json!([w, at]), &word);
+    silent(23);
+    let (w, at) = codex_limits(Some(now)).unwrap();
+    py_eq(&json!([w, at]), &json!([[], 0]));
+}
+
+#[test]
+fn codex_s_word_is_the_last_line_that_says_the_limits_not_the_last_that_names_them() {
+    // (found by the second look at the fix round: a file's word was its last line naming `rate_limits`, and one that
+    // names them and says nothing, after one that said them, made the whole file silent: an older figure, or none, was
+    // shown. The lines are gone through from the file's end back to the last that says them)
+    let _one = serial();
+    let t = case();
+    let now = py::timegm((2026, 11, 20, 12, 0, 0)) as f64;
+    let day = t.d.join("codex/sessions/2026/11/20");
+    let said = |at: &str, pct: f64| {
+        json!({"type": "event_msg", "timestamp": format!("2026-11-20T{at}.000Z"), "payload": {"type": "token_count",
+               "rate_limits": {"primary": {"used_percent": pct, "window_minutes": 300, "resets_at": now + 3600.0}, "secondary": null}}})
+    };
+    let named = |at: &str, v: Value| json!({"type": "event_msg", "timestamp": format!("2026-11-20T{at}.000Z"), "payload": {"type": "token_count", "rate_limits": v}});
+    let lines = [
+        serde_json::to_string(
+            &json!({"type": "session_meta", "payload": {"id": "a", "cli_version": "0.169.1"}}),
+        )
+        .unwrap(),
+        serde_json::to_string(&said("10:00:00", 12.0)).unwrap(),
+        serde_json::to_string(&said("11:00:00", 34.0)).unwrap(),
+        serde_json::to_string(&named("11:30:00", Value::Null)).unwrap(),
+        serde_json::to_string(&named("11:31:00", json!("soon"))).unwrap(),
+        "{\"payload\": {\"rate_limits\": cut short".to_string(),
+        "[\"rate_limits\"]".to_string(),
+    ];
+    let f = day.join("rollout-2026-11-20T10-00-00-a.jsonl");
+    std::fs::write(&f, lines.join("\n") + "\n").unwrap();
+    utime(&f, now - 60.0);
+    let (w, at) = codex_limits(Some(now)).unwrap();
+    py_eq(
+        &json!([w, at]),
+        &json!([[{"k": "5h", "mins": 300, "pct": 34.0, "resets": now + 3600.0}], now - 3600.0]),
+    );
+}
+
+#[test]
+fn a_word_found_further_back_in_a_file_takes_none_of_the_six_places() {
+    // (found by the third look at the fix round: a word found back past a line that says nothing took one of the six
+    // places, as a file's last word does, and the going through the files ended one file sooner than before: a newer
+    // word in the seventh file was not reached, and an older figure was shown. Such a word is compared with the
+    // others, and takes no place)
+    let _one = serial();
+    let t = case();
+    let now = py::timegm((2026, 11, 20, 12, 0, 0)) as f64;
+    let day = t.d.join("codex/sessions/2026/11/20");
+    let said = |at: &str, pct: f64| {
+        serde_json::to_string(&json!({"type": "event_msg", "timestamp": format!("2026-11-20T{at}.000Z"), "payload": {"type": "token_count",
+               "rate_limits": {"primary": {"used_percent": pct, "window_minutes": 300, "resets_at": now + 3600.0}, "secondary": null}}}))
+        .unwrap()
+    };
+    let nothing = serde_json::to_string(
+        &json!({"type": "event_msg", "timestamp": "2026-11-20T11:50:00.000Z",
+               "payload": {"type": "token_count", "rate_limits": null}}),
+    )
+    .unwrap();
+    let put = |name: &str, lines: &[String], written: f64| {
+        let f = day.join(format!("rollout-2026-11-20T09-00-00-{name}.jsonl"));
+        std::fs::write(&f, lines.join("\n") + "\n").unwrap();
+        utime(&f, written);
+    };
+    // (the file written to first holds the newest word; five written to after it hold older ones; the one written to
+    // last says an older one still, and then names the limits and says nothing)
+    put("a", &[said("11:10:00", 75.0)], now - 600.0);
+    for (i, pct) in [20.0, 21.0, 22.0, 23.0, 24.0].into_iter().enumerate() {
+        put(
+            &format!("b{i}"),
+            &[said(&format!("10:0{i}:00"), pct)],
+            now - 500.0 + i as f64,
+        );
+    }
+    put("c", &[said("10:00:00", 12.0), nothing], now - 60.0);
+    let (w, at) = codex_limits(Some(now)).unwrap();
+    py_eq(
+        &json!([w, at]),
+        &json!([[{"k": "5h", "mins": 300, "pct": 75.0, "resets": now + 3600.0}], now - 3000.0]),
+    );
+}
+
+#[test]
+fn a_program_s_version_is_read_as_far_as_what_it_says_is_text() {
+    // `tool_version` read what a program said as UTF-8, and output that is not ended the thread that asks the versions
+    // (none asked for half an hour). What cannot be read is passed over, and the version found in the rest.
+    let _one = serial();
+    let t = case();
+    let bin = t.d.join("odd-bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let f = bin.join("claude");
+    std::fs::write(
+        &f,
+        "#!/bin/sh\n# a stand-in\nprintf 'Claude \\377\\376 Code 2.1.400\\n'\n",
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        tool_version_with(
+            &|n: &str| Some(bin.join(n).to_string_lossy().into_owned()),
+            "claude"
+        ),
+        "2.1.400"
     );
 }
 
@@ -1140,14 +1544,9 @@ fn fixture(r: &Path, now: f64) {
         json!({"primary": {"used_percent": 1}}),
         400.0,
     );
-    roll(
-        "x3",
-        "17",
-        "g",
-        json!("2026-11-21T00:00:00Z"),
-        json!({"primary": {"used_percent": 50, "window_minutes": 300}}),
-        1.0,
-    );
+    // (fixed in 0.45.1: a file under a day before the last three that have any, written to last and saying the newest
+    // word, was here as "g" under the 17th: the Python passes it over, the Rust reads it. Not compared;
+    // test_codex_s_newest_word_is_found_under_the_day_its_thread_began holds what the Rust does)
     roll(
         "x9",
         "20",
@@ -1211,23 +1610,31 @@ fn plan(r: &Path, now: f64) -> Vec<Value> {
     ] {
         plan.push(json!({"do": "env", "k": "CODEX_HOME", "v": p(home)}));
         plan.push(json!({"do": "codex_account"}));
+        if home == "x9" {
+            // fixed in 0.45.1: a limit whose window is no number is left out, where the Python raises (its account went
+            // from the page): not compared (a_codex_limit_whose_window_is_no_number_is_left_out_and_the_account_stays)
+            continue;
+        }
+        if home == "x11" {
+            // fixed in 0.45.1: a line that names "rate_limits" and is JSON but no object is passed over, where the
+            // Python raises: not compared (a_codex_limit_that_cannot_be_read_is_left_out_and_the_account_stays)
+            continue;
+        }
         for at in [t0, t0 + 1801.0, t0 + 6000.0] {
             plan.push(json!({"do": "codex_limits", "now": at}));
         }
     }
     plan.push(json!({"do": "env", "k": "CODEX_HOME", "v": null}));
     plan.push(json!({"do": "codex_account"}));
-    // (the costs: read, kept a moment, read anew, swept, a note that breaks the reading)
+    // (the costs: read, kept a moment, read anew, swept)
     plan.push(json!({"do": "costs_forget"}));
     plan.push(json!({"do": "claude_costs", "now": now}));
     plan.push(json!({"do": "exists", "path": p("mail/costs/claude-old.json")}));
     plan.push(json!({"do": "write", "path": p("mail/costs/claude-s6.json"), "text": "{\"config\": \"\", \"days\": {\"x\": 1}}", "mtime": now}));
     plan.push(json!({"do": "claude_costs", "now": now + 5.0}));
     plan.push(json!({"do": "claude_costs", "now": now + 16.0}));
-    plan.push(json!({"do": "write", "path": p("mail/costs/claude-list.json"), "text": "[1]", "mtime": now}));
-    plan.push(json!({"do": "claude_costs", "now": now + 40.0}));
-    plan.push(json!({"do": "claude_costs", "now": now + 41.0}));
-    plan.push(json!({"do": "remove", "path": p("mail/costs/claude-list.json")}));
+    // fixed in 0.45.1: a note that is JSON and no dict ("[1]") is passed over, where the Python raises and shows no
+    // cost: not compared (a_note_of_costs_that_is_no_dict_is_passed_over_and_the_others_are_added_up)
     plan.push(json!({"do": "claude_costs", "now": now + 4000.0}));
     // (the agents' versions, from the stand-ins)
     for name in ["claude", "codex", "cursor-agent", "pi", "no-such-agent"] {

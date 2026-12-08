@@ -202,7 +202,15 @@ def rec_execv(path, args):
     BECAME.append(norm(list(args)))  # (args[0] is the interpreter, as path is: taken off)
 
 
+_sleep = time.sleep
+
+
 def rec_sleep(s):
+    # (the standard library's own waiting is no sleep of the program's: `Popen.wait` with a time limit asks, sleeps
+    # 1 ms, 2 ms, … 50 ms and asks again, until a git that was let through — it has closed what it writes to and has
+    # not yet ended — is gone; on a busy machine that showed up as sleeps the Rust never made. Slept, not recorded.)
+    if sys._getframe(1).f_code.co_filename == subprocess.__file__:
+        return _sleep(s)
     SLEPT.append(float(s))
 
 

@@ -28,6 +28,7 @@ sturnus-transcripts.workspace = true
 rusqlite.workspace = true
 sha1.workspace = true
 sturnus-matters.workspace = true
+sturnus-package.workspace = true
 sturnus-teams.workspace = true
 ureq.workspace = true
 tokio.workspace = true

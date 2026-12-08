@@ -82,6 +82,8 @@ pub const SETTLE: u64 = 8;
 pub const START_SECONDS: f64 = 180.0;
 /// (how long a session may sit at rest, told something and saying nothing, before it is taken for gone)
 pub const IDLE_SECONDS: f64 = 900.0;
+/// (how many times in a row merging and checking may fail in a job's own thread before the job has failed)
+pub const VERIFY_TRIES: u32 = 3;
 pub const GOAL_MAX: usize = 8000;
 pub const CHECK_MAX: usize = 1000;
 pub static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\Ap\d{1,3}\z").unwrap());
@@ -310,7 +312,7 @@ pub fn guess_check(repo: &str) -> String {
     }
     if let Ok(bytes) = std::fs::read(join(repo, "package.json"))
         && let Ok(text) = std::str::from_utf8(&bytes)
-        && let Ok(v) = serde_json::from_str::<Value>(text)
+        && let Ok(v) = crate::py::loads(text)
     {
         // ((json.load(f) or {}).get('scripts'): a file that is JSON but no object stops the Python here; here it says nothing)
         let scripts = match &v {
@@ -495,6 +497,9 @@ pub struct Teams {
     worked: Mutex<HashMap<String, f64>>,
     /// (sessions seen up since this deck began: one never seen, a moment after its step began, is still coming)
     alive: Mutex<HashSet<String>>,
+    /// (job -> how many times in a row merging and checking for it failed in its own thread: there while that is said
+    /// on the job, as its note)
+    unverified: Mutex<HashMap<String, u32>>,
     making: Mutex<()>,
     /// SETTLE for this deck's teams (a test does not wait to see that a stop is not taken back).
     pub settle: AtomicU64,
@@ -537,6 +542,7 @@ impl Teams {
             busy: Mutex::new(HashMap::new()),
             worked: Mutex::new(HashMap::new()),
             alive: Mutex::new(HashSet::new()),
+            unverified: Mutex::new(HashMap::new()),
             making: Mutex::new(()),
             settle: AtomicU64::new(SETTLE),
         })
@@ -593,7 +599,7 @@ impl Teams {
     pub fn workflow(&self, name: &str) -> Option<Map<String, Value>> {
         let p = self._file("workflows", &format!("{name}.json"))?;
         let bytes = std::fs::read(p).ok()?;
-        let w: Value = serde_json::from_str(std::str::from_utf8(&bytes).ok()?).ok()?;
+        let w: Value = crate::py::loads(std::str::from_utf8(&bytes).ok()?).ok()?; // (as json.load reads it)
         match w {
             Value::Object(w) if w.get("skills").is_some_and(Value::is_object) => Some(w),
             _ => None,
@@ -856,7 +862,7 @@ impl Teams {
         }
         let mut buf = vec![0u8; 400_001];
         let n = f.read(&mut buf).ok()?; // (one read, as os.read)
-        let v: Value = serde_json::from_str(&String::from_utf8_lossy(&buf[..n])).ok()?;
+        let v: Value = crate::py::loads(&String::from_utf8_lossy(&buf[..n])).ok()?; // (as json.loads reads it)
         match v {
             Value::Object(v) => Some(v),
             _ => None,
@@ -1071,10 +1077,65 @@ impl Teams {
             )?;
             self.log(c, jid, state, note)
         })?;
+        lock(&self.unverified).remove(jid);
         for sid in self.sessions(jid)?.keys() {
             self._rest(sid)?;
         }
         Ok(())
+    }
+
+    /// What came of `_verify` in the job's own thread (the deck ticks without waiting), said on the job: a failure is
+    /// the job's note while it is tried again at the next ticks, and after VERIFY_TRIES in a row the job has failed, as
+    /// a tick that waits would have failed it at once; one that goes through takes the note away. (fixed in 0.45.1:
+    /// the Python prints what was raised there and loses it, and the job is tried again for ever, with nothing on the
+    /// page to say why it does not move.) What cannot be written down (the record locked) is said on the deck's
+    /// output, and written at the next.
+    fn _verified(&self, jid: &str, got: Result<()>) {
+        let live = |note: &str| {
+            self.book.tx(|c| {
+                c.execute(
+                    "UPDATE jobs SET note = ? WHERE id = ? AND state IN (?, ?, ?)",
+                    params![clip(note, 600), jid, LIVE[0], LIVE[1], LIVE[2]],
+                )?;
+                Ok(())
+            })
+        };
+        match got {
+            Ok(()) => {
+                if lock(&self.unverified).remove(jid).is_none() {
+                    return;
+                }
+                if let Err(e) = live("") {
+                    lock(&self.unverified).insert(jid.into(), 0); // (taken away at the next that goes through)
+                    eprintln!(
+                        "teams: the note of {jid} could not be taken away: {}",
+                        described(&e)
+                    );
+                }
+            }
+            Err(e) => {
+                let n = {
+                    let mut m = lock(&self.unverified);
+                    let n = m.entry(jid.into()).or_insert(0);
+                    *n += 1;
+                    *n
+                };
+                let why = described(&e);
+                let said = if n >= VERIFY_TRIES {
+                    self._end(jid, "failed", &why)
+                } else {
+                    live(&format!(
+                        "merging and checking failed ({n} of {VERIFY_TRIES} in a row; tried again at the next look): {why}"
+                    ))
+                };
+                if let Err(e2) = said {
+                    eprintln!(
+                        "teams: merging and checking for {jid} failed: {why}; and then: {}",
+                        described(&e2)
+                    );
+                }
+            }
+        }
     }
 
     // ---------- a job moved on ----------
@@ -1496,14 +1557,7 @@ impl Teams {
                 if busy.get(jid).is_none_or(|t| t.is_finished()) {
                     let me = Arc::clone(self);
                     let id = jid.to_string();
-                    let t = std::thread::spawn(move || {
-                        if let Err(e) = me._verify(&id) {
-                            eprintln!(
-                                "teams: merging and checking for {id} failed: {}",
-                                described(&e)
-                            );
-                        }
-                    });
+                    let t = std::thread::spawn(move || me._verified(&id, me._verify(&id)));
                     busy.insert(jid.to_string(), t);
                 }
             }

@@ -236,6 +236,63 @@ def run(db, table):
     return obs
 
 
+def answer(s):
+    """fixed in 0.45.1: the answer is the first whole object with a key that begins at one of the first 64 braces of
+    the stretch (the Python's own raw_decode there), what follows it let go. A brace no key follows belongs to the
+    words; an empty object is passed over, and is the answer when there is nothing else; an object a key follows that
+    cannot be read is the answer, broken, and is refused with its own error. What has no stretch, the Python refuses
+    in its own words."""
+    m = re.search(r'\{.*\}', s, re.S)
+    if not m:
+        return R.answer(s)
+    doc, dec, kept, at = m.group(0), json.JSONDecoder(), None, 0
+    for _ in range(64):
+        i = doc.find('{', at)
+        if i < 0:
+            break
+        part = doc[i:]
+        try:
+            v, end = dec.raw_decode(part)
+        except json.JSONDecodeError as e:
+            if part[1:].lstrip(' \t\n\r').startswith('"'):
+                raise
+            if kept is None:
+                kept = (False, e)
+            at = i + 1
+            continue
+        if isinstance(v, dict) and v:
+            return v
+        if kept is None or not kept[0]:
+            kept = (True, v)
+        at = i + max(end, 1)
+    if kept[0]:
+        return kept[1]
+    raise kept[1]
+
+
+def tidy(r, tags):
+    """fixed in 0.45.1: a work entry's state that is a list or a dict is read as none (the Python's own tidy, given none)."""
+    if isinstance(r, dict) and isinstance(r.get('work'), list):
+        r = {**r, 'work': [{**x, 'state': None} if isinstance(x, dict) and isinstance(x.get('state'), (list, dict)) else x for x in r['work']]}
+    return R.tidy(r, tags)
+
+
+def tidy_finds(r, n):
+    """fixed in 0.45.1: a find numbered in digits int() cannot read is passed over (the Python's own tidy_finds, without it)."""
+    def unreadable(x):
+        t = str(x.get('n')).strip()
+        if not t.isdigit():
+            return False
+        try:
+            int(t)
+            return False
+        except ValueError:
+            return True
+    if isinstance(r, dict) and isinstance(r.get('finds'), list):
+        r = {**r, 'finds': [x for x in r['finds'] if not (isinstance(x, dict) and unreadable(x))]}
+    return R.tidy_finds(r, n)
+
+
 def pieces(c):
     out = {}
 
@@ -257,19 +314,19 @@ def pieces(c):
     out['fit'] = [[R.fit([(t, s) for t, s in ss], room) for room in c['rooms']] for ss in c['sessions']]
     out['answer'] = []
     for s in c['answers']:
-        got = tryit(lambda: R.answer(s))
+        got = tryit(lambda: answer(s))
         if got[0] == 'ok':
-            got.append(tryit(lambda: R.tidy(R.answer(s), c['tags'])))
+            got.append(tryit(lambda: tidy(answer(s), c['tags'])))
         out['answer'].append(got)
     out['loads'] = [tryit(lambda: json.loads(s)) for s in c['loads']]
-    out['tidy'] = [tryit(lambda: R.tidy(r, c['tags'])) for r in c['tidy']]
+    out['tidy'] = [tryit(lambda: tidy(r, c['tags'])) for r in c['tidy']]
     out['tell_body'] = [[tryit(lambda: R.tell_body(b, n=n)) for n in (240, 80, 1)] for b in c['bodies']]
     out['text_of'] = [[tryit(lambda: R.text_of(v, lang)) for lang in ('zh', 'en')] for v in c['views']]
     out['flows_of'] = [[R.flows_of(cfg, lang) for lang in ('zh', 'en')] for cfg in c['cfgs']]
     out['own_words'] = [R.own_words(names) for names in c['names']]
     out['named'] = [R.named(t, own) for t, own in c['named']]
     out['tidy_topics'] = [R.tidy_topics(r, flows, own, cap) for r, flows, own, cap in c['topics']]
-    out['tidy_finds'] = [tryit(lambda: sorted(R.tidy_finds(r, n).items())) for r, n in c['finds']]
+    out['tidy_finds'] = [tryit(lambda: sorted(tidy_finds(r, n).items())) for r, n in c['finds']]
     tb = K.Book(os.path.join(os.path.dirname(sys.argv[-1]), 'tried-py.db'))
 
     def tried_of(saved):
@@ -458,7 +515,9 @@ fn table() -> Value {
             "2026-11-26 周四": [{"text": "Sorry: {\"headline\": \"x\", \"work\": [}"}],
             "2026-11-28 周六": [{"text": "I could not do that."}, null],
             "2026-10-05 周一": [{"json": {"headline": "", "work": []}}],
-            "2025-12-30 周二": [{"json": {"headline": "h", "work": [{"thing": "x", "state": ["done"]}]}}, null],
+            // (fixed in 0.45.1: an answer whose work entry has a state that is a list, refused by the Python with
+            // TypeError, is written now; taken out: `fixed_in_0451` in test_review.rs holds it)
+            "2025-12-30 周二": [null],
             "2026 年 11 月": [{"json": {"headline": "月", "work": [], "lessons": ["a", 5, {"what": "b", "s": ["S1", "S2"]}]}}, null],
             "plan": [{"json": plan}, {"text": "plan: {\"topics\": []}"}, {"json": plan}],
             "found": [{"json": {"finds": [{"n": 1, "title": "A panel", "url": "https://example.com/a", "when": "2026-11", "what": "w", "use": "u"},
@@ -480,7 +539,8 @@ fn table() -> Value {
             {"status": "done", "closed": t(2026, 12, 2, 10, 0), "title": "下个月"}
         ],
         "bad_tasks": [
-            [{"status": ["done"], "at": t(2026, 11, 24, 15, 0)}],
+            // (fixed in 0.45.1: a task whose status is a list, TypeError in the Python, is read as one of no status;
+            // taken out: `fixed_in_0451` in test_review.rs holds it)
             [{"status": "done", "closed": "昨天"}],
             [{"status": "doing", "at": [1]}]
         ],
@@ -866,7 +926,8 @@ fn the_same_record_and_answers_give_the_same_reports_texts_and_rows() {
         "JSONDecodeError: Expecting value",
         "ValueError: not JSON",
         "ValueError: an empty report",
-        "TypeError: unhashable type: 'list'",
+        // (fixed in 0.45.1: "TypeError: unhashable type: 'list'" is met no more, a state or status that is a list
+        // being read as none)
         "TypeError: '<=' not supported between instances of 'float' and 'str'",
         "ValueError: no web search with this model",
         "TypeError: cannot unpack non-iterable NoneType object",
@@ -1759,10 +1820,34 @@ fn the_pieces_give_what_the_python_gives() {
         "Invalid control character at",
         "Invalid \\\\escape",
         "Invalid \\\\uXXXX escape",
-        "Extra data",
         "not JSON",
     ] {
         assert!(all.contains(e), "{e} not met");
     }
+    // (fixed in 0.45.1: an answer is no longer refused for what follows its first whole value; "Extra data" is met
+    // where JSON is read whole, and the answers that would have met it were met)
+    assert!(dumps(&rs["loads"], false).contains("Extra data"));
+    let mut followed = 0;
+    for (s, got) in c["answers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(rs["answer"].as_array().unwrap())
+    {
+        let s = s.as_str().unwrap();
+        let (Some(i), Some(j)) = (s.find('{'), s.rfind('}')) else {
+            continue;
+        };
+        if j > i
+            && loads(&s[i..=j]).is_err_and(|e| shown(&e).starts_with("JSONDecodeError: Extra data"))
+        {
+            followed += 1;
+            assert_eq!(got[0], "ok", "{s}");
+        }
+    }
+    assert!(
+        followed > 100,
+        "{followed} answers with more after their JSON"
+    );
     assert!(dumps(&rs["loads"], false).contains("Unexpected UTF-8 BOM (decode using utf-8-sig)"));
 }

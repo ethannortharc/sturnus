@@ -547,11 +547,10 @@ def build(m):
     m.detached('C9', 'claude', ['-p', '--model', 'haiku'], f'{R}/cache/sum-1')  # (the deck's own model run)
     m.detached('X3', 'codex', [], one)  # (a window that is closed again before the deck looks)
     attach_client(m, 'alpha')
-    # (a window resumed on a thread no hook named, in a folder where another window's thread stirs after it opened:
-    # it takes that thread by folder and time, the thread's own window takes it back, and it is left with no row.
-    # Opened well after X7, whose thread (run by another app) has not stirred since then)
-    time.sleep(max(0, m.started['X7'] + 9 - time.time()))
-    m.pane('X6', 'beta', 'codex', ['resume', tid(17)], beta, ctl=False)
+    # fixed in 0.45.1: a window resumed on a thread no hook named, in a folder where another window's thread stirs
+    # after it opened, took that thread by folder and time, lost it to the thread's own window and was left with no
+    # row (the Python's); it keeps a row of its own now. That case (window X6, its thread 17) is taken out of what is
+    # compared: crates/deck/tests/sessions.rs holds it (a_new_codex_window_takes_no_thread_a_window_holds_by_its_id)
 
     # (Claude Code's registry, its conversations and sub-agents; the snapshot its background shells start from)
     # (a conversation began five hours ago: the deck reads a timestamp as local time and takes off time.timezone, an
@@ -598,7 +597,6 @@ def build(m):
             mtime)
     rx = {n: rollout(n, cwd) for n, cwd in ((1, beta), (2, alpha), (3, one), (7, beta))}
     rx[4] = rollout(4, beta, mtime=now0 - 600)  # (no hook ever named it: only a window shows it)
-    rx[17] = rollout(17, beta)
     rx[5] = rollout(5, beta, source={'subagent': {'thread_spawn': {'parent_thread_id': tid(1), 'depth': 1, 'agent_nickname': 'Ada', 'agent_role': 'explorer'}}})
     rx[9] = rollout(9, beta, source={'subagent': {'thread_spawn': {'parent_thread_id': tid(5), 'depth': 2, 'agent_nickname': 'Bo', 'agent_role': 'worker'}}})
     rx[8] = rollout(8, alpha, source={'subagent': 'guardian'})  # (a guardian check: no parent named, given to the thread in its folder)
@@ -712,7 +710,7 @@ def build(m):
     now = time.time()
     names = {e['session']: n for n, e in m.home.board().items()}
     m.board_set(names[tid(3)], at=now - 300, since=now - 300)  # (no window shows it, and it has not stirred for five minutes)
-    m.board_set(names[tid(7)], at=m.started['X7'] + 2.5)  # (it stirred after X7 opened on it, and before X6 opened)
+    m.board_set(names[tid(7)], at=m.started['X7'] + 2.5)  # (it stirred after X7 opened on it)
     m.board_set(names[tid(13)], at=now - 600, since=now - 600, turn_end=now - 600)  # (ended ten minutes ago: still shown)
     m.board_set(names[tid(14)], at=now - 2400, since=now - 2400, turn_end=now - 2400)  # (forty minutes ago: hidden)
     m.board_set('c5-stale', at=now - 25 * HOUR, since=now - 25 * HOUR, turn_end=now - 25 * HOUR)
@@ -919,6 +917,18 @@ class Norm:
 
 # (lists that follow a folder's listing, where the two homes' files are named apart: compared in a sorted order)
 LISTED = ('locks', 'lock_issues')
+
+
+def own_order(rows):
+    """Whether the sessions that last stand as the page lists them: the pinned and the running ones, then the rest,
+    each newest first by the home's own clock (`at`).
+
+    That is what their order says, and it is all two homes can be held to: sessions that stirred a tenth of a second
+    apart — as C10's and the Codex thread window X7 looks at do, started one after the other by this script — stand
+    in one order in one home and in the other order in the other, by which was a moment sooner there. So each home's
+    list is checked against its own times, and the two lists are compared as sorted ones (as the phone's are)."""
+    key = [(not (r.get('pinned') or r.get('live')), -(r.get('at') or 0)) for r in rows if isinstance(r, dict)]
+    return len(key) == len(rows) and key == sorted(key)
 # (what the phone is shown, made of the same state: read once that holds still, and compared as keys of their own)
 PHONE = (('app', '/api/app/state'), ('phone.inbox', '/api/phone/inbox'), ('phone.summary', '/api/phone/summary'))
 # (what the matters' page is shown of the same sessions and the same record: the desk, the words said, what is
@@ -986,6 +996,10 @@ def put_in_words(m, state, dj, keys):
             v = n.value(state[k], state.get('at') or time.time(), k)
             if k in LISTED and isinstance(v, list):
                 v = sorted(v, key=lambda x: json.dumps(x, sort_keys=True))
+            if k == 'kept' and isinstance(v, list) and isinstance(state[k], list):
+                # (in its own order: compared as a sorted list. Not: left as it is, and said, so that it differs)
+                v = (sorted(v, key=lambda x: json.dumps(x, sort_keys=True)) if own_order(state[k])
+                     else [f'<{m.R}: the sessions that last are not newest first by their own times>'] + v)
             if k in dict(PHONE):
                 v = phone_words(v)
         out[k] = v
@@ -1102,8 +1116,8 @@ def reached(m, state, dj):
          and bool(g(window('X4'), 'silent')), 'sessions'),
         ('codex: a window the hooks never named, its thread begun as it opened (codex_launch_thread)', g(window('X5'), 'session') == tid(12), 'sessions'),
         ('codex: a window with no thread at all', window('X8') is not None and g(window('X8'), 'session') is None, 'sessions'),
-        ("codex: a window resumed on an unnamed thread, in a folder where another window's thread stirred: no row of its own",
-         window('X6') is None and g(codex(1), 'window_pid') == pid['X1'] and not any(s.get('window_pid') == pid['X6'] for s in ss), 'sessions'),
+        # fixed in 0.45.1: "a window resumed on an unnamed thread, in a folder where another window's thread stirred: no
+        # row of its own" is taken out (window X6, above)
         ('codex: a sub-agent thread with its parent (and its own sub-agent, shown with the top)', g(codex(5), 'parent') == f'codex-{tid(1)[-6:]}'
          and g(codex(5), 'sub') == 'Ada \u00b7 explorer' and g(codex(9), 'parent') == f'codex-{tid(1)[-6:]}', 'sessions'),
         ('codex: a guardian check naming no parent, given to the thread in its folder', g(codex(8), 'parent') == f'codex-{tid(2)[-6:]}'
@@ -1245,6 +1259,18 @@ def compare(a, t0, ma, mb, machines, failed):
     sb, db = looks[mb.label]
     keys = [k.strip() for k in a.keys.split(',')] if a.keys else list(dict.fromkeys(list(sa) + [k for k in sb if k not in sa])) + ['deck.json']
     keys = [k for k in keys if k != 'at']
+    # fixed in 0.45.1: a deck on a mailbox other than the usual one (as both here are) does not tell of a Codex service
+    # that reports to the usual mailbox, the person's own; the Python's did, when one runs on the machine. That word of
+    # a silent window is levelled, on the Python deck's side only, to what is right now; the Rust deck's is compared as
+    # it is (crates/deck/tests/sessions.rs holds it: a_trial_deck_does_not_tell_of_the_person_s_own_codex_service)
+    usual = (f'/tmp/amail-{UID}', os.path.realpath(f'/tmp/amail-{UID}'))
+    for m, s_ in ((ma, sa), (mb, sb)):
+        if m.impl != 'python':
+            continue
+        for row in s_.get('sessions') or []:
+            if isinstance(row, dict) and isinstance(row.get('silent'), dict) and row['silent'].get('why') == 'elsewhere' \
+                    and row['silent'].get('home') in usual:
+                row['silent'] = {'why': 'hooks'}
     wa, wb = put_in_words(ma, sa, da, keys), put_in_words(mb, sb, db, keys)
     if a.show:
         print(json.dumps(wa, ensure_ascii=False, indent=1, sort_keys=True))

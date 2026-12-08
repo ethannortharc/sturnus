@@ -1323,3 +1323,224 @@ fn added_without_waiting_the_merges_and_checks_are_done_by_a_thread_of_the_job_s
     b.t.tick(None, false).unwrap();
     assert_eq!(b.states(&jid).0, "accepting");
 }
+
+// (fixed in 0.45.1: when the deck ticks without waiting, what `_verify` raised in the job's own thread (the record
+// locked, the deck's `standing` failing) was printed and lost: the job stayed as it was, tried again at every tick for
+// ever, with nothing on the page to say why it did not move; a tick that waits fails the job at once. Now it is said
+// on the job, as its note, the job is tried again at the next ticks, and after three in a row it has failed as a tick
+// that waits would have failed it; one that goes through takes the note away)
+#[test]
+fn added_what_stops_the_job_s_own_thread_is_said_on_the_job_and_three_in_a_row_fail_it() {
+    use std::sync::atomic::AtomicUsize;
+    let mut b = Base::setup();
+    // (the deck's `standing` fails, as many times as `fails` says, when asked from a thread other than the test's:
+    // that is, from the job's own thread, where the merges and checks are done)
+    let fails = Arc::new(AtomicUsize::new(0));
+    // (and, from any thread, once after as many answers as `later` says)
+    let later: Arc<Mutex<Option<usize>>> = Arc::new(Mutex::new(None));
+    let main = std::thread::current().id();
+    let (s1, s2, s3, s4, f, l) = (
+        b.s.clone(),
+        b.s.clone(),
+        b.s.clone(),
+        b.s.clone(),
+        fails.clone(),
+        later.clone(),
+    );
+    let t = Teams::open(
+        b.book.clone(),
+        move |kind, cwd, prompt, title| Ok(s1.start(kind, cwd, prompt, title)),
+        move |sid, text| Ok(s2.say(sid, text)),
+        move |sid| {
+            if std::thread::current().id() != main
+                && f.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                    .is_ok()
+            {
+                return Err(raised("OperationalError", "database is locked"));
+            }
+            let mut l = l.lock().unwrap();
+            match *l {
+                Some(0) => {
+                    *l = None;
+                    return Err(raised("OperationalError", "database is locked"));
+                }
+                Some(n) => *l = Some(n - 1),
+                None => {}
+            }
+            Ok(s3.standing(sid))
+        },
+        move |sid| {
+            s4.stop(sid);
+            Ok(())
+        },
+        &format!("{}/jobs", b.dir),
+        &format!("{}/own", b.dir),
+    )
+    .unwrap()
+    .with_here(&here());
+    t.settle.store(0, Ordering::SeqCst);
+    b.t = Arc::new(t);
+    let note = |jid: &str| s(&b.job(jid), "note").to_string();
+    let seen = |jid: &str| {
+        let j = b.job(jid);
+        (s(&j, "state").to_string(), s(&j, "note").to_string())
+    };
+    // (what the job's own thread made of it next: a tick without waiting, and the job looked at until its note
+    // changes, ticking again only when nothing came of the last; so no outcome is passed over)
+    let next = |jid: &str| {
+        let (was, began) = (seen(jid), now());
+        loop {
+            b.t.tick(None, false).unwrap();
+            let tick = now();
+            while now() - tick < 0.3 {
+                let got = seen(jid);
+                if got.1 != was.1 {
+                    return got;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(now() - began < 30.0, "nothing came of it: {was:?}");
+        }
+    };
+    let failed = |n: u32| {
+        format!(
+            "merging and checking failed ({n} of 3 in a row; tried again at the next look): OperationalError: database is locked"
+        )
+    };
+    let working = |n: &str| ("working".to_string(), n.to_string());
+
+    // (twice, and then it goes through: the note said each time, and taken away after)
+    let jid = b.new(1);
+    b.plan(&jid, json!([{"id": "p1", "title": "one", "brief": "b"}]));
+    b.work(&b.s.of("p1").id, &[("one.txt", "1\n")], true);
+    fails.store(2, Ordering::SeqCst);
+    assert_eq!(next(&jid), working(&failed(1)));
+    assert_eq!(b.states(&jid).1, m(&[("p1", "checking")])); // (it stays as it was, to be tried again)
+    assert_eq!(next(&jid), working(&failed(2)));
+    assert_eq!(next(&jid).1, ""); // (and the tick that started it may have moved the job on already)
+    assert_eq!(b.states(&jid).1, m(&[("p1", "merged")]));
+    b.t.tick(None, false).unwrap();
+    assert_eq!(seen(&jid), ("accepting".to_string(), String::new()));
+    assert!(b.t.stop(&jid).unwrap()); // (one job of a repository at a time)
+
+    // (three in a row: the job has failed, with what a tick that waits would have said)
+    let jid = b.new(1);
+    b.plan(&jid, json!([{"id": "p1", "title": "one", "brief": "b"}]));
+    b.work(&b.s.of("p1").id, &[("one.txt", "1\n")], true);
+    fails.store(3, Ordering::SeqCst);
+    assert_eq!(next(&jid), working(&failed(1)));
+    assert_eq!(next(&jid), working(&failed(2)));
+    assert_eq!(
+        next(&jid),
+        (
+            "failed".to_string(),
+            "OperationalError: database is locked".to_string()
+        )
+    );
+    assert_eq!(b.states(&jid).1, m(&[("p1", "checking")]));
+    assert_eq!(at(&b.job(&jid), "log")[0]["what"], "failed");
+    assert_eq!(fails.load(Ordering::SeqCst), 0);
+
+    // (the same failure where the tick waits: the job fails at once, with the same note. The piece's session is asked
+    // once by the tick, whether its turn is over, and then by `_verify`: the second answer fails)
+    let jid = b.new(1);
+    b.plan(&jid, json!([{"id": "p1", "title": "one", "brief": "b"}]));
+    b.work(&b.s.of("p1").id, &[("one.txt", "1\n")], true);
+    *later.lock().unwrap() = Some(1);
+    b.t.tick(None, true).unwrap();
+    assert_eq!(
+        (b.states(&jid), note(&jid)),
+        (
+            ("failed".to_string(), m(&[("p1", "checking")])),
+            "OperationalError: database is locked".to_string()
+        )
+    );
+}
+
+// ---------- what the Python raises at and the Rust carries on from (porting.md, "teams.py (brief 06), guess_check") ----
+
+/// D's mode set to MODE for as long as the value lives; put back when it is dropped (a folder that cannot be listed
+/// cannot be removed either).
+struct Mode(String, u32);
+
+impl Mode {
+    fn set(d: &str, mode: u32) -> Mode {
+        use std::os::unix::fs::PermissionsExt;
+        let was = std::fs::metadata(d).unwrap().permissions().mode();
+        std::fs::set_permissions(d, std::fs::Permissions::from_mode(mode)).unwrap();
+        Mode(d.into(), was)
+    }
+}
+
+impl Drop for Mode {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&self.0, std::fs::Permissions::from_mode(self.1));
+    }
+}
+
+// (the Python's `(json.load(f) or {}).get('scripts')` raises AttributeError on a package.json that is JSON but no
+// object, and nothing catches it: the team's page fails for that repository. Here such a file says nothing, and the
+// next file is asked)
+#[test]
+fn added_a_package_json_that_is_no_object_says_nothing_and_the_next_file_is_asked() {
+    let b = Base::setup();
+    let d = format!("{}/guess", b.dir);
+    std::fs::create_dir_all(&d).unwrap();
+    for text in [
+        "[1]",
+        "\"npm test\"",
+        "5",
+        "true",
+        "[{\"scripts\": {\"test\": \"jest\"}}]",
+    ] {
+        put(&format!("{d}/package.json"), text);
+        assert_eq!(sturnus_teams::guess_check(&d), "", "{text}");
+        put(&format!("{d}/Cargo.toml"), "");
+        assert_eq!(sturnus_teams::guess_check(&d), "cargo test", "{text}");
+        std::fs::remove_file(format!("{d}/Cargo.toml")).unwrap();
+    }
+}
+
+// (the Python's `os.listdir` of a `tests` folder that cannot be listed raises PermissionError, uncaught: the same page
+// fails. Here it is taken as empty)
+#[test]
+fn added_a_tests_folder_that_cannot_be_listed_is_taken_as_empty() {
+    let b = Base::setup();
+    let d = format!("{}/guess", b.dir);
+    std::fs::create_dir_all(format!("{d}/tests")).unwrap();
+    put(&format!("{d}/tests/test_a.py"), "");
+    assert_eq!(
+        sturnus_teams::guess_check(&d),
+        "python3 -m unittest discover -s tests"
+    );
+    let _closed = Mode::set(&format!("{d}/tests"), 0o000);
+    if std::fs::read_dir(format!("{d}/tests")).is_ok() {
+        return; // (an account that reads every folder whatever its mode, as root does: nothing to see here)
+    }
+    assert_eq!(sturnus_teams::guess_check(&d), "");
+}
+
+// (and the person's own `workflows` folder that cannot be listed: the Python's `workflows()` raises PermissionError,
+// and the team's page fails. Here it is taken as empty: the workflows shipped are still offered)
+#[test]
+fn added_a_workflows_folder_that_cannot_be_listed_is_taken_as_empty() {
+    let b = Base::setup();
+    let shipped = b.t.workflows();
+    assert!(shipped.contains_key("build"));
+    let own = format!("{}/own/workflows", b.dir);
+    std::fs::create_dir_all(&own).unwrap();
+    put(
+        &format!("{own}/mine.json"),
+        r#"{"skills": {"plan": "plan.md"}, "name": "Mine"}"#,
+    );
+    assert_eq!(
+        b.t.workflows().keys().collect::<Vec<_>>(),
+        ["build", "mine"]
+    );
+    let _closed = Mode::set(&own, 0o000);
+    if std::fs::read_dir(&own).is_ok() {
+        return; // (an account that reads every folder whatever its mode: nothing to see here)
+    }
+    assert_eq!(b.t.workflows(), shipped);
+}

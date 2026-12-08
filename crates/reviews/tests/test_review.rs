@@ -1032,3 +1032,173 @@ mod outside {
         }
     }
 }
+
+/// The faults the Python had here, put right in 0.45.1 (porting.md, "The reports (brief 05)").
+mod fixed_in_0451 {
+    use super::*;
+
+    fn book() -> (tempfile::TempDir, Arc<Book>) {
+        let dir = tempfile::Builder::new()
+            .prefix("sturnus-review-fixed-")
+            .tempdir()
+            .unwrap();
+        let book = Arc::new(Book::new(Some(&dir.path().join("r.db"))).unwrap());
+        (dir, book)
+    }
+
+    fn reviews(book: &Arc<Book>, tasks: Vec<Value>, now: f64) -> Reviews {
+        let rows: Vec<Row> = tasks
+            .into_iter()
+            .map(|t| t.as_object().unwrap().clone())
+            .collect();
+        Reviews::new(
+            book.clone(),
+            Arc::new(|_| Ok(dumps(&report(), false))),
+            None,
+            Some(Box::new(move |_, _| Ok(rows.clone()))),
+            Some(Box::new(move || now)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_find_numbered_in_digits_int_cannot_read_is_passed_over_and_the_rest_kept() {
+        // (the Python: '²'.isdigit() is True, int('²') raises ValueError, and the whole look outside fails)
+        let r = json!({"finds": [
+            {"n": "²", "title": "Superscript", "url": "https://example.com/s"},
+            {"n": "①", "title": "Circled", "url": "https://example.com/c"},
+            {"n": "1", "title": "Plain", "url": "https://example.com/p"},
+            {"n": "٢", "title": "Arabic two", "url": "https://example.com/a"},
+        ]});
+        let got = tidy_finds(&r, 3).unwrap();
+        let mut keys: Vec<usize> = got.keys().copied().collect();
+        keys.sort();
+        assert_eq!(keys, [1, 2]);
+        assert_eq!(got[&1][0]["title"], "Plain");
+        assert_eq!(got[&2][0]["title"], "Arabic two"); // (a decimal digit of another script is still read)
+    }
+
+    #[test]
+    fn a_state_or_a_status_that_is_a_list_or_a_dict_is_read_as_none() {
+        let tags = HashMap::from([("S1".to_string(), "k1".to_string())]);
+        let r = json!({"work": [
+            {"thing": "listed", "state": ["done"], "s": ["S1"]},
+            {"thing": "dict", "state": {"a": 1}},
+            {"thing": "plain", "state": "stuck"},
+        ]});
+        let got = tidy(&r, &tags).unwrap();
+        let states: Vec<&Value> = got["work"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| &w["state"])
+            .collect();
+        assert_eq!(states, [&json!("going"), &json!("going"), &json!("stuck")]);
+        // a task's status: the report is written, that task told as one of no state
+        let (_dir, book) = book();
+        let now = at(2026, 11, 30, 12, 0);
+        let (since, until) = bounds("day", "2026-11-29").unwrap();
+        let mid = since + 3600.0;
+        let rv = reviews(
+            &book,
+            vec![
+                json!({"status": ["done"], "closed": mid, "at": mid, "title": "a list"}),
+                json!({"status": {"doing": 1}, "at": mid, "title": "a dict"}),
+                json!({"status": "done", "closed": mid, "at": mid, "title": "finished", "scope_name": "app"}),
+                json!({"status": "doing", "at": mid, "title": "going on", "scope_name": "app"}),
+            ],
+            now,
+        );
+        let (text, done) = rv.task_text(since, until).unwrap();
+        assert_eq!(done, 1);
+        assert_eq!(
+            text,
+            "- 做完｜app｜finished｜\n- 没做完（在做）｜app｜going on｜现状：—｜接着做：—"
+        );
+        assert_eq!(
+            rv.stats(since, until, None).unwrap()["done"],
+            json!(1),
+            "the tally of a longer span reads them so too"
+        );
+    }
+
+    #[test]
+    fn the_first_whole_object_of_an_answer_is_taken_and_what_follows_it_let_go() {
+        // (the Python: `\{.*\}` is greedy, and good JSON followed by text that holds a '}' is refused: "Extra data")
+        assert_eq!(
+            answer("Here: {\"headline\": \"h\"}\nThat is all {really}.").unwrap(),
+            json!({"headline": "h"})
+        );
+        assert_eq!(
+            answer("{\"a\": {\"b\": \"}\"}} {\"c\": 2}").unwrap(),
+            json!({"a": {"b": "}"}})
+        );
+        assert_eq!(answer("  {\"x\": 1}  ").unwrap(), json!({"x": 1}));
+        // (braces in the words before the JSON: the first whole object with a key at one of them. Fixed in 0.45.1:
+        // the first was refused, the second read as `{}`)
+        assert_eq!(
+            answer("Use {branch} here: {\"headline\": \"h\"}").unwrap(),
+            json!({"headline": "h"})
+        );
+        assert_eq!(
+            answer("Here {} is it: {\"headline\": \"h\"}").unwrap(),
+            json!({"headline": "h"})
+        );
+        // (what is no JSON is still refused, in the same words; an object that is broken is the answer, broken, and
+        // one after it or inside it is not taken for it)
+        let e = answer("no json at all").unwrap_err();
+        assert_eq!(shown(&e), "ValueError: not JSON: no json at all");
+        assert!(answer("{\"headline\": \"h\", \"items\": [{\"k\": 1}], oops}").is_err());
+        let e = answer("{\"a\": } and {\"b\": 1}").unwrap_err();
+        assert!(
+            shown(&e).starts_with("JSONDecodeError: Expecting value: line 1 column 7"),
+            "{}",
+            shown(&e)
+        );
+    }
+
+    #[test]
+    fn a_count_of_infinity_tried_is_too_high_to_try_again_and_the_rest_is_kept() {
+        // (the Python: int(inf) raises OverflowError, which nothing catches, and the deck does not start)
+        let (_dir, book) = book();
+        let now = 1_800_000_000.0;
+        let fresh = now - 100.0;
+        book.meta(
+            "review_tried",
+            Some(&format!(
+                "[[\"day\", \"2026-11-30\", Infinity, {fresh}], [\"day\", \"2026-11-29\", 2, {fresh}], [\"week\", \"2026-W48\", -Infinity, {fresh}]]"
+            )),
+        )
+        .unwrap();
+        let rv = reviews(&book, vec![], now);
+        let tried = lk(&rv.tried).clone();
+        assert_eq!(tried.get(&w("day", "2026-11-30")), Some((i64::MAX, fresh)));
+        assert_eq!(tried.get(&w("day", "2026-11-29")), Some((2, fresh)));
+        assert_eq!(tried.get(&w("week", "2026-W48")), Some((i64::MIN, fresh)));
+        assert!(!rv.may(&w("day", "2026-11-30"), now + 1e9)); // (given up on)
+        assert!(rv.may(&w("week", "2026-W48"), now + 1e9)); // (no panic on a count that low)
+        // one more failure of what was given up on: the count stays at its end, no overflow
+        rv.fail(
+            &w("day", "2026-11-30"),
+            &sturnus_reviews::py::raise("RuntimeError", "exit 1"),
+        );
+        assert_eq!(
+            lk(&rv.tried).get(&w("day", "2026-11-30")),
+            Some((i64::MAX, now))
+        );
+        // (and kept so: read again, the same)
+        let again = reviews(&book, vec![], now);
+        assert_eq!(
+            lk(&again.tried).get(&w("day", "2026-11-30")),
+            Some((i64::MAX, now))
+        );
+        // a word "Infinity" inside a key is a key, not a number
+        book.meta(
+            "review_tried",
+            Some(&format!("[[\"day\", \"Infinity\", 1, {fresh}]]")),
+        )
+        .unwrap();
+        let rv = reviews(&book, vec![], now);
+        assert_eq!(lk(&rv.tried).get(&w("day", "Infinity")), Some((1, fresh)));
+    }
+}

@@ -61,7 +61,9 @@ impl Talk {
         let whole = data.rfind('\n').map_or("", |i| &data[..=i]);
         self.offsets
             .insert(path.into(), start + py_len(whole) as u64);
-        for line in py::splitlines(whole) {
+        // (a line is what ends with '\n'. Fixed in 0.45.1: the Python cut with `splitlines()`, which breaks a line at
+        // U+2028, U+2029 and U+0085 too, characters JSON allows raw in a string: a message holding one was lost)
+        for line in whole.split('\n') {
             if !line.contains("cross-session-message") {
                 continue;
             }
@@ -84,13 +86,11 @@ impl Talk {
                 if !self.seen.insert(key) {
                     continue;
                 }
-                // (`time.mktime(time.strptime(at[:19], '%Y-%m-%dT%H:%M:%S')) - time.timezone if at else time.time()`;
-                // what is no time, now)
+                // (the line's time, which is UTC; what is no time, now. Fixed in 0.45.1: the Python read it as local
+                // time less `time.timezone`, an hour early while summer time is in force)
                 let said = match d.get("timestamp") {
                     Some(Value::String(s)) if !s.is_empty() => {
-                        py::strptime(py_slice(s, 0, 19), ':')
-                            .and_then(|(y, mo, dd, h, mi, sec)| py::mktime(y, mo, dd, h, mi, sec))
-                            .map(|t| t + py::std_offset() as f64)
+                        py::strptime(py_slice(s, 0, 19), ':').map(|t| py::timegm(t) as f64)
                     }
                     _ => None,
                 }

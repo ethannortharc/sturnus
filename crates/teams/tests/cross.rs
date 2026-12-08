@@ -581,7 +581,28 @@ fn unit_inputs(root: &Path) -> Value {
     let r = root.to_string_lossy().into_owned();
     // (made-up repositories, each saying its check another way)
     type Files<'a> = Vec<(&'a str, &'a [u8])>;
+    // (read as json.loads reads it: a NaN, the escape of a lone surrogate, nesting deeper than 128)
+    let deep = format!(
+        r#"{{"scripts": {{"test": "jest"}}, "d": {}{}}}"#,
+        "[".repeat(300),
+        "]".repeat(300)
+    );
     let guess: Vec<(&str, Files<'_>)> = vec![
+        (
+            "npm-nan",
+            vec![
+                (
+                    "package.json",
+                    br#"{"scripts": {"test": "jest"}, "n": NaN}"#,
+                ),
+                ("go.mod", b"module x"),
+            ],
+        ),
+        (
+            "npm-surrogate",
+            vec![("package.json", br#"{"scripts": {"check": "\ud800"}}"#)],
+        ),
+        ("npm-deep", vec![("package.json", deep.as_bytes())]),
         ("empty", vec![]),
         (
             "shell",
@@ -666,6 +687,7 @@ fn unit_inputs(root: &Path) -> Value {
         ("odd5", r#", "max_pieces": [1]"#),
         ("odd6", r#", "max_pieces": " ١٢ ""#),
         ("odd7", r#", "max_pieces": 0"#),
+        ("nan", r#", "x": NaN, "y": "\ud800", "name": "N""#), // (read as json.loads reads it)
     ] {
         put(
             &own.join(format!("workflows/{name}.json")).to_string_lossy(),
@@ -703,6 +725,8 @@ fn unit_inputs(root: &Path) -> Value {
         ("blank", br#"{"pieces": [{"id": "p1", "title": "   ", "brief": "b"}]}"#.to_vec()),
         ("chain", br#"{"pieces": [{"id": "p3", "title": "c", "brief": "b", "deps": ["p2"]}, {"id": "p2", "title": "b", "brief": "b", "deps": ["p1"]}, {"id": "p1", "title": "a", "brief": "b"}]}"#.to_vec()),
         ("bom", b"\xef\xbb\xbf{\"pieces\": [{\"id\": \"p1\", \"title\": \"a\", \"brief\": \"b\"}]}".to_vec()),
+        // (read as json.loads reads it)
+        ("nan", br#"{"pieces": [{"id": "p1", "title": "a", "brief": "b", "x": NaN, "y": "\udc00"}], "cost": -Infinity}"#.to_vec()),
         ("missing", Vec::new()),
     ];
     let mut names = Vec::new();

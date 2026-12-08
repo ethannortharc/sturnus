@@ -545,6 +545,9 @@ impl api::Summaries for Summaries {
 pub struct Model {
     pub asked: Mutex<Vec<(String, String)>>,
     pub answers: Mutex<VecDeque<anyhow::Result<String>>>,
+    /// Run while the model is asked (a test has the person do something in that while).
+    #[allow(clippy::type_complexity)]
+    pub at_asking: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl Model {
@@ -563,6 +566,9 @@ impl api::Model for Model {
             .lock()
             .unwrap()
             .push((prompt.into(), role.into()));
+        if let Some(f) = self.at_asking.lock().unwrap().as_ref() {
+            f();
+        }
         self.answers
             .lock()
             .unwrap()
@@ -617,6 +623,9 @@ pub struct Kept {
     pub typed: Mutex<Vec<(Option<String>, String, bool)>>,
     /// What `type_in` answers.
     pub answer: Mutex<(bool, String)>,
+    /// Run at the moment something is typed (a test looks at what is on disk just then).
+    #[allow(clippy::type_complexity)]
+    pub at_typing: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 impl Default for Kept {
@@ -624,6 +633,7 @@ impl Default for Kept {
         Kept {
             typed: Mutex::default(),
             answer: Mutex::new((true, "已发给 work-1".into())),
+            at_typing: Mutex::default(),
         }
     }
 }
@@ -672,6 +682,9 @@ impl api::Kept for Kept {
             .lock()
             .unwrap()
             .push((name.map(str::to_string), text.into(), enter));
+        if let Some(f) = self.at_typing.lock().unwrap().as_ref() {
+            f();
+        }
         self.answer.lock().unwrap().clone()
     }
     fn kept_page(&self, _kid: &str) -> anyhow::Result<Option<Obj>> {
@@ -801,12 +814,53 @@ pub fn comparable(v: &Value) -> Value {
     walk(v, now, &mut tasks, &mut items)
 }
 
+/// Where a step meets a fault of the Python's put right in 0.45.1 (the Python is left as it was), its result on the
+/// Python's side is levelled at exactly the places the step names, each with a comment `fixed in 0.45.1: …` beside
+/// the step in its plan: `"drop"`, JSON pointers to items of a list the Python's side has and this side has not;
+/// `"level"`, JSON pointers whose value is taken from this side's, which must differ there (else the level is not
+/// needed). Every other place of the step is compared as ever.
+pub fn level(step: &serde_json::Value, py: &mut serde_json::Value, rust: &serde_json::Value) {
+    let pointers = |k: &str| -> Vec<String> {
+        step.get(k)
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().map(|p| p.as_str().unwrap().to_string()).collect())
+            .unwrap_or_default()
+    };
+    for p in pointers("drop") {
+        let (list, i) = p.rsplit_once('/').unwrap();
+        let list = py
+            .pointer_mut(list)
+            .and_then(serde_json::Value::as_array_mut)
+            .unwrap_or_else(|| panic!("no list at {list} on the Python's side"));
+        let i: usize = i.parse().unwrap();
+        assert!(i < list.len(), "no item {p} on the Python's side");
+        list.remove(i);
+    }
+    for p in pointers("level") {
+        let r = rust
+            .pointer(&p)
+            .unwrap_or_else(|| panic!("nothing at {p} on this side"));
+        let slot = py
+            .pointer_mut(&p)
+            .unwrap_or_else(|| panic!("nothing at {p} on the Python's side"));
+        assert_ne!(&*slot, r, "levelled at {p}, where the two agree");
+        *slot = r.clone();
+    }
+}
+
 /// What two sides gave, step by step, made comparable first: each step's result as the JSON the Python writes of it.
 /// (P16_SHOW=<folder>: both sides written there, to be read by a person.)
 pub fn same(plan: &[Value], py_side: &str, rust_side: &[Value]) {
     let py_side = py::loads(py_side).unwrap();
-    let py_side = comparable(&py_side);
+    let mut py_side = comparable(&py_side);
     let rust_side = comparable(&json!(rust_side));
+    for ((step, p), r) in plan
+        .iter()
+        .zip(py_side.as_array_mut().unwrap())
+        .zip(rust_side.as_array().unwrap())
+    {
+        level(step, p, r);
+    }
     if let Some(dir) = std::env::var_os("P16_SHOW") {
         let _ = std::fs::write(
             Path::new(&dir).join("python.json"),

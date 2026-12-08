@@ -18,7 +18,7 @@ use sturnus_store::Book;
 use crate::access::Access;
 use crate::api;
 use crate::config::Config;
-use crate::tailnet::{NoTailnet, Tailnet, Tailscale};
+use crate::tailnet::Tailnet;
 use crate::web::{Web, listen};
 
 /// The settings.
@@ -114,11 +114,13 @@ impl Plugin for WebPlugin {
             // no Tailscale is asked)
             let quiet = crate::part::quiet(&ctx);
             let on_tailnet = !quiet && crate::tailnet::wanted(&cfg.all());
-            let tailnet: Arc<dyn Tailnet> = if on_tailnet {
-                Arc::new(Tailscale::default())
-            } else {
-                Arc::new(NoTailnet)
-            };
+            // (what the door, and every part handed the web side's tailnet, knows of it: chosen once, as the deck
+            // starts; a change of the settings after that is not seen until the deck starts again. With the setting
+            // `tailnet` off and `https` on, in a deck that is not one to try things on, this machine's name and owner
+            // are asked of Tailscale, by the door, to let in what `tailscale serve` hands on, and by whoever reads the
+            // name; no address or device of the tailnet)
+            let tailnet: Arc<dyn Tailnet> =
+                crate::tailnet::for_deck(&cfg.all(), quiet, sturnus_base::paths::dry());
             let web = Arc::new(Web::new(
                 access.clone(),
                 tailnet.clone(),

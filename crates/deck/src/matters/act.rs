@@ -97,6 +97,26 @@ impl Desk {
                 self.ask_outright(&text, &mid)
             }
             "team" | "team_stop" | "team_merge" | "team_clear" => self.team_act(b),
+            // (an item of the matter's pages and files: the part of those has it; while it is not loaded, nobody)
+            "file_name" | "file_pin" | "file_drop" | "file_back" | "file_move" | "file_ref"
+            | "file_page" => {
+                // (a page added there is held to what `product` holds an address to: never this deck's own)
+                if what == "file_page"
+                    && self.pages.is_deck(py::at(b, "url").as_str().unwrap_or(""))
+                {
+                    return Ok(said(
+                        false,
+                        tx(
+                            "地址不能是 Sturnus 自己",
+                            "The address cannot be Sturnus itself",
+                        ),
+                    ));
+                }
+                match self.files.get() {
+                    Some(files) => files.file_act(b),
+                    None => Ok(unknown()),
+                }
+            }
             // (the page a matter's product is; never this deck's own address: a page of the deck inside the deck could
             // act as the person)
             "product" => {

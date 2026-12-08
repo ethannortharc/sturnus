@@ -366,7 +366,7 @@ def main(argv=None):
             for c, w, a, b in zip(calls, whose, py, rs):
                 total += 1
                 if a != b or json.dumps(a) != json.dumps(b):
-                    why = differ.known(c, a)
+                    why = differ.known(c, a, b)
                     if why:
                         meant[why] += 1
                     else:
@@ -429,6 +429,10 @@ def main(argv=None):
             total += 1
             where = []
             parts(a, b, c['f'], where)
+            why = where and differ.known(c, a, b)
+            if why:  # (fixed in 0.45.1: the Python's list raising on one odd line or thread of Codex's)
+                meant[why] += 1
+                where = []
             n = len(a) if isinstance(a, list) else a
             print(f'{c["f"]}: {n} conversations in the Python\'s list' + (': the same' if not where else ': DIFFERENT'), flush=True)
             if where:
