@@ -1,0 +1,209 @@
+/* Sturnus: apps (apps.js; the built-in plugin `apps`). The pages stand in the desk's frame and take every colour,
+   radius and shade from the desk's (desk.css: --dk-*): nothing here names a colour of its own. The list is a table
+   where there is room for its columns and rows of stacked cells where there is not; an app's own page is the page it
+   serves beside a column of what is known of it, one under the other in a narrow window. The page asks its own
+   width (a container), so the same rules hold in a phone and in a card. */
+
+.ap-page { flex: 1; min-height: 0; display: flex; }
+.ap-page > .ap-root { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 16px; padding: 22px 28px; overflow: auto; scrollbar-width: thin; container: ap / inline-size; }
+.ap-page > .ap-root.one { gap: 12px; padding: 14px 16px 16px; overflow: hidden; }
+.dk.ph .ap-page > .ap-root { padding: 12px; }
+.ap-root button:focus-visible, .ap-root a:focus-visible { outline: 2px solid var(--dk-key); outline-offset: 2px; border-radius: 8px; }
+.ap-root code { padding: 1px 5px; border-radius: 5px; background: var(--dk-track); font-size: 11.5px; }
+.ap-q { margin: 0; font-size: 12.5px; line-height: 20px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.ap-root .dk-btn:disabled { opacity: .45; cursor: default; box-shadow: none; }
+.ap-root .dk-btn.danger { color: var(--dk-you-ink) !important; }
+.dk-due.ap-alert { background: var(--dk-you); }
+
+/* ---------- how an app stands: one dot, the same everywhere ---------- */
+.ap-dot { flex: none; display: inline-block; width: 9px; height: 9px; border-radius: 50%; background: var(--dk-idle); }
+.ap-dot.up { background: var(--dk-done); }
+.ap-dot.busy { background: var(--dk-go); box-shadow: var(--dk-go-glow); animation: ap-breathe 1.6s ease-in-out infinite; }
+.ap-dot.bad { background: var(--dk-you); box-shadow: var(--dk-you-glow); }
+.ap-dot.off { background: transparent; box-shadow: inset 0 0 0 1.5px var(--dk-idle); }
+@keyframes ap-breathe { 50% { opacity: .4; } }
+
+/* ---------- what an app says of itself ---------- */
+.ap-says { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; max-width: 100%; font-size: 12.5px; line-height: 19px; color: var(--dk-mut); }
+.ap-says > i { flex: none; align-self: center; width: 6px; height: 6px; border-radius: 2px; background: var(--dk-idle); }
+.ap-says > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-says > time { flex: none; font-size: 11.5px; color: var(--dk-faint); white-space: nowrap; }
+.ap-says.lv-ok > i { background: var(--dk-done); }
+.ap-says.lv-warn > i, .ap-says.lv-alert > i { background: var(--dk-you); }
+.ap-says.lv-warn, .ap-says.lv-alert { color: var(--dk-you-ink); }
+.ap-says.lv-alert { padding: 1px 9px; border-radius: 999px; background: var(--dk-you-tint); font-weight: 600; }
+.ap-why { display: block; min-width: 0; font-size: 12.5px; color: var(--dk-you-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---------- the list ---------- */
+.ap-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.ap-head h1 { font-size: 20px; line-height: 28px; font-weight: 650; letter-spacing: -.01em; }
+.ap-head .say { font-size: 13px; color: var(--dk-mut); }
+.ap-list { display: grid; grid-template-columns: minmax(180px, 1.15fr) minmax(140px, 1.5fr) minmax(110px, .8fr) minmax(170px, 1.25fr) auto; gap: 6px 18px; }
+/* (every row is laid on the list's own columns, so a cell stands under the same cell of the row above) */
+.ap-cols, .ap-row { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; }
+.ap-cols { padding: 0 12px 0 16px; font-size: 11.5px; line-height: 18px; color: var(--dk-faint); }
+.ap-row { row-gap: 4px; padding: 10px 12px 10px 16px; border: var(--dk-card-line); border-radius: var(--dk-r-card); background: var(--dk-card); box-shadow: var(--dk-card-shade); }
+.ap-row > * { min-width: 0; }
+.ap-row.alert { box-shadow: var(--dk-card-shade), inset 3px 0 0 var(--dk-you); }
+.ap-n { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.ap-n b { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-n .st { flex: none; font-size: 12px; color: var(--dk-mut); white-space: nowrap; }
+.ap-row.st-bad .ap-n .st { color: var(--dk-you-ink); }
+.ap-n .un { flex: none; padding: 0 7px; border-radius: 999px; background: var(--dk-you-tint); color: var(--dk-you-ink); font-size: 11px; line-height: 18px; font-weight: 600; white-space: nowrap; }
+.ap-s { display: flex; min-width: 0; }
+.ap-a { font-size: 12.5px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ap-a a:hover { color: var(--dk-ink); text-decoration: underline; text-underline-offset: 3px; }
+.ap-a .none { color: var(--dk-faint); }
+.ap-c { display: flex; min-width: 0; }
+.ap-code { display: flex; align-items: baseline; gap: 7px; min-width: 0; font-size: 12.5px; color: var(--dk-mut); }
+/* (a folder is told by its end: what does not fit is cut at its beginning) */
+.ap-code .f, .ap-frow .f { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.ap-code code { flex: none; }
+.ap-code em { flex: none; font-style: normal; font-size: 11.5px; color: var(--dk-you-ink); white-space: nowrap; }
+.ap-x { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.ap-empty { display: flex; flex-direction: column; gap: 8px; max-width: 64ch; padding: 26px 4px; }
+.ap-empty b { font-size: 15px; font-weight: 600; }
+.ap-empty p { font-size: 13.5px; line-height: 22px; color: var(--dk-mut); }
+
+/* (a narrower page: the code goes under the name) */
+@container ap (max-width: 1180px) {
+  .ap-cols { display: none; }
+  .ap-list { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.4fr) minmax(0, .8fr) auto; }
+  .ap-c { grid-column: 1 / 4; grid-row: 2; }
+  .ap-row .ap-x { grid-row: 1 / 3; grid-column: 4; }
+  .ap-c:empty { display: none; }
+}
+/* (a phone, or a card: one cell under the other, the buttons at the end) */
+@container ap (max-width: 720px) {
+  .ap-list { grid-template-columns: minmax(0, 1fr); }
+  .ap-row { row-gap: 6px; padding: 12px 14px; }
+  .ap-c, .ap-row .ap-x { grid-column: 1; grid-row: auto; }
+  .ap-row .ap-x { justify-content: flex-start; flex-wrap: wrap; padding-top: 2px; }
+  .ap-s:empty, .ap-c:empty { display: none; }
+}
+
+/* ---------- what runs here and is no app yet: a line, pulled open ---------- */
+.ap-found { display: flex; flex-direction: column; gap: 8px; }
+.ap-pull { display: inline-flex; align-items: center; gap: 6px; align-self: flex-start; padding: 2px 6px 2px 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--dk-mut); cursor: pointer; }
+.ap-pull svg { width: 14px; height: 14px; transition: transform .16s; }
+.ap-pull[aria-expanded="true"] svg { transform: rotate(90deg); }
+.ap-pull b { font-weight: 500; }
+.ap-pull i { font-style: normal; color: var(--dk-faint); }
+.ap-pull:hover { color: var(--dk-ink); }
+.ap-fl { display: flex; flex-direction: column; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); overflow: hidden; }
+.ap-frow { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) 5.5em auto; align-items: center; gap: 4px 16px; padding: 8px 12px 8px 14px; font-size: 12.5px; color: var(--dk-mut); }
+.ap-frow + .ap-frow { border-top: 1px solid var(--dk-hair); }
+.ap-frow > * { min-width: 0; }
+.ap-frow code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-frow code { background: none; padding: 0; color: var(--dk-ink); }
+.ap-pull.sub { font-size: 12px; color: var(--dk-faint); text-align: left; }
+.ap-pull.sub span { min-width: 0; overflow-wrap: anywhere; }
+.ap-fl.quiet .ap-frow { grid-template-columns: minmax(0, 2fr) minmax(0, 1.2fr) minmax(5.5em, auto); }
+.ap-fl.quiet .ap-frow code { color: var(--dk-mut); }
+.ap-frow .p { font-variant-numeric: tabular-nums; color: var(--dk-faint); overflow-wrap: anywhere; }
+.ap-frow a { font-variant-numeric: tabular-nums; text-decoration: underline; text-decoration-color: var(--dk-faint); text-underline-offset: 3px; }
+@container ap (max-width: 720px) { .ap-frow, .ap-fl.quiet .ap-frow { grid-template-columns: minmax(0, 1fr) auto; } .ap-frow code, .ap-frow .f { grid-column: 1 / -1; } .ap-fl.quiet .ap-frow .p { grid-column: 1 / -1; } }
+
+/* ---------- the form ---------- */
+.ap-form { display: flex; flex-direction: column; gap: 12px; padding: 16px 18px; border: var(--dk-card-line); border-radius: var(--dk-r-card); background: var(--dk-card); box-shadow: var(--dk-card-shade); animation: dk-in .28s cubic-bezier(.2, .8, .2, 1) both; }
+.ap-fh { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.ap-fh b { font-size: 14px; font-weight: 600; }
+.ap-seg { display: inline-flex; padding: 2px; border-radius: var(--dk-r-ctl); background: var(--dk-track); }
+.ap-seg button { padding: 2px 11px; border: 0; border-radius: var(--dk-r-ctl); background: none; font: inherit; font-size: 12px; line-height: 20px; color: var(--dk-mut); white-space: nowrap; cursor: pointer; }
+.ap-seg button.on { background: var(--dk-on); color: var(--dk-ink); box-shadow: var(--dk-on-shade); }
+.ap-fg { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 10px 16px; }
+.ap-f { display: flex; flex-direction: column; gap: 4px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dk-mut); }
+.ap-f.wide { grid-column: 1 / -1; }
+.ap-f small { font-size: 11.5px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.ap-in { width: 100%; min-width: 0; height: 32px; padding: 0 11px; border: 1px solid var(--dk-hair); border-radius: 10px; background: var(--dk-on); color: var(--dk-ink); font: inherit; font-size: 13px; }
+input.ap-in[name="run"], input.ap-in[name="build"], input.ap-in[name="test"], input.ap-in[name="folder"], input.ap-in[name="url"], input.ap-in[name="path"] { font-family: var(--font-mono); font-size: 12.5px; }
+.ap-in:focus-visible { outline: 2px solid var(--dk-key); outline-offset: 1px; }
+.ap-in::placeholder { color: var(--dk-faint); }
+.ap-more { align-self: flex-start; padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--dk-mut); text-decoration: underline; text-decoration-color: var(--dk-faint); text-underline-offset: 3px; cursor: pointer; }
+.ap-more:hover { color: var(--dk-ink); }
+.ap-fb { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ap-err { margin: 0; padding: 7px 11px; border-radius: 10px; background: var(--dk-you-tint); color: var(--dk-you-ink); font-size: 12.5px; overflow-wrap: anywhere; }
+
+/* ---------- one app: its page in use, and beside it what is known of it ---------- */
+.ap-top { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 34px; }
+.ap-top h1 { min-width: 0; max-width: min(46ch, 100%); font-size: 17px; line-height: 24px; font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-top .st { flex: none; padding: 0 8px; border-radius: 999px; background: var(--dk-idle-tint); color: var(--dk-idle-ink); font-size: 11.5px; line-height: 20px; white-space: nowrap; }
+.ap-top .st.st-up { background: var(--dk-done-tint); color: var(--dk-done-ink); }
+.ap-top .st.st-busy { background: var(--dk-go-tint); color: var(--dk-go-ink); }
+.ap-top .st.st-bad { background: var(--dk-you-tint); color: var(--dk-you-ink); }
+.ap-top .ap-x { flex-wrap: wrap; }
+.ap-main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) clamp(320px, 27%, 470px); gap: 12px; }
+.ap-main.nopage { grid-template-columns: clamp(260px, 26%, 380px) minmax(0, 1fr); }
+.ap-view { min-width: 0; min-height: 0; display: flex; flex-direction: column; padding-top: 8px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); overflow: hidden; }
+.ap-view .dk-cprod .u { padding-left: 14px; }
+.ap-wait { margin: auto; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 6px 10px; max-width: 46ch; padding: 22px 20px 26px; }
+.ap-wait b { font-size: 14px; font-weight: 600; }
+.ap-wait p { grid-column: 1 / -1; font-size: 13px; line-height: 21px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.ap-wait p.why { color: var(--dk-you-ink); }
+.ap-wait .r { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
+.ap-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.ap-sidetop { flex: none; display: flex; flex-direction: column; gap: 10px; max-height: 46%; overflow: auto; scrollbar-width: thin; }
+.ap-sidetop:empty { display: none; }
+.ap-card { min-width: 0; padding: 11px 14px 12px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); }
+.ap-card h2 { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 0 3px; font-size: 11.5px; line-height: 18px; font-weight: 500; color: var(--dk-faint); }
+.ap-card h2 time { font-weight: 400; white-space: nowrap; }
+.ap-card.word p { font-size: 13.5px; line-height: 21px; overflow-wrap: anywhere; }
+.ap-card.word.lv-warn, .ap-card.word.lv-alert { background: var(--dk-you-tint); border-color: transparent; }
+.ap-card.word.lv-warn p, .ap-card.word.lv-alert p { color: var(--dk-you-ink); }
+.ap-card.word.lv-alert p { font-weight: 600; }
+.ap-card.word.lv-ok { background: var(--dk-done-tint); border-color: transparent; }
+.ap-card.grow { flex: 1; min-height: 200px; display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+.ap-kv { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; margin: 0; font-size: 12.5px; line-height: 20px; }
+.ap-kv dt { color: var(--dk-faint); white-space: nowrap; }
+.ap-kv dd { margin: 0; min-width: 0; color: var(--dk-ink); overflow-wrap: anywhere; }
+.ap-kv dd a { text-decoration: underline; text-decoration-color: var(--dk-faint); text-underline-offset: 3px; }
+.ap-kv dd em { font-style: normal; font-size: 11.5px; color: var(--dk-you-ink); }
+
+/* (a deploy: its steps in their order, the one under way alive) */
+.ap-track { display: flex; flex-wrap: wrap; align-items: center; row-gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 12.5px; line-height: 20px; color: var(--dk-faint); }
+.ap-track li { display: inline-flex; align-items: center; gap: 8px; }
+.ap-track li + li::before { content: ''; width: 22px; height: 1.5px; margin: 0 10px; border-radius: 1px; background: var(--dk-track); }
+.ap-track li.done { color: var(--dk-done-ink); }
+.ap-track li.done + li::before { background: var(--dk-done); }
+.ap-track li.now { --c: var(--dk-go); color: var(--dk-go-ink); font-weight: 600; }
+.ap-dep { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12.5px; line-height: 20px; }
+.ap-dep b { font-weight: 600; }
+.ap-dep.bad b { color: var(--dk-you-ink); }
+.ap-dep time { color: var(--dk-faint); white-space: nowrap; }
+.ap-dep span { flex: 1 1 100%; min-width: 0; color: var(--dk-mut); overflow-wrap: anywhere; }
+
+.ap-tabs { flex: none; display: flex; flex-wrap: wrap; gap: 2px; padding: 2px; align-self: flex-start; border-radius: var(--dk-r-ctl); background: var(--dk-track); }
+.ap-tabs button { padding: 2px 11px; border: 0; border-radius: var(--dk-r-ctl); background: none; font: inherit; font-size: 12px; line-height: 20px; color: var(--dk-mut); white-space: nowrap; cursor: pointer; }
+.ap-tabs button.on { background: var(--dk-on); color: var(--dk-ink); box-shadow: var(--dk-on-shade); }
+.ap-tabs button i { margin-left: 4px; padding: 0 5px; border-radius: 999px; background: var(--dk-you-tint); color: var(--dk-you-ink); font-style: normal; font-size: 10.5px; font-weight: 600; }
+.ap-tabbody { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: auto; scrollbar-width: thin; }
+.ap-log { flex: 1; min-height: 0; margin: 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--dk-ink) 5%, transparent); color: var(--dk-ink); font-family: var(--font-mono); font-size: 11.5px; line-height: 17px; white-space: pre-wrap; overflow-wrap: anywhere; overflow: auto; scrollbar-width: thin; }
+.ap-log.none { color: var(--dk-faint); font-family: inherit; font-size: 12.5px; }
+.ap-ev { margin: 0; padding: 2px 6px; list-style: none; }
+.ap-ev li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0 9px; padding: 6px 0; font-size: 12.5px; line-height: 19px; }
+.ap-ev li + li { border-top: 1px solid var(--dk-hair); }
+.ap-ev li > i { align-self: start; margin-top: 7px; width: 6px; height: 6px; border-radius: 2px; background: var(--dk-idle); }
+.ap-ev li.lv-ok > i { background: var(--dk-done); }
+.ap-ev li.lv-warn > i, .ap-ev li.lv-alert > i { background: var(--dk-you); }
+.ap-ev li.lv-alert span { font-weight: 600; color: var(--dk-you-ink); }
+.ap-ev li span { min-width: 0; overflow-wrap: anywhere; }
+.ap-ev li time { grid-column: 2; font-size: 11.5px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.ap-tabbody .ap-form { padding: 6px 6px 8px; border: 0; border-radius: 0; background: none; box-shadow: none; animation: none; }
+
+/* (a narrow window: the page it serves first, what is known of it under it, and the whole scrolls) */
+@container ap (max-width: 940px) {
+  .ap-root.one { overflow: auto; }
+  .ap-main, .ap-main.nopage { flex: none; display: flex; flex-direction: column; }
+  .ap-view { height: min(68vh, 640px); flex: none; }
+  .ap-main.nopage .ap-view { height: auto; }
+  .ap-sidetop { max-height: none; overflow: visible; }
+  .ap-card.grow { flex: none; height: min(60vh, 460px); }
+}
+
+/* ---------- an app as a card on the desk ---------- */
+/* (the app's page fills its card, as a page in a card does) */
+.dk-pile.full > .dk-sc.own.k-app .dk-scb { display: flex; padding: 0; gap: 0; overflow: hidden; }
+.ap-cardin { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 2px 20px 18px; }
+.ap-cardin .ap-wait { margin: 0; padding: 4px 0 0; }
+
+@media (prefers-reduced-motion: reduce) { .ap-dot.busy, .ap-form { animation: none; } .ap-pull svg { transition: none; } }

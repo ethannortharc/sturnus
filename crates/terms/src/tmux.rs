@@ -43,8 +43,14 @@ fn default_sock() -> String {
 
 impl Tmux<'_> {
     /// `tm(sock, *args, timeout=5, env=None)`.
+    ///
+    /// With `-u` (fixed in 0.45.2; the Python had `tmux -S sock`): the deck runs as a background service, with no
+    /// locale, and tmux writes what it lists for a client that knows no UTF-8: a `_` for every tab and for every
+    /// letter beyond ASCII. The deck parts what it reads at the tabs, so it found no pane of any tmux session: a
+    /// session started in tmux was "in no Zellij or tmux pane", could not be woken, and had no terminal on the page.
+    /// `-u` tells tmux that what reads it takes UTF-8, whatever the locale.
     pub fn tm(&self, sock: &str, args: &[&str], timeout: u64, env: Option<&Env>) -> Ran {
-        let mut argv = sv(&["tmux", "-S", sock]);
+        let mut argv = sv(&["tmux", "-u", "-S", sock]);
         argv.extend(args.iter().map(|s| s.to_string()));
         self.0.run(&argv, timeout, env.filter(|e| !e.is_empty()))
     }

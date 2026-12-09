@@ -37,6 +37,14 @@ pub type AgentJob = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// Told of what happens, as the page's line of events shows it (`Deck.note`).
 pub type Note = Arc<dyn Fn(&str, bool) + Send + Sync>;
 
+/// What of the tables is a built-in plugin's: its id, its routes (the method, the path) and its actions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Beside {
+    pub id: String,
+    pub routes: Vec<(&'static str, &'static str)>,
+    pub actions: Vec<&'static str>,
+}
+
 struct Entry {
     id: u64,
     order: u32,
@@ -59,6 +67,8 @@ pub struct Web {
     agent_job: RwLock<AgentJob>,
     /// Told of what happens, as the page's line of events shows it (`Deck.note`).
     note: RwLock<Note>,
+    /// The routes and actions on the tables that are a built-in plugin's (`beside`).
+    besides: RwLock<Vec<Beside>>,
     next: AtomicU64,
 }
 
@@ -76,6 +86,7 @@ impl Web {
             actions: RwLock::default(),
             agent_job: RwLock::new(Arc::new(|_| false)),
             note: RwLock::new(Arc::new(|_, _| {})),
+            besides: RwLock::default(),
             next: AtomicU64::new(1),
         }
     }
@@ -143,6 +154,40 @@ impl Web {
             .collect();
         actions.sort();
         (routes, actions)
+    }
+
+    /// Noted: the built-in plugin ID is loaded, and these routes (each a path exactly) and actions on the tables are
+    /// its own. They are on none of the deck's lists (`api::GET`, `api::ACTIONS`), and `sturnus check` asks that
+    /// each is answered while the note stands.
+    pub fn beside(
+        &self,
+        id: &str,
+        routes: &[(&'static str, &'static str)],
+        actions: &[&'static str],
+    ) {
+        let mut besides = self.besides.write().unwrap_or_else(|e| e.into_inner());
+        besides.retain(|b| b.id != id);
+        besides.push(Beside {
+            id: id.to_string(),
+            routes: routes.to_vec(),
+            actions: actions.to_vec(),
+        });
+    }
+
+    /// The note of the built-in plugin ID taken away: it is unloaded.
+    pub fn beside_drop(&self, id: &str) {
+        self.besides
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|b| b.id != id);
+    }
+
+    /// The built-in plugins loaded now, with what of the tables is theirs.
+    pub fn besides(&self) -> Vec<Beside> {
+        self.besides
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Take a route or an action off the tables.

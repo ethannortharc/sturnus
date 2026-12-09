@@ -7,6 +7,7 @@ pub mod accounts;
 pub mod api;
 pub mod begin;
 pub mod bot;
+pub mod builtins;
 pub mod check;
 pub mod config;
 pub mod fetch;

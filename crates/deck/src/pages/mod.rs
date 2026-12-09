@@ -53,7 +53,7 @@ pub use probe::{WEB_SECONDS, web_ask, web_probe, web_probe_in};
 pub use serve::{RealServe, Serve, Served, cfg_or, relays_off, serve_https, serve_ways};
 pub use through::{
     Live, Slots, THROUGH_AT_ONCE, THROUGH_IDLE, THROUGH_TIMEOUT, THROUGH_WAIT, ThroughServer,
-    ThroughTo, someone_at, through_connect,
+    ThroughTo, bound_at, own_only, someone_at, through_connect,
 };
 
 /// (a dozen pages passed on at most)
@@ -117,6 +117,49 @@ impl Default for Times {
 
 type Throughs = Vec<(String, Passed)>;
 
+/// Why a page could not be given a port to be passed on by (`through_open_in`): each is said to the person as what
+/// it is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum NotOpen {
+    /// A dozen are passed on, and the one longest unused cannot make way: Tailscale stands in front of it and could
+    /// not be asked to step back.
+    Full,
+    /// Its port is another program's by now, and Tailscale could not be asked to step back from the old one.
+    Front,
+    /// None of the ports tried is free.
+    Port,
+    /// A port was given, and the deck could not listen on it.
+    Listen,
+}
+
+impl NotOpen {
+    /// (Chinese, English)
+    pub fn words(self) -> (String, String) {
+        match self {
+            NotOpen::Full => (
+                format!(
+                    "没有转成：已经转着 {RELAYS_MAX} 个页面，最久没用的那个现在停不掉（问不到 Tailscale）。先停掉一个用不着的，或者过一会儿再试"
+                ),
+                format!(
+                    "Not passed on: {RELAYS_MAX} pages are passed on already, and the one longest unused could not be stopped just now (Tailscale could not be asked). Stop one that is not needed, or try again in a moment"
+                ),
+            ),
+            NotOpen::Front => (
+                "没有转成：这个页面原来用的端口被别的程序占了，要换一个，而现在问不到 Tailscale，换不了。过一会儿再试".into(),
+                "Not passed on: the port this page was passed on by is another program's now; it needs another, and Tailscale could not be asked just now. Try again in a moment".into(),
+            ),
+            NotOpen::Port => (
+                "没有转成：给它试的端口都被别的程序占着。过一会儿再试".into(),
+                "Not passed on: every port tried for it is taken by another program. Try again in a moment".into(),
+            ),
+            NotOpen::Listen => (
+                "没有转成：Sturnus 在给它的端口上没能听起来。过一会儿再试".into(),
+                "Not passed on: Sturnus could not listen on the port it gave the page. Try again in a moment".into(),
+            ),
+        }
+    }
+}
+
 /// The part: the pages passed on (`throughs`, under `relay_lock`), and what it asks of the world.
 pub struct Pages {
     cfg: Arc<Config>,
@@ -128,6 +171,8 @@ pub struct Pages {
     dry: bool,
     times: Times,
     throughs: Mutex<Throughs>,
+    /// (the pages whose port was another program's at the last pass, with that port: `fronts_astray_off`)
+    astray: Mutex<HashSet<(String, u16)>>,
 }
 
 /// What a page passed on is, as it can be looked at from outside: its port, its front, the addresses it is listened
@@ -173,6 +218,7 @@ impl Pages {
             dry,
             times,
             throughs: Mutex::new(throughs),
+            astray: Mutex::new(HashSet::new()),
         }
     }
 
@@ -244,12 +290,64 @@ impl Pages {
 
     /// The pages passed on are listened for from the start, and on a tailnet address as soon as there is one
     /// (`through_loop`, every 30 seconds): one pass. The tailnet is asked again first, at most as often as it is
-    /// anywhere.
+    /// anywhere. And nothing of Tailscale's is left leading to a port that is another program's by now
+    /// (`fronts_astray_off`).
     pub fn through_loop_step(&self) {
         if self.tailnet_on() {
             let _ = self.tailnet.this();
         }
         self.through_keep();
+        self.fronts_astray_off();
+    }
+
+    /// What Tailscale stands on in front of a page leads to this machine's own address at the port the page is
+    /// passed on by. Where that port is another program's by now, it would lead the tailnet to that program, past
+    /// the deck's sign-in: it is taken away. The page stays kept on its port (it is moved only when it is asked
+    /// for, `through_open_in`) and gets a front again then, where it is asked for by https. Only a port seen to be
+    /// another's at two passes running counts: one the deck itself let go a moment ago (this part loaded anew: a
+    /// listener takes half a second to close) is not another program's. Tailscale is asked outside the pages'
+    /// lock, as it may take its time; at the first it cannot be asked for, the rest wait for the next pass. A deck
+    /// to try things on asks nothing of Tailscale.
+    pub fn fronts_astray_off(&self) {
+        if self.dry {
+            return;
+        }
+        let astray: Vec<(String, u16, u16)> = {
+            let g = self.lock();
+            g.iter()
+                .filter(|(_, t)| {
+                    t.front != 0
+                        && !t.servers.iter().any(|(ip, _)| ip == "127.0.0.1")
+                        && (bound_at("127.0.0.1", t.q) || someone_at("127.0.0.1", t.q))
+                })
+                .map(|(k, t)| (k.clone(), t.q, t.front))
+                .collect()
+        };
+        let twice: Vec<(String, u16, u16)> = {
+            let mut seen = self.astray.lock().unwrap_or_else(|e| e.into_inner());
+            let twice = astray
+                .iter()
+                .filter(|(k, q, _)| seen.contains(&(k.clone(), *q)))
+                .cloned()
+                .collect();
+            *seen = astray.iter().map(|(k, q, _)| (k.clone(), *q)).collect();
+            twice
+        };
+        for (key, q, front) in twice {
+            // (`front_off` looks first whether it still leads to that port: one that leads elsewhere by now is left)
+            if !self.served.front_off(q, front) {
+                break;
+            }
+            let mut g = self.lock();
+            // (the page as it was looked at: one moved or stopped meanwhile has had its own taken care of)
+            if let Some(i) = g
+                .iter()
+                .position(|(k, t)| *k == key && t.q == q && t.front == front)
+            {
+                g[i].1.front = 0;
+                let _ = self.write(&g);
+            }
+        }
     }
 
     /// Every listener closed (the part unloads): the pages stay kept, and are passed on again when it loads.
@@ -270,19 +368,33 @@ impl Pages {
         self.through_keep_in(&mut g);
     }
 
-    fn through_keep_in(&self, g: &mut Throughs) {
+    /// The addresses a page passed on is listened for on: this machine's own, and each of its tailnet ones.
+    fn listen_ips(&self) -> Vec<String> {
         let mut ips = vec!["127.0.0.1".to_string()];
         if self.tailnet_on() {
             ips.extend(self.tailnet.ips().into_iter().filter(|ip| ip.contains('.')));
         }
+        ips
+    }
+
+    /// `through_keep`, the pages under its hand. What it gives back: the pages whose port another program has on one
+    /// of the addresses (it is not taken from under it; such a page is passed on by another port when it is next
+    /// asked for: `through_open_in`).
+    fn through_keep_in(&self, g: &mut Throughs) -> Vec<String> {
+        let ips = self.listen_ips();
         let deck = self.deck_ports();
-        for (_, t) in g.iter_mut() {
+        let mut theirs: Vec<String> = Vec::new();
+        for (key, t) in g.iter_mut() {
             for ip in &ips {
                 if t.servers.iter().any(|(have, _)| have == ip) {
                     continue;
                 }
-                // (another program's by now: not taken from under it)
-                if someone_at(ip, t.q) {
+                // (another program's by now: not taken from under it. Looked at by binding first: a listener nobody
+                // answers on is seen at once so, and not waited for)
+                if bound_at(ip, t.q) || someone_at(ip, t.q) {
+                    if !theirs.contains(key) {
+                        theirs.push(key.clone());
+                    }
                     continue;
                 }
                 let to = ThroughTo {
@@ -298,11 +410,19 @@ impl Pages {
                     access: self.access.clone(),
                     resolve: self.near.resolve.clone(),
                 };
-                if let Ok(srv) = ThroughServer::bind(ip, t.q, Arc::new(to)) {
-                    t.servers.push((ip.clone(), srv));
+                match ThroughServer::bind(ip, t.q, Arc::new(to)) {
+                    Ok(srv) => t.servers.push((ip.clone(), srv)),
+                    // (taken between the look and the listening)
+                    Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                        if !theirs.contains(key) {
+                            theirs.push(key.clone());
+                        }
+                    }
+                    Err(_) => {}
                 }
             }
         }
+        theirs
     }
 
     /// The ports that are the deck's own, or in use for a page it passes on: none of them is taken for another.
@@ -335,11 +455,28 @@ impl Pages {
     /// (see way_to).
     pub fn through_open(&self, to: &To) -> Option<u16> {
         let mut g = self.lock();
-        self.through_open_in(&mut g, to)
+        self.through_open_in(&mut g, to).ok()
     }
 
-    fn through_open_in(&self, g: &mut Throughs, to: &To) -> Option<u16> {
+    fn through_open_in(&self, g: &mut Throughs, to: &To) -> Result<u16, NotOpen> {
         let key = way_key(to);
+        if g.iter().any(|(k, _)| *k == key) && self.through_keep_in(g).contains(&key) {
+            // (passed on before, and its port another program's by now: another port from here on, as if it were
+            // asked for the first time. What Tailscale stands on in front of the old port goes first, as when a
+            // page makes way; a deck to try things on asks nothing of Tailscale and only forgets it)
+            let front = g
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, t)| (t.q, t.front));
+            if let Some((q, front)) = front
+                && front != 0
+                && !self.dry
+                && !self.served.front_off(q, front)
+            {
+                return Err(NotOpen::Front);
+            }
+            self.through_close_in(g, &key);
+        }
         if !g.iter().any(|(k, _)| *k == key) {
             if g.len() >= RELAYS_MAX {
                 // (a dozen at most: the one longest unused makes way)
@@ -351,7 +488,7 @@ impl Pages {
                 }
                 let (old_key, q, front) = (g[old].0.clone(), g[old].1.q, g[old].1.front);
                 if front != 0 && (self.dry || !self.served.front_off(q, front)) {
-                    return None;
+                    return Err(NotOpen::Full);
                 }
                 self.through_close_in(g, &old_key);
             }
@@ -362,10 +499,16 @@ impl Pages {
                 .map(|k| k + p % 10000)
                 .collect();
             tries.extend((0..8).map(|i| 20000 + (p * 7 + i * 131) % 40000));
-            // (free on this machine's own address: the same number is then asked for on the others)
+            // (free on this machine's own address, and nobody's on its others: the same number is asked for there)
+            let others: Vec<String> = self.listen_ips().into_iter().skip(1).collect();
+            let free = |q: u16| {
+                through::port_free(q)
+                    && !others.iter().any(|ip| bound_at(ip, q) || someone_at(ip, q))
+            };
             let q = tries
                 .into_iter()
-                .find(|q| !taken.contains(q) && through::port_free(*q as u16))?;
+                .find(|q| !taken.contains(q) && free(*q as u16))
+                .ok_or(NotOpen::Port)?;
             let t = now();
             g.push((
                 key.clone(),
@@ -375,8 +518,10 @@ impl Pages {
             let _ = self.write(g);
         }
         self.through_keep_in(g);
-        let t = &g.iter().find(|(k, _)| *k == key)?.1;
-        (!t.servers.is_empty()).then_some(t.q)
+        match g.iter().find(|(k, _)| *k == key) {
+            Some((_, t)) if !t.servers.is_empty() => Ok(t.q),
+            _ => Err(NotOpen::Listen),
+        }
     }
 
     /// A page is passed on no longer: nothing listens for it from now on, whatever becomes of the note of it.
@@ -475,8 +620,10 @@ impl Pages {
             // (the page must come by https too: by tailscale serve, in front of the deck's own passing on, or straight to
             // the page as the person set it up themselves)
             let (ways, _) = serve_ways(self.served.serve_config(false).as_ref());
+            // (what Tailscale stands on leads to this machine's own address: it is the deck's way only while the
+            // deck is the one that listens there)
             if let Some((q, servers)) = &t
-                && !servers.is_empty()
+                && servers.iter().any(|ip| ip == "127.0.0.1")
                 && let Some(w) = ways.get(&i64::from(*q)).filter(|w| **w != 0)
             {
                 return there("https", *w, true);
@@ -618,16 +765,12 @@ impl api::Pages for Pages {
             }
             why
         };
-        let Some(q) = self.through_open_in(&mut g, &to) else {
-            let (zh, en) = (
-                format!(
-                    "没有转成：Sturnus 最多转 {RELAYS_MAX} 个页面，或者没有空着的端口。先停掉用不着的"
-                ),
-                format!(
-                    "Not passed on: Sturnus passes on {RELAYS_MAX} pages at most, or no port was free. Stop those not needed first"
-                ),
-            );
-            return Ok(undo(&mut g, Self::no(&zh, &en)));
+        let q = match self.through_open_in(&mut g, &to) {
+            Ok(q) => q,
+            Err(why) => {
+                let (zh, en) = why.words();
+                return Ok(undo(&mut g, Self::no(&zh, &en)));
+            }
         };
         if at.0 == "https" && !self.web_way_in(&g, url, origin).contains_key("through") {
             // (reached by https: the one port more needs https in front of it)
@@ -669,7 +812,11 @@ impl api::Pages for Pages {
                 ],
             ]
             .concat();
-            let r = self.served.serve.run(&argv, 30.0);
+            let r = {
+                // (not between another's look and its asking: `Served::changing`)
+                let _one = self.served.changing();
+                self.served.serve.run(&argv, 30.0)
+            };
             self.served.forget();
             if r.returncode != 0 {
                 let why = py::tail(py::strip(r.said()), 200).to_string();

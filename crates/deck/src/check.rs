@@ -21,9 +21,41 @@ use crate::web::Web;
 
 /// What the deck is short of, or holds beyond the lists: nothing, for a deck that is whole. A route is held to its
 /// method, its path, whether it is the path exactly, and its place in the chain (the Python's order of branches).
+///
+/// What a built-in plugin that is loaded answers is on no list of the deck's and is not held to one: it is held to
+/// what the plugin said of itself (`Web::beside`), each route and action of which must be answered.
 pub fn whole(web: &Web) -> Vec<String> {
     let (routes, actions) = web.answered();
+    let besides = web.besides();
     let mut out = vec![];
+    for b in &besides {
+        for (method, path) in &b.routes {
+            if !routes
+                .iter()
+                .any(|(m, p, exact, _)| m == method && p == path && *exact)
+            {
+                out.push(format!(
+                    "nothing answers {method} {path} (the built-in plugin `{}`)",
+                    b.id
+                ));
+            }
+        }
+        for name in &b.actions {
+            if !actions.iter().any(|a| a == name) {
+                out.push(format!(
+                    "nothing answers the action {name} (the built-in plugin `{}`)",
+                    b.id
+                ));
+            }
+        }
+    }
+    let plugin_route = |method: &str, path: &str, exact: bool| {
+        exact
+            && besides
+                .iter()
+                .any(|b| b.routes.iter().any(|(m, p)| *m == method && *p == path))
+    };
+    let plugin_action = |name: &str| besides.iter().any(|b| b.actions.contains(&name));
     for (method, places) in [("GET", api::GET), ("POST", api::POST)] {
         for p in places {
             let there = routes.iter().any(|(m, path, exact, order)| {
@@ -40,7 +72,7 @@ pub fn whole(web: &Web) -> Vec<String> {
             let listed = places
                 .iter()
                 .any(|p| p.path == path && p.exact == *exact && p.order == *order);
-            if *m == method && !listed {
+            if *m == method && !listed && !plugin_route(method, path, *exact) {
                 out.push(format!("{method} {path} is answered and is on no list"));
             }
         }
@@ -53,7 +85,7 @@ pub fn whole(web: &Web) -> Vec<String> {
         }
     }
     for a in &actions {
-        if !api::ACTIONS.iter().any(|(name, _, _)| name == a) {
+        if !api::ACTIONS.iter().any(|(name, _, _)| name == a) && !plugin_action(a) {
             out.push(format!("the action {a} is answered and is on no list"));
         }
     }

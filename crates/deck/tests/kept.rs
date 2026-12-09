@@ -1890,6 +1890,287 @@ fn repo(dir: &str) {
     }
 }
 
+/// New in 0.45.2: the words a team's workflow adds to its agents' command line (a model, the tools as settings) stand
+/// after the agent's own launch words and before the prompt, each an argument of its own.
+#[test]
+fn the_words_a_workflow_adds_stand_before_the_prompt() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    let m = made(&w, vec![], tmux_opens);
+    let more: Vec<String> = [
+        "--model",
+        "sonnet",
+        "--settings",
+        r#"{"permissions":{"deny":["WebSearch"]}}"#,
+    ]
+    .map(String::from)
+    .to_vec();
+    let b = obj(
+        json!({"kind": "claude", "cwd": app, "group": "tmux:work", "title": "p1", "prompt": "Do the piece.\n- a rule"}),
+    );
+    let (ok, r) = answer(m.keep.new_session_how(&b, &more));
+    assert!(ok, "{r}");
+    let ran = m.ran.lock().unwrap();
+    let line = ran
+        .iter()
+        .map(|argv| argv.join(" "))
+        .find(|l| l.contains("--model"))
+        .unwrap_or_else(|| panic!("{ran:?}"));
+    let at = |part: &str| line.find(part).unwrap_or_else(|| panic!("{part}: {line}"));
+    assert!(
+        at("claude") < at("--model") && at("--model") < at("sonnet"),
+        "{line}"
+    );
+    assert!(
+        at("sonnet") < at("--settings") && at("--settings") < at("WebSearch"),
+        "{line}"
+    );
+    assert!(at("WebSearch") < at("Do the piece."), "{line}");
+    // a terminal gets none of them: it is no agent
+    drop(ran);
+    m.ran.lock().unwrap().clear();
+    let b = obj(json!({"kind": "shell", "cwd": app, "group": "tmux:work"}));
+    let (ok, r) = answer(m.keep.new_session_how(&b, &more));
+    assert!(ok, "{r}");
+    assert!(
+        m.ran
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|argv| !argv.join(" ").contains("--model"))
+    );
+}
+
+/// What the last terminal asked for runs: the words after `--`.
+fn runs(m: &Made) -> Vec<String> {
+    let asked = opened(&m.ran);
+    asked[asked.iter().position(|x| x == "--").unwrap() + 1..].to_vec()
+}
+
+#[test]
+fn a_session_started_as_a_workflow_says_goes_on_as_it_was_started() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    let m = made(&w, vec![], tmux_opens);
+    let settings = r#"{"permissions":{"deny":["WebSearch"]}}"#;
+    let more: Vec<String> = [
+        "--model",
+        "sonnet",
+        "--permission-mode",
+        "dontAsk",
+        "--settings",
+        settings,
+    ]
+    .map(String::from)
+    .to_vec();
+    let b = obj(
+        json!({"kind": "claude", "cwd": app, "group": "tmux:work", "title": "p1", "prompt": "Do the piece."}),
+    );
+    let (ok, r) = answer(m.keep.new_session_how(&b, &more));
+    assert!(ok, "{r}");
+    let kid = r["kept"].as_str().unwrap().to_string();
+    assert_eq!(
+        runs(&m),
+        [
+            "claude",
+            "--model",
+            "sonnet",
+            "--permission-mode",
+            "dontAsk",
+            "--settings",
+            settings,
+            "Do the piece."
+        ]
+    );
+    assert_eq!(
+        kept::how_kept(&m.book, &kid, "claude").unwrap(),
+        Ok(more.clone())
+    );
+    // one started as any session is has nothing kept, and no table is made for it
+    let plain = stopped(&w, &m, &app, "conv-9", "Plain", "");
+    assert_eq!(
+        kept::how_kept(&m.book, &plain, "claude").unwrap(),
+        Ok(vec![])
+    );
+
+    // its terminal gone (the machine restarted, it was stopped, it is moved to another group): gone on with, it is
+    // the same agent with the same tools denied to it, not one started with the settings' words alone
+    m.rows.launched.lock().unwrap().clear();
+    m.keep.kept_refresh().unwrap();
+    let (ok, r) = answer(m.keep.launch(&kid, "go on", "tmux:work", "", false));
+    assert!(ok, "{r}");
+    assert_eq!(
+        runs(&m),
+        [
+            "claude",
+            "--model",
+            "sonnet",
+            "--permission-mode",
+            "dontAsk",
+            "--settings",
+            settings,
+            "go on"
+        ]
+    );
+    // on with a conversation: after what names the conversation, before what it is told
+    let conv = stopped(&w, &m, &app, "conv-1", "A piece", "fixer");
+    m.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO kept_how (kept, kind, more) VALUES (?, 'claude', ?)",
+                [conv.as_str(), json!(more).to_string().as_str()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    m.rows.launched.lock().unwrap().clear();
+    m.keep.kept_refresh().unwrap();
+    let (ok, r) = answer(m.keep.launch(&conv, "go on", "tmux:work", "", false));
+    assert!(ok, "{r}");
+    assert_eq!(
+        runs(&m),
+        [
+            "claude",
+            "--resume",
+            "conv-1",
+            "--name",
+            "fixer",
+            "--model",
+            "sonnet",
+            "--permission-mode",
+            "dontAsk",
+            "--settings",
+            settings,
+            "go on"
+        ]
+    );
+    // another agent takes it on: the words were Claude Code's, and are not its
+    m.rows.launched.lock().unwrap().clear();
+    let (ok, r) = answer(m.keep.launch(&conv, "read on", "tmux:work", "codex", false));
+    assert!(ok, "{r}");
+    assert_eq!(runs(&m), ["codex", "read on"]);
+
+    // what was kept cannot be read: it is not started without it, as if nothing had been kept
+    for bad in [
+        "not json".to_string(),
+        json!(["--model"]).to_string(),
+        json!(["--dangerously-skip-permissions", "x"]).to_string(),
+        json!(["--model", "--dangerously-skip-permissions"]).to_string(),
+    ] {
+        m.book
+            .tx(|c| {
+                c.execute(
+                    "UPDATE kept_how SET more = ? WHERE kept = ?",
+                    [bad.as_str(), kid.as_str()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        m.rows.launched.lock().unwrap().clear();
+        m.ran.lock().unwrap().clear();
+        let (ok, said) = line(m.keep.launch(&kid, "", "tmux:work", "", false));
+        assert!(!ok && said.contains("读不出来"), "{bad}: {said}");
+        assert!(
+            m.ran
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|a| !a.iter().any(|x| x == "new-session" || x == "new-window")),
+            "{bad}: a terminal was opened"
+        );
+    }
+}
+
+#[test]
+fn where_the_person_s_launch_words_and_a_workflow_s_say_the_same_thing_the_workflow_s_stand() {
+    let words = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<String>>();
+    // nothing added: the command as it is
+    let own = words(&[
+        "claude",
+        "--dangerously-skip-permissions",
+        "--model",
+        "opus",
+    ]);
+    assert_eq!(kept::with_more(own.clone(), &[]), Ok(own.clone()));
+    // a model of the workflow's: the person's is taken out, in either way of writing it; how it asks stays theirs
+    assert_eq!(
+        kept::with_more(own.clone(), &words(&["--model", "sonnet"])),
+        Ok(words(&[
+            "claude",
+            "--dangerously-skip-permissions",
+            "--model",
+            "sonnet"
+        ]))
+    );
+    assert_eq!(
+        kept::with_more(
+            words(&[
+                "claude",
+                "--model=opus",
+                "--effort",
+                "max",
+                "--resume",
+                "c1"
+            ]),
+            &words(&["--model", "sonnet", "--effort", "low"])
+        ),
+        Ok(words(&[
+            "claude", "--resume", "c1", "--model", "sonnet", "--effort", "low"
+        ]))
+    );
+    // how it asks: the workflow's way, and not asking at all is a way of asking
+    assert_eq!(
+        kept::with_more(
+            words(&[
+                "claude",
+                "--dangerously-skip-permissions",
+                "--permission-mode",
+                "auto",
+                "--verbose"
+            ]),
+            &words(&["--permission-mode", "acceptEdits"])
+        ),
+        Ok(words(&[
+            "claude",
+            "--verbose",
+            "--permission-mode",
+            "acceptEdits"
+        ]))
+    );
+    // (a word that only begins like an option is another word)
+    assert_eq!(
+        kept::with_more(
+            words(&["claude", "--model-fallback", "x"]),
+            &words(&["--model", "sonnet"])
+        ),
+        Ok(words(&[
+            "claude",
+            "--model-fallback",
+            "x",
+            "--model",
+            "sonnet"
+        ]))
+    );
+    // settings on both sides: neither is dropped in silence, the session is not started
+    let tools = words(&["--settings", r#"{"permissions":{"deny":["WebSearch"]}}"#]);
+    for theirs in [
+        words(&["claude", "--settings", "/home/me/s.json"]),
+        words(&["claude", "--settings=/home/me/s.json"]),
+    ] {
+        let no = kept::with_more(theirs, &tools).unwrap_err();
+        assert!(no.contains("--settings"), "{no}");
+    }
+    assert!(
+        kept::with_more(
+            words(&["claude", "--settings", "x.json"]),
+            &words(&["--model", "sonnet"])
+        )
+        .is_ok()
+    );
+}
+
 #[test]
 fn a_session_in_a_worktree_of_its_own_and_the_worktree_taken_back_when_nothing_opens() {
     let w = world();

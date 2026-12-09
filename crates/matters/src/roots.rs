@@ -130,7 +130,7 @@ impl Roots {
         unsafe {
             let fd = libc::open(
                 c.as_ptr(),
-                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_DIRECTORY,
+                libc::O_RDONLY | libc::O_NONBLOCK | libc::O_DIRECTORY | libc::O_CLOEXEC,
             );
             if fd < 0 {
                 return p.to_string();

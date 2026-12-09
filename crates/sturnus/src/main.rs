@@ -5,10 +5,75 @@ use std::rc::Rc;
 
 use serde_json::Value;
 use sturnus_deck::{
-    VERSION, access, accounts, begin, bot, check, files, kept, matters, mind, models, package,
-    pages, part, phone, plans, plugins, queue, sessions, spaces, summaries, tasks,
+    VERSION, access, accounts, begin, bot, builtins, check, files, kept, matters, mind, models,
+    package, pages, part, phone, plans, plugins, queue, sessions, spaces, summaries, tasks,
 };
 use sturnus_kernel::{Context, Fiber, Plugin};
+
+/// The built-in plugins of this program: what comes with it and stands beside the deck's parts.
+fn builtin_list() -> Vec<builtins::Builtin> {
+    vec![sturnus_apps::builtin()]
+}
+
+/// What the built-in plugins that are on have to say to a session as it begins, while a deck runs here.
+fn plugins_intro() -> String {
+    if sturnus_mail::deck().is_none() {
+        return String::new();
+    }
+    let config = sturnus_deck::config::Config::load();
+    builtin_list()
+        .iter()
+        .filter(|b| !b.blurb.is_empty() && builtins::is_on(&config, b.id))
+        .map(|b| format!(" {}", b.blurb))
+        .collect()
+}
+
+/// The commands the built-in plugins bring to `amail`, for `amail help`: those of the plugins the settings have on
+/// (whether a deck runs now or not: help says what there is to use).
+fn plugins_help() -> String {
+    let config = sturnus_deck::config::Config::load();
+    let lines: Vec<&str> = builtin_list()
+        .iter()
+        .filter(|b| !b.help.is_empty() && builtins::is_on(&config, b.id))
+        .map(|b| b.help)
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}",
+        lines.join("\n")
+    )
+}
+
+/// `amail …`: the mailbox's commands, those of the deck's own parts that are files a session may read and write
+/// (`amail workflow …`), and those the built-in plugins bring (`amail app …`).
+fn amail(args: Vec<String>) -> i32 {
+    sturnus_mail::set_more_intro(plugins_intro);
+    let (as_name, rest) = match args.as_slice() {
+        [flag, name, rest @ ..] if flag == "--as" => (Some(name.as_str()), rest),
+        rest => (None, rest),
+    };
+    if rest.first().map(String::as_str) == Some("app") {
+        return sturnus_apps::cli::program(as_name, &rest[1..]);
+    }
+    if rest.first().map(String::as_str) == Some("workflow") {
+        return matters::flows_cli::program(&rest[1..]);
+    }
+    let help = matches!(
+        rest.first().map(String::as_str),
+        None | Some("-h" | "--help" | "help")
+    );
+    let code = sturnus_mail::cli::program(args);
+    if help && code == 0 {
+        println!("{}", matters::flows_cli::HELP_MORE);
+        let more = plugins_help();
+        if !more.is_empty() {
+            println!("{more}");
+        }
+    }
+    code
+}
 
 fn main() {
     // (whoever started this program may have had the ends of its own programs ignored (SIGCHLD), and a program started
@@ -25,7 +90,7 @@ fn main() {
         .and_then(|n| n.to_str())
         .unwrap_or("sturnus");
     if name == "amail" {
-        std::process::exit(sturnus_mail::cli::program(args[1..].to_vec()));
+        std::process::exit(amail(args[1..].to_vec()));
     }
     let code = match args.get(1).map(String::as_str) {
         Some("serve") => {
@@ -55,7 +120,7 @@ fn main() {
                 }
             }
         }
-        Some("amail") => sturnus_mail::cli::program(args[2..].to_vec()),
+        Some("amail") => amail(args[2..].to_vec()),
         // (the tools of a job, to the agent that does it: started by that agent's command line, not by a person)
         Some("agent-mcp") => sturnus_agents::mcp_main(),
         // (installing, upgrading, taking out again; the service with them)
@@ -93,6 +158,9 @@ fn parts() -> Vec<Rc<dyn Plugin>> {
         mind::plugin(mind::Parts::real(terms)),
         plans::plugin(plans::Parts::real()),
         phone::plugin(phone::Parts::real()),
+        // (what comes with the program and stands beside the parts: each a crate of its own, on or off by the
+        // person's switch)
+        builtins::plugin(builtin_list()),
     ]
 }
 

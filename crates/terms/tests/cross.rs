@@ -229,7 +229,8 @@ fn call(t: &Terms, name: &str, a: &[Value]) -> Value {
             said(t.go_to(l.as_ref(), via(1)))
         }
         "jump" => said(t.jump(&loc(&a[0]), via(1))),
-        "term_argv" => json!(t.term_argv(&loc(&a[0]))),
+        // (the Rust's has `tmux -u`, fixed in 0.45.2: levelled, see `common::levelled`)
+        "term_argv" => json!(common::levelled(&t.term_argv(&loc(&a[0])))),
         "pane_screen" => {
             let (ok, text, w) = t.pane_screen(&loc(&a[0]));
             json!([ok, text, w])

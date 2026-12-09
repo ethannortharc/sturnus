@@ -240,7 +240,7 @@ Saying it at the line is enough: 「派 4 个 agent 把 app 的测试补齐」, 
 3. when a piece's session ends its turn, the commit it stands on is merged into the team's branch without a commit, your check is run on the merged tree, and that tree is committed only if the check passed and left it as it was. What does not (nothing committed, a conflict, a failing check) goes back to its session with the reason, twice at most;
 4. when every piece is in, one session tries the result against the goal; what it finds missing becomes one more round of pieces.
 
-Every agent of a team is a session like any other: you can read it, answer it and take it over. Nothing is ever written to your main branch: **Bring it into the main branch** is yours to press, and it only moves the branch the team began from forward, to the last commit the deck itself checked (if that branch moved meanwhile, or another is checked out, the merge is left to you). A team works only in worktrees it made itself; a folder that stands in its way is left alone. A team really starts that many agent sessions, on your allowance. The way a team works is a file (`teams/workflows/build.json`) and each step's instructions are a file (`teams/skills/*.md`); copies of your own under `~/.config/sturnus/teams/` come first.
+Every agent of a team is a session like any other: you can read it, answer it and take it over. Nothing is ever written to your main branch: **Bring it into the main branch** is yours to press, and it only moves the branch the team began from forward, to the last commit the deck itself checked (if that branch moved meanwhile, or another is checked out, the merge is left to you). A team works only in worktrees it made itself; a folder that stands in its way is left alone. A team really starts that many agent sessions, on your allowance. The way a team works is a **workflow**: one file that holds each step's instructions, the model and tools of each step's agent, rules every agent is told, and what it asks you for. You pick one in the team form (shipped: the standard one, and a lean one where Opus plans and accepts and Sonnet does the pieces); your own are in `~/.config/sturnus/teams/`, a project's in `.sturnus/teams/` of its repository, and `amail workflow` lists, copies and checks them. See [docs/workflows.md](docs/workflows.md).
 
 ### A project's package: what it is made of, and where it stands
 
@@ -351,6 +351,22 @@ Each machine runs its own Sturnus, which sees every session on that machine. A p
 - A phone's key reaches what a phone needs (the app's view, the screen, the conversation, the actions) but not the access settings.
 - `GET /api/app/state?after=<rev>&wait=25` answers as soon as anything it shows changes, or after 25 seconds unchanged: the live sessions with how each stands (a sub-agent names the session that started it), what waits on you with the answers a phone may give, the groups and recent folders for starting a new session; the sessions that last, running or stopped, with how each stands, and the workspaces you keep with their folders; what runs by the clock, the sessions a restart ended, the agents a new session can be; each workspace's dashboard overview and its projects, each project with its work items; the tasks, those put aside too; the channels with what is new in them; mail to you; push locks left behind. A session stirring alone is no news.
 - `GET /api/app/session?kept=<id>` is one session's page: what it is and the terminals it has run in, what it asked of you, its report and its timeline, the tasks it is on, the sub-agents it started, the messages to and from it. Its conversation is `GET /api/transcript?kept=<id>`, as the page reads it. (`?id=<row>` gives the same for a running row, for an app that knows only those.)
+
+## Apps: the small programs of this machine
+
+A monitor, a console, a small web tool: such a program is an afternoon's work for an agent now, and soon there is a handful of them, each on a port to remember and in a terminal to keep open. Hand one to Sturnus and it is a row under **Apps** in the top bar:
+
+```sh
+amail app add --name watch --run "python3 watch.py" --start    # from the program's folder
+amail app deploy watch                                         # build, test, then start anew
+```
+
+- Sturnus starts it with its port as `PORT`, keeps what it prints, starts it again when it ends, and starts it when Sturnus itself starts. Something that runs already (a system service, a device on your network) is kept as an address and looked at.
+- You open it on the desk, at the window's width, with its log, deploys and events beside it; from another device its page is passed on behind the sign-in, as any page of this machine is.
+- The program says how it is with `amail app tell --level ok|warn|alert "text"`. An alert is counted on the tab and wakes the session you named for it, which reads it and does the work.
+- Sessions and other programs read the apps with `amail app list | show | url | log`, or from `apps.json`.
+
+Apps are a built-in plugin: it comes with Sturnus and can be switched off under Settings → Add-ons. See [docs/apps.md](docs/apps.md); `examples/apps/watch` is a monitor in one file to start from.
 
 ## Add-ons
 

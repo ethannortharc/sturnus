@@ -256,6 +256,18 @@ impl Tailnet for TestTailnet {
     }
 }
 
+/// A command line as the Python built it, from the one the Rust builds: `tmux -u` (fixed in 0.45.2: a deck with no
+/// locale read `_` where tmux wrote a tab, and found no pane of any tmux session) is taken out before a call is
+/// recorded and answered, so that the plans written to the Python's command lines, and the comparison with the
+/// Python, go on as they were. The flag itself is tried on a real tmux in `crates/terms/tests/sessions.rs`.
+pub fn as_the_python_ran_it(argv: &[String]) -> Vec<String> {
+    let mut a = argv.to_vec();
+    if a.len() > 1 && a[0] == "tmux" && a[1] == "-u" {
+        a.remove(1);
+    }
+    a
+}
+
 /// What a program is answered: the panes of a tmux server the plan has (none: no server), what the plan says the
 /// program said, else a failure.
 pub fn answer(plan: &Value, argv: &[String]) -> Ran {
@@ -305,6 +317,7 @@ pub fn world(root: &Path, plan: &Value) -> (World, Recorded) {
     rec.table = table.clone();
     let (ran, p) = (rec.ran.clone(), plan.clone());
     let runner = move |argv: &[String], _timeout: u64, _env: Option<&Env>| {
+        let argv = &as_the_python_ran_it(argv)[..];
         lk(&ran).push(argv.to_vec());
         answer(&p, argv)
     };

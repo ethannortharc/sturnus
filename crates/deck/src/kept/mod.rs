@@ -27,7 +27,7 @@ use crate::util::transcript_of;
 pub use git::{
     Merged, changes, git_status, main_branch, repo_of, worktree_add, worktree_done, worktree_gone,
 };
-pub use launch::{Launched, agent_argv, launch_session};
+pub use launch::{Launched, agent_argv, how_kept, launch_session, with_more};
 pub use routes::{ACTS, Parts, plugin};
 pub use view::kept_words;
 
@@ -161,6 +161,10 @@ impl api::Kept for Keep {
 
     fn new_session(&self, b: &Obj) -> anyhow::Result<Done> {
         Keep::new_session(self, b)
+    }
+
+    fn new_session_how(&self, b: &Obj, more: &[String]) -> anyhow::Result<Done> {
+        Keep::new_session_how(self, b, more)
     }
 
     fn rest_pass(&self, now: Option<f64>) -> anyhow::Result<Vec<String>> {

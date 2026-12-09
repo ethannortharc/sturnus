@@ -12,7 +12,7 @@
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -212,37 +212,10 @@ impl Shelf {
     }
 }
 
-/// A listening socket as Python's `TCPServer` makes one: `SO_REUSEADDR`, bound, listening with that many waiting.
+/// A listening socket as Python's `TCPServer` makes one, and the deck's own: the pages' (`pages::through::listen`),
+/// so that it is not handed to the programs the deck starts.
 fn listen(addr: SocketAddr, backlog: i32) -> io::Result<TcpListener> {
-    // SAFETY: a socket made, set, bound and listened on here; the descriptor goes to the TcpListener (closed with it).
-    unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let listener = TcpListener::from_raw_fd(fd);
-        let one: libc::c_int = 1;
-        let size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        if libc::setsockopt(
-            fd,
-            libc::SOL_SOCKET,
-            libc::SO_REUSEADDR,
-            (&one as *const libc::c_int).cast(),
-            size,
-        ) != 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        let (sa, len) = crate::pages::through::sockaddr(addr);
-        if libc::bind(fd, (&sa as *const libc::sockaddr_storage).cast(), len) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        if libc::listen(fd, backlog) != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        listener.set_nonblocking(true)?;
-        Ok(listener)
-    }
+    crate::pages::through::listen(addr, backlog)
 }
 
 /// The server's loop on a thread of its own (`serve_forever`, half a second between looks at whether it is to stop),

@@ -1,0 +1,23 @@
+[package]
+name = "sturnus-apps"
+description = "Apps: small programs of this machine the deck runs and keeps running. A built-in plugin of Sturnus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+libc.workspace = true
+rusqlite.workspace = true
+unicode-normalization.workspace = true
+sturnus-base.workspace = true
+sturnus-deck.workspace = true
+sturnus-kernel.workspace = true
+sturnus-mail.workspace = true
+sturnus-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

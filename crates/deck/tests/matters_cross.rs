@@ -454,7 +454,18 @@ impl Side {
                     came: &came,
                     body: &Value::Null,
                 });
-                return json!([a.status, serde_json::from_slice::<Value>(&a.body).unwrap()]);
+                let mut body = serde_json::from_slice::<Value>(&a.body).unwrap();
+                // (new in 0.45.2, which the Python has not: a matter's workflows as the form shows them (`flows`),
+                // and with a team what it was given for its workflow's inputs and the workflow as it has it
+                // (`inputs`, `flow`). Tried in matters.rs; left out of what is compared here)
+                if text("path").starts_with("/api/team?")
+                    && let Some(o) = body.as_object_mut()
+                {
+                    for k in ["flows", "inputs", "flow"] {
+                        o.remove(k);
+                    }
+                }
+                return json!([a.status, body]);
             }
             "record" => {
                 let mut r = Obj::new();

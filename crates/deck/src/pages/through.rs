@@ -241,8 +241,47 @@ impl Drop for ThroughServer {
     }
 }
 
-/// A listening socket as Python's `TCPServer` makes one: `SO_REUSEADDR`, bound, listening with that many waiting.
-fn listen(addr: SocketAddr, backlog: i32) -> io::Result<TcpListener> {
+/// A descriptor the deck made by the system's own call stays the deck's: it is not handed to the programs the deck
+/// starts. (Python's sockets are so by themselves, and the standard library's; one made by `socket()` is not. A
+/// terminal's server, an app or an agent lives on after the deck: a listening socket left with one of them keeps
+/// its port taken with nobody answering on it, and the next deck cannot listen there. Seen on a real machine: a
+/// tmux server held every port a deck passed pages on by.)
+pub fn own_only(fd: libc::c_int) -> io::Result<()> {
+    // SAFETY: fcntl on a descriptor of this process, reading and setting its flags.
+    unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFD);
+        if flags < 0 || libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) < 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
+/// A TCP socket that is the deck's own from the start (`own_only`). Where the system makes it so in the one call
+/// (Linux), it does: no program another thread starts at that very moment gets it. Elsewhere it is marked right
+/// after it is made.
+fn socket_own(fam: libc::c_int) -> io::Result<libc::c_int> {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    let kind = libc::SOCK_STREAM | libc::SOCK_CLOEXEC;
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let kind = libc::SOCK_STREAM;
+    // SAFETY: a socket made here; where it cannot be marked it is closed, else it is the caller's to close.
+    unsafe {
+        let fd = libc::socket(fam, kind, 0);
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        if let Err(e) = own_only(fd) {
+            libc::close(fd);
+            return Err(e);
+        }
+        Ok(fd)
+    }
+}
+
+/// A listening socket as Python's `TCPServer` makes one: `SO_REUSEADDR`, bound, listening with that many waiting,
+/// and the deck's own (`socket_own`).
+pub(crate) fn listen(addr: SocketAddr, backlog: i32) -> io::Result<TcpListener> {
     let fam = if addr.is_ipv6() {
         libc::AF_INET6
     } else {
@@ -250,10 +289,7 @@ fn listen(addr: SocketAddr, backlog: i32) -> io::Result<TcpListener> {
     };
     // SAFETY: a socket made, set, bound and listened on here; the descriptor goes to the TcpListener, or is closed.
     unsafe {
-        let fd = libc::socket(fam, libc::SOCK_STREAM, 0);
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
+        let fd = socket_own(fam)?;
         let listener = TcpListener::from_raw_fd(fd);
         let one: libc::c_int = 1;
         let size = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
@@ -323,14 +359,48 @@ pub fn sockaddr(addr: SocketAddr) -> (libc::sockaddr_storage, libc::socklen_t) {
 pub fn port_free(port: u16) -> bool {
     // SAFETY: a socket made, bound and closed here.
     unsafe {
-        let fd = libc::socket(libc::AF_INET, libc::SOCK_STREAM, 0);
-        if fd < 0 {
+        let Ok(fd) = socket_own(libc::AF_INET) else {
             return false;
-        }
+        };
         let (sa, len) = sockaddr(SocketAddr::from(([127, 0, 0, 1], port)));
         let ok = libc::bind(fd, (&sa as *const libc::sockaddr_storage).cast(), len) == 0;
         libc::close(fd);
         ok
+    }
+}
+
+/// Whether a socket listens at IP:PORT already, as far as binding there tells: bound as the deck's own listeners
+/// bind (an address something waits out its end on is not counted), not listened on, and let go. No connection is
+/// made, so a listener nobody answers on (one left with a program an earlier deck started) is found at once, where
+/// `someone_at` would wait out its time. A listener on every address of the machine is not always found so: that
+/// is `someone_at`'s to see.
+pub fn bound_at(ip: &str, port: u16) -> bool {
+    let Ok(ip) = ip.parse::<IpAddr>() else {
+        return false;
+    };
+    let fam = if ip.is_ipv6() {
+        libc::AF_INET6
+    } else {
+        libc::AF_INET
+    };
+    // SAFETY: a socket made, set, bound and closed here.
+    unsafe {
+        let Ok(fd) = socket_own(fam) else {
+            return false;
+        };
+        let one: libc::c_int = 1;
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            libc::SO_REUSEADDR,
+            (&one as *const libc::c_int).cast(),
+            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+        );
+        let (sa, len) = sockaddr(SocketAddr::new(ip, port));
+        let taken = libc::bind(fd, (&sa as *const libc::sockaddr_storage).cast(), len) != 0
+            && io::Error::last_os_error().kind() == io::ErrorKind::AddrInUse;
+        libc::close(fd);
+        taken
     }
 }
 

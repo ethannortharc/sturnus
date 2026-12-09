@@ -629,7 +629,26 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-tform textarea, .dk-tform input, .dk-tform select { min-width: 0; padding: 8px 10px; border-radius: var(--dk-r-ctl); border: var(--dk-card-line); background: var(--dk-panel); color: var(--dk-ink); font: inherit; font-size: 13px; line-height: 19px; }
 .dk-tform textarea { resize: vertical; min-height: 84px; border-radius: min(var(--dk-r-ctl), 12px); }  /* (a pill's ends cut the corners off lines of text) */
 .dk-tform input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
+.dk-tform input.plain { font-family: inherit; font-size: 13px; }
 .dk-tform .dk-more { align-items: flex-start; }
+/* (the workflow picked: one line of what it is and what it settles; its rules and tools pulled open under it) */
+.dk-tflow { margin: -6px 0 0; font-size: 12px; color: var(--dk-mut); min-width: 0; }
+.dk-tflow summary, .dk-tflow .line { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
+.dk-tflow summary { cursor: pointer; list-style: none; }
+.dk-tflow summary::-webkit-details-marker { display: none; }
+.dk-tflow summary::after { content: '›'; color: var(--dk-mut); transition: transform .15s; }
+.dk-tflow[open] summary::after { transform: rotate(90deg); }
+.dk-tflow .about { color: var(--dk-ink); min-width: 0; overflow-wrap: anywhere; }
+.dk-tflow .sets { min-width: 0; overflow-wrap: anywhere; }
+.dk-tflow .more { margin: 8px 0 0; padding: 10px 12px; border-radius: min(var(--dk-r-ctl), 12px); background: var(--dk-panel); border: var(--dk-card-line); }
+.dk-tflow .more h4 { margin: 0 0 4px; font-size: 12px; font-weight: 600; color: var(--dk-ink); }
+.dk-tflow .more h4:not(:first-child) { margin-top: 10px; }
+.dk-tflow .more ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; color: var(--dk-ink); }
+.dk-tflow .more li { min-width: 0; overflow-wrap: anywhere; }
+.dk-tflow .more li b { font-weight: 600; margin-right: 8px; }
+.dk-tflow .more li span { margin-right: 10px; }
+.dk-tflow .more code { font-size: 11px; overflow-wrap: anywhere; }
+.dk-tflowbad { margin: -4px 0 0; font-size: 12px; color: var(--dk-mut); overflow-wrap: anywhere; }
 .dk-tform .dk-more .hint { flex: 1; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .dk-team .dk-sub code { overflow-wrap: anywhere; }
 .dk-team .dk-acts { margin: 12px 0; }

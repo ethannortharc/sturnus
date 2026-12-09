@@ -985,11 +985,28 @@ fn test_a_page_is_passed_on_by_the_deck_itself_and_tailscale_is_asked_only_for_h
     .iter()
     .map(|u| relay(&d, u, true, &name).1["through"].clone())
     .collect();
+    // (the number in front, as it is looked for: the page's own from 1024 on where Tailscale has it free, then
+    // 50000, 40000 and 30000 with the page's last four digits, and never the port the page is passed on by. Which
+    // port that is, is the machine's of the moment (`tries`): another program may have the first of them)
+    let front_of = |key: &str, p: i64, used: &[i64]| -> i64 {
+        let q = i64::from(q_of(&d, key));
+        let mut all: Vec<i64> = if p >= 1024 { vec![p] } else { vec![] };
+        all.extend([50000, 40000, 30000].iter().map(|k| k + p % 10000));
+        all.into_iter()
+            .find(|c| *c != q && !used.contains(c))
+            .unwrap()
+    };
     assert_eq!(
         got,
         vec![
-            json!(format!("https://{HOST}:52090/")),
-            json!(format!("https://{HOST}:50080/")),
+            json!(format!(
+                "https://{HOST}:{}/",
+                front_of("http://localhost:22090", 22090, &[22090])
+            )),
+            json!(format!(
+                "https://{HOST}:{}/",
+                front_of("http://127.0.0.1:80", 80, &[])
+            )),
             json!(format!("https://{HOST}:8443/admin"))
         ]
     );
@@ -2619,5 +2636,407 @@ fn json_is_asked_of_an_address_and_a_failure_says_its_code_and_words() {
             .last()
             .unwrap()
             .starts_with("DELETE /missing ")
+    );
+}
+
+// ---------- since 0.45.1: what the deck listens on is its own, and a port lost to another program ----------
+
+/// The port a descriptor of this process is bound to, when it is a socket of the internet.
+fn port_of(fd: i32) -> Option<u16> {
+    // SAFETY: getsockname writes into the storage given, which is as long as it is told; the storage is read as the
+    // kind of address its family says it is.
+    unsafe {
+        let mut ss: libc::sockaddr_storage = std::mem::zeroed();
+        let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        if libc::getsockname(
+            fd,
+            (&mut ss as *mut libc::sockaddr_storage).cast(),
+            &mut len,
+        ) != 0
+        {
+            return None;
+        }
+        match i32::from(ss.ss_family) {
+            libc::AF_INET => {
+                let sin: libc::sockaddr_in =
+                    std::ptr::read((&ss as *const libc::sockaddr_storage).cast());
+                Some(u16::from_be(sin.sin_port))
+            }
+            libc::AF_INET6 => {
+                let sin6: libc::sockaddr_in6 =
+                    std::ptr::read((&ss as *const libc::sockaddr_storage).cast());
+                Some(u16::from_be(sin6.sin6_port))
+            }
+            _ => None,
+        }
+    }
+}
+
+fn until(secs: f64, mut what: impl FnMut() -> bool) -> bool {
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    loop {
+        if what() {
+            return true;
+        }
+        if Instant::now() >= end {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// (Seen on a real machine, 2026-12-08: a tmux server the deck started held every port the deck passed pages on by,
+/// on after the deck was started again; the new deck found the ports taken and passed none of those pages on.)
+#[test]
+fn what_the_deck_listens_on_is_not_handed_to_a_program_it_starts() {
+    let t = Relay::new();
+    let d = t.deck(json!({}), false);
+    *t.net.ips.lock().unwrap() = vec!["127.0.0.1".into()];
+    assert!(relay(&d, "http://127.0.0.1:8790/", true, "http://box:7788").0);
+    let q = q_of(&d, "http://127.0.0.1:8790");
+    // (the listener is marked as this process's own)
+    let mine: Vec<(i32, bool)> = (3..4096)
+        .filter(|fd| port_of(*fd) == Some(q))
+        // SAFETY: the flags of a descriptor of this process are read.
+        .map(|fd| {
+            (
+                fd,
+                unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC != 0,
+            )
+        })
+        .collect();
+    assert!(
+        !mine.is_empty() && mine.iter().all(|(_, own)| *own),
+        "{mine:?}"
+    );
+    // (and as it goes on a machine: a program started while the page is passed on lives on after the deck has
+    // stopped listening, and the port is nobody's)
+    let mut kid = std::process::Command::new("sleep")
+        .arg("30")
+        .spawn()
+        .unwrap();
+    assert!(pages::bound_at("127.0.0.1", q));
+    d.close_all();
+    let free = until(5.0, || !pages::bound_at("127.0.0.1", q));
+    let _ = (kid.kill(), kid.wait());
+    assert!(
+        free,
+        "the port {q} stayed taken by a program started beside the deck"
+    );
+}
+
+#[test]
+fn a_page_kept_on_a_port_that_is_another_program_s_by_now_is_passed_on_by_another_port_when_it_is_asked_for()
+ {
+    let t = Relay::new();
+    let (bx, name, key) = (
+        "http://box:7788",
+        format!("https://{HOST}:7443"),
+        "http://127.0.0.1:8790",
+    );
+    *t.net.ips.lock().unwrap() = vec!["127.0.0.1".into()];
+    // (another program listens where the deck passed the page on before; nobody answers on it, as with a listener
+    // left behind: more have knocked than it lets wait)
+    let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+    let theirs_q = theirs.local_addr().unwrap().port();
+    let _knocked: Vec<_> = (0..8)
+        .map(|_| {
+            TcpStream::connect_timeout(&theirs.local_addr().unwrap(), Duration::from_millis(200))
+        })
+        .collect();
+    let keep = |front: u16| {
+        std::fs::write(
+            t.relays(),
+            json!({key: {"q": theirs_q, "front": front, "made": 1}}).to_string(),
+        )
+        .unwrap();
+    };
+    // by http: found at once (nothing is waited out on a listener that does not answer), and moved when asked for
+    keep(0);
+    let d = t.deck(json!({}), false);
+    let began = Instant::now();
+    d.through_keep();
+    assert!(
+        began.elapsed() < Duration::from_millis(250),
+        "{:?}",
+        began.elapsed()
+    );
+    assert_eq!(
+        (
+            seen(&d, key).unwrap().servers,
+            way(&d, "http://127.0.0.1:8790/", bx)
+        ),
+        (Vec::<String>::new(), json!({"relay": "can"}))
+    );
+    let (ok, said) = relay(&d, "http://127.0.0.1:8790/", true, bx);
+    let q = q_of(&d, key);
+    assert_eq!(
+        (
+            ok,
+            said,
+            q != theirs_q,
+            seen(&d, key).unwrap().servers,
+            kept(&t.relays())[key].q
+        ),
+        (
+            true,
+            json!({"msg": "", "through": format!("http://box:{q}/"), "mine": true}),
+            true,
+            vec!["127.0.0.1".to_string()],
+            q
+        )
+    );
+    assert!(tries(8790).contains(&i64::from(q)));
+    d.close_all();
+    // by https, with Tailscale in front of the old port: that goes, and the new port gets its own
+    keep(8790);
+    {
+        let mut cfg = t.asked.cfg.lock().unwrap();
+        cfg["TCP"]["8790"] = json!({"HTTPS": true});
+        cfg["Web"][format!("{HOST}:8790")] =
+            json!({"Handlers": {"/": {"Proxy": format!("http://127.0.0.1:{theirs_q}")}}});
+    }
+    let d = t.deck(json!({}), false);
+    // (Tailscale cannot be asked: nothing is moved, and it is said as what it is)
+    t.asked.dumb.store(true, Ordering::SeqCst);
+    let (ok, said) = relay(&d, "http://127.0.0.1:8790/", true, &name);
+    assert_eq!(
+        (
+            ok,
+            said.as_str().unwrap().contains("Tailscale"),
+            q_of(&d, key),
+            kept(&t.relays())[key].front,
+            t.asked.asked()
+        ),
+        (false, true, theirs_q, 8790, vec![])
+    );
+    t.asked.dumb.store(false, Ordering::SeqCst);
+    let (ok, said) = relay(&d, "http://127.0.0.1:8790/", true, &name);
+    let q = q_of(&d, key);
+    assert_eq!(
+        (
+            ok,
+            said,
+            q != theirs_q,
+            kept(&t.relays())[key].front,
+            t.asked.asked()
+        ),
+        (
+            true,
+            json!({"msg": "", "through": format!("https://{HOST}:8790/"), "mine": true}),
+            true,
+            8790,
+            vec![
+                vec!["--https=8790".to_string(), "off".into()],
+                vec![
+                    "--bg".to_string(),
+                    "--https=8790".into(),
+                    format!("http://127.0.0.1:{q}")
+                ]
+            ]
+        )
+    );
+    // (the other program's port was never the deck's to take: it listens there still)
+    assert!(pages::bound_at("127.0.0.1", theirs_q));
+    drop(theirs);
+    d.close_all();
+}
+
+/// What Tailscale stands on in front of a page leads to this machine's own address at the page's port: once that
+/// port is another program's, it would lead the tailnet to that program, past the deck's sign-in.
+#[test]
+fn what_tailscale_stands_on_in_front_of_a_port_that_is_another_program_s_by_now_is_taken_away() {
+    let t = Relay::new();
+    let (name, key, own) = (
+        format!("https://{HOST}:7443"),
+        "http://127.0.0.1:8790",
+        "http://127.0.0.1:8791",
+    );
+    *t.net.ips.lock().unwrap() = vec!["127.0.0.1".into()];
+    // (two pages kept, each with Tailscale in front: the port of the one is another program's by now, the port of
+    // the other is free, and the deck's again as soon as it looks)
+    let theirs = TcpListener::bind("127.0.0.1:0").unwrap();
+    let theirs_q = theirs.local_addr().unwrap().port();
+    let own_q = {
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let keep = |front: u16| {
+        std::fs::write(
+            t.relays(),
+            json!({key: {"q": theirs_q, "front": front, "made": 1},
+                   own: {"q": own_q, "front": 8791, "made": 2}})
+            .to_string(),
+        )
+        .unwrap();
+    };
+    let stands = |front: u16, q: u16| {
+        let mut cfg = t.asked.cfg.lock().unwrap();
+        cfg["TCP"][front.to_string()] = json!({"HTTPS": true});
+        cfg["Web"][format!("{HOST}:{front}")] =
+            json!({"Handlers": {"/": {"Proxy": format!("http://127.0.0.1:{q}")}}});
+    };
+    // (asked by itself: what is asked of Tailscale's stand-in meanwhile needs its settings too)
+    let stood = |front: u16| {
+        let cfg = t.asked.cfg.lock().unwrap();
+        cfg["TCP"].get(front.to_string()).is_some()
+    };
+    let fronts = |t: &Relay| {
+        let k = kept(&t.relays());
+        (k[key].q, k[key].front, k[own].q, k[own].front)
+    };
+    keep(8790);
+    stands(8790, theirs_q);
+    stands(8791, own_q);
+    // a deck to try things on asks nothing of Tailscale
+    let d = t.deck(json!({}), true);
+    d.through_loop_step();
+    d.through_loop_step();
+    assert_eq!(
+        (fronts(&t), t.asked.asked()),
+        ((theirs_q, 8790, own_q, 8791), vec![])
+    );
+    d.close_all();
+    // (a listener takes half a second to close: the port is free for the next deck after that)
+    let let_go = |q: u16| until(3.0, || !pages::bound_at("127.0.0.1", q));
+    assert!(let_go(own_q));
+    // Tailscale cannot be asked: nothing is forgotten, and it is tried again at the next pass
+    let d = t.deck(json!({}), false);
+    t.asked.dumb.store(true, Ordering::SeqCst);
+    d.through_loop_step();
+    d.through_loop_step();
+    assert_eq!(
+        (fronts(&t), t.asked.asked(), seen(&d, own).unwrap().servers),
+        (
+            (theirs_q, 8790, own_q, 8791),
+            vec![],
+            vec!["127.0.0.1".to_string()]
+        )
+    );
+    // it can: the one that leads to the other program goes, and only that one; the page stays kept where it was,
+    // and the browser is not sent by a way that is not the deck's
+    t.asked.dumb.store(false, Ordering::SeqCst);
+    d.through_loop_step();
+    let off = vec![vec!["--https=8790".to_string(), "off".into()]];
+    assert_eq!(
+        (
+            fronts(&t),
+            t.asked.asked(),
+            stood(8790),
+            seen(&d, key).unwrap().servers,
+            way(&d, "http://127.0.0.1:8790/", &name),
+            way(&d, "http://127.0.0.1:8791/", &name)
+        ),
+        (
+            (theirs_q, 0, own_q, 8791),
+            off.clone(),
+            false,
+            Vec::<String>::new(),
+            json!({"relay": "can"}),
+            json!({"through": format!("https://{HOST}:8791/"), "mine": true})
+        )
+    );
+    // (and nothing is asked a second time)
+    d.through_loop_step();
+    assert_eq!(t.asked.asked(), off);
+    // asked for again by https, the page is passed on by another port, with Tailscale in front of that one
+    let (ok, said) = relay(&d, "http://127.0.0.1:8790/", true, &name);
+    let q = q_of(&d, key);
+    assert_eq!(
+        (ok, said, q != theirs_q, fronts(&t), t.asked.asked().len()),
+        (
+            true,
+            json!({"msg": "", "through": format!("https://{HOST}:8790/"), "mine": true}),
+            true,
+            (q, 8790, own_q, 8791),
+            2
+        )
+    );
+    assert_eq!(
+        t.asked.asked()[1],
+        vec![
+            "--bg".to_string(),
+            "--https=8790".into(),
+            format!("http://127.0.0.1:{q}")
+        ]
+    );
+    d.close_all();
+    // one that leads elsewhere by now is the person's own: it is left, and only forgotten as the deck's. And a port
+    // is another program's only when it was seen so at two passes running
+    assert!(let_go(own_q));
+    keep(8790);
+    stands(8790, 3000);
+    *t.asked.asked.lock().unwrap() = Vec::new();
+    let d = t.deck(json!({}), false);
+    d.through_loop_step();
+    assert_eq!(fronts(&t), (theirs_q, 8790, own_q, 8791));
+    d.through_loop_step();
+    assert_eq!(
+        (fronts(&t), t.asked.asked(), stood(8790)),
+        ((theirs_q, 0, own_q, 8791), vec![], true)
+    );
+    d.close_all();
+    // (on Linux, where the machine has more addresses of its own: the deck listens for the page on a second one
+    // while its own address is the other program's. What Tailscale stands on leads to that program all the same:
+    // it is no way the deck gives out, and it goes)
+    if can_bind("127.0.0.2") {
+        *t.net.ips.lock().unwrap() = vec!["127.0.0.2".into()];
+        keep(8790);
+        stands(8790, theirs_q);
+        assert!(let_go(own_q));
+        let d = t.deck(json!({}), false);
+        d.through_loop_step();
+        assert_eq!(
+            (
+                seen(&d, key).unwrap().servers,
+                way(&d, "http://127.0.0.1:8790/", &name),
+                fronts(&t)
+            ),
+            (
+                vec!["127.0.0.2".to_string()],
+                json!({"relay": "can"}),
+                (theirs_q, 8790, own_q, 8791)
+            )
+        );
+        d.through_loop_step();
+        assert_eq!(
+            (fronts(&t), t.asked.asked()),
+            ((theirs_q, 0, own_q, 8791), off)
+        );
+        d.close_all();
+    }
+    // (the other program's port was never the deck's to take)
+    assert!(pages::bound_at("127.0.0.1", theirs_q));
+    drop(theirs);
+}
+
+#[test]
+fn why_a_page_is_not_passed_on_is_said_as_what_it_is() {
+    let all = [
+        pages::NotOpen::Full,
+        pages::NotOpen::Front,
+        pages::NotOpen::Port,
+        pages::NotOpen::Listen,
+    ];
+    let words: Vec<(String, String)> = all.iter().map(|w| w.words()).collect();
+    for (i, (zh, en)) in words.iter().enumerate() {
+        assert!(
+            zh.starts_with("没有转成：") && en.starts_with("Not passed on: "),
+            "{zh} / {en}"
+        );
+        assert!(
+            words
+                .iter()
+                .enumerate()
+                .all(|(j, w)| i == j || (w.0 != *zh && w.1 != *en))
+        );
+    }
+    // (only the first is about how many there are)
+    assert_eq!(
+        words
+            .iter()
+            .map(|(zh, _)| zh.contains(&pages::RELAYS_MAX.to_string()))
+            .collect::<Vec<_>>(),
+        vec![true, false, false, false]
     );
 }

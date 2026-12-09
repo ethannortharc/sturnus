@@ -19,13 +19,25 @@ impl Desk {
         prompt: &str,
         title: &str,
     ) -> anyhow::Result<Option<String>> {
+        self.team_start_how(kind, cwd, prompt, title, &Obj::new())
+    }
+
+    /// `team_start`, as the job's workflow says the agent of this step is started (`sturnus_teams::flows::how`).
+    pub fn team_start_how(
+        &self,
+        kind: &str,
+        cwd: &str,
+        prompt: &str,
+        title: &str,
+        how: &Obj,
+    ) -> anyhow::Result<Option<String>> {
         let b = dict(&[
             ("kind", json!(kind)),
             ("cwd", json!(cwd)),
             ("prompt", json!(prompt)),
             ("title", json!(title)),
         ]);
-        let (ok, r) = self.kept.new_session(&b)?;
+        let (ok, r) = self.kept.new_session_how(&b, &how_words(kind, how))?;
         let kid = match (ok, &r) {
             (true, crate::web::Reply::Data(r)) => py::at(r, "kept").clone(),
             _ => Value::Null,
@@ -98,8 +110,19 @@ impl Desk {
         Ok(())
     }
 
+    /// The workflows a team on the matter ROW can be given (`flows::card`), the project's own among them.
+    pub fn team_workflows(&self, row: &Value) -> Vec<Value> {
+        let repo = if py::get(row, "kind") == "repo" {
+            py::text(py::get(row, "key"))
+        } else {
+            String::new()
+        };
+        self.teams.workflows_at(&repo)
+    }
+
     /// What the person does with a team: put one on a matter (a goal, a head count, an agent, the check every merge
-    /// must pass), stop it, bring its branch into the main branch, tidy it away.
+    /// must pass, the workflow it follows and what that asks for), stop it, bring its branch into the main branch,
+    /// tidy it away.
     pub fn team_act(&self, b: &Obj) -> anyhow::Result<Done> {
         let (what, t) = (py::at(b, "do"), &self.teams);
         if what == "team" {
@@ -122,14 +145,26 @@ impl Desk {
             };
             // (Claude Code for now: the one agent of which the deck knows for certain both when a turn of its own has
             // ended and which window is its own to end; a Codex thread is matched to a window by folder and time)
-            let (jid, why) = t.new(
+            // (the workflow by its name, "build" when none is named; what it asks for, as text by name. The layer
+            // its file is in and the sum of what was shown, when the asker says them: the form does, which shows
+            // both. With no layer said, a project's own file is not looked at: it is used when it is picked as the
+            // project's, never because it has the name of another.)
+            let workflow = Some(word(b, "workflow"))
+                .filter(|w| !w.is_empty())
+                .unwrap_or_else(|| "build".into());
+            let (from, sum) = (word(b, "from"), word(b, "sum"));
+            let inputs = py::at(b, "inputs").as_object().cloned().unwrap_or_default();
+            let (jid, why) = t.make(
                 &py::text(py::get(row, "key")),
                 py::at(b, "goal"),
                 py::at(b, "n"),
                 "claude",
                 py::at(b, "check"),
                 &py::text(py::get(row, "id")),
-                "build",
+                &workflow,
+                &from,
+                &sum,
+                &inputs,
                 Some(self.now()),
             )?;
             let Some(jid) = jid.filter(|j| !j.is_empty()) else {
@@ -192,8 +227,60 @@ impl Desk {
                         )
                         .to_string(),
                     ),
+                    "workflow" => Some(
+                        tx(
+                            &format!("没有「{workflow}」这个流程，或者它的文件读不了"),
+                            &format!("There is no workflow “{workflow}”, or its file cannot be read"),
+                        )
+                        .to_string(),
+                    ),
+                    "workflow_changed" => Some(
+                        tx(
+                            &format!("流程「{workflow}」的文件刚被改过，和你看到的不一样了。这里已经重新读过，看一眼再派"),
+                            &format!("The file of the workflow “{workflow}” was changed just now and is not what you saw. It has been read again here: look at it, then start"),
+                        )
+                        .to_string(),
+                    ),
+                    "n_max" => Some(
+                        tx(
+                            "这个流程用不了这么多 agent，把人数调小",
+                            "This workflow does not take that many agents: lower the head count",
+                        )
+                        .to_string(),
+                    ),
                     _ => None,
                 };
+                // (what the workflow's own file gets wrong, or an input it asks for: said with its name)
+                let known = known.or_else(|| {
+                    if let Some(fault) = why.strip_prefix("workflow_bad: ") {
+                        Some(
+                            tx(
+                                &format!("流程「{workflow}」的文件有问题：{fault}"),
+                                &format!(
+                                    "The file of the workflow “{workflow}” is not right: {fault}"
+                                ),
+                            )
+                            .to_string(),
+                        )
+                    } else if let Some(name) = why.strip_prefix("input:") {
+                        Some(
+                            tx(
+                                &format!("这个流程还要填「{name}」"),
+                                &format!("This workflow needs “{name}” filled in"),
+                            )
+                            .to_string(),
+                        )
+                    } else {
+                        why.strip_prefix("input_long:").map(|name| {
+                            let most = py::commas(sturnus_teams::flows::INPUT_MAX as i64);
+                            tx(
+                                &format!("「{name}」太长了（最多 {most} 字）"),
+                                &format!("“{name}” is too long ({most} characters at most)"),
+                            )
+                            .to_string()
+                        })
+                    }
+                });
                 let words = known.unwrap_or_else(|| {
                     tx(
                         &format!("没派成：{why}"),
@@ -262,7 +349,16 @@ impl Desk {
             return Ok(None);
         };
         let live = self.matters_live();
+        // (what the job was given for its workflow's inputs, and the workflow as the job has it: with what it kept
+        // of it when it was made)
+        let inputs = self.teams.inputs_of(jid)?;
+        let flow = self.teams.flow_of(&j)?.map(|w| {
+            let from = py::text(py::at(&w, "_from"));
+            sturnus_teams::flows::card(&py::text(py::at(&j, "workflow")), &from, &w)
+        });
         let mut out: Obj = j.into_iter().filter(|(k, _)| k != "check_").collect();
+        out.insert("inputs".into(), Value::Object(inputs));
+        out.insert("flow".into(), flow.unwrap_or(Value::Null));
         let mut sessions = Obj::new();
         for (sid, what) in self.teams.sessions(jid)? {
             let l = live.get(&sid).cloned().unwrap_or_else(|| json!({}));
@@ -280,4 +376,67 @@ impl Desk {
         out.insert("sessions".into(), Value::Object(sessions));
         Ok(Some(Value::Object(out)))
     }
+}
+
+/// The words a workflow's "how" adds to an agent's command line (Claude Code's; another agent is started as it
+/// always is). Each is one option with one value, so that none can take the words after it for its own: the tools go
+/// as settings (`--settings` with `permissions`), not as `--allowedTools`, which takes every word that follows.
+pub fn how_words(kind: &str, how: &Obj) -> Vec<String> {
+    let mut out = vec![];
+    if kind != "claude" {
+        return out;
+    }
+    // (each value is what a workflow file may say, looked at here once more: nothing that would be read as another
+    // option reaches a command line, whatever was kept or read)
+    let word = |k: &str| how.get(k).and_then(Value::as_str).filter(|v| !v.is_empty());
+    let known = |k: &str, v: &str| match k {
+        "model" => sturnus_teams::flows::a_model(v),
+        "effort" => sturnus_teams::flows::EFFORTS.contains(&v),
+        _ => sturnus_teams::flows::MODES.contains(&v),
+    };
+    for (k, flag) in [
+        ("model", "--model"),
+        ("effort", "--effort"),
+        ("mode", "--permission-mode"),
+    ] {
+        if let Some(v) = word(k).filter(|v| known(k, v)) {
+            out.extend([flag.to_string(), v.to_string()]);
+        }
+    }
+    let list = |k: &str| -> Vec<Value> {
+        how.get(k)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|t| t.is_string())
+            .cloned()
+            .collect()
+    };
+    let (allow, deny) = (list("allow"), list("deny"));
+    // (the folders that are the agent's to write in beside the one it works in: a team's own folder, where a step
+    // writes its result. The engine's word, never a file's.)
+    let dirs: Vec<Value> = list("dirs")
+        .into_iter()
+        .filter(|d| {
+            d.as_str()
+                .is_some_and(|d| d.starts_with('/') && !d.contains('\0') && py::isdir(d))
+        })
+        .collect();
+    if !allow.is_empty() || !deny.is_empty() || !dirs.is_empty() {
+        let mut permissions = Obj::new();
+        if !allow.is_empty() {
+            permissions.insert("allow".into(), Value::Array(allow));
+        }
+        if !deny.is_empty() {
+            permissions.insert("deny".into(), Value::Array(deny));
+        }
+        if !dirs.is_empty() {
+            permissions.insert("additionalDirectories".into(), Value::Array(dirs));
+        }
+        out.extend([
+            "--settings".to_string(),
+            json!({"permissions": permissions}).to_string(),
+        ]);
+    }
+    out
 }

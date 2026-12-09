@@ -199,7 +199,9 @@ impl Desk {
                                 String::new()
                             };
                             Some(
-                                json!({"teams": teams, "workflows": self.teams.workflows(), "check": check}),
+                                // (`flows`, new in 0.45.2: each workflow as the form shows it, a project's
+                                // own among them; `workflows` stays the Python's list of names)
+                                json!({"teams": teams, "workflows": self.teams.workflows(), "flows": self.team_workflows(row), "check": check}),
                             )
                         }
                         None => None,

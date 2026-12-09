@@ -122,11 +122,14 @@ pub const PACKAGE: &str = "package";
 /// beside the matter's pages, its routes, and the person's actions on both. A part of no Python; `mind` gives it what
 /// sessions leave in the mail home, and `matters` its actions on `/api/matter`.
 pub const FILES: &str = "files";
+/// The built-in plugins (`builtins`): what comes with the program and stands beside the parts, each a crate of its
+/// own, loaded and unloaded on the person's switch. A part of no Python.
+pub const BUILTINS: &str = "builtins";
 
 /// Every part and service, in an order they can be loaded in: each needs only those before it.
 pub const PARTS: &[&str] = &[
     CONFIG, MODELS, STORE, ACCESS, WEB, ACCOUNTS, PAGES, SESSIONS, SUMMARIES, TASKS, KEPT, QUEUE,
-    SPACES, MATTERS, PACKAGE, FILES, BOT, MIND, PLANS, PHONE,
+    SPACES, MATTERS, PACKAGE, FILES, BOT, MIND, PLANS, PHONE, BUILTINS,
 ];
 
 /// What a part injects: the services it calls or whose state it reads, each loaded before it. (A call the other way
@@ -154,6 +157,7 @@ pub fn needs(part: &str) -> &'static [&'static str] {
         PHONE => &[STORE, ACCESS, WEB, SESSIONS, SUMMARIES, TASKS, KEPT],
         PACKAGE => &[CONFIG, MODELS, STORE, WEB, MATTERS],
         FILES => &[STORE, WEB, KEPT, MATTERS],
+        BUILTINS => &[CONFIG, WEB],
         _ => &[],
     }
 }
@@ -257,6 +261,8 @@ pub const GET: &[Place] = &[
     at(190, "/api/overview", PACKAGE, true, 8444),
     at(200, "/api/files", FILES, true, 8444),
     at(200, "/api/file", FILES, true, 8444),
+    at(220, "/api/plugins", BUILTINS, true, 8444),
+    at(230, "/plug/", BUILTINS, false, 8444),
 ];
 
 /// `Handler._post` (8460), after the gate and the page's header, on the path without its query. Then: a path that is
@@ -317,6 +323,8 @@ pub const ACTIONS: &[(&str, &str, u32)] = &[
     ("titles", SESSIONS, 4836),
     // (no branch of the Python's: at the line where a name no branch took is said to be unknown)
     ("pack", PACKAGE, 4840),
+    // (no branch of the Python's)
+    ("plugin", BUILTINS, 4840),
 ];
 
 // ---------- the parts ----------
@@ -687,6 +695,15 @@ pub trait Kept: Send + Sync {
     /// the one its workspace's sessions are in, as the way terminals are opened here has it. (6701) Called by
     /// `matters` (`team_start` 3858, `matter_say` 5446, `next_go` 5847) and `plans` (`plan_run`, 6600).
     fn new_session(&self, b: &Obj) -> anyhow::Result<Done>;
+
+    /// `new_session`, with words MORE for the agent's command line, after the launch words the settings have and
+    /// before what it is told (new in 0.45.2: a team's workflow says which model a step runs on and which tools it
+    /// may use). Never filled from what a page sends. Kept with the session: gone on with later, it is started with
+    /// them again. Called by `matters` (`team_start_how`).
+    fn new_session_how(&self, b: &Obj, more: &[String]) -> anyhow::Result<Done> {
+        let _ = more;
+        self.new_session(b)
+    }
 
     /// Sessions nobody has used for the days set (rest_days) have their terminals closed: an agent at rest still holds
     /// its memory and its pane. Only one at rest (idle, or waiting on the person for an answer in words) with no
@@ -1221,7 +1238,7 @@ mod tests {
         // (every part of the brief, and those beside them, is a part)
         for p in [
             SESSIONS, SUMMARIES, MIND, TASKS, QUEUE, SPACES, ACCOUNTS, KEPT, MATTERS, BOT, PAGES,
-            PLANS, PHONE, PACKAGE, FILES,
+            PLANS, PHONE, PACKAGE, FILES, BUILTINS,
         ] {
             place(p);
         }
@@ -1249,7 +1266,7 @@ mod tests {
     #[test]
     fn every_action_has_one_part_and_the_routes_keep_the_chain_s_order() {
         let whats: HashSet<_> = ACTIONS.iter().map(|(w, _, _)| *w).collect();
-        assert_eq!((ACTIONS.len(), whats.len()), (42, 42));
+        assert_eq!((ACTIONS.len(), whats.len()), (43, 43));
         assert!(
             ACTIONS.windows(2).all(|w| w[0].2 <= w[1].2),
             "the actions go as act's chain does"

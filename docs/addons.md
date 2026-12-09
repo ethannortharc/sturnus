@@ -11,6 +11,8 @@ An add-on is a small program of yours that Sturnus runs for you. Sturnus knows n
 
 An add-on runs as a process of its own. It is never loaded into the Sturnus service, and it puts no script or markup into the page: Sturnus draws everything from what the add-on declares and answers, as plain text.
 
+Not to be mixed up with the **built-in plugins** listed above the add-ons under Settings → Add-ons: those are parts of Sturnus itself, such as [Apps](apps.md), that come with it and can be switched off there. An add-on is yours, runs as a process of its own, and gets only the four things above; a built-in plugin is compiled into Sturnus and brings pages, commands and work of its own.
+
 ## Putting one in
 
 ```sh

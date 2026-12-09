@@ -496,9 +496,10 @@ fn test_what_a_job_may_be_made_for_and_what_the_person_can_do_with_it() {
         ("stopped", (false, "state".to_string()))
     );
     assert_eq!(new(kw()), ""); // (the repository is free again)
+    // (`lean` is new in 0.45.2: the Python shipped `build` alone)
     assert_eq!(
         b.t.workflows().keys().cloned().collect::<Vec<_>>(),
-        ["build"]
+        ["build", "lean"]
     );
     assert_eq!(s(&b.t.jobs(None, Some(&b.repo)).unwrap()[1], "id"), jid);
 }
@@ -1536,7 +1537,7 @@ fn added_a_workflows_folder_that_cannot_be_listed_is_taken_as_empty() {
     );
     assert_eq!(
         b.t.workflows().keys().collect::<Vec<_>>(),
-        ["build", "mine"]
+        ["build", "lean", "mine"]
     );
     let _closed = Mode::set(&own, 0o000);
     if std::fs::read_dir(&own).is_ok() {

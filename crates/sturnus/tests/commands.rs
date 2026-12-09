@@ -528,6 +528,57 @@ fn command(root: &Path, argv: &[&str]) -> Command {
     made
 }
 
+/// New in 0.45.2: `amail workflow …` is the one program's (the files a team follows, for a session to read, copy and
+/// check), and `amail help` says so after the mailbox's own commands.
+#[test]
+fn amail_workflow_is_the_program_s_and_help_says_so() {
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    // (the program under the name it has as `amail`)
+    std::fs::create_dir_all(root.join("links")).unwrap();
+    let amail = root.join("links/amail");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sturnus"), &amail).unwrap();
+    let amail = amail.to_string_lossy().into_owned();
+    let run = |args: &[&str]| {
+        let argv: Vec<&str> = [amail.as_str()]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let got = command(&root, &argv).current_dir(&root).output().unwrap();
+        (
+            got.status.code().unwrap_or(-1),
+            String::from_utf8(got.stdout).unwrap(),
+            String::from_utf8(got.stderr).unwrap(),
+        )
+    };
+    let (code, out, err) = run(&["workflow"]);
+    assert_eq!((code, err.as_str()), (0, ""), "{out}");
+    assert!(
+        out.contains("build  shipped   Build: standard")
+            && out.contains("lean   shipped   Build: lean"),
+        "{out}"
+    );
+    let (code, out, _) = run(&["workflow", "show", "lean"]);
+    assert!(
+        code == 0 && out.contains("    piece  model sonnet"),
+        "{out}"
+    );
+    // a copy of one's own lands beside the settings of this home, and is right as it is
+    let (code, out, err) = run(&["workflow", "new", "mine"]);
+    assert_eq!(code, 0, "{out}{err}");
+    assert!(root.join("conf/teams/workflows/mine.json").is_file());
+    let (code, out, _) = run(&["workflow", "check", "mine"]);
+    assert_eq!((code, out.trim()), (0, "mine: right"));
+    let (code, _, err) = run(&["workflow", "show", "none-such"]);
+    assert!(code == 1 && err.contains("no workflow"), "{err}");
+    let (code, out, _) = run(&["help"]);
+    assert!(
+        code == 0
+            && out.contains("\nTeams (a goal done by several sessions at once")
+            && out.contains("  amail workflow [list] / show NAME"),
+        "{out}"
+    );
+}
+
 #[test]
 fn status_as_the_program_in_a_home_of_its_own() {
     let (_d, root) = made(json!({"tailnet": false, "port": 7791}));

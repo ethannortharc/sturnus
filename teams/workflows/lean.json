@@ -1,0 +1,11 @@
+{
+  "name": "写代码：省额度",
+  "name_en": "Build: lean",
+  "about": "步骤和「标准」一样；规划和验收用 Opus，各块的实现用 Sonnet",
+  "about_en": "The same steps as the standard one; Opus plans and accepts, Sonnet does the pieces",
+  "skills": {"plan": "plan.md", "piece": "piece.md", "back": "back.md", "accept": "accept.md"},
+  "max_pieces": 12,
+  "tries": 2,
+  "rounds": 1,
+  "steps": {"plan": {"model": "opus"}, "piece": {"model": "sonnet"}, "accept": {"model": "opus"}}
+}

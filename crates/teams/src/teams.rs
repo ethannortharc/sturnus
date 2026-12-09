@@ -67,6 +67,13 @@ CREATE TABLE IF NOT EXISTS job_log (job TEXT NOT NULL, at REAL NOT NULL, what TE
 // jobs.onto: the branch the job began from (the only one its work is ever brought into); jobs.tip: the commit this
 // module last brought the team's branch to. pieces.head: the commit of a piece that is being checked.
 pub const LIVE: [&str; 3] = ["planning", "working", "accepting"];
+/// Beside the Python's tables (new in 0.45.2): what a job was given for its workflow's inputs when it was made, by
+/// name; and what the job keeps of its workflow from then on (`flows::said`, as JSON: all its file said and the text
+/// of each step's skill). A job the Python made has neither.
+pub const SCHEMA_MORE: &str = "
+CREATE TABLE IF NOT EXISTS job_inputs (job TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (job, name));
+CREATE TABLE IF NOT EXISTS job_flow (job TEXT PRIMARY KEY, said TEXT NOT NULL);
+";
 /// The folder of the program: the workflows and skills it ships are in `teams/` beside it. (The Python's is the folder
 /// of teams.py; here, that of the running program, made real. A `Teams` can be given another: `with_here`.)
 pub static HERE: LazyLock<String> = LazyLock::new(|| {
@@ -436,6 +443,10 @@ pub fn run_check(cwd: &str, command: &str, timeout: u64) -> (bool, String) {
 
 /// START(kind, cwd, prompt, title) -> a session's id or None.
 pub type StartFn = dyn Fn(&str, &str, &str, &str) -> Result<Option<String>> + Send + Sync;
+/// START told how (kind, cwd, prompt, title, how): for a step whose workflow says how its agent is started
+/// (`flows::how`: model, effort, mode, allow, deny). A workflow that says nothing of it goes through START.
+pub type StartHowFn =
+    dyn Fn(&str, &str, &str, &str, &Map<String, Value>) -> Result<Option<String>> + Send + Sync;
 /// SAY(session, text) -> whether it got there.
 pub type SayFn = dyn Fn(&str, &str) -> Result<bool> + Send + Sync;
 /// STANDING(session) -> ('working' | 'prompt' | 'idle' | 'stopped' | 'gone', when it last said its turn was over, or 0).
@@ -480,6 +491,7 @@ fn brief_of(v: &Value) -> String {
 pub struct Teams {
     pub book: Arc<Book>,
     start: Box<StartFn>,
+    start_how: Option<Box<StartHowFn>>,
     say: Box<SayFn>,
     standing: Box<StandingFn>,
     stop_: Box<StopFn>,
@@ -521,7 +533,7 @@ impl Teams {
         own: &str,
     ) -> Result<Teams> {
         book.tx(|c| {
-            for s in SCHEMA.split(';') {
+            for s in SCHEMA.split(';').chain(SCHEMA_MORE.split(';')) {
                 if !strip(s).is_empty() {
                     c.execute(s, [])?;
                 }
@@ -531,6 +543,7 @@ impl Teams {
         Ok(Teams {
             book,
             start: Box::new(start),
+            start_how: None,
             say: Box::new(say),
             standing: Box::new(standing),
             stop_: Box::new(stop),
@@ -569,6 +582,46 @@ impl Teams {
         self
     }
 
+    /// How a session is started for a step whose workflow says how (its model, its tools): see `StartHowFn`.
+    pub fn with_start_how(
+        mut self,
+        start: impl Fn(&str, &str, &str, &str, &Map<String, Value>) -> Result<Option<String>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Teams {
+        self.start_how = Some(Box::new(start));
+        self
+    }
+
+    /// The session of a step started: told how where the job's workflow says how and the deck can be told.
+    fn start_step(
+        &self,
+        j: &Row,
+        w: &Map<String, Value>,
+        step: &str,
+        cwd: &str,
+        prompt: &str,
+        title: &str,
+    ) -> Result<Option<String>> {
+        let mut how = crate::flows::how(w, step);
+        if ["mode", "allow", "deny"]
+            .iter()
+            .any(|k| how.contains_key(*k))
+        {
+            // (told how it asks: the job's own folder, where a step writes its result, is its to write in as the
+            // folder it works in is. Never from a file: `flows::how` passes on the five words a file may say.)
+            how.insert(
+                "dirs".into(),
+                Value::Array(vec![Value::String(self.dir(s(j, "id")))]),
+            );
+        }
+        match &self.start_how {
+            Some(start) if !how.is_empty() => start(s(j, "kind"), cwd, prompt, title, &how),
+            _ => (self.start)(s(j, "kind"), cwd, prompt, title),
+        }
+    }
+
     fn git(&self, cwd: &str, args: &[&str]) -> (i32, String) {
         (self.git)(cwd, args)
     }
@@ -576,24 +629,35 @@ impl Teams {
     // ---------- workflows and skills: files ----------
 
     pub fn _file(&self, kind: &str, name: &str) -> Option<String> {
-        if name.is_empty()
-            || !name
-                .chars()
-                .all(|c| c == '_' || c == '.' || c == '-' || c.is_alphanumeric())
-        {
-            return None;
+        self._file_in(&[self.own.clone(), join(&self.here, "teams")], kind, name)
+    }
+
+    /// The files of workflows and skills, in their layers (`flows::Files`): the same for a job's engine and for who
+    /// only reads them.
+    pub fn files(&self) -> crate::flows::Files {
+        crate::flows::Files {
+            own: self.own.clone(),
+            here: self.here.clone(),
         }
-        for base in [self.own.clone(), join(&self.here, "teams")] {
-            let p = if base.is_empty() {
-                String::new()
-            } else {
-                join(&join(&base, kind), name)
-            };
-            if !p.is_empty() && std::path::Path::new(&p).is_file() {
-                return Some(p);
-            }
-        }
-        None
+    }
+
+    fn _file_in(&self, bases: &[String], kind: &str, name: &str) -> Option<String> {
+        crate::flows::file_in(bases, kind, name)
+    }
+
+    /// The workflow NAME as who reads the files of REPO finds it first (`flows::Files::workflow_at`). A job is given
+    /// one by `make`, from the layer it is asked for in.
+    pub fn workflow_at(&self, repo: &str, name: &str) -> Option<Map<String, Value>> {
+        self.files().workflow_at(repo, name)
+    }
+
+    /// Every workflow a job on REPO can be given (`flows::Files::workflows_at`).
+    pub fn workflows_at(&self, repo: &str) -> Vec<Value> {
+        self.files().workflows_at(repo)
+    }
+
+    fn skill_file(&self, w: &Map<String, Value>, step: &str) -> Option<String> {
+        self.files().skill_file(w, step)
     }
 
     pub fn workflow(&self, name: &str) -> Option<Map<String, Value>> {
@@ -644,19 +708,22 @@ impl Teams {
 
     /// A step's skill with its blanks filled: what the session for that step is told.
     pub fn skill(&self, w: &Map<String, Value>, step: &str, fill: &Fill) -> Result<String> {
-        let name = w
-            .get("skills")
-            .filter(|v| truthy(v))
-            .and_then(|v| v.get(step))
-            .map(text)
-            .unwrap_or_default();
-        let Some(p) = self._file("skills", &name) else {
-            return Err(raised(
-                "OSError",
-                format!("no skill file for the step {step}"),
-            ));
+        let none = || raised("OSError", format!("no skill file for the step {step}"));
+        let mut text = match w.get(crate::flows::TEXTS) {
+            // (a job that kept its workflow: the step's words as they were when it was made, and no file)
+            Some(kept) => kept
+                .get(step)
+                .and_then(Value::as_str)
+                .ok_or_else(none)?
+                .to_string(),
+            None => read_text(&self.skill_file(w, step).ok_or_else(none)?)?,
         };
-        let text = read_text(&p)?;
+        // (the workflow's rules, told to every session a step starts: where the skill has a place for them, else at
+        // its end. `back` is said to a session that was told them when it began.)
+        let rules = fill.get("rules").map(String::as_str).unwrap_or("");
+        if !rules.is_empty() && step != "back" && !text.contains("{{rules}}") {
+            text = format!("{}\n\n{{{{rules}}}}\n", text.trim_end());
+        }
         Ok(BLANK
             .replace_all(&text, |m: &regex::Captures<'_>| {
                 fill.get(&m[1]).cloned().unwrap_or_else(|| m[0].to_string())
@@ -886,6 +953,42 @@ impl Teams {
         workflow: &str,
         now: Option<f64>,
     ) -> Result<(Option<String>, String)> {
+        self.make(
+            repo,
+            goal,
+            n,
+            kind,
+            check,
+            matter,
+            workflow,
+            "",
+            "",
+            &Map::new(),
+            now,
+        )
+    }
+
+    /// `new`, with what the workflow asks for (INPUTS: name -> text; new in 0.45.2), from the layer FROM
+    /// (`Files::workflow_in`: '' for the person's own before the shipped, as `new`; a project's only when asked for
+    /// as the project's), and, when SUM is given, only if it is still what was shown with that sum (`flows::sum`).
+    /// More reasons it may not be made: "workflow_bad: …" (what its file says is not right, or a skill of its
+    /// steps: the first fault), "workflow_changed" (not what was shown any more), "n_max" (more heads than it
+    /// takes), "input:NAME" (an input it needs is not given), "input_long:NAME".
+    #[allow(clippy::too_many_arguments)]
+    pub fn make(
+        &self,
+        repo: &str,
+        goal: &Value,
+        n: &Value,
+        kind: &str,
+        check: &Value,
+        matter: &str,
+        workflow: &str,
+        from: &str,
+        sum: &str,
+        inputs: &Map<String, Value>,
+        now: Option<f64>,
+    ) -> Result<(Option<String>, String)> {
         let no = |why: &str| Ok((None, why.to_string()));
         let now = now.filter(|t| *t != 0.0).unwrap_or_else(time);
         let goal = strip(&text(goal)).to_string();
@@ -911,8 +1014,42 @@ impl Teams {
         let Some(n) = n else {
             return no("n");
         };
-        if self.workflow(workflow).is_none() {
+        let files = self.files();
+        let Some(w) = files.workflow_in(repo, from, workflow) else {
             return no("workflow");
+        };
+        let (texts, missing) = files.texts(&w);
+        let mut faults = crate::flows::faults(&w);
+        faults.extend(crate::flows::Files::text_faults(&texts, &missing));
+        if let Some(fault) = faults.first() {
+            return no(&format!("workflow_bad: {fault}"));
+        }
+        // (what the job keeps: read once, here; what was shown to who asks is this or the job is not made)
+        let kept = crate::flows::said(&w, texts);
+        if !sum.is_empty() && sum != crate::flows::sum(&kept) {
+            return no("workflow_changed");
+        }
+        if w.get("n_max")
+            .and_then(Value::as_i64)
+            .is_some_and(|m| n > m)
+        {
+            return no("n_max");
+        }
+        let mut given: Vec<(String, String)> = vec![];
+        for (name, default, required) in crate::flows::inputs(&w) {
+            let v = inputs
+                .get(&name)
+                .and_then(Value::as_str)
+                .map(|v| strip(v).to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(default);
+            if required && v.is_empty() {
+                return no(&format!("input:{name}"));
+            }
+            if py_len(&v) > crate::flows::INPUT_MAX {
+                return no(&format!("input_long:{name}"));
+            }
+            given.push((name, v));
         }
         if !isdir(&join(repo, ".git")) {
             return no("repo");
@@ -963,6 +1100,16 @@ impl Teams {
                     "INSERT INTO jobs (id, matter, repo, goal, n, kind, check_, workflow, state, base, onto, tip, branch, made, at, lead_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     params![jid, matter, repo, goal, n, kind, check, workflow, "planning", base, onto, base, branch, now, now, now],
                 )?;
+                for (name, v) in &given {
+                    c.execute(
+                        "INSERT INTO job_inputs (job, name, value) VALUES (?, ?, ?)",
+                        params![jid, name, v],
+                    )?;
+                }
+                c.execute(
+                    "INSERT INTO job_flow (job, said) VALUES (?, ?)",
+                    params![jid, Value::Object(kept.clone()).to_string()],
+                )?;
                 self.log(c, &jid, "made", &goal)
             })?;
             jid
@@ -971,8 +1118,58 @@ impl Teams {
         Ok((Some(jid), String::new()))
     }
 
+    /// The workflow of the job J as the job has it: what it kept when it was made (`flows::said`), and no file. A
+    /// job that kept nothing (made before jobs did, or by the Python) has its file as it is now, the person's own
+    /// before the shipped, without what a file could not say then. `None`: there is nothing to go on with (what it
+    /// kept cannot be read, which is not taken for having kept nothing; or the file of one that kept nothing is
+    /// gone).
+    pub fn flow_of(&self, j: &Row) -> Result<Option<Map<String, Value>>> {
+        let rows = self
+            .book
+            .read(|c| dicts(c, "SELECT said FROM job_flow WHERE job = ?", [s(j, "id")]))?;
+        let Some(row) = rows.first() else {
+            return Ok(self.workflow(s(j, "workflow")).map(crate::flows::as_before));
+        };
+        Ok(match serde_json::from_str(s(row, "said")) {
+            Ok(Value::Object(kept))
+                if kept.get(crate::flows::TEXTS).is_some_and(Value::is_object) =>
+            {
+                Some(kept)
+            }
+            _ => None,
+        })
+    }
+
+    /// Why `flow_of` has nothing for the job JID, as its end says it: the file of a job that kept nothing is gone
+    /// (the Python's words), or what it kept cannot be read.
+    fn flow_gone(&self, jid: &str) -> Result<&'static str> {
+        let kept = self
+            .book
+            .read(|c| dicts(c, "SELECT 1 AS kept FROM job_flow WHERE job = ?", [jid]))?;
+        Ok(if kept.is_empty() {
+            "its workflow file is gone"
+        } else {
+            "what it kept of its workflow can no longer be read"
+        })
+    }
+
+    /// What a job was given for its workflow's inputs, by name.
+    pub fn inputs_of(&self, jid: &str) -> Result<Map<String, Value>> {
+        let rows = self.book.read(|c| {
+            dicts(
+                c,
+                "SELECT name, value FROM job_inputs WHERE job = ? ORDER BY name",
+                [jid],
+            )
+        })?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (s(&r, "name").to_string(), at(&r, "value").clone()))
+            .collect())
+    }
+
     pub fn _fill(&self, j: &Row, more: &[(&str, String)]) -> Result<Fill> {
-        let w = self.workflow(s(j, "workflow")).unwrap_or_default();
+        let w = self.flow_of(j)?.unwrap_or_default();
         let mut f: Fill = [
             ("goal", s(j, "goal").to_string()),
             ("branch", s(j, "branch").to_string()),
@@ -985,6 +1182,24 @@ impl Teams {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
+        // (what the workflow says beyond its skills: its rules, and what the job was given for its inputs; a workflow
+        // that says neither fills what it always filled)
+        let rules = crate::flows::rules(&w);
+        if !rules.is_empty() {
+            f.insert("rules".into(), rules);
+        }
+        let declared = crate::flows::inputs(&w);
+        if !declared.is_empty() {
+            let given = self.inputs_of(s(j, "id"))?;
+            for (name, default, _) in declared {
+                let v = given
+                    .get(&name)
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+                    .unwrap_or(default);
+                f.insert(name, v);
+            }
+        }
         for (k, v) in more {
             f.insert(k.to_string(), v.clone());
         }
@@ -1004,10 +1219,10 @@ impl Teams {
     /// at the commit the team's branch stands on: what it may commit there is never brought in.
     fn _lead(&self, jid: &str, step: &str) -> Result<()> {
         let j = self.job(jid)?.ok_or_else(none_subscript)?;
-        let w = self.workflow(s(&j, "workflow"));
+        let w = self.flow_of(&j)?;
         let (path, why) = match &w {
             Some(_) => self._make(&j, &Self::_lead_name(&j, step), s(&j, "tip")),
-            None => (None, "its workflow file is gone".into()),
+            None => (None, self.flow_gone(jid)?.into()),
         };
         let (Some(path), Some(w)) = (path, w) else {
             return self._end(
@@ -1036,7 +1251,7 @@ impl Teams {
             clip(s(&j, "goal"), 40),
             if step == "plan" { "规划" } else { "验收" }
         );
-        let sid = (self.start)(s(&j, "kind"), &path, &prompt, &title)?;
+        let sid = self.start_step(&j, &w, step, &path, &prompt, &title)?;
         let Some(sid) = sid.filter(|x| !x.is_empty()) else {
             return self._end(
                 jid,
@@ -1275,8 +1490,8 @@ impl Teams {
 
     fn _tick(self: &Arc<Self>, jid: &str, now: f64, wait: bool) -> Result<()> {
         let mut j = self.job(jid)?.ok_or_else(none_subscript)?;
-        let Some(w) = self.workflow(s(&j, "workflow")) else {
-            return self._end(jid, "failed", "its workflow file is gone");
+        let Some(w) = self.flow_of(&j)? else {
+            return self._end(jid, "failed", self.flow_gone(jid)?);
         };
         let tries = int_or(w.get("tries"), 2)?;
         if s(&j, "state") == "planning" {
@@ -1642,7 +1857,7 @@ impl Teams {
                 s(p, "id"),
                 clip(s(p, "title"), 30)
             );
-            let sid = (self.start)(s(&j, "kind"), &wt, &prompt, &title)?;
+            let sid = self.start_step(&j, w, "piece", &wt, &prompt, &title)?;
             let Some(sid) = sid.filter(|x| !x.is_empty()) else {
                 // (no session came of it: tried again at the next look, so many times)
                 self._again(&j, p, "no session could be started for it", tries + 2)?;
@@ -1884,7 +2099,7 @@ impl Teams {
             let Some(p) = pieces(&j).into_iter().find(|p| s(p, "state") == "checking") else {
                 return Ok(());
             };
-            let w = self.workflow(s(&j, "workflow")).unwrap_or_default();
+            let w = self.flow_of(&j)?.unwrap_or_default();
             let tries = int_or(w.get("tries"), 2)?;
             let st = (self.standing)(s(p, "by"))?.0;
             let mut tip = s(&j, "tip").to_string();

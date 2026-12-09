@@ -9,6 +9,7 @@
 //! which agents a job with tools may run on.
 
 mod act;
+pub mod flows_cli;
 mod live;
 mod routes;
 mod secretary;
@@ -29,6 +30,7 @@ use crate::tailnet::Tailnet;
 use crate::web::Reply;
 
 pub use routes::{Parts, plugin};
+pub use teams::how_words;
 
 /// `web_probe(url, origin, verify, owns)`.
 pub type Probe = dyn Fn(&str, &str, bool, &[String]) -> Obj + Send + Sync;
@@ -232,7 +234,13 @@ impl Desk {
         };
         matters.settle()?;
         let cell: Me = Arc::new(OnceLock::new());
-        let (a, b, c, d) = (cell.clone(), cell.clone(), cell.clone(), cell.clone());
+        let (a, b, c, d, e) = (
+            cell.clone(),
+            cell.clone(),
+            cell.clone(),
+            cell.clone(),
+            cell.clone(),
+        );
         let teams = Teams::open(
             with.book.clone(),
             move |kind, cwd, prompt, title| me(&a)?.team_start(kind, cwd, prompt, title),
@@ -242,7 +250,10 @@ impl Desk {
             &with.teams_home,
             &with.teams_own,
         )?
-        .with_here(&with.teams_here);
+        .with_here(&with.teams_here)
+        .with_start_how(move |kind, cwd, prompt, title, how| {
+            me(&e)?.team_start_how(kind, cwd, prompt, title, how)
+        });
         let desk = Arc::new(Desk {
             cfg: with.cfg,
             model: with.model,

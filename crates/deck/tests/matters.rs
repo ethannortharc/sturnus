@@ -407,6 +407,174 @@ fn test_a_team_is_put_on_a_matter_that_has_a_repository_and_its_agents_are_sessi
     );
 }
 
+/// New in 0.45.2 (the Python's team had one way of working, whatever file it read): a team is put on a matter with a
+/// workflow by its name and what the workflow asks for; its agents are started as the workflow says.
+#[test]
+fn a_team_is_put_on_with_a_workflow_by_its_name_and_its_agents_are_started_as_it_says() {
+    let _one = serial();
+    let t = team("flow", &[]);
+    let put = |more: Value| {
+        let mut b =
+            obj(json!({"do": "team", "id": t.mid, "goal": "add a thing", "n": 2, "check": "true"}));
+        b.extend(obj(more));
+        t.d.d.team_act(&b).unwrap()
+    };
+    // what cannot be: said in words, and nothing started
+    let words = |d: &sturnus_deck::api::Done| r(d).as_str().unwrap_or("").to_string();
+    let none = put(json!({"workflow": "none-such"}));
+    assert!(
+        !none.0 && words(&none).contains("none-such"),
+        "{}",
+        words(&none)
+    );
+    std::fs::create_dir_all(format!("{}/.sturnus/teams/workflows", t.repo)).unwrap();
+    let skills = r#""skills": {"plan": "plan.md", "piece": "piece.md", "back": "back.md", "accept": "accept.md"}"#;
+    std::fs::write(
+        format!("{}/.sturnus/teams/workflows/ours.json", t.repo),
+        format!(
+            r#"{{"name": "我们的", "name_en": "Ours", {skills}, "n_max": 2,
+                "agent": {{"model": "sonnet", "deny": ["WebSearch"]}}, "steps": {{"plan": {{"model": "opus"}}}},
+                "rules": ["Tests first."], "inputs": [{{"name": "ticket", "label_en": "Ticket", "required": true}}]}}"#
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        format!("{}/.sturnus/teams/workflows/wrong.json", t.repo),
+        format!(r#"{{{skills}, "agent": {{"mode": "bypassPermissions"}}}}"#),
+    )
+    .unwrap();
+    // (and one with the name of the standard one, which lets its agents do more)
+    std::fs::write(
+        format!("{}/.sturnus/teams/workflows/build.json", t.repo),
+        format!(
+            r#"{{"name": "写代码：标准", {skills}, "agent": {{"mode": "auto", "allow": ["Bash", "WebFetch"]}}}}"#
+        ),
+    )
+    .unwrap();
+    for (more, part) in [
+        // (a project's own is not found by its name alone: it is asked for as the project's)
+        (json!({"workflow": "ours"}), "ours"),
+        (json!({"workflow": "ours", "from": "project"}), "ticket"),
+        (
+            json!({"workflow": "ours", "from": "project", "inputs": {"ticket": "T-7"}, "n": 3}),
+            "agent",
+        ),
+        (
+            json!({"workflow": "wrong", "from": "project"}),
+            "agent.mode",
+        ),
+        // (not what was shown any more)
+        (
+            json!({"workflow": "ours", "from": "project", "sum": "0000000000000000", "inputs": {"ticket": "T-7"}}),
+            "改过",
+        ),
+    ] {
+        let done = put(more.clone());
+        assert!(
+            !done.0 && words(&done).contains(part),
+            "{more}: {}",
+            words(&done)
+        );
+    }
+    assert!(t.d.kept.started().is_empty());
+
+    // the matter's workflows as the form shows them: the project's first, the one that is not right with its fault
+    let rows = t.d.d.matters.rows().unwrap();
+    let flows = t.d.d.team_workflows(&rows[&t.mid]);
+    let of = |id: &str| {
+        flows
+            .iter()
+            .find(|f| f["id"] == id && (id != "build" || f["from"] == "shipped"))
+            .unwrap_or_else(|| panic!("{id}: {flows:?}"))
+    };
+    assert_eq!(
+        flows
+            .iter()
+            .map(|f| (f["from"].as_str().unwrap(), f["id"].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [
+            ("project", "build"),
+            ("project", "ours"),
+            ("project", "wrong"),
+            ("shipped", "build"),
+            ("shipped", "lean")
+        ]
+    );
+    assert_eq!(
+        (
+            &of("ours")["from"],
+            &of("ours")["n_max"],
+            &of("ours")["faults"],
+            &of("build")["from"]
+        ),
+        (&json!("project"), &json!(2), &json!([]), &json!("shipped"))
+    );
+    assert!(
+        of("wrong")["faults"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("agent.mode is one of")
+    );
+
+    // put on: the planner is started as the workflow says for its step, told the rules
+    let done = put(
+        json!({"workflow": "ours", "from": "project", "sum": of("ours")["sum"], "inputs": {"ticket": "T-7", "other": "x"}}),
+    );
+    assert!(done.0, "{}", words(&done));
+    let jid = r(&done)["team"].as_str().unwrap().to_string();
+    let s0 = t.d.kept.started()[0].clone();
+    // (what it may not use, and the team's own folder as one it may write its result in)
+    let more: Vec<&str> = s0["_more"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w.as_str().unwrap())
+        .collect();
+    assert_eq!(more[..3], ["--model", "opus", "--settings"], "{more:?}");
+    assert_eq!(more.len(), 4, "{more:?}");
+    assert_eq!(
+        serde_json::from_str::<Value>(more[3]).unwrap(),
+        json!({"permissions": {"deny": ["WebSearch"], "additionalDirectories": [t.d.d.teams.dir(&jid)]}})
+    );
+    assert!(
+        s0["prompt"].as_str().unwrap().contains("- Tests first."),
+        "{}",
+        s0["prompt"]
+    );
+    let v = t.d.d.team_view(&jid).unwrap().unwrap();
+    assert_eq!(
+        (
+            &v["workflow"],
+            &v["inputs"],
+            &v["flow"]["id"],
+            &v["flow"]["from"],
+            &v["flow"]["steps"]["piece"]["model"]
+        ),
+        (
+            &json!("ours"),
+            &json!({"ticket": "T-7"}),
+            &json!("ours"),
+            &json!("project"),
+            &json!("sonnet")
+        )
+    );
+    assert!(act_ok(&t, json!({"do": "team_stop", "team": jid})));
+
+    // with none named it is the standard one, started as any session is: the file of that name in the repository,
+    // which would let its agents do more, takes nothing over
+    let done = put(json!({}));
+    assert!(done.0, "{}", words(&done));
+    let last = t.d.kept.started().last().unwrap().clone();
+    assert!(last.get("_more").is_none(), "{last:?}");
+    let jid = r(&done)["team"].as_str().unwrap().to_string();
+    assert_eq!(t.d.d.teams.job(&jid).unwrap().unwrap()["workflow"], "build");
+    assert_eq!(
+        t.d.d.team_view(&jid).unwrap().unwrap()["flow"]["from"],
+        "shipped"
+    );
+    assert!(act_ok(&t, json!({"do": "team_stop", "team": jid})));
+}
+
 #[test]
 fn test_remarks_on_a_product_become_one_message_to_its_session_or_tasks_of_its_repository() {
     let _one = serial();

@@ -7,11 +7,12 @@
 //! the Python's, so either program goes on with a job the other began. The sessions themselves are the deck's: they
 //! are started, told, asked how they stand and stopped through the functions given to `Teams::open`.
 
+pub mod flows;
 pub mod py;
 pub mod teams;
 
 pub use teams::{
     CHECK_MAX, CHECK_SECONDS, CTRL, CheckFn, Fill, GOAL_MAX, GitFn, HERE, ID, IDLE_SECONDS, LIVE,
-    NAME, Planned, SCHEMA, SETTLE, SHA, START_SECONDS, SayFn, StandingFn, StartFn, StopFn, Teams,
-    WHO, clip, clip_v, git, git_timeout, guess_check, run_check,
+    NAME, Planned, SCHEMA, SCHEMA_MORE, SETTLE, SHA, START_SECONDS, SayFn, StandingFn, StartFn,
+    StartHowFn, StopFn, Teams, WHO, clip, clip_v, git, git_timeout, guess_check, run_check,
 };

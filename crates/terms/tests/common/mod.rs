@@ -198,6 +198,20 @@ impl Rule {
     }
 }
 
+/// A command line as the Python built it, from the one the Rust builds: what the Rust has put right since (and
+/// `reference/` has not) is taken out before a call is recorded and answered, so that the cases written to the
+/// Python's command lines, and the comparison with terms.py, go on as they were.
+///
+/// `tmux -u` (fixed in 0.45.2): a deck with no locale read `_` where tmux wrote a tab, and found no pane of any
+/// tmux session. tests/sessions.rs tries it for real, on a tmux server of its own with no locale set.
+pub fn levelled(argv: &[String]) -> Vec<String> {
+    let mut a = argv.to_vec();
+    if a.len() > 1 && a[0] == "tmux" && a[1] == "-u" {
+        a.remove(1);
+    }
+    a
+}
+
 /// The stand-in `run()`: it records every call and answers by the first rule that fits (else code 1, nothing said);
 /// a rule's processes join the table. ANSWER, when given, is asked first.
 pub struct Runs {
@@ -221,6 +235,7 @@ impl Runs {
     pub fn func(self: &Arc<Runs>) -> Arc<RunFn> {
         let me = self.clone();
         Arc::new(move |argv: &[String], timeout: u64, env: Option<&Env>| {
+            let argv = &levelled(argv)[..];
             me.calls.lock().unwrap().push(Call {
                 argv: argv.to_vec(),
                 timeout,

@@ -47,6 +47,14 @@ const DKP = ['desk', 'matter', 'said', 'answer', 'mem', 'sync', 'team', 'model',
 // (what a script after this one adds to a matter where the matter is shown: a line on its card, a piece of its own
 // page, and what each is drawn from. pack.js gives the project's package)
 const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () => 0 };
+// (what a built-in plugin adds to this frame while it is on (plug.js loads its scripts): `tabs`, its way in on the top
+// bar after the overview ({ key, href, zh, en, at: the route names it is open at, more: what stands after its name });
+// `here`, the addresses that are this side's and not the sessions' (tested on the hash); `cards`, its kinds of cards on
+// the desk (tested on a card's key; drawn from DKC like any card). A plugin that is off adds nothing: its way in is
+// not there, and a card of its kind is not a card)
+const DKPLUG = { tabs: [], here: [], cards: [] };
+const dkKey = k => DKS_KEY.test(k) || DKPLUG.cards.some(re => re.test(k));
+const dkPlugSig = () => DKPLUG.tabs.map(p => [p.key, p.more ? p.more() : '']);
 const dkOn = () => (phone() ? DKP : [...DKP, 'review']).includes(route.name);
 const dkDur = s => (s < 3600 ? tt(`${Math.max(1, Math.round(s / 60))} 分钟`, `${Math.max(1, Math.round(s / 60))} min`) : s < 86400 ? tt(`${Math.floor(s / 3600)} 小时`, `${Math.floor(s / 3600)} h`) : tt(`${Math.floor(s / 86400)} 天`, `${Math.floor(s / 86400)} d`));
 const dkClock = ts => { const d = new Date(ts * 1000), p = n => String(n).padStart(2, '0'); return `${p(d.getHours())}:${p(d.getMinutes())}`; };
@@ -249,11 +257,12 @@ function dkIntelNav() {
 // one to the other stands at the same place on both, the inside is come back to where it was left, and one key (B) goes
 // across)
 const DK_INSIDE = /^#\/(?!(desk|over|said|align|mem|model|board|packs)$|(review|sync|a|m)(\/|$))/;
-const dkInside = () => { const h = store.get('deck.inside', '#/'); return typeof h === 'string' && h.length < 400 && DK_INSIDE.test(h) ? h : '#/'; };
+const dkIsInside = h => DK_INSIDE.test(h) && !DKPLUG.here.some(re => re.test(h));
+const dkInside = () => { const h = store.get('deck.inside', '#/'); return typeof h === 'string' && h.length < 400 && dkIsInside(h) ? h : '#/'; };
 function dkTabs() {
-  const at = { desk: 'desk', over: 'over', review: 'review' }[route.name] || (DKI[route.name] ? 'intel' : ''), due = dkDue(), crumb = at ? '' : dkCrumb();
+  const at = { desk: 'desk', over: 'over', review: 'review' }[route.name] || (DKPLUG.tabs.find(p => p.at.includes(route.name)) || {}).key || (DKI[route.name] ? 'intel' : ''), due = dkDue(), crumb = at && !DKPLUG.tabs.some(p => p.key === at) ? '' : dkCrumb();
   const dueSay = due && (due.days ? tt(`${due.title} ${Math.floor(due.days)} 天没对过了`, `${due.title}: not gone through for ${Math.floor(due.days)} d`) : tt(`${due.title} 还没对过`, `${due.title}: never gone through`));
-  return [['desk', '#/desk', tt('桌面', 'Desk'), ''], ['over', '#/over', tt('总览', 'Overview'), ''], ['review', '#/review', tt('简报', 'Briefings'), ''], ['intel', '#/said', tt('情报', 'Intel'), due ? `<i class="dk-due" title="${esc(dueSay)}"></i>` : '']]
+  return [['desk', '#/desk', tt('桌面', 'Desk'), ''], ['over', '#/over', tt('总览', 'Overview'), ''], ...DKPLUG.tabs.map(p => [p.key, p.href, tt(p.zh, p.en), p.more ? p.more() : '']), ['review', '#/review', tt('简报', 'Briefings'), ''], ['intel', '#/said', tt('情报', 'Intel'), due ? `<i class="dk-due" title="${esc(dueSay)}"></i>` : '']]
     .map(([k, h, l, more]) => `<a href="${h}" class="${k === at ? 'on' : ''}"${k === at ? ' aria-current="page"' : ''}>${l}${more}</a>`).join('') + dkInsideTab() + (crumb ? `<span class="dk-here">${esc(crumb)}</span>` : '');
 }
 function dkInsideTab() {
@@ -271,7 +280,7 @@ function dkDrawBar() {
   if (!$('#dkTabs')) return;
   const live = (S.kept || []).filter(k => k.live && !k.archived).length, need = (S.sessions || []).filter(s => attention(s)).length;
   const due = dkDue();
-  draw('dk-tabs', [route.name, route.tab, route.id, dkCrumb(), LANG, due && [due.id, due.title, Math.floor(due.days)], live, need, dkInside()], () => {
+  draw('dk-tabs', [route.name, route.tab, route.id, dkCrumb(), LANG, due && [due.id, due.title, Math.floor(due.days)], live, need, dkInside(), dkPlugSig()], () => {
     $('#dkTabs').innerHTML = dkTabs();
     const nav = $('#dkIntel');
     if (nav) { nav.hidden = !DKI[route.name]; nav.innerHTML = nav.hidden ? '' : dkIntelNav(); }
@@ -525,9 +534,9 @@ async function dkSend() {
   // (words that are nothing but a web address, at the bot's own line on the desk with no matter picked: that page, in a
   // card. Looked for before a matter's name is looked for in the words: an address may hold one)
   const addr = !DK.picked && !dkOwn() && dkSurfOn() && /^(?:(?:打开|看看|显示|open|show)\s*)?(https?:\/\/\S+)$/i.exec(text), web = addr && 'web:' + addr[1].replace(/^https?/i, x => x.toLowerCase());
-  const to = web && DKS_KEY.test(web) ? null : dkLineTo();
+  const to = web && dkKey(web) ? null : dkLineTo();
   if (DK.pend) return toast(tt('上一句还没发出：先定它（现在发、改发、收着或取消）', 'The words before are not sent yet: settle them first (send, send elsewhere, keep or cancel)'), false);
-  if (web && DKS_KEY.test(web)) { el.value = ''; DK.draft = ''; dkPush(web, '', $('#dkLine').getBoundingClientRect()); return dkDrawLine(); }
+  if (web && dkKey(web)) { el.value = ''; DK.draft = ''; dkPush(web, '', $('#dkLine').getBoundingClientRect()); return dkDrawLine(); }
   DK.sending = true; DK.sendingTo = to ? (c0 => (c0 ? c0.title : ''))(dkMatter(to) || (DK.m[to] || {}).v) : ''; dkDrawLine();
   const c = to && (dkMatter(to) || (DK.m[to] || {}).v);
   // (a matter named, picked, or the page's own: sent there. None: the bot reads it, unless the person would
@@ -800,7 +809,7 @@ async function dkNextDo(el) {
   DK.nexting = '';
   if (j.ok) DK.nextOpen.delete(id); else toast((j.msg || tt('没做成', 'It was not done')), false);
   const page = j.ok && how === 'go' && dkSurfOn() && (((DK.asks[id] || {}).v || {}).blocks || []).find(b => b && b.kind === 'page' && typeof b.url === 'string');
-  if (page && DKS_KEY.test('web:' + page.url)) dkPush('web:' + page.url, box && box.dataset.card ? box.dataset.card : '', el.getBoundingClientRect());
+  if (page && dkKey('web:' + page.url)) dkPush('web:' + page.url, box && box.dataset.card ? box.dataset.card : '', el.getBoundingClientRect());
   if (j.ok && how === 'go') { DK.sent.unshift({ at: Date.now() / 1000, text: ta ? ta.value.trim() : '', label: j.how === 'start' ? tt('开了一条会话去做', 'A session was started for it') : tt('送进会话了', 'Typed into its session'), to: j.session || '', kept: j.kept, href: j.kept ? dkK(j.kept) : '' }); DK.flash = Date.now(); }
   dkAskLoad(id, true); render();
 }
@@ -1034,12 +1043,18 @@ const DKS_KEY = /^(matters|today|bot|you|done|clock|terms|agents|said|mem|model|
 const dkSurfOn = () => route.name === 'desk' && dkWide();
 function dkSurfRead() {
   const raw = store.get('deck.dkSurf', null), seen = new Set(), had = raw && typeof raw === 'object' && Array.isArray(raw.piles);
-  const ok = k => typeof k === 'string' && DKS_KEY.test(k) && !seen.has(k) && !!seen.add(k);
+  const ok = k => typeof k === 'string' && dkKey(k) && !seen.has(k) && !!seen.add(k);
   const piles = had ? raw.piles.filter(Array.isArray).map(p => p.filter(ok).slice(-24)).filter(p => p.length).slice(0, 8) : [['matters'], ['bot'], ['today']];
   return { piles, on: had ? Math.min(Math.max(0, Math.floor(Number(raw.on)) || 0), Math.max(0, piles.length - 1)) : 1, pins: had && Array.isArray(raw.pins) ? [...new Set(raw.pins.filter(k => seen.has(k)))] : [] };
 }
 DK.surf = dkSurfRead(); DK.jlog = new Set(); DK.surfMore = new Set(); DK.surfIn = ''; DK.surfFrom = null; DK.nextOpen = new Set(); DK.nexting = ''; DK.traceN = {}; DK.leafN = {}; DK.drag = ''; DK.botOpen = '';
-function dkSurfKeep() { DK.surf.pins = DK.surf.pins.filter(dkSurfHas); store.set('deck.dkSurf', { piles: DK.surf.piles, on: DK.surf.on, pins: DK.surf.pins }); }
+function dkSurfKeep() { DK.surfKept = true; DK.surf.pins = DK.surf.pins.filter(dkSurfHas); store.set('deck.dkSurf', { piles: DK.surf.piles, on: DK.surf.on, pins: DK.surf.pins }); }
+// (a plugin's script comes a moment after this one, and the desk was read without its kinds of cards: it is read again
+// as it was left, unless the person has changed it in that moment; and the frame is drawn with what the plugin added)
+function dkPlugged() {
+  if (!DK.surfKept) DK.surf = dkSurfRead();
+  if (S && dkOn()) render();
+}
 const dkSurfHas = key => DK.surf.piles.some(p => p.includes(key));
 const dkSurfFit = () => Math.max(2, Math.floor((($('#dkSurf') || {}).clientWidth || innerWidth) / 430));
 // Some cards are there for the while a thing lasts: a matter pulled out, one sentence's line, the lists of what waits on
@@ -1082,7 +1097,7 @@ for (const ev of ['pointerdown', 'keydown', 'wheel', 'input']) document.addEvent
 // pile to its right, a new pile while there is room for one; anything else goes on the pile last used)
 function dkPush(key, from = '', rect = null) {
   DK.surfFrom = rect;  // (where this card is seen to come from; none given, none: never the place another card came from)
-  if (!DKS_KEY.test(key)) return;
+  if (!dkKey(key)) return;
   const s = DK.surf, at = s.piles.findIndex(p => p.includes(key));
   if (at >= 0) { const p = s.piles[at]; p.splice(p.indexOf(key), 1); p.push(key); s.on = at; }
   else {
@@ -1822,7 +1837,7 @@ function dkShows(list, now) {
   DK.showSeen = fresh[fresh.length - 1].at; store.set('deck.dkShowAt', DK.showSeen);  // (marked seen before anything is drawn: drawn once, whatever the drawing does)
   for (const x of fresh) {
     const key = x.matter ? 'prod:' + x.matter : (x.near === true || dkSurfHas('web:' + x.url) ? 'web:' : 'ask:') + x.url;
-    if (!DKS_KEY.test(key)) continue;
+    if (!dkKey(key)) continue;
     if (x.matter) { dkProdPick(dkProdState(x.matter), typeof x.name === 'string' ? x.name : ''); dkLoadProd(x.matter, true); }
     else if (key.startsWith('ask:')) DK.askFrom[x.url] = String(x.title || x.from || '').slice(0, 80);
     dkPush(key);
@@ -1978,7 +1993,24 @@ async function dkNoteSend(id, which, how) {
 const DJOB = { planning: ['在规划', 'Planning', 'go'], working: ['在做', 'At work', 'go'], accepting: ['在验收', 'Being accepted', 'go'], done: ['做完了', 'Done', 'done'], failed: ['没做成', 'Failed', 'you'], stopped: ['停掉了', 'Stopped', 'idle'] };
 const DPIECE = { todo: ['等着', 'Waiting', 'idle'], doing: ['在做', 'Being done', 'go'], checking: ['在检查', 'Being checked', 'idea'], merged: ['合进去了', 'Merged', 'done'], failed: ['没成', 'Failed', 'you'] };
 const dkJobLive = j => ['planning', 'working', 'accepting'].includes(j.state);
-function dkTeamState(id) { return DK.team[id] || (DK.team[id] = { list: null, job: null, at: 0, busy: false, sending: false, form: { goal: '', n: 3, check: store.get('deck.teamCheck', {})[id] || '' } }); }
+function dkTeamState(id) { return DK.team[id] || (DK.team[id] = { list: null, flows: [], job: null, at: 0, busy: false, sending: false, form: { goal: '', n: 3, check: store.get('deck.teamCheck', {})[id] || '', flow: store.get('deck.teamFlow', {})[id] || '', inputs: {} } }); }
+// (a workflow in the form is its layer and its name: a project's own may have the name of another)
+const dkFlowKey = f => `${f.from}:${f.id}`;
+// (the workflow the form has picked: the one picked, when it is there and its file is right; else the standard one.
+// A project's own is never picked for the person: only by them)
+function dkFlowOf(c) { const fs = c.flows || [], ok = f => f && !(f.faults || []).length, mine = f => f.from !== 'project'; return fs.find(f => dkFlowKey(f) === c.form.flow && ok(f)) || fs.find(f => f.id === 'build' && mine(f) && ok(f)) || fs.find(f => mine(f) && ok(f)) || null; }
+const DFLOWFROM = { project: ['这个项目的', "this project's"], own: ['你自己的', 'your own'], shipped: ['', ''] };
+const DFLOWSTEP = { plan: ['规划', 'plan'], piece: ['实现', 'pieces'], accept: ['验收', 'acceptance'] };
+// (what a workflow settles, in one line; its rules and its tools pulled open under it)
+function dkFlowLine(f) {
+  const how = Object.entries(f.steps || {}), models = how.filter(([, h]) => h.model).map(([k, h]) => `${tt(...DFLOWSTEP[k])} ${h.model}`);
+  const parts = [models.length ? models.join(tt('，', ', ')) : '', tt(`最多 ${f.max_pieces} 块`, `${f.max_pieces} pieces at most`), tt(`每块退回 ${f.tries} 次`, `${f.tries} tries a piece`), tt(`补做 ${f.rounds} 轮`, `${f.rounds} round${f.rounds === 1 ? '' : 's'} of fixes`), (f.rules || []).length ? tt(`规则 ${f.rules.length} 条`, `${f.rules.length} rule${f.rules.length === 1 ? '' : 's'}`) : ''].filter(Boolean);
+  const tools = how.filter(([, h]) => h.model || h.mode || (h.allow || []).length || (h.deny || []).length || h.effort);
+  const more = [(f.rules || []).length ? `<h4>${tt('规则（每一步的 agent 都会被告知）', 'Rules (told to the agent of every step)')}</h4><ul>${f.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '',
+    tools.length ? `<h4>${tt('每一步的 agent 怎么启动', 'How the agent of each step is started')}</h4><ul>${tools.map(([k, h]) => `<li><b>${tt(...DFLOWSTEP[k])}</b>${[h.model ? esc(tt(`模型 ${h.model}`, `model ${h.model}`)) : '', h.effort ? esc(tt(`思考 ${h.effort}`, `effort ${h.effort}`)) : '', h.mode ? esc(tt(`权限模式 ${h.mode}`, `permission mode ${h.mode}`)) : '', (h.allow || []).length ? `${tt('直接允许', 'allowed')} <code>${h.allow.map(esc).join('</code> <code>')}</code>` : '', (h.deny || []).length ? `${tt('禁止', 'denied')} <code>${h.deny.map(esc).join('</code> <code>')}</code>` : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('')}</li>`).join('')}</ul>` : ''].join('');
+  const line = `<span class="about">${esc(tt(f.about, f.about_en || f.about))}</span><span class="sets">${esc(parts.join(' · '))}</span>`;
+  return more ? `<details class="dk-tflow"><summary>${line}</summary><div class="more">${more}</div></details>` : `<div class="dk-tflow"><div class="line">${line}</div></div>`;
+}
 async function dkLoadTeam(id, force) {
   const c = dkTeamState(id);
   if (c.busy || document.hidden || (!force && Date.now() - c.at < 4000)) return;
@@ -1988,6 +2020,8 @@ async function dkLoadTeam(id, force) {
     c.none = !v;
     // (the one the address names; else the one under way, else the latest)
     if (v && !c.form.check && v.check && !$('#dkTCheck')) c.form.check = v.check;  // (the repository's own check, until they write another)
+    if (v) c.flows = v.flows || [];
+    if (v && c.form.repin) { c.form.repin = false; c.form.sumOf = ''; }  // (told that the file changed: what is shown from now on is what they send)
     if (v) { c.list = v.teams; const cur = (route.name === 'team' && route.job && (v.teams.find(x => x.id === route.job) || { id: route.job })) || v.teams.find(dkJobLive) || v.teams[0]; c.job = cur ? await dkGet(`/api/team?id=${encodeURIComponent(cur.id)}`) : null; }
   } catch {}
   c.at = Date.now(); c.busy = false;
@@ -1997,9 +2031,18 @@ function dkBuildTeam() { $('#view').innerHTML = dkFrame(`<div class="dk-page"><d
 // (what the person fills in to put a team on a matter. What they typed is kept in the page's own state: a redraw never takes it)
 function dkTeamForm(c) {
   const f = c.form, opt = (v, l, cur) => `<option value="${v}"${String(cur) === String(v) ? ' selected' : ''}>${l}</option>`;
-  return `<form class="dk-tform" id="dkTeamForm" autocomplete="off">
-    <label><span>${tt('要做成什么', 'What is to be done')}</span><textarea id="dkTGoal" rows="4" placeholder="${tt('用你自己的话写目标：要做成什么、什么算做完。写得越具体，分工越准', 'The goal in your own words: what is to be done and what counts as done. The more exact, the better the split')}">${esc(f.goal)}</textarea></label>
-    <div class="row"><label><span>${tt('几个 agent 同时做', 'Agents at work at once')}</span><select id="dkTN">${[1, 2, 3, 4, 5, 6, 8].map(k => opt(k, k, f.n)).join('')}</select></label>
+  const fl = dkFlowOf(c);
+  // (the picked workflow as it was when it was first before the person: that is what a team is asked for, also when the
+  // page has read a changed file since and shows its new words. Then the deck refuses and says so)
+  if (fl && f.sumOf !== dkFlowKey(fl)) { f.sumOf = dkFlowKey(fl); f.sum = fl.sum; }
+  const fname = x => { const from = tt(...(DFLOWFROM[x.from] || DFLOWFROM.shipped)); return esc(tt(x.name, x.name_en || x.name) || x.id) + (from ? `（${esc(from)}）` : '') + ((x.faults || []).length ? tt('：文件有问题', ': its file is not right') : ''); };
+  const most = (fl && fl.n_max) || 8, heads = [1, 2, 3, 4, 5, 6, 8].filter(k => k < most).concat(most);
+  // (the workflow first: it settles how the rest is done. Its inputs are asked for under the goal)
+  const flows = (c.flows || []).length ? `<div class="row"><label class="grow"><span>${tt('流程（步骤、每一步用的模型和工具、规则，放在一个文件里，可以反复用）', 'Workflow (the steps, each step’s model and tools, the rules: one file, used again and again)')}</span><select id="dkTFlow">${c.flows.map(x => `<option value="${esc(dkFlowKey(x))}"${fl && dkFlowKey(x) === dkFlowKey(fl) ? ' selected' : ''}${(x.faults || []).length ? ' disabled' : ''}>${fname(x)}</option>`).join('')}</select></label></div>${fl ? dkFlowLine(fl) : ''}${(c.flows || []).filter(x => (x.faults || []).length).map(x => `<p class="dk-tflowbad">${esc(tt(x.name, x.name_en || x.name) || x.id)}${tt('：', ': ')}${esc(x.faults[0])}</p>`).join('')}` : '';
+  const inputs = fl ? (fl.inputs || []).map(i => `<label><span>${esc(tt(i.label || i.name, i.label_en || i.label || i.name))}${i.required ? tt('（必填）', ' (needed)') : ''}${i.about ? ` · ${esc(tt(i.about, i.about_en || i.about))}` : ''}</span><input type="text" class="plain" data-dk-tin="${esc(i.name)}" value="${esc(f.inputs[i.name] !== undefined ? f.inputs[i.name] : (i.default || ''))}"></label>`).join('') : '';
+  return `<form class="dk-tform" id="dkTeamForm" autocomplete="off">${flows}
+    <label><span>${tt('要做成什么', 'What is to be done')}</span><textarea id="dkTGoal" rows="4" placeholder="${tt('用你自己的话写目标：要做成什么、什么算做完。写得越具体，分工越准', 'The goal in your own words: what is to be done and what counts as done. The more exact, the better the split')}">${esc(f.goal)}</textarea></label>${inputs}
+    <div class="row"><label><span>${tt('几个 agent 同时做', 'Agents at work at once')}</span><select id="dkTN">${heads.map(k => opt(k, k, Math.min(f.n, heads[heads.length - 1]))).join('')}</select></label>
       <label class="grow"><span>${tt('检查命令（每次合并前在合并后的代码上跑，过了才合）', 'The check (run on the merged tree before each merge; merged only if it passes)')}</span><input id="dkTCheck" type="text" spellcheck="false" value="${esc(f.check)}" placeholder="${tt('例如 python3 -m unittest discover -s tests', 'e.g. python3 -m unittest discover -s tests')}"></label></div>
     <div class="dk-more"><button type="submit" class="dk-btn key" ${c.sending ? 'disabled' : ''}>${c.sending ? tt('在派……', 'Starting…') : tt('派出去', 'Put the team on it')}</button>
       <span class="hint">${tt('会真的启动这么多条 Claude Code 会话（外加规划和验收各一条），花你的额度。它们只在队伍自己的分支上合并，主分支等你点头。检查每次都在一个全新的 worktree 里跑：要用的依赖得由检查命令自己装。', 'This really starts that many Claude Code sessions (and one each to plan and to accept), on your allowance. They merge on the team’s own branch only; the main branch waits for your word. The check runs in a fresh worktree each time: what it depends on, it must install itself.')}</span></div></form>`;
@@ -2072,7 +2115,7 @@ function dkJobView(j, mid, card) {
   const since = j.made ? `${dkDate(j.made)} ${dkClock(j.made)}` : '';
   return `<div class="dk-job${card ? ' in-card' : ''}">
     <div class="dk-jh"><h2 title="${esc(j.goal)}">${esc(j.goal.split('\n')[0].slice(0, 160))}</h2>${dkChip(st, tt(zh, en))}${j.merged ? dkChip('done', tt(`已合进 ${j.merged}`, `in ${j.merged}`)) : ''}</div>
-    <div class="dk-sub">${tt(`${j.n} 个 agent`, `${j.n} agents`)}${since ? ` · ${tt('派出于', 'since')} ${since}` : ''} · ${tt('分支', 'branch')} <code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code></div>
+    <div class="dk-sub">${tt(`${j.n} 个 agent`, `${j.n} agents`)}${since ? ` · ${tt('派出于', 'since')} ${since}` : ''} · ${tt('分支', 'branch')} <code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code>${j.flow ? ` · ${tt('流程', 'workflow')} ${esc(tt(j.flow.name, j.flow.name_en || j.flow.name) || j.workflow)}` : ''}${Object.entries(j.inputs || {}).filter(([, v]) => v).map(([k, v]) => { const i = ((j.flow || {}).inputs || []).find(x => x.name === k) || {}; return ` · ${esc(tt(i.label || k, i.label_en || i.label || k))} <code>${esc(v)}</code>`; }).join('')}</div>
     ${dkJobStages(j)}
     ${j.note ? `<div class="dk-next st-${st}"><b>${tt(zh, en)}</b><span>${esc(j.note)}</span></div>` : ''}
     ${lead && dkJobLive(j) && j.state !== 'working' ? dkJobAgents({ sessions: { [j.lead]: lead } }) : ''}
@@ -2102,7 +2145,7 @@ function dkDrawTeam() {
   if (c.shown !== (route.job || '')) { c.shown = route.job || ''; c.at = 0; dkLoadTeam(route.id, true); }  // (another one asked for by the address: read at once)
   const j = c.job, live = j && dkJobLive(j);
   // (the form is drawn once and left alone while they write in it; only what is beside it is drawn anew)
-  draw('dk-team', [route.id, route.job, live, !!j, c.sending, LANG, m && m.title], () => {
+  draw('dk-team', [route.id, route.job, live, !!j, c.sending, LANG, m && m.title, (c.flows || []).map(x => [x.id, x.from, x.sum, (x.faults || []).length])], () => {
     delete sig['dk-tjob']; delete sig['dk-told'];  // (what is inside is made anew with it)
     $('#dkTeam').innerHTML = `<div class="dk-ph"><h2>${tt('派一队', 'A team')} · <a href="${dkHref(route.id)}">${esc(m ? m.title : '')}</a></h2><span class="hint">${tt('把一个目标交给几个 agent：先规划分工，各自在自己的 worktree 里做，每次合并前跑检查，最后验收。', 'A goal handed to several agents: planned and split, each piece in a worktree of its own, a check before each merge, then acceptance.')}</span></div>
       <div id="dkTJob"></div>${live || route.job ? '' : dkTeamForm(c)}<div id="dkTOld"></div>`;
@@ -2114,15 +2157,31 @@ function dkDrawTeam() {
   });
 }
 // (what is in the form, read into the page's state before anything is done with it)
-function dkTeamRead(c) { const g = $('#dkTGoal'); if (g) c.form = { goal: g.value, n: Number($('#dkTN').value), check: $('#dkTCheck').value }; return c.form; }
+function dkTeamRead(c) {
+  const g = $('#dkTGoal');
+  if (g) { const fl = $('#dkTFlow'), inputs = { ...c.form.inputs }; document.querySelectorAll('#dkTeamForm [data-dk-tin]').forEach(el => { inputs[el.dataset.dkTin] = el.value; }); c.form = { goal: g.value, n: Number($('#dkTN').value), nOwn: c.form.nOwn, sum: c.form.sum, sumOf: c.form.sumOf, repin: c.form.repin, check: $('#dkTCheck').value, flow: fl ? fl.value : c.form.flow, inputs }; }
+  return c.form;
+}
+// (another workflow picked: what it offers for the head count and the check is taken where the person has not written
+// their own, and the form is drawn anew with what it asks for; what was typed stays)
+function dkTeamFlow(id) {
+  const c = dkTeamState(id), was = dkFlowOf(c), f = dkTeamRead(c), now = dkFlowOf(c), d = (now && now.defaults) || {}, wd = (was && was.defaults) || {};
+  if (d.n && !f.nOwn) f.n = d.n;
+  if (d.check && (!f.check.trim() || f.check.trim() === (wd.check || ''))) f.check = d.check;
+  delete sig['dk-team']; render();
+}
 async function dkTeamSend(id) {
   const c = dkTeamState(id), f = dkTeamRead(c);
   if (c.sending) return;
   if (!f.goal.trim() || !f.check.trim()) return toast(tt('目标和检查命令都要写', 'The goal and the check are both needed'), false);
+  const fl = dkFlowOf(c), inputs = Object.fromEntries(((fl && fl.inputs) || []).map(i => [i.name, (f.inputs[i.name] !== undefined ? f.inputs[i.name] : (i.default || '')).trim()]));
+  const lacks = ((fl && fl.inputs) || []).find(i => i.required && !inputs[i.name]);
+  if (lacks) return toast(tt(`这个流程还要填「${lacks.label || lacks.name}」`, `This workflow needs “${lacks.label_en || lacks.label || lacks.name}” filled in`), false);
   c.sending = true; render();
-  const j = await dkAct({ do: 'team', id, goal: f.goal.trim(), n: f.n, check: f.check.trim() });
+  const j = await dkAct({ do: 'team', id, goal: f.goal.trim(), n: f.n, check: f.check.trim(), ...(fl ? { workflow: fl.id, from: fl.from, sum: f.sumOf === dkFlowKey(fl) ? f.sum : fl.sum, inputs } : {}) });
   c.sending = false;
-  if (j.ok) { store.set('deck.teamCheck', { ...store.get('deck.teamCheck', {}), [id]: f.check.trim() }); c.form.goal = ''; toast(tt('派出去了：先规划', 'The team is on it: planning first')); }
+  if (!j.ok) c.form.repin = true;
+  if (j.ok) { store.set('deck.teamCheck', { ...store.get('deck.teamCheck', {}), [id]: f.check.trim() }); if (fl) store.set('deck.teamFlow', { ...store.get('deck.teamFlow', {}), [id]: dkFlowKey(fl) }); c.form.goal = ''; toast(tt('派出去了：先规划', 'The team is on it: planning first')); }
   delete sig['dk-team']; dkLoadTeam(id, true); render();
 }
 
@@ -2239,7 +2298,7 @@ window.render = function () {
   if (!S) return;
   if (!dkOn()) {
     // (where the person is on the inside: come back to from the bot's side)
-    if (DK_INSIDE.test(location.hash) && DK.insideAt !== location.hash) { DK.insideAt = location.hash; store.set('deck.inside', location.hash); }
+    if (dkIsInside(location.hash) && DK.insideAt !== location.hash) { DK.insideAt = location.hash; store.set('deck.inside', location.hash); }
     K2.render(); if (!phone()) dkSidePatch(); return;
   }
   if (KV.blind) { KV.blind = false; for (const k in sig) delete sig[k]; route = parseRoute(); build(); }
@@ -2290,11 +2349,11 @@ document.addEventListener('click', e => {
   if (q('[data-dk-monall]')) { DK.monAll = !DK.monAll; return render(); }
   if (DK.monAll && !q('.dk-monx')) { DK.monAll = false; render(); }
   if ((el = q('[data-dk-nextopen]'))) { DK.nextOpen.add(el.dataset.dkNextopen); return render(); }
-  if ((el = q('[data-dk-web]'))) { const url = el.dataset.dkWeb, art = el.closest('.dk-sc'); if (dkSurfOn() && DKS_KEY.test('web:' + url)) return dkPush('web:' + url, art ? art.dataset.card : '', el.getBoundingClientRect()); if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener'); return; }
+  if ((el = q('[data-dk-web]'))) { const url = el.dataset.dkWeb, art = el.closest('.dk-sc'); if (dkSurfOn() && dkKey('web:' + url)) return dkPush('web:' + url, art ? art.dataset.card : '', el.getBoundingClientRect()); if (/^https?:\/\//i.test(url)) window.open(url, '_blank', 'noopener'); return; }
   if ((el = q('[data-dk-relay], [data-dk-relayoff]'))) return void dkRelay(el.dataset.dkRelay || el.dataset.dkRelayoff, !!el.dataset.dkRelay);  // (the person's own word: passed on, or no longer, and so it stays in this browser)
   if ((el = q('[data-dk-askgo]'))) {  // (the person's word for an address of no matter: its card is the page's card from now on, where it lies)
     const url = el.dataset.dkAskgo, from = 'ask:' + url, to = 'web:' + url;
-    if (!DKS_KEY.test(to)) return;
+    if (!dkKey(to)) return;
     if (dkSurfHas(to)) dkShut(from); else for (const p of DK.surf.piles) if (p.includes(from)) p[p.indexOf(from)] = to;
     DK.surf.pins = DK.surf.pins.map(k => (k === from ? to : k)); delete DK.askFrom[url]; dkSurfKeep();
     return dkPush(to);
@@ -2483,3 +2542,7 @@ document.addEventListener('submit', e => {
   if (e.target.matches && e.target.matches('[data-dk-purl]')) { e.preventDefault(); const id = e.target.dataset.dkPurl; dkAct({ do: 'product', id, url: e.target.elements.url.value.trim() }).then(() => dkLoadProd(id, true)); }
 });
 document.addEventListener('input', e => { if (route.name === 'team' && e.target.closest && e.target.closest('#dkTeamForm')) dkTeamRead(dkTeamState(route.id)); });
+document.addEventListener('change', e => {
+  if (route.name === 'team' && e.target.id === 'dkTFlow') dkTeamFlow(route.id);
+  if (route.name === 'team' && e.target.id === 'dkTN') dkTeamState(route.id).form.nOwn = true;  // (their own head count: a workflow picked after does not replace it)
+});

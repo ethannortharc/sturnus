@@ -514,14 +514,28 @@ ADDED = ('  amail pack ', '  amail file ')
 ADDED_INTRO = (' A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH'
                ' [--name NAME] and is kept with the matter.')
 HELP_HEAD = 'amail - mail and a status board'
+# The deck's built-in plugins (crates/deck/src/builtins.rs; the Python has none) bring commands of their own to the
+# `amail` of the one program: `amail app ...` of the apps plugin (crates/apps). While a plugin is on, the help ends
+# with a block of its commands (`ADDED_TAIL` begins it) and, with a deck running, a session is told of it at its
+# start (`ADDED_PLUGIN_INTRO`: the apps plugin's, as it stands in what a hook prints, plain or inside JSON). Both
+# are taken out here; crates/apps/tests/apps.rs holds the commands themselves.
+ADDED_TAIL = "\nFrom sturnus's built-in plugins"
+# `amail workflow ...` (crates/deck/src/matters/flows_cli.rs, new in 0.45.2): the files a team follows, listed after the
+# mailbox's own commands and before the plugins'. The Python's help ends before it.
+ADDED_TEAMS = '\nTeams (a goal done by several sessions at once'
+ADDED_PLUGIN_INTRO = re.compile(r' Programs this machine keeps running \(.*?`amail app tell --level ok\|warn\|alert '
+                                r'\\?"text\\?"`\.', re.S)
 
 
 def without_added(text):
-    """The help without the entries of commands the Python does not have; what a hook prints without the sentence of
-    them a session is told at its start."""
-    text = text.replace(ADDED_INTRO, '')
+    """The help without the entries of commands the Python does not have; what a hook prints without the sentences
+    of them a session is told at its start."""
+    text = ADDED_PLUGIN_INTRO.sub('', text.replace(ADDED_INTRO, ''))
     if not text.startswith(HELP_HEAD):
         return text
+    for tail in (ADDED_TEAMS, ADDED_TAIL):
+        if tail in text:
+            text = text[:text.index(tail)]
     out, skip = [], False
     for line in text.split('\n'):
         if line.startswith('  amail '):

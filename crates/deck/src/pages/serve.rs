@@ -38,6 +38,8 @@ impl Serve for RealServe {
 pub struct Served {
     pub serve: Arc<dyn Serve>,
     said: Mutex<(f64, Option<Value>)>,
+    /// (`changing`)
+    one: Mutex<()>,
 }
 
 impl Served {
@@ -45,7 +47,16 @@ impl Served {
         Served {
             serve,
             said: Mutex::new((0.0, None)),
+            one: Mutex::new(()),
         }
+    }
+
+    /// One change asked of Tailscale at a time, each with its look at what is there before it: held by whoever
+    /// asks for one (`front_off` for all of it; the passing on of a page while it asks for its front). The pass
+    /// every 30 seconds asks outside the pages' lock, so without this its taking away of a front could fall
+    /// between its own look and its asking after another had put a new front by the same number, and take that.
+    pub fn changing(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.one.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// (`_serve['at'] = 0`: asked again next time)
@@ -86,6 +97,7 @@ impl Served {
         let Some(ts) = self.serve.tailscale() else {
             return false;
         };
+        let _one = self.changing();
         let Some(cfg) = self.serve_config(true) else {
             return false;
         };

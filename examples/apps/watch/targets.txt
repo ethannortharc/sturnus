@@ -1,0 +1,4 @@
+# One address a line: each is asked every 15 seconds whether it answers.
+# These two are examples (the second is a made-up name that never answers): put your own here.
+https://example.com/
+http://service.internal.example:8080/health

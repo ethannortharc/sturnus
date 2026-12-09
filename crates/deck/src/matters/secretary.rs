@@ -747,19 +747,28 @@ impl Desk {
                 _ => py::text(py::get(nx, "check")),
             };
             let check = py::strip(&check).to_string();
-            let tb = dict(&[
+            let mut tb = dict(&[
                 ("do", json!("team")),
                 ("id", json!(mid)),
                 ("goal", json!(goal)),
                 ("n", n.clone()),
                 ("check", json!(check)),
             ]);
+            // (the workflow the person picked on the draft and what it asks for; none picked: the standard one)
+            for k in ["workflow", "inputs"] {
+                if py::truthy(py::at(b, k)) {
+                    tb.insert(k.into(), py::at(b, k).clone());
+                }
+            }
             let (ok, r) = self.team_act(&tb)?;
             if !ok {
                 return Ok((false, r));
             }
             let team = py::at(&r_obj(&r), "team").clone();
             *after = json!({"state": "done", "do": "team", "matter": mid, "prompt": goal, "n": n, "check": check, "team": team, "at": self.now()});
+            if let Some(w) = tb.get("workflow") {
+                after["workflow"] = w.clone();
+            }
             let idea = py::get(nx, "idea");
             if py::truthy(idea) {
                 m.idea_set(

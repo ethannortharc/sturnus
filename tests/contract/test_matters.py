@@ -170,7 +170,7 @@ class TheMattersOverHttp(DeckCase):
         self.assertEqual(self.call(f'/api/product?id={mid}', key=key)[1]['pages'], [])
         st, tm = self.call(f'/api/team?matter={mid}', key=key)  # (the teams of a matter, and what a team can be made by)
         self.assertEqual((st, tm['teams'], sorted(tm['workflows']), self.call(f'/api/team?matter={mid}')[0], self.call('/api/team?id=t-none', key=key)[0], self.call('/api/team?matter=m-none', key=key)[0]),
-                         (200, [], ['build'], 401, 404, 404))
+                         (200, [], ['build', 'lean'], 401, 404, 404))
         self.assertEqual(self.call('/api/matter', {'do': 'team', 'id': mid, 'goal': 'g', 'n': 2, 'check': 'true'}, key=key)[1]['ok'], False)  # (a matter with no repository)
         # (no such check; the time a page was read, or none; no such matter)
         self.assertEqual([self.call('/api/matter', b, key=key)[1]['ok'] for b in ({'do': 'check', 'id': mid, 'check': 'abcdefabcdef', 'answers': {'q0': 'no'}}, {'do': 'check', 'id': mid}, {'do': 'synced', 'id': mid, 'at': sy['now']},

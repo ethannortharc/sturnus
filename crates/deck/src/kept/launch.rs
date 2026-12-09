@@ -89,6 +89,111 @@ pub fn agent_argv(cfg: &Value, kind: &str, conv: &str, name: &str, prompt: &str)
     argv
 }
 
+/// The options a session may be started with beyond its agent's own words (`matters::how_words` makes them, each
+/// with one value).
+const MORE: [&str; 4] = ["--model", "--effort", "--permission-mode", "--settings"];
+
+/// ARGV (an agent's command as set, with what `agent_argv` adds) with the words MORE a workflow adds after it. Where
+/// both say which model it is, how much it thinks or how it asks, the workflow's word stands and the person's is
+/// taken out: which of two holds is not left to how the agent reads its command line
+/// (`--dangerously-skip-permissions` is a way of asking). Settings of the person's own on the command line and a
+/// workflow's cannot both be given, and neither is dropped in silence: Err, in words.
+pub fn with_more(argv: Vec<String>, more: &[String]) -> Result<Vec<String>, String> {
+    if more.is_empty() {
+        return Ok(argv);
+    }
+    let adds = |flag: &str| more.iter().step_by(2).any(|w| w == flag);
+    let is = |w: &str, flag: &str| {
+        w.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
+    };
+    if adds("--settings") && argv.iter().any(|w| is(w, "--settings")) {
+        return Err(tx(
+            "这个流程给 agent 定了工具规则，而设置里的启动命令自己带着 --settings：两份没法一起给。把启动命令里的那份放进 Claude Code 的 settings 文件",
+            "This workflow sets tool rules for its agents, and the launch words in the settings carry a --settings of their own: the two cannot be given together. Put yours into a Claude Code settings file",
+        )
+        .into());
+    }
+    let mut out: Vec<String> = Vec::with_capacity(argv.len() + more.len());
+    let mut words = argv.into_iter();
+    while let Some(w) = words.next() {
+        let theirs = ["--model", "--effort", "--permission-mode"]
+            .into_iter()
+            .find(|flag| adds(flag) && is(&w, flag));
+        if let Some(flag) = theirs {
+            if w == flag {
+                words.next(); // (its value)
+            }
+            continue;
+        }
+        if w == "--dangerously-skip-permissions" && adds("--permission-mode") {
+            continue;
+        }
+        out.push(w);
+    }
+    out.extend(more.iter().cloned());
+    Ok(out)
+}
+
+// kept_how: the words a session was started with beyond its agent's own (a workflow's: `new_session_how`), kept with
+// the session. One that is gone on with later (after a restart, by a word said to its matter, moved to another
+// group) is started with them again: a team's agent keeps its model, how it asks and the tools denied to it to its
+// end. Beside the store's own tables (which are the Python's record too), and made when first there is something to
+// keep.
+const HOW_TABLE: &str = "CREATE TABLE IF NOT EXISTS kept_how (kept TEXT PRIMARY KEY, kind TEXT NOT NULL, more TEXT NOT NULL)";
+
+fn how_keep(book: &Book, kid: &str, kind: &str, more: &[String]) -> anyhow::Result<()> {
+    let words = json!(more).to_string();
+    book.tx(|c| {
+        c.execute(HOW_TABLE, [])?;
+        // (of sessions deleted since: nothing to keep words for)
+        c.execute(
+            "DELETE FROM kept_how WHERE kept NOT IN (SELECT id FROM kept)",
+            [],
+        )?;
+        c.execute(
+            "INSERT OR REPLACE INTO kept_how (kept, kind, more) VALUES (?, ?, ?)",
+            [kid, kind, words.as_str()],
+        )?;
+        Ok(())
+    })?;
+    Ok(())
+}
+
+/// The words kept for the session KID, for an agent of KIND to go on with: none when it was started as any session
+/// is, or by another agent (the words are that agent's). Err, in words: what was kept cannot be read, and the
+/// session is not started without it as if nothing had been.
+pub fn how_kept(book: &Book, kid: &str, kind: &str) -> anyhow::Result<Result<Vec<String>, String>> {
+    let rows = book.read(|c| {
+        let there = sturnus_store::one(
+            c,
+            "SELECT 1 AS there FROM sqlite_master WHERE type = 'table' AND name = 'kept_how'",
+            [],
+        )?;
+        if there.is_none() {
+            return Ok(vec![]);
+        }
+        sturnus_store::dicts(c, "SELECT kind, more FROM kept_how WHERE kept = ?", [kid])
+    })?;
+    let Some(row) = rows.first().filter(|r| text_at(r, "kind") == kind) else {
+        return Ok(Ok(vec![]));
+    };
+    let words: Option<Vec<String>> = serde_json::from_str(text_at(row, "more")).ok();
+    let right = |w: &Vec<String>| {
+        w.len().is_multiple_of(2)
+            && w.chunks(2).all(|p| {
+                MORE.contains(&p[0].as_str()) && !p[1].is_empty() && !p[1].starts_with('-')
+            })
+    };
+    Ok(words.filter(right).ok_or_else(|| {
+        tx(
+            "这条会话是按一个流程的设置开的，那份设置现在读不出来了，没法照原样接着开",
+            "This session was started as a workflow said, and what was kept of that can no longer be read: it cannot go on as it was",
+        )
+        .to_string()
+    }))
+}
+
 /// What `launch_session` opened.
 pub struct Launched {
     pub msg: String,
@@ -150,6 +255,20 @@ pub fn launch_session(
     let name = Some(text_at(&k, "name"))
         .filter(|n| NAME.is_match(n) && !taken.contains(*n))
         .unwrap_or("");
+    // (what it runs: its agent's command, on with its conversation, and the words it was started with beyond that,
+    // a workflow's, when it was; then what it is told)
+    let conv = seg.map_or("", |s| text_at(s, "conv"));
+    let more = match how_kept(book, kid, kind)? {
+        Ok(more) => more,
+        Err(why) => return Ok(Err(why)),
+    };
+    let mut argv = match with_more(agent_argv(cfg, kind, conv, name, ""), &more) {
+        Ok(argv) => argv,
+        Err(why) => return Ok(Err(why)),
+    };
+    if !prompt.is_empty() {
+        argv.push(prompt.into());
+    }
     let marker = marker();
     let mut env = vec![
         format!("STURNUS_NEW={marker}"),
@@ -181,16 +300,7 @@ pub fn launch_session(
     };
     // (the first process seen with this mark is the session's; what that one starts is not)
     book.start(&marker, kid, None)?;
-    let conv = seg.map_or("", |s| text_at(s, "conv"));
-    let (ok, made, loc) = way.start(
-        terms,
-        &g,
-        &tab,
-        &cwd,
-        &env,
-        &agent_argv(cfg, kind, conv, name, prompt),
-        &marker,
-    )?;
+    let (ok, made, loc) = way.start(terms, &g, &tab, &cwd, &env, &argv, &marker)?;
     if !ok {
         return Ok(Err(made));
     }
@@ -470,6 +580,12 @@ impl Keep {
     /// one its folder is in. Its group (a Zellij or tmux session; made in the background when new) is the one named,
     /// else the one its workspace's sessions are in, as the way terminals are opened here has it.
     pub fn new_session(&self, b: &Obj) -> anyhow::Result<Done> {
+        self.new_session_how(b, &[])
+    }
+
+    /// `new_session`, with words MORE for the agent's command line (see `api::Kept::new_session_how`). They are kept
+    /// with the session (`kept_how`): gone on with later, it is started with them again.
+    pub fn new_session_how(&self, b: &Obj, more: &[String]) -> anyhow::Result<Done> {
         let mut b = b.clone();
         let kind = text_at(&b, "kind").to_string();
         let (group, name, mut prompt) = (
@@ -545,6 +661,12 @@ impl Keep {
         } else {
             agent_argv(&cfg, &kind, "", &name, "")
         };
+        if !shell {
+            argv = match with_more(argv, more) {
+                Ok(argv) => argv,
+                Err(why) => return msg(false, why),
+            };
+        }
         let given = sturnus_store::line(&py::text(at(&b, "title")), 80);
         let (mut title, own) = (given.clone(), !given.is_empty());
         if has(&b, "task_title") && !shell {
@@ -599,6 +721,9 @@ impl Keep {
                 &name,
                 None,
             )?;
+            if !more.is_empty() {
+                how_keep(&self.book, &new, &kind, more)?;
+            }
             if let Some((place, branch)) = &wt {
                 // (the worktree made for it: the only one that is its to merge and clear away)
                 self.book

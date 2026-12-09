@@ -138,8 +138,13 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
     let d = fresh(&tmp, "sessions");
     sturnus_base::lang::set_work_lang(sturnus_base::lang::Lang::En); // (the words in English: the only test of this binary)
     let mut env = EnvGuard::new();
+    // (as the deck runs: a background service, with no locale. tmux then writes what it lists for a terminal that
+    // knows no UTF-8, a `_` for every tab and every letter beyond ASCII, unless it is told otherwise (`-u`): with a
+    // locale set here, as this test had it, the deck's own reading of tmux was never tried as it really goes)
     env.set("TMUX_TMPDIR", d.join("tm").to_str().unwrap())
-        .set("LANG", "en_US.UTF-8")
+        .unset("LANG")
+        .unset("LC_ALL")
+        .unset("LC_CTYPE")
         .set("HOME", d.to_str().unwrap());
     let mine = Arc::new(Mine {
         server: Mutex::new(None),
@@ -252,6 +257,7 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
     assert!(t.tmux().title(&loc, "○ one"));
     let title = std::process::Command::new("tmux")
         .args([
+            "-u",
             "-S",
             &sock,
             "display-message",
@@ -290,8 +296,8 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
     // the browser's terminal: a client of its own, grouped with the agent's session, on the agent's pane
     let argv = t.term_argv(&loc);
     assert_eq!(
-        argv[..6],
-        sv(&["tmux", "-S", &sock, "new-session", "-t", "=agents"])
+        argv[..7],
+        sv(&["tmux", "-u", "-S", &sock, "new-session", "-t", "=agents"])
     );
     let (bridge, out) = Bridge::start(&t, &loc, 100, 30).unwrap();
     let (tx, rx) = std::sync::mpsc::channel();

@@ -208,6 +208,19 @@ impl api::Kept for Kept {
         let (ok, v) = f(self, b)?;
         Ok(done(ok, v))
     }
+    /// (the words a team's workflow adds to the agent's command line are kept with what was asked, as `_more`; with
+    /// none, what was asked is kept as it always was)
+    fn new_session_how(&self, b: &Obj, more: &[String]) -> anyhow::Result<Done> {
+        if more.is_empty() {
+            return self.new_session(b);
+        }
+        let mut with = b.clone();
+        with.insert("_more".into(), json!(more));
+        lock(&self.started).push(with);
+        let f = lock(&self.new).clone();
+        let (ok, v) = f(self, b)?;
+        Ok(done(ok, v))
+    }
     fn rest_pass(&self, _now: Option<f64>) -> anyhow::Result<Vec<String>> {
         Ok(vec![])
     }

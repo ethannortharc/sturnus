@@ -254,6 +254,44 @@ impl Answer {
         a.secure()
     }
 
+    /// One of a built-in plugin's own files, carried in the program: answered as the page's own files are (the
+    /// browser keeps it and asks each time whether it changed; text goes packed where the browser takes that).
+    pub fn carried(req: &Req, name: &str, data: &[u8]) -> Answer {
+        use sha2::{Digest, Sha256};
+        let ext = name.rfind('.').map_or("", |i| &name[i..]);
+        let sum = Sha256::digest(data);
+        let mark = format!(
+            "\"{}-{:x}\"",
+            sum[..8]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            data.len()
+        );
+        if has_it(req, &mark) {
+            return Answer::new(304)
+                .head("ETag", mark)
+                .head("Cache-Control", "no-cache")
+                .secure();
+        }
+        let text = PACKED.contains(&ext);
+        let packed = text && data.len() >= PACK_FROM && takes_gzip(req);
+        let body = if packed { gz(data, 6) } else { data.to_vec() };
+        let mut a = Answer::new(200)
+            .head("Content-Type", content_type(ext))
+            .head("Cache-Control", "no-cache")
+            .head("ETag", mark);
+        if packed {
+            a = a.head("Content-Encoding", "gzip");
+        }
+        if text {
+            a = a.head("Vary", "Accept-Encoding");
+        }
+        a = a.head("Content-Length", body.len().to_string());
+        a.body = body;
+        a.secure()
+    }
+
     /// One of the page's own files, from the folder they are in. (the browser keeps a file and asks each time whether
     /// it changed: one that did not is not sent again. A text file goes packed, and is packed once for each state it
     /// is in)

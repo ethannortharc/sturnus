@@ -27,6 +27,7 @@ sturnus-store.workspace = true
 sturnus-terms.workspace = true
 sturnus-reviews.workspace = true
 sturnus-addons.workspace = true
+sturnus-apps.workspace = true
 regex.workspace = true
 libc.workspace = true
 flate2.workspace = true

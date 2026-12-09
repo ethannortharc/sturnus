@@ -519,6 +519,19 @@ pub fn parent_of(pid: Option<&Value>, me: &str) -> std::io::Result<Value> {
     })
 }
 
+static MORE_INTRO: std::sync::OnceLock<fn() -> String> = std::sync::OnceLock::new();
+
+/// What else a session is told as it begins, beside the mailbox's own: set once by the program that holds the
+/// mailbox (the deck's built-in plugins have a line each while they are on). It comes from the program, never from a
+/// file a session could have written.
+pub fn set_more_intro(more: fn() -> String) {
+    let _ = MORE_INTRO.set(more);
+}
+
+fn more_intro() -> String {
+    MORE_INTRO.get().map(|more| more()).unwrap_or_default()
+}
+
 const INTRO: &str = "[amail] You are \"{me}\" on amail, the mailbox shared by the Claude Code, Codex and Cursor sessions on this machine; mail to you shows up here. Send: amail --as {me} send <name|all> \"text\" (a note waits for the reader's next turn; add --wake when it should act on it now, as a question does by itself). Who is doing what: amail status (NAME: its report). To be told when another session stops or gets somewhere: amail wait NAME [--until \"what\"]. Those waiting on you are told when you stop; no DONE notes needed. The person: send user. Your project has a channel every session on it reads: amail post \"...\" tells them all (what you changed, what they should know); its posts reach you here. When the person wants to see a web page you built or run (its interface, a console, a demo), do not open a browser: amail show URL [--name NAME] puts it on their desk, in a card they use there. A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH [--name NAME] and is kept with the matter.";
 
 /// One event of a session (KIND: claude, codex, cursor; EV: what it means here): its entry on the board kept, and what
@@ -728,7 +741,7 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     };
     let mails = crate::take(&me, false, ev == "post", None)?;
     let intro = if ev == "start" {
-        INTRO.replace("{me}", &me) + &crate::task_intro(&me, cwd.as_deref())
+        INTRO.replace("{me}", &me) + &crate::task_intro(&me, cwd.as_deref()) + &more_intro()
     } else {
         String::new()
     };

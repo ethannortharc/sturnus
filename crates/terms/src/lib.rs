@@ -1305,8 +1305,10 @@ impl Terms {
             let name = format!("{WEB_TMUX}{}", hex(3));
             // (a session grouped with the agent's: the same windows, its own current one, gone once the browser leaves)
             let group = format!("={}", py_slice(&loc.session, 5, usize::MAX));
+            // (`-u`: the page's terminal takes UTF-8, whatever locale this is run with; see `Tmux::tm`)
             let mut argv = sv(&[
                 "tmux",
+                "-u",
                 "-S",
                 sock,
                 "new-session",
@@ -1536,8 +1538,10 @@ impl Terms {
             }
             let _ = std::io::stdout().flush();
             let target = format!("={}", py_slice(&loc.session, 5, usize::MAX));
+            // (`-u` here too: a terminal reached over SSH often has no locale set and takes UTF-8 all the same, and
+            // without it tmux draws every letter that is not ASCII as `_`; see `Tmux::tm`)
             let e = std::process::Command::new("tmux")
-                .args(["-S", sock, "attach", "-t", &target])
+                .args(["-u", "-S", sock, "attach", "-t", &target])
                 .exec();
             return Err(anyhow::anyhow!(run::os_error_text(&e, "tmux")));
         }
