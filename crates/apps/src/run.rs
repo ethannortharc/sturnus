@@ -394,7 +394,11 @@ impl Apps {
             .env("STURNUS_APP_ID", &app.id)
             // (the marks of an agent's session are not an app's)
             .env_remove("STURNUS_NEW")
-            .env_remove("STURNUS_SESSION");
+            .env_remove("STURNUS_SESSION")
+            // (no key in the environment of any program the deck starts: an app it runs is given its key file's
+            // path at its start, `start`, and a build or a test nothing of it)
+            .env_remove(super::keys::NAME)
+            .env_remove("STURNUS_APP_KEY_FILE");
         if app.port > 0 {
             cmd.env("PORT", app.port.to_string());
         } else {
@@ -451,9 +455,24 @@ impl Apps {
             "== {} start: {text}",
             sturnus_mail::strftime("%Y-%m-%d %H:%M:%S", sturnus_base::now())
         );
+        // (its key: made where it has none yet, an app of before keys; given as the path of its file, never as the
+        // key itself, which the system would show every program of this user in the environment it was started with.
+        // One that cannot be made leaves the app's tools closed, not the app stopped)
+        let key_file = match super::keys::ensure(&app.id) {
+            Ok(_) => Some(super::keys::path_of(&app.id)),
+            Err(e) => {
+                tracing::warn!("apps: no key could be made for {}: {e}", app.id);
+                None
+            }
+        };
         let mut child = self
             .command(app, &app.run, log)
-            .and_then(|mut c| c.spawn())
+            .and_then(|mut c| {
+                if let Some(f) = &key_file {
+                    c.env("STURNUS_APP_KEY_FILE", f);
+                }
+                c.spawn()
+            })
             .map_err(failed)?;
         let pid = child.id() as i64;
         let mut a = app.clone();
@@ -478,6 +497,8 @@ impl Apps {
             l.host = "127.0.0.1";
             l.stop_at = 0.0;
             l.why = None;
+            // (what it offers agents is asked for once it answers)
+            l.list_due = true;
         });
         Ok(a)
     }
@@ -743,12 +764,62 @@ pub fn own_folder(folder: &str, home: &str) -> bool {
     top.starts_with('.') || (cfg!(target_os = "macos") && top == "Library")
 }
 
+/// The folder of the program a process was given, for one that runs in no folder under HOME (with its `/`): of the
+/// first of its words (eight are looked at) that names a file under HOME, in a folder that is not a program's own
+/// (`own_folder`). `/usr/bin/python3 /home/me/code/watch/watch.py serve`, started by systemd in the home itself, is
+/// from `/home/me/code/watch`. A word that begins with `-` is an option; one that does not begin at the root is
+/// taken from CWD, when that is the home itself. NAMED is the home as the person's settings name it (a unit's file
+/// says `/home/me/…` where the home really lies at `/data/home/me`): a word may begin with either. Nothing is
+/// looked at outside the home, nor on macOS in the folders it asks the person about (`paths::asked_under`): a word
+/// of another program's command must not put a question on the screen.
+pub fn folder_by_args(
+    args: &[String],
+    cwd: Option<&str>,
+    home: &str,
+    named: &str,
+) -> Option<String> {
+    let at_home = cwd.is_some_and(|c| format!("{}/", c.trim_end_matches('/')) == home);
+    let mut asked: Vec<String> = Vec::new();
+    if cfg!(target_os = "macos") {
+        asked.extend(sturnus_base::paths::asked_under(home));
+        asked.extend(sturnus_base::paths::asked_under(named));
+    }
+    let within = |p: &str, homes: &[&str]| {
+        homes.iter().any(|h| h.len() > 1 && p.starts_with(h))
+            && !asked
+                .iter()
+                .any(|f| p == f || p.starts_with(&format!("{f}/")))
+    };
+    args.iter().take(8).find_map(|a| {
+        if a.is_empty() || a.starts_with('-') || a.len() > 1000 {
+            return None;
+        }
+        let p = if a.starts_with('/') {
+            a.clone()
+        } else if at_home {
+            format!("{home}{a}")
+        } else {
+            return None;
+        };
+        let p = py::normpath(&p);
+        if !within(&p, &[home, named]) {
+            return None;
+        }
+        let real = std::fs::canonicalize(&p).ok()?;
+        let dir = real.parent()?.to_string_lossy().into_owned();
+        // (a file in the home itself has no folder of its own: the folder lies below the home)
+        (real.is_file() && within(&dir, &[home]) && !own_folder(&dir, home)).then_some(dir)
+    })
+}
+
 /// Of what LISTENING holds ((port, pid) of this user's programs): the programs that run in a folder under HOME (one
-/// of the person's, not a program's own: `own_folder`), are not this process, and are no app's program or one of
-/// its group. Thirty at most.
-pub fn found(listening: &[(i64, i64)], apps: &[App], home: &str) -> Vec<Found> {
+/// of the person's, not a program's own: `own_folder`) or, running in none, were given a program from one
+/// (`folder_by_args`; NAMED: the home as the person's settings name it), are not this process, and are no app's
+/// program or one of its group. Thirty at most.
+pub fn found(listening: &[(i64, i64)], apps: &[App], home: &str, named: &str) -> Vec<Found> {
     let own = std::process::id() as i64;
     let home = format!("{}/", home.trim_end_matches('/'));
+    let named = format!("{}/", named.trim_end_matches('/'));
     let of_app = |pid: i64| {
         // SAFETY: getpgid reads the process group of a process; it changes nothing.
         let group = unsafe { libc::getpgid(pid as libc::pid_t) } as i64;
@@ -772,12 +843,20 @@ pub fn found(listening: &[(i64, i64)], apps: &[App], home: &str) -> Vec<Found> {
         if out.len() >= 30 || of_app(pid) {
             continue;
         }
-        let Some(folder) =
-            procs::proc_cwd(pid).filter(|c| c.starts_with(&home) && !own_folder(c, &home))
-        else {
+        let args = procs::proc_args(pid).unwrap_or_default();
+        let cwd = procs::proc_cwd(pid);
+        let folder = match cwd.as_deref() {
+            Some(c) if c.starts_with(&home) => {
+                Some(c.to_string()).filter(|c| !own_folder(c, &home))
+            }
+            // (in no folder under the home: a service manager starts a program in the home itself, or at `/`.
+            // The program it was given says where it is from)
+            c => folder_by_args(&args, c, &home, &named),
+        };
+        let Some(folder) = folder else {
             continue;
         };
-        let cmd = procs::proc_args(pid).unwrap_or_default().join(" ");
+        let cmd = args.join(" ");
         out.push(Found {
             pid,
             ports: vec![port],

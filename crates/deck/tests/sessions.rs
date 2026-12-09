@@ -466,6 +466,30 @@ fn test_a_shared_service_that_reports_to_another_mailbox_is_noticed() {
 }
 
 #[test]
+fn with_the_usual_mailbox_another_user_s_a_window_that_names_none_is_still_this_deck_s() {
+    // Where the usual mailbox is not a folder of this user's (here a link, as another user could leave one), every
+    // program comes to the mailbox apart from it, the deck too. A window that names no mailbox was still held to
+    // report to the usual one: with the deck's own mail apart, no Codex and no Cursor window was listed or typed
+    // into.
+    let w = world();
+    let usual = PathBuf::from(w.p("usual"));
+    std::os::unix::fs::symlink(w.p("somebody-s"), &usual).unwrap();
+    let (t, table, _) = terms(vec![proc(9, "codex", &["codex"])]);
+    let here = Here::placed(t.clone(), usual.clone(), PathBuf::from(w.p("mail")));
+    assert!(here.reports_here(9, 100.0));
+    // (and one that names the usual place outright comes to the same)
+    table.env(9, "AMAIL_HOME", &usual.to_string_lossy());
+    here.forget();
+    assert!(here.reports_here(9, 100.0));
+    // (the usual mailbox this user's, or not there yet: a window that names none is the installed deck's, and this
+    // deck, on a mailbox of its own, shows none of it)
+    table.env(9, "AMAIL_HOME", "");
+    std::fs::remove_file(&usual).unwrap();
+    let beside = Here::placed(t, usual, PathBuf::from(w.p("apart")));
+    assert!(!beside.reports_here(9, 100.0));
+}
+
+#[test]
 fn a_trial_deck_does_not_tell_of_the_person_s_own_codex_service() {
     // `codex_silent` reads the environment of every `codex app-server --listen` on the machine: a deck tried out on a
     // mailbox of its own found the person's own service (it names no mailbox: the usual one) and said its silent

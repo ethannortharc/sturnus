@@ -728,6 +728,8 @@ pub fn uninstall(s: &Setup, purge: bool, with_service: bool) -> anyhow::Result<S
                 remove(&f)?;
             }
         }
+        // (the mail, where it was kept apart because the usual place was another user's)
+        py::rmtree(&sturnus_base::paths::mail_home_apart());
         let _ = std::fs::remove_dir(py::dirname(tasks));
         out.push("settings, caches, mail, tasks and the record of sessions removed".into());
     }

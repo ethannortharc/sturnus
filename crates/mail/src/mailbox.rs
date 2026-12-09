@@ -401,8 +401,11 @@ pub fn hand_file(
             "its name cannot be kept (255 bytes at most, no control character)".into(),
         ));
     }
-    // (the mail home's folder for files: a folder of its own, never one a link leads to)
-    let home = crate::home().join("files");
+    // (the mail home's folder for files: a folder of its own, never one a link leads to; the home itself the
+    // person's alone before anything is put into it)
+    let whole = crate::home();
+    crate::own_home(&whole, whole == crate::usual_home())?;
+    let home = whole.join("files");
     match std::fs::symlink_metadata(&home) {
         Ok(md) if !md.is_dir() => {
             return Err(value_error(

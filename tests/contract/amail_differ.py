@@ -459,6 +459,8 @@ def left(root):
         dirs.add(names.name(rel))
         for f in fs:
             p = os.path.join(d, f)
+            if p == os.path.join(mail, CLOSED):
+                continue
             r = names.name(os.path.relpath(p, top))
             if f.endswith(('.json', '.json.amail-bak')):
                 with open(p, encoding='utf-8') as o:
@@ -511,6 +513,10 @@ def left(root):
 # crates/mail/tests/pack.rs and crates/mail/tests/file.rs hold the commands and their lines of the help. `reference/`
 # is unchanged.
 ADDED = ('  amail pack ', '  amail file ')
+# The Rust `amail` keeps the mailbox the person's alone (`own_home`, crates/mail/src/lib.rs: the Python left it open
+# to be read by every user of the machine), and leaves an empty file in it that says every folder and file inside
+# was closed once. It is not compared; crates/mail/src/lib.rs holds its test.
+CLOSED = '.closed'
 ADDED_INTRO = (' A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH'
                ' [--name NAME] and is kept with the matter.')
 HELP_HEAD = 'amail - mail and a status board'
@@ -524,7 +530,8 @@ ADDED_TAIL = "\nFrom sturnus's built-in plugins"
 # mailbox's own commands and before the plugins'. The Python's help ends before it.
 ADDED_TEAMS = '\nTeams (a goal done by several sessions at once'
 ADDED_PLUGIN_INTRO = re.compile(r' Programs this machine keeps running \(.*?`amail app tell --level ok\|warn\|alert '
-                                r'\\?"text\\?"`\.', re.S)
+                                r'\\?"text\\?"`\. An app may offer tools to agents: .*? and `amail app guide` says how '
+                                r'to give an app tools\.', re.S)
 
 
 def without_added(text):

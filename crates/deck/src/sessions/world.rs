@@ -56,6 +56,9 @@ pub fn post_at(f: &str) -> f64 {
 /// `_elsewhere`): a process does not change the mailbox its environment names.
 pub struct Here {
     terms: Arc<Terms>,
+    /// The usual mailbox and the one apart from it: where a program that names none comes to (`paths::place`).
+    usual: std::path::PathBuf,
+    apart: std::path::PathBuf,
     /// ((pid, when it started) -> whether that process's environment names this deck's mailbox)
     reports: Mutex<HashMap<(i64, u64), bool>>,
     /// ((pid, when it started) of a Codex shared service -> the other mailbox its hooks write to, or '')
@@ -64,20 +67,40 @@ pub struct Here {
 
 impl Here {
     pub fn new(terms: Arc<Terms>) -> Here {
+        Here::placed(
+            terms,
+            sturnus_base::paths::usual_mail_home(),
+            sturnus_base::paths::mail_home_apart(),
+        )
+    }
+
+    /// `new`, the usual mailbox and the one apart from it given (a test's own).
+    pub fn placed(terms: Arc<Terms>, usual: std::path::PathBuf, apart: std::path::PathBuf) -> Here {
         Here {
             terms,
+            usual,
+            apart,
             reports: Mutex::default(),
             elsewhere: Mutex::default(),
         }
     }
 
-    /// The mailbox a process's environment names (none named: the usual one), and this deck's, both made whole.
+    /// The mailbox a program comes to whose environment names NAMED (None, or nothing: it names none): by the
+    /// rule every program of this user goes by, the deck too.
+    fn comes_to(&self, named: Option<&str>) -> String {
+        sturnus_base::paths::place(
+            named.filter(|n| !n.is_empty()).map(std::path::Path::new),
+            &self.usual,
+            &self.apart,
+        )
+        .to_string_lossy()
+        .into_owned()
+    }
+
+    /// The mailbox a process comes to by what its environment names (none named: the usual one, or the one apart
+    /// from it where the usual one is another user's: the rule every program of this user goes by), and this deck's.
     fn homes(&self, pid: i64) -> (String, String) {
-        let named = self
-            .terms
-            .env_of(pid, "AMAIL_HOME")
-            .filter(|h| !h.is_empty())
-            .unwrap_or_else(|| sturnus_mail::usual_home().to_string_lossy().into_owned());
+        let named = self.comes_to(self.terms.env_of(pid, "AMAIL_HOME").as_deref());
         // (as its world names it: a check keeps its mailbox in a copy, and is still of the world of the one copied)
         let mine = sturnus_base::paths::mail_named()
             .to_string_lossy()
@@ -123,7 +146,7 @@ impl Here {
                     let (named, mine) = self.homes(p.pid);
                     // (the usual mailbox is the installed deck's: a deck tried out on another does not tell of the
                     // person's own service, and for a deck on it such a service is its own)
-                    let usual = sturnus_mail::usual_home().to_string_lossy().into_owned();
+                    let usual = self.comes_to(None);
                     let home = if py::realpath(&named) != py::realpath(&mine)
                         && py::realpath(&named) != py::realpath(&usual)
                     {

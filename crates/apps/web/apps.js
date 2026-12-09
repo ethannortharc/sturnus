@@ -14,7 +14,9 @@
 // (`j`: the list as last answered; `one`: each app's own answer by id; `logs`: what each printed, by id and which;
 // `form`: the form that is open (adding, or changing one), with what is typed; `found`: what listens here and is no
 // app, read when its line is pulled open; `drop`: the app whose removal was asked once and waits for the second word)
-const AP = { j: null, at: 0, busy: false, again: false, one: {}, logs: {}, form: null, formSig: '', found: null, others: null, othersOpen: false, foundOpen: false, foundAt: 0, drop: '', dropAt: 0, tab: store.get('deck.apps.tab', 'log'), seen: {}, sig: '', mounted: {} };
+const AP = { j: null, at: 0, busy: false, again: false, one: {}, logs: {}, form: null, formSig: '', found: null, others: null, othersOpen: false, foundOpen: false, foundAt: 0, drop: '', dropAt: 0, tab: store.get('deck.apps.tab', 'log'), seen: {}, sig: '', mounted: {},
+  // (the tools of an app: the one opened, what was typed as its arguments, the second word asked for, the path edited)
+  tool: '', targs: {}, sure: '', sureAt: 0, terr: null, keyNew: '', keyNewAt: 0, path: null, callsAll: false, mineAsk: 0, listAsk: 0, listSince: 0 };
 const AP2 = { parseRoute: window.parseRoute, build: window.build, render: window.render, crumb: window.dkCrumb };
 const AP_HASH = /^#\/apps?(\/|$)/, AP_ID = /^a-[0-9a-f]{10}$/;
 DKP.push('apps', 'app');
@@ -36,7 +38,9 @@ const AP_ST = {
   up: ['在运行', 'running', 'up'], starting: ['启动中', 'starting', 'busy'], stopping: ['停止中', 'stopping', 'busy'],
   down: ['停了，正在重启', 'ended, being started again', 'bad'], failing: ['反复失败，不再自己重启', 'keeps failing, no longer started again', 'bad'], off: ['没在运行', 'not running', 'off'],
 };
-const AP_ST_ADDR = { up: ['连得上', 'answers', 'up'], down: ['连不上', 'does not answer', 'bad'], starting: ['在看', 'being looked at', 'busy'] };
+const AP_ST_ADDR = { up: ['连得上', 'answers', 'up'], down: ['连不上', 'does not answer', 'bad'], starting: ['在看', 'being looked at', 'busy'], closed: ['等你打开', 'waiting for you to open it', 'off'] };
+// (the app as the page showed it: sent back with what the person says yes to, which holds only while it is so)
+const apSeen = id => ((((AP.one[id] || {}).v || {}).app || apApp(id) || {}).seen || '');
 const AP_BUSY = { build: ['构建中', 'building'], test: ['检查中', 'testing'], restart: ['重启中', 'restarting'] };
 const apSt = a => (a.kind === 'address' ? AP_ST_ADDR : AP_ST)[a.state] || AP_ST.off;
 const apAlive = a => a.kind === 'run' && ['up', 'starting', 'stopping'].includes(a.state);
@@ -80,7 +84,7 @@ async function apLoadOne(id, force) {
   if (c.busy || (!force && (document.hidden || Date.now() - c.at < 2500))) return;
   c.busy = true;
   try {
-    const r = await fetch('/api/apps?id=' + encodeURIComponent(id), { cache: 'no-store' });
+    const r = await fetch('/api/apps?id=' + encodeURIComponent(id), { cache: 'no-store', headers: { 'X-Lang': LANG } });
     if (r.status === 401) return void location.reload();
     if (r.ok) { c.v = await r.json(); c.none = false; } else if (r.status === 404) { c.none = true; c.v = null; }
   } catch {}
@@ -144,7 +148,7 @@ function apTrack(a) {
 
 // ---------- the form: an app added, or one changed ----------
 function apFormOpen(a, pre) {
-  AP.form = a ? { id: a.id, mode: a.kind === 'run' ? 'run' : 'url', name: a.name, folder: apHome(a.folder), run: a.run, port: String(a.port), build: a.build, test: a.test, path: a.path, url: a.kind === 'run' ? '' : a.url, tell: a.tell, more: !!(a.build || a.test || a.tell || (a.path && a.path !== '/')) }
+  AP.form = a ? { id: a.id, seen: a.seen || '', mode: a.kind === 'run' ? 'run' : 'url', name: a.name, folder: apHome(a.folder), run: a.run, port: String(a.port), build: a.build, test: a.test, path: a.path, url: a.kind === 'run' ? '' : a.url, tell: a.tell, more: !!(a.build || a.test || a.tell || (a.path && a.path !== '/')) }
     : { id: '', mode: 'run', name: '', folder: '', run: '', port: '', build: '', test: '', path: '/', url: '', tell: '', more: false, ...(pre || {}) };
   AP.formSig = '';
 }
@@ -183,7 +187,8 @@ function apDrawForm(el) {
 }
 async function apFormSend(start) {
   const f = AP.form, run = f.mode === 'run', err = $('#apErr');
-  const body = { do: f.id ? 'set' : 'add', id: f.id, name: f.name, tell: f.tell };
+  // (a change is of the app as the form showed it: one moved meanwhile by the session that added it is refused)
+  const body = { do: f.id ? 'set' : 'add', id: f.id, name: f.name, tell: f.tell, ...(f.id ? { seen: f.seen } : {}) };
   if (run) Object.assign(body, { folder: f.folder, run: f.run, port: f.port.trim() || (f.id ? '' : 'auto'), build: f.build, test: f.test, path: f.path || '/', url: '' });
   else Object.assign(body, { url: f.url, run: '' });
   if (run && body.port === '') delete body.port;
@@ -205,7 +210,7 @@ function apRow(a) {
   return `<div class="ap-row st-${esc(apSt(a)[2])}${a.unseen > 0 ? ' alert' : ''}">
     <a class="ap-n" href="${apHref(a.id)}">${apDot(a)}<b>${esc(a.name)}</b><span class="st">${esc(words)}</span>${a.unseen > 0 ? `<span class="un">${tt(`${a.unseen} 条告警`, `${a.unseen} alerts`)}</span>` : ''}</a>
     <div class="ap-s">${apSays(a) || (a.why ? `<span class="ap-why" title="${esc(a.why)}">${esc(a.why)}</span>` : '')}</div>
-    <div class="ap-a">${a.url ? `<a href="${apHref(a.id)}" title="${esc(a.url)}">${esc(a.url.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</a>` : `<span class="none">${tt('没有页面', 'no page')}</span>`}</div>
+    <div class="ap-a">${a.url ? `<a href="${apHref(a.id)}" title="${esc(a.url)}">${esc(a.url.replace(/^https?:\/\//, '').replace(/\/$/, ''))}</a>` : `<span class="none">${tt('没有页面', 'no page')}</span>`}${a.tools > 0 ? `<span class="tl" title="${tt('它给智能体用的工具', 'The tools it offers to agents')}">${tt(`${a.tools} 个工具`, a.tools === 1 ? '1 tool' : `${a.tools} tools`)}</span>` : ''}</div>
     <div class="ap-c">${apCode(a)}</div>
     <div class="ap-x">${apActs(a, false)}${dkWide() ? `<button type="button" class="dk-ib" data-ap-desk="${esc(a.id)}" title="${tt('放到桌面上', 'Put it on the desk')}" aria-label="${tt('放到桌面上', 'Put it on the desk')}">${AP_I.desk}</button>` : ''}<a class="dk-btn${apAlive(a) || a.kind !== 'run' ? ' key' : ''}" href="${apHref(a.id)}">${tt('打开', 'Open')}</a></div></div>`;
 }
@@ -263,6 +268,7 @@ function apDrawList() {
 // ---------- one app ----------
 function apBuildOne() {
   AP.sig = ''; AP.mounted = {}; AP.form = null; AP.formSig = ''; AP.fresh = true;
+  AP.tool = ''; AP.targs = {}; AP.sure = ''; AP.terr = null; AP.keyNew = ''; AP.path = null; AP.callsAll = false;
   // (each app's page begins at the tab the person last chose; what one app's page was moved to is not kept)
   AP.tab = store.get('deck.apps.tab', 'log');
   if (AP.tab === 'set') AP.tab = 'log';
@@ -278,8 +284,9 @@ function apWaitHtml(a, bare) {
       : a.state === 'starting' ? tt('已经启动，在等它的端口应答……', 'Started; waiting for its port to answer…')
         : a.state === 'failing' ? tt('它连着几次一启动就结束，Sturnus 不再自己重启它。日志里有原因，改好后点「部署」或「启动」。', 'It ended soon after each of several starts, and Sturnus no longer starts it by itself. Its log says why; when it is mended, press Deploy or Start.')
           : a.state === 'down' ? (a.kind === 'run' ? tt('它结束了，马上会再启动。', 'It ended and is about to be started again.') : tt('这个地址现在连不上。连上了这里自己会显示。', 'Nothing answers at this address now. It is shown here once something does.'))
+            : a.state === 'closed' ? tt(`它不在这台电脑上（${apHost(a)}），是一条会话加的。你打开之前，Sturnus 不去看它，也不向它发任何请求。`, `It is not on this machine (${apHost(a)}), and a session added it. Until you open it, Sturnus neither looks at it nor sends it anything.`)
             : tt('它现在没在运行。', 'It is not running now.');
-  return `<div class="ap-wait st-${st[2]}">${bare ? '' : `${apDot(a)}<b>${esc(apStWords(a))}</b>`}<p>${esc(say)}</p>${a.why ? `<p class="why">${esc(a.why)}</p>` : ''}${a.kind === 'run' && !apAlive(a) && !a.busy ? `<div class="r">${apActs(a, true)}</div>` : ''}</div>`;
+  return `<div class="ap-wait st-${st[2]}">${bare ? '' : `${apDot(a)}<b>${esc(apStWords(a))}</b>`}<p>${esc(say)}</p>${a.why ? `<p class="why">${esc(a.why)}</p>` : ''}${a.kind === 'run' && !apAlive(a) && !a.busy ? `<div class="r">${apActs(a, true)}</div>` : ''}${a.state === 'closed' ? `<div class="r"><button type="button" class="dk-btn key" data-ap-away="1" data-ap-at="${esc(a.id)}" data-seen="${esc(a.seen || '')}">${tt('打开', 'Open it')}</button></div>` : ''}</div>`;
 }
 function apDrawLog(id) {
   const box = $('#apLog');
@@ -305,8 +312,107 @@ function apSideTopHtml(a) {
     ${apTrack(a) ? `<section class="ap-card">${apTrack(a)}</section>` : ''}
     ${kv.length ? `<section class="ap-card"><dl class="ap-kv">${kv.map(([k, v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('')}</dl></section>` : ''}`;
 }
-function apTabsOf(a) {
-  return [['log', tt('日志', 'Log')], ...(a.kind === 'run' ? [['deploy', tt('部署记录', 'Deploys')]] : []), ['events', tt('事件', 'Events') + (a.unseen > 0 ? ` <i>${a.unseen}</i>` : '')], ['set', tt('设置', 'Settings')]];
+function apTabsOf(a, tools) {
+  return [['log', tt('日志', 'Log')], ...(a.kind === 'run' ? [['deploy', tt('部署记录', 'Deploys')]] : []), ['events', tt('事件', 'Events') + (a.unseen > 0 ? ` <i>${a.unseen}</i>` : '')], ['tools', tt('工具', 'Tools') + (tools > 0 ? ` <em>${tools}</em>` : '')], ['set', tt('设置', 'Settings')]];
+}
+
+// ---------- the tools an app offers to agents, and what the person decides of them ----------
+// (a tool's kind, in the person's words: [Chinese, English, the mark's kind])
+const AP_KIND = { reads: ['读', 'reads', 'r'], changes: ['改', 'changes', 'c'], 'cannot be undone': ['不可恢复', 'cannot be undone', 'u'] };
+const apKind = k => { const w = AP_KIND[k] || AP_KIND['cannot be undone']; return `<span class="ap-kind k-${w[2]}">${tt(w[0], w[1])}</span>`; };
+const AP_TYPE = { string: ['文字', 'text'], integer: ['整数', 'whole number'], number: ['数字', 'number'], boolean: ['是或否', 'true or false'], array: ['列表', 'list'], object: ['对象', 'object'] };
+const apHost = a => String(a.url || '').replace(/^https?:\/\//, '').replace(/[/?#].*$/, '');
+// (what a tool takes, from what it declared: each argument with its type and its sentence, those it needs marked)
+function apArgsOf(schema) {
+  const p = schema && typeof schema === 'object' && schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
+  const need = Array.isArray(schema && schema.required) ? schema.required : [];
+  return Object.keys(p).map(k => { const d = p[k] && typeof p[k] === 'object' ? p[k] : {}, t = typeof d.type === 'string' && Object.hasOwn(AP_TYPE, d.type) ? AP_TYPE[d.type] : null; return { name: k, type: t ? tt(...t) : '', need: need.includes(k), about: typeof d.description === 'string' ? d.description : '' }; });
+}
+// (the arguments the person begins from: those the tool needs, empty)
+function apArgsBlank(schema) {
+  const p = (schema && typeof schema === 'object' && schema.properties) || {}, o = {};
+  for (const k of (Array.isArray(schema && schema.required) ? schema.required : [])) { const t = p[k] && p[k].type; o[k] = t === 'integer' || t === 'number' ? 0 : t === 'boolean' ? false : t === 'array' ? [] : t === 'object' ? {} : ''; }
+  return JSON.stringify(o);
+}
+const apSw = (on, attrs, label, hint) => `<div class="ap-swrow"><button type="button" class="dk-sw${on ? ' on' : ''}" role="switch" aria-checked="${!!on}" aria-label="${esc(label)}" ${attrs}><i></i></button><div><b>${esc(label)}</b><small>${esc(hint)}</small></div></div>`;
+// (what came of the person's own call of a tool)
+function apMineHtml(m) {
+  if (!m.done) return `<div class="ap-res go"><i class="dk-ping" aria-hidden="true"></i><span>${tt('运行中……', 'Running…')}</span></div>`;
+  const head = m.code === 0 ? tt('它的回答', 'Its answer') : m.code === 1 ? tt('工具说它失败了', 'The tool said it failed') : m.code === 2 ? tt('没有运行', 'It did not run') : tt('应用没有给出回答', 'The app gave no answer');
+  const body = m.code >= 2 ? m.why : m.text;
+  return `<div class="ap-res ${m.code === 0 ? 'ok' : 'bad'}"><h4>${head}</h4><pre tabindex="0">${esc(body || tt('（什么也没说）', '(it said nothing)'))}</pre>${m.cut ? `<small>${tt(`还有 ${m.cut} 字节没有显示`, `${m.cut} more bytes are not shown`)}</small>` : ''}</div>`;
+}
+function apToolHtml(a, t, mine) {
+  const open = AP.tool === t.name, undo = t.held === 'cannot be undone';
+  const head = `<button type="button" class="ap-th" data-ap-tool="${esc(t.name)}" aria-expanded="${open}"><code>${esc(t.name)}</code>${apKind(t.held)}${undo && t.open ? `<span class="ap-kind k-o">${tt('会话可用', 'open to sessions')}</span>` : ''}<span class="s">${esc(t.sentence || tt('（它没有说自己做什么）', '(it does not say what it does)'))}</span></button>`;
+  if (!open) return `<li class="ap-tool">${head}</li>`;
+  const args = apArgsOf(t.args), sure = AP.sure === t.name, m = mine && mine.tool === t.name ? mine : null, going = !!(mine && !mine.done);
+  const typed = AP.targs[t.name] != null ? AP.targs[t.name] : apArgsBlank(t.args);
+  return `<li class="ap-tool open">${head}<div class="ap-tb">
+    ${args.length ? `<ul class="ap-args">${args.map(x => `<li><code>${esc(x.name)}</code>${x.type ? ` ${esc(x.type)}` : ''}${x.need ? ` <em>${tt('必填', 'needed')}</em>` : ''}${x.about ? `<span>${esc(x.about)}</span>` : ''}</li>`).join('')}</ul>` : ''}
+    ${t.said !== t.held ? `<div class="ap-note"><p>${tt(`它现在说自己是「${(AP_KIND[t.said] || [])[0] || t.said}」，以前说过「${(AP_KIND[t.held] || [])[0] || t.held}」。仍然按「${(AP_KIND[t.held] || [])[0] || t.held}」对待。`, `It now says it ${esc(t.said)}; it said before that it ${esc(t.held)}, and is still held to that.`)}</p><button type="button" class="dk-btn" data-ap-kind="${esc(t.name)}" data-seen="${esc(a.seen || '')}">${tt('按现在的说法', 'Take what it says now')}</button></div>` : ''}
+    ${undo ? apSw(t.open, `data-ap-open="${esc(t.name)}" data-on="${t.open ? 0 : 1}" data-seen="${esc(a.seen || '')}"`, tt('允许会话用这个工具', 'Sessions may use this tool'), tt('它做的事不可恢复。不打开的话，只有你能在这里用它。', 'What it does cannot be undone. While this is off, only you use it, here.')) : ''}
+    ${args.length ? `<label class="ap-f"><span>${tt('参数（JSON）', 'Arguments (JSON)')}</span><textarea class="ap-ta" data-ap-targs="${esc(t.name)}" rows="2" spellcheck="false" autocomplete="off">${esc(typed)}</textarea></label>` : ''}
+    <div class="ap-tr"><button type="button" class="dk-btn${sure ? ' danger' : ' key'}" data-ap-run="${esc(t.name)}" data-seen="${esc(a.seen || '')}"${going ? ' disabled' : ''}>${sure ? tt('再点一次：运行，不可恢复', 'Once more: run it; it cannot be undone') : tt('运行', 'Run')}</button>${AP.terr && AP.terr[0] === t.name ? `<small role="alert">${esc(AP.terr[1])}</small>` : ''}</div>
+    ${m ? apMineHtml(m) : ''}</div></li>`;
+}
+function apToolsTopHtml(a, v) {
+  const host = esc(apHost(a));
+  const away = !a.away ? '' : a.away_open
+    ? `<div class="ap-note"><p>${tt(`已经打开：Sturnus 会带着它的钥匙向 ${host} 发请求。`, `Opened: Sturnus sends its requests, with the app's key, to ${host}.`)}</p><button type="button" class="dk-btn" data-ap-away="0" data-seen="${esc(a.seen || '')}">${tt('关上', 'Close it')}</button></div>`
+    : `<div class="ap-note you"><p>${tt(`这个应用不在这台电脑上（${host}）。你打开之前，Sturnus 不向它发任何请求。`, `This app is not on this machine (${host}). Sturnus sends it nothing until you open it.`)}</p><button type="button" class="dk-btn key" data-ap-away="1" data-seen="${esc(a.seen || '')}">${tt('打开', 'Open it')}</button></div>`;
+  const nokey = a.key || !(a.agent || (v.tools || []).length) ? '' : `<div class="ap-note"><p>${a.kind === 'run' ? tt('它还没有钥匙：下次启动时 Sturnus 会给它一把。', 'It has no key yet: Sturnus gives it one at its next start.')
+    : `${tt('它还没有钥匙，所以谁也用不了它的工具。让加它的会话运行这条命令，把钥匙写进一个文件给它读：', 'It has no key, so nobody can use its tools. Have the session that added it run this, which writes a key to a file for the app to read:')}<code>amail app key "${esc(a.name)}" --write ${tt('路径', 'PATH')}</code>`}</p></div>`;
+  const why = a.tools_why && a.key && !(a.away && !a.away_open) ? `<div class="ap-note"><p>${tt('上次没有读到它的工具：', 'Its tools could not be read: ')}${esc(a.tools_why)}</p></div>` : '';
+  return away + nokey + why;
+}
+function apToolsFootHtml(a) {
+  const edit = AP.path != null;
+  const key = a.key ? `${tt('有', 'it has one')}${a.kind === 'run' ? ` <button type="button" class="ap-lk" data-ap-keynew="${esc(a.id)}">${AP.keyNew === a.id ? tt('再点一次：换钥匙，程序会重启', 'Once more: a new key, and the program is started anew') : tt('换一把', 'A new one')}</button>` : ''}` : tt('没有', 'none');
+  const path = edit ? `<input class="ap-in" id="apPathIn" value="${esc(AP.path)}" placeholder="/mcp" autocomplete="off" spellcheck="false" aria-label="${tt('工具的路径', 'The path of its tools')}"><button type="button" class="dk-btn key" data-ap-pathsave>${tt('保存', 'Save')}</button><button type="button" class="dk-btn" data-ap-pathedit="0">${tt('取消', 'Cancel')}</button><small>${tt('留空：它没有工具，Sturnus 不再去问。', 'Empty: it has no tools, and Sturnus no longer asks.')}</small>`
+    : `${a.agent ? `<code>${esc(a.agent)}</code>` : tt('没有', 'none')} <button type="button" class="ap-lk" data-ap-pathedit="1">${tt('改', 'Change')}</button>`;
+  return `<dl class="ap-kv ap-tkv"><dt>${tt('钥匙', 'Key')}</dt><dd>${key}</dd><dt>${tt('工具的路径', 'Path of its tools')}</dt><dd>${path}</dd>${a.tools_busy ? `<dt>${tt('工具', 'Tools')}</dt><dd>${tt('正在读取…', 'Reading them…')}</dd>` : a.tools_at > 0 ? `<dt>${tt('上次读取', 'Last read')}</dt><dd>${esc(apWhen(a.tools_at))}</dd>` : ''}</dl>`;
+}
+function apCallsHtml(calls) {
+  if (!calls.length) return `<div class="dk-none">${tt('还没有人用过它的工具。', 'Nobody has used its tools yet.')}</div>`;
+  const shown = AP.callsAll ? calls : calls.slice(0, 8);
+  return `<ol class="ap-calls">${shown.map(k => `<li class="${k.ran ? (k.failed ? 'bad' : 'ok') : 'no'}"><span class="w"><b>${k.by ? esc(k.by) : tt('你', 'You')}</b><code>${esc(k.tool)}</code>${apKind(k.kind)}</span><time>${esc(apWhen(k.at))}</time>
+    <span class="r">${k.ran ? (k.failed ? tt('运行了，工具说它失败了', 'ran; the tool said it failed') : tt(`运行了，${k.ms} 毫秒`, `ran, ${k.ms} ms`)) : esc(k.why)}</span>${k.args && k.args !== '{}' ? `<code class="a">${esc(k.args)}</code>` : ''}</li>`).join('')}</ol>
+    ${calls.length > shown.length ? `<button type="button" class="ap-lk" data-ap-callsall>${tt(`再看 ${calls.length - shown.length} 条`, `${calls.length - shown.length} more`)}</button>` : ''}`;
+}
+function apDrawTools(a, v) {
+  const box = $('#apTools');
+  if (!box) return;
+  const tools = (v.tools || []).filter(t => t.listed), calls = v.calls || [], mine = v.mine || null, minute = Math.floor(Date.now() / 60000);
+  if (AP.sure && Date.now() - AP.sureAt > 6000) AP.sure = '';
+  if (AP.keyNew && Date.now() - AP.keyNewAt > 6000) AP.keyNew = '';
+  if (!box.firstElementChild) {
+    box.innerHTML = '<div id="apToolsTop"></div><div id="apToolsSw"></div><div id="apToolsList"></div><div id="apToolsFoot"></div><h3 id="apCallsH"></h3><div id="apCalls"></div>';
+    for (const k of ['ap-ttop', 'ap-tsw', 'ap-tlist', 'ap-tfoot', 'ap-tcalls']) delete sig[k];
+  }
+  draw('ap-ttop', [a.away, a.away_open, a.key, a.tools_why, a.kind, a.name, a.url, a.agent, a.seen, tools.length, LANG], () => { $('#apToolsTop').innerHTML = apToolsTopHtml(a, v); });
+  draw('ap-tsw', [a.only_read, tools.some(t => t.held !== 'reads'), a.seen, LANG], () => {
+    $('#apToolsSw').innerHTML = tools.some(t => t.held !== 'reads') ? apSw(a.only_read, `data-ap-only="${a.only_read ? 0 : 1}" data-seen="${esc(a.seen || '')}"`, tt('会话只读', 'Sessions only read'), tt('打开后，会话只能用标着「读」的工具。你在这里不受影响。', 'While this is on, sessions use only the tools marked “reads”. It does not hold you, here.')) : '';
+  });
+  // (the list is drawn anew when something of it changes, not while the person types: what they typed, and where
+  // they were in it, is put back)
+  draw('ap-tlist', [tools, AP.tool, AP.sure, AP.terr, mine, a.agent, a.seen, LANG], () => {
+    const el = $('#apToolsList'), at = document.activeElement, was = at && at.dataset && at.dataset.apTargs ? [at.dataset.apTargs, at.selectionStart, at.selectionEnd] : null;
+    el.innerHTML = tools.length ? `<ul class="ap-tl">${tools.map(t => apToolHtml(a, t, mine)).join('')}</ul>`
+      : `<div class="ap-tnone"><b>${a.agent ? tt('还没有读到工具', 'No tools read yet') : tt('这个应用没有给智能体用的工具', 'This app offers no tools to agents')}</b><p>${tt('工具让会话能查它的数据、让它做事，不用打开页面。想加的话，让一条会话运行 amail app guide，照着给它加上。', 'Tools let a session read its data and have it do things, without its page. To add some, have a session run amail app guide and follow it.')}</p></div>`;
+    if (was) { const ta = [...el.querySelectorAll('[data-ap-targs]')].find(x => x.dataset.apTargs === was[0]); if (ta) { ta.focus(); try { ta.setSelectionRange(was[1], was[2]); } catch {} } }
+  });
+  draw('ap-tfoot', [a.key, a.agent, a.kind, AP.path != null, AP.keyNew, LANG, AP.path != null ? 0 : [a.tools_at, a.tools_busy, minute]], () => { $('#apToolsFoot').innerHTML = apToolsFootHtml(a); });
+  draw('ap-tcalls', [calls, AP.callsAll, LANG, minute], () => { $('#apCallsH').textContent = tt('调用记录', 'Calls'); $('#apCalls').innerHTML = apCallsHtml(calls); });
+  // (a call of the person's under way: how it went is asked for soon, not at the page's usual pace)
+  if (mine && !mine.done && !AP.mineAsk) AP.mineAsk = setTimeout(() => { AP.mineAsk = 0; apLoadOne(a.id, true); }, 500);
+  // (so are its tools while a list of them is on its way: quickly at first, then at an easy pace for an app that
+  // does not answer)
+  if (!a.tools_busy) AP.listSince = 0;
+  else if (!AP.listAsk) {
+    AP.listSince = AP.listSince || Date.now();
+    AP.listAsk = setTimeout(() => { AP.listAsk = 0; if (route.name === 'app' && route.id === a.id && AP.tab === 'tools') apLoadOne(a.id, true); }, Date.now() - AP.listSince < 10000 ? 700 : 3000);
+  }
 }
 function apEventsHtml(events) {
   return events.length ? `<ol class="ap-ev">${events.map(e => `<li class="lv-${esc(e.level)}"><i aria-hidden="true"></i><span>${esc(e.text)}</span><time>${esc(apWhen(e.at))}${e.by ? ' · ' + esc(e.by) : ''}</time></li>`).join('')}</ol>` : `<div class="dk-none">${tt('还没有事件。', 'No events yet.')}</div>`;
@@ -345,22 +451,25 @@ function apDrawOne() {
     if (was != null && was !== a.started) { const f = view.querySelector('iframe'); if (f) f.src = f.getAttribute('src'); }
     AP.mounted[id] = a.started;
   } else {
-    const k = JSON.stringify([a.state, a.busy, a.why, a.kind, a.port, LANG]);
+    const k = JSON.stringify([a.state, a.busy, a.why, a.kind, a.port, a.url, a.seen, LANG]);
     if (view._wait !== k) { view._wait = k; view._sig = ''; view.innerHTML = apWaitHtml(a); }
   }
-  const tabs = apTabsOf(a), minute = Math.floor(Date.now() / 60000);
+  const tabs = apTabsOf(a, (c.v.tools || []).filter(t => t.listed).length), minute = Math.floor(Date.now() / 60000);
   if (!tabs.some(t => t[0] === AP.tab)) AP.tab = 'log';
+  // (its tools take the whole column: a list, each opened to be used, and the calls under it)
+  el.querySelector('.ap-side').classList.toggle('deep', AP.tab === 'tools');
   draw('ap-sidetop', [a.say, a.level, a.said_at, a.busy, a.dep, a.build, a.test, a.url, a.folder, a.rev, a.rev_now, a.started, a.pid, a.state, a.by, a.tell, LANG, minute], () => { $('#apSideTop').innerHTML = apSideTopHtml(a); });
   draw('ap-tabs', [tabs, AP.tab], () => { $('#apTabs').innerHTML = tabs.map(([k, l]) => `<button type="button" role="tab" data-ap-tab="${k}" class="${k === AP.tab ? 'on' : ''}" aria-selected="${k === AP.tab}">${l}</button>`).join(''); });
   // (what is under the tabs. A log is one element while a log is shown, so that it stays where it was read; the form
   // is one element while the settings are, so that what is typed stays)
-  const body = $('#apTabBody'), kind = AP.tab === 'events' ? 'events' : AP.tab === 'set' ? 'set' : 'log';
+  const body = $('#apTabBody'), kind = AP.tab === 'events' ? 'events' : AP.tab === 'set' ? 'set' : AP.tab === 'tools' ? 'tools' : 'log';
   // (kept on the element itself, not as an attribute: the page's own scripts act on a click in anything marked
   // `data-kind`)
   if (body._kind !== kind) {
     body._kind = kind; delete sig['ap-ev']; AP.formSig = '';
-    body.innerHTML = kind === 'log' ? '<pre class="ap-log" id="apLog" tabindex="0"></pre>' : kind === 'set' ? '<div id="apFormAt"></div>' : '<div id="apEv"></div>';
+    body.innerHTML = kind === 'log' ? '<pre class="ap-log" id="apLog" tabindex="0"></pre>' : kind === 'set' ? '<div id="apFormAt"></div>' : kind === 'tools' ? '<div class="ap-tools" id="apTools"></div>' : '<div id="apEv"></div>';
   }
+  if (kind === 'tools') apDrawTools(a, c.v);
   if (kind === 'events') draw('ap-ev', [events, LANG, minute], () => { $('#apEv').innerHTML = apEventsHtml(events); });
   if (kind === 'set') apDrawForm($('#apFormAt'));
   if (AP.tab === 'log' || AP.tab === 'deploy') { apLoadLog(id, AP.tab); apDrawLog(id); }
@@ -379,7 +488,7 @@ DKC.app = function (id) {
         AP.mounted[key] = a.started;
         return;
       }
-      const k = JSON.stringify(a ? [a.state, a.busy, a.why, a.say, a.level, a.kind, a.port, LANG] : [!!AP.j, LANG]);
+      const k = JSON.stringify(a ? [a.state, a.busy, a.why, a.say, a.level, a.kind, a.port, a.url, a.seen, LANG] : [!!AP.j, LANG]);
       if (body._wait === k) return;
       body._wait = k; body._sig = '';
       body.innerHTML = !a ? `<div class="dk-wait">${AP.j ? tt('没有这个应用了。', 'This app is gone.') : tt('读取中……', 'Loading…')}</div>` : `<div class="ap-cardin">${apWaitHtml(a, true)}${apSays(a)}<a class="dk-btn" href="${apHref(id)}">${tt('日志和设置', 'Log and settings')}</a></div>`;
@@ -412,6 +521,47 @@ document.addEventListener('click', async e => {
     return;
   }
   if ((el = q('[data-ap-desk]'))) { dkPush('app:' + el.dataset.apDesk, '', el.getBoundingClientRect()); location.hash = '#/desk'; return; }
+  // ---------- its tools ----------
+  const id = route.name === 'app' ? route.id : '';
+  if (id && (el = q('[data-ap-tool]'))) { AP.tool = AP.tool === el.dataset.apTool ? '' : el.dataset.apTool; AP.sure = ''; AP.terr = null; return void render(); }
+  if (id && (el = q('[data-ap-only]'))) { el.disabled = true; await apDo({ do: 'only_read', id, on: el.dataset.apOnly === '1', seen: el.dataset.seen ?? apSeen(id) }); return; }
+  if (id && (el = q('[data-ap-open]'))) { el.disabled = true; await apDo({ do: 'tool_open', id, tool: el.dataset.apOpen, on: el.dataset.on === '1', seen: el.dataset.seen ?? apSeen(id) }); return; }
+  // (also from a card on the desk, where the button names its app)
+  if ((el = q('[data-ap-away]')) && (id || el.dataset.apAt)) { const aid = el.dataset.apAt || id; el.disabled = true; await apDo({ do: 'away_open', id: aid, on: el.dataset.apAway === '1', seen: el.dataset.seen ?? apSeen(aid) }); return; }
+  if (id && (el = q('[data-ap-kind]'))) { el.disabled = true; await apDo({ do: 'kind_taken', id, tool: el.dataset.apKind, seen: el.dataset.seen ?? apSeen(id) }); return; }
+  if (id && (el = q('[data-ap-callsall]'))) { AP.callsAll = true; return void render(); }
+  if (id && (el = q('[data-ap-pathedit]'))) { const a = apApp(id); AP.path = el.dataset.apPathedit === '1' ? (a && a.agent) || '' : null; render(); const i = $('#apPathIn'); if (i) i.focus(); return; }
+  if (id && (el = q('[data-ap-pathsave]'))) { const i = $('#apPathIn'), j = await apDo({ do: 'agent', id, path: i ? i.value.trim() : '' }); if (j && j.ok) { AP.path = null; render(); } return; }
+  if ((el = q('[data-ap-keynew]'))) {
+    const k = el.dataset.apKeynew;
+    if (AP.keyNew !== k) { AP.keyNew = k; AP.keyNewAt = Date.now(); return void render(); }
+    AP.keyNew = '';
+    await apDo({ do: 'key_new', id: k });
+    return;
+  }
+  if (id && (el = q('[data-ap-run]'))) {
+    if (el.disabled) return;
+    const name = el.dataset.apRun, v = (AP.one[id] || {}).v || {}, t = (v.tools || []).find(x => x.name === name);
+    if (!t) return;
+    const ta = [...document.querySelectorAll('[data-ap-targs]')].find(x => x.dataset.apTargs === name);
+    let args = {};
+    if (ta) {
+      try { args = JSON.parse(ta.value.trim() || '{}'); } catch { args = null; }
+      if (!args || typeof args !== 'object' || Array.isArray(args)) { AP.terr = [name, tt('参数要是一个 JSON 对象，例如 {"only": "nas"}', 'The arguments are one JSON object, such as {"only": "nas"}')]; return void render(); }
+    }
+    AP.terr = null;
+    // (what cannot be undone asks once more)
+    const undo = t.held === 'cannot be undone';
+    if (undo && AP.sure !== name) { AP.sure = name; AP.sureAt = Date.now(); return void render(); }
+    AP.sure = '';
+    el.disabled = true;
+    let j = null;
+    try { j = await api('apps', { do: 'call', id, tool: name, args, sure: undo, seen: el.dataset.seen ?? apSeen(id) }); } catch {}
+    if (!j || !j.ok) AP.terr = [name, (j && j.msg) || tt('没连上 sturnus 服务', 'The sturnus service did not answer')];
+    await apLoadOne(id, true);
+    render();
+    return;
+  }
   if ((el = q('[data-ap-drop]'))) {
     const id = el.dataset.apDrop;
     if (AP.drop !== id) { AP.drop = id; AP.dropAt = Date.now(); return void render(); }
@@ -421,7 +571,15 @@ document.addEventListener('click', async e => {
     return;
   }
 });
+// (the path of its tools: Enter saves it, Escape leaves it as it was)
+document.addEventListener('keydown', e => {
+  if (!e.target || e.target.id !== 'apPathIn' || e.isComposing) return;
+  if (e.key === 'Enter') { e.preventDefault(); const b = document.querySelector('[data-ap-pathsave]'); if (b) b.click(); }
+  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); AP.path = null; render(); }
+});
 document.addEventListener('input', e => {
+  const ta = e.target.dataset && e.target.dataset.apTargs;
+  if (ta) { AP.targs[ta] = e.target.value; return; }
   const f = e.target.closest && e.target.closest('#apForm');
   if (f && AP.form && e.target.name in AP.form) { AP.form[e.target.name] = e.target.value; const err = $('#apErr'); if (err) err.hidden = true; }
 });

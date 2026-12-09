@@ -1077,20 +1077,37 @@ fn test_a_page_is_passed_on_by_the_deck_itself_and_tailscale_is_asked_only_for_h
             ]]
         )
     );
-    // (Tailscale says no: said as it says it, with what to do about it; what was begun for it is undone)
+    // (Tailscale takes no change from this user: what to do about it, alone and short, not Tailscale's own words; what
+    // was begun for it is undone)
     *t.asked.refuse.lock().unwrap() = "Access denied: serve config denied".into();
     let (ok, why) = relay(&d, "http://127.0.0.1:4000/", true, &name);
     let why = why.as_str().unwrap().to_string();
+    assert!(
+        [
+            "没有转成：这台电脑的 Tailscale 只接受 root 的设置。在这台电脑上运行一次 sudo tailscale set --operator=$USER ，之后 Sturnus 自己就能把页面转过来，不用再运行。",
+            "Not passed on: Tailscale on this machine takes settings from root only. Run sudo tailscale set --operator=$USER on it once; after that Sturnus passes pages on by itself.",
+        ]
+        .contains(&why.as_str()),
+        "{why}"
+    );
     assert_eq!(
         (
             ok,
             why.contains("denied"),
-            why.contains("--operator"),
             seen(&d, "http://127.0.0.1:4000").is_some(),
             kept(&t.relays()).contains_key("http://127.0.0.1:4000")
         ),
-        (false, true, true, false, false)
+        (false, false, false, false)
     );
+    // (another refusal is said as Tailscale says it, and nothing more)
+    *t.asked.refuse.lock().unwrap() = "serve: no such certificate".into();
+    let (ok, why) = relay(&d, "http://127.0.0.1:4000/", true, &name);
+    let why = why.as_str().unwrap().to_string();
+    assert!(
+        !ok && why.contains("serve: no such certificate") && !why.contains("--operator"),
+        "{why}"
+    );
+    assert!(seen(&d, "http://127.0.0.1:4000").is_none());
     t.asked.refuse.lock().unwrap().clear();
     // (Tailscale cannot be asked what it hands on: nothing of its is taken for free, and nothing is asked of it)
     t.asked.asked.lock().unwrap().clear();

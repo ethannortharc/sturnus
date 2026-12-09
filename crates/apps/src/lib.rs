@@ -18,11 +18,24 @@
 //! What a command of an app is: the person's own, or a session's (which could run it itself): the deck runs it as
 //! the user it runs as, in the app's folder, with `/bin/sh -c`. Nothing of a name a person or a session gave is ever
 //! part of a path the deck writes: the folder of an app's logs is named by its id.
+//!
+//! An app may offer **tools** to agents (`docs/design/briefs/45-apps-for-agents.md`): the deck keeps a key for each
+//! app (`keys`), asks the app's tools' address what it offers and calls a tool there (`agent`), and holds the rules
+//! of what a session may call, the limits, and the calls (`tools`). Sessions reach them through `amail app tools`
+//! and `amail app call`, which wait for the deck's answer (`sturnus_mail::answered`). Whoever builds or adapts an
+//! app has `amail app check` (`check`: the deck tries a running app against the contract), `amail app kit` (`kit`:
+//! the kit, carried in the program, written into the app's folder) and `amail app guide` (how, in a page of text).
 
+pub mod agent;
+pub mod check;
 pub mod cli;
+pub mod keys;
+pub mod kit;
+pub mod mine;
 pub mod routes;
 pub mod run;
 pub mod store;
+pub mod tools;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -68,6 +81,39 @@ pub const HANDED_BYTES: u64 = 8192;
 pub const HANDED_OLD: f64 = 600.0;
 /// A session is told of an app's alerts no more often than this (seconds).
 pub const TELL_EVERY: f64 = 600.0;
+
+// ---------- the tools of an app (`tools`, `agent`, `keys`) ----------
+
+/// Tools of an app kept from one list, and rows of tools kept of an app in all (those no longer listed among them).
+pub const TOOLS_MOST: usize = 64;
+pub const TOOLS_KEPT: usize = 256;
+/// Characters of a tool's name, of its sentence, of its arguments' schema as JSON.
+pub const TOOL_NAME_MOST: usize = 64;
+pub const TOOL_ABOUT_MOST: usize = 400;
+pub const TOOL_ARGS_KEPT: usize = 8192;
+/// Calls kept of an app, the page shows, and characters of a call's arguments kept with it.
+pub const CALLS_KEPT: usize = 500;
+pub const CALLS_SHOWN: usize = 50;
+pub const CALL_ARGS_KEPT: usize = 200;
+/// The arguments of a call as JSON, an answer read from an app, and what of it reaches a session (bytes).
+pub const ARGS_MOST: usize = 64 << 10;
+pub const ANSWER_MOST: usize = 1 << 20;
+pub const SHOWN_MOST: usize = 64 << 10;
+/// Seconds a call is given unless the command says more, and the most it may say.
+pub const CALL_WAIT: f64 = 60.0;
+pub const CALL_WAIT_MOST: f64 = 300.0;
+/// Seconds an app is given to list its tools.
+pub const LIST_WAIT: f64 = 20.0;
+/// An app with a tools' address is asked for its tools at least this often (seconds) besides when it comes up.
+pub const LIST_EVERY: f64 = 600.0;
+/// Calls of one app under way at once; calls from one session in a minute.
+pub const AT_ONCE: usize = 4;
+pub const A_MINUTE: usize = 60;
+/// Questions of sessions being answered at once, all apps together: past them a question is told the deck is busy.
+pub const WORKERS_MOST: usize = 64;
+/// Questions about one app answered at once (its calls, lists and checks together): an app that takes a request and
+/// never answers holds no more of the deck's workers than this, and the other apps are still answered.
+pub const WORKERS_AN_APP: usize = 8;
 
 /// How long things are waited for (seconds). A test sets them low.
 #[derive(Clone, Copy, Debug)]
@@ -141,6 +187,20 @@ pub struct Live {
     pub known: bool,
     /// A look at an address is under way.
     pub looking: bool,
+    /// Its tools are to be asked for once it answers (it was started, or its address, its key or its path changed).
+    pub list_due: bool,
+    /// When its tools were last asked for, and why that did not go (none: it went, or nothing was asked).
+    pub listed_at: f64,
+    pub list_why: Option<run::No>,
+    /// Lists of its tools asked for on threads of their own and not yet in (`list_soon`).
+    pub lists: u32,
+    /// It was said in the log that its old key could not be taken away (said once, not at every pass).
+    pub unbound_said: bool,
+    /// Calls of its tools under way.
+    pub calls: usize,
+    /// The person's own last call of one of its tools, from its page, and how many there were.
+    pub mine: Option<mine::Mine>,
+    pub mine_n: u64,
 }
 
 /// Told of what happens, as the page's line of events shows it.
@@ -185,6 +245,10 @@ pub struct Apps {
     /// Set when the plugin is switched off (`rest`): from then on this one starts nothing. The plugin switched on
     /// again is another `Apps`.
     pub off: Arc<std::sync::atomic::AtomicBool>,
+    /// What sessions asked that waits for an answer (`tools`): the questions under way, the calls each session made
+    /// in the last minute, how many questions are being answered, one list of an app's tools at a time, and when
+    /// what nobody came for was last swept.
+    pub asking: tools::Asking,
 }
 
 impl Apps {
@@ -218,6 +282,7 @@ impl Apps {
             written: Arc::default(),
             gate: Arc::default(),
             off: Arc::default(),
+            asking: tools::Asking::default(),
         })
     }
 
@@ -278,7 +343,7 @@ pub fn a_name(name: &str) -> Option<String> {
     ((1..=NAME_MOST).contains(&n)
         && !name
             .chars()
-            .any(|c| "<>\"`\\$".contains(c) || (c as u32) < 0x20 || c == '\u{7f}'))
+            .any(|c| "<>\"`\\$“”".contains(c) || c.is_control() || agent::unseen(c)))
     .then_some(name)
 }
 

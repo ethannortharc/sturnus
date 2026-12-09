@@ -820,19 +820,21 @@ impl api::Pages for Pages {
             self.served.forget();
             if r.returncode != 0 {
                 let why = py::tail(py::strip(r.said()), 200).to_string();
-                let hint = if why.to_lowercase().contains("denied") {
+                // (Tailscale takes no change from this user: what to do comes first, and once. Its own words say the
+                // same at greater length, and name a port the person never chose)
+                let said = if why.to_lowercase().contains("denied") {
                     tx(
-                        "；先运行一次 sudo tailscale set --operator=$USER",
-                        "; run sudo tailscale set --operator=$USER once",
+                        "没有转成：这台电脑的 Tailscale 只接受 root 的设置。在这台电脑上运行一次 sudo tailscale set --operator=$USER ，之后 Sturnus 自己就能把页面转过来，不用再运行。",
+                        "Not passed on: Tailscale on this machine takes settings from root only. Run sudo tailscale set --operator=$USER on it once; after that Sturnus passes pages on by itself.",
                     )
+                    .to_string()
                 } else {
-                    ""
+                    tx(
+                        &format!("没有转成：{why}"),
+                        &format!("Not passed on: {why}"),
+                    )
+                    .to_string()
                 };
-                let said = tx(
-                    &format!("没有转成：{why}{hint}"),
-                    &format!("Not passed on: {why}{hint}"),
-                )
-                .to_string();
                 return Ok(undo(&mut g, (false, Reply::Msg(said))));
             }
             if let Some((_, t)) = g.iter_mut().find(|(k, _)| *k == key) {

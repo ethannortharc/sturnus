@@ -11,6 +11,8 @@ say "tests";   cargo test --workspace
 say "build";   cargo build -p sturnus
 # (the two small files beside the program, and the release archive as it is made: nothing is built here)
 say "packaging"; python3 -m unittest -q packaging/test_packaging.py
+# (the kit an app carries to offer tools to agents: its rules, real servers on this machine, the example app with it)
+say "the app kit"; python3 -m unittest -q kit/test_sturnus_app.py
 # (the public snapshot's tool, where it is: the private tree only)
 if [ -f scripts/test_public.py ]; then say "the public snapshot"; python3 -m unittest -q scripts/test_public.py; fi
 # (the rules of the comparison run by hand on the machine's real conversation files, crates/transcripts/tests/real.py:

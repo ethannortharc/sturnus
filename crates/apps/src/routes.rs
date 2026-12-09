@@ -60,8 +60,20 @@ fn at_work() -> No {
     )
 }
 
+/// Refused, with WHY, unless BY may change APP: the person ('') may change any app, a session only one it added (one
+/// the person made or changed is the person's).
+pub(crate) fn adders_only(app: &App, by: &str, zh: &str, en: &str) -> Result<(), No> {
+    if by.is_empty() || app.by == by {
+        return Ok(());
+    }
+    Err(no(
+        format!("这个应用不是这条会话加的：{zh}"),
+        format!("This app was not added by this session: {en}"),
+    ))
+}
+
 /// A session's name as mail takes it: one word of letters, digits, `_`, `.` and `-`.
-fn a_session(name: &str) -> Option<String> {
+pub(crate) fn a_session(name: &str) -> Option<String> {
     let name = name.trim();
     (name.len() <= 64
         && name
@@ -116,7 +128,9 @@ impl Apps {
             )
         });
         let alive = a.pid != 0;
-        let state = if !a.runs() {
+        let state = if !a.runs() && super::agent::away(a) && !a.away_open {
+            "closed"
+        } else if !a.runs() {
             match (looked > 0.0, up) {
                 (false, _) => "starting",
                 (true, true) => "up",
@@ -158,6 +172,8 @@ impl Apps {
             },
             "next": if !alive && a.wanted && !a.failing { next } else { 0.0 },
             "log": self.log_file(&a.id, "run").to_string_lossy(),
+            "agent": a.tools_path().unwrap_or(""), "only_read": a.only_read,
+            "away": super::agent::away(a), "away_open": a.away_open, "seen": super::agent::seen_of(a),
         })
     }
 
@@ -165,9 +181,15 @@ impl Apps {
     pub fn list(&self) -> anyhow::Result<Value> {
         *self.asked.lock().unwrap_or_else(|e| e.into_inner()) = self.now();
         let unseen = store::unseen(&self.book)?;
+        let tools = store::tools_listed(&self.book).unwrap_or_default();
         let apps: Vec<Value> = store::all(&self.book)?
             .iter()
-            .map(|a| self.view(a, unseen.get(&a.id).copied().unwrap_or(0)))
+            .map(|a| {
+                let mut v = self.view(a, unseen.get(&a.id).copied().unwrap_or(0));
+                // (how many tools it offers to agents, as it last said)
+                v["tools"] = json!(tools.get(&a.id).copied().unwrap_or(0));
+                v
+            })
             .collect();
         Ok(
             json!({"ok": true, "apps": apps, "most": APPS_MOST, "alerts": unseen.values().sum::<i64>()}),
@@ -188,9 +210,24 @@ impl Apps {
             .into_iter()
             .map(|e| json!({"at": e.at, "level": e.level, "text": e.said(), "by": e.by}))
             .collect();
-        Ok(Some(
-            json!({"ok": true, "app": self.view(&a, unseen), "events": events}),
-        ))
+        let mut app = self.view(&a, unseen);
+        // (whether there is a key, never the key; why the tools were not had at the last look, when they were not)
+        app["key"] = json!(super::keys::has(id));
+        let (listed_at, why) = self.with(id, |l| (l.listed_at, l.list_why.clone()));
+        // (the person looks: what the app offers is asked for again, on a thread of its own, at most once a minute)
+        if !a.agent.is_empty() && (self.now() - listed_at).abs() >= 60.0 {
+            self.with(id, |l| l.listed_at = self.now());
+            self.list_soon(id);
+        }
+        app["tools_at"] = json!(listed_at);
+        app["tools_why"] = json!(why.map(|n| n.said()).unwrap_or_default());
+        // (a list on its way, or due at the next pass since the app answers: the page asks again soon, and says so.
+        // An app that does not answer is not waited for)
+        app["tools_busy"] =
+            json!(!a.agent.is_empty() && self.with(id, |l| l.lists > 0 || (l.list_due && l.up)));
+        Ok(Some(json!({"ok": true, "app": app, "events": events,
+                       "tools": self.tools_view(id), "calls": self.calls_view(id),
+                       "mine": self.mine_view(id)})))
     }
 
     /// Which ports of what was found answer a browser with a page: each asked (`page`) no more than once a minute,
@@ -240,10 +277,11 @@ impl Apps {
     pub fn found_view(&self) -> anyhow::Result<Value> {
         let apps = store::all(&self.book)?;
         // (as the system names the folder: a program's folder is given so, whatever links lead to the home)
-        let home = std::env::var("HOME").unwrap_or_default();
-        let home = std::fs::canonicalize(&home).map_or(home, |h| h.to_string_lossy().into_owned());
+        let named = std::env::var("HOME").unwrap_or_default();
+        let home = std::fs::canonicalize(&named)
+            .map_or(named.clone(), |h| h.to_string_lossy().into_owned());
         let all = if home.len() > 1 {
-            run::found(&(self.listening)(), &apps, &home)
+            run::found(&(self.listening)(), &apps, &home, &named)
         } else {
             vec![]
         };
@@ -307,6 +345,8 @@ impl Apps {
             id: new_id(),
             path: "/".into(),
             made: now,
+            // (nobody said where its tools are: /mcp is tried once it is up)
+            agent: "?".into(),
             ..App::default()
         });
         let given = |k: &str| f.get(k).and_then(Value::as_str);
@@ -361,6 +401,9 @@ impl Apps {
         }
         if let Some(d) = given("folder") {
             a.folder = a_folder(d);
+        }
+        if let Some(p) = given("agent") {
+            a.agent = super::tools::a_tools_given(p)?;
         }
         if let Some(t) = given("tell") {
             a.tell = a_session(t).ok_or_else(|| {
@@ -469,7 +512,25 @@ impl Apps {
         }
         let mut a = self.shaped(f, None, &apps, self.now())?;
         a.by = by.to_string();
-        self.book.tx(|c| store::add_in(c, &a)).map_err(of_record)?;
+        a.bound = super::agent::bound_of(&a);
+        // (an address elsewhere the person adds on the page is opened by that: they typed it and see it)
+        a.away_open = by.is_empty() && super::agent::away(&a);
+        self.book
+            .tx(|c| {
+                store::add_in(c, &a)?;
+                if a.away_open {
+                    store::away_open_in(c, &a.id, true)?;
+                }
+                Ok(())
+            })
+            .map_err(of_record)?;
+        if a.runs() {
+            // (its key, made as it is added; one that cannot be made now is made at its start)
+            if let Err(e) = super::keys::ensure(&a.id) {
+                tracing::warn!("apps: no key could be made for {}: {e}", a.id);
+            }
+        }
+        self.with(&a.id, |l| l.list_due = true);
         Ok(a)
     }
 
@@ -478,12 +539,28 @@ impl Apps {
     pub fn set(&self, id: &str, f: &Obj, by: &str) -> Result<App, No> {
         let _one = self.gate.lock().unwrap_or_else(|e| e.into_inner());
         let old = self.app(id)?;
-        if !by.is_empty() && old.by != by {
+        // (what the page showed when the person began to change it: another address put in meanwhile is not theirs,
+        // and must not be opened by their saving a new name)
+        if let Some(seen) = f.get("seen").and_then(Value::as_str)
+            && seen != super::agent::seen_of(&old)
+        {
             return Err(no(
-                "这个应用不是这条会话加的：它的设置由开发者或加它的会话来改",
-                "This app was not added by this session: its settings are the person's to change, or its adder's",
+                format!(
+                    "应用「{}」的地址或工具路径在你打开设置之后变了：重新打开设置，看清再改",
+                    old.name
+                ),
+                format!(
+                    "The address or the tools' path of the app “{}” changed since you opened its settings: open them again and look first",
+                    old.name
+                ),
             ));
         }
+        adders_only(
+            &old,
+            by,
+            "它的设置由开发者或加它的会话来改",
+            "its settings are the person's to change, or its adder's",
+        )?;
         let others: Vec<App> = store::all(&self.book)
             .map_err(of_record)?
             .into_iter()
@@ -491,13 +568,76 @@ impl Apps {
             .collect();
         let mut a = self.shaped(f, Some(&old), &others, self.now())?;
         a.by = by.to_string();
-        self.book.tx(|c| store::set_in(c, &a)).map_err(of_record)?;
+        // (another address is another app as far as trust goes. The key the old address had is never sent to the
+        // one that takes its place: it goes before the row says the new address. What was kept of the old one's
+        // tools and what the person opened go with the row's change. Compared with where they belong, not with the
+        // address the row says now: one changed by 0.45.2 is not made this app's by being said again)
+        a.bound = super::agent::bound_of(&a);
+        let was = if old.bound.is_empty() {
+            super::agent::bound_of(&old)
+        } else {
+            old.bound.clone()
+        };
+        let moved = a.bound != was;
+        // (the same server, another tools' path: what answers there may be another app of it)
+        let other_tools = !moved && a.agent != old.agent;
+        if moved {
+            super::keys::drop(&a.id);
+            if super::keys::has(&a.id) {
+                return Err(no(
+                    "原来地址的钥匙删不掉，所以地址没有改",
+                    "The key of the address it had could not be taken away, so its address is not changed",
+                ));
+            }
+            // (the person who typed the new address on the page opens it by that, as when they add one)
+            a.away_open = by.is_empty() && super::agent::away(&a);
+        }
+        self.book
+            .tx(|c| {
+                store::set_in(c, &a)?;
+                if moved {
+                    store::anew_in(c, &a.id)?;
+                    if a.away_open {
+                        store::away_open_in(c, &a.id, true)?;
+                    }
+                } else if other_tools {
+                    store::tools_anew_in(c, &a.id)?;
+                }
+                Ok(())
+            })
+            .map_err(of_record)?;
+        if moved {
+            if a.runs()
+                && let Err(e) = super::keys::ensure(&a.id)
+            {
+                tracing::warn!("apps: no key could be made for {}: {e}", a.id);
+            }
+            let _ = store::event(
+                &self.book,
+                &a.id,
+                self.now(),
+                "info",
+                "地址换了：原来的钥匙、记下的工具和为会话打开的开关都不再沿用",
+                "Its address changed: the key, the tools kept and what was opened to sessions do not carry over",
+                by,
+                false,
+            );
+        }
+        if (&a.url, &a.agent, a.port, a.runs()) != (&old.url, &old.agent, old.port, old.runs()) {
+            // (where its tools are changed: they are asked for again)
+            self.with(&a.id, |l| l.list_due = true);
+        }
         Ok(a)
     }
 
-    /// The app taken away: its program ended, its row, its events and what it printed gone.
-    pub fn drop(&self, id: &str) -> Result<App, No> {
-        self.app(id)?;
+    /// The app taken away by BY (''. the person; a session takes away only what it added, as it changes only that):
+    /// its program ended, its row, its events and what it printed gone. The page's **Remove** and `amail app remove`.
+    pub fn drop(&self, id: &str, by: &str) -> Result<App, No> {
+        const WHY: (&str, &str) = (
+            "它由开发者或加它的会话来移除",
+            "it is the person's to remove, or its adder's",
+        );
+        adders_only(&self.app(id)?, by, WHY.0, WHY.1)?;
         self.busy_take(id, "restart")?;
         let r = (|| -> Result<App, No> {
             // (no start goes while this has the gate, and the pass leaves an app alone that something is under way
@@ -508,9 +648,14 @@ impl Apps {
                 return Err(no("「应用」已经关掉了", "Apps are switched off"));
             }
             let app = self.app(id)?;
+            // (the person may have changed it meanwhile, which makes it theirs)
+            adders_only(&app, by, WHY.0, WHY.1)?;
             // (not wanted from here on: nothing starts it between its end and the row's)
             store::want(&self.book, id, false).map_err(of_record)?;
             self.stop_wait(&app)?;
+            // (its key before its row: nothing ends with the key of an app that is gone lying on the disk; an app
+            // left without one is given a new one at its next start)
+            super::keys::drop(id);
             self.book.tx(|c| store::drop_in(c, id)).map_err(of_record)?;
             Ok(app)
         })();
@@ -871,6 +1016,38 @@ impl Apps {
         }
     }
 
+    /// Whether the app ID is as the page showed it to the person (`seen` in B, as `agent::seen_of` wrote it): what
+    /// they say yes to holds for what they saw, never for an address a session put in its place meanwhile.
+    fn as_seen(&self, id: &str, b: &Map<String, Value>) -> Result<(), No> {
+        let app = self.app(id)?;
+        if b.get("seen").and_then(Value::as_str) == Some(super::agent::seen_of(&app).as_str()) {
+            return Ok(());
+        }
+        Err(no(
+            format!(
+                "应用「{}」的地址或工具路径在这一页显示之后变了：再看一眼再决定",
+                app.name
+            ),
+            format!(
+                "The address or the tools' path of the app “{}” changed since the page showed it: look again first",
+                app.name
+            ),
+        ))
+    }
+
+    /// ACT done for the app ID only as the page showed it (`as_seen`), the look and the act under the gate: no change
+    /// of its address (`set` takes the gate) comes between them.
+    fn seen_then<T>(
+        &self,
+        id: &str,
+        b: &Map<String, Value>,
+        act: impl FnOnce() -> Result<T, No>,
+    ) -> Result<T, No> {
+        let _one = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.as_seen(id, b)?;
+        act()
+    }
+
     /// `POST /api/apps`: the person's actions.
     pub fn act(&self, a: &Asked) -> anyhow::Result<Done> {
         let empty = Map::new();
@@ -897,11 +1074,16 @@ impl Apps {
                 }
                 Err(n) => refused(n),
             },
+            // (the person's change holds for the app as the form showed it: `set` compares under its gate)
+            "set" if b.get("seen").and_then(Value::as_str).is_none() => refused(no(
+                "这一页太旧了：重新打开设置再改",
+                "The page is too old: open the settings again first",
+            )),
             "set" => match self.set(id, b, "") {
                 Ok(app) => data(json!({"id": app.id})),
                 Err(n) => refused(n),
             },
-            "drop" => match self.drop(id) {
+            "drop" => match self.drop(id, "") {
                 Ok(app) => named("已移除", "is removed", &app),
                 Err(n) => refused(n),
             },
@@ -933,6 +1115,73 @@ impl Apps {
                 }
                 Err(n) => refused(n),
             },
+            // ---------- the switches of an app's tools: the person's alone (no `amail` command sets them) ----------
+            "away_open" => {
+                let on = py::truthy(b.get("on").unwrap_or(&Value::Null));
+                let r = if on {
+                    self.seen_then(id, b, || self.away_open(id, on))
+                } else {
+                    self.away_open(id, on)
+                };
+                match r {
+                    Ok(app) => data(json!({"id": app.id, "away_open": on})),
+                    Err(n) => refused(n),
+                }
+            }
+            "only_read" => {
+                let on = py::truthy(b.get("on").unwrap_or(&Value::Null));
+                let r = if on {
+                    self.only_read(id, on)
+                } else {
+                    self.seen_then(id, b, || self.only_read(id, on))
+                };
+                match r {
+                    Ok(app) => data(json!({"id": app.id, "only_read": on})),
+                    Err(n) => refused(n),
+                }
+            }
+            "tool_open" => {
+                let on = py::truthy(b.get("on").unwrap_or(&Value::Null));
+                let tool = b.get("tool").and_then(Value::as_str).unwrap_or("");
+                let r = if on {
+                    self.seen_then(id, b, || self.tool_open(id, tool, on))
+                } else {
+                    self.tool_open(id, tool, on)
+                };
+                match r {
+                    Ok(app) => data(json!({"id": app.id, "tool": tool, "open": on})),
+                    Err(n) => refused(n),
+                }
+            }
+            "kind_taken" => {
+                let tool = b.get("tool").and_then(Value::as_str).unwrap_or("");
+                match self.seen_then(id, b, || self.kind_taken(id, tool)) {
+                    Ok(app) => data(json!({"id": app.id, "tool": tool})),
+                    Err(n) => refused(n),
+                }
+            }
+            "key_new" => match self.key_new(id) {
+                Ok((app, _, _)) => named("换了一把新钥匙", "has a new key", &app),
+                Err(n) => refused(n),
+            },
+            // ---------- the person uses a tool, from the app's page (no `amail` command reaches this) ----------
+            "call" => {
+                let tool = b.get("tool").and_then(Value::as_str).unwrap_or("");
+                let args = b.get("args").cloned().unwrap_or_else(|| json!({}));
+                let sure = py::truthy(b.get("sure").unwrap_or(&Value::Null));
+                let seen = b.get("seen").and_then(Value::as_str).unwrap_or("");
+                match self.seen_then(id, b, || self.call_mine(id, tool, args, sure, seen)) {
+                    Ok(n) => data(json!({"id": id, "n": n})),
+                    Err(n) => refused(n),
+                }
+            }
+            "agent" => {
+                let path = b.get("path").and_then(Value::as_str).unwrap_or("");
+                match self.agent_set(id, path) {
+                    Ok(app) => data(json!({"id": app.id})),
+                    Err(n) => refused(n),
+                }
+            }
             _ => refused(no("没有这个动作", "No such action")),
         }
     }
@@ -1101,6 +1350,11 @@ impl Apps {
                             },
                             app.name
                         )
+                    } else if super::agent::away(&app) && !app.away_open && !app.agent.is_empty() {
+                        // (said at once, so that its adder does not wait for tools that are not asked for)
+                        "the deck looks whether its address answers; it is not on this machine, so Sturnus sends \
+                         its tools' address nothing (no key, no call) until the person opens it on the app's page"
+                            .to_string()
                     } else {
                         "the deck looks whether its address answers".to_string()
                     };
@@ -1148,6 +1402,66 @@ impl Apps {
             "stop" => self.stop_now(&app.id),
             "restart" => self.restart(&app.id),
             "cancel" => self.cancel(&app.id),
+            "key" => {
+                // (only the path travelled; the session is told where the file is, never the key)
+                let (how, path) = (word("how"), word("path"));
+                match self.key_hand(&app, &from, how, path) {
+                    Ok(said) => {
+                        let (zh, en) = match how {
+                            "write" => (
+                                format!("会话 {from} 给它做了一把新钥匙，写到了 {path}"),
+                                format!("The session {from} made it a new key, written to {path}"),
+                            ),
+                            "read" => (
+                                format!("会话 {from} 让 Sturnus 收下了 {path} 里的钥匙"),
+                                format!("The session {from} had Sturnus take the key in {path}"),
+                            ),
+                            _ => (
+                                format!("会话 {from} 给它换了一把新钥匙"),
+                                format!("The session {from} gave it a new key"),
+                            ),
+                        };
+                        let _ = store::event(
+                            &self.book,
+                            &app.id,
+                            self.now(),
+                            "info",
+                            &zh,
+                            &en,
+                            &from,
+                            false,
+                        );
+                        back(said);
+                    }
+                    Err(n) => back(format!("app “{}”: no key: {}", app.name, n.en)),
+                }
+                return;
+            }
+            "remove" => {
+                // (on a thread of its own, as a restart is: its program is waited for to end, and the pass goes on
+                // with the other apps meanwhile)
+                let me = self.clone();
+                std::thread::spawn(move || {
+                    let said = match me.drop(&app.id, &from) {
+                        Ok(_) => {
+                            (me.note)(
+                                tx(
+                                    &format!("会话 {from} 移除了应用「{}」", app.name),
+                                    &format!("The session {from} removed the app “{}”", app.name),
+                                ),
+                                true,
+                            );
+                            format!(
+                                "app “{}” is removed: its program is ended, its row, its events and its logs are gone",
+                                app.name
+                            )
+                        }
+                        Err(n) => format!("app “{}”: no remove: {}", app.name, n.en),
+                    };
+                    (me.send)(&from, &said, false);
+                });
+                return;
+            }
             _ => return,
         };
         match r {
@@ -1165,6 +1479,12 @@ impl Apps {
     pub fn pass(&self) -> f64 {
         if self.is_off() {
             return 60.0;
+        }
+        // (before anything is handed in or sent: an address changed where this program did not see it)
+        if let Ok(apps) = store::all(&self.book) {
+            for a in &apps {
+                self.rebind(a);
+            }
         }
         self.handed();
         let apps = match store::all(&self.book) {
@@ -1191,6 +1511,62 @@ impl Apps {
         2.0
     }
 
+    /// The key, the tools kept and the person's switches of APP taken away where its address changed where this
+    /// program did not see it (by 0.45.2, between two runs of this one), as a change of address here takes them; the
+    /// record then says where they belong. A row that does not say it yet (made by 0.45.2) is told.
+    fn rebind(&self, app: &App) {
+        if app.bound == super::agent::bound_of(app) {
+            return;
+        }
+        let _one = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        // (as the record has it under the gate)
+        let Some(a) = store::get(&self.book, &app.id).ok().flatten() else {
+            return;
+        };
+        let now = super::agent::bound_of(&a);
+        if a.bound == now {
+            return;
+        }
+        if a.bound.is_empty() {
+            let _ = self.book.tx(|c| store::set_bound_in(c, &a.id, &now));
+            return;
+        }
+        super::keys::drop(&a.id);
+        if super::keys::has(&a.id) {
+            // (nothing is sent to it meanwhile, nor is it looked at: the record still says another place. Closed and
+            // its tools forgotten now; begun anew once the key can go)
+            let _ = self.book.tx(|c| store::anew_in(c, &a.id));
+            if !self.with(&a.id, |l| std::mem::replace(&mut l.unbound_said, true)) {
+                tracing::warn!("apps: the key of {} could not be taken away", a.id);
+            }
+            return;
+        }
+        self.with(&a.id, |l| l.unbound_said = false);
+        let done = self.book.tx(|c| {
+            store::anew_in(c, &a.id)?;
+            store::set_bound_in(c, &a.id, &now)
+        });
+        if done.is_err() {
+            return;
+        }
+        if a.runs()
+            && let Err(e) = super::keys::ensure(&a.id)
+        {
+            tracing::warn!("apps: no key could be made for {}: {e}", a.id);
+        }
+        let _ = store::event(
+            &self.book,
+            &a.id,
+            self.now(),
+            "info",
+            "地址在 Sturnus 之外被改过：原来的钥匙、记下的工具和为会话打开的开关都不再沿用",
+            "Its address was changed outside Sturnus: the key, the tools kept and what was opened to sessions do not carry over",
+            "",
+            false,
+        );
+        self.with(&a.id, |l| l.list_due = true);
+    }
+
     /// One app the deck runs, looked at.
     /// One app looked after, as a pass does for each (APP: the row as the pass read it, which may be older than the
     /// record by the time this runs).
@@ -1198,6 +1574,10 @@ impl Apps {
         let (busy, known) = self.with(&app.id, |l| {
             let known = l.known;
             l.known = true;
+            // (a deck that begins finds it: what it offers is asked for once it answers)
+            if !known {
+                l.list_due = true;
+            }
             (l.busy, known)
         });
         if busy == "restart" {
@@ -1245,6 +1625,9 @@ impl Apps {
                     let rev = run::rev_of(&app.folder);
                     self.with(&app.id, |l| l.rev_now = rev);
                 }
+                // (its tools asked for once it answers after a start, and every `LIST_EVERY` besides: on a thread of
+                // their own)
+                self.list_if_due(app, now, app.port > 0 && host.is_some());
                 self.log_trim(&app.id);
             }
             Run::Ended(st) => {
@@ -1365,6 +1748,19 @@ impl Apps {
         let Some((_, host, port)) = an_address(&app.url) else {
             return;
         };
+        let moved_outside = !app.bound.is_empty() && app.bound != super::agent::bound_of(app);
+        if moved_outside || (super::agent::away(app) && !app.away_open) {
+            // (not on this machine, and not opened by the person, or moved where this program did not see it and not
+            // yet begun anew: not even looked at. A look asks for the name and
+            // connects, and a session with no network of its own could ask through it, an address at a time)
+            self.with(&app.id, |l| {
+                l.up = false;
+                l.looked = 0.0;
+            });
+            return;
+        }
+        let up = self.with(&app.id, |l| l.up);
+        self.list_if_due(app, now, up);
         let due = self.with(&app.id, |l| {
             let due = !l.looking && (l.looked == 0.0 || now - l.looked >= self.times.look);
             if due {
@@ -1396,6 +1792,7 @@ impl Apps {
         let Ok(apps) = store::all(&self.book) else {
             return;
         };
+        let tools = store::tools_listed(&self.book).unwrap_or_default();
         let rows: Vec<Value> = apps
             .iter()
             .map(|a| {
@@ -1405,7 +1802,7 @@ impl Apps {
                        "url": v["url"], "port": v["port"], "folder": v["folder"], "by": v["by"], "rev": v["rev"],
                        "say": v["say"], "level": v["level"], "said_at": v["said_at"], "why": v["why"],
                        "log": v["log"], "deploy_log": self.log_file(&a.id, "deploy").to_string_lossy(),
-                       "dep": v["dep"]})
+                       "dep": v["dep"], "agent": v["agent"], "tools": tools.get(&a.id).copied().unwrap_or(0)})
             })
             .collect();
         let text = Value::Array(rows.clone()).to_string();
@@ -1429,6 +1826,8 @@ impl Apps {
     /// on. The waiting is on a thread of its own, which is given back.
     pub fn rest(&self) -> std::thread::JoinHandle<()> {
         self.off.store(true, std::sync::atomic::Ordering::SeqCst);
+        // (what sessions wait for is answered now: refused)
+        self.refuse_under_way();
         let me = self.clone();
         std::thread::spawn(move || {
             // (a build or a test under way is ended with what it started; its deploy then says nothing more)
@@ -1605,6 +2004,9 @@ pub fn plugin_made(parts: Parts, made: impl Fn(&Apps) + 'static) -> Rc<dyn Plugi
             part::action(ctx, &web, "apps", Arc::new(move |a| p.act(a)))?;
             let p = part.clone();
             part::looping(ctx, "apps", move || p.pass())?;
+            // (the questions sessions wait on, at once: apart from the pass, which rests seconds)
+            let p = part.clone();
+            part::looping(ctx, "apps-asked", move || p.asked_pass())?;
             Ok(())
         },
     )

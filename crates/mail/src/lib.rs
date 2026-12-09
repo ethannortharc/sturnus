@@ -10,6 +10,7 @@
 //! Python's are dicts. What the Python read from module globals (HOME, TASKS, CLAUDE_SESSIONS) is read from
 //! `sturnus_base::paths` when it is needed.
 
+pub mod answered;
 pub mod board;
 pub mod channels;
 pub mod cli;
@@ -99,11 +100,11 @@ pub fn is_value_error(e: &anyhow::Error) -> bool {
 
 /// Where the mail is when nothing names another place.
 pub fn usual_home() -> PathBuf {
-    // SAFETY: getuid cannot fail.
-    PathBuf::from(format!("/tmp/amail-{}", unsafe { libc::getuid() }))
+    sturnus_base::paths::usual_mail_home()
 }
 
-/// The mailbox (`AMAIL_HOME`, else `/tmp/amail-<uid>`: writable from Codex's and Cursor's sandboxes).
+/// The mailbox (`AMAIL_HOME`, else `/tmp/amail-<uid>`: writable from Codex's and Cursor's sandboxes; where that is
+/// another user's, a folder apart under the person's own: `paths::mail_home`).
 pub fn home() -> PathBuf {
     sturnus_base::paths::mail_home()
 }
@@ -138,9 +139,222 @@ pub fn makedirs(d: &Path, mode: u32) -> std::io::Result<()> {
     }
 }
 
+/// The mail home HOME made if need be, and made the person's alone before anything is put into it: a folder no
+/// other user of the machine can enter (0700). Every version up to 0.45.2 left it open to be read (it was made as
+/// the folder above another, the way folders are made by default), with the mail and the deck's view of the
+/// sessions in it: one this user owns is closed here, whenever something is next written.
+///
+/// Closing the folder keeps out whoever comes after. Somebody who had a folder inside it open before goes on
+/// reading under that one: so the first time, every folder and file in it is closed too (`close_within`), and a
+/// file `.closed` says that all of this was done (a home whose own mode somebody set right by hand is still gone
+/// through once).
+///
+/// One that is another user's is left as it is where the person named it (`AMAIL_HOME`: a folder shared into a
+/// container, say). In the usual place (USUAL) another's folder is never written into: `paths::mail_home` turns
+/// away from one that is there, and one made in the moment since is refused here.
+pub fn own_home(home: &Path, usual: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    if std::fs::symlink_metadata(home).is_err() {
+        makedirs(home, 0o700)?;
+    }
+    if usual && !sturnus_base::paths::ours_or_absent(home) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "the mail home {} is not a folder of this user's",
+                home.display()
+            ),
+        ));
+    }
+    let m = std::fs::metadata(home)?;
+    // SAFETY: geteuid cannot fail.
+    let me = unsafe { libc::geteuid() };
+    if !m.is_dir() || m.uid() != me {
+        return Ok(());
+    }
+    if m.mode() & 0o077 != 0 {
+        std::fs::set_permissions(home, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let done = home.join(".closed");
+    // (an empty file of this user's own, by this name alone: what another left under the name says nothing)
+    let said = std::fs::symlink_metadata(&done)
+        .is_ok_and(|d| d.is_file() && d.uid() == me && d.nlink() == 1 && d.len() == 0);
+    if !said {
+        let whole = std::fs::File::open(home).is_ok_and(|top| {
+            // (the folder that was just judged, closed by now: what is in it is gone through on that footing)
+            top.metadata().is_ok_and(|t| {
+                (t.dev(), t.ino()) == (m.dev(), m.ino()) && t.uid() == me && t.mode() & 0o077 == 0
+            }) && close_within(&top, me, 0)
+        });
+        // (where not all of it could be closed, or the file cannot be left, all is gone through again the next
+        // time)
+        if whole {
+            use std::os::unix::fs::OpenOptionsExt;
+            let _ = std::fs::remove_file(&done);
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&done);
+        }
+    }
+    Ok(())
+}
+
+/// Every folder and file of this user's in the folder DIR is open at made the person's alone (a folder 0700, a
+/// file what its owner had of it), and whether all of it was. Links, pipes and sockets are left as they are, and
+/// what is on another disk than DIR.
+///
+/// DIR is this user's and closed when this is called, so nobody else changes what a name in it stands for from
+/// then on. Before that, in a folder made under an umask that let others write to it, a name could be made to
+/// stand for a link to the person's own files elsewhere: so each thing is looked at without following a link,
+/// opened under DIR without following one, and judged and changed as what was opened; and a folder is gone into
+/// only once it is closed itself. (A file somebody linked to under a second name is closed like any other: that
+/// is how one kept from an open mail home stops being read.)
+// (`mode_t` is 16 bits on macOS and 32 on Linux; `dev_t` is signed on macOS)
+#[allow(clippy::unnecessary_cast)]
+fn close_within(dir: &std::fs::File, me: u32, depth: usize) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let (Some(names), Ok(here)) = (names_in(dir), dir.metadata()) else {
+        return false;
+    };
+    // (without following a link, and without waiting should it be a pipe by now; why not, when not)
+    let open = |name: &std::ffi::CStr| {
+        // SAFETY: DIR is open and NAME ends in a NUL.
+        let fd = unsafe {
+            libc::openat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY
+                    | libc::O_NOFOLLOW
+                    | libc::O_NONBLOCK
+                    | libc::O_NOCTTY
+                    | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            Err(std::io::Error::last_os_error().raw_os_error())
+        } else {
+            Ok(fd)
+        }
+    };
+    let mut whole = true;
+    for name in names {
+        // (looked at by name first, to open nothing but a folder, or a file that is open to others)
+        // SAFETY: a `stat` of zeroes is a value of its type, which fstatat fills or leaves.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        // SAFETY: DIR is open, NAME ends in a NUL, and ST is a `stat` to write into.
+        let looked = unsafe {
+            libc::fstatat(
+                dir.as_raw_fd(),
+                name.as_ptr(),
+                &mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if looked != 0 {
+            continue; // (gone since it was listed)
+        }
+        let kind = st.st_mode as u32 & libc::S_IFMT as u32;
+        let folder = kind == libc::S_IFDIR as u32;
+        let open_file = kind == libc::S_IFREG as u32 && st.st_mode as u32 & 0o077 != 0;
+        if st.st_uid != me || st.st_dev as u64 != here.dev() || !(folder || open_file) {
+            continue;
+        }
+        let mut opened = open(name.as_c_str());
+        if opened == Err(Some(libc::EACCES)) {
+            // (its owner may not read it, and others may: closed by its name, which stands for what was looked
+            // at; a folder is then opened like any other)
+            let want = if folder {
+                0o700
+            } else {
+                st.st_mode as u32 & 0o700
+            };
+            // SAFETY: as above.
+            let closed =
+                unsafe { libc::fchmodat(dir.as_raw_fd(), name.as_ptr(), want as libc::mode_t, 0) };
+            if closed != 0 {
+                whole = false;
+                continue;
+            }
+            if !folder {
+                continue;
+            }
+            opened = open(name.as_c_str());
+        }
+        let fd = match opened {
+            Ok(fd) => fd,
+            Err(why) => {
+                // (a link by now, or gone: nothing of this user's to close. Anything else was not closed)
+                whole &= matches!(why, Some(libc::ELOOP) | Some(libc::ENOENT));
+                continue;
+            }
+        };
+        // SAFETY: a descriptor just opened, which nothing else holds: the File closes it.
+        let f = unsafe { std::fs::File::from_raw_fd(fd) };
+        let Ok(m) = f.metadata() else {
+            whole = false;
+            continue;
+        };
+        if m.uid() != me || !(m.is_dir() || m.is_file()) {
+            continue; // (no longer what was looked at)
+        }
+        let want = if m.is_dir() { 0o700 } else { m.mode() & 0o700 };
+        if m.mode() & 0o7777 != want
+            && f.set_permissions(std::fs::Permissions::from_mode(want))
+                .is_err()
+        {
+            whole = false;
+            continue; // (a folder that is not closed is not gone into)
+        }
+        if m.is_dir() {
+            whole &= depth < 16 && close_within(&f, me, depth + 1);
+        }
+    }
+    whole
+}
+
+/// The names in the folder DIR is open at, read through a descriptor of its own onto that same folder. (A fault
+/// while reading is taken for the end: the disk of `/tmp` does not give one.)
+fn names_in(dir: &std::fs::File) -> Option<Vec<std::ffi::CString>> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: `.` under an open folder is that folder. The stream owns the new descriptor from fdopendir on and
+    // closedir closes it; each name is copied before the next is read.
+    unsafe {
+        let fd = libc::openat(
+            dir.as_raw_fd(),
+            c".".as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        );
+        if fd < 0 {
+            return None;
+        }
+        let stream = libc::fdopendir(fd);
+        if stream.is_null() {
+            libc::close(fd);
+            return None;
+        }
+        let mut names = vec![];
+        loop {
+            let e = libc::readdir(stream);
+            if e.is_null() {
+                break;
+            }
+            let name = std::ffi::CStr::from_ptr((*e).d_name.as_ptr());
+            if !matches!(name.to_bytes(), b"." | b"..") {
+                names.push(name.to_owned());
+            }
+        }
+        libc::closedir(stream);
+        Some(names)
+    }
+}
+
 /// HOME/p…, its folder made (mode 0700) if need be.
 pub fn path(p: &[&str]) -> std::io::Result<PathBuf> {
     let home = home();
+    own_home(&home, home == usual_home())?;
     let mut d = home.clone();
     for x in &p[..p.len().saturating_sub(1)] {
         d.push(x);
@@ -395,6 +609,128 @@ mod tests {
                 hhmm(1764812345.9)
             );
         }
+    }
+
+    #[test]
+    fn the_mail_home_is_the_person_s_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let open = |p: &Path, m: u32| {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap()
+        };
+        // a new one is made closed, whatever the folders above it are made as
+        let new = d.path().join("above/home");
+        own_home(&new, false).unwrap();
+        assert_eq!(mode(&new), 0o700);
+        // one that an earlier version left open to be read, with what is in it: closed, and what is in it with it
+        let old = d.path().join("old");
+        std::fs::create_dir_all(old.join("mail/someone")).unwrap();
+        std::fs::write(old.join("deck.json"), "{}").unwrap();
+        for p in [old.clone(), old.join("mail"), old.join("mail/someone")] {
+            open(&p, 0o755);
+        }
+        std::fs::write(old.join("mail/someone/1.json"), "{}").unwrap();
+        std::fs::write(d.path().join("outside"), "").unwrap();
+        std::os::unix::fs::symlink(d.path().join("outside"), old.join("mail/link")).unwrap();
+        own_home(&old, true).unwrap();
+        assert_eq!(mode(&old), 0o700);
+        // (who had `mail/` open before goes on reading under it unless it is closed itself: every folder and file)
+        for p in ["mail", "mail/someone"] {
+            assert_eq!(mode(&old.join(p)), 0o700, "{p}");
+        }
+        for p in ["deck.json", "mail/someone/1.json", ".closed"] {
+            assert_eq!(mode(&old.join(p)), 0o600, "{p}");
+        }
+        assert_eq!(
+            mode(&d.path().join("outside")),
+            0o644,
+            "a link was followed"
+        );
+        // (done once: what the person opens by hand afterwards is theirs to open)
+        open(&old.join("mail"), 0o755);
+        own_home(&old, true).unwrap();
+        assert_eq!(mode(&old.join("mail")), 0o755);
+        // (a home whose own mode was set right by hand, with what is in it still open: gone through once too.
+        // A link to a folder is not gone into, and a pipe is not opened: nobody waits at its other end)
+        let by_hand = d.path().join("by-hand");
+        std::fs::create_dir_all(by_hand.join("mail/a/b/c")).unwrap();
+        for p in ["mail", "mail/a", "mail/a/b", "mail/a/b/c"] {
+            open(&by_hand.join(p), 0o755);
+        }
+        std::fs::write(by_hand.join("mail/a/b/c/deep.json"), "{}").unwrap();
+        // (what its owner may not read and others may: a file, and a folder with a file in it)
+        std::fs::write(by_hand.join("mail/odd.json"), "{}").unwrap();
+        std::fs::create_dir(by_hand.join("mail/odd")).unwrap();
+        std::fs::write(by_hand.join("mail/odd/in.json"), "{}").unwrap();
+        open(&by_hand.join("mail/odd.json"), 0o044);
+        open(&by_hand.join("mail/odd"), 0o055);
+        let elsewhere = d.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::fs::write(elsewhere.join("kept"), "").unwrap();
+        open(&elsewhere, 0o755);
+        std::os::unix::fs::symlink(&elsewhere, by_hand.join("mail/a/way-out")).unwrap();
+        let pipe = std::ffi::CString::new(by_hand.join("mail/pipe").to_str().unwrap()).unwrap();
+        // SAFETY: mkfifo only reads the path given.
+        assert_eq!(unsafe { libc::mkfifo(pipe.as_ptr(), 0o644) }, 0);
+        open(&by_hand, 0o700);
+        own_home(&by_hand, true).unwrap();
+        for p in ["mail", "mail/a", "mail/a/b", "mail/a/b/c"] {
+            assert_eq!(mode(&by_hand.join(p)), 0o700, "{p}");
+        }
+        assert_eq!(mode(&by_hand.join("mail/a/b/c/deep.json")), 0o600);
+        assert_eq!(mode(&elsewhere), 0o755, "a link to a folder was gone into");
+        assert_eq!(mode(&elsewhere.join("kept")), 0o644);
+        assert_eq!(mode(&by_hand.join("mail/pipe")), 0o644);
+        assert_eq!(mode(&by_hand.join("mail/odd.json")), 0);
+        assert_eq!(mode(&by_hand.join("mail/odd")), 0o700);
+        assert_eq!(mode(&by_hand.join("mail/odd/in.json")), 0o600);
+        assert!(by_hand.join(".closed").is_file());
+        // (a mark that is not a file of the person's own says nothing: a folder under that name, and all is gone
+        // through again each time)
+        let marked = d.path().join("marked");
+        std::fs::create_dir_all(marked.join(".closed")).unwrap();
+        std::fs::create_dir(marked.join("mail")).unwrap();
+        open(&marked.join("mail"), 0o755);
+        open(&marked, 0o700);
+        own_home(&marked, true).unwrap();
+        assert_eq!(mode(&marked.join("mail")), 0o700);
+        open(&marked.join("mail"), 0o755);
+        own_home(&marked, true).unwrap();
+        assert_eq!(mode(&marked.join("mail")), 0o700);
+        // (nor does a second name of another file of the person's: all is gone through, and the mark is then a
+        // file by this name alone)
+        let second = d.path().join("second");
+        std::fs::create_dir_all(second.join("mail")).unwrap();
+        open(&second.join("mail"), 0o755);
+        std::fs::write(d.path().join("empty"), "").unwrap();
+        std::fs::hard_link(d.path().join("empty"), second.join(".closed")).unwrap();
+        open(&second, 0o700);
+        own_home(&second, true).unwrap();
+        assert_eq!(mode(&second.join("mail")), 0o700);
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(
+                std::fs::metadata(second.join(".closed")).unwrap().nlink(),
+                1
+            );
+            assert_eq!(
+                std::fs::metadata(d.path().join("empty")).unwrap().nlink(),
+                1
+            );
+        }
+        // the usual place when it is not a folder of this user's: nothing is put into it
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        open(&old, 0o755);
+        let e = own_home(&link, true).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(mode(&old), 0o755, "a folder a link led to was changed");
+        std::fs::write(d.path().join("file"), "").unwrap();
+        assert!(own_home(&d.path().join("file"), true).is_err());
+        // a place the person named may be a link of theirs: what it leads to is closed
+        own_home(&link, false).unwrap();
+        assert_eq!(mode(&old), 0o700);
     }
 
     #[test]

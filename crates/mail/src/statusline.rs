@@ -122,11 +122,12 @@ fn note(d: &Value) -> anyhow::Result<()> {
     }
     let conf = std::env::var("CLAUDE_CONFIG_DIR").unwrap_or_default();
     let now = crate::now();
-    let home = std::env::var("AMAIL_HOME")
-        .ok()
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(crate::usual_home);
+    // (the mailbox as every other command has it: the usual place is not used where it is another user's, and
+    // before a note is put into it, it is the person's alone)
+    let home = crate::home();
+    if !got.is_empty() {
+        crate::own_home(&home, home == crate::usual_home())?;
+    }
     if !got.is_empty() {
         let who = if conf.is_empty() {
             "default".to_string()

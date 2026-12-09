@@ -51,7 +51,9 @@
 .ap-row.st-bad .ap-n .st { color: var(--dk-you-ink); }
 .ap-n .un { flex: none; padding: 0 7px; border-radius: 999px; background: var(--dk-you-tint); color: var(--dk-you-ink); font-size: 11px; line-height: 18px; font-weight: 600; white-space: nowrap; }
 .ap-s { display: flex; min-width: 0; }
-.ap-a { font-size: 12.5px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ap-a { display: flex; align-items: baseline; gap: 10px; font-size: 12.5px; color: var(--dk-mut); font-variant-numeric: tabular-nums; }
+.ap-a > a, .ap-a > .none { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-a .tl { flex: none; font-size: 12px; color: var(--dk-faint); white-space: nowrap; }
 .ap-a a:hover { color: var(--dk-ink); text-decoration: underline; text-underline-offset: 3px; }
 .ap-a .none { color: var(--dk-faint); }
 .ap-c { display: flex; min-width: 0; }
@@ -143,7 +145,7 @@ input.ap-in[name="run"], input.ap-in[name="build"], input.ap-in[name="test"], in
 .ap-wait .r { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; }
 .ap-side { min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
 .ap-sidetop { flex: none; display: flex; flex-direction: column; gap: 10px; max-height: 46%; overflow: auto; scrollbar-width: thin; }
-.ap-sidetop:empty { display: none; }
+.ap-sidetop:empty, .ap-side.deep .ap-sidetop { display: none; }
 .ap-card { min-width: 0; padding: 11px 14px 12px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); }
 .ap-card h2 { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; margin: 0 0 3px; font-size: 11.5px; line-height: 18px; font-weight: 500; color: var(--dk-faint); }
 .ap-card h2 time { font-weight: 400; white-space: nowrap; }
@@ -189,6 +191,71 @@ input.ap-in[name="run"], input.ap-in[name="build"], input.ap-in[name="test"], in
 .ap-ev li span { min-width: 0; overflow-wrap: anywhere; }
 .ap-ev li time { grid-column: 2; font-size: 11.5px; color: var(--dk-faint); overflow-wrap: anywhere; }
 .ap-tabbody .ap-form { padding: 6px 6px 8px; border: 0; border-radius: 0; background: none; box-shadow: none; animation: none; }
+
+/* ---------- the tools an app offers to agents ---------- */
+.ap-tabs button em { margin-left: 4px; font-style: normal; font-size: 10.5px; color: var(--dk-faint); font-variant-numeric: tabular-nums; }
+.ap-tools { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 2px 6px 10px; }
+.ap-tools > div:empty { display: none; }
+#apToolsTop { display: flex; flex-direction: column; gap: 8px; }
+.ap-note { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 9px 12px; border-radius: 12px; background: color-mix(in srgb, var(--dk-ink) 5%, transparent); font-size: 12.5px; line-height: 19px; }
+.ap-note.you { background: var(--dk-you-tint); color: var(--dk-you-ink); }
+.ap-note p { flex: 1 1 22ch; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.ap-note code { display: block; margin-top: 4px; font-family: var(--font-mono); font-size: 11.5px; overflow-wrap: anywhere; user-select: all; }
+.ap-swrow { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 0 10px; font-size: 12.5px; line-height: 19px; }
+.ap-swrow .dk-sw { margin-top: 1px; }
+.ap-swrow .dk-sw:focus-visible { outline: 2px solid var(--dk-key); outline-offset: 2px; }
+.ap-swrow .dk-sw:disabled { opacity: .6; cursor: default; }
+.ap-swrow b { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.ap-swrow small { display: block; font-size: 11.5px; line-height: 17px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.ap-tl { margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--dk-hair); border-bottom: 1px solid var(--dk-hair); }
+.ap-tool + .ap-tool { border-top: 1px solid var(--dk-hair); }
+.ap-th { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; width: 100%; min-width: 0; padding: 8px 2px; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.ap-th:focus-visible { outline: 2px solid var(--dk-key); outline-offset: -2px; border-radius: 8px; }
+.ap-th code { min-width: 0; font-family: var(--font-mono); font-size: 12.5px; font-weight: 600; overflow-wrap: anywhere; }
+.ap-th .s { flex: 1 1 100%; min-width: 0; font-size: 12.5px; line-height: 19px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ap-tool.open .ap-th .s { white-space: normal; overflow-wrap: anywhere; }
+.ap-kind { flex: none; padding: 0 7px; border-radius: 999px; background: var(--dk-idle-tint); color: var(--dk-idle-ink); font-size: 11px; line-height: 18px; white-space: nowrap; }
+.ap-kind.k-c { background: var(--dk-go-tint); color: var(--dk-go-ink); }
+.ap-kind.k-u { background: var(--dk-you-tint); color: var(--dk-you-ink); }
+.ap-kind.k-o { background: none; box-shadow: inset 0 0 0 1px var(--dk-hair); color: var(--dk-mut); }
+.ap-tb { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 2px 2px 12px; }
+.ap-args { margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 19px; color: var(--dk-mut); }
+.ap-args li { overflow-wrap: anywhere; }
+.ap-args code { font-family: var(--font-mono); color: var(--dk-ink); }
+.ap-args em { font-style: normal; color: var(--dk-faint); }
+.ap-args span { display: block; color: var(--dk-faint); }
+.ap-ta { width: 100%; min-width: 0; min-height: 44px; padding: 7px 10px; border: 1px solid var(--dk-hair); border-radius: 10px; background: var(--dk-on); color: var(--dk-ink); font-family: var(--font-mono); font-size: 12px; line-height: 18px; resize: vertical; }
+.ap-ta:focus-visible { outline: 2px solid var(--dk-key); outline-offset: 1px; }
+.ap-tr { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.ap-tr small { flex: 1 1 18ch; min-width: 0; font-size: 11.5px; line-height: 17px; color: var(--dk-you-ink); overflow-wrap: anywhere; }
+.ap-res { min-width: 0; padding: 9px 12px; border-radius: 12px; background: color-mix(in srgb, var(--dk-ink) 5%, transparent); font-size: 12.5px; line-height: 19px; }
+.ap-res.go { display: flex; align-items: center; gap: 8px; --c: var(--dk-go); color: var(--dk-go-ink); }
+.ap-res.bad { background: var(--dk-you-tint); }
+.ap-res h4 { margin: 0 0 4px; font-size: 11.5px; line-height: 18px; font-weight: 500; color: var(--dk-faint); }
+.ap-res.bad h4 { color: var(--dk-you-ink); }
+.ap-res pre { margin: 0; max-height: 260px; overflow: auto; font-family: var(--font-mono); font-size: 11.5px; line-height: 17px; white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; }
+.ap-res small { display: block; margin-top: 4px; font-size: 11.5px; color: var(--dk-faint); }
+.ap-tnone { padding: 10px 2px; }
+.ap-tnone b { font-size: 13px; font-weight: 600; }
+.ap-tnone p { margin: 4px 0 0; font-size: 12.5px; line-height: 20px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.ap-tkv dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.ap-tkv dd code { font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.ap-tkv dd .ap-in { flex: 1 1 12ch; height: 28px; font-family: var(--font-mono); font-size: 12px; }
+.ap-tkv dd small { flex: 1 1 100%; font-size: 11.5px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.ap-lk { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--dk-mut); text-align: left; text-decoration: underline; text-decoration-color: var(--dk-faint); text-underline-offset: 3px; cursor: pointer; overflow-wrap: anywhere; }
+.ap-lk:hover { color: var(--dk-ink); }
+.ap-tools h3 { margin: 4px 0 -6px; font-size: 11.5px; line-height: 18px; font-weight: 500; color: var(--dk-faint); }
+.ap-calls { margin: 0; padding: 0; list-style: none; }
+.ap-calls li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 10px; padding: 6px 0; font-size: 12.5px; line-height: 19px; }
+.ap-calls li + li { border-top: 1px solid var(--dk-hair); }
+.ap-calls .w { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 7px; min-width: 0; }
+.ap-calls .w b { min-width: 0; font-weight: 600; overflow-wrap: anywhere; }
+.ap-calls .w code { min-width: 0; font-family: var(--font-mono); font-size: 12px; overflow-wrap: anywhere; }
+.ap-calls time { font-size: 11.5px; color: var(--dk-faint); white-space: nowrap; }
+.ap-calls .r { grid-column: 1 / -1; min-width: 0; color: var(--dk-mut); overflow-wrap: anywhere; }
+.ap-calls li.no .r, .ap-calls li.bad .r { color: var(--dk-you-ink); }
+.ap-calls .a { grid-column: 1 / -1; min-width: 0; font-family: var(--font-mono); font-size: 11.5px; color: var(--dk-faint); overflow-wrap: anywhere; }
+#apCalls > .ap-lk { margin-top: 4px; }
 
 /* (a narrow window: the page it serves first, what is known of it under it, and the whole scrolls) */
 @container ap (max-width: 940px) {

@@ -11,9 +11,20 @@ Hand it to Sturnus from this folder:
 
 Sturnus gives it its port as PORT and its name as STURNUS_APP_NAME, starts it again when it ends, and shows its page
 on the desk. After a change to this file: amail app deploy watch
+
+Agents can use it too, by three tools at /mcp beside the page: `status` (reads: how each address answered at the last
+look), `look_now` (changes: ask them again now, or only one) and `forget` (cannot be undone: drop what was recorded
+of an address, since when it answers or not). For that the kit must lie beside this file: one more command in this
+folder, `amail app kit`, puts sturnus_app.py here. Without it, the page alone, as before.
 """
 import html, json, os, subprocess, sys, threading, time, urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+try:
+    from sturnus_app import Tools   # (the kit, beside this file once `amail app kit` put it there)
+except ImportError:
+    Tools = None
+    os.environ.pop('STURNUS_APP_KEY', None)   # (no tools to guard: the key is not passed on to `amail` either)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = int(os.environ.get('PORT') or 8000)
@@ -49,20 +60,26 @@ def tell(level, text):
             pass
 
 
+def look_at(urls):
+    """Ask URLS once and note how each answered."""
+    now = time.time()
+    for url in urls:
+        up, ms, why = ask(url)
+        with lock:
+            was = state.get(url)
+            state[url] = {'up': up, 'ms': ms, 'why': why, 'checked': now,
+                          'since': was['since'] if was and was['up'] == up else now}
+
+
 def look():
     said = None
     while True:
-        now, urls = time.time(), targets()
-        for url in urls:
-            up, ms, why = ask(url)
-            with lock:
-                was = state.get(url)
-                state[url] = {'up': up, 'ms': ms, 'why': why, 'checked': now,
-                              'since': was['since'] if was and was['up'] == up else now}
+        urls = targets()
+        look_at(urls)
         with lock:
             for url in [u for u in state if u not in urls]:
                 del state[url]
-            down = [u for u in urls if not state[u]['up']]
+            down = [u for u in urls if u in state and not state[u]['up']]   # (forget() may have dropped one)
         now_said = ('alert', f'{len(down)} of {len(urls)} do not answer: ' + ', '.join(down)[:200]) if down \
             else ('ok', f'all {len(urls)} answer') if urls else ('info', 'nothing to watch: put addresses in targets.txt')
         if now_said != said:
@@ -86,17 +103,67 @@ small { color: var(--mut); }
 <script>setTimeout(() => location.reload(), 10000)</script></html>"""
 
 
+def snapshot():
+    with lock:
+        return {u: dict(v) for u, v in state.items()}
+
+
+# The tools an agent can use (with the kit beside this file). A call runs in a thread of the page's server, beside
+# the loop above: what they share is under `lock`.
+
+def status() -> dict:
+    """How each address answered at the last look: whether it answers, in how many ms, since when, and why not."""
+    return {'at': time.time(), 'targets': snapshot()}
+
+
+def look_now(only: str = '') -> str:
+    """Ask the addresses again now (ONLY: one of them, as written in targets.txt)."""
+    urls = targets()
+    if only:
+        if only not in urls:
+            raise ValueError(f'not in targets.txt: {only[:200]}')
+        urls = [only]
+    look_at(urls)
+    with lock:
+        down = [u for u in urls if not state.get(u, {}).get('up')]
+    return f'{len(urls) - len(down)} of {len(urls)} answer' + (': no answer from ' + ', '.join(down) if down else '')
+
+
+def forget(address: str) -> str:
+    """Forget what was recorded of ADDRESS: whether it answered and since when. The next look starts it anew."""
+    with lock:
+        if state.pop(address, None) is None:
+            raise ValueError(f'nothing is recorded of {address[:200]}')
+    return f'forgot {address}'
+
+
+tools = Tools('watch', version='2') if Tools else None
+if tools:
+    tools.reads(status)
+    tools.changes(look_now)
+    tools.cannot_be_undone(forget)
+
+
 def ago(s):
     return f'{int(s)} s' if s < 90 else f'{int(s / 60)} min' if s < 5400 else f'{s / 3600:.1f} h'
 
 
 class Page(BaseHTTPRequestHandler):
+    timeout = 30   # (a client that says nothing does not hold a thread)
+
     def log_message(self, *a):   # (one line a request would fill the log: only what changes is printed)
         pass
 
+    def do_POST(self):   # (only the tools' address takes more than GET)
+        if not (tools and tools.handles(self)):
+            self.send_error(404)
+
+    do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_POST
+
     def do_GET(self):
-        with lock:
-            snap = {u: dict(v) for u, v in state.items()}
+        if tools and tools.handles(self):
+            return
+        snap = snapshot()
         if self.path.split('?')[0] == '/status.json':
             body, kind = json.dumps({'at': time.time(), 'targets': snap}).encode(), 'application/json'
         else:
@@ -120,8 +187,9 @@ class Page(BaseHTTPRequestHandler):
 
 if __name__ == '__main__':
     threading.Thread(target=look, daemon=True).start()
-    print(f'watch: http://127.0.0.1:{PORT}/', flush=True)
+    server = ThreadingHTTPServer(('127.0.0.1', PORT), Page)
+    print(f'watch: http://127.0.0.1:{server.server_address[1]}/' + (' (tools at /mcp)' if tools else ''), flush=True)
     try:
-        ThreadingHTTPServer(('127.0.0.1', PORT), Page).serve_forever()
+        server.serve_forever()
     except KeyboardInterrupt:
         sys.exit(0)

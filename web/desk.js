@@ -1893,7 +1893,8 @@ function dkRelayHtml(url) {
   const c = dkWebState(url), v = c.v;
   return dkFar(url) && !dkWebSrc(url) && v && v.relay === 'can' && !c.relaying && (c.tried || dkRelayStopped(url)) ? `<div class="r"><button type="button" class="dk-btn key" data-dk-relay="${esc(url)}">${tt('转过来，在这里打开', 'Pass it on and open it here')}</button></div>` : '';
 }
-// (why a page cannot be shown inside, or '' when it can be tried)
+// (why a page cannot be shown inside, or '' when it can be tried. A failed passing on stands alone: it says what to do,
+// and the standing words after it would bury that)
 function dkProdBar(url) {
   let u;
   try { u = new URL(url); } catch { return tt('这不是一个完整的网址', 'This is not a whole address'); }
@@ -1903,7 +1904,7 @@ function dkProdBar(url) {
     const c = dkWebState(url), v = c.v;
     return !v ? tt('在看这个页面能不能在这台设备上打开……', 'Seeing whether this page can be opened on this device…')
       : v.relay === 'can' && (c.relaying || (!c.tried && !dkRelayStopped(url))) ? tt('这个页面这台设备直接显示不了，Sturnus 正在把它转过来……', 'This device cannot show this page directly: Sturnus is passing it on…')
-      : v.relay === 'can' ? (c.relayErr ? c.relayErr + ' ' : '') + tt('这个页面这台设备直接显示不了：它在运行 Sturnus 的那台电脑上，或者在那边的网络里。Sturnus 可以把它转过来：只有登录了 Sturnus 的浏览器能看到它。', 'This device cannot show this page directly: it is on the machine Sturnus runs on, or in the network there. Sturnus can pass it on: only a browser signed in to Sturnus gets to see it.')
+      : v.relay === 'can' ? c.relayErr || tt('这个页面这台设备直接显示不了：它在运行 Sturnus 的那台电脑上，或者在那边的网络里。Sturnus 可以把它转过来：只有登录了 Sturnus 的浏览器能看到它。', 'This device cannot show this page directly: it is on the machine Sturnus runs on, or in the network there. Sturnus can pass it on: only a browser signed in to Sturnus gets to see it.')
       : dkLoop(u.hostname) ? tt('这个地址是「本机」的（localhost / 127.0.0.1），指的是运行 Sturnus 的那台机器；这个浏览器打开 Sturnus 用的地址，Sturnus 转不过来。在那台机器上打开，或者换成那台机器在网络上的地址。', 'This is an address of "this machine" (localhost / 127.0.0.1): the machine Sturnus runs on; and Sturnus cannot pass it on to the address this browser reached it by. Open it on that machine, or use that machine’s address on the network.')
       : u.protocol === 'http:' ? tt('这个地址是 http 的，浏览器不让 https 的页面嵌它：用「新窗口打开」', 'This address is http, and a browser does not let an https page show it inside: open it in a new window')
       : tt('这个页面用的是它自己签的证书，浏览器不让嵌：用「新窗口打开」', 'This page has a certificate of its own making, which a browser does not take inside another page: open it in a new window');

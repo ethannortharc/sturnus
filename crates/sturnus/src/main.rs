@@ -318,6 +318,17 @@ fn serve() -> i32 {
     let Some(runtime) = runtime() else {
         return 1;
     };
+    // (said where the service's log is read: the mail is then in another place than a session in a sandbox can
+    // write to, and somebody on this machine made the usual one)
+    let mail_at = sturnus_base::paths::mail_home();
+    if sturnus_base::paths::mail_home_taken() {
+        eprintln!(
+            "sturnus: the mail home {} is not a folder of this user's (another user of this machine made it, or it \
+             is a link or a file): it is not used. The mail is in {} instead",
+            sturnus_base::paths::usual_mail_home().display(),
+            sturnus_base::paths::mail_home().display()
+        );
+    }
     runtime.block_on(sturnus_kernel::run(|ctx| async move {
         let Some(_parts) = loaded(&ctx, begin::held()).await else {
             return 1;
@@ -350,9 +361,31 @@ fn serve() -> i32 {
         tokio::select! {
             _ = term.recv() => {}
             _ = tokio::signal::ctrl_c() => {}
+            to = mail_moved(mail_at) => {
+                // (parts of the deck keep the place they were given as they began: it ends as a failure, and
+                // whatever keeps the service running starts it anew, in the place every program now comes to)
+                eprintln!(
+                    "sturnus: the mail home is now {} (the usual place was another user's, or is no longer): \
+                     starting anew",
+                    to.display()
+                );
+                return 75;
+            }
         }
         0
     }))
+}
+
+/// Ends when the mail home is no longer AT (`paths::mail_home`: the usual place has become another user's, or has
+/// stopped being it), with where it is now. Looked at every few seconds.
+async fn mail_moved(at: std::path::PathBuf) -> std::path::PathBuf {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        let now = sturnus_base::paths::mail_home();
+        if now != at {
+            return now;
+        }
+    }
 }
 
 #[cfg(test)]

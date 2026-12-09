@@ -78,11 +78,108 @@ pub fn sessions_db() -> PathBuf {
 }
 
 /// The mailbox (`AMAIL_HOME`): `/tmp/amail-<uid>` when nothing names another.
+///
+/// That usual place has a name anybody can foretell, in a folder every user of the machine writes to: on a machine
+/// with other users, one of them could make it first, and would then read this user's mail and put mail of their own
+/// before the sessions. So where it is there and is no folder of this user's (another's, a link, a file), it is not
+/// used and nothing is read from it: the mail is then under the person's own folder (`mail_home_apart`), where a
+/// sandbox may not let a session write. Every program of this user comes to the same place by the same look, each
+/// time it asks: when the other's folder goes, they come back to the usual place (what was put apart stays there,
+/// as a mail home is empty after the machine starts), and a deck that runs starts anew (`serve`).
 pub fn mail_home() -> PathBuf {
+    mail_home_of(env("AMAIL_HOME").as_deref())
+}
+
+/// The mailbox of a program whose environment names NAMED (`AMAIL_HOME`; None: it names none). The deck asks this
+/// for the programs in its windows, with what their environment says, and so comes to the place they come to.
+pub fn mail_home_of(named: Option<&str>) -> PathBuf {
+    place(
+        named.filter(|n| !n.is_empty()).map(std::path::Path::new),
+        &usual_mail_home(),
+        &mail_home_apart(),
+    )
+}
+
+/// `mail_home_of`, the usual place and the one apart given: NAMED where it names another place than the usual one;
+/// else USUAL where that is this user's or not there yet; else APART. (The usual place named outright is the usual
+/// place, with its rule: a program that says `AMAIL_HOME=/tmp/amail-<uid>` reads another's folder no more than
+/// one that says nothing.)
+pub fn place(
+    named: Option<&std::path::Path>,
+    usual: &std::path::Path,
+    apart: &std::path::Path,
+) -> PathBuf {
+    match named {
+        Some(named) if !same_place(named, usual) => named.to_path_buf(),
+        _ if ours_or_absent(usual) => usual.to_path_buf(),
+        _ => apart.to_path_buf(),
+    }
+}
+
+/// Whether A names the place B does, by itself or by a link on the way from it: the same path; the same name in
+/// the same folder by another of that folder's names (`/tmp` is `/private/tmp` on macOS; neither need be there
+/// yet); or the thing at B by another spelling of its name (a disk that takes no notice of case). Where A is a
+/// link, what it names is asked the same, and so on. What a link at B leads to is not asked: a folder named
+/// outright is the place the person named, whoever left a link to it at B.
+fn same_place(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let folder = |p: &std::path::Path| p.parent().and_then(|d| d.canonicalize().ok());
+    // (the thing a path names, itself: a link is not followed)
+    let own = |p: &std::path::Path| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    };
+    let there = own(b);
+    let mut at = a.to_path_buf();
+    // (as many links as a path is followed through)
+    for _ in 0..40 {
+        if at.as_path() == b
+            || (at.file_name() == b.file_name()
+                && folder(&at).is_some()
+                && folder(&at) == folder(b))
+            || (there.is_some() && own(&at) == there)
+        {
+            return true;
+        }
+        // (a link: on to what it names, from the folder it is in)
+        let Ok(to) = std::fs::read_link(&at) else {
+            return false;
+        };
+        at = match at.parent() {
+            Some(d) => d.join(&to),
+            None => to,
+        };
+    }
+    // (links without end are no place at all: held to be the usual one, whose rule is the careful one)
+    true
+}
+
+/// The mailbox when nothing names another: `/tmp/amail-<uid>` (a sandbox lets a session write there).
+pub fn usual_mail_home() -> PathBuf {
     // SAFETY: getuid cannot fail.
-    env("AMAIL_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(format!("/tmp/amail-{}", unsafe { libc::getuid() })))
+    PathBuf::from(format!("/tmp/amail-{}", unsafe { libc::getuid() }))
+}
+
+/// Where the mail is when the usual place is another's (`mail_home`).
+pub fn mail_home_apart() -> PathBuf {
+    user(".local/state/sturnus/amail")
+}
+
+/// Whether the usual mailbox is in another's hands (see `mail_home`): for the deck to say so.
+pub fn mail_home_taken() -> bool {
+    !ours_or_absent(&usual_mail_home()) && mail_home() == mail_home_apart()
+}
+
+/// Whether AT may be this user's mailbox: nothing is there yet, or a folder of this user's (the thing itself is
+/// looked at: a link is not a folder, whatever it leads to).
+pub fn ours_or_absent(at: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match std::fs::symlink_metadata(at) {
+        // SAFETY: geteuid cannot fail.
+        Ok(m) => m.is_dir() && m.uid() == unsafe { libc::geteuid() },
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 /// Claude Code's own list of its sessions (`AMAIL_CLAUDE_SESSIONS`).
@@ -246,6 +343,78 @@ pub fn dry() -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_usual_mailbox_is_used_only_where_it_is_this_user_s_folder_or_not_there_yet() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        assert!(super::ours_or_absent(&p("absent")));
+        std::fs::create_dir(p("mine")).unwrap();
+        assert!(super::ours_or_absent(&p("mine")));
+        // (a file, and a link, also one that leads to a folder of this user's: somebody else may have put it there)
+        std::fs::write(p("file"), "").unwrap();
+        assert!(!super::ours_or_absent(&p("file")));
+        std::os::unix::fs::symlink(p("mine"), p("link")).unwrap();
+        assert!(!super::ours_or_absent(&p("link")));
+        // (another user's folder: the root's own, unless this runs as root)
+        // SAFETY: geteuid cannot fail.
+        if unsafe { libc::geteuid() } != 0 {
+            assert!(!super::ours_or_absent(std::path::Path::new("/")));
+        }
+    }
+
+    #[test]
+    fn the_mail_is_where_it_is_named_else_in_the_usual_place_else_apart() {
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        let (usual, apart, other) = (p("tmp/amail-7"), p("state/amail"), p("trial/mail"));
+        std::fs::create_dir(p("tmp")).unwrap();
+        let at = |named: Option<&std::path::Path>| super::place(named, &usual, &apart);
+        // nothing there yet, then this user's: the usual place, and a place that is named
+        assert_eq!(at(None), usual);
+        std::fs::create_dir(&usual).unwrap();
+        assert_eq!(at(None), usual);
+        assert_eq!(at(Some(&other)), other);
+        assert_eq!(at(Some(&usual)), usual);
+        // the usual place is not a folder of this user's (here a link, as another could leave one): apart, also for
+        // a program that names the usual place outright, by this name of its folder or by another
+        std::fs::remove_dir(&usual).unwrap();
+        std::fs::create_dir(p("theirs")).unwrap();
+        std::os::unix::fs::symlink(p("theirs"), &usual).unwrap();
+        assert_eq!(at(None), apart);
+        assert_eq!(at(Some(&usual)), apart);
+        std::os::unix::fs::symlink(p("tmp"), p("private-tmp")).unwrap();
+        assert_eq!(at(Some(&p("private-tmp/amail-7"))), apart);
+        assert_eq!(at(Some(&p("tmp/amail-7/"))), apart);
+        // (by another spelling of its name, where the disk takes no notice of case)
+        if p("TMP").exists() {
+            assert_eq!(at(Some(&p("tmp/AMAIL-7"))), apart);
+        }
+        // a place that is named is the person's choice, whatever the usual one is: also the folder of this
+        // user's own that the other's link leads to (another user's link does not move the mail)
+        assert_eq!(at(Some(&other)), other);
+        assert_eq!(at(Some(&p("theirs"))), p("theirs"));
+        // a link of this user's own to the usual place is the usual place, wherever the link there leads (to a
+        // folder of this user's own as well: the other can make it lead elsewhere at any time), also a link to
+        // such a link, and one that says where from the folder it is in
+        std::os::unix::fs::symlink(&usual, p("my-link")).unwrap();
+        std::os::unix::fs::symlink(p("my-link"), p("my-link-2")).unwrap();
+        std::os::unix::fs::symlink("tmp/amail-7", p("my-link-3")).unwrap();
+        for link in ["my-link", "my-link-2", "my-link-3"] {
+            assert_eq!(at(Some(&p(link))), apart, "{link}");
+        }
+        // (links without end: the usual place, by its rule)
+        std::os::unix::fs::symlink(p("round-2"), p("round-1")).unwrap();
+        std::os::unix::fs::symlink(p("round-1"), p("round-2")).unwrap();
+        assert_eq!(at(Some(&p("round-1"))), apart);
+        // and when the other's has gone: the usual place again, also by a link to it, before it is there (what
+        // somebody makes there in the moment after is then judged as the usual place is) and once it is
+        std::fs::remove_file(&usual).unwrap();
+        assert_eq!(at(None), usual);
+        assert_eq!(at(Some(&p("my-link"))), usual);
+        std::fs::create_dir(&usual).unwrap();
+        assert_eq!(at(Some(&p("my-link-2"))), usual);
+    }
+
     #[test]
     fn the_folders_macos_asks_about_are_the_person_s_own_and_the_volumes() {
         assert_eq!(

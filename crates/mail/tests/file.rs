@@ -90,9 +90,10 @@ fn a_file_handed_in_leaves_its_copy_and_what_it_is_in_the_mail_home() {
                 "at": at, "file": "week.md", "path": real.join("week.md").to_string_lossy(), "size": 11,
                 "data": format!("{stem}.data")})
     );
-    // (the folder and every file of it the user's alone)
+    // (the folder and every file of it the user's alone, and the mail home it made on the way no less)
     let home = s.path().join("mail/files");
     assert_eq!(mode(&home), 0o700);
+    assert_eq!(mode(&s.path().join("mail")), 0o700);
     for n in left(&s) {
         assert_eq!(mode(&home.join(&n)), 0o600, "{n}");
     }
