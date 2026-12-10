@@ -31,7 +31,9 @@
 //! page given with no name (a session's page always carries one), a file marked `you` (the files' door refuses a
 //! session of that name), the person's words in a conversation, a note written with no session's name. Of the words
 //! a conversation keeps as the person's, what amail handed the session in their place is amail's: `amail, from
-//! session NAME` (the sender as the mail names it, its own word) or `amail` (`by_user`).
+//! session NAME` (the sender as the mail names it, its own word) or `amail` (`by_user`); and what Sturnus itself sent
+//! there is said by its kind (`Sturnus, a task's brief`, `the bot's draft, sent by the person`, …: `said_by`,
+//! `deck_said`).
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -98,10 +100,28 @@ static SENDER: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         .expect("the senders' pattern")
 });
 
+/// Who said a turn the record keeps as the person's (`who = user`) in the session KEPT (its kept id; '' when not
+/// known), said at AT: what Sturnus itself sent there, by its kind (`deck_said::of_turn`: RAW, the words as the record
+/// keeps them, before anything is hidden); else as `by_user` says of SHOWN, the same words as a session is shown them.
+pub fn said_by(c: &Connection, kept: &str, raw: &str, shown: &str, at: f64) -> String {
+    match crate::deck_said::of_turn(c, kept, raw, at) {
+        Some(kind) => kind.by().into(),
+        None => by_user(shown),
+    }
+}
+
+/// Whether BY, who a turn of the conversation was said by (`said_by`), is something Sturnus sent itself (and not the
+/// person, nor amail).
+pub fn by_deck(by: &str) -> bool {
+    crate::deck_said::KINDS.iter().any(|k| k.by() == by)
+}
+
 /// Who said TEXT, a word the record keeps as the person's (`who = user`): the person; or, when it is what amail
 /// handed the session in their place (it begins `[amail]`, or a hook's heading line does and then it: an agent may
 /// hand a hook's answer on so, `… hook feedback:`), `amail, from session NAME` (each sender the mail names that is a
-/// session's name, `learn::a_name`, three at most: the mail's own word, not checked), else `amail`.
+/// session's name, `learn::a_name`, three at most: the mail's own word, not checked), else `amail`. Words that begin
+/// as a task's brief does are Sturnus's (`deck_said::begins_as_task_brief`): so a turn from before Sturnus wrote down
+/// what it sent is told by them too.
 pub fn by_user(text: &str) -> String {
     let mut t = text.trim_start();
     if let Some((first, rest)) = t.split_once('\n')
@@ -113,6 +133,9 @@ pub fn by_user(text: &str) -> String {
         t = rest.trim_start();
     }
     if !t.starts_with(AMAIL_MARK) {
+        if crate::deck_said::begins_as_task_brief(t) {
+            return crate::deck_said::Kind::Task.by().into();
+        }
         return PERSON.into();
     }
     let mut names: Vec<&str> = vec![];
@@ -650,8 +673,10 @@ impl Source for Stories {
             .as_ref()
             .map_or(String::new(), |(kid, _)| of_kept(k, kid));
         let turns = list(&s, "turns").to_vec();
-        // (a turn's time and matter, by its number from 1)
+        // (a turn's time and matter, by its number from 1; and, when the words that began it were Sturnus's own, of
+        // what kind: what a model read there as decided by the person was not)
         let mut of_turn: Vec<(f64, String)> = Vec::with_capacity(turns.len());
+        let mut began: Vec<Option<String>> = Vec::with_capacity(turns.len());
         k.book.read(|c| {
             for t in &turns {
                 let at = py::num(py::get(t, "at")).unwrap_or(at0);
@@ -660,9 +685,21 @@ impl Source for Stories {
                     None => String::new(),
                 };
                 of_turn.push((at, if m.is_empty() { whole.clone() } else { m }));
+                let words = text(t, "words");
+                let kid = tie.as_ref().map_or("", |(kid, _)| kid.as_str());
+                let by = said_by(c, kid, &words, &words, at);
+                began.push(by_deck(&by).then_some(by));
             }
             Ok(())
         })?;
+        let decided = |v: &Value, n: usize| -> String {
+            match began.get(n.wrapping_sub(1)).cloned().flatten() {
+                Some(by) if decided_by(v) == PERSON => {
+                    format!("{by} (a model read it as the person)")
+                }
+                _ => decided_by(v).to_string(),
+            }
+        };
         let mut out = Vec::new();
         for (i, t) in turns.iter().enumerate() {
             if !t.is_object() {
@@ -680,7 +717,7 @@ impl Source for Stories {
                 if !why.is_empty() {
                     body += &format!("\nWhy: {why}");
                 }
-                body += &format!("\nDecided by: {}", decided_by(py::get(d, "by")));
+                body += &format!("\nDecided by: {}", decided(py::get(d, "by"), n));
                 out.push(Item::new(
                     Kind::Decision,
                     &format!("story:{sid}#{n}/decided/{j}"),
@@ -733,7 +770,10 @@ impl Source for Stories {
             if !was.is_empty() {
                 body += &format!("\nBefore: {}", was.join("; "));
             }
-            body += &format!("\nDecided by: {}", decided_by(py::get(x, "by")));
+            body += &format!(
+                "\nDecided by: {}",
+                decided(py::get(x, "by"), usize::try_from(n).unwrap_or(0))
+            );
             let line = if topic.is_empty() {
                 now.clone()
             } else {

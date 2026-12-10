@@ -741,9 +741,17 @@ impl Tasks {
                     return msg(false, tx("这个会话已经不在了", "That session is gone"));
                 };
                 let told = if d == "give" {
+                    let brief = api::Tasks::task_brief(self, &t);
                     let mut say = Obj::new();
                     say.insert("id".into(), at(s, "id").clone());
-                    say.insert("text".into(), api::Tasks::task_brief(self, &t).into());
+                    say.insert("text".into(), brief.clone().into());
+                    // (the brief is Sturnus's words, though the session takes them as the person's: said so, and
+                    // written down where they are typed in, so that what is found of that turn later says so)
+                    if let Some(o) =
+                        crate::deck_said::Offer::of(crate::deck_said::Kind::Task, &brief, now())
+                    {
+                        say.insert(crate::sessions::SAID_KEY.into(), o.to_json());
+                    }
                     Some(self.sessions.say(&say)?)
                 } else {
                     None

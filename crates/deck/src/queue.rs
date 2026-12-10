@@ -18,6 +18,7 @@ use sturnus_kernel::{Inject, Plugin, plugin_fn};
 
 use crate::api::{self, Done, Obj};
 use crate::config::Config;
+use crate::deck_said::{self, Kind, Offer, normalized};
 use crate::part;
 use crate::sessions::ME_NAME;
 use crate::tasks::{BRACED, at, key, repr_err, stripped};
@@ -43,6 +44,11 @@ pub const CHECK: &str = r#"你是一位开发者的助手，替他管一个「�
 
 /// (at most this many are kept in the file)
 pub const KEEP: usize = 300;
+
+/// The key of a queued item that says what Sturnus composed of its words (`deck_said::Offer::to_json`): given by the
+/// part that queued them (`sessions`' say, for words of the assistant's draft, a task's brief, a team's instruction, the
+/// bot's draft), never by what the page sends. Its words are written down as such when they are typed in.
+pub const OFFER_KEY: &str = "offer";
 
 fn obj(v: Value) -> Obj {
     match v {
@@ -96,6 +102,8 @@ pub struct With {
     pub summaries: Arc<dyn api::Summaries>,
     /// (what is handed over is typed into the session's pane through it)
     pub kept: Arc<dyn api::Kept>,
+    /// (the sessions' record: where what Sturnus composed of the words it types in is written down, `deck_said`)
+    pub book: Arc<sturnus_store::Book>,
 }
 
 pub struct Queue {
@@ -104,6 +112,7 @@ pub struct Queue {
     pub sessions: Arc<dyn api::Sessions>,
     pub summaries: Arc<dyn api::Summaries>,
     pub kept: Arc<dyn api::Kept>,
+    pub book: Arc<sturnus_store::Book>,
     /// `<cache>/queue.json`
     pub qfile: PathBuf,
     /// What waits, the oldest first: the last 300, as the file keeps them. (Fixed in 0.45.1: the Python kept all of a
@@ -140,6 +149,7 @@ impl Queue {
             sessions: with.sessions,
             summaries: with.summaries,
             kept: with.kept,
+            book: with.book,
             qfile,
             queue: Mutex::new(queue),
             pass: Mutex::new(()),
@@ -251,16 +261,21 @@ impl Queue {
 
     /// Hand a session the text: into its terminal when it is in a pane, else into its amail box.
     pub fn deliver(&self, s: &Obj, text: &str) -> anyhow::Result<(bool, String)> {
+        self.deliver_how(s, text).map(|(ok, msg, _)| (ok, msg))
+    }
+
+    /// `deliver`, and whether the text was typed in (a turn of the session's conversation, as mail is not).
+    fn deliver_how(&self, s: &Obj, text: &str) -> anyhow::Result<(bool, String, bool)> {
         if truthy(at(s, "loc")) {
             let (ok, msg) = self.kept.type_in(Some(s), text, true);
             if ok {
-                return Ok((true, msg));
+                return Ok((true, msg, true));
             }
         }
         let name = py::py_str(at(s, "name"));
         let sent = sturnus_mail::send(ME_NAME, &name, text, None, false)?;
         Ok(if sent.is_empty() {
-            (false, tx("发不出去", "Could not send").into())
+            (false, tx("发不出去", "Could not send").into(), false)
         } else {
             (
                 true,
@@ -269,8 +284,26 @@ impl Queue {
                     &format!("Put in the mailbox of {name}"),
                 )
                 .into(),
+                false,
             )
         })
+    }
+
+    /// What Sturnus composed of TEXT, typed into the session T for the queued ITEM at AT, written down (`deck_said`):
+    /// the person's words as the check changed them (OWN: what they queued); else what the item carries of the words
+    /// it was queued with (`OFFER_KEY`), judged anew (the person may have changed them on the queue since). Nothing of
+    /// the person's own words.
+    fn said_down(&self, item: &Obj, t: &Obj, text: &str, own: Option<&str>, at_: f64) {
+        let kept = deck_said::kept_of(t);
+        if let Some(own) = own
+            && normalized(text) != normalized(own)
+        {
+            // (the check changed the person's words: what went is not theirs alone, though the session takes it as
+            // theirs)
+            deck_said::record(&self.book, Kind::Queue, &kept, text, at_);
+        } else if let Some(o) = item.get(OFFER_KEY).and_then(Offer::of_json) {
+            deck_said::record_offered(&self.book, &o, &kept, text, at_);
+        }
     }
 
     /// One pass of the loop: every eight seconds, what waits is looked at; what is said of a pass that failed goes on
@@ -403,7 +436,11 @@ impl Queue {
                         if !self.sending(here, &id, &["waiting", "held"], &t, now_)? {
                             continue;
                         }
-                        let (ok, msg) = self.deliver(&t, &text)?;
+                        let sent_at = now();
+                        let (ok, msg, typed) = self.deliver_how(&t, &text)?;
+                        if ok && typed {
+                            self.said_down(&item, &t, &text, None, sent_at);
+                        }
                         let note = if ok {
                             tx(
                                 "它这一轮做完了，原话发出",
@@ -581,14 +618,19 @@ impl Queue {
                     _ => cands[0].clone(),
                 };
                 let said = py::str_or(&[py::get(&r, "text"), key(&live, "text")?]);
+                let own = py::py_str(key(&live, "text")?);
                 let text = match py::strip(&said) {
-                    "" => py::py_str(key(&live, "text")?),
+                    "" => own.clone(),
                     s => s.to_string(),
                 };
                 if !self.sending(here, &id, &["checking"], &t, now_)? {
                     continue;
                 }
-                let (ok, msg) = self.deliver(&t, &text)?;
+                let sent_at = now();
+                let (ok, msg, typed) = self.deliver_how(&t, &text)?;
+                if ok && typed {
+                    self.said_down(&live, &t, &text, Some(&own), sent_at);
+                }
                 went = true;
                 let name = at(&t, "name").clone();
                 let note = if ok {
@@ -642,6 +684,12 @@ impl Queue {
 
     /// One of the person's words on the queue, as the page sends it (the action `queue`).
     fn act(&self, b: &Obj) -> anyhow::Result<Done> {
+        self.act_as(b, false)
+    }
+
+    /// `act`, from a part (`queue_act`) when PART: an item it adds may carry what Sturnus composed of its words
+    /// (`OFFER_KEY`), which the page's own action never gives.
+    fn act_as(&self, b: &Obj, part: bool) -> anyhow::Result<Done> {
         let msg = |ok: bool, text: &str| -> anyhow::Result<Done> {
             Ok((ok, Reply::Msg(text.to_string())))
         };
@@ -656,10 +704,14 @@ impl Queue {
                 .as_str()
                 .filter(|m| matches!(*m, "remind" | "plain"))
                 .unwrap_or("auto");
-            let item = obj(json!({
+            let mut item = obj(json!({
                 "id": new_id(), "text": cut(&text, 4000), "to": to, "group": group, "mode": mode,
                 "status": "waiting", "created": now(), "note": "",
             }));
+            if let Some(o) = at(b, OFFER_KEY).as_object().filter(|_| part) {
+                let o = Offer::of_json(&Value::Object(o.clone()));
+                item.extend(o.map(|o| (OFFER_KEY.to_string(), o.to_json())));
+            }
             {
                 let mut q = self.held();
                 if q.iter().filter(|x| Self::pending(x)).count() >= KEEP {
@@ -787,9 +839,13 @@ impl Queue {
                     );
                 };
                 let text = at(&item, "text").as_str().unwrap_or("").to_string();
-                let (ok, said) = self.deliver(&s, &text)?;
+                let sent_at = now();
+                let (ok, said, typed) = self.deliver_how(&s, &text)?;
                 if !ok {
                     return msg(false, &said);
+                }
+                if typed {
+                    self.said_down(&item, &s, &text, None, sent_at);
                 }
                 sent_to = py::py_str(at(&s, "name"));
                 self.update(
@@ -816,7 +872,7 @@ impl Queue {
 
 impl api::Queue for Queue {
     fn queue_act(&self, b: &Obj) -> anyhow::Result<Done> {
-        self.act(b)
+        self.act_as(b, true)
     }
 
     fn queue(&self) -> Vec<Obj> {
@@ -836,12 +892,14 @@ pub fn plugin() -> Rc<dyn Plugin> {
             let sessions = ctx.get::<Arc<dyn api::Sessions>>(api::SESSIONS)?;
             let summaries = ctx.get::<Arc<dyn api::Summaries>>(api::SUMMARIES)?;
             let kept = ctx.get::<Arc<dyn api::Kept>>(api::KEPT)?;
+            let book = ctx.get::<sturnus_store::Book>(api::STORE)?;
             let queue = Arc::new(Queue::new(With {
                 cfg,
                 model: (*model).clone(),
                 sessions: (*sessions).clone(),
                 summaries: (*summaries).clone(),
                 kept: (*kept).clone(),
+                book,
             }));
             ctx.provide(api::QUEUE, Arc::new(queue.clone() as Arc<dyn api::Queue>))?;
             let q = queue.clone();

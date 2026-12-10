@@ -151,7 +151,7 @@ pub fn needs(part: &str) -> &'static [&'static str] {
         SUMMARIES => &[CONFIG, MODELS, STORE, WEB, SESSIONS],
         TASKS => &[CONFIG, MODELS, WEB, SESSIONS, SUMMARIES],
         KEPT => &[CONFIG, STORE, WEB, SESSIONS, ACCOUNTS, SUMMARIES, TASKS],
-        QUEUE => &[CONFIG, MODELS, WEB, SESSIONS, SUMMARIES, KEPT],
+        QUEUE => &[CONFIG, MODELS, STORE, WEB, SESSIONS, SUMMARIES, KEPT],
         SPACES => &[STORE, WEB, SESSIONS, ACCOUNTS, KEPT],
         MATTERS => &[CONFIG, MODELS, STORE, WEB, SESSIONS, PAGES, TASKS, KEPT],
         BOT => &[CONFIG, MODELS, STORE, WEB, SESSIONS, SUMMARIES, MATTERS],
@@ -270,6 +270,8 @@ pub const GET: &[Place] = &[
     at(210, "/api/know", KNOW, true, 8444),
     at(220, "/api/plugins", BUILTINS, true, 8444),
     at(230, "/plug/", BUILTINS, false, 8444),
+    // (every workflow of every layer, for 情报 → 「工作流」: `matters::routes::FLOWS`)
+    at(240, "/api/flows", MATTERS, true, 8444),
 ];
 
 /// `Handler._post` (8460), after the gate and the page's header, on the path without its query. Then: a path that is
@@ -398,7 +400,9 @@ pub trait Sessions: Send + Sync {
     /// session, as the person's: how they get there follows how it stands" (`act('say', …)`, 4556): typed into its
     /// pane or queued till it is free (`say_how`), mailed and woken when it is in no pane; refused when it has exited
     /// or sits at a prompt. Called by `matters` (`team_say` 3866, `matter_say` 5435), `tasks` (`task_act` 'give',
-    /// 4531) and `phone` (`phone_answer`, 7415), as `self.act('say', {'id': …, 'text': …})`.
+    /// 4531) and `phone` (`phone_answer`, 7415), as `self.act('say', {'id': …, 'text': …})`. A part that sends
+    /// words Sturnus composed says so in B's `deck_said` (`sessions::SAID_KEY`: `deck_said::Offer::to_json`): they are
+    /// written down as Sturnus's when they are typed in, or when the queue types them in.
     fn say(&self, b: &Obj) -> anyhow::Result<Done>;
 
     /// All the sessions of the last collect, the ended ones too ("the state holds those on the page"; 3384, set at
@@ -595,7 +599,7 @@ pub trait Queue: Send + Sync {
     /// What the person does with something waiting for a free session: added (for a session, a group, or the first
     /// that is free; to be checked by the assistant, a reminder, or the person's own words once it stops), deleted,
     /// dropped, queued again, changed, sent now. (4878; no docstring.) Called by `sessions` (`say`, 4566:
-    /// `{do: 'add', text, to, mode: 'plain'}`).
+    /// `{do: 'add', text, to, mode: 'plain'}`, and `offer` when Sturnus composed the words: `queue::OFFER_KEY`).
     fn queue_act(&self, b: &Obj) -> anyhow::Result<Done>;
 
     /// What waits, the oldest first (`self.queue`, 3389; at most 300 kept). Read by `sessions` (the state's `queue`,

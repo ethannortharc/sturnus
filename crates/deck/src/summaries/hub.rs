@@ -1003,7 +1003,19 @@ impl Hub {
                     ],
                 );
                 match self.model.ask(&prompt, "assist", &Ask::default()) {
-                    Ok(t) => data(true, json!({"draft": py_slice(py::strip(&t), 0, 600)})),
+                    Ok(t) => {
+                        let draft = py_slice(py::strip(&t), 0, 600);
+                        // (held, so that the draft sent as it was written, or changed but still holding it, is said
+                        // to be the assistant's, not the person's: a model wrote it from what the session said. On the
+                        // clock its use is judged by, `sessions`' `say`)
+                        crate::deck_said::offer(
+                            &format!("session:{}", py::py_str(at(&s, "id"))),
+                            crate::deck_said::Kind::Draft,
+                            draft,
+                            sturnus_base::now(),
+                        );
+                        data(true, json!({"draft": draft}))
+                    }
                     Err(e) => {
                         let e = py::str_of(&e);
                         let said = tx(&format!("起草失败：{e}"), &format!("Drafting failed: {e}"))

@@ -3777,6 +3777,18 @@ fn the_plugin_answers_its_routes_and_its_action_and_goes_with_them() {
         ] {
             assert_eq!(get(path).0, 200, "{path}");
         }
+        // every workflow of every layer (情报 → 「工作流」): the path exactly, what the program ships among them
+        let (code, v) = get("/api/flows");
+        assert_eq!(
+            (
+                code,
+                &v["groups"][0]["from"],
+                v["groups"][0]["flows"].as_array().map(Vec::len)
+            ),
+            (200, &json!("shipped"), Some(2)),
+            "{v}"
+        );
+        assert_eq!(get("/api/flowsx").0, 404);
         // (a page of here with a certificate of its own: asked again without the check, and said so; and the way the
         // deck has to it)
         let (code, v) = get(

@@ -43,7 +43,7 @@ const DI = {
   way: '<svg viewBox="0 0 20 20"><path d="M3.5 7.500h10M11 5l2.500 2.500L11 10M16.500 12.500h-10M9 10l-2.500 2.500L9 15"/></svg>',
 };
 // (the pages of this frame. On a phone they are the same, in one column; only the reports keep the phone's own page)
-const DKP = ['desk', 'matter', 'said', 'answer', 'mem', 'learned', 'sync', 'team', 'model', 'product'];
+const DKP = ['desk', 'matter', 'said', 'answer', 'mem', 'flows', 'learned', 'sync', 'team', 'model', 'product'];
 // (what a script after this one adds to a matter where the matter is shown: a line on its card, a piece of its own
 // page, and what each is drawn from. pack.js gives the project's package)
 const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () => 0 };
@@ -93,6 +93,8 @@ window.parseRoute = function () {
     if ((m = h.match(/^\/a\/(a-[0-9a-f]{6,16})$/))) return { name: 'answer', id: m[1] };
     if (h === '/model') return { name: 'model' };
     if (h === '/mem') return { name: 'mem' };
+    if (h === '/flows') return { name: 'flows', key: '' };
+    if ((m = h.match(/^\/flows\/(.+)$/))) { try { return { name: 'flows', key: decodeURIComponent(m[1]) }; } catch { return { name: 'flows', key: '' }; } }
     if (h === '/learned') return { name: 'learned' };
     if ((m = h.match(/^\/sync\/([^/]+)$/))) return { name: 'sync', id: decodeURIComponent(m[1]) };
   }
@@ -107,7 +109,7 @@ async function dkGet(path) {
 }
 // (a page of the Bot's opened afresh: the desk's data is asked for as the page starts, beside the deck's state and not
 // after it has come, so the desk is there one answer sooner. The first loading takes that answer; none, it asks itself)
-DK.early = /^#\/(desk|m\/|review|said|align|mem|learned|model|a\/|board|sync)/.test(location.hash) ? fetch('/api/desk', { cache: 'no-store' }).catch(() => null) : null;
+DK.early = /^#\/(desk|m\/|review|said|align|mem|flows|learned|model|a\/|board|sync)/.test(location.hash) ? fetch('/api/desk', { cache: 'no-store' }).catch(() => null) : null;
 async function dkLoad(force) {
   if (DK.busy || document.hidden || (!force && Date.now() - DK.at < 4000)) return;
   DK.busy = true;
@@ -246,19 +248,19 @@ function dkCrumb() {
   if (route.name === 'pack') return pkCrumb();  // (a project's package: pack.js, which knows its name)
   return { answer: tt('一句话的去向', 'What became of words') }[route.name] || '';
 }
-// (the last way in: what the deck knows. Five pages of it: what became of everything said, aligning on a matter, what
-// is remembered (rules, skills, tools), what sessions learned for the next one, and how the back is organised. The
-// projects are the overview's: over.js)
-const DKI = { said: 'said', sync: 'align', mem: 'mem', learned: 'learned', model: 'model' };
+// (the last way in: what the deck knows. Six pages of it: what became of everything said, aligning on a matter, what
+// is remembered (rules, skills, tools), the workflows a team can follow, what sessions learned for the next one, and
+// how the back is organised. The projects are the overview's: over.js)
+const DKI = { said: 'said', sync: 'align', mem: 'mem', flows: 'flows', learned: 'learned', model: 'model' };
 function dkIntelNav() {
   const at = DKI[route.name] || '', due = dkDue();
-  return [['said', '#/said', tt('落实', 'Carried out'), ''], ['align', '#/align', tt('对齐', 'Align'), due ? '<i class="dk-due"></i>' : ''], ['mem', '#/mem', tt('记住的', 'Remembered'), ''], ['learned', '#/learned', tt('学到的', 'Learned'), ''], ['model', '#/model', tt('后台', 'Back'), '']]
+  return [['said', '#/said', tt('落实', 'Carried out'), ''], ['align', '#/align', tt('对齐', 'Align'), due ? '<i class="dk-due"></i>' : ''], ['mem', '#/mem', tt('记住的', 'Remembered'), ''], ['flows', '#/flows', tt('工作流', 'Workflows'), ''], ['learned', '#/learned', tt('学到的', 'Learned'), ''], ['model', '#/model', tt('后台', 'Back'), '']]
     .map(([k, h, l, more]) => `<a href="${h}" class="${k === at ? 'on' : ''}"${k === at ? ' aria-current="page"' : ''}>${l}${more}</a>`).join('');
 }
 // (the two sides: the bot's, and the inside, where every session is with its conversation and its terminal. The way from
 // one to the other stands at the same place on both, the inside is come back to where it was left, and one key (B) goes
 // across)
-const DK_INSIDE = /^#\/(?!(desk|over|said|align|mem|learned|model|board|packs)$|(review|sync|a|m)(\/|$))/;
+const DK_INSIDE = /^#\/(?!(desk|over|said|align|mem|learned|model|board|packs)$|(review|sync|a|m|flows)(\/|$))/;
 const dkIsInside = h => DK_INSIDE.test(h) && !DKPLUG.here.some(re => re.test(h));
 const dkInside = () => { const h = store.get('deck.inside', '#/'); return typeof h === 'string' && h.length < 400 && dkIsInside(h) ? h : '#/'; };
 function dkTabs() {
@@ -1998,21 +2000,40 @@ const DJOB = { planning: ['在规划', 'Planning', 'go'], working: ['在做', 'A
 const DPIECE = { todo: ['等着', 'Waiting', 'idle'], doing: ['在做', 'Being done', 'go'], checking: ['在检查', 'Being checked', 'idea'], merged: ['合进去了', 'Merged', 'done'], failed: ['没成', 'Failed', 'you'] };
 const dkJobLive = j => ['planning', 'working', 'accepting'].includes(j.state);
 function dkTeamState(id) { return DK.team[id] || (DK.team[id] = { list: null, flows: [], job: null, at: 0, busy: false, sending: false, form: { goal: '', n: 3, check: store.get('deck.teamCheck', {})[id] || '', flow: store.get('deck.teamFlow', {})[id] || '', inputs: {} } }); }
+// (what a workflow's file says, as a page shows it: a text only where it is a text, a whole number only where it is
+// one, a list only of its texts, a table only where it is one, a word of the page's own tables only where it is one of
+// their own. A file may be a repository's: what is of another kind is left out, never put in as it is nor drawn as
+// "[object Object]"; what is shown goes through esc all the same)
+const dkWfTxt = v => (typeof v === 'string' ? v : '');
+const dkWfInt = v => (Number.isInteger(v) ? v : null);
+const dkWfTxts = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string') : []);
+const dkWfObj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+const dkWfOwn = (table, k) => (typeof k === 'string' && Object.prototype.hasOwnProperty.call(table, k) ? table[k] : null);
+// (a name, an id, a title or a path as a page shows it: a control character (a new line above all), one that turns the
+// reading order and one that shows nothing (sturnus_base::text::unseen's) each shown as �, so that a name hides nothing,
+// shows as no other name and turns nothing after it, such as 「（这个项目的）」. A path is copied only when it has none)
+const DKUNSEEN = /[\u0000-\u001f\u007f-\u009f\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2028-\u202e\u2060-\u206f\u3164\ufe00-\ufe0f\ufeff\uffa0\ufff0-\ufffb\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]/gu;
+const dkSee = v => dkWfTxt(v).replace(DKUNSEEN, '\ufffd');
+const dkClean = v => typeof v === 'string' && v !== '' && dkSee(v) === v;
 // (a workflow in the form is its layer and its name: a project's own may have the name of another)
-const dkFlowKey = f => `${f.from}:${f.id}`;
+const dkFlowKey = f => `${dkWfTxt(f.from)}:${dkWfTxt(f.id)}`;
+// (a workflow the form cannot take: its file has a fault, or says nothing of its faults)
+const dkFlowBad = f => !Array.isArray(f.faults) || f.faults.length > 0;
 // (the workflow the form has picked: the one picked, when it is there and its file is right; else the standard one.
 // A project's own is never picked for the person: only by them)
-function dkFlowOf(c) { const fs = c.flows || [], ok = f => f && !(f.faults || []).length, mine = f => f.from !== 'project'; return fs.find(f => dkFlowKey(f) === c.form.flow && ok(f)) || fs.find(f => f.id === 'build' && mine(f) && ok(f)) || fs.find(f => mine(f) && ok(f)) || null; }
+function dkFlowOf(c) { const fs = (Array.isArray(c.flows) ? c.flows : []).filter(f => f && typeof f === 'object'), ok = f => !dkFlowBad(f), mine = f => f.from !== 'project'; return fs.find(f => dkFlowKey(f) === c.form.flow && ok(f)) || fs.find(f => f.id === 'build' && mine(f) && ok(f)) || fs.find(f => mine(f) && ok(f)) || null; }
 const DFLOWFROM = { project: ['这个项目的', "this project's"], own: ['你自己的', 'your own'], shipped: ['', ''] };
 const DFLOWSTEP = { plan: ['规划', 'plan'], piece: ['实现', 'pieces'], accept: ['验收', 'acceptance'] };
 // (what a workflow settles, in one line; its rules and its tools pulled open under it)
 function dkFlowLine(f) {
-  const how = Object.entries(f.steps || {}), models = how.filter(([, h]) => h.model).map(([k, h]) => `${tt(...DFLOWSTEP[k])} ${h.model}`);
-  const parts = [models.length ? models.join(tt('，', ', ')) : '', tt(`最多 ${f.max_pieces} 块`, `${f.max_pieces} pieces at most`), tt(`每块退回 ${f.tries} 次`, `${f.tries} tries a piece`), tt(`补做 ${f.rounds} 轮`, `${f.rounds} round${f.rounds === 1 ? '' : 's'} of fixes`), (f.rules || []).length ? tt(`规则 ${f.rules.length} 条`, `${f.rules.length} rule${f.rules.length === 1 ? '' : 's'}`) : ''].filter(Boolean);
-  const tools = how.filter(([, h]) => h.model || h.mode || (h.allow || []).length || (h.deny || []).length || h.effort);
-  const more = [(f.rules || []).length ? `<h4>${tt('规则（每一步的 agent 都会被告知）', 'Rules (told to the agent of every step)')}</h4><ul>${f.rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '',
-    tools.length ? `<h4>${tt('每一步的 agent 怎么启动', 'How the agent of each step is started')}</h4><ul>${tools.map(([k, h]) => `<li><b>${tt(...DFLOWSTEP[k])}</b>${[h.model ? esc(tt(`模型 ${h.model}`, `model ${h.model}`)) : '', h.effort ? esc(tt(`思考 ${h.effort}`, `effort ${h.effort}`)) : '', h.mode ? esc(tt(`权限模式 ${h.mode}`, `permission mode ${h.mode}`)) : '', (h.allow || []).length ? `${tt('直接允许', 'allowed')} <code>${h.allow.map(esc).join('</code> <code>')}</code>` : '', (h.deny || []).length ? `${tt('禁止', 'denied')} <code>${h.deny.map(esc).join('</code> <code>')}</code>` : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('')}</li>`).join('')}</ul>` : ''].join('');
-  const line = `<span class="about">${esc(tt(f.about, f.about_en || f.about))}</span><span class="sets">${esc(parts.join(' · '))}</span>`;
+  const how = Object.entries(dkWfObj(f.steps)).filter(([k, h]) => dkWfOwn(DFLOWSTEP, k) && h && typeof h === 'object')
+    .map(([k, h]) => ({ k, model: dkWfTxt(h.model), effort: dkWfTxt(h.effort), mode: dkWfTxt(h.mode), allow: dkWfTxts(h.allow), deny: dkWfTxts(h.deny) }));
+  const models = how.filter(h => h.model).map(h => `${tt(...DFLOWSTEP[h.k])} ${h.model}`), rules = dkWfTxts(f.rules), [pieces, tries, rounds] = [f.max_pieces, f.tries, f.rounds].map(dkWfInt);
+  const parts = [models.join(tt('，', ', ')), pieces !== null ? tt(`最多 ${pieces} 块`, `${pieces} pieces at most`) : '', tries !== null ? tt(`每块退回 ${tries} 次`, `${tries} tries a piece`) : '', rounds !== null ? tt(`补做 ${rounds} 轮`, `${rounds} round${rounds === 1 ? '' : 's'} of fixes`) : '', rules.length ? tt(`规则 ${rules.length} 条`, `${rules.length} rule${rules.length === 1 ? '' : 's'}`) : ''].filter(Boolean);
+  const tools = how.filter(h => h.model || h.mode || h.allow.length || h.deny.length || h.effort);
+  const more = [rules.length ? `<h4>${tt('规则（每一步的 agent 都会被告知）', 'Rules (told to the agent of every step)')}</h4><ul>${rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '',
+    tools.length ? `<h4>${tt('每一步的 agent 怎么启动', 'How the agent of each step is started')}</h4><ul>${tools.map(h => `<li><b>${tt(...DFLOWSTEP[h.k])}</b>${[h.model ? esc(tt(`模型 ${h.model}`, `model ${h.model}`)) : '', h.effort ? esc(tt(`思考 ${h.effort}`, `effort ${h.effort}`)) : '', h.mode ? esc(tt(`权限模式 ${h.mode}`, `permission mode ${h.mode}`)) : '', h.allow.length ? `${tt('直接允许', 'allowed')} <code>${h.allow.map(esc).join('</code> <code>')}</code>` : '', h.deny.length ? `${tt('禁止', 'denied')} <code>${h.deny.map(esc).join('</code> <code>')}</code>` : ''].filter(Boolean).map(x => `<span>${x}</span>`).join('')}</li>`).join('')}</ul>` : ''].join('');
+  const line = `<span class="about">${esc(tt(dkWfTxt(f.about), dkWfTxt(f.about_en) || dkWfTxt(f.about)))}</span><span class="sets">${esc(parts.join(' · '))}</span>`;
   return more ? `<details class="dk-tflow"><summary>${line}</summary><div class="more">${more}</div></details>` : `<div class="dk-tflow"><div class="line">${line}</div></div>`;
 }
 async function dkLoadTeam(id, force) {
@@ -2039,11 +2060,14 @@ function dkTeamForm(c) {
   // (the picked workflow as it was when it was first before the person: that is what a team is asked for, also when the
   // page has read a changed file since and shows its new words. Then the deck refuses and says so)
   if (fl && f.sumOf !== dkFlowKey(fl)) { f.sumOf = dkFlowKey(fl); f.sum = fl.sum; }
-  const fname = x => { const from = tt(...(DFLOWFROM[x.from] || DFLOWFROM.shipped)); return esc(tt(x.name, x.name_en || x.name) || x.id) + (from ? `（${esc(from)}）` : '') + ((x.faults || []).length ? tt('：文件有问题', ': its file is not right') : ''); };
-  const most = (fl && fl.n_max) || 8, heads = [1, 2, 3, 4, 5, 6, 8].filter(k => k < most).concat(most);
+  const all = (Array.isArray(c.flows) ? c.flows : []).filter(x => x && typeof x === 'object');
+  const nm = x => dkSee(tt(dkWfTxt(x.name), dkWfTxt(x.name_en) || dkWfTxt(x.name)) || dkWfTxt(x.id));
+  const fname = x => { const from = tt(...(dkWfOwn(DFLOWFROM, x.from) || DFLOWFROM.shipped)); return esc(nm(x)) + (from ? `（${esc(from)}）` : '') + (dkFlowBad(x) ? tt('：文件有问题', ': its file is not right') : ''); };
+  const most = (fl && dkWfInt(fl.n_max)) || 8, heads = [1, 2, 3, 4, 5, 6, 8].filter(k => k < most).concat(most);
   // (the workflow first: it settles how the rest is done. Its inputs are asked for under the goal)
-  const flows = (c.flows || []).length ? `<div class="row"><label class="grow"><span>${tt('流程（步骤、每一步用的模型和工具、规则，放在一个文件里，可以反复用）', 'Workflow (the steps, each step’s model and tools, the rules: one file, used again and again)')}</span><select id="dkTFlow">${c.flows.map(x => `<option value="${esc(dkFlowKey(x))}"${fl && dkFlowKey(x) === dkFlowKey(fl) ? ' selected' : ''}${(x.faults || []).length ? ' disabled' : ''}>${fname(x)}</option>`).join('')}</select></label></div>${fl ? dkFlowLine(fl) : ''}${(c.flows || []).filter(x => (x.faults || []).length).map(x => `<p class="dk-tflowbad">${esc(tt(x.name, x.name_en || x.name) || x.id)}${tt('：', ': ')}${esc(x.faults[0])}</p>`).join('')}` : '';
-  const inputs = fl ? (fl.inputs || []).map(i => `<label><span>${esc(tt(i.label || i.name, i.label_en || i.label || i.name))}${i.required ? tt('（必填）', ' (needed)') : ''}${i.about ? ` · ${esc(tt(i.about, i.about_en || i.about))}` : ''}</span><input type="text" class="plain" data-dk-tin="${esc(i.name)}" value="${esc(f.inputs[i.name] !== undefined ? f.inputs[i.name] : (i.default || ''))}"></label>`).join('') : '';
+  const flows = all.length ? `<div class="row"><label class="grow"><span>${tt('流程（步骤、每一步用的模型和工具、规则，放在一个文件里，可以反复用）', 'Workflow (the steps, each step’s model and tools, the rules: one file, used again and again)')}</span><select id="dkTFlow">${all.map(x => `<option value="${esc(dkFlowKey(x))}"${fl && dkFlowKey(x) === dkFlowKey(fl) ? ' selected' : ''}${dkFlowBad(x) ? ' disabled' : ''}>${fname(x)}</option>`).join('')}</select></label><a class="dk-lnk dk-tflowall" href="#/flows">${tt('全部工作流', 'All workflows')}</a></div>${fl ? dkFlowLine(fl) : ''}${all.filter(dkFlowBad).map(x => `<p class="dk-tflowbad">${esc(nm(x))}${tt('：', ': ')}${esc(dkWfTxts(x.faults)[0] || '')}</p>`).join('')}` : '';
+  const ins = fl ? (Array.isArray(fl.inputs) ? fl.inputs : []).filter(i => i && typeof i === 'object' && dkWfTxt(i.name)) : [];
+  const inputs = ins.map(i => { const [name, label, labelEn, about, aboutEn, dflt] = [i.name, i.label, i.label_en, i.about, i.about_en, i.default].map(dkWfTxt); return `<label><span>${esc(tt(label || name, labelEn || label || name))}${i.required === true ? tt('（必填）', ' (needed)') : ''}${about ? ` · ${esc(tt(about, aboutEn || about))}` : ''}</span><input type="text" class="plain" data-dk-tin="${esc(name)}" value="${esc(Object.prototype.hasOwnProperty.call(f.inputs, name) ? f.inputs[name] : dflt)}"></label>`; }).join('');
   return `<form class="dk-tform" id="dkTeamForm" autocomplete="off">${flows}
     <label><span>${tt('要做成什么', 'What is to be done')}</span><textarea id="dkTGoal" rows="4" placeholder="${tt('用你自己的话写目标：要做成什么、什么算做完。写得越具体，分工越准', 'The goal in your own words: what is to be done and what counts as done. The more exact, the better the split')}">${esc(f.goal)}</textarea></label>${inputs}
     <div class="row"><label><span>${tt('几个 agent 同时做', 'Agents at work at once')}</span><select id="dkTN">${heads.map(k => opt(k, k, Math.min(f.n, heads[heads.length - 1]))).join('')}</select></label>
@@ -2119,7 +2143,7 @@ function dkJobView(j, mid, card) {
   const since = j.made ? `${dkDate(j.made)} ${dkClock(j.made)}` : '';
   return `<div class="dk-job${card ? ' in-card' : ''}">
     <div class="dk-jh"><h2 title="${esc(j.goal)}">${esc(j.goal.split('\n')[0].slice(0, 160))}</h2>${dkChip(st, tt(zh, en))}${j.merged ? dkChip('done', tt(`已合进 ${j.merged}`, `in ${j.merged}`)) : ''}</div>
-    <div class="dk-sub">${tt(`${j.n} 个 agent`, `${j.n} agents`)}${since ? ` · ${tt('派出于', 'since')} ${since}` : ''} · ${tt('分支', 'branch')} <code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code>${j.flow ? ` · ${tt('流程', 'workflow')} ${esc(tt(j.flow.name, j.flow.name_en || j.flow.name) || j.workflow)}` : ''}${Object.entries(j.inputs || {}).filter(([, v]) => v).map(([k, v]) => { const i = ((j.flow || {}).inputs || []).find(x => x.name === k) || {}; return ` · ${esc(tt(i.label || k, i.label_en || i.label || k))} <code>${esc(v)}</code>`; }).join('')}</div>
+    <div class="dk-sub">${tt(`${j.n} 个 agent`, `${j.n} agents`)}${since ? ` · ${tt('派出于', 'since')} ${since}` : ''} · ${tt('分支', 'branch')} <code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code>${j.flow ? ` · ${tt('流程', 'workflow')} ${esc(dkSee(tt(j.flow.name, j.flow.name_en || j.flow.name) || j.workflow))}` : ''}${Object.entries(j.inputs || {}).filter(([, v]) => v).map(([k, v]) => { const i = ((j.flow || {}).inputs || []).find(x => x.name === k) || {}; return ` · ${esc(tt(i.label || k, i.label_en || i.label || k))} <code>${esc(v)}</code>`; }).join('')}</div>
     ${dkJobStages(j)}
     ${j.note ? `<div class="dk-next st-${st}"><b>${tt(zh, en)}</b><span>${esc(j.note)}</span></div>` : ''}
     ${lead && dkJobLive(j) && j.state !== 'working' ? dkJobAgents({ sessions: { [j.lead]: lead } }) : ''}
@@ -2169,18 +2193,20 @@ function dkTeamRead(c) {
 // (another workflow picked: what it offers for the head count and the check is taken where the person has not written
 // their own, and the form is drawn anew with what it asks for; what was typed stays)
 function dkTeamFlow(id) {
-  const c = dkTeamState(id), was = dkFlowOf(c), f = dkTeamRead(c), now = dkFlowOf(c), d = (now && now.defaults) || {}, wd = (was && was.defaults) || {};
-  if (d.n && !f.nOwn) f.n = d.n;
-  if (d.check && (!f.check.trim() || f.check.trim() === (wd.check || ''))) f.check = d.check;
+  const c = dkTeamState(id), was = dkFlowOf(c), f = dkTeamRead(c), now = dkFlowOf(c), d = dkWfObj(now && now.defaults), wd = dkWfObj(was && was.defaults);
+  const n = dkWfInt(d.n), check = dkWfTxt(d.check);
+  if (n && !f.nOwn) f.n = n;
+  if (check && (!f.check.trim() || f.check.trim() === dkWfTxt(wd.check))) f.check = check;
   delete sig['dk-team']; render();
 }
 async function dkTeamSend(id) {
   const c = dkTeamState(id), f = dkTeamRead(c);
   if (c.sending) return;
   if (!f.goal.trim() || !f.check.trim()) return toast(tt('目标和检查命令都要写', 'The goal and the check are both needed'), false);
-  const fl = dkFlowOf(c), inputs = Object.fromEntries(((fl && fl.inputs) || []).map(i => [i.name, (f.inputs[i.name] !== undefined ? f.inputs[i.name] : (i.default || '')).trim()]));
-  const lacks = ((fl && fl.inputs) || []).find(i => i.required && !inputs[i.name]);
-  if (lacks) return toast(tt(`这个流程还要填「${lacks.label || lacks.name}」`, `This workflow needs “${lacks.label_en || lacks.label || lacks.name}” filled in`), false);
+  const fl = dkFlowOf(c), ins = fl ? (Array.isArray(fl.inputs) ? fl.inputs : []).filter(i => i && typeof i === 'object' && dkWfTxt(i.name)) : [];
+  const inputs = Object.fromEntries(ins.map(i => [i.name, String(Object.prototype.hasOwnProperty.call(f.inputs, i.name) ? f.inputs[i.name] : dkWfTxt(i.default)).trim()]));
+  const lacks = ins.find(i => i.required === true && !inputs[i.name]);
+  if (lacks) return toast(tt(`这个流程还要填「${dkWfTxt(lacks.label) || lacks.name}」`, `This workflow needs “${dkWfTxt(lacks.label_en) || dkWfTxt(lacks.label) || lacks.name}” filled in`), false);
   c.sending = true; render();
   const j = await dkAct({ do: 'team', id, goal: f.goal.trim(), n: f.n, check: f.check.trim(), ...(fl ? { workflow: fl.id, from: fl.from, sum: f.sumOf === dkFlowKey(fl) ? f.sum : fl.sum, inputs } : {}) });
   c.sending = false;
@@ -2202,10 +2228,10 @@ async function dkLoadMem(force) {
 }
 function dkBuildMem() { $('#view').innerHTML = dkFrame(`<div class="dk-page"><div class="dk-panel dk-mem" id="dkMem"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`); dkLoadMem(true); }
 function dkDrawMem() {
-  dkLoad(); dkLoadMem();
+  dkLoad(); dkLoadMem(); dkLoadFlows();
   const j = DK.mem;
   if (!j) return;
-  draw('dk-mem', [j.rules.map(r => [r.id, r.on, r.at]), j.decided_n, j.learned.map(x => x.id), j.skills.map(k => [k.name, k.text, k.scope]), j.tools, DK.memShow, DK.memBy, DK.memRule, LANG], () => {
+  draw('dk-mem', [j.rules.map(r => [r.id, r.on, r.at]), j.decided_n, j.learned.map(x => x.id), j.skills.map(k => [k.name, k.text, k.scope]), j.tools, DK.memShow, DK.memBy, DK.memRule, DK.wfV, LANG], () => {
     const el = $('#dkMem'), top = el.scrollTop;
     const types = Object.keys(DRTYPE).map(t => [t, j.rules.filter(r => r.type === t).length]).filter(x => x[1]);
     const seg = (attr, cur, items) => `<span class="dk-seg">${items.map(([k, l, n]) => `<button type="button" ${attr}="${k}" class="${cur === k ? 'on' : ''}">${l}${n != null ? `<i>${n}</i>` : ''}</button>`).join('')}</span>`;
@@ -2223,11 +2249,127 @@ function dkDrawMem() {
       <h3 class="dk-th">${tt('从你改发的话里学到的', 'Learned from where you sent your words')}</h3>
       <div class="dk-decs">${j.learned.map(x => `<div class="dk-decr"><span class="by ${x.state === 'sent' ? 'you' : ''}">${x.state === 'changed' ? tt('你改过', 'changed') : x.state === 'kept' ? tt('你收着', 'kept') : tt('照发了', 'sent')}</span><span class="w">${esc(x.text)}</span><small>${esc(x.state === 'changed' ? tt(`判断是 ${x.was}，你发给了 ${x.to}`, `read as ${x.was}; you sent it to ${x.to}`) : x.state === 'kept' ? tt(`判断是 ${x.was}，你没发，收着了`, `read as ${x.was}; you kept it`) : tt(`发给了 ${x.to}`, `sent to ${x.to}`))}</small><button type="button" class="dk-lnk" data-dk-forget="${esc(x.id)}">${tt('忘掉', 'Forget')}</button></div>`).join('') || `<div class="dk-none">${tt('还没有。底下那条线上说的话被模型判断过、你发出或改过之后，会记在这里，下一次判断时告诉它。', 'None yet. Once words at the line were read by the model and you sent or changed them, they are noted here and told to the next reading.')}</div>`}</div>
       <h3 class="dk-th">${tt(`技能 ${j.skills.length} 个`, `${j.skills.length} skills`)}</h3>
-      <div class="dk-rules2">${j.skills.map(k => `<div class="dk-rule"><div class="h"><b>${esc(k.name)}</b></div><p>${esc(k.text)}</p><div class="rmeta"><span class="dk-chip">${k.agent === 'codex' ? 'Codex' : 'Claude Code'}</span><span class="dk-chip">${esc(k.scope_name || tt('这台机器', 'This machine'))}</span></div></div>`).join('')}</div>
+      <div class="dk-rules2">${j.skills.map(k => `<div class="dk-rule"><div class="h"><b>${esc(k.name)}</b></div><p>${esc(k.text)}</p><div class="rmeta"><span class="dk-chip">${k.agent === 'codex' ? 'Codex' : 'Claude Code'}</span><span class="dk-chip">${esc(k.scope_name || tt('这台机器', 'This machine'))}</span>${dkSkillFlows(k)}</div></div>`).join('')}</div>
       <h3 class="dk-th">${tt('工具：最近 30 天各用了多少次', 'Tools: uses in the last 30 days')}</h3>
       <div class="dk-tools">${j.tools.map(([n, c]) => `<div><code>${esc(n)}</code><span class="meter"><i style="width: ${Math.max(1, Math.round(c / maxTool * 100))}%"></i></span><b>${Number(c).toLocaleString()}</b></div>`).join('') || `<div class="dk-none">${tt('没有记录。', 'Nothing recorded.')}</div>`}</div>`;
     el.scrollTop = top;
   });
+}
+
+// ---------- the workflows: every one of every layer, with what each step uses ----------
+// A workflow is one file that says how a team works: its steps, each step's agent with its model and tools, the skill
+// each step is told, the rules every agent is told, the limits, and what it asks for beside the goal. Here are all of
+// them as they are kept: what the program ships, the person's own, each project's own (GET /api/flows). Looking only:
+// one is picked on a matter's 「派一队」, and made or changed by a session with amail workflow. A file may be a
+// repository's: every value of it is shown only when it is of its kind (dkWfTxt, dkWfInt, dkWfTxts), and escaped
+// wherever it is put.
+DK.wf = null; DK.wfV = 0; DK.wfText = ''; DK.wfAt = 0; DK.wfOpen = new Set(); DK.wfGo = '';
+const DWFGROUP = { shipped: ['自带的', 'Shipped'], own: ['你自己的', 'Yours'] };
+// (why a project's workflows were not read: its folder of them is a link, or lies under one; or it cannot be read)
+const DWFWHY = { link: ['放工作流的文件夹（或它上面的一层）是一个链接：仓库带来的东西只从仓库里面读，不跟着链接去别处，所以一个也没有读。', 'Its folder of workflows (or one above it) is a link: what a repository brings is read from the repository itself, never from where a link in it points, so none was read.'], unread: ['放工作流的文件夹读不了。', 'Its folder of workflows cannot be read.'] };
+const DWFSTEP = { plan: ['规划', 'Plan'], piece: ['实现', 'Pieces'], back: ['退回', 'Sent back'], accept: ['验收', 'Acceptance'] };
+const DWFSTEPSAY = { plan: ['读代码，把目标分成几块', 'reads the code and splits the goal into pieces'], piece: ['每一块一个 agent，各在自己的 worktree 里做', 'an agent a piece, each in a worktree of its own'], back: ['一块没合进去或检查没过时，说给做这一块的那个 agent', 'said to the agent of a piece whose merge or check failed'], accept: ['全部合进去以后，对照目标验收', 'once all is merged, tries the result against the goal'] };
+const dkWfName = f => dkSee(tt(dkWfTxt(f.name), dkWfTxt(f.name_en) || dkWfTxt(f.name)) || dkWfTxt(f.id));
+const dkWfHref = f => `#/flows/${encodeURIComponent(dkWfTxt(f.key))}`;
+async function dkLoadFlows(force) {
+  if (DK.wfBusy) { DK.wfAgain = DK.wfAgain || !!force; return; }
+  if (document.hidden || (!force && Date.now() - DK.wfAt < 15000)) return;
+  DK.wfBusy = true;
+  try { const j = await dkGet('/api/flows'); const t = j && JSON.stringify(j); if (j && !DK.wfAgain && t !== DK.wfText) { DK.wf = j; DK.wfText = t; DK.wfV += 1; } } catch {}
+  DK.wfAt = Date.now(); DK.wfBusy = false;
+  if (DK.wfAgain) { DK.wfAgain = false; return dkLoadFlows(true); }
+  if (dkOn()) render();
+}
+function dkBuildFlows() {
+  // (come by a link to one: that one is opened, and brought into sight once it is drawn)
+  if (route.key) { DK.wfOpen.add(route.key); DK.wfGo = route.key; }
+  $('#view').innerHTML = dkFrame(`<div class="dk-page"><div class="dk-panel dk-flows" id="dkFlows"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`);
+  dkLoadFlows(true);
+}
+// (a workflow's steps as given: each a table of its own, of a step the page knows)
+const dkWfSteps = f => (Array.isArray(f.step_list) ? f.step_list : []).filter(s => s && typeof s === 'object' && dkWfOwn(DWFSTEP, s.step));
+// (a workflow closed, in a few words: the models of its steps and its limits; or, of a file not shown here, why)
+function dkWfSets(f) {
+  if (f.too_large === true) return tt('文件超过 1 MiB，太大，这里不显示它的内容', 'Over 1 MiB: too large to be shown here');
+  if (f.unread) return tt('没有读：这一页最多读 64 MB 的文件', 'Not read: this page reads 64 MB of files at most');
+  if (f.partial) return tt('没有完整列出：这一页最多 4 MB', 'Not shown in full: this page holds 4 MB at most');
+  const st = dkWfSteps(f).filter(s => s.starts === true);
+  if (!st.length) return '';
+  const models = st.filter(s => dkWfTxt(s.model)).map(s => `${tt(...DWFSTEP[s.step])} ${dkWfTxt(s.model)}`), [pieces, tries, rounds] = [f.max_pieces, f.tries, f.rounds].map(dkWfInt);
+  return [models.length ? models.join(tt('，', ', ')) : tt('模型按你的设置', 'models as your settings'), pieces !== null ? tt(`最多 ${pieces} 块`, `${pieces} pieces at most`) : '', tries !== null ? tt(`每块退回 ${tries} 次`, `${tries} tries a piece`) : '', rounds !== null ? tt(`补做 ${rounds} 轮`, `${rounds} round${rounds === 1 ? '' : 's'} of fixes`) : ''].filter(Boolean).join(' · ');
+}
+// (one step pulled open: the agent and how it is started, its tools, and its skill, whose sentence is pulled open again)
+function dkWfStep(f, s) {
+  const k = `${dkWfTxt(f.key)}|${s.step}`, open = DK.wfOpen.has('s|' + k), code = l => l.map(x => `<code>${esc(x)}</code>`).join(' ');
+  const [model, effort, mode, skill, file, about] = [s.model, s.effort, s.mode, s.skill, s.skill_file, s.about].map(dkWfTxt), allow = dkWfTxts(s.allow), deny = dkWfTxts(s.deny);
+  const how = [model ? tt(`模型 ${model}`, `model ${model}`) : '', effort ? tt(`思考 ${effort}`, `effort ${effort}`) : '', mode ? tt(`权限模式 ${mode}`, `permission mode ${mode}`) : ''].filter(Boolean);
+  const agent = s.starts === true ? [s.agent === 'claude' ? 'Claude Code' : dkWfTxt(s.agent), ...(how.length ? how : [tt('按你的设置启动', 'started as your settings say')])].filter(Boolean) : [tt('还是做这一块的那个 agent', 'the same agent as the piece’s')];
+  const tools = [allow.length ? `<span>${tt('直接允许', 'Allowed')} ${code(allow)}</span>` : '', deny.length ? `<span>${tt('禁止', 'Denied')} ${code(deny)}</span>` : ''].filter(Boolean).join('');
+  const sk = `<button type="button" class="dk-wfsk" data-dk-wfsk="${esc(k)}" aria-expanded="${open}">${tt('技能', 'Skill')} <code>${esc(dkSee(skill) || '—')}</code>${file ? '' : `<em>${tt('找不到这个文件', 'no such file')}</em>`}</button>`
+    + (open ? `<div class="dk-wfskb">${about ? `<p>${esc(about)}</p>` : ''}${file ? `<code>${esc(dkSee(file))}</code>` : `<p>${tt('在这个流程能用的几个地方都没找到这个技能文件。', 'This skill file is in none of the places this workflow can use.')}</p>`}</div>` : '');
+  return `<li><b class="k">${tt(...DWFSTEP[s.step])}</b><div class="w"><span class="say">${tt(...DWFSTEPSAY[s.step])}</span>
+    <span class="m">${agent.map(x => `<span>${esc(x)}</span>`).join('')}</span>${tools ? `<span class="m">${tools}</span>` : ''}<div class="sk">${sk}</div></div></li>`;
+}
+// (one workflow: a line, pulled open for its steps, its rules, what it asks for, its file and its faults)
+function dkWfHtml(f) {
+  const key = dkWfTxt(f.key), id = dkSee(f.id), name = dkWfName(f), open = DK.wfOpen.has(key), faults = dkWfTxts(f.faults), sets = dkWfSets(f), about = tt(dkWfTxt(f.about), dkWfTxt(f.about_en) || dkWfTxt(f.about));
+  const chips = [faults.length ? `<span class="dk-chip">${tt('文件有问题', 'Its file is not right')}</span>` : '', f.covered ? `<span class="dk-chip">${tt('用的是你自己的同名流程', 'Yours of the same name is used')}</span>` : ''].join('');
+  const head = `<button type="button" class="dk-wfh" data-dk-wf="${esc(key)}" aria-expanded="${open}"><i class="chev" aria-hidden="true">›</i><span class="n">${esc(name)}${name !== id ? `<code>${esc(id)}</code>` : ''}</span><span class="a">${esc(about)}</span><span class="s">${esc(sets)}</span><span class="c">${chips}</span></button>`;
+  if (!open) return `<div class="dk-wf" id="dkwf-${esc(key)}">${head}</div>`;
+  const steps = dkWfSteps(f), rules = dkWfTxts(f.rules), file = dkWfTxt(f.file);
+  const inputs = (Array.isArray(f.inputs) ? f.inputs : []).filter(i => i && typeof i === 'object' && dkWfTxt(i.name));
+  const d = dkWfObj(f.defaults), n = dkWfInt(d.n), check = dkWfTxt(d.check), [pieces, tries, rounds, most] = [f.max_pieces, f.tries, f.rounds, f.n_max].map(dkWfInt);
+  const offers = [n !== null ? esc(tt(`人数默认 ${n}`, `${n} agents unless you say`)) : '', check ? `${tt('检查命令默认', 'Its check unless you say')} <code>${esc(check)}</code>` : ''].filter(Boolean);
+  const limits = [pieces !== null ? tt(`一个计划最多 ${pieces} 块`, `${pieces} pieces in a plan at most`) : '', tries !== null ? tt(`每块最多退回 ${tries} 次`, `${tries} tries a piece`) : '', rounds !== null ? tt(`验收后最多补做 ${rounds} 轮`, `${rounds} round${rounds === 1 ? '' : 's'} of fixes after acceptance`) : '', most !== null ? tt(`一队最多 ${most} 个 agent`, `${most} agents a team at most`) : ''].filter(Boolean);
+  const input = i => { const [name, label, labelEn, ab, abEn, dflt] = [i.name, i.label, i.label_en, i.about, i.about_en, i.default].map(dkWfTxt); return `<li><b>${esc(tt(label || name, labelEn || label || name))}</b>${i.required === true ? tt('（必填）', ' (needed)') : ''}${ab || abEn ? ` · ${esc(tt(ab || abEn, abEn || ab))}` : ''}${dflt ? ` · ${tt('默认', 'default')} ${esc(dflt)}` : ''} <code>{{${esc(name)}}}</code></li>`; };
+  const body = [
+    faults.length ? `<div class="dk-wfbad"><b>${tt('这个文件有问题，派一队时选不了它：', 'Its file is not right: a team cannot be put on it until it is:')}</b><ul>${faults.map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>` : '',
+    f.covered ? `<p class="dk-wfnote">${tt('你自己的流程里有一个同名的，派一队时用的是你的那个。', 'One of yours has the same name: a team asking for it gets yours.')}</p>` : '',
+    f.from === 'project' ? `<p class="dk-wfnote">${tt('这个项目自己的：只在「派一队」里把它选作这个项目的流程时才用；只说名字派的队不会用它。', 'This project’s own: used only when it is picked as the project’s on a team’s form, never for its name alone.')}</p>` : '',
+    steps.length ? `<h4>${tt('步骤', 'Steps')}</h4><ol class="dk-wfsteps">${steps.map(s => dkWfStep(f, s)).join('')}</ol>` : '',
+    rules.length ? `<h4>${tt('规则（每一步的 agent 都会被告知）', 'Rules (told to the agent of every step)')}</h4><ul>${rules.map(r => `<li>${esc(r)}</li>`).join('')}</ul>` : '',
+    steps.length && limits.length ? `<h4>${tt('上限', 'Limits')}</h4><p>${esc(limits.join(' · '))}</p>` : '',
+    steps.length ? `<h4>${tt('派的时候要填', 'Asked for when a team is put on it')}</h4><ul><li>${tt('要做成什么、几个 agent、检查命令（每一队都要）', 'What is to be done, how many agents, the check (every team)')}</li>${inputs.map(input).join('')}${offers.length ? `<li>${offers.join(tt('；', '; '))}</li>` : ''}</ul>` : '',
+    file ? `<h4>${tt('文件', 'File')}</h4><div class="dk-wffile"><code>${esc(dkSee(file))}</code>${dkClean(file) ? `<button type="button" class="dk-lnk" data-dk-wfcopy="${esc(file)}">${tt('复制路径', 'Copy the path')}</button>` : ''}</div>` : '',
+  ].join('');
+  return `<div class="dk-wf open" id="dkwf-${esc(key)}">${head}<div class="dk-wfb">${body}</div></div>`;
+}
+function dkFlowsHtml(j) {
+  const flowsOf = g => (Array.isArray(g.flows) ? g.flows : []).filter(f => f && typeof f === 'object');
+  const all = (Array.isArray(j.groups) ? j.groups : []).filter(g => g && typeof g === 'object'), groups = all.filter(g => flowsOf(g).length || dkWfInt(g.more) || dkWfOwn(DWFWHY, g.why));
+  const byName = fs => fs.slice().sort((a, b) => dkWfName(a).localeCompare(dkWfName(b), LANG === 'en' ? 'en' : 'zh') || dkWfTxt(a.id).localeCompare(dkWfTxt(b.id)));
+  const n = k => tt(`${k} 个`, `${k}`);
+  const group = g => {
+    const fs = flowsOf(g), more = dkWfInt(g.more), why = dkWfOwn(DWFWHY, g.why);
+    const head = g.from === 'project' ? `<a href="${dkHref(dkWfTxt(g.matter))}">${esc(dkSee(g.title))}</a><small>${tt('这个项目自己的', 'This project’s own')} · ${n(fs.length)}</small>` : `${tt(...(dkWfOwn(DWFGROUP, g.from) || ['', '']))}<small>${n(fs.length)}</small>`;
+    return `<section class="dk-wfg"><h3 class="dk-th">${head}</h3><div class="dk-wfs">${byName(fs).map(dkWfHtml).join('')}</div>${why ? `<div class="dk-none">${tt(...why)}</div>` : ''}${more ? `<div class="dk-none">${tt(`还有 ${more} 个文件没有读：一个文件夹最多看 100 个。`, `${more} more files were not read: 100 of a folder at most.`)}</div>` : ''}</section>`;
+  };
+  const mine = all.some(g => g.from !== 'shipped' && flowsOf(g).length), unlisted = dkWfInt(j.unlisted);
+  return `<div class="dk-ph"><h2>${tt('工作流', 'Workflows')}</h2><span class="hint">${tt('一个工作流是一个文件，说一队 agent 怎么干活：几个步骤，每一步的 agent 用什么模型和工具、照哪个技能做，所有 agent 都要守的规则，上限，派的时候要你填什么。在一件事的「派一队」里选用。这里只能看。', 'A workflow is one file that says how a team of agents works: its steps, the model and tools of each step’s agent and the skill it follows, the rules every agent keeps, its limits, and what it asks you for. It is picked on a matter’s team form. Looking only.')}</span></div>
+    ${groups.map(group).join('')}${unlisted ? `<div class="dk-none">${tt(`还有 ${unlisted} 个工作流没有列出：这一页最多 4 MB。`, `${unlisted} more workflows are not listed: this page holds 4 MB at most.`)}</div>` : ''}${mine ? '' : `<div class="dk-none dk-wfhow">${tt('还没有你自己的或哪个项目自己的工作流：在一条会话里用 <code>amail workflow new 名字</code> 复制一份来改，加 <code>--project</code> 就放进那个项目的仓库。', 'None of yours or of a project yet: in a session, <code>amail workflow new NAME</code> copies one to change; with <code>--project</code> it goes into the project’s repository.')}</div>`}`;
+}
+function dkDrawFlows() {
+  dkLoad(); dkLoadFlows();
+  const j = DK.wf;
+  if (!j) return;
+  draw('dk-flows', [DK.wfV, [...DK.wfOpen], LANG], () => {
+    const el = $('#dkFlows');
+    if (!el) return;
+    const top = el.scrollTop;
+    el.innerHTML = dkFlowsHtml(j);
+    el.scrollTop = top;
+    // (come by a link to one: brought into sight once, where the person asked to go)
+    const go = DK.wfGo && document.getElementById('dkwf-' + DK.wfGo);
+    if (go) { DK.wfGo = ''; go.scrollIntoView({ block: 'start' }); }
+  });
+}
+// (the workflows that call on an agent's skill: by /NAME in a step's skill, or Skill(NAME) among a step's tools; a
+// rule only names it. A team's agents are Claude Code's: a Codex skill is called on by none; one a repository carries,
+// only by the workflows a team on that repository can follow)
+function dkSkillFlows(k) {
+  if (!DK.wf || k.agent === 'codex') return '';
+  const uses = (Array.isArray(DK.wf.groups) ? DK.wf.groups : []).flatMap(g => (g && Array.isArray(g.flows) ? g.flows : [])).filter(f => f && typeof f === 'object' && dkWfTxts(f.calls).includes(k.name) && (!k.scope || f.from !== 'project' || f.repo === k.scope));
+  return uses.length ? `<span class="dk-skwf">${tt('用在', 'Used by')} ${uses.map(f => `<a href="${dkWfHref(f)}">${esc(dkWfName(f))}</a>`).join(tt('、', ', '))}</span>` : '';
 }
 
 // ---------- what was learned: the notes sessions left for the next one (amail learn) ----------
@@ -2369,6 +2511,7 @@ window.build = function () {
   else if (route.name === 'model') dkBuildModel();
   else if (route.name === 'answer') dkBuildAnswer();
   else if (route.name === 'mem') dkBuildMem();
+  else if (route.name === 'flows') dkBuildFlows();
   else if (route.name === 'learned') dkBuildLearned();
   else if (route.name === 'sync') dkBuildSync();
   else if (route.name === 'team') dkBuildTeam();
@@ -2400,6 +2543,7 @@ window.render = function () {
   else if (route.name === 'model') dkDrawModel();
   else if (route.name === 'answer') dkDrawAnswer();
   else if (route.name === 'mem') dkDrawMem();
+  else if (route.name === 'flows') dkDrawFlows();
   else if (route.name === 'learned') dkDrawLearned();
   else if (route.name === 'sync') dkDrawSync();
   else if (route.name === 'team') dkDrawTeam();
@@ -2546,6 +2690,10 @@ document.addEventListener('click', e => {
     return void dkAct({ do: 'rule', rule: el.dataset.dkRule, on }, true).then(j => { DK.memRule = null; if (!j.ok) toast(j.msg || tt('没改成', 'It was not changed'), false); if (j.ok) toast(on ? tt('放回来了：agent 又能读到它', 'Back: agents read it again') : tt('放到一边了：文件改了名，目录里那一行拿掉了，agent 不再读到它。同一个开关可以放回来', 'Put aside: its file is renamed and its line is out of the index, so agents no longer read it. The same switch puts it back')); dkLoadMem(true); });
   }
   if ((el = q('[data-dk-forget]'))) return void dkAct({ do: 'forget', judged: el.dataset.dkForget }).then(() => dkLoadMem(true));
+  // (a workflow pulled open, a step's skill pulled open, a file's path copied)
+  if ((el = q('[data-dk-wf]'))) { const k = el.dataset.dkWf; if (DK.wfOpen.has(k)) DK.wfOpen.delete(k); else DK.wfOpen.add(k); return render(); }
+  if ((el = q('[data-dk-wfsk]'))) { const k = 's|' + el.dataset.dkWfsk; if (DK.wfOpen.has(k)) DK.wfOpen.delete(k); else DK.wfOpen.add(k); return render(); }
+  if ((el = q('[data-dk-wfcopy]'))) { const p = el.dataset.dkWfcopy; if (!dkClean(p)) return toast(tt('这个路径里有看不见的字符或换行，不复制', 'This path holds a line break or a character that shows nothing: it is not copied'), false); return void toClipboard(p).then(ok => toast(ok ? tt('路径复制好了', 'The path is copied') : tt('浏览器不让复制', 'The browser would not copy'), ok)); }
   // (a learned note: pulled open, its folded ones shown, set aside, put back, let go, rewritten in place)
   if ((el = q('[data-dk-nopen]'))) { const id = el.dataset.dkNopen; if (DK.nOpen.has(id)) DK.nOpen.delete(id); else DK.nOpen.add(id); return render(); }
   if ((el = q('[data-dk-nfold]'))) { const id = el.dataset.dkNfold; if (DK.nFold.has(id)) DK.nFold.delete(id); else DK.nFold.add(id); return render(); }

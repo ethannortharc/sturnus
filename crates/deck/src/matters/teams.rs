@@ -37,6 +37,7 @@ impl Desk {
             ("prompt", json!(prompt)),
             ("title", json!(title)),
         ]);
+        let sent_at = sturnus_base::now();
         let (ok, r) = self.kept.new_session_how(&b, &how_words(kind, how))?;
         let kid = match (ok, &r) {
             (true, crate::web::Reply::Data(r)) => py::at(r, "kept").clone(),
@@ -46,6 +47,14 @@ impl Desk {
             return Ok(None);
         }
         let kid = py::py_str(&kid);
+        // (what the job tells its agent is Sturnus's, though the agent's conversation keeps it as the person's words)
+        crate::deck_said::record(
+            &self.book,
+            crate::deck_said::Kind::Team,
+            &kid,
+            prompt,
+            sent_at,
+        );
         lock(&self.team_began).insert(kid.clone(), self.now());
         Ok(Some(kid))
     }
@@ -59,7 +68,14 @@ impl Desk {
         if !py::truthy(&live) {
             return Ok(false);
         }
-        let b = dict(&[("id", live), ("text", json!(text))]);
+        let mut b = dict(&[("id", live), ("text", json!(text))]);
+        // (what the job tells its agent is Sturnus's, though the agent's conversation keeps it as the person's words:
+        // said so, and written down where it is typed in)
+        if let Some(o) =
+            crate::deck_said::Offer::of(crate::deck_said::Kind::Team, text, sturnus_base::now())
+        {
+            b.insert(crate::sessions::SAID_KEY.into(), o.to_json());
+        }
         Ok(self.sessions.say(&b)?.0)
     }
 
@@ -118,6 +134,29 @@ impl Desk {
             String::new()
         };
         self.teams.workflows_at(&repo)
+    }
+
+    /// Every workflow of every layer, for the page of them (情报 → 「工作流」, `GET /api/flows`): what the program ships,
+    /// the person's own, and each repository matter's own by its title (one merged into another is left out: a team
+    /// on it is put on that one) (`flows::Files::every`). Read only, and bounded.
+    pub fn flows_all(&self) -> anyhow::Result<Value> {
+        let rows = self.matters.rows()?;
+        let mut projects: Vec<(String, String, String)> = rows
+            .iter()
+            .filter(|(_, r)| py::get(r, "kind") == "repo" && !py::truthy(py::get(r, "into_")))
+            .map(|(mid, r)| {
+                let key = py::text(py::get(r, "key"));
+                let title = if py::truthy(py::get(r, "title")) {
+                    py::text(py::get(r, "title"))
+                } else {
+                    py::basename(&key)
+                };
+                (mid.clone(), title, key)
+            })
+            .filter(|(_, _, key)| key.starts_with('/'))
+            .collect();
+        projects.sort_by(|a, b| (a.1.to_lowercase(), &a.0).cmp(&(b.1.to_lowercase(), &b.0)));
+        Ok(self.teams.files().every(&projects))
     }
 
     /// What the person does with a team: put one on a matter (a goal, a head count, an agent, the check every merge

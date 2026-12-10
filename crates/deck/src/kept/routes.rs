@@ -262,14 +262,22 @@ impl Keep {
             }
             // (the person's word on a session that lasts)
             "kept" => self.kept_act(b),
-            // (a stopped session goes on, in a new terminal; with words, they are its next ask)
-            "resume" => self.launch(
-                &word(b, "id"),
-                py::strip(&py::text(at(b, "text"))),
-                &word(b, "group"),
-                &word(b, "kind"),
-                false,
-            ),
+            // (a stopped session goes on, in a new terminal; with words, they are its next ask. A handover note sent
+            // as it was written for the person is Sturnus's, and one they changed but that still begins as it began
+            // is Sturnus's changed by them (`deck_said::Offer::judge`): written down as such once it has gone)
+            "resume" => {
+                let (kid, text) = (word(b, "id"), py::text(at(b, "text")));
+                let text = py::strip(&text);
+                let sent_at = sturnus_base::now();
+                let done = self.launch(&kid, text, &word(b, "group"), &word(b, "kind"), false)?;
+                if done.0
+                    && let Some(kind) =
+                        crate::deck_said::offered(&format!("kept:{kid}"), text, sent_at)
+                {
+                    crate::deck_said::record(&self.book, kind, &kid, text, sent_at);
+                }
+                Ok(done)
+            }
             // (what another agent would be told on taking a session on: shown to the person first, to change)
             "handover" => {
                 let (kid, kind) = (word(b, "id"), word(b, "kind"));
@@ -279,6 +287,14 @@ impl Keep {
                     return msg(false, tx("选一个 agent", "Pick an agent"));
                 }
                 let (note, f) = self.handover(&kid, &word(b, "text"))?;
+                // (held, so that the note sent back is said to be Sturnus's, as it was written or changed by the person:
+                // what it says of the tasks and of what agents said is no word of the person's)
+                crate::deck_said::offer(
+                    &format!("kept:{kid}"),
+                    crate::deck_said::Kind::Handover,
+                    &note,
+                    sturnus_base::now(),
+                );
                 data(true, json!({"note": note, "file": f}))
             }
             // (the sessions a restart ended: all of them on again, or the offer put away)

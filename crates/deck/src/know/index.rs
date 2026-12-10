@@ -40,8 +40,10 @@ CREATE TABLE IF NOT EXISTS know_from (unit TEXT PRIMARY KEY, stamp TEXT NOT NULL
 ";
 
 /// How the rows are made: when it changes (what is hidden in them, say), the index is made again whole, so that no
-/// row made the old way stays. 2: what looks like a secret hidden in every item (0.46).
-pub const MADE: &str = "2";
+/// row made the old way stays. 2: what looks like a secret hidden in every item (0.46). 3: a decision a story's model
+/// read as the person's, in a turn Sturnus's own words began, says so (`deck_said`; 0.47.0 indexed it as "Decided
+/// by: the person").
+pub const MADE: &str = "3";
 
 /// The times of what a person or an agent said in the conversation (not the steps): a question looks through the
 /// newest of them (`find::Know::talk_rows`). Made once on a record that has none; it costs a read of the

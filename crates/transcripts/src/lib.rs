@@ -36,8 +36,8 @@ pub use files::{
     transcript_of,
 };
 pub use items::{
-    CODEX_NOT_SAID, answers_of, items_of, line_items, opening, pics_of, recent, text_of,
-    transcript_items,
+    CODEX_NOT_SAID, answers_of, items_of, kept_words, line_items, opening, pics_of, recent,
+    text_of, transcript_items,
 };
 pub use model::{conv_meta, conv_model};
 pub use pics::{Keep, Spot, pic_kind, pic_seen, pics_out, said_of};

@@ -1,10 +1,11 @@
 //! `amail open ID`: one item whole, with what stands around it in its source, read anew there: a lesson with its
 //! report's headline and the sessions it came from; a decision with its why and the person's words that began its
 //! turn; a piece of work with what it was for; a package's item with its list and the project; a file with its path
-//! or address; a turn of the conversation with the person's words (or what amail handed the session in their place:
-//! `sources::by_user`), the steps, and the agent's last words, each cut to its share; a learned note with how it
-//! stands and the notes it replaced or that replaced it (`learn::open_note`). What looks like a secret is hidden in
-//! all of it: the item as the index keeps it, every line around it, the turn's parts before they are cut.
+//! or address; a turn of the conversation with the person's words (or what Sturnus itself sent there, by its kind:
+//! `sources::said_by`; or what amail handed the session in their place: `sources::by_user`), the steps, and the
+//! agent's last words, each cut to its share; a learned note with how it stands and the notes it replaced or that
+//! replaced it (`learn::open_note`). What looks like a secret is hidden in all of it: the item as the index keeps it,
+//! every line around it, the turn's parts before they are cut.
 
 use serde_json::{Value, json};
 use sturnus_base::py;
@@ -12,7 +13,7 @@ use sturnus_store::one;
 
 use super::find::{capped, turn_of};
 use super::index::{Item, an_id, hidden, one_line, shown_line};
-use super::sources::{PERSON, by_session, by_user, review_of};
+use super::sources::{PERSON, by_deck, by_session, by_user, kept_of_conv, review_of, said_by};
 use super::{FRAME, Know, TURN_MOST, TURN_SHARES, said};
 
 pub const USAGE: &str = "usage: amail open ID [--json]";
@@ -226,13 +227,26 @@ impl Know {
             if n >= 1
                 && let Some(turn) = turns.get(n as usize - 1)
             {
-                // (the person's words as they were said, a part of the conversation; or what amail handed the session
-                // in their place)
-                let words = hidden(&text(turn, "words"));
+                // (the person's words as they were said, a part of the conversation; or what Sturnus itself sent there,
+                // by its kind; or what amail handed the session in their place)
+                let raw = text(turn, "words");
+                let words = hidden(&raw);
                 if !words.is_empty() {
-                    let by = by_user(&words);
+                    let at = py::num0(py::get(turn, "at"));
+                    // (looked for among what was sent into the story's own session)
+                    let by = self
+                        .book
+                        .read(|c| {
+                            let kid = kept_of_conv(c, sid)?
+                                .map(|(kid, _)| kid)
+                                .unwrap_or_default();
+                            Ok(said_by(c, &kid, &raw, &words, at))
+                        })
+                        .unwrap_or_else(|_| by_user(&words));
                     out.push(if by == PERSON {
                         format!("The person's words that began the turn: {words}")
+                    } else if by_deck(&by) {
+                        format!("The words that began the turn ({by}): {words}")
                     } else {
                         format!("The words that began the turn, handed in by {by}: {words}")
                     });
@@ -376,13 +390,29 @@ impl Know {
             .find(|x| py::get(x, "who") == "assistant")
             .map(|x| hidden(&text(x, "text")))
             .unwrap_or_default();
-        let words = hidden(&text(&turn, "text"));
-        // (the person's words, or what amail handed the session in their place: a mail through a Codex thread)
-        let said_by = by_user(&words);
-        let (said_head, said_cut) = if said_by == PERSON {
-            ("The person said:".to_string(), "the person's words")
+        let raw = text(&turn, "text");
+        let words = hidden(&raw);
+        // (the person's words; or what Sturnus itself sent there, by its kind (looked for in the words as the record
+        // keeps them); or what amail handed the session in their place: a mail through a Codex thread)
+        let said_as = self.book.read(|c| Ok(said_by(c, &kid, &raw, &words, at)))?;
+        let (said_head, said_cut, said_part) = if said_as == PERSON {
+            (
+                "The person said:".to_string(),
+                "the person's words",
+                "the person (their words)".to_string(),
+            )
+        } else if by_deck(&said_as) {
+            (
+                format!("The words that began it ({said_as}):"),
+                "the words that began it",
+                format!("{said_as} (the words that began it)"),
+            )
         } else {
-            (format!("Handed in by {said_by}:"), "the words handed in")
+            (
+                format!("Handed in by {said_as}:"),
+                "the words handed in",
+                format!("{said_as} (the words handed in)"),
+            )
         };
         let all_steps = steps.join("\n");
         let [w_most, s_most, l_most] = turn_shares([
@@ -425,17 +455,10 @@ impl Know {
         if py::truthy(py::get(&turn, "more")) {
             body += "\n(the turn goes on past what is read here)";
         }
-        let by = if said_by == PERSON {
-            format!(
-                "the person (their words) and {} (the steps and the answer)",
-                by_session(&name)
-            )
-        } else {
-            format!(
-                "{said_by} (the words handed in) and {} (the steps and the answer)",
-                by_session(&name)
-            )
-        };
+        let by = format!(
+            "{said_part} and {} (the steps and the answer)",
+            by_session(&name)
+        );
         let by = shown_line(&by, 400);
         let lines = [
             FRAME.to_string(),

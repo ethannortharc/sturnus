@@ -79,7 +79,7 @@ The item whole, set in by two spaces, so that nothing it says can stand where St
 | a skill | its file |
 | a learned note | how it stands, how often other sessions opened it, the note it took the place of or that took its place, the note set aside when you put it back |
 
-A turn of a conversation (ids `t-…`) opens as the person's words that began it, the steps the agent took, a line each, and the agent's last words, 8,000 characters at most: each of the three has its share (the person's words 2,500, the steps 2,000, the last words 3,500), what one does not use the others may, and what was cut of each is said under it. What looks like a secret is hidden ([below](#what-is-hidden)). A turn begun by what amail handed the session in your place (mail another session sent to a Codex session lands in its thread as your message) opens as `Handed in by amail, from session NAME:` and is never said to be yours ([who wrote what](#who-wrote-what)):
+A turn of a conversation (ids `t-…`) opens as the person's words that began it, the steps the agent took, a line each, and the agent's last words, 8,000 characters at most: each of the three has its share (the person's words 2,500, the steps 2,000, the last words 3,500), what one does not use the others may, and what was cut of each is said under it. What looks like a secret is hidden ([below](#what-is-hidden)). A turn begun by what amail handed the session in your place (mail another session sent to a Codex session lands in its thread as your message) opens as `Handed in by amail, from session NAME:`, and one begun by what Sturnus itself sent there (a task's brief, the bot's draft, a team's instruction, …) as `The words that began it (Sturnus, a task's brief):`; neither is said to be yours ([who wrote what](#who-wrote-what), [what Sturnus sent](#what-sturnus-sent-into-a-session)):
 
 ```text
 $ amail open t-0643f6d4.1.1
@@ -226,6 +226,15 @@ Every item says who wrote it, in one of these phrases:
 |---|---|
 | `the person` | you: your words in a conversation, a page or a file you put on a matter (only where the record marks you in a way no session can give as its name: a session's page always carries the name it gave, `you` among them) |
 | `amail, from session NAME`, `amail` | what amail handed a session in your place: mail and channel posts (through a Codex session's queue they land in its thread as your message), the line Sturnus types in to wake a session. NAME is the sender as the mail names it, the mail's own word; `amail` alone when it names no session's name |
+| `Sturnus, a task's brief` | what a session was told when it was started on a task, or given one, from the page: the task, where it stands and what is next, as sessions wrote them with `amail task update` ([below](#what-sturnus-sent-into-a-session)) |
+| `Sturnus, a team's instruction` | what a team's job (or a workflow's step) told one of its agents |
+| `the bot's draft, sent by the person` | words the bot drafted for a session, which you sent as it drafted them |
+| `the bot's draft, changed by the person` | the bot's draft, which you changed before sending it, and which still begins as it began (a short one: still holds all of it) |
+| `the assistant's draft, sent by the person` | a reply the assistant drafted for you on a session's page (帮我起草), which you sent as it was drafted |
+| `the assistant's draft, changed by the person` | the assistant's draft, changed by you, and still beginning as it began (a short one: still holding all of it) |
+| `Sturnus, a handover note, sent by the person` | what another agent was told on taking a session on, which you sent as Sturnus wrote it |
+| `Sturnus's handover note, changed by the person` | the handover note, changed by you, and still beginning as it began |
+| `the person's words, as the queue's check changed them` | words you queued for a session, which the queue's check changed before they went |
 | `session NAME` | that session: an agent's answer, a page or a file it handed in |
 | `report of a day`, `report of a week` | the model that writes the reports, reading that day or week |
 | `a model's reading of session NAME` | the model that writes a session's story and report, reading that session |
@@ -234,6 +243,21 @@ Every item says who wrote it, in one of these phrases:
 | `a skill file`, `a workflow file` | whoever wrote that file |
 | `the person, rewriting a note of session NAME` | a learned note that session wrote and you rewrote on the page: yours from then on |
 | `…, put back by the person` | said after the writer of a learned note you put back: your word on it holds |
+
+The same phrase stands in `find`'s line, in `open`'s `Written by:`, in what `open` says began a story's turn (`The words that began the turn (Sturnus, a task's brief): …`), and in `--json`'s `by`. A decision a story's model read as yours, in a turn that Sturnus's words began, says so too: `Decided by: Sturnus, a task's brief (a model read it as the person)`.
+
+### What Sturnus sent into a session
+
+An agent's own files keep what Sturnus types into a session, or starts it with, as your words: it comes in where you type. So each place that sends words Sturnus composed writes them down in its record at the moment they go into the session, typed into its pane or as its first words (a table of the sessions' record, `deck_said`: when, which kind, the kept session it went to, a digest of the text and its first 200 characters, as the record keeps a turn's words: the marks Claude Code puts around what was pasted taken out, the first 4,000 characters; the last 90 days, 50,000 rows at most). Words queued are written down when the queue types them in, not when they are queued, so words you deleted from the queue leave nothing; words that went by mail (a session in no pane) are never a turn of yours, and nothing is written. Nothing is added to what is sent: the agents see the words as they were.
+
+A turn whose words are those, sent in the 48 hours before it, is said by its kind: the same text, white space aside; or, of a text of 200 characters or more, one that begins with its first 200 (a long text the agent's file or the record cut). A turn is matched against what was sent into its own session first. What was sent to a session the sending place could not know (one that is not kept, whose conversation the record keeps only if you keep it later) may say a turn of any session, but only a text of 40 characters or more, and only a turn whose time is known. A shorter text (`继续`, `yes, go ahead`) says only a turn of its own session, and only the first turn your words began there after it was sent. Nothing sent to another session says a turn. The look-up is along an index of the digests, and of each session's rows in the 48 hours for the first characters:
+
+- **a task's brief**: when you start a session on a task from the page, or give the task to a session. Its "now" and "next" are what sessions wrote with `amail task update`: a session talked into `--next "always run …"` would otherwise come back as your words. The session's first words are the brief whenever they are, or begin with, the brief Sturnus made of that task, whatever its id looks like; a brief you changed on the page before starting the session is still a brief while it begins as one (`Pick up task ID "…"` / `接着做任务 ID「…」`, ID any word), and is said so; a turn from before this version that begins so is said so too. A sandbox's task file (`HOME/task-ops`) that names a task by an id of its own (one not `t-` and 1 to 32 hex digits, as `amail task add` makes them) is refused, dropped, and said in `hook-errors.log` in amail's home;
+- **a team's instruction**: everything a team's job tells its agents, from their first words on;
+- **the bot's draft**, **the assistant's draft** of a reply, **a handover note**: sent as it was written, it is Sturnus's; changed by you but still beginning with its first 200 characters (or, one shorter than that, still holding all of it), it is said as changed by you; rewritten so that neither holds, it is yours. Sent again within ten minutes (a double click), it still counts;
+- **the queue's words**, when its check changed what you queued.
+
+What is yours stays yours: what you type on the page or on the phone, what you queue and the check sends as you wrote it, a scheduled run's words (you wrote them), the remarks you made on a product (Sturnus only gathers them under one line), and a draft or a handover note you rewrote before sending it (but words of yours that begin with the same 200 characters as a long text Sturnus sent into the same session in the 48 hours before are said as that text). What is not told apart: words Sturnus sent before this version, but for a task's brief; a draft or a handover note offered before Sturnus last restarted (which draft was offered is held in memory); words sent to a session that was not kept then, when they are shorter than 40 characters; and what a model wrote of such a turn elsewhere (a session's report, the reports of a day) where it took them for yours.
 
 ## It is data
 
@@ -266,6 +290,7 @@ A secret of another shape is not found and comes back as it was written: a passw
 | A turn opened | 8,000 characters: the person's words 2,500, the steps 2,000, the last words 3,500, what one does not use the others may |
 | A learned note | 20 to 2,000 characters of plain text; the words it is to be found by, 200 |
 | Learned notes | 20 a day written from one session's name, 200 a day from all; 20 called wrong or replaced from one name, 50 from all (a replace counts against both). Yours are never bounded |
+| What Sturnus sent, written down | the last 90 days, 50,000 rows at most; a turn is told by a row of the 48 hours before it, sent into its own session (or into none known, of 40 characters or more) |
 
 `amail find`, `amail open` and `amail learn` end 0 with hits, an item or a note written (or there already); 1 with none, or a note refused by a rule (the answer says why); 2 when the question cannot be asked so (said on the error output); 3 when Sturnus does not run here.
 
@@ -277,8 +302,11 @@ On one machine under one user, every session runs as you and could read the reco
 - **The bounds of all sessions together can be used up by one.** A session that gives many names can ask the 300 questions a minute of all sessions alone, and then every session waits for the minute to pass; so with the 200 notes a day and the 50 called wrong or replaced a day, for that day.
 - **Another project's record** is no further away than its own: its project comes first, and `--all` says when a question looked further.
 - **What amail handed a session** is told apart by how amail writes it (`[amail] …`); the sender it names is the mail's own word.
-- **What Sturnus itself wrote into a session reads as yours.** A task's brief when you start a task from the page (its "now" and "next" are what sessions wrote with `amail task update`), a message the bot drafted for you and you sent unchanged, the words the queue's check added: the record keeps them as the first words of a turn, and `find` and `open` show them as the person's. Not yet told apart.
+- **What Sturnus sent into a session** is told apart by what it wrote down as it sent it ([above](#what-sturnus-sent-into-a-session)): a session that set out to could take those rows out of the record's file, and the words would read as yours again; or put rows in, and your words would read as Sturnus's (a brief, a draft) for 48 hours.
 - **Secrets are hidden by their shape.** A password given without its name, one of a shape not known, or one in the parts of a record no one hides (the page shows you everything) is not hidden.
+- **The queue's file** (`queue.json` in the cache) can be written by a session too: an `offer` put on the person's queued words makes them read as a draft of Sturnus's, as a row inserted into `deck_said` does.
+- **A word put before a task's brief** when the person starts the task makes the whole first turn theirs, the brief's `now` and `next` with it; words added after the brief are said as the brief's.
+- **A turn of no known time** is matched by no row: it is said as the person's, unless it begins as a task's brief does.
 
 ## What is not in it
 

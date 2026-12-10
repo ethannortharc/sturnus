@@ -14,6 +14,7 @@ use serde_json::{Value, json};
 use sturnus_base::{Lang, now, py, with_lang};
 use sturnus_deck::api::{self, Obj, Queue as _, Sessions as _};
 use sturnus_deck::config::Config;
+use sturnus_deck::deck_said::{Kind, Offer};
 use sturnus_deck::queue::{Queue, With, free};
 
 struct Made {
@@ -36,6 +37,7 @@ fn made(w: &World, sessions: Vec<Obj>) -> Made {
         sessions: sessions.clone(),
         summaries: summaries.clone(),
         kept: kept.clone(),
+        book: Arc::new(sturnus_store::Book::new(Some(&w.dir.join("state/sessions.db"))).unwrap()),
     }));
     Made {
         queue,
@@ -495,6 +497,121 @@ fn a_pass_asks_the_assistant_and_does_what_it_answers() {
     );
 }
 
+/// What the check changed of the person's words is written down as the queue's when it goes (`deck_said`: `amail
+/// find` and `amail open` say that turn of the session's conversation by it); the person's words sent as they wrote
+/// them, white space aside, are theirs, and nothing is written of them.
+#[test]
+fn words_the_check_changed_are_written_down_as_the_queue_s() {
+    let w = world();
+    let m = made(&w, vec![s("work-1", json!({"kept": "s-0000beef"}))]);
+    let changed = "Look at the tests again: the parser's tests failed after the merge";
+    act(
+        &m,
+        json!({"do": "add", "text": "look at the tests", "to": "work-1"}),
+    );
+    m.model.answer(Ok(format!(
+        "{{\"verdict\": \"send\", \"reason\": \"needed\", \"text\": \"{changed}\"}}"
+    )));
+    m.queue.queue_pass().unwrap();
+    act(
+        &m,
+        json!({"do": "add", "text": "and the docs", "to": "work-1"}),
+    );
+    m.model.answer(Ok(
+        "{\"verdict\": \"send\", \"reason\": \"needed\", \"text\": \" and the\\n docs \"}".into(),
+    ));
+    m.queue.queue_pass().unwrap();
+    act(
+        &m,
+        json!({"do": "add", "text": "my own words", "to": "work-1", "mode": "plain"}),
+    );
+    m.queue.queue_pass().unwrap();
+    let typed: Vec<String> = m.kept.typed().into_iter().map(|t| t.1).collect();
+    assert_eq!(typed, [changed, "and the\n docs", "my own words"]);
+    // (with the kept session the words went to)
+    assert_eq!(
+        said_rows(&w),
+        [(
+            "queue".to_string(),
+            "s-0000beef".to_string(),
+            changed.to_string()
+        )]
+    );
+}
+
+/// What Sturnus wrote down of what it sent into sessions: (kind, the kept session, head), oldest first.
+fn said_rows(w: &World) -> Vec<(String, String, String)> {
+    let book = sturnus_store::Book::new(Some(&w.dir.join("state/sessions.db"))).unwrap();
+    book.read(|c| {
+        let Ok(mut st) = c.prepare("SELECT kind, target, head FROM deck_said ORDER BY id") else {
+            return Ok(vec![]);
+        };
+        let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<(String, String, String)>>>()?)
+    })
+    .unwrap()
+}
+
+/// What a part queued of words Sturnus composed (the assistant's draft, sent while its session worked: `sessions`'
+/// say hands the queue the offer) is written down when the queue types it in, with the kept session it went to, and
+/// judged then (the person may have changed it on the queue): not when it is queued. One the person deleted from the
+/// queue leaves no row; one that went by mail (no turn of the person's) leaves none; the person's own words none.
+#[test]
+fn what_a_part_queued_is_written_down_when_it_is_typed_in() {
+    let w = world();
+    let m = made(
+        &w,
+        vec![
+            s("work-1", json!({"kept": "s-0000aaaa"})),
+            s("mail-1", json!({"loc": null, "kept": "s-0000bbbb"})),
+        ],
+    );
+    let draft = "zqq Yes, go on with the release, and tag it after the tests.";
+    let o = Offer::of(Kind::Draft, draft, now()).unwrap().to_json();
+    let add = |text: &str, to: &str| {
+        let (ok, said) = act(
+            &m,
+            json!({"do": "add", "text": text, "to": to, "mode": "plain", "offer": o}),
+        );
+        assert!(ok, "{said}");
+    };
+    add(draft, "work-1");
+    add(draft, "work-1");
+    add(&format!("{draft} And write the notes."), "work-1");
+    add("zqq No: stop, and wait for me.", "work-1");
+    add(draft, "mail-1");
+    let q = file(&w);
+    assert_eq!(q[0]["offer"], o);
+    assert!(said_rows(&w).is_empty(), "nothing written when queued");
+    // (the second deleted by the person: it never goes)
+    let (ok, _) = act(&m, json!({"do": "delete", "id": q[1]["id"]}));
+    assert!(ok);
+    // (the first changed by the person on the queue before it went: judged as it goes)
+    let (ok, _) = act(
+        &m,
+        json!({"do": "edit", "id": q[0]["id"], "text": format!("{draft}\n Then the docs.")}),
+    );
+    assert!(ok);
+    m.queue.queue_pass().unwrap();
+    let typed: Vec<String> = m.kept.typed().into_iter().map(|t| t.1).collect();
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    assert_eq!(mail(&w), [("mail-1".to_string(), draft.to_string())]);
+    let rows: Vec<(String, String)> = said_rows(&w).into_iter().map(|r| (r.0, r.1)).collect();
+    assert_eq!(
+        rows,
+        [
+            ("draft-changed".to_string(), "s-0000aaaa".to_string()),
+            ("draft-changed".to_string(), "s-0000aaaa".to_string()),
+        ]
+    );
+    // (one sent by the person from the queue, as it was: the draft)
+    add(draft, "work-1");
+    let id = file(&w).last().unwrap()["id"].clone();
+    let (ok, said) = act(&m, json!({"do": "send", "id": id}));
+    assert!(ok, "{said}");
+    assert_eq!(said_rows(&w).last().map(|r| r.0.as_str()), Some("draft"));
+}
+
 #[test]
 fn a_pass_that_fails_is_said_on_the_page_and_the_loop_goes_on() {
     let w = world();
@@ -559,8 +676,10 @@ fn the_plugin_takes_the_action_and_passes_over_the_queue_by_itself() {
             serde_json::from_slice(&a.body).unwrap()
         };
         let (web_, sessions_, kept_) = (web.clone(), sessions.clone(), kept.clone());
+        let record = Arc::new(sturnus_store::Book::new(Some(&w.dir.join("state/sessions.db"))).unwrap());
         let below = plugin_fn("below", Inject::default(), move |ctx, _| {
             ctx.provide(api::CONFIG, Arc::new(Config::load()))?;
+            ctx.provide(api::STORE, record.clone())?;
             ctx.provide(
                 api::MODELS,
                 Arc::new(Arc::new(Model::default()) as Arc<dyn api::Model>),
@@ -594,6 +713,15 @@ fn the_plugin_takes_the_action_and_passes_over_the_queue_by_itself() {
             ask(json!({"do": "add", "text": "remind me", "mode": "remind"})),
             json!({"ok": true, "msg": "排上了：等有会话空闲，到时提醒你"})
         );
+        // (what Sturnus composed of queued words is the parts' to say, never the page's)
+        let o = Offer::of(Kind::Draft, "zqweb mine", now()).unwrap().to_json();
+        assert_eq!(
+            ask(json!({"do": "add", "text": "zqweb mine", "mode": "remind", "offer": o}))["ok"],
+            true
+        );
+        let q = py::loads(&std::fs::read_to_string(w.dir.join("cache/queue.json")).unwrap()).unwrap();
+        assert_eq!(q[1]["text"], "zqweb mine");
+        assert!(q[1].get("offer").is_none(), "{q}");
         // (the loop's pass: the reminder is made ready, with nobody asked)
         // (the loop's first pass came as it was loaded, before the item: the next is eight seconds after)
         let mut ready = Value::Null;

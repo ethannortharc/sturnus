@@ -7,6 +7,8 @@
 //! mailbox, settings or conversations, starts an agent, or runs Zellij or tmux (the stand-in for `run()` starts
 //! nothing).
 
+mod p16;
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +17,7 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use serde_json::{Value, json};
 use sturnus_deck::api::{self, Obj, Sessions};
 use sturnus_deck::config::Config;
+use sturnus_deck::deck_said::{self, Kind, Offer};
 use sturnus_deck::sessions::world::{Here, came_up};
 use sturnus_deck::sessions::{Hub, With, lock_issues, talk::Talk, window};
 use sturnus_deck::web::Reply;
@@ -1847,4 +1850,78 @@ fn the_plugin_answers_the_page_and_goes_with_its_routes() {
             json!(true)
         );
     }));
+}
+
+/// Words Sturnus composed, said to a session through the sessions' `say` (a part's, saying what it composed; or the
+/// assistant's draft offered for the session, sent from the page): typed into its pane, they are written down with
+/// the kept session (`deck_said`); by mail, where the session is in no pane, nothing is: mail is no turn of the
+/// person's. What the page sends can never say Sturnus composed it.
+#[test]
+fn what_sturnus_composed_is_written_down_when_typed_in_and_not_when_mailed() {
+    let w = world();
+    let m = made(&w);
+    m.hub.collect().unwrap();
+    let rows = || -> Vec<(String, String)> {
+        let book = Book::new(Some(&w.dir.join("state/sessions.db"))).unwrap();
+        book.read(|c| {
+            let Ok(mut st) = c.prepare("SELECT kind, target FROM deck_said ORDER BY id") else {
+                return Ok(vec![]);
+            };
+            let rows = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+        })
+        .unwrap()
+    };
+    let now = sturnus_base::now();
+    let draft = "zqdraft Yes, go on with the release, and tag it.";
+    let brief = "Pick up task t-0a1b2c \"Release\". Next: tag it.";
+    let o = Offer::of(Kind::Task, brief, now).unwrap();
+    let part_say = |text: &str| {
+        let (ok, _) = m
+            .hub
+            .say(&obj(
+                json!({"id": "codex:T-1", "text": text, "deck_said": o.to_json()}),
+            ))
+            .unwrap();
+        assert!(ok);
+    };
+    deck_said::offer("session:codex:T-1", Kind::Draft, draft, now);
+    assert!(act(&m.hub, "say", json!({"id": "codex:T-1", "text": draft})).0);
+    part_say(brief);
+    assert_eq!(
+        sturnus_mail::take("codex-1", true, false, None)
+            .unwrap()
+            .len(),
+        2
+    );
+    assert!(rows().is_empty(), "mailed: {:?}", rows());
+    // (the same session, now in a pane, and kept)
+    let kept = Arc::new(p16::Kept::default());
+    m.hub.kept.set(Some(kept.clone() as Arc<dyn api::Kept>));
+    m.hub.everyone_update(
+        "codex:T-1",
+        obj(json!({"loc": {"mux": "tmux", "session": "tmux:work", "pane": "%3"}, "kept": "s-0000dddd"})),
+    );
+    assert!(act(&m.hub, "say", json!({"id": "codex:T-1", "text": draft})).0);
+    part_say(brief);
+    part_say(&format!("{brief} And the notes."));
+    // (the page's own words, whatever its request says of them)
+    assert!(
+        act(
+            &m.hub,
+            "say",
+            json!({"id": "codex:T-1", "text": brief, "deck_said": o.to_json()})
+        )
+        .0
+    );
+    assert_eq!(kept.typed().len(), 4);
+    let k = "s-0000dddd".to_string();
+    assert_eq!(
+        rows(),
+        [
+            ("draft".to_string(), k.clone()),
+            ("task".to_string(), k.clone()),
+            ("task".to_string(), k)
+        ]
+    );
 }

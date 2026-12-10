@@ -519,7 +519,7 @@ fn a_tick_applies_what_sandboxes_left_brings_the_reports_in_once_and_says_a_fail
     std::fs::create_dir_all(&ops).unwrap();
     std::fs::write(
         ops.join("1-a.json"),
-        json!({"do": "add", "who": "work-1", "id": "t-sand01", "scope": "p-x", "title": "From a sandbox"}).to_string(),
+        json!({"do": "add", "who": "work-1", "id": "t-5a0d01", "scope": "p-x", "title": "From a sandbox"}).to_string(),
     )
     .unwrap();
     let rows = m.tasks.tasks_tick(std::slice::from_ref(&s1));
@@ -1242,12 +1242,23 @@ fn rust_side(w: &World, plan: &[Value]) -> Vec<Value> {
                 "act" => {
                     let done = tasks.act_task(st["b"].as_object().unwrap()).unwrap();
                     let a = p16::answer(&done);
+                    // (a brief given is said to the sessions' `say` as Sturnus's, which the Python never said: checked
+                    // here, and left out of what is compared)
                     let said: Vec<Value> = sessions
                         .said
                         .lock()
                         .unwrap()
                         .drain(..)
-                        .map(Value::Object)
+                        .map(|mut b| {
+                            if let Some(o) = b.shift_remove(sturnus_deck::sessions::SAID_KEY) {
+                                let o = sturnus_deck::deck_said::Offer::of_json(&o).unwrap();
+                                assert_eq!(
+                                    o.judge(b["text"].as_str().unwrap()),
+                                    Some(sturnus_deck::deck_said::Kind::Task)
+                                );
+                            }
+                            Value::Object(b)
+                        })
                         .collect();
                     let anew = std::mem::take(&mut *m.matters.anew.lock().unwrap()) > 0;
                     let msg = a.get("msg").cloned().unwrap_or(Value::Null);
@@ -1341,7 +1352,7 @@ fn fixture(w: &World) {
     std::fs::create_dir_all(&ops).unwrap();
     std::fs::write(
         ops.join("1-a.json"),
-        json!({"do": "add", "who": "work-1", "id": "t-sand01", "scope": "p-sandbox", "title": "From a sandbox", "at": 1000.5}).to_string(),
+        json!({"do": "add", "who": "work-1", "id": "t-5a0d01", "scope": "p-sandbox", "title": "From a sandbox", "at": 1000.5}).to_string(),
     )
     .unwrap();
 }

@@ -36,6 +36,8 @@ pub use views::{lock_issues, window};
 
 /// (who the person is on amail when writing from this page)
 pub const ME_NAME: &str = "user";
+/// The key of a part's `say` that says what Sturnus composed of the words (`deck_said::Offer::to_json`).
+pub const SAID_KEY: &str = "deck_said";
 
 /// `ORDER_RANK`: how pressing a state is.
 pub fn order_rank(state: &str) -> i64 {
@@ -295,8 +297,11 @@ impl api::Sessions for Hub {
         events.truncate(50);
     }
 
+    /// (the parts' words: B's `deck_said`, when given, says what Sturnus composed of them, `deck_said::Offer`. The
+    /// page's own action `say` never takes it from what the page sends)
     fn say(&self, b: &Obj) -> anyhow::Result<api::Done> {
-        self.act_say(b)
+        let given = b.get(SAID_KEY).and_then(crate::deck_said::Offer::of_json);
+        self.act_say_as(b, given)
     }
 
     fn everyone(&self) -> Arc<Vec<Obj>> {

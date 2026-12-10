@@ -18,6 +18,7 @@ use sturnus_teams::guess_check;
 use super::{Desk, data, dict, obj, r_obj, said, stripped, with};
 use crate::api::{Ask, Done, Obj};
 use crate::config::model_for;
+use crate::deck_said::{Kind, Offer, normalized};
 use crate::web::Reply;
 
 /// `f'{type(e).__name__}: {e}'[:n]`
@@ -824,8 +825,16 @@ impl Desk {
                 ),
             ));
         };
+        // (the bot's draft: words of the bot's, not the person's, though the session takes them as theirs. Sent as the
+        // bot wrote it, it is the bot's; changed by the person but still beginning as it began (a short one: still
+        // holding all of it), the bot's changed by them; rewritten, or no other than the person's own words, theirs.
+        // Written down where it goes in)
+        let drafted = py::text(py::get(nx, "prompt"));
+        let composed = Offer::of(Kind::Bot, &drafted, sturnus_base::now())
+            .filter(|_| normalized(&drafted) != normalized(&py::text(py::get(row, "text"))));
+        let sent_at = sturnus_base::now();
         let went = match go {
-            Go::Say => self.matter_say(&mid, &json!(prompt), false),
+            Go::Say => self.matter_say_as(&mid, &json!(prompt), false, composed.as_ref()),
             Go::Begin => self.kept.new_session(&dict(&[
                 ("kind", py::or(&self.cfg.get("new_kind"), "claude")),
                 ("cwd", json!(place)),
@@ -854,6 +863,12 @@ impl Desk {
         let kept = py::or(py::at(&r, "kept"), "");
         let session = py::or(py::at(&r, "session"), "");
         *after = json!({"state": "done", "do": if how_ == "start" { "start" } else { "say" }, "matter": mid, "prompt": prompt, "kept": kept, "session": session, "how": how_, "at": self.now()});
+        if matches!(go, Go::Begin)
+            && let (Some(o), Some(kid)) = (&composed, kept.as_str())
+        {
+            // (a session begun with it: its first words. Said to a matter's session, `matter_say_as` wrote them down)
+            crate::deck_said::record_offered(&self.book, o, kid, &prompt, sent_at);
+        }
         let mut more = || -> anyhow::Result<()> {
             if !py::truthy(&after["session"]) {
                 let title = if py::truthy(py::at(&r, "kept")) {

@@ -616,6 +616,55 @@ pub fn clip(s: &str, n: usize) -> String {
 mod tests {
     use super::*;
 
+    /// A made-up Slack webhook's address, written in parts: GitHub's push protection reads a whole one in a file as a
+    /// real secret and refuses the push (it did, at 0.47.0's release). The other made-up secrets below of the shapes
+    /// it scans (Slack's tokens, an AWS key with its secret, private key blocks) are written so too: none stands
+    /// whole on any line of this file.
+    macro_rules! slack_hook {
+        () => {
+            concat!(
+                "https://hooks.slack.com/services/",
+                "T0ABCDEF1/B0ABCDEF2/",
+                "AbCdEfGhIjKlMnOpQrStUvWx"
+            )
+        };
+    }
+
+    /// The made-up webhook written in parts is a webhook's address all the same, is hidden as one, and stands whole
+    /// on no line of this file; nor do the other made-up secrets of the shapes GitHub scans.
+    #[test]
+    fn a_made_up_secret_written_in_parts_is_still_one() {
+        let hook = slack_hook!();
+        let shape = Regex::new(
+            r"\Ahttps://hooks\.slack\.com/services/T[A-Z0-9]{8}/B[A-Z0-9]{8}/[A-Za-z0-9]{24}\z",
+        )
+        .unwrap();
+        assert!(shape.is_match(hook), "{hook}");
+        assert_eq!(
+            hide_secrets(&format!("post to {hook} now")),
+            format!("post to https://hooks.slack.com/services/{HIDDEN} now")
+        );
+        let source = include_str!("text.rs");
+        for whole in [
+            hook,
+            concat!("xoxb-", "1234567890-0987654321-AbCdEfGhIjKl"),
+            concat!("xapp-", "1-A0123456789-0123456789012-abcdefabcdef"),
+            concat!("AKIA", "IOSFODNN7EXAMPLE"),
+            concat!("wJalrXUtnFEMI/", "K7MDENG/bPxRfiCYEXAMPLEKEY"),
+            concat!("BEGIN OPENSSH ", "PRIVATE KEY"),
+            concat!("BEGIN RSA ", "PRIVATE KEY"),
+            concat!("BEGIN PGP ", "PRIVATE KEY"),
+            concat!("BEGIN A ", "PRIVATE KEY"),
+            concat!("END OPENSSH ", "PRIVATE KEY"),
+            concat!("END PGP ", "PRIVATE KEY"),
+        ] {
+            assert!(
+                !source.lines().any(|l| l.contains(whole)),
+                "{whole} stands whole on a line of this file"
+            );
+        }
+    }
+
     #[test]
     fn text_is_cut_by_characters() {
         assert_eq!(py_len("一壶 a"), 4);
@@ -695,14 +744,17 @@ mod tests {
                 h.to_string(),
             ),
             (
-                "slack xoxb-1234567890-0987654321-AbCdEfGhIjKl ok",
+                concat!("slack xoxb-", "1234567890-0987654321-AbCdEfGhIjKl ok"),
                 format!("slack {h} ok"),
             ),
             (
-                "xapp-1-A0123456789-0123456789012-abcdefabcdef",
+                concat!("xapp-", "1-A0123456789-0123456789012-abcdefabcdef"),
                 h.to_string(),
             ),
-            ("aws AKIAIOSFODNN7EXAMPLE then", format!("aws {h} then")),
+            (
+                concat!("aws AKIA", "IOSFODNN7EXAMPLE then"),
+                format!("aws {h} then"),
+            ),
             ("AIzaSyA-1234567890abcdefghijklmnopqrstu", h.to_string()),
             ("glpat-AbCdEfGhIjKlMnOpQrSt", h.to_string()),
             (
@@ -713,19 +765,30 @@ mod tests {
             ("STRIPE_KEY=rk_prod_abcdef", format!("STRIPE_KEY={h}")),
             ("whsec_0123456789abcdefABCDEF0123", h.to_string()),
             (
-                "a\n-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nAAAA\n-----END OPENSSH PRIVATE KEY-----\nz",
+                concat!(
+                    "a\n-----BEGIN OPENSSH ",
+                    "PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\nAAAA\n-----END OPENSSH ",
+                    "PRIVATE KEY-----\nz"
+                ),
                 format!("a\n{h}\nz"),
             ),
             (
-                "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n(cut off)",
+                concat!(
+                    "-----BEGIN RSA ",
+                    "PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n(cut off)"
+                ),
                 h.to_string(),
             ),
             (
-                "a\n-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF0123\n-----END PGP PRIVATE KEY BLOCK-----\nz",
+                concat!(
+                    "a\n-----BEGIN PGP ",
+                    "PRIVATE KEY BLOCK-----\nlQOYBF0123\n-----END PGP ",
+                    "PRIVATE KEY BLOCK-----\nz"
+                ),
                 format!("a\n{h}\nz"),
             ),
             (
-                "post to https://hooks.slack.com/services/T0ABCDEF1/B0ABCDEF2/AbCdEfGhIjKlMnOpQrStUvWx now",
+                concat!("post to ", slack_hook!(), " now"),
                 format!("post to https://hooks.slack.com/services/{h} now"),
             ),
             (
@@ -752,7 +815,10 @@ mod tests {
                 format!("export GITHUB_TOKEN={h}"),
             ),
             (
-                "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                concat!(
+                    "aws_secret_access_key = wJalrXUtnFEMI/",
+                    "K7MDENG/bPxRfiCYEXAMPLEKEY"
+                ),
                 format!("aws_secret_access_key = {h}"),
             ),
             ("client_secret := Zq9x", format!("client_secret := {h}")),
@@ -860,7 +926,7 @@ mod tests {
             // (runs: a key of base64 with both cases and digits; an AWS secret key standing alone)
             ("Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MGFiY2RlZmdo==", h.to_string()),
             (
-                "aws s3 ls # wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+                concat!("aws s3 ls # wJalrXUtnFEMI/", "K7MDENG/bPxRfiCYEXAMPLEKEY"),
                 format!("aws s3 ls # {h}"),
             ),
         ] {
@@ -946,7 +1012,7 @@ mod tests {
             "a1",
             "Bearer ",
             "x://u:",
-            "-----BEGIN A PRIVATE KEY----- ",
+            concat!("-----BEGIN A ", "PRIVATE KEY----- "),
             "mysql -u x ",
             "curl -u a",
             "password: x\n",

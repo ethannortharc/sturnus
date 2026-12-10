@@ -96,6 +96,13 @@ static IMAGE_TAG: LazyLock<Regex> =
 /// (Claude Code puts what the person pasted between two of these: the words are theirs, the marks not)
 static PASTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"</?pasted_content\b[^>]*>\n?").unwrap());
+/// The person's words as the record keeps them (`line_items`, of Claude Code's lines): the marks around what was
+/// pasted taken out, white space trimmed at both ends, the first 4,000 characters. What Sturnus sends into a session
+/// is written down as this makes it (`sturnus_deck::deck_said`), so that the record's copy is found by it.
+pub fn kept_words(t: &str) -> String {
+    head(strip(&PASTED.replace_all(t, "")), 4000).to_owned()
+}
+
 /// (Claude Code's line where the person stopped a step)
 static CUT_SHORT: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
@@ -219,10 +226,9 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
                 && (!strip(&t).is_empty() || !mine.is_empty())
                 && !HARNESS_MID.is_match(&t)
             {
-                let text = PASTED.replace_all(&t, "");
                 out.push(item(
                     "user".into(),
-                    head(strip(&text), 4000),
+                    &kept_words(&t),
                     or_ref(at, py::at(a, "timestamp")),
                     mine,
                 ));
@@ -271,8 +277,8 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
                 vec![item("tool".into(), "", at, shown)]
             };
         }
-        let (mut t, tools) = text_of(c);
-        if user && CUT_SHORT.is_match(&t) {
+        let (said, tools) = text_of(c);
+        if user && CUT_SHORT.is_match(&said) {
             return vec![item(
                 "tool".into(),
                 tx("你在这里打断了它", "You stopped it here"),
@@ -280,9 +286,11 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
                 vec![],
             )];
         }
-        if user {
-            t = PASTED.replace_all(&t, "").into_owned();
-        }
+        let t = if user {
+            PASTED.replace_all(&said, "")
+        } else {
+            std::borrow::Cow::Borrowed(said.as_str())
+        };
         if user && HARNESS.is_match(&t) {
             // (the harness speaking, not the person: one line)
             if let Some(note) = SUMMARY.captures(&t) {
@@ -293,7 +301,13 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
         // (the person's own, sent with their words)
         let mine = if user { pics_of(c, false) } else { vec![] };
         if !strip(&t).is_empty() || !mine.is_empty() {
-            out.push(item(role.clone(), head(strip(&t), 4000), at, mine));
+            // (the person's words as `kept_words` makes them: one way, for the record and for what Sturnus wrote down)
+            let words = if user {
+                kept_words(&said)
+            } else {
+                head(strip(&t), 4000).to_owned()
+            };
+            out.push(item(role.clone(), &words, at, mine));
         }
         for tool in tools {
             out.push(item("tool".into(), &tool, at, vec![]));

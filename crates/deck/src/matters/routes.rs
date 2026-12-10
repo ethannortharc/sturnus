@@ -34,6 +34,11 @@ pub const PATHS: [&str; 10] = [
     "/api/web",
 ];
 
+/// Every workflow of every layer, for the page of them (new: no branch of the Python's): its path, exactly, and its
+/// place in the chain of GETs (`api::GET`).
+pub const FLOWS: &str = "/api/flows";
+pub const FLOWS_ORDER: u32 = 240;
+
 /// `urlparse(path).path`: without the fragment, the query, and the parameters of its last segment (`;…`).
 fn url_path(raw: &str) -> String {
     match py::urlparse_with(raw, "") {
@@ -242,6 +247,23 @@ impl Desk {
         })
     }
 
+    /// `GET /api/flows`: every workflow of every layer (`flows_all`); 503 when the record of matters cannot be read.
+    pub fn flows_answer(&self, a: &Asked) -> Answer {
+        match self.flows_all() {
+            Ok(v) => Answer::json(a.req, &v, 200),
+            Err(e) if sqlite_error(&e) => Answer::json(
+                a.req,
+                &json!({"error": py_slice(&described(&e), 0, 200)}),
+                503,
+            ),
+            Err(e) => Answer::json(
+                a.req,
+                &json!({"ok": false, "msg": crate::util::repr_of(&e)}),
+                500,
+            ),
+        }
+    }
+
     /// The matters' route: the view asked for, 404 for none, 503 when the record cannot be read.
     pub fn answer(&self, a: &Asked) -> Answer {
         let req = a.req;
@@ -332,6 +354,15 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 let d = desk.clone();
                 part::route(ctx, &web, 100, "GET", path, Arc::new(move |a| d.answer(a)))?;
             }
+            let d = desk.clone();
+            part::route_exact(
+                ctx,
+                &web,
+                FLOWS_ORDER,
+                "GET",
+                FLOWS,
+                Arc::new(move |a| d.flows_answer(a)),
+            )?;
             let d = desk.clone();
             let act = move |a: &Asked| {
                 let b: Obj = a.body.as_object().cloned().unwrap_or_default();

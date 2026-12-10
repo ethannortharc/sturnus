@@ -13,7 +13,7 @@
 //! (`Matters::material`). What looks like a secret in it is hidden (`sturnus_base::text::hide_secrets`), and a turn
 //! is a hit only when the words are in what is shown of it: a search cannot tell a secret by its letters. What amail
 //! handed a session in the person's place (mail through a Codex thread's queue) is said to be amail's
-//! (`sources::by_user`).
+//! (`sources::by_user`), and what Sturnus itself sent there is said by its kind (`sources::said_by`).
 //!
 //! The order (`rank`): what is knowledge before the raw talk; the asker's own matter first, unless `--all`; a learned
 //! note that is the person's word (written, rewritten or put back by them) before others; more of the words in the
@@ -34,7 +34,7 @@ use sturnus_matters::Rows;
 use sturnus_store::{Arg, dicts, one};
 
 use super::index::{Item, hidden, one_line};
-use super::sources::{by_session, by_user};
+use super::sources::{by_session, said_by};
 use super::{
     DAYS_MOST, FRAME, INDEX_ROWS, KINDS, Kind, Know, LIMIT, LIMIT_MOST, LINE_MOST, PRINTED_MOST,
     TALK_DAYS, TALK_LOOKED, TALK_ROWS, TALK_TEXT_MOST, WORD_MOST, WORDS_MOST, said,
@@ -501,9 +501,11 @@ impl Know {
                     rusqlite::params![kid, ws, wn],
                 )?
                 .map_or(String::new(), |m| py::text(&m["matter"]));
-                // (the person's words; or what amail handed the session in their place, as a Codex thread takes mail)
+                // (the person's words; or what Sturnus itself sent there, by its kind (looked for in the words as the
+                // record keeps them, before anything is hidden); or what amail handed the session in their place, as
+                // a Codex thread takes mail)
                 let by = if who == "user" {
-                    by_user(t)
+                    said_by(c, &kid, &py::text(&hit["text"]), t, at)
                 } else {
                     if !names.contains_key(&kid) {
                         let k = one(c, "SELECT name, title FROM kept WHERE id = ?", [&kid])?;

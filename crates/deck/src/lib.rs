@@ -10,6 +10,7 @@ pub mod bot;
 pub mod builtins;
 pub mod check;
 pub mod config;
+pub mod deck_said;
 pub mod fetch;
 pub mod files;
 pub mod kept;

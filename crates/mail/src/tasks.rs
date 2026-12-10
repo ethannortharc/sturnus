@@ -770,14 +770,39 @@ pub fn task_do(op: Value) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// Whether ID is a task's id as `amail task add` makes it: `t-` and 1 to 32 hex digits. A task-ops file that names
+/// another is refused (`task_clean`): a session chose it, and the deck says a task's brief by the shape of its id
+/// for words from before it wrote briefs down (`sturnus_deck::deck_said`).
+pub fn task_id_made(id: &str) -> bool {
+    id.strip_prefix("t-").is_some_and(|h| {
+        (1..=32).contains(&h.len()) && h.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f'))
+    })
+}
+
 /// What a file in HOME may ask, in the shape it takes: only what a session may do, so never the person's word, and
-/// only for itself. Anyone with a shell here can write there, and it is read on every pass of the service.
+/// only for itself, of a task named by an id of the shape amail makes (`task_id_made`). Anyone with a shell here can
+/// write there, and it is read on every pass of the service.
 pub fn task_clean(op: Option<&Value>) -> Option<Obj> {
-    let op = op?.as_object()?;
-    if !matches!(op.s("do"), Some("add" | "set" | "unlink"))
-        || op.s("who").is_none_or(|w| w == "person")
+    task_checked(op).ok()
+}
+
+/// `task_clean`, with why a file is refused: said in HOME/hook-errors.log when it is dropped (`task_flush`).
+fn task_checked(op: Option<&Value>) -> Result<Obj, &'static str> {
+    let op = op
+        .and_then(Value::as_object)
+        .ok_or("not an object of JSON")?;
+    if !matches!(op.s("do"), Some("add" | "set" | "unlink")) {
+        return Err("only add, set and unlink may be asked so");
+    }
+    if op.s("who").is_none_or(|w| w == "person") {
+        return Err("a session may not ask in the person's name, nor in none");
+    }
+    if op
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !task_id_made(id))
     {
-        return None;
+        return Err("a task's id is t- and 1 to 32 hex digits, as amail makes it");
     }
     let mut out = Obj::new();
     for k in [
@@ -821,17 +846,22 @@ pub fn task_clean(op: Option<&Value>) -> Option<Obj> {
             .and_then(Value::as_str)
             != op.s("who")
     {
-        return None;
+        return Err("a session unlinks only itself");
     }
     for k in ["decisions", "results"] {
         if let Some(Value::Array(a)) = op.get(k) {
             out.insert(k.into(), json!(a));
         }
     }
-    out.contains_key("id").then_some(out)
+    if out.contains_key("id") {
+        Ok(out)
+    } else {
+        Err("it names no task")
+    }
 }
 
-/// Apply the changes sandboxes left; a file that makes no sense is dropped, one the store is too busy for waits.
+/// Apply the changes sandboxes left; a file that makes no sense, or asks what a session may not (`task_clean`), is
+/// dropped with a line in HOME/hook-errors.log; one the store is too busy for waits.
 pub fn task_flush() -> anyhow::Result<usize> {
     let d = crate::dir(&["task-ops"])?;
     let mut names: Vec<String> = listdir(&d)?
@@ -845,14 +875,18 @@ pub fn task_flush() -> anyhow::Result<usize> {
     let c = tasks_db()?;
     for f in &names {
         let p = d.join(f);
-        if let Some(op) = task_clean(get(&p).as_ref()) {
-            match step(&c, |c| task_apply(c, &op)) {
+        match task_checked(get(&p).as_ref()) {
+            Ok(op) => match step(&c, |c| task_apply(c, &op)) {
                 Err(e) if is_operational(&e) => return Ok(names.len()),
                 Err(x) => {
                     // (whatever is wrong with this one, it does not hold up the others, or the service)
                     log_error(&format!("task-ops {f}"), &x)?;
                 }
                 Ok(_) => {}
+            },
+            // (refused: dropped, and said where a change that failed is said; the line stops nothing)
+            Err(why) => {
+                let _ = log_error(&format!("task-ops {f}"), &format!("refused: {why}"));
             }
         }
         let _ = std::fs::remove_file(&p);
@@ -1393,5 +1427,52 @@ mod tests {
         ))
         .unwrap();
         assert!(late["at"].as_f64().unwrap() <= now());
+    }
+
+    /// A task-ops file names its task by an id of the shape amail makes, or is refused: a session that chose an id of
+    /// its own (`fix-1`) could have its task's brief read, by its first words, as the person's.
+    #[test]
+    fn a_sandbox_s_file_names_a_task_as_amail_makes_its_id() {
+        for id in [
+            "t-1",
+            "t-3fa9c1",
+            &format!("t-{}", "f".repeat(32)),
+            &format!("t-{}", uid(6)),
+        ] {
+            assert!(task_id_made(id), "{id}");
+            assert!(
+                task_clean(Some(
+                    &json!({"do": "add", "who": "s", "id": id, "title": "x"})
+                ))
+                .is_some(),
+                "{id}"
+            );
+        }
+        for id in [
+            "fix-1",
+            "t-",
+            "t-3FA9C1",
+            "t-ab_cd",
+            "t-abc-def",
+            "T-abc123",
+            "t-xyz",
+            " t-abc",
+            &format!("t-{}", "f".repeat(33)),
+        ] {
+            assert!(!task_id_made(id), "{id}");
+            for op in ["add", "set", "unlink"] {
+                assert!(
+                    task_clean(Some(&json!({"do": op, "who": "s", "id": id, "title": "x", "session": {"name": "s"}})))
+                        .is_none(),
+                    "{op} {id}"
+                );
+            }
+        }
+        assert_eq!(
+            task_checked(Some(
+                &json!({"do": "add", "who": "s", "id": "fix-1", "title": "x"})
+            )),
+            Err("a task's id is t- and 1 to 32 hex digits, as amail makes it")
+        );
     }
 }

@@ -281,6 +281,8 @@ impl Know {
     ) -> anyhow::Result<Know> {
         index::make_tables(&book)?;
         learn::make_table(&book)?;
+        // (what Sturnus itself sends into sessions, which the conversation keeps as the person's words)
+        crate::deck_said::make_table(&book)?;
         Ok(Know {
             book,
             matters,

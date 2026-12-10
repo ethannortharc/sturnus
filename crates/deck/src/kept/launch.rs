@@ -206,6 +206,18 @@ pub struct Launched {
     pub kept: String,
 }
 
+/// Whether PROMPT, the first words of a session started for a task, is the task's brief: it is, or begins with, BRIEF,
+/// the brief Sturnus made of the task (white space aside), whatever the task's id looks like; or it begins as a brief
+/// does (`deck_said::begins_as_task_brief`: one the page brought back, the person's changes and all, or one made of
+/// the task before a session changed it).
+fn is_brief(prompt: &str, brief: &str) -> bool {
+    let (p, b) = (
+        crate::deck_said::normalized(prompt),
+        crate::deck_said::normalized(brief),
+    );
+    (!b.is_empty() && p.starts_with(&b)) || crate::deck_said::begins_as_task_brief(prompt)
+}
+
 /// A terminal for a session that lasts, its agent in it: on with its latest conversation when it has one, from the
 /// start when it has none, or when another agent (KIND) takes it on: that one starts anew, with what it is told. The
 /// caller has seen that nothing runs for it now. Ok: what was opened; Err: why not, in words.
@@ -681,6 +693,9 @@ impl Keep {
         if title.is_empty() {
             title = sturnus_store::line(prompt.split('\n').next().unwrap_or(""), 60);
         }
+        // (the brief Sturnus makes of the task the session is started for: its first words, unless the person wrote
+        // otherwise)
+        let mut brief = String::new();
         if has(&b, "task") {
             // (to work on a task: it says what to do unless the person wrote otherwise)
             let task = sturnus_mail::task_get(&py::py_str(at(&b, "task")))?;
@@ -688,8 +703,9 @@ impl Keep {
             if title.is_empty() {
                 title = sturnus_store::line(&py::text(at(&task, "title")), 60);
             }
+            brief = self.tasks.task_brief(&task);
             if prompt.is_empty() {
-                prompt = self.tasks.task_brief(&task);
+                prompt = brief.clone();
             }
         }
         if !prompt.is_empty() && !shell {
@@ -781,6 +797,7 @@ impl Keep {
             format!("{what}·{}", if base.is_empty() { "~" } else { &base })
         };
         // (the first process seen with this mark is the session's; what that one starts is not)
+        let sent_at = now();
         let opened = kid
             .as_ref()
             .map_or(Ok(()), |kid| self.book.start(&marker, kid, None))
@@ -807,6 +824,17 @@ impl Keep {
                 worktree_gone(place, branch, true);
             }
             return msg(false, made);
+        }
+        if has(&b, "task") && !shell && is_brief(&prompt, &brief) {
+            // (a task's brief, as the deck wrote it or the page brought it back, the person's changes and all: what
+            // sessions wrote with `amail task update` is in it, and the new session takes it as the person's words)
+            crate::deck_said::record(
+                &self.book,
+                crate::deck_said::Kind::Task,
+                kid.as_deref().unwrap_or(""),
+                &prompt,
+                sent_at,
+            );
         }
         b.insert("kept".into(), kid.map_or(Value::Null, Value::String));
         let group = if way.mux() == "tmux" {

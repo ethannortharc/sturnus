@@ -496,9 +496,14 @@ impl Side {
                 self.names.insert(text("name"), v);
             }
             "calls" => {
+                // (what this says Sturnus composed of the words, for the sessions' `say` to write down where they go
+                // in, the Python never said: it is the tests' of `know` to look at)
                 let said: Vec<Value> = lock(&self.sessions.said)
                     .drain(..)
-                    .map(Value::Object)
+                    .map(|mut b| {
+                        b.shift_remove(sturnus_deck::sessions::SAID_KEY);
+                        Value::Object(b)
+                    })
                     .collect();
                 let launched: Vec<Value> = lock(&self.kept.launched)
                     .drain(..)

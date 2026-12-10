@@ -8,6 +8,7 @@
 //! are started, told, asked how they stand and stopped through the functions given to `Teams::open`.
 
 pub mod flows;
+pub mod inrepo;
 pub mod py;
 pub mod teams;
 

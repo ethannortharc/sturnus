@@ -518,6 +518,11 @@ impl Deck {
     /// A deck with settings CFG on a new record in a folder of its own: the record of matters on roots of that folder
     /// (`S.MT.Matters(self.book, roots=S.MT.Roots(self.dir))`), the teams' jobs in `jobs` there.
     pub fn new(tag: &str, cfg: Value) -> Deck {
+        Deck::new_own(tag, cfg, "")
+    }
+
+    /// `new`, with the person's own workflows and skills in the folder OWN of the test's own ('' for none).
+    pub fn new_own(tag: &str, cfg: Value, own: &str) -> Deck {
         let (tmp, dir) = super::root(tag);
         let at = |p: &str| dir.join(p).to_string_lossy().into_owned();
         std::fs::create_dir_all(dir.join("conf")).unwrap();
@@ -547,7 +552,11 @@ impl Deck {
             matters: Some(m.clone()),
             remembered: Remembered::new(Some(&at("none")), Some(&at("none"))),
             teams_home: at("jobs"),
-            teams_own: String::new(),
+            teams_own: if own.is_empty() {
+                String::new()
+            } else {
+                at(own)
+            },
             teams_here: super::here("").to_string_lossy().into_owned(),
             world: wide.world(),
         })

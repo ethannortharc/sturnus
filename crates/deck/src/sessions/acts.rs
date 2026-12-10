@@ -49,6 +49,18 @@ impl Hub {
 
     /// (words for a session, as the person's: how they get there follows how it stands)
     pub(crate) fn act_say(&self, b: &Obj) -> anyhow::Result<Done> {
+        self.act_say_as(b, None)
+    }
+
+    /// `act_say`, of words GIVEN says Sturnus composed (a task's brief, a team's instruction, the bot's draft: the
+    /// parts' `say`), else of words that may be the assistant's draft offered for the session (`deck_said::offer`).
+    /// What Sturnus composed of them is written down (`deck_said`) when they are typed in; queued, the queue writes it
+    /// down when it types them in; mailed, never: mail is no turn of the person's.
+    pub(crate) fn act_say_as(
+        &self,
+        b: &Obj,
+        given: Option<crate::deck_said::Offer>,
+    ) -> anyhow::Result<Done> {
         let text = stripped(b, "text");
         let Some(s) = self.about(b).filter(|_| !text.is_empty()) else {
             return msg(false, tx("先写要说的话", "Write what to say first"));
@@ -74,6 +86,23 @@ impl Hub {
                 ),
             );
         }
+        // (what Sturnus composed of these words: as the part that sends them says, else the assistant's draft of a
+        // reply held for the session, sent as it was drafted or changed but still holding it, and marked sent then.
+        // Rewritten, they are the person's)
+        let sent_at = now();
+        let composed = || {
+            given
+                .clone()
+                .filter(|o| o.judge(&text).is_some())
+                .or_else(|| {
+                    crate::deck_said::offered_as(
+                        &format!("session:{}", py::py_str(at(&s, "id"))),
+                        &text,
+                        sent_at,
+                    )
+                    .map(|x| x.1)
+                })
+        };
         if how == "type" || how == "queue" {
             // (a part not loaded has nothing to say: the words were not taken)
             let (ok, r) = if how == "type" {
@@ -81,9 +110,22 @@ impl Hub {
                     .kept
                     .get()
                     .map_or((false, String::new()), |k| k.type_in(Some(&s), &text, true));
+                if ok && let Some(o) = composed() {
+                    crate::deck_said::record_offered(
+                        &self.book,
+                        &o,
+                        &crate::deck_said::kept_of(&s),
+                        &text,
+                        sent_at,
+                    );
+                }
                 (ok, Reply::Msg(said))
             } else {
-                let add = obj(json!({"do": "add", "text": text, "to": name, "mode": "plain"}));
+                // (written down when the queue types them in: one the person deletes from the queue is never sent)
+                let mut add = obj(json!({"do": "add", "text": text, "to": name, "mode": "plain"}));
+                if let Some(o) = composed() {
+                    add.insert(crate::queue::OFFER_KEY.into(), o.to_json());
+                }
                 match self.queue.get() {
                     Some(q) => q.queue_act(&add)?,
                     None => (false, Reply::Msg(String::new())),
@@ -99,6 +141,7 @@ impl Hub {
             data.insert("how".into(), how.into());
             return Ok((true, Reply::Data(data)));
         }
+        // (mail: no turn of the person's, nothing written down)
         if sturnus_mail::send(ME_NAME, &name, &text, Some("question"), false)?.is_empty() {
             return msg(false, tx("发不出去", "Could not send"));
         }

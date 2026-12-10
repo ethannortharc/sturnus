@@ -130,7 +130,25 @@ impl Desk {
     /// with none at all, a new one begins in the matter's folder. One sending at a time, and by where every word said
     /// up to this moment went: words typed into a session cannot be taken back.
     pub fn matter_say(&self, mid: &str, text: &Value, exact: bool) -> anyhow::Result<Done> {
+        self.matter_say_as(mid, text, exact, None)
+    }
+
+    /// `matter_say`, of words COMPOSED says Sturnus composed (the bot's draft, `deck_said::Offer`): written down as
+    /// such where they go in, as a running session's typed words (its `say`) or a session's first words.
+    pub fn matter_say_as(
+        &self,
+        mid: &str,
+        text: &Value,
+        exact: bool,
+        composed: Option<&crate::deck_said::Offer>,
+    ) -> anyhow::Result<Done> {
         let text = stripped(text)?;
+        // (a session's first words, gone in: written down by what Sturnus composed of them)
+        let first_words = |kid: &Value, at_: f64| {
+            if let (Some(o), Some(kid)) = (composed, kid.as_str()) {
+                crate::deck_said::record_offered(&self.book, o, kid, &text, at_);
+            }
+        };
         if text.is_empty() {
             return Ok(said(false, tx("先写要说的话", "Write what to say first")));
         }
@@ -175,6 +193,9 @@ impl Desk {
             let mut b = Obj::new();
             b.insert("id".into(), live_of(run));
             b.insert("text".into(), json!(text));
+            if let Some(o) = composed {
+                b.insert(crate::sessions::SAID_KEY.into(), o.to_json());
+            }
             let (ok, r) = self.sessions.say(&b)?;
             return Ok(if ok {
                 (
@@ -221,7 +242,11 @@ impl Desk {
             .find(|x| py::at(x, "st") == "stopped" && there(py::at(x, "kept")));
         if let Some(last) = last {
             let kid = py::py_str(py::at(last, "kept"));
+            let sent_at = sturnus_base::now();
             let (ok, r) = self.kept.launch(&kid, &text, "", "", false)?;
+            if ok {
+                first_words(py::at(last, "kept"), sent_at);
+            }
             return Ok(if ok {
                 (
                     true,
@@ -245,7 +270,11 @@ impl Desk {
                 ("cwd", folder.clone()),
                 ("prompt", json!(text)),
             ]);
+            let sent_at = sturnus_base::now();
             let (ok, r) = self.kept.new_session(&b)?;
+            if ok {
+                first_words(py::at(&r_obj(&r), "kept"), sent_at);
+            }
             return Ok(if ok {
                 (
                     true,
