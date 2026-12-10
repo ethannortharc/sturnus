@@ -28,6 +28,15 @@ pub fn git_common(p: &str) -> Option<String> {
     }
 }
 
+/// The git common dir of the repository P is in, as the files say it, and None wherever git itself would be asked
+/// (`git_common` asks it): for a caller that must start no process.
+pub fn git_common_read(p: &str) -> Option<String> {
+    match discover(Path::new(p)) {
+        Found::Common(c) => Some(py::realpath(&c.to_string_lossy())),
+        Found::Nothing | Found::AskGit => None,
+    }
+}
+
 /// What git itself says (the Python's way).
 pub fn git_common_by_git(p: &str) -> Option<String> {
     let mut cmd = std::process::Command::new("git");

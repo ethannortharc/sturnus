@@ -125,11 +125,16 @@ pub const FILES: &str = "files";
 /// The built-in plugins (`builtins`): what comes with the program and stands beside the parts, each a crate of its
 /// own, loaded and unloaded on the person's switch. A part of no Python.
 pub const BUILTINS: &str = "builtins";
+/// What was done, for the agents at work (`know`): one index over what the other parts keep of the agents' work, kept
+/// by its own loop; the questions sessions ask of it (`amail find`, `amail open`) and the notes they leave for the
+/// next session (`amail learn`), through the mail home; and the person's list of those notes, its route and action. A
+/// part of no Python; nothing calls it.
+pub const KNOW: &str = "know";
 
 /// Every part and service, in an order they can be loaded in: each needs only those before it.
 pub const PARTS: &[&str] = &[
     CONFIG, MODELS, STORE, ACCESS, WEB, ACCOUNTS, PAGES, SESSIONS, SUMMARIES, TASKS, KEPT, QUEUE,
-    SPACES, MATTERS, PACKAGE, FILES, BOT, MIND, PLANS, PHONE, BUILTINS,
+    SPACES, MATTERS, PACKAGE, FILES, KNOW, BOT, MIND, PLANS, PHONE, BUILTINS,
 ];
 
 /// What a part injects: the services it calls or whose state it reads, each loaded before it. (A call the other way
@@ -157,6 +162,7 @@ pub fn needs(part: &str) -> &'static [&'static str] {
         PHONE => &[STORE, ACCESS, WEB, SESSIONS, SUMMARIES, TASKS, KEPT],
         PACKAGE => &[CONFIG, MODELS, STORE, WEB, MATTERS],
         FILES => &[STORE, WEB, KEPT, MATTERS],
+        KNOW => &[STORE, WEB, MATTERS],
         BUILTINS => &[CONFIG, WEB],
         _ => &[],
     }
@@ -261,6 +267,7 @@ pub const GET: &[Place] = &[
     at(190, "/api/overview", PACKAGE, true, 8444),
     at(200, "/api/files", FILES, true, 8444),
     at(200, "/api/file", FILES, true, 8444),
+    at(210, "/api/know", KNOW, true, 8444),
     at(220, "/api/plugins", BUILTINS, true, 8444),
     at(230, "/plug/", BUILTINS, false, 8444),
 ];
@@ -325,6 +332,8 @@ pub const ACTIONS: &[(&str, &str, u32)] = &[
     ("pack", PACKAGE, 4840),
     // (no branch of the Python's)
     ("plugin", BUILTINS, 4840),
+    // (no branch of the Python's)
+    ("know", KNOW, 4840),
 ];
 
 // ---------- the parts ----------
@@ -1238,7 +1247,7 @@ mod tests {
         // (every part of the brief, and those beside them, is a part)
         for p in [
             SESSIONS, SUMMARIES, MIND, TASKS, QUEUE, SPACES, ACCOUNTS, KEPT, MATTERS, BOT, PAGES,
-            PLANS, PHONE, PACKAGE, FILES, BUILTINS,
+            PLANS, PHONE, PACKAGE, FILES, KNOW, BUILTINS,
         ] {
             place(p);
         }
@@ -1266,7 +1275,7 @@ mod tests {
     #[test]
     fn every_action_has_one_part_and_the_routes_keep_the_chain_s_order() {
         let whats: HashSet<_> = ACTIONS.iter().map(|(w, _, _)| *w).collect();
-        assert_eq!((ACTIONS.len(), whats.len()), (43, 43));
+        assert_eq!((ACTIONS.len(), whats.len()), (44, 44));
         assert!(
             ACTIONS.windows(2).all(|w| w[0].2 <= w[1].2),
             "the actions go as act's chain does"

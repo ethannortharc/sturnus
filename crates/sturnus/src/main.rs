@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use serde_json::Value;
 use sturnus_deck::{
-    VERSION, access, accounts, begin, bot, builtins, check, files, kept, matters, mind, models,
-    package, pages, part, phone, plans, plugins, queue, sessions, spaces, summaries, tasks,
+    VERSION, access, accounts, begin, bot, builtins, check, files, kept, know, matters, mind,
+    models, package, pages, part, phone, plans, plugins, queue, sessions, spaces, summaries, tasks,
 };
 use sturnus_kernel::{Context, Fiber, Plugin};
 
@@ -28,6 +28,13 @@ fn plugins_intro() -> String {
         .collect()
 }
 
+/// What a session is told as it begins beside the mailbox's own: the record's clause (`amail find`, `amail open`,
+/// `amail learn`, and how many notes and known issues its project has), then the built-in plugins' lines; nothing
+/// while no deck runs here. Only small files of the mail home are read: no record is opened, no deck waited for.
+fn more_intro(me: &str, cwd: Option<&str>) -> String {
+    know::start::intro(me, cwd) + &plugins_intro()
+}
+
 /// The commands the built-in plugins bring to `amail`, for `amail help`: those of the plugins the settings have on
 /// (whether a deck runs now or not: help says what there is to use).
 fn plugins_help() -> String {
@@ -47,9 +54,10 @@ fn plugins_help() -> String {
 }
 
 /// `amail …`: the mailbox's commands, those of the deck's own parts that are files a session may read and write
-/// (`amail workflow …`), and those the built-in plugins bring (`amail app …`).
+/// (`amail workflow …`), the questions a session asks of the record and the notes it leaves there (`amail find …`,
+/// `amail open …`, `amail learn …`), and those the built-in plugins bring (`amail app …`).
 fn amail(args: Vec<String>) -> i32 {
-    sturnus_mail::set_more_intro(plugins_intro);
+    sturnus_mail::set_more_intro(more_intro);
     let (as_name, rest) = match args.as_slice() {
         [flag, name, rest @ ..] if flag == "--as" => (Some(name.as_str()), rest),
         rest => (None, rest),
@@ -60,6 +68,9 @@ fn amail(args: Vec<String>) -> i32 {
     if rest.first().map(String::as_str) == Some("workflow") {
         return matters::flows_cli::program(&rest[1..]);
     }
+    if let Some(what @ ("find" | "open" | "learn")) = rest.first().map(String::as_str) {
+        return know::cli::program(as_name, what, &rest[1..]);
+    }
     let help = matches!(
         rest.first().map(String::as_str),
         None | Some("-h" | "--help" | "help")
@@ -67,6 +78,7 @@ fn amail(args: Vec<String>) -> i32 {
     let code = sturnus_mail::cli::program(args);
     if help && code == 0 {
         println!("{}", matters::flows_cli::HELP_MORE);
+        println!("{}", know::cli::HELP_MORE);
         let more = plugins_help();
         if !more.is_empty() {
             println!("{more}");
@@ -153,6 +165,7 @@ fn parts() -> Vec<Rc<dyn Plugin>> {
         matters::plugin(matters::Parts::real()),
         package::plugin(package::Parts::real()),
         files::plugin(files::Parts::real()),
+        know::plugin(know::Parts::real()),
         // (the bot: the matters take it late, when it has loaded)
         bot::plugin(bot::Parts::real()),
         mind::plugin(mind::Parts::real(terms)),

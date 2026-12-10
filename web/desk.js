@@ -43,7 +43,7 @@ const DI = {
   way: '<svg viewBox="0 0 20 20"><path d="M3.5 7.500h10M11 5l2.500 2.500L11 10M16.500 12.500h-10M9 10l-2.500 2.500L9 15"/></svg>',
 };
 // (the pages of this frame. On a phone they are the same, in one column; only the reports keep the phone's own page)
-const DKP = ['desk', 'matter', 'said', 'answer', 'mem', 'sync', 'team', 'model', 'product'];
+const DKP = ['desk', 'matter', 'said', 'answer', 'mem', 'learned', 'sync', 'team', 'model', 'product'];
 // (what a script after this one adds to a matter where the matter is shown: a line on its card, a piece of its own
 // page, and what each is drawn from. pack.js gives the project's package)
 const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () => 0 };
@@ -93,6 +93,7 @@ window.parseRoute = function () {
     if ((m = h.match(/^\/a\/(a-[0-9a-f]{6,16})$/))) return { name: 'answer', id: m[1] };
     if (h === '/model') return { name: 'model' };
     if (h === '/mem') return { name: 'mem' };
+    if (h === '/learned') return { name: 'learned' };
     if ((m = h.match(/^\/sync\/([^/]+)$/))) return { name: 'sync', id: decodeURIComponent(m[1]) };
   }
   return K2.parseRoute();
@@ -106,7 +107,7 @@ async function dkGet(path) {
 }
 // (a page of the Bot's opened afresh: the desk's data is asked for as the page starts, beside the deck's state and not
 // after it has come, so the desk is there one answer sooner. The first loading takes that answer; none, it asks itself)
-DK.early = /^#\/(desk|m\/|review|said|align|mem|model|a\/|board|sync)/.test(location.hash) ? fetch('/api/desk', { cache: 'no-store' }).catch(() => null) : null;
+DK.early = /^#\/(desk|m\/|review|said|align|mem|learned|model|a\/|board|sync)/.test(location.hash) ? fetch('/api/desk', { cache: 'no-store' }).catch(() => null) : null;
 async function dkLoad(force) {
   if (DK.busy || document.hidden || (!force && Date.now() - DK.at < 4000)) return;
   DK.busy = true;
@@ -245,18 +246,19 @@ function dkCrumb() {
   if (route.name === 'pack') return pkCrumb();  // (a project's package: pack.js, which knows its name)
   return { answer: tt('一句话的去向', 'What became of words') }[route.name] || '';
 }
-// (the last way in: what the deck knows. Four pages of it: what became of everything said, aligning on a matter, what
-// is remembered (rules, skills, tools), and how the back is organised. The projects are the overview's: over.js)
-const DKI = { said: 'said', sync: 'align', mem: 'mem', model: 'model' };
+// (the last way in: what the deck knows. Five pages of it: what became of everything said, aligning on a matter, what
+// is remembered (rules, skills, tools), what sessions learned for the next one, and how the back is organised. The
+// projects are the overview's: over.js)
+const DKI = { said: 'said', sync: 'align', mem: 'mem', learned: 'learned', model: 'model' };
 function dkIntelNav() {
   const at = DKI[route.name] || '', due = dkDue();
-  return [['said', '#/said', tt('落实', 'Carried out'), ''], ['align', '#/align', tt('对齐', 'Align'), due ? '<i class="dk-due"></i>' : ''], ['mem', '#/mem', tt('记住的', 'Remembered'), ''], ['model', '#/model', tt('后台', 'Back'), '']]
+  return [['said', '#/said', tt('落实', 'Carried out'), ''], ['align', '#/align', tt('对齐', 'Align'), due ? '<i class="dk-due"></i>' : ''], ['mem', '#/mem', tt('记住的', 'Remembered'), ''], ['learned', '#/learned', tt('学到的', 'Learned'), ''], ['model', '#/model', tt('后台', 'Back'), '']]
     .map(([k, h, l, more]) => `<a href="${h}" class="${k === at ? 'on' : ''}"${k === at ? ' aria-current="page"' : ''}>${l}${more}</a>`).join('');
 }
 // (the two sides: the bot's, and the inside, where every session is with its conversation and its terminal. The way from
 // one to the other stands at the same place on both, the inside is come back to where it was left, and one key (B) goes
 // across)
-const DK_INSIDE = /^#\/(?!(desk|over|said|align|mem|model|board|packs)$|(review|sync|a|m)(\/|$))/;
+const DK_INSIDE = /^#\/(?!(desk|over|said|align|mem|learned|model|board|packs)$|(review|sync|a|m)(\/|$))/;
 const dkIsInside = h => DK_INSIDE.test(h) && !DKPLUG.here.some(re => re.test(h));
 const dkInside = () => { const h = store.get('deck.inside', '#/'); return typeof h === 'string' && h.length < 400 && dkIsInside(h) ? h : '#/'; };
 function dkTabs() {
@@ -1039,7 +1041,7 @@ function dkWebMount(body, url, more = '', lead = '', ask = '') {
 // on top, in full; those under it show their tabs, as folders in a drawer do, and a tab taken hold of is the top one. A
 // card closed is gone from the desk and still where it was in the record. Which cards lie where is this browser's to
 // remember: it is how the person left their desk.
-const DKS_KEY = /^(matters|today|bot|you|done|clock|terms|agents|said|mem|model|(m|board|prod|a|team|pack):[^\s]{1,160}|(web|ask):https?:\/\/[^\s<>"'`\\]{1,1992})$/;
+const DKS_KEY = /^(matters|today|bot|you|done|clock|terms|agents|said|mem|learned|model|(m|board|prod|a|team|pack):[^\s]{1,160}|(web|ask):https?:\/\/[^\s<>"'`\\]{1,1992})$/;
 const dkSurfOn = () => route.name === 'desk' && dkWide();
 function dkSurfRead() {
   const raw = store.get('deck.dkSurf', null), seen = new Set(), had = raw && typeof raw === 'object' && Array.isArray(raw.piles);
@@ -1143,7 +1145,7 @@ function dkCardKey(href) {
   if ((m = h.match(/^\/m\/([^/]+)\/team(?:\/t-[0-9a-f]{8})?$/))) return 'team:' + decodeURIComponent(m[1]);  // (a team on the desk: its card)
   if ((m = h.match(/^\/m\/([^/]+)\/pack(?:\/.*)?$/))) return 'pack:' + decodeURIComponent(m[1]);  // (a project's package: its card, drawn by pack.js)
   if (h === '/board') { const last = store.get('deck.dkBoard', ''), c = ((DK.d || {}).cards || []), pick = c.find(x => x.id === last) || c.slice().sort((a, b) => b.at - a.at)[0]; return pick ? 'board:' + pick.id : ''; }
-  return { '/said': 'said', '/mem': 'mem', '/model': 'model' }[h] || '';
+  return { '/said': 'said', '/mem': 'mem', '/learned': 'learned', '/model': 'model' }[h] || '';
 }
 // (what the lists of what waits on the person and of what is done hold, and how a line of each is drawn)
 function dkLists(d) {
@@ -1298,6 +1300,7 @@ const DKC = {
   // (pages that draw themselves: the card's inside is given the page's own place, and the page fills it as it fills itself)
   said() { return { title: tt('说过的', 'What you said'), href: '#/said', wide: true, full: true, mount: body => { if (body.id !== 'dkSaid') { body.id = 'dkSaid'; body.classList.add('dk-said'); delete sig['dk-said']; dkLoadSaid(true); } dkDrawSaid(); } }; },
   mem() { return { title: tt('记住的', 'What is remembered'), href: '#/mem', wide: true, full: true, mount: body => { if (body.id !== 'dkMem') { body.id = 'dkMem'; body.classList.add('dk-mem'); delete sig['dk-mem']; dkLoadMem(true); } dkDrawMem(); } }; },
+  learned() { return { title: tt('学到的', 'What was learned'), href: '#/learned', wide: true, full: true, mount: body => { if (body.id !== 'dkLearned') { body.id = 'dkLearned'; body.classList.add('dk-learned'); delete sig['dk-learned']; dkLoadLearned(true); } dkDrawLearned(); } }; },
   model() { return { title: tt('后台怎么组织', 'How the back is organised'), href: '#/model', wide: true, full: true, mount: body => { if (body.id !== 'dkModel') { body.id = 'dkModel'; body.classList.add('dk-model'); delete sig['dk-model']; dkGet('/api/model').then(j => { DK.model = j; if (dkOn()) render(); }).catch(() => {}); } dkDrawModel(); } }; },
 };
 // (the backends as they are now, from what the page is told of sessions and groups: {groups: [{g, name, mux, clients,
@@ -2227,6 +2230,89 @@ function dkDrawMem() {
   });
 }
 
+// ---------- what was learned: the notes sessions left for the next one (amail learn) ----------
+// A note stands once a session writes it, and agents find it with amail find: there is no queue to go through. The
+// person sets one aside, puts one back (held: no session changes it; the note that stood in its place is set aside),
+// lets go of that hold, or rewrites one in place (it is then theirs: no session changes it). Every string of a note is
+// a session's words: escaped wherever it is put.
+const DNKIND = { lesson: ['经验', 'Lesson'], howto: ['做法', 'How-to'], decision: ['决定', 'Decision'] };
+DK.nOpen = new Set(); DK.nFold = new Set(); DK.nEdit = null; DK.nDraft = ''; DK.nBusy = null; DK.learnedAt = 0;
+async function dkLoadLearned(force) {
+  if (DK.nEdit) return;  // (while a note is being rewritten, the list stays as it is)
+  if (DK.learnedBusy) { DK.learnedAgain = DK.learnedAgain || !!force; return; }
+  if (document.hidden || (!force && Date.now() - DK.learnedAt < 15000)) return;
+  DK.learnedBusy = true;
+  try { const j = await dkGet('/api/know?learned=1'); if (j && j.ok && !DK.learnedAgain) DK.learned = j; } catch {}
+  DK.learnedAt = Date.now(); DK.learnedBusy = false;
+  if (DK.learnedAgain) { DK.learnedAgain = false; return dkLoadLearned(true); }
+  if (dkOn()) render();
+}
+function dkBuildLearned() { $('#view').innerHTML = dkFrame(`<div class="dk-page"><div class="dk-panel dk-learned" id="dkLearned"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`); dkLoadLearned(true); }
+const dkNoteOf = id => ((DK.learned || {}).groups || []).flatMap(g => g.notes).find(n => n.id === id);
+// (a session's name is its own word: it always comes after the fixed word 会话 / session, so that no name, 「你」 or
+// 「你改写过」 among them, reads as the person. Only a note with no session's name is the person's: 你)
+function dkNoteWho(n) {
+  if (!n.by) return tt('你', 'You');
+  return n.mine ? tt(`你改写过（原来是会话 ${n.by} 写的）`, `Rewritten by you (first written by session ${n.by})`) : tt(`会话 ${n.by}`, `Session ${n.by}`);
+}
+function dkNoteHtml(n) {
+  const open = DK.nOpen.has(n.id), editing = DK.nEdit === n.id, busy = DK.nBusy === n.id, id = esc(n.id);
+  const long = n.text.length > 160 || n.text.split('\n').length > 3;
+  const used = n.uses ? tt(`用过 ${n.uses} 次`, `used ${n.uses} time${n.uses > 1 ? 's' : ''}`) : tt('还没人用过', 'not used yet');
+  const state = n.state === 'replaced' ? tt(`被新的一条替换了${n.replaced_line ? '：' + n.replaced_line : ''}`, `Replaced by a newer note${n.replaced_line ? ': ' + n.replaced_line : ''}`)
+    : n.state === 'wrong' ? tt(`会话 ${n.wrong_by} 说它有错：${n.wrong_why}`, `Found wrong by session ${n.wrong_by}: ${n.wrong_why}`)
+    : n.state === 'aside' && n.aside_for ? tt(`你恢复了它替换掉的那条，这条就搁置了${n.aside_line ? '：' + n.aside_line : ''}`, `Set aside: you put back the note it stood in the place of${n.aside_line ? ': ' + n.aside_line : ''}`)
+    : n.state === 'aside' ? tt('你搁置了', 'Set aside by you') : '';
+  const text = editing ? `<textarea id="dkNEdit" rows="4" maxlength="2400" aria-label="${tt('改写这一条', 'Rewrite this note')}">${esc(DK.nDraft)}</textarea>` : `<p class="dk-ntext${open ? ' open' : ''}">${esc(n.text)}</p>`;
+  const acts = editing
+    ? `<button type="button" class="dk-btn key" data-dk-nsave="${id}"${busy ? ' disabled' : ''}>${tt('保存', 'Save')}</button><button type="button" class="dk-btn" data-dk-ncancel>${tt('取消', 'Cancel')}</button>`
+    : `${long ? `<button type="button" class="dk-lnk" data-dk-nopen="${id}" aria-expanded="${open}">${open ? tt('收起', 'Less') : tt('展开全文', 'Whole text')}</button>` : ''}`
+      + (n.state === 'stands' ? `<button type="button" class="dk-lnk" data-dk-nact="aside" data-id="${id}"${busy ? ' disabled' : ''} title="${tt('agent 不再查到它；可以恢复', 'Agents no longer find it; it can be put back')}">${tt('搁置', 'Set aside')}</button>`
+        : `<button type="button" class="dk-lnk" data-dk-nact="back" data-id="${id}"${busy ? ' disabled' : ''} title="${tt('重新算数，agent 又能查到它', 'It stands again, and agents find it')}">${tt('恢复', 'Put back')}</button>`)
+      + (n.held ? `<button type="button" class="dk-lnk" data-dk-nact="free" data-id="${id}"${busy ? ' disabled' : ''} title="${tt('不再拦着会话：它们又可以替换它或说它有错（你改写过的仍然只有你能改）', 'Sessions may replace it or call it wrong again (one you rewrote stays yours)')}">${tt('放开', 'Let go')}</button>` : '')
+      + `<button type="button" class="dk-lnk" data-dk-nedit="${id}"${busy ? ' disabled' : ''} title="${tt('改写后这一条就是你的，会话不能再改', 'Once rewritten it is yours, and no session changes it')}">${tt('改写', 'Rewrite')}</button>`;
+  // (a note the person put back: a quiet word that no session changes it now, and that the note which stood in its
+  // place was set aside)
+  const pushed = (n.put_aside || []).length ? tt('；替换它的那条搁置了', '; the note that stood in its place is set aside') : '';
+  const held = n.held && !n.mine && n.state === 'stands' ? `<span>${tt('你恢复的，会话不能再改', 'put back by you; no session changes it')}${pushed}</span>` : '';
+  return `<div class="dk-note${n.state === 'stands' ? '' : ' off'}"><div class="h">${dkChip('idle', tt(...(DNKIND[n.kind] || DNKIND.lesson)))}${state ? `<span class="st">${esc(state)}</span>` : ''}</div>
+    ${text}<div class="nmeta"><span class="who">${esc(dkNoteWho(n))}</span><time>${dkDate(n.at)}</time><span>${esc(used)}</span>${held}<code>${id}</code><span class="sp"></span>${acts}</div></div>`;
+}
+function dkDrawLearned() {
+  dkLoad(); dkLoadLearned();
+  const j = DK.learned;
+  if (!j) return;
+  draw('dk-learned', [j.groups.map(g => [g.id, g.title, g.notes.map(n => [n.id, n.state, n.text, n.uses, n.mine, n.held, n.replaced_line, n.wrong_why, n.wrong_by, n.aside_for, n.aside_line, (n.put_aside || []).join()])]), j.n, j.more, [...DK.nOpen], [...DK.nFold], DK.nEdit, DK.nBusy, LANG], () => {
+    const el = $('#dkLearned');
+    if (!el) return;
+    const top = el.scrollTop, all = j.groups.reduce((a, g) => a + g.notes.length, 0);
+    const group = g => {
+      const on = g.notes.filter(n => n.state === 'stands'), off = g.notes.filter(n => n.state !== 'stands'), shut = !DK.nFold.has(g.id);
+      const head = g.id ? `<a href="${dkHref(g.id)}">${esc(g.title)}</a>` : esc(tt('不属于哪件事', 'In no matter'));
+      return `<section class="dk-ngroup"><h3 class="dk-th">${head}<small>${tt(`${on.length} 条算数`, `${on.length} standing`)}</small></h3>
+        <div class="dk-notes">${on.map(dkNoteHtml).join('') || `<div class="dk-none">${tt('这里没有算数的了。', 'None here stands now.')}</div>`}</div>
+        ${off.length ? `<button type="button" class="dk-nfold" data-dk-nfold="${esc(g.id)}" aria-expanded="${!shut}">${shut ? '▸' : '▾'} ${tt(`另外 ${off.length} 条不再算数：被替换、有错或搁置的`, `${off.length} more no longer stand: replaced, found wrong or set aside`)}</button>${shut ? '' : `<div class="dk-notes">${off.map(dkNoteHtml).join('')}</div>`}` : ''}</section>`;
+    };
+    el.innerHTML = `<div class="dk-ph"><h2>${tt('学到的', 'Learned')}</h2><span class="hint">${tt('会话用 amail learn 留给下一条会话的经验、做法和决定，写下就算数，agent 用 amail find 查得到。不对的就搁置或改写；你改写或恢复过的，会话不能再改，恢复的可以再放开。', 'What sessions left for the next one with amail learn: lessons, ways of doing things, decisions. A note stands once written and agents find it with amail find. Set aside or rewrite what is wrong; one you rewrote or put back no session changes, and one you put back you can let go.')}</span></div>
+      ${all ? j.groups.map(group).join('') : `<div class="dk-none">${tt('还没有。会话学到值得留给下一条会话的东西时，会用 amail learn 写在这里。', 'None yet. When a session learns something the next one should know, it writes it here with amail learn.')}</div>`}
+      ${j.more ? `<div class="dk-none">${tt(`只列了最新的 ${all} 条，一共 ${j.n} 条。`, `The newest ${all} of ${j.n} are listed.`)}</div>` : ''}`;
+    el.scrollTop = top;
+    const ed = $('#dkNEdit');
+    if (ed && document.activeElement !== ed) { ed.focus(); ed.setSelectionRange(ed.value.length, ed.value.length); }
+  });
+}
+async function dkNoteDo(body) {
+  if (DK.nBusy) return;
+  DK.nBusy = body.id; render();
+  let j;
+  try { j = await api('know', body); } catch (e) { j = { ok: false, msg: tt(`没连上 sturnus 服务：${e.message}`, `Could not reach the sturnus service: ${e.message}`) }; }
+  DK.nBusy = null;
+  if (j.msg) toast(j.msg, j.ok);
+  if (j.ok && body.do === 'rewrite') { DK.nEdit = null; DK.nDraft = ''; }
+  dkLoadLearned(true);
+  render();
+}
+
 // ---------- how the back is organised ----------
 const DCON = { word: ['你的话', 'Your words', '你说过的每一句，原样存着。一切从这里起头', 'Each thing you said, as said. Everything starts here'], rule: ['决定和规矩', 'Decisions and rules', '定下来的事，写着谁定的、记在哪个部分', 'What was decided, by whom, and with which part'],
   idea: ['想法', 'Ideas', '扔进来、还没变成事的', 'Thrown in, no matter yet'], check: ['对一下的结果', 'Checks', '你的印象和记录哪里不一样', 'Where your picture and the record differ'],
@@ -2283,6 +2369,7 @@ window.build = function () {
   else if (route.name === 'model') dkBuildModel();
   else if (route.name === 'answer') dkBuildAnswer();
   else if (route.name === 'mem') dkBuildMem();
+  else if (route.name === 'learned') dkBuildLearned();
   else if (route.name === 'sync') dkBuildSync();
   else if (route.name === 'team') dkBuildTeam();
   else if (route.name === 'product') dkBuildProd();
@@ -2313,6 +2400,7 @@ window.render = function () {
   else if (route.name === 'model') dkDrawModel();
   else if (route.name === 'answer') dkDrawAnswer();
   else if (route.name === 'mem') dkDrawMem();
+  else if (route.name === 'learned') dkDrawLearned();
   else if (route.name === 'sync') dkDrawSync();
   else if (route.name === 'team') dkDrawTeam();
   else if (route.name === 'product') dkDrawProd();
@@ -2458,6 +2546,13 @@ document.addEventListener('click', e => {
     return void dkAct({ do: 'rule', rule: el.dataset.dkRule, on }, true).then(j => { DK.memRule = null; if (!j.ok) toast(j.msg || tt('没改成', 'It was not changed'), false); if (j.ok) toast(on ? tt('放回来了：agent 又能读到它', 'Back: agents read it again') : tt('放到一边了：文件改了名，目录里那一行拿掉了，agent 不再读到它。同一个开关可以放回来', 'Put aside: its file is renamed and its line is out of the index, so agents no longer read it. The same switch puts it back')); dkLoadMem(true); });
   }
   if ((el = q('[data-dk-forget]'))) return void dkAct({ do: 'forget', judged: el.dataset.dkForget }).then(() => dkLoadMem(true));
+  // (a learned note: pulled open, its folded ones shown, set aside, put back, let go, rewritten in place)
+  if ((el = q('[data-dk-nopen]'))) { const id = el.dataset.dkNopen; if (DK.nOpen.has(id)) DK.nOpen.delete(id); else DK.nOpen.add(id); return render(); }
+  if ((el = q('[data-dk-nfold]'))) { const id = el.dataset.dkNfold; if (DK.nFold.has(id)) DK.nFold.delete(id); else DK.nFold.add(id); return render(); }
+  if ((el = q('[data-dk-nedit]'))) { const n = dkNoteOf(el.dataset.dkNedit); if (!n || DK.nBusy) return; DK.nEdit = n.id; DK.nDraft = n.text; return render(); }
+  if (q('[data-dk-ncancel]')) { DK.nEdit = null; DK.nDraft = ''; dkLoadLearned(true); return render(); }
+  if ((el = q('[data-dk-nsave]'))) { const ed = $('#dkNEdit'); return void dkNoteDo({ do: 'rewrite', id: el.dataset.dkNsave, text: ed ? ed.value : DK.nDraft }); }
+  if ((el = q('[data-dk-nact]'))) return void dkNoteDo({ do: el.dataset.dkNact, id: el.dataset.id });
   if (q('[data-dk-days]')) { DK.saidDays += 7; DK.saidAt = 0; return dkLoadSaid(true); }
   if ((el = q('[data-dk-fate]'))) { DK.saidFate = el.dataset.dkFate; return render(); }
 });
@@ -2543,6 +2638,7 @@ document.addEventListener('submit', e => {
   if (e.target.matches && e.target.matches('[data-dk-purl]')) { e.preventDefault(); const id = e.target.dataset.dkPurl; dkAct({ do: 'product', id, url: e.target.elements.url.value.trim() }).then(() => dkLoadProd(id, true)); }
 });
 document.addEventListener('input', e => { if (route.name === 'team' && e.target.closest && e.target.closest('#dkTeamForm')) dkTeamRead(dkTeamState(route.id)); });
+document.addEventListener('input', e => { if (e.target && e.target.id === 'dkNEdit') DK.nDraft = e.target.value; });
 document.addEventListener('change', e => {
   if (route.name === 'team' && e.target.id === 'dkTFlow') dkTeamFlow(route.id);
   if (route.name === 'team' && e.target.id === 'dkTN') dkTeamState(route.id).form.nOwn = true;  // (their own head count: a workflow picked after does not replace it)

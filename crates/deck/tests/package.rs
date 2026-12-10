@@ -3314,7 +3314,7 @@ fn the_page_s_files_are_loaded_over_the_desk_s() {
     // address for one of the frame's own)
     assert!(over.contains("h === '/over' || h === '/packs'"));
     assert!(desk.contains("['over', '#/over', "));
-    assert!(desk.contains("(desk|over|said|align|mem|model|board|packs)$"));
+    assert!(desk.contains("(desk|over|said|align|mem|learned|model|board|packs)$"));
     assert!(!read("over.css").is_empty());
     assert!(pack.contains("DKC.pack = "));
     // (what the page asks the deck: the routes and the action this part answers)

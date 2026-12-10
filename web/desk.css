@@ -459,6 +459,30 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-decr small { min-width: 0; font-size: 12px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dk-decr time { font-size: 12px; color: var(--dk-mut); white-space: nowrap; }
 a.dk-decr:hover .w { color: var(--dk-go-ink); }
+/* (what was learned: the notes sessions left for the next one, by matter; greys, and no text out of its box) */
+.dk-ngroup { min-width: 0; }
+.dk-ngroup .dk-th { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
+.dk-ngroup .dk-th a { min-width: 0; color: inherit !important; text-decoration: none; overflow-wrap: anywhere; }
+.dk-ngroup .dk-th a:hover { text-decoration: underline; }
+.dk-ngroup .dk-th small { font-size: 12px; font-weight: 400; color: var(--dk-mut); }
+.dk-notes { display: flex; flex-direction: column; min-width: 0; }
+.dk-note { min-width: 0; display: flex; flex-direction: column; gap: 6px; padding: 10px 0; border-top: 1px solid var(--dk-hair); }
+.dk-notes > .dk-note:first-child { border-top: 0; }
+.dk-note.off .dk-ntext, .dk-note.off .h .dk-chip { opacity: .6; }
+.dk-note .h { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.dk-note .h .st { min-width: 0; font-size: 12px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.dk-ntext { min-width: 0; margin: 0; font-size: 13px; line-height: 19px; color: var(--dk-ink); white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.dk-ntext.open { display: block; overflow: visible; }
+.dk-note textarea { display: block; width: 100%; min-width: 0; max-width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: var(--dk-r-ctl); border: 1px solid var(--dk-hair); background: var(--dk-card); color: var(--dk-ink); font: inherit; font-size: 13px; line-height: 19px; resize: vertical; overflow-wrap: anywhere; }
+.dk-note .nmeta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; font-size: 12px; color: var(--dk-mut); }
+.dk-note .nmeta > span, .dk-note .nmeta > time { min-width: 0; overflow-wrap: anywhere; }
+.dk-note .nmeta code { padding: 0; border: 0; background: none; font-size: 11px; color: var(--dk-faint, var(--dk-mut)); }
+.dk-note .nmeta .sp { flex: 1 1 0; min-width: 0; }
+.dk-note .dk-lnk { color: var(--dk-mut) !important; }
+.dk-note .dk-lnk:hover { color: var(--dk-ink) !important; }
+.dk-note .dk-lnk:disabled { opacity: .5; cursor: default; }
+.dk-nfold { display: block; max-width: 100%; margin: 2px 0; padding: 6px 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--dk-mut); text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.dk-nfold:hover { color: var(--dk-ink); }
 .dk-tools { display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 4px 28px; }
 .dk-tools div { display: grid; grid-template-columns: minmax(0, 200px) minmax(0, 1fr) 56px; align-items: center; gap: 10px; font-size: 12px; }
 .dk-tools code { padding: 0; border: 0; background: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -579,6 +579,105 @@ fn amail_workflow_is_the_program_s_and_help_says_so() {
     );
 }
 
+/// `amail learn …` is the one program's (a note the deck keeps for the next session: with no deck here it says so and
+/// leaves nothing), and a session is told at its start that `amail find`, `amail open` and `amail learn` are there
+/// while a deck runs, with its project's counts as the deck wrote them into the mail home; nothing while none runs.
+/// The start reads the mail home and nothing else: there is no record, and none is made.
+#[test]
+fn amail_learn_is_the_program_s_and_a_session_s_start_is_told_of_it() {
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    std::fs::set_permissions(root.join("mail"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::create_dir_all(root.join("links")).unwrap();
+    let amail = root.join("links/amail");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sturnus"), &amail).unwrap();
+    let amail = amail.to_string_lossy().into_owned();
+    let run = |args: &[&str], stdin: &str| {
+        let argv: Vec<&str> = [amail.as_str()]
+            .into_iter()
+            .chain(args.iter().copied())
+            .collect();
+        let mut child = command(&root, &argv)
+            .current_dir(root.join("proj"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(stdin.as_bytes())
+            .unwrap();
+        let got = child.wait_with_output().unwrap();
+        (
+            got.status.code().unwrap_or(-1),
+            String::from_utf8(got.stdout).unwrap(),
+            String::from_utf8(got.stderr).unwrap(),
+        )
+    };
+    let (code, out, _) = run(&["learn", "--help"], "");
+    assert!(code == 0 && out.contains("amail learn --wrong ID"), "{out}");
+    let (code, out, err) = run(
+        &["learn", "A note while no deck runs here, long enough."],
+        "",
+    );
+    assert_eq!(code, 3, "{out}{err}");
+    assert!(
+        err.contains("no answer: sturnus does not run here"),
+        "{err}"
+    );
+    let (code, out, _) = run(&["help"], "");
+    assert!(code == 0 && out.contains("  amail learn \"TEXT\""), "{out}");
+    // (a session begins in the project's folder)
+    let proj = root.join("proj").to_string_lossy().into_owned();
+    let start = json!({"session_id": "aaaaaaaa-1111-2222-3333-555555555555", "cwd": proj,
+                       "hook_event_name": "SessionStart"})
+    .to_string();
+    let told = |out: &str| -> String {
+        let v: Value = serde_json::from_str(out).unwrap();
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let (code, out, _) = run(&["hook", "claude"], &start);
+    assert_eq!(code, 0);
+    let first = told(&out);
+    assert!(first.starts_with("[amail] You are "), "{first}");
+    assert!(!first.contains("amail learn"), "no deck runs: {first}");
+    // (a deck runs, and has written the counts: the clause, with this project's)
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    std::fs::write(
+        root.join("mail/deck.json"),
+        json!({"at": now, "sessions": {}}).to_string(),
+    )
+    .unwrap();
+    let (_, out, _) = run(&["hook", "claude"], &start);
+    let clause = sturnus_deck::know::start::CLAUSE;
+    assert!(told(&out).contains(clause), "{out}");
+    assert!(!told(&out).contains("This project has"), "{out}");
+    std::fs::write(
+        root.join("mail/know.json"),
+        json!({"at": now, "projects": [{"root": proj, "matter": "m-1", "learned": 7, "issues": 3}]}).to_string(),
+    )
+    .unwrap();
+    let (_, out, _) = run(&["hook", "claude"], &start);
+    assert!(
+        told(&out).contains(&format!(
+            "{clause} This project has 7 learned notes and 3 known issues: amail find --here."
+        )),
+        "{out}"
+    );
+    assert!(!root.join("state/sessions.db").exists());
+}
+
 #[test]
 fn status_as_the_program_in_a_home_of_its_own() {
     let (_d, root) = made(json!({"tailnet": false, "port": 7791}));

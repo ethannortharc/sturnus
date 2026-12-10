@@ -532,12 +532,18 @@ ADDED_TEAMS = '\nTeams (a goal done by several sessions at once'
 ADDED_PLUGIN_INTRO = re.compile(r' Programs this machine keeps running \(.*?`amail app tell --level ok\|warn\|alert '
                                 r'\\?"text\\?"`\. An app may offer tools to agents: .*? and `amail app guide` says how '
                                 r'to give an app tools\.', re.S)
+# The record's clause (crates/deck/src/know/start.rs, added after 0.46.0; the Python has no record to look in): with a
+# deck running, a session is told at its start that `amail find`, `amail open` and `amail learn` are there and, when
+# its project has learned notes or known issues, how many. Taken out as the apps plugin's sentence is, plain or inside
+# JSON; crates/deck/tests/know.rs holds it.
+ADDED_KNOW_INTRO = re.compile(r' What earlier sessions did, decided and learned is kept by sturnus: .*? is left with '
+                              r'amail learn \\?"TEXT\\?"\.(?: This project has [0-9a-z ]+: amail find --here\.)?', re.S)
 
 
 def without_added(text):
     """The help without the entries of commands the Python does not have; what a hook prints without the sentences
     of them a session is told at its start."""
-    text = ADDED_PLUGIN_INTRO.sub('', text.replace(ADDED_INTRO, ''))
+    text = ADDED_KNOW_INTRO.sub('', ADDED_PLUGIN_INTRO.sub('', text.replace(ADDED_INTRO, '')))
     if not text.startswith(HELP_HEAD):
         return text
     for tail in (ADDED_TEAMS, ADDED_TAIL):

@@ -583,17 +583,7 @@ fn scrub_value(v: &mut Value, key: &str) {
     }
 }
 
-/// Whether C shows nothing and changes how what is around it reads: a mark of reading order, a joiner, a soft
-/// hyphen, a separator of lines or paragraphs that is no new line. Taken out of what an app or a session wrote
-/// before a person or a session reads it.
-pub fn unseen(c: char) -> bool {
-    matches!(c,
-        '\u{00ad}' | '\u{034f}' | '\u{061c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}' | '\u{180b}'..='\u{180f}'
-        | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}'
-        // (tags, which a model reads and a person never sees, and the variation selectors past the first plane)
-        | '\u{e0000}'..='\u{e007f}' | '\u{e0100}'..='\u{e01ef}')
-}
+pub use sturnus_base::text::unseen;
 
 /// TEXT, one line, at most N characters.
 pub fn cut(text: &str, n: usize) -> String {

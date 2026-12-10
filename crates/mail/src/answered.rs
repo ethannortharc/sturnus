@@ -235,6 +235,10 @@ pub fn ask_at(
 
 /// The questions of KINDS waiting in the mail home, MOST at a look, each taken away as it is read. One that is no
 /// plain file, is more than a question may be, lay too long or is no JSON of the form is taken away unanswered.
+///
+/// They are taken in the order they came (the file's time, then its name), and while questions of another kind wait,
+/// at most MOST / (the number of KINDS) of one kind at a look (one at least): so a flood of one kind holds the others
+/// back by a look at most. When no other kind waits, the room left goes to the oldest of what is left.
 pub fn take(kinds: &[&str], most: usize) -> Vec<Asked> {
     take_at(&crate::home(), kinds, most)
 }
@@ -247,45 +251,71 @@ pub fn take_at(home: &Path, kinds: &[&str], most: usize) -> Vec<Asked> {
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return vec![];
     };
-    let mut names: Vec<String> = rd
+    // (`kind.id.json`, of the kinds asked for, with when it came)
+    let mut waiting: Vec<(SystemTime, String, String, String)> = rd
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .filter(|n| n.ends_with(".json") && !n.starts_with('.'))
+        .filter_map(|name| {
+            let (kind, id) = name.strip_suffix(".json")?.rsplit_once('.')?;
+            if !kinds.contains(&kind) {
+                return None;
+            }
+            let (kind, id) = (kind.to_string(), id.to_string());
+            let came = std::fs::symlink_metadata(dir.join(&name))
+                .and_then(|m| m.modified())
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            Some((came, name, kind, id))
+        })
         .collect();
-    names.sort();
-    let mut out = vec![];
-    for name in names {
-        if out.len() >= most {
+    waiting.sort();
+    let each = (most / kinds.len().max(1)).max(1);
+    let mut taken: Vec<(SystemTime, String, Asked)> = vec![];
+    let mut of_kind: std::collections::HashMap<String, usize> = Default::default();
+    let mut later = vec![];
+    for w in waiting {
+        if taken.len() >= most {
             break;
         }
-        // (`kind.id.json`)
-        let Some((kind, id)) = name
-            .strip_suffix(".json")
-            .and_then(|stem| stem.rsplit_once('.'))
-        else {
-            continue;
-        };
-        if !kinds.contains(&kind) {
+        if of_kind.get(&w.2).copied().unwrap_or(0) >= each {
+            later.push(w);
             continue;
         }
-        let path = dir.join(&name);
-        let old = older_than(&path, OLD);
-        let read = (!old && an_id(id))
-            .then(|| read_plain(&path, ASK_BYTES))
-            .flatten();
-        let _ = std::fs::remove_file(&path);
-        let Some(Value::Object(q)) = read.and_then(|b| serde_json::from_slice(&b).ok()) else {
-            continue;
-        };
-        let word = |k: &str| q.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        out.push(Asked {
-            id: id.to_string(),
-            kind: kind.to_string(),
-            from: word("from"),
-            cwd: word("cwd"),
-            body: q.get("body").cloned().unwrap_or(Value::Null),
-        });
+        if let Some(q) = take_one(&dir, &w.1, &w.2, &w.3) {
+            *of_kind.entry(w.2.clone()).or_default() += 1;
+            taken.push((w.0, w.1, q));
+        }
     }
-    out
+    for w in later {
+        if taken.len() >= most {
+            break;
+        }
+        if let Some(q) = take_one(&dir, &w.1, &w.2, &w.3) {
+            taken.push((w.0, w.1, q));
+        }
+    }
+    taken.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
+    taken.into_iter().map(|(_, _, q)| q).collect()
+}
+
+/// The question in DIR/NAME taken away, and read when it is one: of KIND, to be answered under ID.
+fn take_one(dir: &Path, name: &str, kind: &str, id: &str) -> Option<Asked> {
+    let path = dir.join(name);
+    let old = older_than(&path, OLD);
+    let read = (!old && an_id(id))
+        .then(|| read_plain(&path, ASK_BYTES))
+        .flatten();
+    let _ = std::fs::remove_file(&path);
+    let Some(Value::Object(q)) = read.and_then(|b| serde_json::from_slice(&b).ok()) else {
+        return None;
+    };
+    let word = |k: &str| q.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+    Some(Asked {
+        id: id.to_string(),
+        kind: kind.to_string(),
+        from: word("from"),
+        cwd: word("cwd"),
+        body: q.get("body").cloned().unwrap_or(Value::Null),
+    })
 }
 
 /// The answer to the question ID, where its asker waits for it.
@@ -523,6 +553,59 @@ mod tests {
             }]
         );
         assert_eq!(names(&asked), vec![format!("know-find.{ID}.json")]);
+    }
+
+    /// Questions are taken in the order they came, whatever their kind's name; a flood of one kind takes a few at a
+    /// look while another kind waits, and the room left when none waits.
+    #[test]
+    fn questions_are_taken_as_they_came_and_no_kind_starves_another() {
+        let d = tempfile::tempdir().unwrap();
+        let home = d.path().join("home");
+        let asked = folder(&home, false, "asked").unwrap();
+        let good = r#"{"from": "s", "cwd": "/w", "body": {}}"#;
+        let id = |n: usize| format!("{n:032x}");
+        // (ten finds from a minute ago, then an open, then a learn, a little later each)
+        let put = |kind: &str, n: usize, ago: u64| {
+            let p = asked.join(format!("{kind}.{}.json", id(n)));
+            std::fs::write(&p, good).unwrap();
+            aged(&p, ago);
+        };
+        for n in 0..10 {
+            put("know-find", n, 60 - n as u64);
+        }
+        put("know-open", 10, 40);
+        put("know-learn", 11, 30);
+        let kinds = ["know-find", "know-learn", "know-open"];
+        let look = |most: usize| -> Vec<(String, String)> {
+            take_at(&home, &kinds, most)
+                .into_iter()
+                .map(|q| (q.kind, q.id))
+                .collect()
+        };
+        // one of each kind while the others wait, then the oldest find with the room left; oldest first
+        assert_eq!(
+            look(4),
+            vec![
+                ("know-find".into(), id(0)),
+                ("know-find".into(), id(1)),
+                ("know-open".into(), id(10)),
+                ("know-learn".into(), id(11)),
+            ]
+        );
+        // nothing else waits: the finds take all the room, in the order they came
+        assert_eq!(
+            look(4),
+            (2..6)
+                .map(|n| ("know-find".to_string(), id(n)))
+                .collect::<Vec<_>>()
+        );
+        // a learn that came after the finds is taken at the next look all the same
+        put("know-learn", 12, 1);
+        let got = look(4);
+        assert_eq!(got.len(), 4);
+        assert!(got.contains(&("know-learn".into(), id(12))), "{got:?}");
+        assert_eq!(look(8).len(), 1);
+        assert!(look(8).is_empty());
     }
 
     #[test]
