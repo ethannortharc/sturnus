@@ -283,9 +283,15 @@ pub fn said(w: &Map<String, Value>, texts: Map<String, Value>) -> Map<String, Va
 /// A short sum of what a job would keep (`said`): the same for the same file and the same skills, so that who asks
 /// for a workflow as it was shown to them is not given another that took its place meanwhile.
 pub fn sum(said: &Map<String, Value>) -> String {
+    sum_text(&Value::Object(said.clone()).to_string())
+}
+
+/// `sum` of what a job keeps, from the text it is kept as (`job_flow.said`, written as `sum` reads it).
+pub fn sum_text(said: &str) -> String {
     use sha2::{Digest, Sha256};
-    let d = Sha256::digest(Value::Object(said.clone()).to_string().as_bytes());
-    d.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    let d = Sha256::digest(said.as_bytes());
+    // (all of it: what the person saw is known by it, and a shorter one could be met by another made to)
+    d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The workflow of a job that kept nothing (one made before jobs did, or by the Python): its file as it is now,
@@ -590,10 +596,24 @@ impl Files {
     /// that is not UTF-8). A repository's own is read from the repository, never through a link (`At::read`): what is
     /// read here is what a team's agents are told.
     pub fn texts(&self, w: &Map<String, Value>) -> (Map<String, Value>, Vec<&'static str>) {
+        self.texts_in(w, false)
+    }
+
+    /// `texts`, as the program's own files have them: the person's of the same name not looked at. A workflow the
+    /// program ships whose texts are these is all the program's words, whoever asks for it.
+    pub fn shipped_texts(&self, w: &Map<String, Value>) -> Map<String, Value> {
+        self.texts_in(w, true).0
+    }
+
+    fn texts_in(
+        &self,
+        w: &Map<String, Value>,
+        shipped: bool,
+    ) -> (Map<String, Value>, Vec<&'static str>) {
         let (mut texts, mut missing) = (Map::new(), vec![]);
         for step in STEPS {
             let text = self
-                .skill_file_of(w, step)
+                .skill_file_in(w, step, shipped)
                 .and_then(|at| at.read(u64::MAX)?.ok())
                 .and_then(|b| String::from_utf8(b).ok())
                 .map(|t| crate::py::newlines(&t));
@@ -639,6 +659,11 @@ impl Files {
 
     /// `skill_file`, as it is read (`At`: a repository's own from the repository, never through a link).
     fn skill_file_of(&self, w: &Map<String, Value>, step: &str) -> Option<At> {
+        self.skill_file_in(w, step, false)
+    }
+
+    /// `skill_file_of`; with SHIPPED, of what the program ships alone.
+    fn skill_file_in(&self, w: &Map<String, Value>, step: &str, shipped: bool) -> Option<At> {
         // (read as the Python read it: whatever is there, as text)
         let name = w
             .get("skills")
@@ -651,6 +676,7 @@ impl Files {
         self.layers(repo)
             .into_iter()
             .skip(usize::from(from != "project"))
+            .filter(|(layer, _)| !shipped || *layer == "shipped")
             .find_map(|(layer, base)| file_at(layer, &base, "skills", &name))
     }
 }
@@ -668,6 +694,275 @@ fn text_faults_of(all: usize, missing: &[&str]) -> Vec<String> {
         ));
     }
     out
+}
+
+// ---------- a workflow removed, and put back (`amail workflow remove | restore`) ----------
+
+/// The folder beside a layer's workflows (`workflows/.removed`) where a removed one is kept: moved there, never
+/// deleted, its file named `NAME.STAMP.json`, STAMP the moment it was removed in UTC (`20261210T134512Z`, with `-2`,
+/// `-3` … after it should two of one name be removed in one second). What the program ships is never removed.
+pub const REMOVED: &str = ".removed";
+/// Removed files of one folder looked at, at most (the newest first).
+pub const REMOVED_MOST: usize = LOOK_MOST;
+
+/// A workflow removed from a layer: its name, when it was removed, and its file in `.removed`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Removed {
+    pub name: String,
+    pub at: f64,
+    pub file: String,
+}
+
+/// (year, month, day) of the day DAYS after 1970-01-01.
+fn civil(days: i64) -> (i64, i64, i64) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// The moment T (seconds) as a removed file's name says it: `YYYYMMDDTHHMMSSZ`, in UTC.
+pub fn stamp(t: f64) -> String {
+    let s = t.floor() as i64;
+    let (y, mo, d) = civil(s.div_euclid(86_400));
+    let r = s.rem_euclid(86_400);
+    format!(
+        "{y:04}{mo:02}{d:02}T{:02}{:02}{:02}Z",
+        r / 3600,
+        r % 3600 / 60,
+        r % 60
+    )
+}
+
+static STAMP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"\A([0-9]{4})([0-9]{2})([0-9]{2})T([0-9]{2})([0-9]{2})([0-9]{2})Z(?:-[0-9]{1,3})?\z",
+    )
+    .unwrap()
+});
+
+/// The moment a stamp says (`stamp`, with or without its `-N`), or None for what is no stamp.
+pub fn stamp_at(s: &str) -> Option<f64> {
+    let c = STAMP.captures(s)?;
+    let n = |i: usize| c[i].parse::<i32>().ok();
+    let (y, mo, d, h, mi, sec) = (n(1)?, n(2)?, n(3)?, n(4)?, n(5)?, n(6)?);
+    if !(1..=12).contains(&mo) || !(1..=31).contains(&d) || h > 23 || mi > 59 || sec > 60 {
+        return None;
+    }
+    Some(sturnus_base::py::timegm((y, mo, d, h, mi, sec)) as f64)
+}
+
+/// Of two removed in one second, which came later: the `-N` after the stamp (1 for none).
+fn removed_seq(file: &str) -> u32 {
+    file.strip_suffix(".json")
+        .and_then(|f| f.rsplit_once('-'))
+        .filter(|(head, _)| head.ends_with('Z'))
+        .and_then(|(_, n)| n.parse().ok())
+        .unwrap_or(1)
+}
+
+/// The workflow's name and the moment of a removed file's name (`NAME.STAMP.json`); None for what is not one.
+pub fn removed_name(file: &str) -> Option<(String, f64)> {
+    let (name, st) = file.strip_suffix(".json")?.rsplit_once('.')?;
+    let at = stamp_at(st)?;
+    a_name(name).then(|| (name.to_string(), at))
+}
+
+/// Why a removal or a putting back was not made, in words for a session.
+fn shut_words(shut: Shut, path: &str) -> String {
+    match shut {
+        Shut::Link => format!(
+            "{path} is a link, or lies under one: nothing of a repository is moved through a link"
+        ),
+        Shut::Unread => format!("{path} cannot be read"),
+        Shut::Gone => format!("{path} is not there"),
+    }
+}
+
+impl Files {
+    /// The folder of workflows of the person's own layer, or (PROJECT) of the repository REPO's own, with its path:
+    /// a project's opened from the repository's folder down, none of its folders a link (`inrepo::Dir`); the person's
+    /// own where its path leads (it may be a link, as settings often are).
+    fn workflows_dir(&self, repo: &str, project: bool) -> (String, Result<Dir, Shut>) {
+        if project {
+            let path = join(&join(&join(repo, ".sturnus"), "teams"), "workflows");
+            if repo.is_empty() {
+                return (path, Err(Shut::Gone));
+            }
+            (path, Dir::open(repo, &[".sturnus", "teams", "workflows"]))
+        } else {
+            let path = join(&self.own, "workflows");
+            if self.own.is_empty() {
+                return (path, Err(Shut::Gone));
+            }
+            (path.clone(), Dir::open(&path, &[]))
+        }
+    }
+
+    /// The workflow NAME of the person's own layer, or (PROJECT) of the repository REPO's own, moved into `REMOVED`
+    /// beside it, stamped with NOW: the path it was moved to, or why not, in words for a session. Never one the
+    /// program ships (said so); in a repository nothing is moved through a link nor is a link moved (`inrepo`): the
+    /// folders on the way, `.removed` and the file are each the repository's own. Of the person's own a file that is a
+    /// link (settings kept elsewhere) is moved as the link it is: what it points to is not touched.
+    pub fn remove(
+        &self,
+        repo: &str,
+        project: bool,
+        name: &str,
+        now: f64,
+    ) -> Result<String, String> {
+        if !a_name(name) || !shown(name) {
+            return Err("a workflow's name is letters, digits, _, . and -".into());
+        }
+        let file = format!("{name}.json");
+        let shipped = file_in(&[join(&self.here, "teams")], "workflows", &file).is_some();
+        let (path, dir) = self.workflows_dir(repo, project);
+        let layer = if project {
+            "this project's"
+        } else {
+            "your own"
+        };
+        let none = || {
+            if shipped {
+                format!(
+                    "\"{name}\" is shipped with the program, and what the program ships is never removed (there is none of {layer} of that name)"
+                )
+            } else {
+                format!("there is no workflow \"{name}\" of {layer} (amail workflow list)")
+            }
+        };
+        let dir = match dir {
+            Ok(d) => d,
+            Err(Shut::Gone) => return Err(none()),
+            Err(shut) => return Err(shut_words(shut, &path)),
+        };
+        if project && dir.has_link(&file) {
+            return Err(format!(
+                "{path}/{file} is a link: a repository's link is not moved (nor what it points to)"
+            ));
+        }
+        if !(dir.has_file(&file) || (!project && dir.has_link(&file))) {
+            return Err(none());
+        }
+        let kept_path = join(&path, REMOVED);
+        let kept = dir
+            .sub_made(REMOVED)
+            .map_err(|shut| shut_words(shut, &kept_path))?;
+        let st = stamp(now);
+        for n in 1..=50 {
+            let new = if n == 1 {
+                format!("{name}.{st}.json")
+            } else {
+                format!("{name}.{st}-{n}.json")
+            };
+            match dir.move_new(&file, &kept, &new, !project) {
+                Ok(()) => return Ok(join(&kept_path, &new)),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("{path}/{file} could not be moved: {e}")),
+            }
+        }
+        Err(format!(
+            "{path}/{file} could not be moved: {kept_path} has too many of that name and second"
+        ))
+    }
+
+    /// The newest removed workflow NAME of the person's own layer, or (PROJECT) of the repository REPO's own, put
+    /// back where it was: its path, or why not. Never over a file of that name (nor a link, nor anything there), and
+    /// in a repository never from or through a link (`inrepo`).
+    pub fn restore(&self, repo: &str, project: bool, name: &str) -> Result<String, String> {
+        if !a_name(name) || !shown(name) {
+            return Err("a workflow's name is letters, digits, _, . and -".into());
+        }
+        let layer = if project {
+            "this project's"
+        } else {
+            "your own"
+        };
+        let none =
+            || format!("no removed workflow \"{name}\" of {layer} (amail workflow list --removed)");
+        let (path, dir) = self.workflows_dir(repo, project);
+        let dir = match dir {
+            Ok(d) => d,
+            Err(Shut::Gone) => return Err(none()),
+            Err(shut) => return Err(shut_words(shut, &path)),
+        };
+        let kept_path = join(&path, REMOVED);
+        let kept = match dir.sub(REMOVED) {
+            Ok(k) => k,
+            Err(Shut::Gone) => return Err(none()),
+            Err(shut) => return Err(shut_words(shut, &kept_path)),
+        };
+        let file = format!("{name}.json");
+        let newest = kept
+            .names()
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|f| {
+                let (n, at) = removed_name(&f)?;
+                let plain = kept.has_file(&f) || (!project && kept.has_link(&f));
+                (n == name && plain).then_some((at, f))
+            })
+            .max_by(|a, b| {
+                a.0.total_cmp(&b.0)
+                    .then_with(|| removed_seq(&a.1).cmp(&removed_seq(&b.1)))
+            });
+        let Some((_, from)) = newest else {
+            return Err(none());
+        };
+        let there = || {
+            format!(
+                "{path}/{file} is there: it is not put back over it (remove or rename that one first)"
+            )
+        };
+        if dir.has_file(&file) || dir.has_link(&file) || dir.sub(&file).is_ok() {
+            return Err(there());
+        }
+        match kept.move_new(&from, &dir, &file, !project) {
+            Ok(()) => Ok(join(&path, &file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(there()),
+            Err(e) => Err(format!("{kept_path}/{from} could not be put back: {e}")),
+        }
+    }
+
+    /// The removed workflows of the person's own layer, or (PROJECT) of the repository REPO's own, the newest first
+    /// (`REMOVED_MOST` at most); none when there is no `.removed`. A repository's are listed from the repository's
+    /// folder down, none of its folders a link, and only its plain files.
+    pub fn removed(&self, repo: &str, project: bool) -> Result<Vec<Removed>, Shut> {
+        let (path, dir) = self.workflows_dir(repo, project);
+        let kept = match dir.and_then(|d| d.sub(REMOVED)) {
+            Ok(k) => k,
+            Err(Shut::Gone) => return Ok(vec![]),
+            Err(shut) => return Err(shut),
+        };
+        let kept_path = join(&path, REMOVED);
+        let mut out: Vec<Removed> = kept
+            .names()
+            .ok_or(Shut::Unread)?
+            .into_iter()
+            .filter(|f| shown(f))
+            .filter_map(|f| {
+                let (name, at) = removed_name(&f)?;
+                let plain = kept.has_file(&f) || (!project && kept.has_link(&f));
+                plain.then(|| Removed {
+                    name,
+                    at,
+                    file: join(&kept_path, &f),
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            b.at.total_cmp(&a.at)
+                .then_with(|| removed_seq(&b.file).cmp(&removed_seq(&a.file)))
+                .then_with(|| a.file.cmp(&b.file))
+        });
+        out.truncate(REMOVED_MOST);
+        Ok(out)
+    }
 }
 
 // ---------- every workflow, as the page of them shows each (情报 → 「工作流」) ----------
@@ -1044,7 +1339,23 @@ impl Files {
                         .map(|_| if shut == Shut::Link { "link" } else { "unread" }),
                 ),
             };
-            if of.project.is_some() && names.is_empty() && more == 0 && why.is_none() {
+            // (what was removed from the layer, newest first, each by its name and when: what the program ships is
+            // never removed)
+            let removed: Vec<Value> = if of.from == "shipped" {
+                vec![]
+            } else {
+                self.removed(of.repo, of.from == "project")
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|r| json!({"id": r.name, "at": r.at, "file": r.file}))
+                    .collect()
+            };
+            if of.project.is_some()
+                && names.is_empty()
+                && more == 0
+                && why.is_none()
+                && removed.is_empty()
+            {
                 continue;
             }
             g["flows"] = json!([]);
@@ -1052,6 +1363,7 @@ impl Files {
             if let Some(why) = why {
                 g["why"] = json!(why);
             }
+            g["removed"] = Value::Array(removed);
             let skel = size(&g);
             if used + skel > ANSWER_MAX {
                 unlisted += names.len() + more;
@@ -1465,7 +1777,7 @@ mod tests {
         );
         // the sum: the same for the same, another for another word of the file or of a skill
         assert_eq!(sum(&kept), sum(&said(&w, texts.clone())));
-        assert_eq!(sum(&kept).len(), 16);
+        assert_eq!(sum(&kept).len(), 64);
         let mut other = w.clone();
         other.insert("tries".into(), json!(4));
         assert_ne!(sum(&kept), sum(&said(&other, texts)));

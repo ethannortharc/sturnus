@@ -1,26 +1,35 @@
 //! `amail workflow …`: the workflows a team can follow, read straight from their files (new in 0.45.2). For a
-//! session that is asked which there are, that writes one for the person, or that checks one it wrote. Nothing here
-//! starts a team: that is the person's word, on the matter's team page or to the bot.
+//! session that is asked which there are, that writes one for the person, that checks one it wrote, or that removes
+//! one and puts it back (new in 0.49: moved aside into `.removed`, never deleted; never one the program ships). Nothing
+//! here starts a team: `amail team start` asks the deck for one (`team_cli`).
 
 use serde_json::{Map, Value};
 use sturnus_base::{paths, py};
 use sturnus_teams::flows::{self, Files};
 
-pub const USAGE: &str = "usage: amail workflow [list] [--repo DIR]
+pub const USAGE: &str = "usage: amail workflow [list] [--removed] [--repo DIR]
        amail workflow show NAME [--repo DIR]
        amail workflow check NAME|FILE [--repo DIR]
        amail workflow new NAME [--from NAME] [--project] [--repo DIR]
+       amail workflow remove NAME [--project] [--repo DIR]
+       amail workflow restore NAME [--project] [--repo DIR]
 A workflow is one file that says how a team works: its steps' skills, the model and tools of each step's agent,
-rules told to every step, the inputs it asks for. The program ships some; yours are in ~/.config/sturnus/teams, a
-project's in .sturnus/teams of its repository. The person picks one when they put a team on a matter.";
+rules told to every step, the inputs it asks for. The program ships some; the person's own are in
+~/.config/sturnus/teams, a project's in .sturnus/teams of its repository. remove moves one of the person's own (or,
+with --project, of this repository's) into workflows/.removed beside it, with the time in its name; restore puts the
+newest removed one of that name back, never over a file that is there; list --removed lists them. What the program
+ships is never removed. A team is put on it on the matter's team page, or with amail team start.";
 
 /// What `amail help` says of it, after the mailbox's own commands.
 pub const HELP_MORE: &str = "
-Teams (a goal done by several sessions at once; the person puts one on a matter):
+Teams (a goal done by several sessions at once, each agent a session of its own, in a worktree of its own):
   amail workflow [list] / show NAME / check NAME|FILE / new NAME [--from NAME] [--project]
                               the workflows a team can follow: each one file that holds its steps' instructions,
                               each step's model and tools, its rules and what it asks for, used again and again.
-                              `new` copies one to make your own, `check` says whether a file is right";
+                              `new` copies one to make your own, `check` says whether a file is right
+  amail workflow remove NAME [--project] / restore NAME [--project] / list --removed
+                              a workflow moved aside into .removed (never deleted, never one the program ships),
+                              the newest removed one put back, the removed ones listed";
 
 /// The files as this machine has them: the person's own beside the settings, the program's beside the program.
 pub fn files() -> Files {
@@ -73,6 +82,15 @@ fn words<'a>(a: &'a [String], with_value: &[&str], alone: &[&str]) -> Vec<&'a st
 
 fn text<'a>(v: &'a Value, k: &str) -> &'a str {
     v.get(k).and_then(Value::as_str).unwrap_or("")
+}
+
+/// The moment T by this machine's clock, to the minute.
+pub(crate) fn when(t: f64) -> String {
+    let d = py::localtime(t);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}",
+        d.year, d.mon, d.mday, d.hour, d.min
+    )
 }
 
 fn list(v: &Value, k: &str) -> Vec<String> {
@@ -162,6 +180,87 @@ pub fn run(files: &Files, cwd: &str, args: &[String]) -> (String, i32) {
         None => repo_of(cwd),
     };
     match what {
+        "list" | "--repo" | "--removed" if args.iter().any(|x| x == "--removed") => {
+            let mut out = vec![];
+            for (project, layer) in [(false, "own"), (true, "project")] {
+                if project && repo.is_empty() {
+                    continue;
+                }
+                match files.removed(&repo, project) {
+                    Ok(all) => {
+                        for r in all {
+                            out.push(format!(
+                                "{}  {:8}  removed {}  {}",
+                                r.name,
+                                layer,
+                                when(r.at),
+                                r.file
+                            ));
+                        }
+                    }
+                    Err(shut) => out.push(format!(
+                        "({layer}: its folder of removed workflows {})",
+                        match shut {
+                            sturnus_teams::inrepo::Shut::Link =>
+                                "is a link, or lies under one: not read",
+                            _ => "cannot be read",
+                        }
+                    )),
+                }
+            }
+            if out.is_empty() {
+                return ("(no workflow was removed here)".into(), 0);
+            }
+            out.push(
+                "(amail workflow restore NAME [--project]: the newest removed one of that name put back)".into(),
+            );
+            (out.join("\n"), 0)
+        }
+        "remove" | "restore" => {
+            let [name] = words(a, &["--repo"], &["--project"])[..] else {
+                return fail(format!("workflow {what} NAME [--project]"));
+            };
+            let project = a.iter().any(|x| x == "--project");
+            if project && repo.is_empty() {
+                return fail(format!(
+                    "workflow {what} --project: this folder is in no repository"
+                ));
+            }
+            let done = if what == "remove" {
+                files.remove(&repo, project, name, sturnus_base::now())
+            } else {
+                files.restore(&repo, project, name)
+            };
+            match done {
+                Ok(path) if what == "remove" => {
+                    // (of the person's own: the shipped one of that name, if there is one, is what a team gets now)
+                    let now_used = (!project)
+                        .then(|| files.workflow_in(&repo, "", name))
+                        .flatten()
+                        .map(|w| {
+                            format!(
+                                " A team asking for \"{name}\" by its name now gets the {} one.",
+                                text(&Value::Object(w), "_from")
+                            )
+                        })
+                        .unwrap_or_default();
+                    (
+                        format!(
+                            "removed: moved to {path}.{now_used} `amail workflow restore {name}{}` puts it back.",
+                            if project { " --project" } else { "" }
+                        ),
+                        0,
+                    )
+                }
+                Ok(path) => (
+                    format!(
+                        "put back: {path}. `amail workflow check {name}` says whether it is right."
+                    ),
+                    0,
+                ),
+                Err(why) => (format!("amail: {why}"), 1),
+            }
+        }
         "list" | "--repo" => {
             let cards = files.workflows_at(&repo);
             if cards.is_empty() {

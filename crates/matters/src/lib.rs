@@ -242,14 +242,28 @@ pub fn day_starts(now: f64, n: usize) -> Vec<f64> {
 }
 
 /// A word by what it says: what a placing of the person's is kept by, since a word's number changes when its
-/// conversation is read again from further back.
+/// conversation is read again from further back. By its first 4,000 characters: what the record kept of a word before
+/// it kept words whole (reading 6, `sturnus_store::SAID_V`), so that a placing made then holds when it is read again.
 pub fn fp(text: &str) -> String {
-    py::sha1_hex(text)[..16].to_string()
+    let head = text
+        .char_indices()
+        .nth(4000)
+        .map_or(text, |(i, _)| &text[..i]);
+    py::sha1_hex(head)[..16].to_string()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_is_known_by_its_first_4000_characters() {
+        // (what the record kept of a longer word before reading 6: a placing made on it holds on the whole word)
+        let whole = format!("{}{}", "字".repeat(4000), " and the end of it");
+        assert_eq!(fp(&whole), fp(&"字".repeat(4000)));
+        assert_ne!(fp("a"), fp("b"));
+        assert_eq!(fp("short"), py::sha1_hex("short")[..16].to_string());
+    }
 
     #[test]
     fn an_address_is_a_whole_one_of_the_web() {

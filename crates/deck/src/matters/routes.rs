@@ -115,6 +115,13 @@ impl Desk {
                             ("nm", py::at(&j, "nm").clone()),
                             ("made", py::at(&j, "made").clone()),
                         ])));
+                        // (a team a session started says so, with the name it gave: new in 0.49)
+                        if let (Some(Value::Object(o)), Some(by)) = (
+                            teams.last_mut(),
+                            j.get("started_by").filter(|b| b.is_string()),
+                        ) {
+                            o.insert("by".into(), by.clone());
+                        }
                     }
                 }
                 if let Some(o) = out.as_object_mut() {
@@ -203,11 +210,15 @@ impl Desk {
                             } else {
                                 String::new()
                             };
-                            Some(
-                                // (`flows`, new in 0.45.2: each workflow as the form shows it, a project's
-                                // own among them; `workflows` stays the Python's list of names)
-                                json!({"teams": teams, "workflows": self.teams.workflows(), "flows": self.team_workflows(row), "check": check}),
-                            )
+                            let mut out = json!({"teams": teams, "workflows": self.teams.workflows(), "flows": self.team_workflows(row), "check": check});
+                            // (`flows`, new in 0.45.2: each workflow as the form shows it, a project's own among
+                            // them; `workflows` stays the Python's list of names. `draft`, new in 0.49: the team a
+                            // session asked for with the project's own workflow, waiting for the person, when one
+                            // does)
+                            if let Some(d) = self.teams.draft_open(&mid)? {
+                                out["draft"] = Value::Object(d);
+                            }
+                            Some(out)
                         }
                         None => None,
                     }
@@ -350,6 +361,8 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
             // (the bot, above this part: taken as it loads; and the matters' pages and files)
             api::late(ctx, api::BOT, &desk.bot)?;
             api::late(ctx, api::FILES, &desk.files)?;
+            // (the overview's switches, which a team a session asks for obeys)
+            api::late(ctx, api::PACKAGE, &desk.packs)?;
             for path in PATHS {
                 let d = desk.clone();
                 part::route(ctx, &web, 100, "GET", path, Arc::new(move |a| d.answer(a)))?;
@@ -369,6 +382,9 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 d.matter_act(&b)
             };
             part::action(ctx, &web, "matter", Arc::new(act))?;
+            // (the questions of `amail team …`, left in the mail home: answered at once, apart from everything else)
+            let d = desk.clone();
+            part::looping(ctx, "team-asked", move || d.team_asked_pass())?;
             Ok(())
         },
     )

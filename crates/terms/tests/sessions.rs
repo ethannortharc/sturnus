@@ -175,7 +175,8 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
             "one",
             &cwd,
             &sv(&["STURNUS_NEW=mk1", "AMAIL_NAME=x"]),
-            &agent(),
+            // (a first prompt among its arguments, ending with ';')
+            &[agent(), sv(&["the first words;"])].concat(),
             "mk1",
         )
         .unwrap();
@@ -220,6 +221,13 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
         ),
         (Some("x"), Some("truecolor"))
     );
+    // (its arguments as they were given: a last ';' is no end of tmux's command)
+    assert_eq!(
+        t.a.proc_args(cat)
+            .and_then(|a| a.last().cloned())
+            .as_deref(),
+        Some("the first words;")
+    );
     assert_eq!(
         t.env_of(cat, "TERM")
             .as_deref()
@@ -244,6 +252,18 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
         },
         "what was typed did not show",
     );
+    // (words that end with ';' reach the pane to their end: tmux reads a ';' at the end of an argument as the end of
+    // its command, and took it off the words; a `\;` there it made a ';')
+    for (typed, seen) in [
+        ("let x = 1;", "let x = 1;"),
+        ("ends with a backslash \\;", "ends with a backslash \\;"),
+    ] {
+        assert_eq!(t.type_in(&loc, typed, true, true), (true, ""));
+        until(
+            || (t.pane_screen(&loc).1.matches(seen).count() >= 2).then_some(()),
+            &format!("{typed:?} did not reach the pane whole"),
+        );
+    }
     let (ok, _, w) = t.pane_screen(&loc);
     assert!(ok && w > 0);
     assert_eq!(t.there(Some(&loc)), Some(true));

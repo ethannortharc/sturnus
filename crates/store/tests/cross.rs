@@ -28,6 +28,9 @@ def load(path):
 
 
 K = load(os.environ['KEPT'])
+# (the reading the Rust is at: 6 keeps a message whole, which the Python never did; its copies are numbered so, the
+# rest of what it writes is the Python's own)
+K.SAID_V = 6
 mode, path, out = sys.argv[2:5]
 
 

@@ -87,7 +87,10 @@ CREATE INDEX IF NOT EXISTS said_at ON said (at);
 // agent when the conversation has grown long (one line where it was done), its notes to the agent, its marks around what
 // was pasted.
 // 5: the same once more: a copy the reading before 4 made was left as it was wherever 4 kept fewer items of the file.
-pub const SAID_V: i64 = 5;
+// 6: a message whole (before, its first 4,000 characters, with nothing to say more was there). Made again are only the
+// copies of reading 5 that hold a message of exactly 4,000 characters, which may have been cut there; the others are
+// as reading 6 makes them, and counted so when the record is opened (`Book::open`).
+pub const SAID_V: i64 = 6;
 pub const WORDS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, kept UNINDEXED, seg UNINDEXED, n UNINDEXED, tokenize='trigram')";
 // how a conversation came to be a session's: 'new' (started for it), 'found' (already running, or on disk, when first
 // seen), 'clear' (the same terminal went on with a new conversation), 'handover' (another agent took the work on).
@@ -416,6 +419,13 @@ impl Book {
             // (a record from before pictures were kept)
             c.execute_batch("ALTER TABLE said ADD COLUMN pics TEXT NOT NULL DEFAULT ''")?;
         }
+        // (reading 6 keeps a message whole: of reading 5's copies, those that hold no message of exactly 4,000
+        // characters, where reading 5 cut one, are what reading 6 would make, and count as of it. Once: after it, no
+        // copy is of reading 5)
+        c.execute(
+            "UPDATE reads SET v = ?1 WHERE v = ?1 - 1 AND NOT EXISTS (SELECT 1 FROM said s WHERE s.kept = reads.kept AND s.seg = reads.seg AND length(s.text) = 4000)",
+            [SAID_V],
+        )?;
         // (searching by any three characters in a row: where this SQLite has it; else a plain look through)
         book.fts = match c.execute_batch(WORDS) {
             Ok(()) => true,

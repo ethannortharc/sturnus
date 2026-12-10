@@ -30,6 +30,17 @@ impl Terms {
     }
 }
 
+/// A word for tmux's command line, as tmux will read it: an argument that ends with ';' ends its command there, and
+/// tmux takes that ';' off (a `\;` at the end it makes a ';' that ends nothing). So words that end with ';' are given
+/// with `\;` in its place, and arrive as they are. (Put right after 0.48.0: the Python, and the port, typed
+/// "let x = 1;" as "let x = 1", and a `\;` at the end as ';'.)
+fn word(s: &str) -> String {
+    match s.strip_suffix(';') {
+        Some(rest) => format!("{rest}\\;"),
+        None => s.to_string(),
+    }
+}
+
 /// Where tmux keeps its default server's socket: `$TMUX_TMPDIR/tmux-<uid>/default`.
 fn default_sock() -> String {
     let dir = env_set("TMUX_TMPDIR").unwrap_or_else(|| "/tmp".into());
@@ -225,7 +236,7 @@ impl Tmux<'_> {
             || self
                 .tm(
                     sock,
-                    &["send-keys", "-t", &loc.pane, "-l", "--", text],
+                    &["send-keys", "-t", &loc.pane, "-l", "--", &word(text)],
                     5,
                     None,
                 )
@@ -261,8 +272,11 @@ impl Tmux<'_> {
         let mut envs: Vec<String> = Vec::new();
         for kv in std::iter::once("COLORTERM=truecolor".to_string()).chain(env.iter().cloned()) {
             envs.push("-e".into()); // (tmux gives its panes their TERM itself)
-            envs.push(kv);
+            envs.push(word(&kv));
         }
+        // (what is not tmux's own word, as tmux will read it: see `word`; a first prompt among the agent's arguments)
+        let (tab, cwd) = (word(tab), word(cwd));
+        let argv: Vec<String> = argv.iter().map(|a| word(a)).collect();
         let group = format!("tmux:{name}");
         let have = self.sessions().iter().any(|(k, _)| *k == group);
         // (no server yet, and since a restart no folder for its socket either: named outright, tmux does not make the
@@ -274,7 +288,7 @@ impl Tmux<'_> {
         } else {
             vec!["new-session", "-d", "-s", name]
         };
-        args.extend(["-n", tab, "-c", cwd, "-P", "-F", "#{pane_id}"]);
+        args.extend(["-n", &tab, "-c", &cwd, "-P", "-F", "#{pane_id}"]);
         args.extend(envs.iter().map(String::as_str));
         args.push("--");
         args.extend(argv.iter().map(String::as_str));

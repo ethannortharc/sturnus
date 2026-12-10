@@ -96,7 +96,9 @@ impl Desk {
                 }
                 self.ask_outright(&text, &mid)
             }
-            "team" | "team_stop" | "team_merge" | "team_clear" => self.team_act(b),
+            "team" | "team_stop" | "team_merge" | "team_clear" | "team_draft_drop" => {
+                self.team_act(b)
+            }
             // (an item of the matter's pages and files: the part of those has it; while it is not loaded, nobody)
             "file_name" | "file_pin" | "file_drop" | "file_back" | "file_move" | "file_ref"
             | "file_page" => {

@@ -168,7 +168,7 @@ pub fn normalized(text: &str) -> String {
 }
 
 /// TEXT as the record keeps it when it is a turn's first words (`sturnus_transcripts::kept_words`: the marks around
-/// what was pasted taken out, trimmed, its first 4,000 characters), normalized: what a row is made of.
+/// what was pasted taken out, trimmed), normalized (its first `TEXT_MOST` characters): what a row is made of.
 pub fn kept_normal(text: &str) -> String {
     normalized(&sturnus_transcripts::kept_words(text))
 }

@@ -97,10 +97,11 @@ static IMAGE_TAG: LazyLock<Regex> =
 static PASTED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"</?pasted_content\b[^>]*>\n?").unwrap());
 /// The person's words as the record keeps them (`line_items`, of Claude Code's lines): the marks around what was
-/// pasted taken out, white space trimmed at both ends, the first 4,000 characters. What Sturnus sends into a session
-/// is written down as this makes it (`sturnus_deck::deck_said`), so that the record's copy is found by it.
+/// pasted taken out, white space trimmed at both ends; all of them (put right after 0.48.0: the Python kept the first
+/// 4,000 characters, and a longer message was shown without its end, with nothing to say so). What Sturnus sends into
+/// a session is written down as this makes it (`sturnus_deck::deck_said`), so that the record's copy is found by it.
 pub fn kept_words(t: &str) -> String {
-    head(strip(&PASTED.replace_all(t, "")), 4000).to_owned()
+    strip(&PASTED.replace_all(t, "")).to_owned()
 }
 
 /// (Claude Code's line where the person stopped a step)
@@ -301,11 +302,12 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
         // (the person's own, sent with their words)
         let mine = if user { pics_of(c, false) } else { vec![] };
         if !strip(&t).is_empty() || !mine.is_empty() {
-            // (the person's words as `kept_words` makes them: one way, for the record and for what Sturnus wrote down)
+            // (the person's words as `kept_words` makes them: one way, for the record and for what Sturnus wrote down;
+            // a message's words whole, the agent's too)
             let words = if user {
                 kept_words(&said)
             } else {
-                head(strip(&t), 4000).to_owned()
+                strip(&t).to_owned()
             };
             out.push(item(role.clone(), &words, at, mine));
         }
@@ -354,7 +356,7 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
             let codex_says =
                 role == "user" && CODEX_NOT_SAID.iter().any(|x| lstrip(&t).starts_with(x));
             if (!strip(&t).is_empty() || !mine.is_empty()) && !codex_says {
-                out.push(item(role.into(), head(strip(&t), 4000), at, mine));
+                out.push(item(role.into(), strip(&t), at, mine));
             }
         } else if matches!(ptype, Some("function_call" | "custom_tool_call")) {
             let what = str_or(&[py::at(p, "arguments"), py::at(p, "input")]);
@@ -373,7 +375,7 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
     } else if let Some(role @ ("user" | "assistant")) = py::at(d, "role").as_str() {
         let (t, tools) = text_of(or_ref(py::at(d, "content"), py::at(d, "message")));
         if !strip(&t).is_empty() {
-            out.push(item(role.into(), head(strip(&t), 4000), at, vec![]));
+            out.push(item(role.into(), strip(&t), at, vec![]));
         }
         for tool in tools {
             out.push(item("tool".into(), &tool, at, vec![]));

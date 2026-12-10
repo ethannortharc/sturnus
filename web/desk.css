@@ -678,6 +678,20 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 
 /* ---------- the workflows (情报 → 「工作流」): every one of every layer, each a line pulled open ---------- */
 .dk-wfg { min-width: 0; }
+/* what was removed from a group: folded at its end, quietly */
+.dk-wfrm { margin: 6px 0 0; font-size: 12px; line-height: 18px; color: var(--dk-mut); }
+.dk-wfrm summary { padding: 6px 0; cursor: pointer; }
+.dk-wfrm ul { margin: 0; padding: 0 0 0 18px; display: flex; flex-direction: column; gap: 3px; }
+.dk-wfrm li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; min-width: 0; }
+.dk-wfrm .n { min-width: 0; color: var(--dk-ink); overflow-wrap: anywhere; }
+.dk-wfrm code { min-width: 0; overflow-wrap: anywhere; }
+.dk-wfrm p { margin: 6px 0 0; overflow-wrap: anywhere; }
+/* a team a session drafted, above the form it fills */
+.dk-tdraftnote { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; min-width: 0; margin: 0 0 12px; padding: 10px 14px; border-radius: min(var(--dk-r-ctl), 12px); background: var(--dk-card); border: var(--dk-card-line); font-size: 13px; line-height: 19px; }
+.dk-tdraftnote > span { flex: 1 1 24em; min-width: 0; color: var(--dk-mut); overflow-wrap: anywhere; }
+.dk-tdraftnote > b { flex: 1 1 100%; min-width: 0; overflow-wrap: anywhere; }
+.dk-tdraftnote > .dk-tdraftgone { flex: 1 1 100%; color: var(--dk-you-ink); font-weight: 600; }
+.dk-tby { font-weight: 600; }
 .dk-flows .dk-th { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; min-width: 0; }
 .dk-flows .dk-th a { min-width: 0; color: inherit !important; text-decoration: none; overflow-wrap: anywhere; }
 .dk-flows .dk-th a:hover { text-decoration: underline; }

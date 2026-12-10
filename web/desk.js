@@ -160,6 +160,9 @@ DK.sent = [];
 // (what an add-on calls itself and its tasks comes in both languages, {zh, en}: said in the page's one. Not yet escaped.)
 const dkSay = v => v && typeof v === 'object' ? String((LANG === 'en' ? v.en : v.zh) || v.zh || v.en || '') : String(v == null ? '' : v);
 const dkAdTask = (a, t) => [dkSay(a.name), dkSay(t.name) || t.id].filter(Boolean).join(' · ');
+// (a team a session started (amail team start) says so, with the name the session gave: always after the fixed word
+// 会话 / session, so that no name reads as the person. Not yet escaped)
+const dkTeamBy = j => { const by = typeof j.started_by === 'string' ? j.started_by : typeof j.by === 'string' ? j.by : ''; return by ? tt(`会话 ${dkSee(by)} 派的`, `started by session ${dkSee(by)}`) : ''; };
 function dkLiveItems() {
   const out = [], d = DK.d || {}, now = Date.now() / 1000, ses = S.sessions || [], name = id => { const s = ses.find(x => x.id === id); return s ? titleOf(s) : ''; };
   const work = new Set();
@@ -172,7 +175,7 @@ function dkLiveItems() {
   DK.sent = DK.sent.filter(x => now - x.at < 25 && !(x.kept && work.has(x.kept)));  // (shown for a moment; one whose session is seen at work has become that card)
   for (const x of DK.sent) out.unshift({ k: 'sent', key: 'x:' + x.at, label: x.label, title: x.to, line: x.text, href: x.href || '', since: x.at, st: x.st || 'go', fresh: true });
   for (const w of d.today || []) if (w.ask && w.st === 'asking') out.push({ k: 'bot', key: 'a:' + w.ask, label: tt('bot 在读记录回答', 'The bot is reading the record'), title: w.text, line: '', href: `#/a/${w.ask}`, since: w.at, st: 'idea' });
-  for (const j of d.teams || []) out.push({ k: 'team', key: 't:' + j.id, label: { planning: tt('一队在规划', 'A team is planning'), working: tt('一队在做', 'A team at work'), accepting: tt('一队在验收', 'A team is being accepted') }[j.state] || '', title: (j.goal || '').split('\n')[0], line: j.np ? tt(`${j.nm}/${j.np} 块合进去了`, `${j.nm}/${j.np} pieces merged`) : '', href: `${dkHref(j.matter)}/team/${j.id}`, since: j.made, st: 'go' });
+  for (const j of d.teams || []) out.push({ k: 'team', key: 't:' + j.id, label: { planning: tt('一队在规划', 'A team is planning'), working: tt('一队在做', 'A team at work'), accepting: tt('一队在验收', 'A team is being accepted') }[j.state] || '', title: (j.goal || '').split('\n')[0], line: [j.np ? tt(`${j.nm}/${j.np} 块合进去了`, `${j.nm}/${j.np} pieces merged`) : '', dkTeamBy(j)].filter(Boolean).join(' · '), href: `${dkHref(j.matter)}/team/${j.id}`, since: j.made, st: 'go' });
   // (the deck's own work: what it writes by itself, and what add-ons do by the clock)
   const own = (key, label, title, href) => out.push({ k: 'deck', key, label, title, line: '', href, since: 0, st: 'idle' });
   const sm = (S.summarizer || {}).busy, rv = (S.review || {}).busy, dg = (S.digest || {}).busy;
@@ -2046,11 +2049,37 @@ async function dkLoadTeam(id, force) {
     // (the one the address names; else the one under way, else the latest)
     if (v && !c.form.check && v.check && !$('#dkTCheck')) c.form.check = v.check;  // (the repository's own check, until they write another)
     if (v) c.flows = v.flows || [];
+    if (v) { c.draft = v.draft && typeof v.draft === 'object' && dkWfTxt(v.draft.id) ? v.draft : null; dkTeamDraftIn(c); }
     if (v && c.form.repin) { c.form.repin = false; c.form.sumOf = ''; }  // (told that the file changed: what is shown from now on is what they send)
     if (v) { c.list = v.teams; const cur = (route.name === 'team' && route.job && (v.teams.find(x => x.id === route.job) || { id: route.job })) || v.teams.find(dkJobLive) || v.teams[0]; c.job = cur ? await dkGet(`/api/team?id=${encodeURIComponent(cur.id)}`) : null; }
   } catch {}
   c.at = Date.now(); c.busy = false;
   if (dkOn()) render();
+}
+// (the team a session drafted with a workflow no session starts, this project's own or the person's own as they never
+// started one with it: put into the form once, when
+// the person has written nothing there yet; what they then send is theirs to send. A draft that is gone takes nothing
+// they typed)
+function dkTeamDraftIn(c, force) {
+  const d = c.draft, g = $('#dkTGoal');
+  if (!d || c.sending || c.form.draft === d.id || (!force && c.form.draftSeen === d.id)) return;
+  if (!force && (c.form.goal.trim() || (g && g.value.trim()))) return;
+  c.form = { ...c.form, flow: `${d.from === 'own' || d.from === 'shipped' ? d.from : 'project'}:${dkWfTxt(d.workflow)}`, goal: dkWfTxt(d.goal), n: dkWfInt(d.n) || c.form.n, nOwn: true, check: dkWfTxt(d.check), inputs: { ...dkWfObj(d.inputs) }, draft: d.id, draftSeen: d.id, sumOf: '' };
+  delete sig['dk-team'];
+}
+function dkTeamDraftNote(c) {
+  const d = c.draft;
+  if (!d) return '';
+  const who = esc(dkSee(d.who)), wf = esc(dkSee(d.workflow)), when = typeof d.at === 'number' ? `${dkDate(d.at)} ${dkClock(d.at)}` : '', own = d.from === 'own';
+  const shipped = d.from === 'shipped', why = String(dkWfTxt(d.why)).split(' '), check = esc(dkSee(dkWfTxt(d.check)));
+  const which = own ? tt(`你自己的流程「${wf}」`, `your own workflow “${wf}”`) : shipped ? tt(`自带的流程「${wf}」`, `the shipped workflow “${wf}”`) : tt(`这个项目自己的流程「${wf}」`, `this project’s own workflow “${wf}”`);
+  // (the form holding an older draft another took the place of: what it holds is that one's, which says so)
+  const older = c.form.draft && c.form.draft !== d.id ? tt('表单里还是之前那份草稿，它已经被新的顶替了。', 'The form still holds the earlier draft, which a newer one has taken the place of. ') : '';
+  if (c.form.draft !== d.id) return `<div class="dk-tdraftnote"><span>${older}${tt(`会话 ${who} 在 ${when} 用${which}替你起草了一队，在等你。`, `Session ${who} drafted a team at ${when} with ${which}: it waits for you.`)}</span><button type="button" class="dk-btn" data-dk-tdraftuse>${tt('填进表单', 'Put it in the form')}</button></div>`;
+  // (the draft's workflow gone or faulty since: the form has another in its place, and says so here)
+  const fl = dkFlowOf(c), gone = !fl || dkFlowKey(fl) !== c.form.flow;
+  const goneSaid = gone ? `<span class="dk-tdraftgone">${tt(`「${wf}」现在用不了（不在了，或者有问题），表单里换成了${fl ? `「${esc(dkSee(fl.name || fl.id))}」` : '别的流程'}：派之前看清楚。`, `“${wf}” cannot be used now (gone, or something is wrong with it): the form has ${fl ? `“${esc(dkSee(fl.name_en || fl.name || fl.id))}”` : 'another'} in its place. Look before you send it.`)}</span>` : '';
+  return `<div class="dk-tdraftnote on"><b>${tt('这一队是会话起草的，要你来派', 'A session drafted this team: it is yours to start')}</b>${goneSaid}<span>${tt(`会话 ${who} 在 ${when} 请求，用的是${which}。`, `Session ${who} asked for it at ${when}, with ${which}. `)}${!own && !shipped ? tt('项目自己的流程能决定 agent 做什么、不问就用哪些工具，所以会话不能自己派这种队。', 'A project’s own workflow can say what agents do and which tools they use without asking, so a session may not start such a team. ') : ''}${why.includes('unseen') && own ? tt('这个流程是新的，或者在你上次让会话用它之后改过（它的技能也算）；流程能决定 agent 做什么、不问就用哪些工具，所以会话不能自己用它派队。你从这份草稿派出以后，会话就能直接用这一版。', 'It is new, or it (or a skill of it) changed since you let sessions use it; a workflow can say what agents do and which tools they use without asking, so a session may not start a team with it. Once you have started this draft, sessions may start teams with it as it reads now. ') : ''}${why.includes('unseen') && shipped ? tt('它有技能读的是你目录里的文件，不是程序自带的，你还没让会话用这一版，所以会话不能自己用它派队。你从这份草稿派出以后，会话就能直接用这一版。', 'A skill of it is read from your own files, not the program’s, and you have not let sessions use it as it reads now, so a session may not start one with it. Once you have started this draft, sessions may start teams with it as it reads now. ') : ''}${why.includes('check') ? tt(`检查命令「${check}」是会话给的。检查命令由面板自己在每次合并前运行，不受会话的限制，所以要你看过再派。`, `The check “${check}” is the session’s. The deck runs the check itself before each merge, outside any session’s bounds, so it is yours to see first. `) : ''}${tt('看一遍，改什么都行，再派出去；不要就放下。', 'Read it through, change what you like, and send it; or drop it.')}</span><button type="button" class="dk-btn" data-dk-tdraftdrop="${esc(d.id)}">${tt('放下这份草稿', 'Drop this draft')}</button></div>`;
 }
 function dkBuildTeam() { $('#view').innerHTML = dkFrame(`<div class="dk-page"><div class="dk-panel dk-team" id="dkTeam"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`); dkLoadTeam(route.id, true); }
 // (what the person fills in to put a team on a matter. What they typed is kept in the page's own state: a redraw never takes it)
@@ -2060,6 +2089,7 @@ function dkTeamForm(c) {
   // (the picked workflow as it was when it was first before the person: that is what a team is asked for, also when the
   // page has read a changed file since and shows its new words. Then the deck refuses and says so)
   if (fl && f.sumOf !== dkFlowKey(fl)) { f.sumOf = dkFlowKey(fl); f.sum = fl.sum; }
+  c.flowDrawn = fl ? [dkFlowKey(fl), fl.sum] : null;  // (the card now drawn: what is sent is this, or nothing)
   const all = (Array.isArray(c.flows) ? c.flows : []).filter(x => x && typeof x === 'object');
   const nm = x => dkSee(tt(dkWfTxt(x.name), dkWfTxt(x.name_en) || dkWfTxt(x.name)) || dkWfTxt(x.id));
   const fname = x => { const from = tt(...(dkWfOwn(DFLOWFROM, x.from) || DFLOWFROM.shipped)); return esc(nm(x)) + (from ? `（${esc(from)}）` : '') + (dkFlowBad(x) ? tt('：文件有问题', ': its file is not right') : ''); };
@@ -2143,7 +2173,7 @@ function dkJobView(j, mid, card) {
   const since = j.made ? `${dkDate(j.made)} ${dkClock(j.made)}` : '';
   return `<div class="dk-job${card ? ' in-card' : ''}">
     <div class="dk-jh"><h2 title="${esc(j.goal)}">${esc(j.goal.split('\n')[0].slice(0, 160))}</h2>${dkChip(st, tt(zh, en))}${j.merged ? dkChip('done', tt(`已合进 ${j.merged}`, `in ${j.merged}`)) : ''}</div>
-    <div class="dk-sub">${tt(`${j.n} 个 agent`, `${j.n} agents`)}${since ? ` · ${tt('派出于', 'since')} ${since}` : ''} · ${tt('分支', 'branch')} <code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code>${j.flow ? ` · ${tt('流程', 'workflow')} ${esc(dkSee(tt(j.flow.name, j.flow.name_en || j.flow.name) || j.workflow))}` : ''}${Object.entries(j.inputs || {}).filter(([, v]) => v).map(([k, v]) => { const i = ((j.flow || {}).inputs || []).find(x => x.name === k) || {}; return ` · ${esc(tt(i.label || k, i.label_en || i.label || k))} <code>${esc(v)}</code>`; }).join('')}</div>
+    <div class="dk-sub">${tt(`${j.n} 个 agent`, `${j.n} agents`)}${since ? ` · ${tt('派出于', 'since')} ${since}` : ''}${dkTeamBy(j) ? ` · <b class="dk-tby">${esc(dkTeamBy(j))}</b>` : ''}${j.drafted && typeof j.drafted.who === 'string' ? ` · ${esc(tt(`会话 ${dkSee(j.drafted.who)} 起草、你派出的`, `drafted by session ${dkSee(j.drafted.who)}, started by you`))}` : ''} · ${tt('分支', 'branch')} <code>${esc(j.branch)}</code> · ${tt('检查', 'check')} <code>${esc(j.check)}</code>${j.flow ? ` · ${tt('流程', 'workflow')} ${esc(dkSee(tt(j.flow.name, j.flow.name_en || j.flow.name) || j.workflow))}` : ''}${Object.entries(j.inputs || {}).filter(([, v]) => v).map(([k, v]) => { const i = ((j.flow || {}).inputs || []).find(x => x.name === k) || {}; return ` · ${esc(tt(i.label || k, i.label_en || i.label || k))} <code>${esc(v)}</code>`; }).join('')}</div>
     ${dkJobStages(j)}
     ${j.note ? `<div class="dk-next st-${st}"><b>${tt(zh, en)}</b><span>${esc(j.note)}</span></div>` : ''}
     ${lead && dkJobLive(j) && j.state !== 'working' ? dkJobAgents({ sessions: { [j.lead]: lead } }) : ''}
@@ -2173,21 +2203,21 @@ function dkDrawTeam() {
   if (c.shown !== (route.job || '')) { c.shown = route.job || ''; c.at = 0; dkLoadTeam(route.id, true); }  // (another one asked for by the address: read at once)
   const j = c.job, live = j && dkJobLive(j);
   // (the form is drawn once and left alone while they write in it; only what is beside it is drawn anew)
-  draw('dk-team', [route.id, route.job, live, !!j, c.sending, LANG, m && m.title, (c.flows || []).map(x => [x.id, x.from, x.sum, (x.faults || []).length])], () => {
+  draw('dk-team', [route.id, route.job, live, !!j, c.sending, LANG, m && m.title, (c.flows || []).map(x => [x.id, x.from, x.sum, (x.faults || []).length]), c.draft && c.draft.id, c.form.draft], () => {
     delete sig['dk-tjob']; delete sig['dk-told'];  // (what is inside is made anew with it)
     $('#dkTeam').innerHTML = `<div class="dk-ph"><h2>${tt('派一队', 'A team')} · <a href="${dkHref(route.id)}">${esc(m ? m.title : '')}</a></h2><span class="hint">${tt('把一个目标交给几个 agent：先规划分工，各自在自己的 worktree 里做，每次合并前跑检查，最后验收。', 'A goal handed to several agents: planned and split, each piece in a worktree of its own, a check before each merge, then acceptance.')}</span></div>
-      <div id="dkTJob"></div>${live || route.job ? '' : dkTeamForm(c)}<div id="dkTOld"></div>`;
+      <div id="dkTJob"></div>${live || route.job ? '' : dkTeamDraftNote(c) + dkTeamForm(c)}<div id="dkTOld"></div>`;
   });
   draw('dk-tjob', [j, LANG], () => { const el = $('#dkTJob'); if (el) el.innerHTML = j ? dkJobHtml(j, route.id) : ''; });
   draw('dk-told', [c.list.map(x => [x.id, x.state, x.nm, x.np]), j && j.id, LANG], () => {
     const old = c.list.filter(x => !j || x.id !== j.id), el = $('#dkTOld');
-    if (el) el.innerHTML = old.length ? `<h3 class="dk-th">${tt('别的几队', 'The other ones')}</h3><div class="dk-decs">${old.map(x => `<a class="dk-decr" href="${dkHref(route.id)}/team/${esc(x.id)}"><span class="dk-chip st-${(DJOB[x.state] || DJOB.stopped)[2]}">${tt(...(DJOB[x.state] || DJOB.stopped))}</span><span class="w">${esc(x.goal.split('\n')[0])}</span><small>${tt(`${x.nm}/${x.np} 块合进去了`, `${x.nm}/${x.np} pieces merged`)}</small><time>${dkDate(x.made)}</time></a>`).join('')}</div>` : '';
+    if (el) el.innerHTML = old.length ? `<h3 class="dk-th">${tt('别的几队', 'The other ones')}</h3><div class="dk-decs">${old.map(x => `<a class="dk-decr" href="${dkHref(route.id)}/team/${esc(x.id)}"><span class="dk-chip st-${(DJOB[x.state] || DJOB.stopped)[2]}">${tt(...(DJOB[x.state] || DJOB.stopped))}</span><span class="w">${esc(x.goal.split('\n')[0])}</span><small>${tt(`${x.nm}/${x.np} 块合进去了`, `${x.nm}/${x.np} pieces merged`)}${dkTeamBy(x) ? ` · ${esc(dkTeamBy(x))}` : ''}</small><time>${dkDate(x.made)}</time></a>`).join('')}</div>` : '';
   });
 }
 // (what is in the form, read into the page's state before anything is done with it)
 function dkTeamRead(c) {
   const g = $('#dkTGoal');
-  if (g) { const fl = $('#dkTFlow'), inputs = { ...c.form.inputs }; document.querySelectorAll('#dkTeamForm [data-dk-tin]').forEach(el => { inputs[el.dataset.dkTin] = el.value; }); c.form = { goal: g.value, n: Number($('#dkTN').value), nOwn: c.form.nOwn, sum: c.form.sum, sumOf: c.form.sumOf, repin: c.form.repin, check: $('#dkTCheck').value, flow: fl ? fl.value : c.form.flow, inputs }; }
+  if (g) { const fl = $('#dkTFlow'), inputs = { ...c.form.inputs }; document.querySelectorAll('#dkTeamForm [data-dk-tin]').forEach(el => { inputs[el.dataset.dkTin] = el.value; }); c.form = { goal: g.value, n: Number($('#dkTN').value), nOwn: c.form.nOwn, sum: c.form.sum, sumOf: c.form.sumOf, repin: c.form.repin, check: $('#dkTCheck').value, flow: fl ? fl.value : c.form.flow, inputs, draft: c.form.draft, draftSeen: c.form.draftSeen }; }
   return c.form;
 }
 // (another workflow picked: what it offers for the head count and the check is taken where the person has not written
@@ -2207,11 +2237,16 @@ async function dkTeamSend(id) {
   const inputs = Object.fromEntries(ins.map(i => [i.name, String(Object.prototype.hasOwnProperty.call(f.inputs, i.name) ? f.inputs[i.name] : dkWfTxt(i.default)).trim()]));
   const lacks = ins.find(i => i.required === true && !inputs[i.name]);
   if (lacks) return toast(tt(`这个流程还要填「${dkWfTxt(lacks.label) || lacks.name}」`, `This workflow needs “${dkWfTxt(lacks.label_en) || dkWfTxt(lacks.label) || lacks.name}” filled in`), false);
+  // (the workflow's file changed while it was before the person, though it may read as it first did again: what is
+  // shown now is what they look at, and then send)
+  // (and what was read since the card was drawn, not yet drawn, is not sent: the page draws it first)
+  if (fl && (!c.flowDrawn || c.flowDrawn[0] !== dkFlowKey(fl) || c.flowDrawn[1] !== fl.sum || (f.sumOf === dkFlowKey(fl) && f.sum !== fl.sum))) { f.sumOf = ''; delete sig['dk-team']; render(); return toast(tt('这个流程在你看的时候改过了，现在显示的是新的：看一遍再派。', 'This workflow changed while it was before you: what is shown now is the new one. Look at it, then send it.'), false); }
   c.sending = true; render();
-  const j = await dkAct({ do: 'team', id, goal: f.goal.trim(), n: f.n, check: f.check.trim(), ...(fl ? { workflow: fl.id, from: fl.from, sum: f.sumOf === dkFlowKey(fl) ? f.sum : fl.sum, inputs } : {}) });
+  const draft = c.draft && f.draft === c.draft.id ? { draft: f.draft } : {};
+  const j = await dkAct({ do: 'team', id, goal: f.goal.trim(), n: f.n, check: f.check.trim(), ...(fl ? { workflow: fl.id, from: fl.from, sum: f.sumOf === dkFlowKey(fl) ? f.sum : fl.sum, inputs } : {}), ...draft });
   c.sending = false;
   if (!j.ok) c.form.repin = true;
-  if (j.ok) { store.set('deck.teamCheck', { ...store.get('deck.teamCheck', {}), [id]: f.check.trim() }); if (fl) store.set('deck.teamFlow', { ...store.get('deck.teamFlow', {}), [id]: dkFlowKey(fl) }); c.form.goal = ''; toast(tt('派出去了：先规划', 'The team is on it: planning first')); }
+  if (j.ok) { store.set('deck.teamCheck', { ...store.get('deck.teamCheck', {}), [id]: f.check.trim() }); if (fl) store.set('deck.teamFlow', { ...store.get('deck.teamFlow', {}), [id]: dkFlowKey(fl) }); c.form.goal = ''; c.form.draft = ''; c.draft = null; toast(tt('派出去了：先规划', 'The team is on it: planning first')); }
   delete sig['dk-team']; dkLoadTeam(id, true); render();
 }
 
@@ -2334,15 +2369,24 @@ function dkWfHtml(f) {
   ].join('');
   return `<div class="dk-wf open" id="dkwf-${esc(key)}">${head}<div class="dk-wfb">${body}</div></div>`;
 }
+// (what was removed from a group (amail workflow remove): moved aside into .removed, never deleted; each by its name and
+// when, folded at the group's end, quietly. A session puts one back with amail workflow restore)
+const dkWfRemoved = g => (Array.isArray(g.removed) ? g.removed : []).filter(r => r && typeof r === 'object' && dkWfTxt(r.id));
+function dkWfRemovedHtml(g) {
+  const rm = dkWfRemoved(g);
+  if (!rm.length) return '';
+  const at = r => (typeof r.at === 'number' && r.at > 0 ? `${dkDate(r.at)} ${dkClock(r.at)}` : '');
+  return `<details class="dk-wfrm"><summary>${tt(`移走的 ${rm.length} 个`, `${rm.length} removed`)}</summary><ul>${rm.map(r => `<li><span class="n">${esc(dkSee(r.id))}</span><time>${esc(tt(`${at(r)} 移走`, `removed ${at(r)}`))}</time>${dkClean(r.file) ? `<code>${esc(r.file)}</code>` : ''}</li>`).join('')}</ul><p>${tt('移走的放在旁边的 .removed 文件夹里，没有删掉。会话用 <code>amail workflow restore 名字</code> 放回最新移走的那一个。', 'Kept aside in the .removed folder beside them, not deleted. A session puts the newest removed one of a name back with <code>amail workflow restore NAME</code>.')}</p></details>`;
+}
 function dkFlowsHtml(j) {
   const flowsOf = g => (Array.isArray(g.flows) ? g.flows : []).filter(f => f && typeof f === 'object');
-  const all = (Array.isArray(j.groups) ? j.groups : []).filter(g => g && typeof g === 'object'), groups = all.filter(g => flowsOf(g).length || dkWfInt(g.more) || dkWfOwn(DWFWHY, g.why));
+  const all = (Array.isArray(j.groups) ? j.groups : []).filter(g => g && typeof g === 'object'), groups = all.filter(g => flowsOf(g).length || dkWfInt(g.more) || dkWfOwn(DWFWHY, g.why) || dkWfRemoved(g).length);
   const byName = fs => fs.slice().sort((a, b) => dkWfName(a).localeCompare(dkWfName(b), LANG === 'en' ? 'en' : 'zh') || dkWfTxt(a.id).localeCompare(dkWfTxt(b.id)));
   const n = k => tt(`${k} 个`, `${k}`);
   const group = g => {
     const fs = flowsOf(g), more = dkWfInt(g.more), why = dkWfOwn(DWFWHY, g.why);
     const head = g.from === 'project' ? `<a href="${dkHref(dkWfTxt(g.matter))}">${esc(dkSee(g.title))}</a><small>${tt('这个项目自己的', 'This project’s own')} · ${n(fs.length)}</small>` : `${tt(...(dkWfOwn(DWFGROUP, g.from) || ['', '']))}<small>${n(fs.length)}</small>`;
-    return `<section class="dk-wfg"><h3 class="dk-th">${head}</h3><div class="dk-wfs">${byName(fs).map(dkWfHtml).join('')}</div>${why ? `<div class="dk-none">${tt(...why)}</div>` : ''}${more ? `<div class="dk-none">${tt(`还有 ${more} 个文件没有读：一个文件夹最多看 100 个。`, `${more} more files were not read: 100 of a folder at most.`)}</div>` : ''}</section>`;
+    return `<section class="dk-wfg"><h3 class="dk-th">${head}</h3><div class="dk-wfs">${byName(fs).map(dkWfHtml).join('')}</div>${why ? `<div class="dk-none">${tt(...why)}</div>` : ''}${more ? `<div class="dk-none">${tt(`还有 ${more} 个文件没有读：一个文件夹最多看 100 个。`, `${more} more files were not read: 100 of a folder at most.`)}</div>` : ''}${dkWfRemovedHtml(g)}</section>`;
   };
   const mine = all.some(g => g.from !== 'shipped' && flowsOf(g).length), unlisted = dkWfInt(j.unlisted);
   return `<div class="dk-ph"><h2>${tt('工作流', 'Workflows')}</h2><span class="hint">${tt('一个工作流是一个文件，说一队 agent 怎么干活：几个步骤，每一步的 agent 用什么模型和工具、照哪个技能做，所有 agent 都要守的规则，上限，派的时候要你填什么。在一件事的「派一队」里选用。这里只能看。', 'A workflow is one file that says how a team of agents works: its steps, the model and tools of each step’s agent and the skill it follows, the rules every agent keeps, its limits, and what it asks you for. It is picked on a matter’s team form. Looking only.')}</span></div>
@@ -2625,6 +2669,8 @@ document.addEventListener('click', e => {
     if ((el = q('[data-dk-nsend]'))) return void dkNoteSend(id, el.dataset.dkNsend, el.dataset.how);
     if ((el = q('[data-dk-ndrop]'))) return void dkAct({ do: 'note_set', id, note: el.dataset.dkNdrop, state: 'dropped' }, true).then(() => dkLoadProd(id, true));
   }
+  if (route.name === 'team' && q('[data-dk-tdraftuse]')) { const c = dkTeamState(route.id); dkTeamRead(c); dkTeamDraftIn(c, true); return void render(); }
+  if (route.name === 'team' && (el = q('[data-dk-tdraftdrop]'))) { const id = route.id, c = dkTeamState(id); return void dkAct({ do: 'team_draft_drop', id, draft: el.dataset.dkTdraftdrop }).then(j => { if (j.ok) { c.draft = null; c.form = { ...c.form, draft: '', goal: '', inputs: {}, flow: store.get('deck.teamFlow', {})[id] || '', nOwn: false, sumOf: '' }; delete sig['dk-team']; } dkLoadTeam(id, true); }); }
   if ((el = q('[data-dk-team]')) && (route.name === 'team' || el.dataset.m)) { const id = route.name === 'team' ? route.id : el.dataset.m; return void dkAct({ do: el.dataset.dkTeam, team: el.dataset.id }).then(() => dkLoadTeam(id, true)); }
   if ((el = q('[data-dk-jlog]'))) { const k = el.dataset.dkJlog; DK.jlog.has(k) ? DK.jlog.delete(k) : DK.jlog.add(k); return void render(); }
   if ((el = q('[data-dk-th]'))) {

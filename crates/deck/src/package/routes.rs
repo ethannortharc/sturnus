@@ -89,6 +89,16 @@ fn told(faults: &[String]) -> String {
 }
 
 impl api::Packs for Pack {
+    fn spend_why(&self, mid: &str) -> anyhow::Result<Option<&'static str>> {
+        if !crate::config::pack_on(&self.cfg.all()) {
+            return Ok(Some("off"));
+        }
+        if self.store.held(mid)? {
+            return Ok(Some("held"));
+        }
+        Ok(self.spent(mid, self.now())?.then_some("spent"))
+    }
+
     fn hand_in(&self, r: &Map<String, Value>) -> anyhow::Result<String> {
         let t = |k: &str| text_of(r.get(k));
         let folder = Some(t("for"))

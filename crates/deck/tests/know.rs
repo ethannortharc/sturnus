@@ -2783,6 +2783,40 @@ fn questions_are_bounded_in_all_and_the_counts_in_memory_too() {
     assert!(uses <= sturnus_deck::know::USES_KEPT, "{uses}");
 }
 
+/// A message longer than what a hit shows of it (now that the record keeps messages whole) has its secrets hidden
+/// before it is cut: one across the cut is not shown in part.
+#[test]
+fn a_secret_across_the_cut_of_a_long_message_is_hidden_whole() {
+    let mut w = world("secret-cut");
+    w.sessions();
+    let kid = w.kid_a.clone();
+    let secret = r#"password: "hunter2 correct horse battery staple""#;
+    let first = r#"password: "hunter2 correct horse battery"#;
+    let mut lead = String::new();
+    while lead.chars().count() + 5 < 8000 - first.chars().count() {
+        lead.push_str("word ");
+    }
+    let text = format!("{lead}{secret} and more words after it");
+    assert!(text.chars().count() > 8000);
+    w.d.book
+        .say(
+            &kid,
+            3,
+            "/t/a3.jsonl",
+            10,
+            &[json!({"who": "assistant", "text": text, "at": w.t0 + 3000.0})],
+            0,
+            false,
+        )
+        .unwrap();
+    let (code, out, j) = w.find(&["password"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(
+        !out.contains("hunter2") && !j.to_string().contains("hunter2"),
+        "{out}"
+    );
+}
+
 /// A secret pasted into a conversation, or written into a note, does not come back to a session: hidden in a hit's
 /// line and in a turn opened, and not found by its letters. The person's page shows the note as it was written.
 #[test]
@@ -5314,8 +5348,8 @@ fn what_sturnus_sent_is_found_in_its_own_session() {
 
 /// Words with a mark the record's reader takes out (`<pasted_content>`) in their first 200 characters (the review's
 /// probe p2, turned round): a team's instruction is written down as the record keeps it, and its turn is the team's,
-/// whether the record's copy is Claude Code's (the marks taken out) or Codex's (kept), and also when the text is cut
-/// past 4,000 characters.
+/// whether the record's copy is Claude Code's (the marks taken out) or Codex's (kept), and also of a text longer than
+/// the 4,000 characters a row's digest is made of.
 #[test]
 fn words_with_a_mark_the_record_takes_out_are_still_sturnus_s() {
     let mut w = world("said-pasted");

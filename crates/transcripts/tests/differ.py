@@ -88,6 +88,12 @@ def fixed(S):
 
     S.opening, S.first_time = opening, first_time
     S.transcript_items = lambda path, limit=120: was_items(path, limit) if limit else []  # (fixed in 0.45.1: a count of 0 is none)
+    # (put right after 0.48.0: a message's words are kept whole; the Python kept their first 4,000 characters. Its own
+    # line_items, made again without the four cuts, in the module's place: transcript_items and said_of call it there)
+    import inspect
+    src = inspect.getsource(S.line_items)
+    assert src.count('[:4000]') == 4, 'the Python\'s line_items is not the one this levels'
+    exec(compile(src.replace('[:4000]', ''), S.__file__, 'exec'), S.__dict__)
 
 
 def python_side():

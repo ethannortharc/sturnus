@@ -457,7 +457,8 @@ impl Know {
                 (
                     hit,
                     py::text(&hit["who"]),
-                    hidden(&talk_text(&py::text(&hit["text"]))),
+                    // (hidden before it is cut: a secret across the cut would otherwise be shown in part)
+                    talk_text(&hidden(&py::text(&hit["text"]))),
                     py::num0(&hit["at"]),
                 )
             })

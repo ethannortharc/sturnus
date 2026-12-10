@@ -13,9 +13,10 @@ pub mod flows_cli;
 mod live;
 mod routes;
 mod secretary;
+pub mod team_cli;
 mod teams;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 use serde_json::{Map, Value, json};
@@ -129,6 +130,11 @@ pub struct Desk {
     /// A matter's pages and files, taken late: the person's actions on an item come with this part's action
     /// (`file_*`), and are that part's.
     pub files: Arc<Late<dyn api::Files>>,
+    /// The packages, taken late: the overview's switches over what the deck spends by itself, which a team a session
+    /// asks for obeys (`team_cli`). While the part is not loaded no such team is started.
+    pub packs: Arc<Late<dyn api::Packs>>,
+    /// When the questions of the teams' kinds were asked in the last minute (`team_cli`).
+    pub(crate) team_asks: Mutex<VecDeque<f64>>,
     /// `self.matters_tasks_at, self.matters_tasks_got`
     tasks_got: Mutex<(f64, Arc<Vec<Value>>)>,
     /// `self.matter_lock`: one sending at a time.
@@ -269,6 +275,8 @@ impl Desk {
             teams: Arc::new(teams),
             bot: Late::new(),
             files: Late::new(),
+            packs: Late::new(),
+            team_asks: Mutex::new(VecDeque::new()),
             tasks_got: Mutex::new((0.0, Arc::new(Vec::new()))),
             matter_lock: Mutex::new(()),
             shows: Mutex::new(Vec::new()),
@@ -352,4 +360,18 @@ pub(crate) fn with(mut a: Obj, more: &[(&str, Value)]) -> Obj {
 /// A dict of keys and values, in that order.
 pub(crate) fn dict(pairs: &[(&str, Value)]) -> Obj {
     with(Map::new(), pairs)
+}
+
+/// The page's address of the matter MID (`dkHref`): `#/m/` and its id, each byte that is not a letter, a digit or one
+/// of `-_.!~*'()` written as `%XX`, as `encodeURIComponent` writes it.
+pub(crate) fn dk_href(mid: &str) -> String {
+    let mut out = String::from("#/m/");
+    for b in mid.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }

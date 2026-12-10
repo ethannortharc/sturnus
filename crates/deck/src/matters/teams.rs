@@ -161,55 +161,159 @@ impl Desk {
 
     /// What the person does with a team: put one on a matter (a goal, a head count, an agent, the check every merge
     /// must pass, the workflow it follows and what that asks for), stop it, bring its branch into the main branch,
-    /// tidy it away.
+    /// tidy it away; and (new in 0.49) drop the team a session drafted for them. One put on from the form filled in
+    /// with a session's draft (`draft`) uses that draft up: it is the person's team, and its job says who drafted it.
     pub fn team_act(&self, b: &Obj) -> anyhow::Result<Done> {
         let (what, t) = (py::at(b, "do"), &self.teams);
         if what == "team" {
-            let m = &self.matters;
-            let rows = m.rows()?;
-            let row = rows.get(&m.real(&rows, &word(b, "id"))).cloned();
-            let repo = row.as_ref().filter(|r| {
-                py::truthy(r)
-                    && py::get(r, "kind") == "repo"
-                    && py::isdir(&py::text(py::get(r, "key")))
+            return Ok(match self.team_make(b, "")? {
+                Ok(jid) => {
+                    let draft = word(b, "draft");
+                    if !draft.is_empty() {
+                        let mid = t
+                            .job(&jid)?
+                            .map(|j| py::text(py::at(&j, "matter")))
+                            .unwrap_or_default();
+                        let d = t
+                            .draft(&draft)?
+                            .filter(|d| py::text(py::at(d, "matter")) == mid);
+                        if let Some(d) = d
+                            && t.draft_set(&draft, "started", &jid, self.now())?
+                        {
+                            // (what sessions may use from now on: the workflow of a draft that said it was new or
+                            // changed, started as the draft has it, to the letter. The form's sum was found to be
+                            // what the job keeps when it was made, and the draft's what was drafted)
+                            let dw = |k: &str| py::text(py::at(&d, k));
+                            let sum = dw("sum");
+                            if dw("why").split(' ').any(|w| w == "unseen")
+                                && dw("workflow") == word(b, "workflow")
+                                && dw("from") == word(b, "from")
+                                && !sum.is_empty()
+                                && sum == word(b, "sum")
+                            {
+                                t.seen_put(&sum, self.now())?;
+                            }
+                        }
+                    }
+                    data(true, json!({"team": jid}))
+                }
+                Err(words) => said(false, words),
             });
-            let Some(row) = repo else {
-                return Ok(said(
+        }
+        if what == "team_draft_drop" {
+            return Ok(
+                if t.draft_set(&word(b, "draft"), "dropped", "", self.now())? {
+                    said(true, "")
+                } else {
+                    said(
+                        false,
+                        tx("这份草稿已经不在等了", "This draft is not waiting any more"),
+                    )
+                },
+            );
+        }
+        let jid = word(b, "team");
+        if what == "team_stop" {
+            return Ok(if t.stop(&jid)? {
+                said(true, "")
+            } else {
+                said(false, tx("它已经不在跑了", "It is not running any more"))
+            });
+        }
+        if what == "team_merge" {
+            let (ok, why) = t.merge(&jid)?;
+            if ok {
+                return Ok(said(true, ""));
+            }
+            let words = match why.as_str() {
+                "state" => tx(
+                    "做完、还没合过的队才能合",
+                    "Only a team that is done and not yet brought in can be",
+                ),
+                "branch" => tx(
+                    "主工作区现在不在这一队出发的那个分支上：先切回去",
+                    "The main checkout is not on the branch this team began from: switch back to it first",
+                ),
+                "dirty" => tx(
+                    "主工作区里有没提交的改动，先处理掉",
+                    "The main checkout has uncommitted changes: deal with them first",
+                ),
+                "moved" => tx(
+                    "主分支在这期间往前走了：这里不替你做合并，在仓库里自己合",
+                    "The main branch has moved meanwhile: no merge is made for you here; merge it in the repository",
+                ),
+                other => other,
+            };
+            return Ok(said(false, words));
+        }
+        if what == "team_clear" {
+            return Ok(if t.clear(&jid)? {
+                said(true, "")
+            } else {
+                said(
                     false,
                     tx(
-                        "这件事没有仓库，派不了队",
-                        "This matter has no repository: a team cannot be put on it",
+                        "还在跑的队清不了",
+                        "A team still at work cannot be tidied away",
                     ),
-                ));
-            };
-            // (Claude Code for now: the one agent of which the deck knows for certain both when a turn of its own has
-            // ended and which window is its own to end; a Codex thread is matched to a window by folder and time)
-            // (the workflow by its name, "build" when none is named; what it asks for, as text by name. The layer
-            // its file is in and the sum of what was shown, when the asker says them: the form does, which shows
-            // both. With no layer said, a project's own file is not looked at: it is used when it is picked as the
-            // project's, never because it has the name of another.)
-            let workflow = Some(word(b, "workflow"))
-                .filter(|w| !w.is_empty())
-                .unwrap_or_else(|| "build".into());
-            let (from, sum) = (word(b, "from"), word(b, "sum"));
-            let inputs = py::at(b, "inputs").as_object().cloned().unwrap_or_default();
-            let (jid, why) = t.make(
-                &py::text(py::get(row, "key")),
-                py::at(b, "goal"),
-                py::at(b, "n"),
-                "claude",
-                py::at(b, "check"),
-                &py::text(py::get(row, "id")),
-                &workflow,
-                &from,
-                &sum,
-                &inputs,
-                Some(self.now()),
-            )?;
-            let Some(jid) = jid.filter(|j| !j.is_empty()) else {
-                let (goal_max, check_max) =
-                    (py::commas(GOAL_MAX as i64), py::commas(CHECK_MAX as i64));
-                let known = match why.as_str() {
+                )
+            });
+        }
+        Ok(said(false, tx("未知操作", "Unknown action")))
+    }
+
+    /// A team put on the matter `id` of B (a goal, a head count, the check, the workflow, its layer and sum, what it
+    /// asks for), started by the session BY ('' for the person): its job's id, or why not in words (the page's
+    /// language; `team_cli` asks in English). The person's form and a session's `amail team start` both come here.
+    pub(crate) fn team_make(&self, b: &Obj, by: &str) -> anyhow::Result<Result<String, String>> {
+        let (m, t) = (&self.matters, &self.teams);
+        let rows = m.rows()?;
+        let row = rows.get(&m.real(&rows, &word(b, "id"))).cloned();
+        let repo = row.as_ref().filter(|r| {
+            py::truthy(r) && py::get(r, "kind") == "repo" && py::isdir(&py::text(py::get(r, "key")))
+        });
+        let Some(row) = repo else {
+            return Ok(Err(tx(
+                "这件事没有仓库，派不了队",
+                "This matter has no repository: a team cannot be put on it",
+            )
+            .to_string()));
+        };
+        // (Claude Code for now: the one agent of which the deck knows for certain both when a turn of its own has
+        // ended and which window is its own to end; a Codex thread is matched to a window by folder and time)
+        // (the workflow by its name, "build" when none is named; what it asks for, as text by name. The layer
+        // its file is in and the sum of what was shown, when the asker says them: the form does, which shows
+        // both. With no layer said, a project's own file is not looked at: it is used when it is picked as the
+        // project's, never because it has the name of another.)
+        let workflow = Some(word(b, "workflow"))
+            .filter(|w| !w.is_empty())
+            .unwrap_or_else(|| "build".into());
+        let (from, sum) = (word(b, "from"), word(b, "sum"));
+        let inputs = py::at(b, "inputs").as_object().cloned().unwrap_or_default();
+        let (jid, why) = t.make_by(
+            &py::text(py::get(row, "key")),
+            py::at(b, "goal"),
+            py::at(b, "n"),
+            "claude",
+            py::at(b, "check"),
+            &py::text(py::get(row, "id")),
+            &workflow,
+            &from,
+            &sum,
+            &inputs,
+            by,
+            Some(self.now()),
+        )?;
+        Ok(match jid.filter(|j| !j.is_empty()) {
+            Some(jid) => Ok(jid),
+            None => Err(self.team_why(&why, &workflow)),
+        })
+    }
+
+    /// Why a team on the workflow WORKFLOW was not made (`Teams::make`'s word WHY), in words.
+    pub(crate) fn team_why(&self, why: &str, workflow: &str) -> String {
+        let (goal_max, check_max) = (py::commas(GOAL_MAX as i64), py::commas(CHECK_MAX as i64));
+        let known = match why {
                     "goal" => Some(tx("先写清楚要做成什么", "Say what is to be done first").to_string()),
                     "check" => Some(
                         tx(
@@ -289,96 +393,42 @@ impl Desk {
                     ),
                     _ => None,
                 };
-                // (what the workflow's own file gets wrong, or an input it asks for: said with its name)
-                let known = known.or_else(|| {
-                    if let Some(fault) = why.strip_prefix("workflow_bad: ") {
-                        Some(
-                            tx(
-                                &format!("流程「{workflow}」的文件有问题：{fault}"),
-                                &format!(
-                                    "The file of the workflow “{workflow}” is not right: {fault}"
-                                ),
-                            )
-                            .to_string(),
-                        )
-                    } else if let Some(name) = why.strip_prefix("input:") {
-                        Some(
-                            tx(
-                                &format!("这个流程还要填「{name}」"),
-                                &format!("This workflow needs “{name}” filled in"),
-                            )
-                            .to_string(),
-                        )
-                    } else {
-                        why.strip_prefix("input_long:").map(|name| {
-                            let most = py::commas(sturnus_teams::flows::INPUT_MAX as i64);
-                            tx(
-                                &format!("「{name}」太长了（最多 {most} 字）"),
-                                &format!("“{name}” is too long ({most} characters at most)"),
-                            )
-                            .to_string()
-                        })
-                    }
-                });
-                let words = known.unwrap_or_else(|| {
+        // (what the workflow's own file gets wrong, or an input it asks for: said with its name)
+        let known = known.or_else(|| {
+            if let Some(fault) = why.strip_prefix("workflow_bad: ") {
+                Some(
                     tx(
-                        &format!("没派成：{why}"),
-                        &format!("The team could not be made: {why}"),
+                        &format!("流程「{workflow}」的文件有问题：{fault}"),
+                        &format!("The file of the workflow “{workflow}” is not right: {fault}"),
+                    )
+                    .to_string(),
+                )
+            } else if let Some(name) = why.strip_prefix("input:") {
+                Some(
+                    tx(
+                        &format!("这个流程还要填「{name}」"),
+                        &format!("This workflow needs “{name}” filled in"),
+                    )
+                    .to_string(),
+                )
+            } else {
+                why.strip_prefix("input_long:").map(|name| {
+                    let most = py::commas(sturnus_teams::flows::INPUT_MAX as i64);
+                    tx(
+                        &format!("「{name}」太长了（最多 {most} 字）"),
+                        &format!("“{name}” is too long ({most} characters at most)"),
                     )
                     .to_string()
-                });
-                return Ok(said(false, words));
-            };
-            return Ok(data(true, json!({"team": jid})));
-        }
-        let jid = word(b, "team");
-        if what == "team_stop" {
-            return Ok(if t.stop(&jid)? {
-                said(true, "")
-            } else {
-                said(false, tx("它已经不在跑了", "It is not running any more"))
-            });
-        }
-        if what == "team_merge" {
-            let (ok, why) = t.merge(&jid)?;
-            if ok {
-                return Ok(said(true, ""));
+                })
             }
-            let words = match why.as_str() {
-                "state" => tx(
-                    "做完、还没合过的队才能合",
-                    "Only a team that is done and not yet brought in can be",
-                ),
-                "branch" => tx(
-                    "主工作区现在不在这一队出发的那个分支上：先切回去",
-                    "The main checkout is not on the branch this team began from: switch back to it first",
-                ),
-                "dirty" => tx(
-                    "主工作区里有没提交的改动，先处理掉",
-                    "The main checkout has uncommitted changes: deal with them first",
-                ),
-                "moved" => tx(
-                    "主分支在这期间往前走了：这里不替你做合并，在仓库里自己合",
-                    "The main branch has moved meanwhile: no merge is made for you here; merge it in the repository",
-                ),
-                other => other,
-            };
-            return Ok(said(false, words));
-        }
-        if what == "team_clear" {
-            return Ok(if t.clear(&jid)? {
-                said(true, "")
-            } else {
-                said(
-                    false,
-                    tx(
-                        "还在跑的队清不了",
-                        "A team still at work cannot be tidied away",
-                    ),
-                )
-            });
-        }
-        Ok(said(false, tx("未知操作", "Unknown action")))
+        });
+        known.unwrap_or_else(|| {
+            tx(
+                &format!("没派成：{why}"),
+                &format!("The team could not be made: {why}"),
+            )
+            .to_string()
+        })
     }
 
     /// One team's job as `/api/team?id=` shows it: its pieces, its log, and what each of its sessions is at, in its
@@ -413,6 +463,13 @@ impl Desk {
             );
         }
         out.insert("sessions".into(), Value::Object(sessions));
+        // (a team the person started from a session's draft: who drafted it, new in 0.49)
+        if let Some(d) = self.teams.drafted_for(jid)? {
+            out.insert(
+                "drafted".into(),
+                json!({"who": py::at(&d, "who"), "at": py::at(&d, "at"), "id": py::at(&d, "id")}),
+            );
+        }
         Ok(Some(Value::Object(out)))
     }
 }

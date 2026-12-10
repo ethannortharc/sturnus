@@ -220,6 +220,91 @@ impl Dir {
         }
         read_open(f, most)
     }
+
+    /// The folder NAME in this one, made when it is not there (for this user, as the umask says), not a link: as
+    /// `sub`, which a link in its place refuses (`Shut::Link`).
+    pub fn sub_made(&self, name: &str) -> Result<Dir, Shut> {
+        let n = one_name(name).ok_or(Shut::Gone)?;
+        // SAFETY: the folder is open and N ends in a NUL. (mkdirat makes nothing through a link of that name: one
+        // there is EEXIST, and `sub` then refuses it)
+        let r = unsafe { libc::mkdirat(self.0.as_raw_fd(), n.as_ptr(), 0o777) };
+        if r != 0 && errno() != libc::EEXIST {
+            return Err(Shut::Unread);
+        }
+        self.sub(name)
+    }
+
+    /// The plain file NAME of this folder moved into the folder TO, as NEW there: never over what is there by that name
+    /// (a file, a link, anything). A link is refused unless LINKS_TOO (then moved as the link it is); one swapped in
+    /// after the look is moved as the link it is, never followed. Nothing is copied: the file is renamed, so it is the
+    /// same file in its new place.
+    pub fn move_new(
+        &self,
+        name: &str,
+        to: &Dir,
+        new: &str,
+        links_too: bool,
+    ) -> std::io::Result<()> {
+        let bad =
+            |why: &str| std::io::Error::new(std::io::ErrorKind::InvalidInput, why.to_string());
+        let (Some(from), Some(dest)) = (one_name(name), one_name(new)) else {
+            return Err(bad("a name, not a path"));
+        };
+        if !(self.has_file(name) || (links_too && self.has_link(name))) {
+            return Err(bad("not a plain file of its own"));
+        }
+        if kind_at(to.0.as_raw_fd(), &dest).is_some() {
+            return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+        }
+        rename_new(self.0.as_raw_fd(), &from, to.0.as_raw_fd(), &dest)
+    }
+}
+
+/// FROM in the folder FD renamed to TO in the folder TO_FD, only when nothing is there by that name (the system's own
+/// test, made as the rename is: `renameatx_np` with `RENAME_EXCL` on macOS, `renameat2` with `RENAME_NOREPLACE` on
+/// Linux; where a file system takes neither, a look first and a plain rename).
+fn rename_new(fd: i32, from: &CString, to_fd: i32, to: &CString) -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    // SAFETY: both folders are open, both names end in a NUL.
+    let r = unsafe { libc::renameatx_np(fd, from.as_ptr(), to_fd, to.as_ptr(), libc::RENAME_EXCL) };
+    #[cfg(target_os = "linux")]
+    // SAFETY: as above. (The system call itself: musl, which the program is built with for Linux, has no `renameat2`
+    // of its own, as glibc has)
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            fd,
+            from.as_ptr(),
+            to_fd,
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let r = {
+        let _ = (fd, from, to_fd, to);
+        -1
+    };
+    if r == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    let unsupported = matches!(
+        e.raw_os_error(),
+        Some(libc::EINVAL | libc::ENOTSUP | libc::ENOSYS)
+    ) || cfg!(not(any(target_os = "macos", target_os = "linux")));
+    if !unsupported {
+        return Err(e);
+    }
+    if kind_at(to_fd, to).is_some() {
+        return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists));
+    }
+    // SAFETY: as above.
+    if unsafe { libc::renameat(fd, from.as_ptr(), to_fd, to.as_ptr()) } == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 #[cfg(test)]
@@ -311,6 +396,50 @@ mod tests {
         // (the repository's own folder, as the person named it, may be reached through a link)
         link("ok", "via");
         assert!(Dir::open(&at("via"), &[".sturnus", "teams", "skills"]).is_ok());
+    }
+
+    /// A file is moved into a folder made beside it, never over what is there and never through a link: neither a link
+    /// in the folder's place nor a link of the file's name is followed.
+    #[test]
+    fn a_file_is_moved_only_into_a_folder_of_its_own_and_over_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let t = std::fs::canonicalize(tmp.path()).unwrap();
+        let at = |p: &str| t.join(p).to_string_lossy().into_owned();
+        std::fs::create_dir_all(t.join("r/w")).unwrap();
+        std::fs::create_dir_all(t.join("out")).unwrap();
+        std::fs::write(t.join("r/w/a.json"), "A").unwrap();
+        std::fs::write(t.join("r/w/b.json"), "B").unwrap();
+        std::fs::write(t.join("out/secret.json"), "OUT").unwrap();
+        let d = Dir::open(&at("r"), &["w"]).unwrap();
+        let kept = d.sub_made(".removed").unwrap();
+        // (made once; there the second time)
+        assert!(d.sub_made(".removed").is_ok());
+        d.move_new("a.json", &kept, "a.1.json", false).unwrap();
+        assert_eq!(
+            std::fs::read(t.join("r/w/.removed/a.1.json")).unwrap(),
+            b"A"
+        );
+        assert!(!t.join("r/w/a.json").exists());
+        // never over what is there
+        std::fs::write(t.join("r/w/a.json"), "A2").unwrap();
+        let e = d.move_new("a.json", &kept, "a.1.json", false).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(
+            std::fs::read(t.join("r/w/.removed/a.1.json")).unwrap(),
+            b"A"
+        );
+        // a link of the file's name is not moved as a file (nor is what it points to touched)
+        std::os::unix::fs::symlink(t.join("out/secret.json"), t.join("r/w/l.json")).unwrap();
+        assert!(d.move_new("l.json", &kept, "l.1.json", false).is_err());
+        assert_eq!(std::fs::read(t.join("out/secret.json")).unwrap(), b"OUT");
+        // a link in the place of the folder: refused, nothing made where it points
+        std::os::unix::fs::symlink(t.join("out"), t.join("r/w/.gone")).unwrap();
+        assert_eq!(d.sub_made(".gone").unwrap_err(), Shut::Link);
+        for bad in ["..", "a/b", ""] {
+            assert!(d.sub_made(bad).is_err(), "{bad}");
+            assert!(d.move_new("b.json", &kept, bad, false).is_err(), "{bad}");
+        }
+        assert_eq!(std::fs::read(t.join("r/w/b.json")).unwrap(), b"B");
     }
 
     /// A folder that is there and cannot be read is said so, not taken for one that is not there.

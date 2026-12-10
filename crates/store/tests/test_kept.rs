@@ -1198,3 +1198,55 @@ mod fixed_in_0451 {
         same(json!([t["ended"], t["why"]]), json!([70, "restart"]));
     }
 }
+
+mod reading_6 {
+    use super::*;
+
+    /// Reading 6 keeps a message whole: a record opened with reading 5's copies makes again only those holding a
+    /// message of exactly 4,000 characters (where reading 5 cut one); the others count as of reading 6 at once.
+    #[test]
+    fn only_copies_that_may_have_been_cut_are_made_again() {
+        let (t, b) = book();
+        let kid = bind(&b, &[r()], 200.0)["claude:c1"].clone();
+        let cut = "x".repeat(4000);
+        for (seg, path, text) in [
+            (1, "/t/c1.jsonl", cut.as_str()),
+            (2, "/t/c2.jsonl", "a short word"),
+        ] {
+            b.say(
+                &kid,
+                seg,
+                path,
+                900,
+                &[json!({"who": "assistant", "text": text, "at": 9})],
+                1,
+                false,
+            )
+            .unwrap();
+        }
+        b.tx(|c| {
+            c.execute("UPDATE reads SET v = 5", [])?;
+            Ok(())
+        })
+        .unwrap();
+        drop(b);
+        let path = std::fs::canonicalize(t.path()).unwrap().join("b.db");
+        let b = Book::new(Some(&path)).unwrap();
+        let stale: Vec<String> = b
+            .stale()
+            .unwrap()
+            .iter()
+            .map(|r| r["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(stale, vec!["/t/c1.jsonl".to_string()]);
+        assert_eq!(SAID_V, 6);
+        assert_eq!(
+            b.reading("/t/c2.jsonl").unwrap().unwrap()["v"].as_i64(),
+            Some(6)
+        );
+        // (opened again: nothing more is made again, the one left is still to be)
+        drop(b);
+        let b = Book::new(Some(&path)).unwrap();
+        assert_eq!(b.stale().unwrap().len(), 1);
+    }
+}

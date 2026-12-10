@@ -13,7 +13,8 @@ pub mod py;
 pub mod teams;
 
 pub use teams::{
-    CHECK_MAX, CHECK_SECONDS, CTRL, CheckFn, Fill, GOAL_MAX, GitFn, HERE, ID, IDLE_SECONDS, LIVE,
-    NAME, Planned, SCHEMA, SCHEMA_MORE, SETTLE, SHA, START_SECONDS, SayFn, StandingFn, StartFn,
-    StartHowFn, StopFn, Teams, WHO, clip, clip_v, git, git_timeout, guess_check, run_check,
+    CHECK_MAX, CHECK_SECONDS, CTRL, CheckFn, Fill, GOAL_MAX, GitFn, HERE, ID, IDLE_SECONDS, Judged,
+    LIVE, NAME, Planned, SCHEMA, SCHEMA_MORE, SETTLE, SHA, START_SECONDS, SayFn, StandingFn,
+    StartFn, StartHowFn, StopFn, Teams, WHO, clip, clip_v, git, git_timeout, guess_check,
+    run_check,
 };

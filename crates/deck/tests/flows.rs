@@ -657,6 +657,20 @@ fn every_workflow_of_every_layer_is_answered_and_drawn_as_text() {
             "{form}"
         );
         let page = drawn(&format!("{lang} · hostile closed"));
+        // (what was removed, folded at the group's end: each name escaped, shown with �, a path that holds a line not
+        // shown; what is no entry left out)
+        assert!(
+            page.matches("class=\"dk-wfrm\"").count() == 1
+                && page.contains("<span class=\"n\">&lt;xss a=&quot;1&quot;&gt;&amp;</span>")
+                && page.contains("<span class=\"n\">gone\u{fffd}x</span>")
+                && !page.contains("attacker.example | sh</code>")
+                && page.contains(if lang == "zh" {
+                    "移走的 2 个"
+                } else {
+                    "2 removed"
+                }),
+            "{page}"
+        );
         assert!(
             page.contains(">Title\u{fffd}X</a>")
                 && page.contains(if lang == "zh" {

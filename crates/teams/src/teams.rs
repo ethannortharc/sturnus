@@ -70,9 +70,27 @@ pub const LIVE: [&str; 3] = ["planning", "working", "accepting"];
 /// Beside the Python's tables (new in 0.45.2): what a job was given for its workflow's inputs when it was made, by
 /// name; and what the job keeps of its workflow from then on (`flows::said`, as JSON: all its file said and the text
 /// of each step's skill). A job the Python made has neither.
+///
+/// And (new in 0.49): the session that started a job, by the name it gave, when a session did (`amail team start`); a
+/// job the person started has no row. Written with the job, in the same transaction. And the teams sessions asked for
+/// with a workflow no session starts: each drafted for the person (`job_drafts`: `open` until the person starts it,
+/// `started`, with the team, or drops it, `dropped`; or another draft for the matter takes its place, `replaced`).
+/// Its layer (`from_`): a project's own, the person's own or what the program ships; and why no session starts it
+/// (`why_`, words apart: `project`, `unseen` (not what the person let sessions use), `check` (a check unseen)), and the
+/// sum of what it was drafted with (`sum_`, `flows::sum`). And what the person let sessions use (`flows_seen`: the
+/// sum of a workflow's file and its skills' texts): what they started a team with from a session's draft that said
+/// why it was one (`unseen`), as it was drafted, to the letter. Their own start on the form lets nothing: a card
+/// there does not show its skills, nor where each is read from. A session starts a team with what is not all the
+/// program's own only as one of these.
 pub const SCHEMA_MORE: &str = "
 CREATE TABLE IF NOT EXISTS job_inputs (job TEXT NOT NULL, name TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (job, name));
 CREATE TABLE IF NOT EXISTS job_flow (job TEXT PRIMARY KEY, said TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS job_by (job TEXT PRIMARY KEY, who TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS job_drafts (id TEXT PRIMARY KEY, matter TEXT NOT NULL, who TEXT NOT NULL, at REAL NOT NULL, workflow TEXT NOT NULL,
+    goal TEXT NOT NULL, n INTEGER NOT NULL, check_ TEXT NOT NULL, inputs TEXT NOT NULL DEFAULT '{}', state TEXT NOT NULL DEFAULT 'open',
+    team TEXT NOT NULL DEFAULT '', done REAL, from_ TEXT NOT NULL DEFAULT 'project', why_ TEXT NOT NULL DEFAULT '',
+    sum_ TEXT NOT NULL DEFAULT '');
+CREATE TABLE IF NOT EXISTS flows_seen (sum TEXT PRIMARY KEY, at REAL NOT NULL);
 ";
 /// The folder of the program: the workflows and skills it ships are in `teams/` beside it. (The Python's is the folder
 /// of teams.py; here, that of the running program, made real. A `Teams` can be given another: `with_here`.)
@@ -488,6 +506,53 @@ fn brief_of(v: &Value) -> String {
     py_slice(strip(&b), 0, 6000).to_string()
 }
 
+/// What `Teams::judge` found a job would be made with: its goal and check as kept, its head count, what it keeps of
+/// its workflow (`flows::said`), and what it was given for its inputs.
+#[derive(Debug, Clone)]
+pub struct Judged {
+    pub goal: String,
+    pub check: String,
+    pub n: i64,
+    pub kept: Map<String, Value>,
+    pub given: Vec<(String, String)>,
+    /// The sum of what was shown to who asks, as it was found to be (`flows::sum` of `kept`); '' when none was said.
+    pub shown: String,
+}
+
+/// A draft as it is given: its inputs an object, its check as `check`.
+fn draft_said(mut r: Row) -> Row {
+    let inputs = serde_json::from_str::<Value>(s(&r, "inputs"))
+        .ok()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(Map::new()));
+    r.insert("inputs".into(), inputs);
+    let check = at(&r, "check_").clone();
+    r.insert("check".into(), check);
+    r.remove("check_");
+    let from = match s(&r, "from_") {
+        "own" => "own",
+        "shipped" => "shipped",
+        _ => "project",
+    };
+    r.insert("from".into(), Value::String(from.into()));
+    r.remove("from_");
+    let why = at(&r, "why_").clone();
+    r.insert("why".into(), why);
+    r.remove("why_");
+    let sum = at(&r, "sum_").clone();
+    r.insert("sum".into(), sum);
+    r.remove("sum_");
+    r
+}
+
+/// A job's row with `started_by` only when a session started it: a job the person started reads as it always did.
+fn by_said(mut r: Row) -> Row {
+    if r.get("started_by").is_none_or(Value::is_null) {
+        r.remove("started_by");
+    }
+    r
+}
+
 pub struct Teams {
     pub book: Arc<Book>,
     start: Box<StartFn>,
@@ -744,7 +809,12 @@ impl Teams {
 
     pub fn job(&self, jid: &str) -> Result<Option<Row>> {
         let got = self.book.read(|c| {
-            let Some(j) = one(c, "SELECT * FROM jobs WHERE id = ?", [jid])? else {
+            let Some(j) = one(
+                c,
+                "SELECT j.*, (SELECT b.who FROM job_by b WHERE b.job = j.id) started_by FROM jobs j WHERE j.id = ?",
+                [jid],
+            )?
+            else {
                 return Ok(None);
             };
             let ps = dicts(
@@ -759,9 +829,10 @@ impl Teams {
             )?;
             Ok(Some((j, ps, log)))
         })?;
-        let Some((mut j, mut ps, log)) = got else {
+        let Some((j, mut ps, log)) = got else {
             return Ok(None);
         };
+        let mut j = by_said(j);
         for p in &mut ps {
             let deps = match at(p, "deps") {
                 v if truthy(v) => py_str(v),
@@ -789,7 +860,7 @@ impl Teams {
         let rows = self.book.read(|c| {
             dicts(
                 c,
-                "SELECT j.*, (SELECT COUNT(*) FROM pieces p WHERE p.job = j.id) np, (SELECT COUNT(*) FROM pieces p WHERE p.job = j.id AND p.state = ?) nm FROM jobs j ORDER BY made DESC",
+                "SELECT j.*, (SELECT COUNT(*) FROM pieces p WHERE p.job = j.id) np, (SELECT COUNT(*) FROM pieces p WHERE p.job = j.id AND p.state = ?) nm, (SELECT b.who FROM job_by b WHERE b.job = j.id) started_by FROM jobs j ORDER BY made DESC",
                 ["merged"],
             )
         })?;
@@ -799,7 +870,16 @@ impl Teams {
                 matter.is_none_or(|m| at(r, "matter") == m)
                     && repo.is_none_or(|p| at(r, "repo") == p)
             })
+            .map(by_said)
             .collect())
+    }
+
+    /// The session that started the job JID, by the name it gave: None for a job the person started.
+    pub fn started_by(&self, jid: &str) -> Result<Option<String>> {
+        let rows = self
+            .book
+            .read(|c| dicts(c, "SELECT who FROM job_by WHERE job = ?", [jid]))?;
+        Ok(rows.first().map(|r| s(r, "who").to_string()))
     }
 
     pub fn dir(&self, jid: &str) -> String {
@@ -989,8 +1069,54 @@ impl Teams {
         inputs: &Map<String, Value>,
         now: Option<f64>,
     ) -> Result<(Option<String>, String)> {
-        let no = |why: &str| Ok((None, why.to_string()));
+        self.make_by(
+            repo, goal, n, kind, check, matter, workflow, from, sum, inputs, "", now,
+        )
+    }
+
+    /// `make`, for the session BY (the name it gave; '' for the person): the job says who started it (`job_by`,
+    /// written with the job). Everything else as `make`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn make_by(
+        &self,
+        repo: &str,
+        goal: &Value,
+        n: &Value,
+        kind: &str,
+        check: &Value,
+        matter: &str,
+        workflow: &str,
+        from: &str,
+        sum: &str,
+        inputs: &Map<String, Value>,
+        by: &str,
+        now: Option<f64>,
+    ) -> Result<(Option<String>, String)> {
         let now = now.filter(|t| *t != 0.0).unwrap_or_else(time);
+        let j = match self.judge(repo, goal, n, check, workflow, from, sum, inputs)? {
+            Ok(j) => j,
+            Err(why) => return Ok((None, why)),
+        };
+        self.make_judged(repo, kind, matter, workflow, j, by, now)
+    }
+
+    /// Whether a job could be made for REPO with these (as `make` asks them, in the same order, with the same reasons
+    /// why not), short of what only making it can find (the repository's branch, submodules, a team at work there):
+    /// what it would keep, or why not. Nothing is written. (What a draft of a team is checked with before the person
+    /// is shown it.)
+    #[allow(clippy::too_many_arguments)]
+    pub fn judge(
+        &self,
+        repo: &str,
+        goal: &Value,
+        n: &Value,
+        check: &Value,
+        workflow: &str,
+        from: &str,
+        sum: &str,
+        inputs: &Map<String, Value>,
+    ) -> Result<std::result::Result<Judged, String>> {
+        let no = |why: &str| Ok(Err(why.to_string()));
         let goal = strip(&text(goal)).to_string();
         let check = strip(&text(check)).to_string();
         if goal.is_empty() {
@@ -1051,6 +1177,37 @@ impl Teams {
             }
             given.push((name, v));
         }
+        Ok(Ok(Judged {
+            goal,
+            check,
+            n,
+            kept,
+            given,
+            shown: sum.to_string(),
+        }))
+    }
+
+    /// A job made of what `judge` found (J), for the session BY ('' for the person).
+    #[allow(clippy::too_many_arguments)]
+    fn make_judged(
+        &self,
+        repo: &str,
+        kind: &str,
+        matter: &str,
+        workflow: &str,
+        j: Judged,
+        by: &str,
+        now: f64,
+    ) -> Result<(Option<String>, String)> {
+        let no = |why: &str| Ok((None, why.to_string()));
+        let Judged {
+            goal,
+            check,
+            n,
+            kept,
+            given,
+            shown: _,
+        } = j;
         if !isdir(&join(repo, ".git")) {
             return no("repo");
         }
@@ -1110,6 +1267,12 @@ impl Teams {
                     "INSERT INTO job_flow (job, said) VALUES (?, ?)",
                     params![jid, Value::Object(kept.clone()).to_string()],
                 )?;
+                if !by.is_empty() {
+                    c.execute(
+                        "INSERT INTO job_by (job, who, at) VALUES (?, ?, ?)",
+                        params![jid, by, now],
+                    )?;
+                }
                 self.log(c, &jid, "made", &goal)
             })?;
             jid
@@ -2317,6 +2480,184 @@ impl Teams {
             return Ok(false);
         }
         self._end(jid, "stopped", "stopped by the person")?;
+        Ok(true)
+    }
+
+    // ---------- a team drafted for the person by a session (new in 0.49) ----------
+
+    /// A team the session WHO asked for on the matter MATTER with the workflow WORKFLOW of the layer FROM (a project's
+    /// own, or the person's own as the person never started a team with it: one no session starts), as `judge` found
+    /// it would be made (J), drafted for the person at NOW: its id, and the draft it took the place of (the matter's
+    /// open one, whoever asked for it), if there was one. A matter has one open draft at most.
+    #[allow(clippy::too_many_arguments)]
+    pub fn draft_put(
+        &self,
+        matter: &str,
+        who: &str,
+        workflow: &str,
+        from: &str,
+        why: &str,
+        j: &Judged,
+        now: f64,
+    ) -> Result<(String, Option<Row>)> {
+        let mut b = [0u8; 4];
+        getrandom::fill(&mut b).map_err(|e| raised("OSError", e.to_string()))?;
+        let id = format!(
+            "d-{}",
+            b.iter().map(|x| format!("{x:02x}")).collect::<String>()
+        );
+        let inputs: Map<String, Value> = j
+            .given
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        let was = self.book.tx(|c| {
+            let was = one(
+                c,
+                "SELECT * FROM job_drafts WHERE matter = ? AND state = 'open' ORDER BY at DESC, rowid DESC LIMIT 1",
+                [matter],
+            )?;
+            c.execute(
+                "UPDATE job_drafts SET state = 'replaced', done = ? WHERE matter = ? AND state = 'open'",
+                params![now, matter],
+            )?;
+            c.execute(
+                "INSERT INTO job_drafts (id, matter, who, at, workflow, goal, n, check_, inputs, from_, why_, sum_) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    id,
+                    matter,
+                    who,
+                    now,
+                    workflow,
+                    j.goal,
+                    j.n,
+                    j.check,
+                    Value::Object(inputs.clone()).to_string(),
+                    match from {
+                        "own" | "shipped" => from,
+                        _ => "project",
+                    },
+                    why,
+                    j.shown
+                ],
+            )?;
+            Ok(was)
+        })?;
+        Ok((id, was.map(draft_said)))
+    }
+
+    /// The draft ID, as it is kept (its inputs an object, its check as `check`).
+    pub fn draft(&self, id: &str) -> Result<Option<Row>> {
+        let got = self
+            .book
+            .read(|c| one(c, "SELECT * FROM job_drafts WHERE id = ?", [id]))?;
+        Ok(got.map(draft_said))
+    }
+
+    /// The open draft of the matter MATTER (the newest, should there be more), or None.
+    pub fn draft_open(&self, matter: &str) -> Result<Option<Row>> {
+        let got = self.book.read(|c| {
+            one(
+                c,
+                "SELECT * FROM job_drafts WHERE matter = ? AND state = 'open' ORDER BY at DESC, rowid DESC LIMIT 1",
+                [matter],
+            )
+        })?;
+        Ok(got.map(draft_said))
+    }
+
+    /// The draft the team TEAM was started from, or None.
+    pub fn drafted_for(&self, team: &str) -> Result<Option<Row>> {
+        if team.is_empty() {
+            return Ok(None);
+        }
+        let got = self
+            .book
+            .read(|c| one(c, "SELECT * FROM job_drafts WHERE team = ?", [team]))?;
+        Ok(got.map(draft_said))
+    }
+
+    /// The open draft ID set to STATE (`started`, with the team TEAM; `dropped`) at NOW: whether it was open.
+    pub fn draft_set(&self, id: &str, state: &str, team: &str, now: f64) -> Result<bool> {
+        self.book.tx(|c| {
+            Ok(c.execute(
+                "UPDATE job_drafts SET state = ?, team = ?, done = ? WHERE id = ? AND state = 'open'",
+                params![state, team, now, id],
+            )? > 0)
+        })
+    }
+
+    /// Whether the person let sessions use a workflow reading as what the sum SUM is of (`flows::sum`: the file and the
+    /// text of its skills): started a team from a session's draft of it that said why it was one, as it was drafted
+    /// (`flows_seen`, `seen_put`). Their own start on the form, or the bot's step, lets nothing; a team tidied away
+    /// still counts. A session starts a team with what is not all the program's own only as so.
+    pub fn person_started(&self, sum: &str) -> Result<bool> {
+        if sum.is_empty() {
+            return Ok(false);
+        }
+        self.book.read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM flows_seen WHERE sum = ?",
+                [sum],
+                |r| r.get::<_, i64>(0),
+            )? > 0)
+        })
+    }
+
+    /// The workflow of the sum SUM let to sessions at NOW (`person_started`): the person started a team from a session's
+    /// draft of it, as it was drafted.
+    pub fn seen_put(&self, sum: &str, now: f64) -> Result<()> {
+        if sum.is_empty() {
+            return Ok(());
+        }
+        self.book.tx(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO flows_seen (sum, at) VALUES (?, ?)",
+                params![sum, now],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Whether the person has put a team on the matter MATTER with the check CHECK (from their form, or the bot's step
+    /// they sent: either showed it to them): a check is a command the deck runs itself, and a session's is run only
+    /// as one the person gave there before.
+    pub fn person_checked(&self, matter: &str, check: &str) -> Result<bool> {
+        self.book.read(|c| {
+            Ok(c.query_row(
+                "SELECT COUNT(*) FROM jobs j WHERE j.matter = ? AND j.check_ = ? AND NOT EXISTS (SELECT 1 FROM job_by b WHERE b.job = j.id)",
+                [matter, check],
+                |r| r.get::<_, i64>(0),
+            )? > 0)
+        })
+    }
+
+    /// Teams sessions asked for since SINCE, started or drafted: by the session WHO, and by all of them together.
+    pub fn asked_since(&self, who: &str, since: f64) -> Result<(i64, i64)> {
+        self.book.read(|c| {
+            Ok(c.query_row(
+                "SELECT (SELECT COUNT(*) FROM job_by WHERE who = ?1 AND at > ?2) + (SELECT COUNT(*) FROM job_drafts WHERE who = ?1 AND at > ?2), \
+                        (SELECT COUNT(*) FROM job_by WHERE at > ?2) + (SELECT COUNT(*) FROM job_drafts WHERE at > ?2)",
+                params![who, since],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?)
+        })
+    }
+
+    /// A job a session started, ended by the session WHO (`amail team stop`): as `stop`, and its end says who. False
+    /// when it is not at work, or no session started it (one the person started is the person's to stop).
+    pub fn stop_by(&self, jid: &str, who: &str) -> Result<bool> {
+        let Some(j) = self.job(jid)? else {
+            return Ok(false);
+        };
+        if !LIVE.contains(&s(&j, "state")) || self.started_by(jid)?.is_none() {
+            return Ok(false);
+        }
+        self._end(
+            jid,
+            "stopped",
+            &format!("stopped by the session {}", clip(who, 64)),
+        )?;
         Ok(true)
     }
 

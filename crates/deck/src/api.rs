@@ -203,6 +203,7 @@ pub const LATE: &[(&str, &str, &[&str])] = &[
         &["bot_read", "found_pages", "product_found", "steps_said"],
     ),
     (MATTERS, FILES, &["file_act"]),
+    (MATTERS, PACKAGE, &["spend_why"]),
 ];
 
 // ---------- where the Python's chains put the routes and actions ----------
@@ -522,6 +523,16 @@ pub trait Packs: Send + Sync {
     /// to read): what changed, that nothing did, the checker's faults, or that the folder has no matter yet. Called by
     /// `mind` (its look at the mail home), which sends it and notes what this raises.
     fn hand_in(&self, r: &Obj) -> anyhow::Result<String>;
+
+    /// Whether the deck may spend for the matter MID by itself just now, as the overview's switches say (new in 0.49):
+    /// None when it may; else why not, a word: `off` (the person switched packages off: the master switch), `held`
+    /// (the person holds this project), `spent` (a day's count of what the deck does by itself is used up, this
+    /// project's or that of all projects together). Asked of the settings and the record as they are at this moment.
+    /// Called by `matters` before a team a session asked for is started (`amail team start`), which takes this part
+    /// late; while it is not loaded no such team is started. A part that cannot ask says `unknown`.
+    fn spend_why(&self, _mid: &str) -> anyhow::Result<Option<&'static str>> {
+        Ok(Some("unknown"))
+    }
 }
 
 /// What `files` provides (`Arc<dyn api::Files>`). Not in the Python: the part came after it.
