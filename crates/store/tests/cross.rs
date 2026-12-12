@@ -1,7 +1,7 @@
 //! The record across the two programs. A file the Python made is read by the Rust exactly as the Python reads it, and
 //! one the Rust made is read by the Python exactly as the Rust reads it (every reading method, the full-text search
 //! too, compared as the JSON the Python writes of them, byte for byte); the Rust goes on with what the Python left; the
-//! same work writes the same rows, tables, indexes and pragmas; a record of an earlier version is brought up the same.
+//! same work writes the same rows, tables, indexes and pragmas apart from three new lookup indexes; a record of an earlier version is brought up the same.
 //!
 //! It runs `python3` on reference/kept.py, in a temporary folder, with HOME and the record pointed into it. It needs
 //! STURNUS_QUIET unset, as the Python's tests do.
@@ -766,6 +766,23 @@ fn schema(db: &Path) -> Value {
     json!({"master": master, "columns": info, "pragmas": pragmas})
 }
 
+/// 0.50.1 adds exactly these indexes to the Python schema. Have SQLite build
+/// the expected schema on a disposable copy, including its schema_version.
+/// The original Python database stays untouched for the read comparisons.
+fn expected_schema(python: &Path) -> Value {
+    let expected = python.with_extension("expected.db");
+    std::fs::copy(python, &expected).unwrap();
+    Connection::open(&expected)
+        .unwrap()
+        .execute_batch(
+            "CREATE INDEX terms_active ON terms(kept,n DESC) WHERE ended IS NULL;
+             CREATE INDEX reads_kept_clipped ON reads(kept, clipped);
+             CREATE INDEX plan_runs_plan_at ON plan_runs(plan, at DESC);",
+        )
+        .unwrap();
+    schema(&expected)
+}
+
 #[test]
 fn the_same_work_writes_the_same_rows_and_the_same_tables() {
     let (_t, dir) = tmp();
@@ -779,7 +796,10 @@ fn the_same_work_writes_the_same_rows_and_the_same_tables() {
     for t in TABLES.iter().chain(&["words"]) {
         assert_eq!(dumps(&rs[t], false), dumps(&py[t], false), "table {t}");
     }
-    assert_eq!(dumps(&schema(&rs_db), false), dumps(&schema(&py_db), false));
+    assert_eq!(
+        dumps(&schema(&rs_db), false),
+        dumps(&expected_schema(&py_db), false)
+    );
     // (the picture the person sent, kept beside the record, the same)
     let pics = |root: &Path| {
         let d = root.parent().unwrap().join("pics");
@@ -826,7 +846,10 @@ fn a_record_from_an_earlier_version_is_brought_up_the_same() {
     python(&dir, "open", &py_db);
     let b = Book::new(Some(&rs_db)).unwrap();
     assert!(b.fts);
-    assert_eq!(dumps(&schema(&rs_db), false), dumps(&schema(&py_db), false));
+    assert_eq!(
+        dumps(&schema(&rs_db), false),
+        dumps(&expected_schema(&py_db), false)
+    );
     assert_eq!(
         dumps(&rows_of(&rs_db), false),
         dumps(&rows_of(&py_db), false)

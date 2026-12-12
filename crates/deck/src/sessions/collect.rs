@@ -1273,10 +1273,12 @@ impl Hub {
                     .get()
                     .map(|q| {
                         let all = q.queue();
-                        all[all.len().saturating_sub(120)..]
-                            .iter()
+                        let recent = all.len().saturating_sub(120);
+                        all.into_iter()
+                            .enumerate()
                             .rev()
-                            .cloned()
+                            .filter(|(i, x)| *i >= recent || crate::queue::Queue::pending(x))
+                            .map(|(_, x)| x)
                             .collect::<Vec<_>>()
                     })
                     .unwrap_or_default()
@@ -1368,6 +1370,7 @@ impl Hub {
             let everyone = Arc::new(sessions);
             *shown = Shown {
                 state: Arc::new(state),
+                encoded: Default::default(),
                 everyone: everyone.clone(),
             };
             // (in the Python `all` and `everyone` are the same list: what `kept_view` wrote on its sessions is in both)

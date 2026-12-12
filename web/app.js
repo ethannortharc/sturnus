@@ -757,16 +757,26 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 // ---------- data ----------
 // (asked for every two seconds. The page names the mark of the state it has: one that is not changed comes back as that
 // word and no more, and what the page has stays. It is drawn all the same: what tells the time moves on)
-let stateMark = '';
-async function load() {
+let stateMark = '', loadingState = null, queuedState = null;
+// Polls and successful actions share one request. Refresh once more if something
+// changed while that request was running, even if it returned 304.
+function load() {
+  if (loadingState) {
+    if (!queuedState) queuedState = loadingState.then(() => { queuedState = null; return load(); });
+    return queuedState;
+  }
+  return loadingState = readState().finally(() => { loadingState = null; });
+}
+async function readState() {
+  const request = new AbortController(), timer = setTimeout(() => request.abort(), 10000);
   try {
-    const r = await fetch('/api/state', { cache: 'no-store', headers: stateMark ? { 'If-None-Match': stateMark } : {} });
+    const r = await fetch('/api/state', { cache: 'no-store', signal: request.signal, headers: stateMark ? { 'If-None-Match': stateMark } : {} });
     if (r.status === 401) return location.reload();
-    if (r.status !== 304) { S = await r.json(); stateMark = r.headers.get('ETag') || ''; }
+    if (r.status !== 304) { if (r.status !== 200) throw new Error(r.status); S = await r.json(); stateMark = r.headers.get('ETag') || ''; }
     lastOk = Date.now();
     if (S.version !== (loaded = loaded || S.version)) return location.reload();  // (the deck was upgraded: this page too)
     render();
-  } catch {}
+  } catch {} finally { clearTimeout(timer); }
   conn();
 }
 function conn() {
@@ -1119,9 +1129,9 @@ function build() {  // (the frame of a view; render() fills it)
       e.preventDefault();
       const text = $('#qText').value.trim(), v = $('#qTo').value;
       if (!text) { $('#qText').focus(); return; }
-      const [kind, val] = v.split(':');
+      const kind = v[0], val = v.slice(2);
       const j = await post('queue', { do: 'add', text, to: kind === 's' ? val : '', group: kind === 'g' ? val : '', mode: qMode });
-      if (j && j.ok) $('#qText').value = '';
+      if (j && j.ok && $('#qText') && $('#qText').value.trim() === text) $('#qText').value = '';
     });
   } else {
     sessTab = route.tab;
@@ -2356,7 +2366,7 @@ let REC = null;
 async function recommend() {
   const text = $('#qText').value.trim();
   if (!text) { $('#qText').focus(); return; }
-  const [kind, val] = $('#qTo').value.split(':');
+  const v = $('#qTo').value, kind = v[0], val = v.slice(2);
   const group = kind === 'g' ? val : kind === 's' ? ((S.sessions.find(s => s.name === val) || {}).loc || {}).session || '' : '';
   $('#qRec').innerHTML = `<div class="rec"><p class="hint">${group ? t('助手在看 {p} 组里各个会话在做什么……', { p: esc(groupName(group)) }) : t('助手在看各个会话在做什么……')}</p></div>`;
   const j = await api('recommend', { text, group }).catch(e => ({ ok: false, msg: e.message }));
@@ -2374,7 +2384,11 @@ async function takeRec(which) {
     ? await post('queue', { do: 'add', text: r.text, to: r.to.name, mode: qMode })
     : await post('new', { kind: r.new.kind, group: r.new.group, mux: muxOf(r.new.group || ''), cwd: r.new.cwd, name: r.new.name, prompt: r.text, task_title: r.text, jump: false });
   if (j && j.ok && which === 'to') todoTask(S.sessions.find(x => x.name === r.to.name), r.text, false);
-  if (j && j.ok) { $('#qText').value = ''; $('#qRec').innerHTML = ''; REC = null; }
+  if (j && j.ok && REC === r) {
+    if ($('#qText') && $('#qText').value.trim() === r.text) $('#qText').value = '';
+    if ($('#qRec')) $('#qRec').innerHTML = '';
+    REC = null;
+  }
 }
 function renderQueue() {
   draw('qmic', [S.voice && S.voice.on], () => { if ($('#qMic')) $('#qMic').innerHTML = micBtn('qText'); });
@@ -2394,7 +2408,7 @@ function renderQueue() {
 }
 function qItem(i) {
   const target = i.to ? i.to : i.group ? t('{g} 组里先空下来的', { g: i.group }) : t('任何一个先空下来的');
-  const acts = i.status === 'ready' ? `<button class="btn primary" data-q="send" data-id="${i.id}">${t('发给 {n}', { n: esc(i.ready_to || i.to) })}</button><button class="btn" data-q="drop" data-id="${i.id}">${t('不发了')}</button>`
+  const acts = i.sending ? '' : i.status === 'ready' ? `<button class="btn primary" data-q="send" data-id="${i.id}">${t('发给 {n}', { n: esc(i.ready_to || i.to) })}</button><button class="btn" data-q="drop" data-id="${i.id}">${t('不发了')}</button>`
     : ['waiting', 'held', 'checking'].includes(i.status) ? `${i.to ? `<button class="btn" data-q="send" data-id="${i.id}" title="${t('不等了，现在就发')}">${t('现在就发')}</button>` : ''}<button class="btn" data-q="drop" data-id="${i.id}">${t('不发了')}</button>`
       : i.status === 'dropped' ? `<button class="btn" data-q="restore" data-id="${i.id}">${t('重新排上')}</button><button class="btn" data-q="delete" data-id="${i.id}">${t('删除')}</button>`
         : `<button class="btn" data-q="delete" data-id="${i.id}">${t('删除')}</button>`;
@@ -2838,12 +2852,12 @@ document.addEventListener('click', async e => {
     if (act === 'jump' && s) post('jump', { id: s.id });
     if (act === 'retry-term') { closeTerm(); render(); }
     if (act === 'rename' && s) { const name = $('#rName').value.trim(); if (name) post('rename', { id: s.id, name }); }
-    if (act === 'draft' && s) { el.disabled = true; el.innerHTML = `${I.spark}${t('起草中…')}`; const j = await api('draft', { id: s.id }).catch(() => ({ ok: false, msg: t('没连上服务') })); el.disabled = false; el.innerHTML = `${I.spark}${t('帮我起草')}`; if (j.ok) { $('#rText').value = j.draft; $('#rText').focus(); } else toast(j.msg, false); }
+    if (act === 'draft' && s) { el.disabled = true; el.innerHTML = `${I.spark}${t('起草中…')}`; const j = await api('draft', { id: s.id }).catch(() => ({ ok: false, msg: t('没连上服务') })); el.disabled = false; el.innerHTML = `${I.spark}${t('帮我起草')}`; if (route.id !== s.id || !$('#rText')) return; if (j.ok) { $('#rText').value = j.draft; $('#rText').focus(); } else toast(j.msg, false); }
     if ((act === 'say' || act === 'say-now') && s) {
       const text = $('#rText').value.trim();
       if (!text) { $('#rText').focus(); return; }
       const j = await post('say', { id: s.id, text, now: act === 'say-now' });
-      if (j && j.ok) { $('#rText').value = ''; if (sessTab === 'chat') { chatTimer = 0; setTimeout(() => { chatTimer = 0; render(); }, 1500); } }
+      if (j && j.ok && route.id === s.id && $('#rText') && $('#rText').value.trim() === text) { $('#rText').value = ''; if (sessTab === 'chat') { chatTimer = 0; setTimeout(() => { chatTimer = 0; render(); }, 1500); } }
     }
     return;
   }

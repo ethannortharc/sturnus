@@ -4,6 +4,8 @@
 
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 
+use std::sync::{Arc, Mutex, Weak};
+
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use sturnus_base::{py, py_slice, tx};
@@ -45,6 +47,17 @@ fn b64_strict(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Keep {
+    fn copy_lock(&self, kid: &str) -> Arc<Mutex<()>> {
+        let mut copies = self.copies.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lock) = copies.get(kid).and_then(Weak::upgrade) {
+            return lock;
+        }
+        copies.retain(|_, lock| lock.strong_count() != 0);
+        let lock = Arc::new(Mutex::new(()));
+        copies.insert(kid.to_string(), Arc::downgrade(&lock));
+        lock
+    }
+
     /// How a picture of a session's conversation is kept with the record (`functools.partial(self.book.pic_keep, kid)`).
     fn keeper<'a>(&'a self, kid: &'a str) -> impl Fn(&str, &[u8]) -> std::io::Result<bool> + 'a {
         move |name, data| {
@@ -59,28 +72,29 @@ impl Keep {
     /// conversation before the latest is read to its end too: its last words may not have been read when it was left.
     pub fn keep_talk(&self, only: Option<&str>, room: i64) -> anyhow::Result<()> {
         let mut left = 3 * room;
-        let mut pairs: Vec<(String, Obj)> = vec![];
-        let ks = match only {
-            Some(kid) => self.book.get(kid)?.into_iter().collect(),
-            None => self.book.all()?,
+        let pairs: Vec<_> = match only {
+            Some(kid) => {
+                let k = self.book.get(kid)?.unwrap_or_default();
+                let segs: Vec<_> = rows_at(&k, "segs").collect();
+                segs[segs.len().saturating_sub(2)..]
+                    .iter()
+                    .map(|&seg| (kid.to_string(), seg.clone()))
+                    .collect()
+            }
+            None => self
+                .book
+                .recent_segments()?
+                .into_iter()
+                .map(|seg| (text_at(&seg, "kept").to_string(), seg))
+                .collect(),
         };
-        for k in ks.iter().filter(|k| !k.is_empty()) {
-            let segs: Vec<&Obj> = match only {
-                Some(_) => {
-                    let all: Vec<&Obj> = rows_at(k, "segs").collect();
-                    all[all.len().saturating_sub(2)..].to_vec()
-                }
-                None => [at(k, "prev"), at(k, "seg")]
-                    .into_iter()
-                    .filter_map(Value::as_object)
-                    .collect(),
-            };
-            pairs.extend(
-                segs.into_iter()
-                    .filter(|s| !s.is_empty())
-                    .map(|s| (text_at(k, "id").to_string(), s.clone())),
-            );
-        }
+        // A snapshot lets a background pass skip unchanged files without opening one
+        // connection per file. Always re-read the offset under the session lock before a write.
+        let offsets = if only.is_none() && !pairs.is_empty() {
+            Some(self.book.readings()?)
+        } else {
+            None
+        };
         for (kid, seg) in pairs {
             if left <= 0 {
                 break;
@@ -88,10 +102,20 @@ impl Keep {
             let Some(path) = seg_file(&seg).filter(|p| !p.ends_with("/store.db")) else {
                 continue;
             };
+            if let Some(off) = offsets
+                .as_ref()
+                .and_then(|m| m.get(&path))
+                .and_then(|row| row.get("off"))
+                .and_then(Value::as_i64)
+                && size_of(&path).ok() == Some(off)
+            {
+                continue;
+            }
             let n = py::num0(at(&seg, "n")) as i64;
             // (the conversation this segment is now: `say_for` writes nothing where it is another's by then)
             let of = Some((text_at(&seg, "kind"), text_at(&seg, "conv")));
-            let _one = self.keep_lock.lock().unwrap_or_else(|e| e.into_inner());
+            let copying = self.copy_lock(&kid);
+            let _one = copying.lock().unwrap_or_else(|e| e.into_inner());
             // (an error of the system on the file: this one is left for the next pass)
             let Ok(size) = size_of(&path) else { continue };
             let r = self.book.reading(&path)?;
@@ -174,7 +198,9 @@ impl Keep {
         };
         let n = py::num0(at(seg, "n")) as i64;
         let of = Some((text_at(seg, "kind"), text_at(seg, "conv")));
-        let _one = self.keep_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let _large = self.rebuilding.lock().unwrap_or_else(|e| e.into_inner());
+        let copying = self.copy_lock(kid);
+        let _one = copying.lock().unwrap_or_else(|e| e.into_inner());
         let keep = self.keeper(kid);
         let read = || -> std::io::Result<(i64, i64, i64, Vec<Obj>)> {
             let (mut items, mut carry, mut done): (Vec<Obj>, Vec<u8>, i64) = (vec![], vec![], 0);
@@ -330,6 +356,10 @@ impl Keep {
             Err(e) if record_trouble(&e) => {}
             Err(e) => return Err(e),
         }
+        self.file_items(kid, limit)
+    }
+
+    fn file_items(&self, kid: &str, limit: i64) -> anyhow::Result<Vec<Obj>> {
         let mut out: Vec<Obj> = vec![];
         let k = self.book.get(kid)?.unwrap_or_default();
         for seg in rows_at(&k, "segs") {
@@ -413,6 +443,81 @@ impl Keep {
         Ok(read().map(|data| (t.to_string(), data)))
     }
 
+    fn expand_clipped(&self, kid: &str, clipped: &[String]) -> anyhow::Result<()> {
+        if clipped.is_empty() {
+            return Ok(());
+        }
+        let readings = self.book.readings()?;
+        // (`{r['path']: r['seg'] for r in readings.values() if r['kept'] == kid}`)
+        let seg_of = |path: &str| {
+            let r = readings.get(path).and_then(Value::as_object);
+            r.filter(|r| at(r, "kept").as_str() == Some(kid))
+                .map(|r| at(r, "seg").clone())
+        };
+        for path in clipped {
+            let want = seg_of(path);
+            let k = self.book.get(kid)?.unwrap_or_default();
+            let seg = rows_at(&k, "segs")
+                .find(|x| Some(at(x, "n")) == want.as_ref())
+                .cloned();
+            let whole = match seg.filter(|s| !s.is_empty()) {
+                Some(mut seg) => {
+                    seg.insert("path".into(), path.as_str().into());
+                    self.keep_whole(kid, &seg, 512 << 20, None)?
+                }
+                None => false,
+            };
+            if !whole {
+                self.book.reread(path)?; // (its beginning cannot be read: not asked for again)
+            }
+        }
+        Ok(())
+    }
+
+    /// Read a bounded page before an exclusive (segment, sequence) cursor. Rebuilding
+    /// a clipped segment renumbers its messages, so replace the initial page in that case.
+    pub fn history_page(
+        &self,
+        kid: &str,
+        before: Option<(i64, i64)>,
+    ) -> anyhow::Result<(Vec<Obj>, bool, bool)> {
+        match self.saved_page(kid, before) {
+            Ok((items, _, _)) if before.is_none() && items.is_empty() => {}
+            Err(e) if before.is_none() && record_trouble(&e) => {}
+            result => return result,
+        }
+        // Raw files have no durable cursor. Never append this fallback to an older page.
+        Ok((self.file_items(kid, 200)?, false, false))
+    }
+
+    fn saved_page(
+        &self,
+        kid: &str,
+        before: Option<(i64, i64)>,
+    ) -> anyhow::Result<(Vec<Obj>, bool, bool)> {
+        self.keep_talk(Some(kid), 8 << 20)?;
+        let clipped = self.book.clipped_paths(kid, false)?;
+        let reset = before.is_some() && !clipped.is_empty();
+        if reset {
+            self.expand_clipped(kid, &clipped)?;
+        }
+        let limit = if reset {
+            600
+        } else if before.is_some() {
+            400
+        } else {
+            200
+        };
+        let mut items = self
+            .book
+            .said_before(kid, limit + 1, if reset { None } else { before })?;
+        let more = items.len() as i64 > limit;
+        if more {
+            items.remove(0);
+        }
+        Ok((items, more || (!reset && !clipped.is_empty()), reset))
+    }
+
     /// The last LIMIT of what was said in a session, and whether there is more before it: (items, more). Asked for
     /// more than the record holds of a conversation that was first read from near its end, the whole file is read
     /// now, once.
@@ -422,34 +527,11 @@ impl Keep {
         let more = (|| -> anyhow::Result<bool> {
             let (mut n, mut clipped) = self.book.said_n(kid)?;
             if !clipped.is_empty() && limit > 200 && n < limit {
-                let readings = self.book.readings()?;
-                // (`{r['path']: r['seg'] for r in readings.values() if r['kept'] == kid}`)
-                let seg_of = |path: &str| {
-                    let r = readings.get(path).and_then(Value::as_object);
-                    r.filter(|r| at(r, "kept").as_str() == Some(kid))
-                        .map(|r| at(r, "seg").clone())
-                };
-                for path in &clipped {
-                    let want = seg_of(path);
-                    let k = self.book.get(kid)?.unwrap_or_default();
-                    let seg = rows_at(&k, "segs")
-                        .find(|x| Some(at(x, "n")) == want.as_ref())
-                        .cloned();
-                    let whole = match seg.filter(|s| !s.is_empty()) {
-                        Some(mut seg) => {
-                            seg.insert("path".into(), path.as_str().into());
-                            self.keep_whole(kid, &seg, 512 << 20, None)?
-                        }
-                        None => false,
-                    };
-                    if !whole {
-                        self.book.reread(path)?; // (its beginning cannot be read: not asked for again)
-                    }
-                }
+                self.expand_clipped(kid, &clipped)?;
                 items = self.kept_items(kid, limit)?;
                 (n, clipped) = self.book.said_n(kid)?;
             }
-            Ok(n > items.len() as i64 || !clipped.is_empty())
+            Ok(limit < 20000 && (n > items.len() as i64 || !clipped.is_empty()))
         })();
         match more {
             Ok(more) => Ok((items, more)),
@@ -474,7 +556,13 @@ impl Keep {
             "cursor" => "Cursor".to_string(),
             other => other.to_string(),
         };
-        let said = self.book.said(kid, 4000, true)?;
+        self.expand_clipped(kid, &self.book.clipped_paths(kid, false)?)?;
+        // A reread must not renumber this session between batches, but other
+        // sessions can keep copying and writing while the file is exported.
+        let copying = self.copy_lock(kid);
+        let stable = copying.lock().unwrap_or_else(|e| e.into_inner());
+        let partial = !self.book.clipped_paths(kid, true)?.is_empty();
+        let said = self.book.said(kid, 14, true)?;
         let folder = self
             .book
             .path
@@ -494,30 +582,57 @@ impl Keep {
         let (title, at_folder) = (text_at(&k, "title"), py::py_str(at(&k, "folder")));
         let mut text = format!("# {}\n\n", if title.is_empty() { kid } else { title });
         text += &w(
-            &format!("目录：{at_folder}\n\n以下是这条会话到目前为止说过的话，按先后。\n"),
-            &format!("Folder: {at_folder}\n\nEverything said in this session so far, in order.\n"),
+            &format!("目录：{at_folder}\n\n"),
+            &format!("Folder: {at_folder}\n\n"),
         );
-        for it in &said {
-            text += &format!("\n## {}", who(it));
-            if text_at(it, "who") == "assistant" {
-                text += &format!("（{}）", full(text_at(it, "kind")));
-            }
-            if has(it, "at") {
-                text += &format!(" {}", py::day_text(py::num0(at(it, "at")), true));
-            }
-            text += &format!("\n\n{}\n", py::py_str(at(it, "text")));
-            let pics = at(it, "pics").as_array().map_or(0, Vec::len);
-            if pics > 0 {
-                text += &w(
-                    &format!("\n（附了 {pics} 张图片）\n"),
-                    &format!(
-                        "\n({pics} picture{} came with this)\n",
-                        if pics > 1 { "s" } else { "" }
-                    ),
-                );
-            }
+        let (record_zh, record_en) = if partial {
+            text += &w(
+                "部分早期记录不可用。以下仅包含已保存的对话。\n",
+                "Some earlier messages are unavailable. Only saved messages follow.\n",
+            );
+            ("已保存的部分记录", "available partial record")
+        } else {
+            text += &w(
+                "以下是这条会话到目前为止说过的话，按先后。\n",
+                "Everything said in this session so far, in order.\n",
+            );
+            ("完整记录", "full record")
+        };
+        let temp = folder.join(format!(".{}.tmp", sturnus_mail::uid(16)));
+        let export = || -> anyhow::Result<()> {
+            let mut writer = std::io::BufWriter::new(std::fs::File::create_new(&temp)?);
+            writer.write_all(text.as_bytes())?;
+            self.book.each_turn(kid, |it, pics| {
+                let mut text = String::new();
+                text += &format!("\n## {}", who(it));
+                if text_at(it, "who") == "assistant" {
+                    text += &format!("（{}）", full(text_at(it, "kind")));
+                }
+                if has(it, "at") {
+                    text += &format!(" {}", py::day_text(py::num0(at(it, "at")), true));
+                }
+                text += &format!("\n\n{}\n", py::py_str(at(it, "text")));
+                if pics > 0 {
+                    text += &w(
+                        &format!("\n（附了 {pics} 张图片）\n"),
+                        &format!(
+                            "\n({pics} picture{} came with this)\n",
+                            if pics > 1 { "s" } else { "" }
+                        ),
+                    );
+                }
+                writer.write_all(text.as_bytes())?;
+                Ok(())
+            })?;
+            writer.flush()?;
+            std::fs::rename(&temp, &f)?;
+            Ok(())
+        };
+        if let Err(e) = export() {
+            let _ = std::fs::remove_file(&temp);
+            return Err(e);
         }
-        std::fs::File::create(&f)?.write_all(text.as_bytes())?;
+        drop(stable);
         let ids: Vec<String> = rows_at(&k, "segs")
             .map(|x| {
                 format!(
@@ -595,10 +710,10 @@ impl Keep {
         let mut out = vec![
             w(
                 &format!(
-                    "你来接手一条进行中的会话，之前由 {was} 在做。下面是交接说明；要细节时读完整记录：{f}"
+                    "你来接手一条进行中的会话，之前由 {was} 在做。下面是交接说明；要细节时读{record_zh}：{f}"
                 ),
                 &format!(
-                    "You are taking on a session under way, so far done by {was}. Below is the handover; for detail, read the full record: {f}"
+                    "You are taking on a session under way, so far done by {was}. Below is the handover; for detail, read the {record_en}: {f}"
                 ),
             ),
             w(
@@ -670,16 +785,18 @@ impl Keep {
         }
         if !last.is_empty() {
             out.push(w(
-                "最近说过的话（更早的在完整记录里）：",
-                "The last of what was said (earlier words are in the full record):",
+                &format!("最近说过的话（更早的在{record_zh}里）："),
+                &format!("The last of what was said (earlier words are in the {record_en}):"),
             ));
             out.extend(last);
         }
         let words = py::strip(words);
         let next = if words.is_empty() {
             w(
-                "先读完整记录里和现状有关的部分，再说你打算怎么接着做，等用户确认。",
-                "read what bears on where things stand in the full record, then say how you mean to go on, and wait for the person to confirm.",
+                &format!("先读{record_zh}里和现状有关的部分，再说你打算怎么接着做，等用户确认。"),
+                &format!(
+                    "read what bears on where things stand in the {record_en}, then say how you mean to go on, and wait for the person to confirm."
+                ),
             )
         } else {
             words.to_string()

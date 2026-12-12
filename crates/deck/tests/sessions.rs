@@ -2304,3 +2304,29 @@ fn a_session_called_what_a_live_one_is_called_is_a_row_of_its_own() {
     assert_eq!(line.unwrap()["sessionId"], "C-old");
     assert!(entry.is_empty(), "{entry:?}");
 }
+
+#[test]
+fn review_pending_item_survives_history_trimming() {
+    struct QueueWithHistory;
+    impl api::Queue for QueueWithHistory {
+        fn queue_act(&self, _: &Obj) -> anyhow::Result<api::Done> {
+            unreachable!()
+        }
+        fn queue(&self) -> Vec<Obj> {
+            let mut rows = vec![obj(json!({"id":"waiting-for-me","status":"ready"}))];
+            rows.extend((0..120).map(|i| obj(json!({"id":i.to_string(),"status":"sent"}))));
+            rows
+        }
+    }
+    let w = world();
+    let m = made(&w);
+    m.hub.queue.set(Some(Arc::new(QueueWithHistory)));
+    m.hub.collect().unwrap();
+    let state = m.hub.state();
+    let shown = state["queue"].as_array().unwrap();
+    assert!(
+        shown.iter().any(|q| q["id"] == "waiting-for-me"),
+        "{} rows, none ready",
+        shown.len()
+    );
+}

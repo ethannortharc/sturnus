@@ -7,7 +7,7 @@
 'use strict';
 const OLD = { parseRoute, build, render, drawRail, drawSide, palPlaces, palItems, drawSettings };
 const KV = { view: store.get('deck.kView', 'space'), open: new Set(store.get('deck.kOpen', [])), places: store.get('deck.kPlaces', false), info: store.get('deck.kInfo', true),
-  full: {}, all: null, allAt: 0, chatAt: 0, menu: false, rename: false, blind: !S, spTab: {}, allShow: 'open', allQ: '', hand: null, hits: [], hitsQ: '', hitsT: 0, seen: {}, side: 'info', diff: { id: '', at: 0, data: null, files: {} } };
+  full: {}, all: null, allAt: 0, chatAt: 0, menu: false, rename: false, blind: !S, spTab: {}, allShow: 'open', allQ: '', hits: [], hitsQ: '', hitsT: 0, seen: {}, side: 'info', diff: { id: '', at: 0, data: null, files: {} } };
 KV.shut = new Set(store.get('deck.kShut', []));  // (the workspaces folded shut in the sidebar: each shows its name and its counts only)
 const KNEED = ['waiting'];  // (stopped at a prompt: the one standing that waits on the person)
 // (how the sidebar's sessions are grouped, and how they are ordered inside a group: each the person's choice, kept in this browser)
@@ -18,7 +18,7 @@ KV.sort = store.get('deck.kSort', 'state');
 if (!KSORT[KV.sort]) KV.sort = 'state';
 KV.arr = false;  // (the menu of those two, open)
 // (what the person sent from a session's page and its conversation does not show yet: shown at once, under the conversation)
-Object.assign(KV, { sent: {}, sentN: 0, chatBusy: false, chatFast: 0, take: '' });
+Object.assign(KV, { sent: {}, sentN: 0, chatFast: 0, take: '' });
 const KSENT = { sending: ['发送中……', 'Sending…'], type: ['已送到它的终端', 'In its terminal'], wait: ['已送到它的终端，它做完手上这一步就读', 'In its terminal: read once it is through with the step in hand'],
   mail: ['已放进它的信箱，它下一步就会看到', 'In its mailbox: it sees it next'], start: ['终端起来后送到', 'Delivered once its terminal is up'] };
 const KN = { kind: store.get('deck.newKind', 'claude'), space: store.get('deck.kSpace', null), dir: '', wt: store.get('deck.kWt', false) };  // (space: null until the person has picked one, or none)
@@ -54,7 +54,7 @@ KV.pages = new Map();
 function kPage(id) {
   let p = KV.pages.get(id);
   if (p) KV.pages.delete(id);
-  else p = { items: null, sig: '', n: 200, more: false, moreBusy: false, hold: null, top: 0, atEnd: true, tools: new Set(), turns: new Map(), draft: '', diffDraft: '', diff: { at: 0, data: null, files: {}, filesAt: 0, open: new Set(), busy: false } };
+  else p = { hand: null, saySeq: 0, items: null, sig: '', n: 200, more: false, moreBusy: false, hold: null, top: 0, atEnd: true, tools: new Set(), turns: new Map(), draft: '', diffDraft: '', diff: { at: 0, data: null, files: {}, filesAt: 0, open: new Set(), busy: false } };
   KV.pages.set(id, p);
   if (KV.pages.size > 40) KV.pages.delete(KV.pages.keys().next().value);
   return p;
@@ -699,10 +699,10 @@ function kWorkHtml(s) {
 }
 function kWorkTick() { const el = $('#kWorkT'); if (el && +el.dataset.since) el.textContent = kSpan(Math.max(0, Math.round(Date.now() / 1000 - el.dataset.since))); }
 function kChatPaint(k, stick) {
-  if (!$('#convo')) return;
+  if (route.kept !== k.id || !$('#convo')) return;
   const pg = kPage(k.id), full = (KV.full[k.id] || {}).kept || {}, items = pg.items || [], pend = kPending(k), s = kLive(k);
   if (!pg.items && !pend.length) return;  // (not read yet, and nothing to show meanwhile: the line that says so stays)
-  draw('kc', [k.id, items.length, items.length && items[items.length - 1].text.slice(0, 60), picsCount(items), (full.terms || []).map(t => [t.n, t.ended, t.why]), (full.segs || []).length, k.live, pend.map(p => [p.n, p.state, p.how]),
+  draw('kc', [k.id, pg.sig, items.length, items.length && items[items.length - 1].text.slice(0, 60), picsCount(items), (full.terms || []).map(t => [t.n, t.ended, t.why]), (full.segs || []).length, k.live, pend.map(p => [p.n, p.state, p.how]),
     kWorking(s) && [s.since, s.tool, (s.tool_at || 0) > (s.tool_end || 0)], !kWorking(s) && s && s.state === 'idle' && (s.bg || []).join('\n'), pg.more, pg.moreBusy, pg.n, LANG], () => {
     const sess = $('#sess'), first = sig.kcFirst !== k.id, atEnd = sess.scrollHeight - sess.scrollTop - sess.clientHeight < 80;
     // (what is shown is the last of it: the words before are a click away, and where the session begins is said once it is reached)
@@ -718,6 +718,29 @@ function kChatPaint(k, stick) {
     else if (atEnd || stick) sess.scrollTop = sess.scrollHeight;
   });
 }
+// Keep earlier pages while polling only the latest 200 messages. A rewritten
+// conversation or a gap bigger than one page invalidates the old cursor.
+function kMergeHistory(pg, j, earlier) {
+  if (j.same) { if (pg.n === 200) pg.more = !!j.more; return; }
+  if (earlier && !j.reset) {
+    pg.items = j.items.concat(pg.items);
+    pg.more = !!j.more && !!j.items.length;
+    pg.n = pg.items.length;
+    return;
+  }
+  pg.sig = j.reset ? '' : j.sig;
+  const first = j.items[0];
+  const overlap = !j.reset && pg.n > 200 && first && first.n != null
+    ? pg.items.findIndex(x => x.seg === first.seg && x.n === first.n && x.text === first.text && x.who === first.who) : -1;
+  if (overlap > 0) {
+    pg.items = pg.items.slice(0, overlap).concat(j.items);
+    pg.n = pg.items.length;
+  } else {
+    pg.items = j.items;
+    pg.more = !!j.more;
+    pg.n = Math.max(200, pg.items.length);
+  }
+}
 async function kDrawChat(k, s) {
   const pg = kPage(k.id);
   if (sig.kcFor !== k.id) {
@@ -728,28 +751,41 @@ async function kDrawChat(k, s) {
   kWorkTick();
   // (how soon it is read again: at once while something sent is still on its way, soon while it works, now and then at rest)
   const soon = (KV.sent[k.id] || []).length || Date.now() < KV.chatFast;
-  if (KV.chatBusy || Date.now() - KV.chatAt < (soon ? 650 : s && s.state === 'working' ? 1400 : 4000)) return;
-  KV.chatAt = Date.now(); KV.chatBusy = true;
+  if (pg.loading || (!pg.moreBusy && Date.now() - KV.chatAt < (soon ? 650 : s && s.state === 'working' ? 1400 : 4000))) return;
+  KV.chatAt = Date.now(); pg.loading = true;
+  const earlier = pg.moreBusy && pg.items && pg.items[0];
   try {
-    const n = pg.n;
-    const j = await (await fetch(`/api/transcript?kept=${encodeURIComponent(k.id)}&n=${n}${pg.items && pg.sig ? '&have=' + pg.sig : ''}`, { cache: 'no-store' })).json();
-    if (!j.same) { pg.items = j.items || []; pg.sig = j.sig || ''; }
-    pg.more = !!j.more;
-    if (n === pg.n) pg.moreBusy = false;
-    if (route.kept === k.id && $('#convo')) kChatPaint(k);
-  } catch { pg.moreBusy = false; } finally { KV.chatBusy = false; }
+    const query = earlier ? `&before=${earlier.seg}:${earlier.n}` : pg.sig ? '&have=' + pg.sig : '';
+    const j = await (await fetch(`/api/transcript?kept=${encodeURIComponent(k.id)}&page=1${query}`, { cache: 'no-store' })).json();
+    if (j.ok === false || (!j.same && !Array.isArray(j.items))) throw new Error(j.msg || 'No transcript');
+    kMergeHistory(pg, j, !!earlier);
+  } catch (err) {
+    if (earlier && route.kept === k.id) toast(err.message, false);
+  } finally {
+    pg.loading = false;
+    // A tail refresh can finish after "earlier" was clicked and remove its cursor.
+    if (earlier || !pg.more || !pg.items?.length) pg.moreBusy = false;
+    if (route.kept === k.id && $('#convo')) {
+      kChatPaint(k);
+      if (pg.moreBusy) kDrawChat(k, s);
+    }
+  }
 }
 // (words for a session, from its page. They are under its conversation before they have left; how they went is said
 // beside them; if they could not be sent they are back in the box)
 async function kSay(k, s, text, now) {
   const box = $('#rText'), how = now ? 'type' : sayHow(s), p = kSent(k, text, how === 'type' && s.state === 'working' ? 'wait' : how, 'sending');
   if (box) { box.value = ''; box.focus(); }
-  kPage(k.id).draft = '';
+  const pg = kPage(k.id), seq = ++pg.saySeq;
+  pg.draft = '';
   kChatPaint(k, true);
   const j = await api('say', { id: s.id, text, now }).catch(() => ({ ok: false, msg: tt('没连上服务', 'The service could not be reached') }));
   if (!j.ok) {
     KV.sent[k.id] = (KV.sent[k.id] || []).filter(x => x !== p);
-    if ($('#rText') && !$('#rText').value) { $('#rText').value = text; kPage(k.id).draft = text; }
+    if (pg.saySeq === seq && !pg.draft) {
+      pg.draft = text;
+      if (route.kept === k.id && $('#rText') && !$('#rText').value) $('#rText').value = text;
+    }
     toast(j.msg || tt('没发出去', 'Not sent'), false);
   } else {
     p.state = 'sent'; p.t = Date.now();
@@ -823,16 +859,17 @@ function askCard(k, s) {
       : `${yesno ? btn('allow', tt('允许', 'Allow'), ' primary') + btn('deny', tt('拒绝', 'Deny'), ' danger') : ''}${goTerm}`}<span class="qa-n">${esc([note, far].filter(Boolean).join(' '))}</span></div></div>`;
 }
 function kDrawFoot(k, s, tab) {
-  const mode = tab !== 'chat' ? 'none' : !s ? (k.archived ? 'archived' : KV.hand ? 'hand' : 'stopped') : s.starting ? 'starting' : 'live';
-  if (mode !== 'hand') KV.hand = null;
+  const pg = kPage(k.id);
+  const mode = tab !== 'chat' ? 'none' : !s ? (k.archived ? 'archived' : pg.hand ? 'hand' : 'stopped') : s.starting ? 'starting' : 'live';
+  if (mode !== 'hand') pg.hand = null;
   const ask = mode === 'live' && sayHow(s) === 'menu';  // (stopped at a prompt of the person's: that is shown where the words go, since words typed now would answer it)
   if (ask) phoneInbox();
-  draw('kfoot', [k.id, mode, s && s.id, mode === 'starting' && [s.summary, s.needs_you, s.loc], KV.hand && [KV.hand.kind, KV.hand.busy, KV.hand.file], ask && askSig(s), s && s.silent && [s.silent.why, s.silent.home], LANG], () => {
+  draw('kfoot', [k.id, mode, s && s.id, mode === 'starting' && [s.summary, s.needs_you, s.loc], pg.hand && [pg.hand.kind, pg.hand.busy, pg.hand.file], ask && askSig(s), s && s.silent && [s.silent.why, s.silent.home], LANG], () => {
     $('#kpFoot').innerHTML = mode === 'none' ? ''
-      : mode === 'hand' ? `<div class="khand"><div class="kn-ch"><b>${tt('换谁来接着做', 'Who takes it on')}</b>${Object.keys(S.launch || {}).filter(x => FULL[x] && x !== k.kind).map(x => `<button type="button" data-khandkind="${x}" aria-pressed="${KV.hand.kind === x}" class="${KV.hand.kind === x ? 'on' : ''}">${mark(x, '', 'xs')}${FULL[x]}</button>`).join('')}</div>
-          <textarea id="kNote" aria-label="${tt('交接说明', 'The handover')}" placeholder="${KV.hand.busy ? tt('正在写交接说明……', 'Writing the handover…') : tt('先选一个 agent', 'Pick an agent first')}">${esc(KV.hand.note || '')}</textarea>
+      : mode === 'hand' ? `<div class="khand"><div class="kn-ch"><b>${tt('换谁来接着做', 'Who takes it on')}</b>${Object.keys(S.launch || {}).filter(x => FULL[x] && x !== k.kind).map(x => `<button type="button" data-khandkind="${x}" aria-pressed="${pg.hand.kind === x}" class="${pg.hand.kind === x ? 'on' : ''}">${mark(x, '', 'xs')}${FULL[x]}</button>`).join('')}</div>
+          <textarea id="kNote" data-owner="${esc(k.id)}" aria-label="${tt('交接说明', 'The handover')}" placeholder="${pg.hand.busy ? tt('正在写交接说明……', 'Writing the handover…') : tt('先选一个 agent', 'Pick an agent first')}">${esc(pg.hand.note || '')}</textarea>
           <div class="row"><span class="hint">${tt('这是新 agent 开头读到的话，可以改。它换不走原来那个 agent 的上下文，只能靠这份说明和完整记录文件接上；之前的对话仍然留在这条会话里。', 'This is what the new agent reads first; change it as you like. It cannot take over the other agent’s context: this note and the full record file are how it picks up. What was said before stays in this session.')}</span>
-            <button class="btn" data-khandoff>${tt('取消', 'Cancel')}</button><button class="btn primary" data-khandgo ${KV.hand.kind && !KV.hand.busy ? '' : 'disabled'}>${KI.play}${KV.hand.kind ? tt(`用 ${FULL[KV.hand.kind]} 继续`, `Go on with ${FULL[KV.hand.kind]}`) : tt('继续', 'Go on')}</button></div></div>`
+            <button class="btn" data-khandoff>${tt('取消', 'Cancel')}</button><button class="btn primary" data-khandgo ${pg.hand.kind && !pg.hand.busy ? '' : 'disabled'}>${KI.play}${pg.hand.kind ? tt(`用 ${FULL[pg.hand.kind]} 继续`, `Go on with ${FULL[pg.hand.kind]}`) : tt('继续', 'Go on')}</button></div></div>`
       : ask ? `<div class="kp-ask">${askCard(k, s)}</div>`
       : mode === 'live' ? `${s.silent ? `<div class="kp-note">${esc(silentText(s))}</div>` : ''}<div class="chat-say kp-say">${replyBox(s)}</div>`
       : mode === 'starting' ? `<div class="kstop"><div><b>${esc(s.summary || tt('正在启动……', 'Starting…'))}</b><span>${esc(s.needs_you || tt('它的 agent 起来以后，这里就能说话了。', 'Once its agent is up, you can talk to it here.'))}</span></div>${s.loc ? `<a class="btn dark" href="#/term/${encodeURIComponent(s.loc.session)}/${encodeURIComponent(s.loc.pane)}">${I.term}${tt('看它的终端', 'See its terminal')}</a>` : ''}</div>`
@@ -866,7 +903,7 @@ function kDrawDiff(k, s, box) {
     box.innerHTML = kSideTabs() + (!d ? `<p class="hint">${tt('读取中……', 'Loading…')}</p>` : !d.ok ? `<p class="hint">${esc(d.msg || '')}</p>` : `
       <section><h3>${esc(d.branch === d.main ? tt(`${d.branch} 上还没提交的改动`, `Changes not committed on ${d.branch}`) : tt(`分支 ${d.branch} 相对 ${d.main} 的改动`, `Branch ${d.branch} against ${d.main}`))}</h3>
         <p class="hint">${files.length ? tt(`${files.length} 个文件`, `${files.length} file${files.length > 1 ? 's' : ''}`) + ` <b class="ka">+${add}</b> <b class="kd">−${del}</b>` + (d.ahead ? tt(`，${d.ahead} 个提交`, `, ${d.ahead} commit${d.ahead > 1 ? 's' : ''}`) : '') : tt('没有改动。', 'No changes.')}</p>
-        ${files.map(f => `<details class="kdf" data-kdf="${esc(f.path)}"${open.has(f.path) ? ' open' : ''}><summary>${chev(false)}<span class="p" title="${esc(f.path)}">${esc(f.path)}</span>${f.state === 'new' ? `<em>${tt('新文件', 'new')}</em>` : `<b class="ka">+${f.add}</b><b class="kd">−${f.del}</b>`}${f.loose ? `<em title="${tt('上次提交后又改过', 'Changed again since its last commit')}">${tt('未提交', 'loose')}</em>` : ''}</summary>
+        ${files.map(f => `<details class="kdf" data-kdf="${esc(f.path)}"${open.has(f.path) ? ' open' : ''}><summary>${chev(false)}<span class="p" title="${esc(f.path)}">${f.old_path ? esc(f.old_path) + " → " : ""}${esc(f.path)}</span>${f.state === 'new' ? `<em>${tt('新文件', 'new')}</em>` : `<b class="ka">+${f.add}</b><b class="kd">−${f.del}</b>`}${f.loose ? `<em title="${tt('上次提交后又改过', 'Changed again since its last commit')}">${tt('未提交', 'loose')}</em>` : ''}</summary>
           <pre class="kdiffp">${D.files[f.path] !== undefined ? kDiffHtml(D.files[f.path]) : tt('读取中……', 'Loading…')}</pre></details>`).join('')}${d.more ? `<p class="hint">${tt(`还有 ${d.more} 个文件没列出`, `${d.more} more files not listed`)}</p>` : ''}</section>
       <section><h3>${tt('对这些改动有话说', 'Something to say about these')}</h3><textarea id="kDiffSay" class="area" rows="3" aria-label="${tt('对改动的意见', 'Words about the changes')}" placeholder="${s ? tt('写下来，发给这条会话', 'Write it down and send it to this session') : tt('写下来：发送后它先新开终端，再接着做', 'Write it down: it gets a new terminal first, then goes on')}">${esc(keep)}</textarea>
         <button class="btn" data-kdiffsay>${I.arrow}${tt('发给它', 'Send to it')}</button></section>
@@ -945,11 +982,17 @@ function kGoLabel(text) {
 async function kResume(k, withText, key) {
   const text = withText && $('#kText') ? $('#kText').value.trim() : '';
   if (withText && !text && key) { $('#kText').focus(); return; }
-  for (const b of document.querySelectorAll('[data-kresume]')) b.disabled = true;
-  const j = await kDo('resume', { id: k.id, text });
-  for (const b of document.querySelectorAll('[data-kresume]')) b.disabled = false;
-  if (j.ok && $('#kText')) $('#kText').value = '';
-  if (j.ok) { kPage(k.id).draft = ''; kGoLabel(''); }
+  const pg = kPage(k.id), buttons = document.querySelectorAll('[data-kresume]');
+  if (pg.resuming) return;
+  pg.resuming = true;
+  for (const b of buttons) b.disabled = true;
+  let j;
+  try { j = await kDo('resume', { id: k.id, text }); }
+  finally { pg.resuming = false; for (const b of buttons) b.disabled = false; }
+  if (j.ok && text && pg.draft.trim() === text) {
+    pg.draft = '';
+    if (route.kept === k.id && $('#kText') && $('#kText').value.trim() === text) { $('#kText').value = ''; kGoLabel(''); }
+  }
   if (j.ok && text) { kSent(k, text, 'start'); kChatPaint(k, true); }
   KV.chatAt = 0;
 }
@@ -1467,7 +1510,8 @@ document.addEventListener('click', async e => {
     const k = cur(), sess = $('#sess');
     if (!k || !sess) return;
     const pg = kPage(k.id);
-    pg.n += 400; pg.moreBusy = true; pg.hold = sess.scrollHeight - sess.scrollTop; pg.tools.clear();  // (the steps opened are counted from the top, which moves)
+    if (!pg.items || !pg.items.length || pg.moreBusy) return;
+    pg.moreBusy = true; pg.hold = sess.scrollHeight - sess.scrollTop; pg.tools.clear();  // (the steps opened are counted from the top, which moves)
     for (const key of [...pg.turns.keys()]) if (key[0] === 'i') pg.turns.delete(key);  // (so are the turns that have no time to be known by)
     KV.chatAt = 0; render();
     return;
@@ -1506,23 +1550,32 @@ document.addEventListener('click', async e => {
     return;
   }
   if ((el = q('[data-allshow]'))) { KV.allShow = el.dataset.allshow; render(); return; }
-  if (q('[data-khand]')) { KV.menu = false; KV.hand = { kind: '', note: '', busy: false }; delete sig.khead; render(); return; }
-  if (q('[data-khandoff]')) { KV.hand = null; render(); return; }
+  if (q('[data-khand]')) {
+    const k = cur(); if (!k) return;
+    KV.menu = false; kPage(k.id).hand = { kind: '', note: '', busy: false };
+    delete sig.khead; render(); return;
+  }
+  if (q('[data-khandoff]')) { const k = cur(); if (k) kPage(k.id).hand = null; render(); return; }
   if ((el = q('[data-khandkind]'))) {
     const k = cur(), kind = el.dataset.khandkind;
     if (!k) return;
-    KV.hand = { kind, note: '', busy: true }; render();
+    const pg = kPage(k.id), request = { kind, note: '', busy: true };
+    pg.hand = request; render();
     const j = await api('handover', { id: k.id, kind }).catch(x => ({ ok: false, msg: x.message }));
-    if (!KV.hand || KV.hand.kind !== kind) return;
-    if (!j.ok) toast(j.msg, false);
-    KV.hand = { kind, note: j.note || '', file: j.file || '', busy: false }; render();
+    if (pg.hand !== request) return;
+    pg.hand = { kind: j.ok ? kind : '', note: j.note || '', file: j.file || '', busy: false };
+    if (route.kept === k.id) { if (!j.ok) toast(j.msg, false); render(); }
     return;
   }
   if (q('[data-khandgo]')) {
-    const k = cur(), note = $('#kNote') ? $('#kNote').value.trim() : '';
-    if (!k || !KV.hand || !KV.hand.kind) return;
-    const j = await kDo('resume', { id: k.id, kind: KV.hand.kind, text: note });
-    if (j.ok) { KV.hand = null; KV.chatAt = 0; render(); }
+    const k = cur(), box = $('#kNote');
+    if (!k || !box || box.dataset.owner !== k.id) return;
+    const pg = kPage(k.id), hand = pg.hand;
+    if (!hand || !hand.kind || hand.busy) return;
+    hand.note = box.value.trim(); hand.busy = true; render();
+    const j = await kDo('resume', { id: k.id, kind: hand.kind, text: hand.note });
+    if (pg.hand === hand) { hand.busy = false; if (j.ok) pg.hand = null; }
+    if (route.kept === k.id) { KV.chatAt = 0; render(); }
     return;
   }
   if ((el = q('[data-krecover]'))) { await kDo('recover', { do: el.dataset.krecover }); return; }
@@ -1534,7 +1587,10 @@ document.addEventListener('click', async e => {
     const k = cur(), text = $('#kDiffSay') ? $('#kDiffSay').value.trim() : '', s = k && kLive(k);
     if (!k || !text) { if ($('#kDiffSay')) $('#kDiffSay').focus(); return; }
     const j = s ? await kDo('say', { id: s.id, text }) : await kDo('resume', { id: k.id, text });
-    if (j.ok && $('#kDiffSay')) { $('#kDiffSay').value = ''; $('#kDiffSay').blur(); kPage(k.id).diffDraft = ''; }
+    if (j.ok && kPage(k.id).diffDraft.trim() === text) {
+      kPage(k.id).diffDraft = '';
+      if (route.kept === k.id && $('#kDiffSay') && $('#kDiffSay').value.trim() === text) { $('#kDiffSay').value = ''; $('#kDiffSay').blur(); }
+    }
     return;
   }
   if (q('[data-kmerge]')) {
@@ -1608,6 +1664,7 @@ document.addEventListener('input', e => {  // (words begun in a session's boxes 
   if (e.target.id === 'knCwd' && KN.wt) { clearTimeout(KN.suT); KN.suT = setTimeout(render, 500); }  // (its repository looked up once the typing rests)
   if (phone() || !route.kept) return;
   if (e.target.id === 'rText' || e.target.id === 'kText') kPage(route.kept).draft = e.target.value;
+  else if (e.target.id === 'kNote' && e.target.dataset.owner === route.kept && kPage(route.kept).hand) kPage(route.kept).hand.note = e.target.value;
   if (e.target.id === 'kText') kGoLabel(e.target.value);
   else if (e.target.id === 'kDiffSay') kPage(route.kept).diffDraft = e.target.value;
 }, true);

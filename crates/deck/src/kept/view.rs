@@ -86,7 +86,7 @@ impl Keep {
             .map(|b| (b.kept.clone(), b))
             .collect();
         let mut out: Vec<Obj> = vec![];
-        for k in self.book.all()? {
+        for k in self.book.view_rows()? {
             let (t, lt) = (at(&k, "term"), at(&k, "last_term"));
             let mut l = live.get(text_at(&k, "id")).copied();
             if l.is_some_and(|i| !py::truthy(t) && !has(&sessions[i], "starting")) {
@@ -152,17 +152,15 @@ impl Keep {
             }
             out.push(v);
         }
-        let by_id: Obj = out
-            .iter()
-            .map(|k| (text_at(k, "id").to_string(), Value::Object(k.clone())))
-            .collect();
-        *self.kept.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(by_id);
+        let mut members: HashMap<&str, Vec<&Obj>> = HashMap::new();
+        for row in out.iter().filter(|k| !has(k, "archived")) {
+            if let Some(space) = at(row, "space").as_str() {
+                members.entry(space).or_default().push(row);
+            }
+        }
         let mut spaces = vec![];
         for sp in self.book.spaces()? {
-            let mine: Vec<&Obj> = out
-                .iter()
-                .filter(|k| at(k, "space") == at(&sp, "id") && !has(k, "archived"))
-                .collect();
+            let mine = members.remove(text_at(&sp, "id")).unwrap_or_default();
             // (`Counter(…).most_common(1)`: the group most of them are in; of two as often, the one met first)
             let mut groups: Vec<(String, usize)> = vec![];
             for k in &mine {
@@ -205,6 +203,11 @@ impl Keep {
             .chain(shown.iter().filter(|k| !front(k)).take(120))
             .map(|k| (*k).clone())
             .collect();
+        let by_id = out
+            .into_iter()
+            .map(|k| (text_at(&k, "id").to_string(), Value::Object(k)))
+            .collect();
+        *self.kept.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(by_id);
         Ok((list, spaces))
     }
 

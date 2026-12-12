@@ -5,11 +5,43 @@
 //! A session is an `Obj` (the Python's dict), read with `sturnus_base::py`.
 
 use serde_json::{Map, Value};
+use std::collections::HashSet;
+use std::sync::Mutex;
 use sturnus_base::{now, paths, py};
 
 pub type Obj = Map<String, Value>;
 
 pub use sturnus_base::run::{Failed, Ran, Run};
+
+/// Reserve one key across a slow operation without holding the mutex during I/O.
+#[derive(Default)]
+pub(crate) struct InFlight(Mutex<HashSet<String>>);
+
+pub(crate) struct Reservation<'a>(&'a InFlight, &'a str);
+
+impl InFlight {
+    pub(crate) fn reserve<'a>(&'a self, key: &'a str) -> Option<Reservation<'a>> {
+        let mut busy = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        busy.insert(key.to_owned()).then(|| Reservation(self, key))
+    }
+
+    pub(crate) fn contains(&self, key: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(key)
+    }
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        self.0
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(self.1);
+    }
+}
 
 /// `run(argv)` with the usual ten seconds. (`sturnus` 111)
 pub fn run<I: IntoIterator<Item = S>, S: Into<String>>(argv: I) -> Ran {

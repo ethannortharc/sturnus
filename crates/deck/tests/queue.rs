@@ -180,8 +180,12 @@ fn every_word_of_the_person_on_the_queue_is_done_and_said() {
         ]
     );
     assert_eq!(file(&w), q); // (kept as it is)
-    // (a text past 4000 characters is cut)
-    act(&m, json!({"do": "add", "text": "字".repeat(4100)}));
+    // Never acknowledge a shortened instruction.
+    assert!(!act(&m, json!({"do": "add", "text": "字".repeat(4100)})).0);
+    assert_eq!(m.queue.queue().len(), 4);
+    assert!(!act(&m, json!({"do":"edit","id": id,"text":"字".repeat(4001)})).0);
+    assert_eq!(m.queue.queue(), q);
+    assert!(act(&m, json!({"do": "add", "text": "字".repeat(4000)})).0);
     assert_eq!(
         m.queue.queue()[4]["text"].as_str().unwrap().chars().count(),
         4000
@@ -475,6 +479,9 @@ fn a_pass_asks_the_assistant_and_does_what_it_answers() {
             &json!("助手没回上来，稍后再试：claude exited with code 1")
         )
     );
+    assert_eq!(last["retry"], json!(30.0));
+    act(&m, json!({"do":"drop","id":last["id"]}));
+    act(&m, json!({"do":"restore","id":last["id"]}));
     m.model.answer(Ok(
         "{\"verdict\": \"drop\", \"reason\": \"already done\"}".into()
     ));
@@ -900,6 +907,9 @@ fn plan() -> Vec<Value> {
         act(json!({"do": "add", "text": "fails", "to": "work-1"})),
         json!({"do": "answers", "answers": [{"raise": "claude exited with code 1: and a long story that goes on past the hundred and sixty characters a note keeps of it, so that the note is seen cut the same way on both sides"}]}),
         json!({"do": "pass"}),
+        // The new retry delay can be cancelled by explicitly re-queuing the item.
+        nth(7, json!({"do":"drop"})),
+        nth(7, json!({"do":"restore"})),
         json!({"do": "answers", "answers": ["{\"verdict\": \"drop\", \"reason\": \"already done\"}"]}),
         json!({"do": "pass"}),
         act(json!({"do": "add", "text": "no verdict", "to": "busy-3"})),
@@ -1052,7 +1062,18 @@ fn the_same_queue_gone_through_by_the_python_and_by_this() {
     );
     drop(py_world);
     let w = world();
-    let rust = rust_side(&w, &plan);
+    let mut rust = rust_side(&w, &plan);
+    // The reference predates the retry timer. Compare every other field, including checked.
+    for step in &mut rust {
+        for side in ["queue", "file"] {
+            for row in step[side].as_array_mut().into_iter().flatten() {
+                if let Some(delay) = row.as_object_mut().unwrap().shift_remove("retry") {
+                    assert_eq!(row["text"], "fails");
+                    assert_eq!(delay, json!(30.0));
+                }
+            }
+        }
+    }
     p16::same(&plan, &py_side, &rust);
     // (and the steps reached what they were for)
     let got = py::loads(&py_side).unwrap();
@@ -1385,7 +1406,7 @@ mod fixed_in_0451 {
             }
             assert_eq!(file(&w), q, "{what} {verdict}");
         }
-        // (changed and not taken away: the assistant's verdict is for the item as it stands now, as before)
+        // A stale verdict is discarded when the user edits the task.
         let w = world();
         let m = made(&w, vec![s("work-1", json!({}))]);
         act(
@@ -1399,6 +1420,12 @@ mod fixed_in_0451 {
         }));
         m.model
             .answer(Ok("{\"verdict\": \"send\", \"reason\": \"so\"}".into()));
+        m.queue.queue_pass().unwrap();
+        assert!(m.kept.typed().is_empty());
+        assert_eq!(m.queue.queue()[0]["status"], json!("waiting"));
+        *m.model.at_asking.lock().unwrap() = None;
+        m.model
+            .answer(Ok(json!({"verdict":"send","to":"work-1"}).to_string()));
         m.queue.queue_pass().unwrap();
         assert_eq!(m.kept.typed()[0].1, "said better");
         assert_eq!(m.queue.queue()[0]["status"], json!("sent"));
@@ -1484,4 +1511,171 @@ mod fixed_in_0451 {
         );
         assert_eq!(file(&w), q);
     }
+}
+
+#[test]
+fn review_target_summary_changed() {
+    let w = world();
+    let m = made(&w, vec![s("a", json!({})), s("b", json!({}))]);
+    act(
+        &m,
+        json!({"do":"add","text":"assigned to b","group":"work"}),
+    );
+    let sess = m.sessions.clone();
+    *m.model.at_asking.lock().unwrap() = Some(Box::new(move || {
+        sess.set(vec![
+            s("a", json!({})),
+            s("b", json!({"summary":"updated"})),
+        ]);
+    }));
+    m.model
+        .answer(Ok(json!({"verdict":"send","to":"b"}).to_string()));
+    m.queue.queue_pass().unwrap();
+    assert_eq!(m.kept.typed().len(), 1);
+    assert!(
+        m.kept.typed().iter().all(|t| t.0.as_deref() == Some("b")),
+        "Never substitute a different session"
+    );
+}
+
+#[test]
+fn review_busy_while_asking() {
+    let w = world();
+    let m = made(&w, vec![s("b", json!({}))]);
+    act(&m, json!({"do":"add","text":"later","to":"b"}));
+    let sess = m.sessions.clone();
+    *m.model.at_asking.lock().unwrap() = Some(Box::new(move || {
+        sess.set(vec![s("b", json!({"state":"working"}))]);
+    }));
+    m.model
+        .answer(Ok(json!({"verdict":"send","to":"b"}).to_string()));
+    m.queue.queue_pass().unwrap();
+    assert!(m.kept.typed().is_empty());
+    assert!(mail(&w).is_empty());
+    assert_eq!(file(&w)[0]["retry"], 30.0);
+    m.sessions.set(vec![s("b", json!({}))]);
+    m.queue.queue_pass().unwrap();
+    assert_eq!(m.model.asked().len(), 1);
+}
+
+#[test]
+fn review_manual_retry_after_automated_delivery() {
+    let w = world();
+    let m = made(&w, vec![s("b", json!({}))]);
+    act(&m, json!({"do":"add","text":"once","mode":"auto","to":"b"}));
+    m.model
+        .answer(Ok(json!({"verdict":"send","to":"b"}).to_string()));
+    let id = m.queue.queue()[0]["id"].clone();
+    m.queue.queue_pass().unwrap();
+    assert_eq!(m.queue.queue()[0]["status"], "sent");
+    let _ = act(&m, json!({"do":"send","id":id}));
+    assert_eq!(m.kept.typed().len(), 1);
+}
+
+#[test]
+fn review_model_failure_retries() {
+    let w = world();
+    let m = made(&w, vec![s("b", json!({}))]);
+    act(&m, json!({"do":"add","text":"ask","to":"b"}));
+    for _ in 0..3 {
+        m.model
+            .answer(Err(py::raise("RuntimeError", "quota exceeded")));
+        m.queue.queue_pass().unwrap();
+    }
+    assert_eq!(m.model.asked().len(), 1);
+}
+
+#[test]
+fn review_failed_add_should_not_deliver() {
+    let w = world();
+    let m = made(&w, vec![s("b", json!({}))]);
+    std::fs::create_dir(&m.queue.qfile).unwrap();
+    let added = m.queue.queue_act(&obj(
+        json!({"do":"add","text":"failed","mode":"auto","to":"b"}),
+    ));
+    assert!(added.is_err());
+    std::fs::remove_dir(&m.queue.qfile).unwrap();
+    m.model
+        .answer(Ok(json!({"verdict":"send","to":"b"}).to_string()));
+    m.queue.queue_pass().unwrap();
+    assert!(m.kept.typed().is_empty());
+    assert!(mail(&w).is_empty());
+}
+
+#[test]
+fn review_long_reminder_is_kept_or_refused() {
+    let w = world();
+    let m = made(&w, vec![s("b", json!({}))]);
+    let long = "a".repeat(4000) + " keep this final instruction";
+    let (accepted, _) = act(&m, json!({"do":"add","mode":"remind","text":long,"to":"b"}));
+    if accepted {
+        let stored = m.queue.queue()[0]["text"].as_str().unwrap().chars().count();
+        assert_eq!(stored, long.chars().count());
+    } else {
+        assert!(m.queue.queue().is_empty());
+    }
+}
+
+#[test]
+fn manual_delivery_cannot_be_reentered_or_recovered_during_a_pass() {
+    let w = world();
+    let m = made(&w, vec![s("b", json!({}))]);
+    act(&m, json!({"do":"add","text":"only once","to":"b"}));
+    let id = m.queue.queue()[0]["id"].clone();
+    let q = Arc::downgrade(&m.queue);
+    let same = id.clone();
+    *m.kept.at_typing.lock().unwrap() = Some(Box::new(move || {
+        let q = q.upgrade().unwrap();
+        q.queue_pass().unwrap();
+        assert_eq!(q.queue()[0]["status"], "checking");
+        for op in ["send", "delete", "drop", "edit", "restore"] {
+            assert!(!q.queue_act(&obj(json!({"do":op, "id":same}))).unwrap().0);
+        }
+    }));
+    assert!(act(&m, json!({"do":"send","id":id})).0);
+    assert_eq!(m.kept.typed().len(), 1);
+    assert_eq!(file(&w)[0]["status"], "sent");
+    assert!(file(&w)[0].get("sending").is_none());
+}
+
+#[test]
+fn ambiguous_model_destination_waits_for_the_person_or_the_next_check() {
+    let w = world();
+    let m = made(&w, vec![s("a", json!({})), s("b", json!({}))]);
+    act(
+        &m,
+        json!({"do":"add","text":"who should do this?","group":"work"}),
+    );
+    m.model.answer(Ok(json!({"verdict":"send"}).to_string()));
+    for _ in 0..3 {
+        m.queue.queue_pass().unwrap();
+    }
+    assert_eq!(m.model.asked().len(), 1);
+    assert!(m.kept.typed().is_empty());
+    let q = file(&w);
+    assert_eq!(q[0]["status"], "held");
+    assert!(q[0]["checked"].as_f64().unwrap() > 0.);
+    let restored = made(&w, vec![s("a", json!({})), s("b", json!({}))]);
+    restored.queue.queue_pass().unwrap();
+    assert!(restored.model.asked().is_empty());
+    assert!(act(&restored, json!({"do":"send","id":q[0]["id"],"to":"b"})).0);
+    assert_eq!(restored.kept.typed()[0].0.as_deref(), Some("b"));
+}
+
+#[test]
+fn internal_reply_held_while_working_preserves_long_text() {
+    let w = world();
+    let m = made(&w, vec![s("b", json!({}))]);
+    let long = "回复".repeat(2050) + " end";
+    assert!(
+        m.queue
+            .queue_act(&obj(
+                json!({"do":"add","to":"b","mode":"plain","text":long})
+            ))
+            .unwrap()
+            .0
+    );
+    assert_eq!(file(&w)[0]["text"], long);
+    m.queue.queue_pass().unwrap();
+    assert_eq!(m.kept.typed()[0].1, long);
 }

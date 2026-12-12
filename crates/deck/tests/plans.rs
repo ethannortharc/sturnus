@@ -165,6 +165,7 @@ enum Says {
 /// The sessions that last: starts nothing; answers a new session as the test says, and keeps what it was asked.
 #[derive(Default)]
 struct Lasts {
+    intercept: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     rows: Mutex<Obj>,
     says: Mutex<VecDeque<Says>>,
     asked: Mutex<Vec<Obj>>,
@@ -201,6 +202,10 @@ impl api::Kept for Lasts {
     }
     fn new_session(&self, b: &Obj) -> anyhow::Result<api::Done> {
         self.asked.lock().unwrap().push(b.clone());
+        let hook = self.intercept.lock().unwrap().take();
+        if let Some(f) = hook {
+            f();
+        }
         match self.says.lock().unwrap().pop_front() {
             Some(Says::Raise(text)) => Err(py::raise("RuntimeError", text)),
             Some(Says::Done(ok, Value::String(m))) => Ok((ok, Reply::Msg(m))),
@@ -1359,4 +1364,42 @@ fn what_runs_by_the_clock_as_the_python_s_does() {
         act(json!({"do": ["run"]})),
         json!({"do": "plans"}),
     ]);
+}
+
+#[test]
+fn review_switch_off_during_prior_launch() {
+    let w = world();
+    let t = sturnus_base::now();
+    let m = made(&w, t);
+    let app = w.folder("home/app");
+    m.book
+        .plan_add(
+            "A",
+            "first",
+            "claude",
+            &app,
+            "hours 1",
+            None,
+            Some(t - 8000.0),
+        )
+        .unwrap();
+    let second = m
+        .book
+        .plan_add(
+            "B",
+            "second",
+            "claude",
+            &app,
+            "hours 1",
+            None,
+            Some(t - 7000.0),
+        )
+        .unwrap();
+    let b = m.book.clone();
+    *m.lasts.intercept.lock().unwrap() = Some(Box::new(move || {
+        b.plan_set(&second, Some(false), None).unwrap();
+    }));
+    m.plans.plan_pass(t).unwrap();
+    let asked = m.lasts.asked.lock().unwrap();
+    assert_eq!(asked.len(), 1);
 }

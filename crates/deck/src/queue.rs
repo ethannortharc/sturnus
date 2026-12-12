@@ -120,6 +120,7 @@ pub struct Queue {
     queue: Mutex<Vec<Obj>>,
     /// Held for the whole of a pass: when one begins, no check is under way.
     pass: Mutex<()>,
+    manual: crate::util::InFlight,
     /// Whether this deck has made a pass yet.
     passed: std::sync::atomic::AtomicBool,
 }
@@ -153,6 +154,7 @@ impl Queue {
             qfile,
             queue: Mutex::new(queue),
             pass: Mutex::new(()),
+            manual: Default::default(),
             passed: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -162,7 +164,7 @@ impl Queue {
     }
 
     /// Whether an item still waits: to be looked at, to be sent, or for the person.
-    fn pending(x: &Obj) -> bool {
+    pub(crate) fn pending(x: &Obj) -> bool {
         matches!(
             at(x, "status").as_str(),
             Some("waiting" | "checking" | "held" | "ready")
@@ -205,58 +207,64 @@ impl Queue {
         q.iter().position(|x| py::eq(at(x, "id"), id))
     }
 
-    /// FIELDS laid over that item, and the queue saved (`item.update(…); self.qsave()`). One taken off the list
-    /// meanwhile is changed nowhere: the Python's change goes to a dict no list holds any more. (`sending` given as
-    /// null takes the mark off the item: one that was sent holds no trace of it.)
-    fn update(&self, i: usize, id: &Value, fields: Obj) -> std::io::Result<()> {
-        let mut q = self.held();
-        if let Some(j) = Self::find(&q, i, id) {
-            q[j].extend(fields);
-            if at(&q[j], "sending").is_null() {
-                q[j].shift_remove("sending");
-            }
-        }
-        self.save(&mut q)
+    /// A failed write must leave the old queue in memory, including any entries trimmed by save.
+    fn commit(&self, q: &mut Vec<Obj>, mut next: Vec<Obj>) -> std::io::Result<()> {
+        self.save(&mut next)?;
+        *q = next;
+        Ok(())
     }
 
-    /// What a pass does to an item it took up, laid over it only while the item is still as the pass left it (its
-    /// status one of WAS): whether it was. One the person dropped, put back, sent or deleted meanwhile (the assistant
-    /// takes seconds to answer) stays as they made it. (Fixed in 0.45.1, found by the second look at the fix round:
-    /// the Python laid the assistant's verdict over whatever the item had become, and sent one that was dropped or
-    /// deleted while it was asked.)
-    fn settle(&self, i: usize, id: &Value, was: &[&str], fields: Obj) -> std::io::Result<bool> {
+    /// Commit only while this is the very item that was examined. In particular, a manual
+    /// delivery may take over during a model call, but cannot take over once sending started.
+    fn change(&self, i: usize, item: &Obj, fields: Obj) -> std::io::Result<bool> {
         let mut q = self.held();
-        let still = Self::find(&q, i, id).filter(|j| {
-            at(&q[*j], "status")
-                .as_str()
-                .is_some_and(|s| was.contains(&s))
-        });
-        let Some(j) = still else {
+        let Some(j) = Self::find(&q, i, at(item, "id")).filter(|&j| q[j] == *item) else {
             return Ok(false);
         };
-        q[j].extend(fields);
-        self.save(&mut q)?;
+        let mut next = q.clone();
+        next[j].extend(fields);
+        if at(&next[j], "status") != "waiting" && at(&next[j], "status") != "checking" {
+            next[j].shift_remove("retry");
+        }
+        self.commit(&mut q, next)?;
         Ok(true)
     }
 
-    /// The item marked, on disk, as being sent to session T, before its words go (`checking`, with whom to and
-    /// when): a deck that stops between this and the saving of what came of it finds the mark, and does not send the
-    /// words a second time by itself (see the start of `queue_pass`). Whether it was marked: one that is no longer
-    /// as the pass left it (`settle`) is not, and is not sent.
-    fn sending(
-        &self,
-        i: usize,
-        id: &Value,
-        was: &[&str],
-        t: &Obj,
-        now_: f64,
-    ) -> std::io::Result<bool> {
-        self.settle(
+    /// Count from the response, even when the request itself took minutes.
+    fn retry_later(&self, i: usize, item: &Obj, note: &str) -> std::io::Result<bool> {
+        let retry = (py::num0(at(item, "retry")) * 2.0).clamp(30.0, 600.0);
+        self.change(
             i,
-            id,
-            was,
-            obj(json!({"status": "checking", "sending": {"to": at(t, "name"), "at": now_}})),
+            item,
+            obj(json!({
+                "status":"waiting", "note":note, "checked":now(), "retry":retry
+            })),
         )
+    }
+
+    /// Once claimed, no other action can edit this entry until the result is recorded.
+    /// If delivery or the final write is interrupted, leave the durable mark for recovery.
+    fn sending(&self, i: usize, item: &Obj, t: &Obj) -> std::io::Result<bool> {
+        if !Self::pending(item) || truthy(at(item, "sending")) {
+            return Ok(false);
+        }
+        self.change(
+            i,
+            item,
+            obj(json!({"status":"checking", "sending":{"to":at(t,"name"), "at":now()}})),
+        )
+    }
+
+    fn finish(&self, i: usize, id: &Value, fields: Obj) -> std::io::Result<()> {
+        let mut q = self.held();
+        if let Some(j) = Self::find(&q, i, id) {
+            let mut next = q.clone();
+            next[j].extend(fields);
+            next[j].shift_remove("sending");
+            next[j].shift_remove("retry");
+            self.commit(&mut q, next)?;
+        }
+        Ok(())
     }
 
     /// Hand a session the text: into its terminal when it is in a pane, else into its amail box.
@@ -335,8 +343,19 @@ impl Queue {
         let first = !self.passed.swap(true, std::sync::atomic::Ordering::SeqCst);
         {
             let mut q = self.held();
-            let mut left = false;
-            for x in q.iter_mut().filter(|x| at(x, "status") == "checking") {
+            let mut next = Vec::new();
+            for (i, row) in q.iter().enumerate() {
+                if at(row, "status") != "checking"
+                    || self
+                        .manual
+                        .contains(at(row, "id").as_str().unwrap_or_default())
+                {
+                    continue;
+                }
+                if next.is_empty() {
+                    next = q.clone();
+                }
+                let x = &mut next[i];
                 if truthy(at(x, "sending")) {
                     // (it was being sent: its words may have arrived, and are not sent again from here. It is the
                     // person's to send again, as a reminder that is ready is. Found by the review of the fix round)
@@ -368,10 +387,9 @@ impl Queue {
                         .into(),
                     );
                 }
-                left = true;
             }
-            if left {
-                self.save(&mut q)?;
+            if !next.is_empty() {
+                self.commit(&mut q, next)?;
             }
         }
         let state = self.sessions.state();
@@ -392,6 +410,12 @@ impl Queue {
             let id = at(&item, "id").clone();
             let status = key(&item, "status")?;
             if !matches!(status.as_str(), Some("waiting" | "held")) {
+                continue;
+            }
+            if status == "waiting"
+                && let Some(delay) = item.get("retry")
+                && now() < py::num0(at(&item, "checked")) + py::num0(delay)
+            {
                 continue;
             }
             if status == "held" {
@@ -415,9 +439,9 @@ impl Queue {
             let cands: Vec<Obj> = if truthy(&to) {
                 let Some(t) = named(self.sessions.as_ref(), &to) else {
                     let to = py::py_str(&to);
-                    self.update(
+                    self.change(
                         here,
-                        &id,
+                        &item,
                         obj(json!({
                             "status": "held",
                             "note": tx(&format!("{to} 不在了：换一个会话，或删掉"), &format!("{to} is gone: pick another session, or delete it")),
@@ -433,7 +457,7 @@ impl Queue {
                         && !truthy(at(&t, "unknown"))
                     {
                         let text = py::py_str(key(&item, "text")?);
-                        if !self.sending(here, &id, &["waiting", "held"], &t, now_)? {
+                        if !self.sending(here, &item, &t)? {
                             continue;
                         }
                         let sent_at = now();
@@ -453,7 +477,7 @@ impl Queue {
                                 200,
                             )
                         };
-                        self.update(
+                        self.finish(
                             here,
                             &id,
                             obj(json!({
@@ -462,7 +486,6 @@ impl Queue {
                                 "sent_at": if ok { json!(now_) } else { Value::Null },
                                 "checked": now_,
                                 "note": note,
-                                "sending": null,
                             })),
                         )?;
                     }
@@ -489,9 +512,9 @@ impl Queue {
             }
             if key(&item, "mode")? == "remind" {
                 let first = py::py_str(at(&cands[0], "name"));
-                self.update(
+                self.change(
                     here,
-                    &id,
+                    &item,
                     obj(json!({
                         "status": "ready",
                         "note": tx(&format!("{first} 空了，可以发了"), &format!("{first} is free; ready to send")),
@@ -500,7 +523,11 @@ impl Queue {
                 )?;
                 continue;
             }
-            self.update(here, &id, obj(json!({"status": "checking"})))?;
+            if !self.change(here, &item, obj(json!({"status": "checking"})))? {
+                continue;
+            }
+            let mut item = item;
+            item.insert("status".into(), "checking".into());
             let decisions = self.summaries.sums().decisions();
             let mut decs = Vec::new();
             for d in &decisions[decisions.len().saturating_sub(12)..] {
@@ -572,12 +599,7 @@ impl Queue {
                         ),
                         160,
                     );
-                    self.settle(
-                        here,
-                        &id,
-                        &["checking"],
-                        obj(json!({"status": "waiting", "note": note, "checked": now_})),
-                    )?;
+                    self.retry_later(here, &item, &note)?;
                     continue;
                 }
             };
@@ -596,40 +618,56 @@ impl Queue {
                     .into(),
                 );
             } else if verdict == "send" {
-                // (the item as it stands now: the person may have changed it while the assistant was asked)
-                let live = {
-                    let q = self.held();
-                    Self::find(&q, here, &id).map_or_else(|| item.clone(), |j| q[j].clone())
+                // Match the name in the prompt to an immutable identity, then read its current
+                // destination. Changes to the summary do not change who was selected.
+                let selected = py::or_ref(&to, py::get(&r, "to"));
+                let mut matches = cands.iter().take(8).filter(|s| at(s, "name") == selected);
+                let chosen = if !truthy(selected) && cands.len() == 1 {
+                    cands.first()
+                } else {
+                    matches.next().filter(|_| matches.next().is_none())
                 };
-                let to_now = key(&live, "to")?;
-                let t = named(
-                    self.sessions.as_ref(),
-                    py::or_ref(to_now, py::get(&r, "to")),
-                );
-                let t = match t {
-                    Some(t)
-                        if cands.iter().any(|c| {
-                            c.len() == t.len()
-                                && py::eq(&Value::Object(c.clone()), &Value::Object(t.clone()))
-                        }) =>
-                    {
-                        t
-                    }
-                    _ => cands[0].clone(),
+                let Some(old) = chosen else {
+                    self.change(here, &item, obj(json!({
+                        "status":"held", "checked":now(),
+                        "note":tx("助手没有选出唯一的目标，请手动选择会话，或等十分钟再检查",
+                            "The assistant did not pick a unique session. Pick one or wait ten minutes for another check.")
+                    })))?;
+                    continue;
                 };
-                let said = py::str_or(&[py::get(&r, "text"), key(&live, "text")?]);
-                let own = py::py_str(key(&live, "text")?);
+                let Some(t) = at(old, "id")
+                    .as_str()
+                    .and_then(|id| self.sessions.find(id))
+                    .filter(|fresh| {
+                        free(fresh)
+                            && !truthy(at(fresh, "prompting"))
+                            && at(fresh, "name") == at(old, "name")
+                            && at(fresh, "loc") == at(old, "loc")
+                    })
+                else {
+                    self.retry_later(
+                        here,
+                        &item,
+                        tx(
+                            "目标会话已变化，稍后再检查",
+                            "The target changed. Checking again later.",
+                        ),
+                    )?;
+                    continue;
+                };
+                let said = py::str_or(&[py::get(&r, "text"), key(&item, "text")?]);
+                let own = py::py_str(key(&item, "text")?);
                 let text = match py::strip(&said) {
                     "" => own.clone(),
                     s => s.to_string(),
                 };
-                if !self.sending(here, &id, &["checking"], &t, now_)? {
+                if !self.sending(here, &item, &t)? {
                     continue;
                 }
                 let sent_at = now();
                 let (ok, msg, typed) = self.deliver_how(&t, &text)?;
                 if ok && typed {
-                    self.said_down(&live, &t, &text, Some(&own), sent_at);
+                    self.said_down(&item, &t, &text, Some(&own), sent_at);
                 }
                 went = true;
                 let name = at(&t, "name").clone();
@@ -649,7 +687,6 @@ impl Queue {
                     "sent_at": if ok { json!(now_) } else { Value::Null },
                     "sent_text": if ok { json!(text) } else { Value::Null },
                     "note": cut(&note, 200),
-                    "sending": null,
                 }));
                 if ok {
                     let name = py::py_str(&name);
@@ -674,9 +711,9 @@ impl Queue {
             }
             if went {
                 // (its words went, or were tried: what came of it is written whatever the item has become since)
-                self.update(here, &id, fields)?;
+                self.finish(here, &id, fields)?;
             } else {
-                self.settle(here, &id, &["checking"], fields)?;
+                self.change(here, &item, fields)?;
             }
         }
         Ok(())
@@ -694,6 +731,22 @@ impl Queue {
             Ok((ok, Reply::Msg(text.to_string())))
         };
         let what = at(b, "do");
+        // Session replies held until idle must keep the same text as immediate delivery.
+        let reply = part && what == "add" && at(b, "mode") == "plain";
+        if !reply
+            && matches!(what.as_str(), Some("add" | "edit"))
+            && at(b, "text")
+                .as_str()
+                .is_some_and(|s| py::strip(s).chars().count() > 4000)
+        {
+            return msg(
+                false,
+                tx(
+                    "排队内容最多 4000 个字符，请缩短后再试",
+                    "Queued text is limited to 4,000 characters. Shorten it and try again.",
+                ),
+            );
+        }
         if what == "add" {
             let text = stripped(b, "text")?;
             if text.is_empty() {
@@ -705,7 +758,7 @@ impl Queue {
                 .filter(|m| matches!(*m, "remind" | "plain"))
                 .unwrap_or("auto");
             let mut item = obj(json!({
-                "id": new_id(), "text": cut(&text, 4000), "to": to, "group": group, "mode": mode,
+                "id": new_id(), "text": text, "to": to, "group": group, "mode": mode,
                 "status": "waiting", "created": now(), "note": "",
             }));
             if let Some(o) = at(b, OFFER_KEY).as_object().filter(|_| part) {
@@ -724,8 +777,9 @@ impl Queue {
                         ),
                     );
                 }
-                q.push(item);
-                self.save(&mut q)?;
+                let mut next = q.clone();
+                next.push(item);
+                self.commit(&mut q, next)?;
             }
             if mode == "plain" {
                 return msg(
@@ -795,13 +849,23 @@ impl Queue {
         match what {
             "delete" | "drop" | "restore" | "edit" => {
                 let mut q = self.held();
-                if let Some(j) = Self::find(&q, i, &id) {
+                let mut next = q.clone();
+                {
+                    let Some(j) = Self::find(&next, i, &id) else {
+                        return msg(false, tx("找不到这件排队的事", "Queued item not found"));
+                    };
+                    if truthy(at(&next[j], "sending"))
+                        || (what != "delete" && at(&next[j], "status") == "sent")
+                    {
+                        return msg(false, tx("已发出或正在发送", "Already sent or sending"));
+                    }
                     if what == "delete" {
-                        q.remove(j);
-                        self.save(&mut q)?;
+                        next.remove(j);
+                        self.commit(&mut q, next)?;
                         return msg(true, tx("删掉了", "Deleted"));
                     }
-                    let x = &mut q[j];
+                    let x = &mut next[j];
+                    x.shift_remove("retry");
                     match what {
                         "drop" => {
                             let note = py::or(at(x, "note"), tx("你取消了", "You dropped it"));
@@ -818,14 +882,17 @@ impl Queue {
                             } else {
                                 strip_value(key(x, "text")?)?
                             };
-                            x.insert("text".into(), cut(&text, 4000).into());
+                            if at(x, "status") == "checking" {
+                                x.insert("status".into(), "waiting".into());
+                            }
+                            x.insert("text".into(), text.into());
                             if b.contains_key("to") {
                                 x.insert("to".into(), stripped(b, "to")?.into());
                             }
                         }
                     }
                 }
-                self.save(&mut q)?;
+                self.commit(&mut q, next)?;
             }
             "send" => {
                 let name = py::or_ref(
@@ -839,16 +906,31 @@ impl Queue {
                     );
                 };
                 let text = at(&item, "text").as_str().unwrap_or("").to_string();
+                let manual = self.manual.reserve(id.as_str().unwrap_or_default());
+                if manual.is_none() || !self.sending(i, &item, &s)? {
+                    return msg(
+                        false,
+                        tx(
+                            "排队状态已变化，请刷新后查看",
+                            "Queue item changed. Refresh to check its status.",
+                        ),
+                    );
+                }
                 let sent_at = now();
                 let (ok, said, typed) = self.deliver_how(&s, &text)?;
                 if !ok {
+                    self.finish(
+                        i,
+                        &id,
+                        obj(json!({"status":"ready","ready_to":name, "note":said})),
+                    )?;
                     return msg(false, &said);
                 }
                 if typed {
                     self.said_down(&item, &s, &text, None, sent_at);
                 }
                 sent_to = py::py_str(at(&s, "name"));
-                self.update(
+                self.finish(
                     i,
                     &id,
                     obj(json!({

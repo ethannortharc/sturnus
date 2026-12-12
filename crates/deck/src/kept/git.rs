@@ -4,7 +4,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use serde_json::{Value, json};
+use serde_json::json;
 use sturnus_base::{py, py_len, py_slice, tx};
 
 use crate::api::Obj;
@@ -168,6 +168,10 @@ pub fn worktree_add_carried(
 
 /// A checkout's status as [(two letters, path)]: '??' a file git does not know, '!!' one it ignores (with IGNORED).
 pub fn git_status(top: &str, ignored: bool) -> Vec<(String, String)> {
+    checked_status(top, ignored).unwrap_or_default()
+}
+
+fn checked_status(top: &str, ignored: bool) -> Option<Vec<(String, String)>> {
     let mut args = vec!["status", "--porcelain", "-z"];
     if ignored {
         args.push("--ignored");
@@ -175,7 +179,7 @@ pub fn git_status(top: &str, ignored: bool) -> Vec<(String, String)> {
     let out = run_git(top, &args, 30.0);
     let (mut rows, mut skip) = (vec![], false);
     if out.returncode != 0 {
-        return rows;
+        return None;
     }
     for e in out.stdout.split('\0') {
         if skip || py_len(e) < 4 {
@@ -188,7 +192,7 @@ pub fn git_status(top: &str, ignored: bool) -> Vec<(String, String)> {
         ));
         skip = e.starts_with(['R', 'C']);
     }
-    rows
+    Some(rows)
 }
 
 /// A session's worktree and its branch taken away again: only a clean worktree, and a branch already merged (or one
@@ -248,7 +252,12 @@ pub fn worktree_done(folder: &str, made: &str, drop: bool) -> (bool, Merged) {
             &format!("Its worktree is not on the branch made for it{en}: nothing merged"),
         );
     }
-    let st = git_status(&top, true);
+    let Some(st) = checked_status(&top, true) else {
+        return no(
+            "无法检查工作区状态，已保留 worktree 和分支",
+            "Could not read Git status. Kept the worktree and branch.",
+        );
+    };
     if st.iter().any(|(x, _)| x != "!!") {
         return no(
             "它的 worktree 里还有没提交的改动：先让它提交（或者丢掉），再合并",
@@ -273,18 +282,38 @@ pub fn worktree_done(folder: &str, made: &str, drop: bool) -> (bool, Merged) {
             &format!("The main checkout is not on {main}: nothing merged"),
         );
     }
-    let ahead =
-        py::split(&git(&root, &["rev-list", &format!("{main}..{branch}")]).unwrap_or_default())
-            .len();
+    let Some(ahead) = ahead_count(&root, &format!("{main}..{branch}")) else {
+        return no(
+            "无法确认提交，已保留 worktree 和分支",
+            "Could not count commits. Kept the worktree and branch.",
+        );
+    };
     if ahead > 0 {
-        let m = run_git(&root, &["merge", "--ff-only", &branch], 60.0);
+        let m = run_git(
+            &root,
+            &["merge", "--ff-only", "--no-overwrite-ignore", &branch],
+            60.0,
+        );
         if m.returncode != 0 {
             let why = said(&m, 160);
+            if run_git(
+                &root,
+                &["merge-base", "--is-ancestor", &main, &branch],
+                10.0,
+            )
+            .returncode
+                == 1
+            {
+                return no(
+                    &format!("不能快进合并：先让它 rebase 到最新的 {main}。（{why}）"),
+                    &format!(
+                        "It cannot be fast-forwarded: have it rebased onto the latest {main} first. ({why})"
+                    ),
+                );
+            }
             return no(
-                &format!("不能快进合并：先让它 rebase 到最新的 {main}。（{why}）"),
-                &format!(
-                    "It cannot be fast-forwarded: have it rebased onto the latest {main} first. ({why})"
-                ),
+                &format!("无法快进合并到 {main}，已保留 worktree 和分支。{why}"),
+                &format!("Cannot fast-forward {main}. Kept the worktree and branch. {why}"),
             );
         }
     }
@@ -296,7 +325,21 @@ pub fn worktree_done(folder: &str, made: &str, drop: bool) -> (bool, Merged) {
             &format!("Merged, but the worktree was not removed: {why}"),
         );
     }
-    run_git(&root, &["branch", "-d", &branch], 30.0);
+    let removed = run_git(&root, &["branch", "-d", &branch], 30.0);
+    if removed.returncode != 0 {
+        let why = said(&removed, 160);
+        // The checkout is gone. Let the caller clear its path even if Git kept the branch.
+        return (
+            true,
+            Merged::Words(
+                tx(
+                    &format!("已移除 worktree，分支 {branch} 未删除。{why}"),
+                    &format!("Worktree removed. Branch {branch} was not deleted. {why}"),
+                )
+                .into(),
+            ),
+        );
+    }
     let words = if ahead > 0 {
         tx(
             &format!("{branch} 的 {ahead} 个提交已合进 {main}，worktree 和分支都清掉了"),
@@ -315,6 +358,30 @@ pub fn worktree_done(folder: &str, made: &str, drop: bool) -> (bool, Merged) {
     (true, Merged::Words(words))
 }
 
+fn ahead_count(top: &str, range: &str) -> Option<usize> {
+    git(top, &["rev-list", "--count", range])?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// A rename has an empty third column and two additional NUL-terminated paths.
+fn numstat(raw: &str) -> impl Iterator<Item = (&str, Option<&str>, u64, u64)> {
+    let mut fields = raw.split_terminator('\0');
+    std::iter::from_fn(move || {
+        let mut cols = fields.next()?.splitn(3, '\t');
+        let add = cols.next()?.parse().unwrap_or(0);
+        let del = cols.next()?.parse().unwrap_or(0);
+        let path = cols.next()?;
+        if path.is_empty() {
+            let old = fields.next()?;
+            Some((fields.next()?, Some(old), add, del))
+        } else {
+            Some((path, None, add, del))
+        }
+    })
+}
+
 /// What a session has changed in its folder, against where its branch left the main branch (on the main branch
 /// itself: against its last commit): {top, branch, main, ahead, files: [{path, add, del, state}]}; with ONE, that
 /// file's diff as text. None outside a git repository.
@@ -329,6 +396,19 @@ pub fn changes(folder: &str, one: &str) -> Option<Obj> {
     })
     .or_else(|| some(git(&top, &["rev-parse", "HEAD"])))
     .unwrap_or_default();
+    let stat = if base.is_empty() {
+        String::new()
+    } else {
+        let out = run_git(
+            &top,
+            &["diff", "--numstat", "-z", "--find-renames", &base, "--"],
+            20.0,
+        );
+        if out.returncode != 0 {
+            return None;
+        }
+        out.stdout
+    };
     if !one.is_empty() {
         let f = py::realpath(&py::pjoin(&top, one));
         if !f.starts_with(&format!("{top}/")) {
@@ -337,9 +417,25 @@ pub fn changes(folder: &str, one: &str) -> Option<Obj> {
         let mut d = if base.is_empty() {
             String::new()
         } else {
-            run_git(&top, &["diff", &base, "--", one], 20.0).stdout
+            let mut args = vec![
+                "--literal-pathspecs",
+                "diff",
+                "--find-renames",
+                &base,
+                "--",
+                one,
+            ];
+            if let Some((_, Some(old), _, _)) = numstat(&stat).find(|r| r.0 == one) {
+                args.push(old);
+            }
+            run_git(&top, &args, 20.0).stdout
         };
-        if d.is_empty() && py::isfile(&f) {
+        if d.is_empty()
+            && py::isfile(&f)
+            && checked_status(&top, false)?
+                .iter()
+                .any(|(kind, p)| kind == "??" && p == one)
+        {
             // (a file git does not know yet: all of it is new)
             d = run_git(&top, &["diff", "--no-index", "--", "/dev/null", one], 20.0).stdout;
         }
@@ -348,61 +444,30 @@ pub fn changes(folder: &str, one: &str) -> Option<Obj> {
             .as_object()
             .cloned();
     }
-    // (a dict in the order its files were first met, then sorted by path)
-    let mut files: Vec<(String, Obj)> = vec![];
-    let at = |files: &Vec<(String, Obj)>, p: &str| files.iter().position(|(k, _)| k == p);
-    let stat = if base.is_empty() {
-        String::new()
-    } else {
-        git(&top, &["diff", "--numstat", &base]).unwrap_or_default()
-    };
-    for l in py::splitlines(&stat) {
-        let mut cols: Vec<&str> = l.split('\t').collect();
-        cols.resize(cols.len().max(3), "");
-        let (a, d, p) = (cols[0], cols[1], cols[2]);
-        let n = |x: &str| {
-            if py::isdigit(x) {
-                py::py_int(x).unwrap_or(0)
-            } else {
-                0
-            }
-        };
-        let row = json!({"path": p, "add": n(a), "del": n(d), "state": "changed"})
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        match at(&files, p) {
-            Some(i) => files[i].1 = row,
-            None => files.push((p.to_string(), row)),
+    let mut files = std::collections::BTreeMap::new();
+    for (p, old, add, del) in numstat(&stat) {
+        let mut row = json!({"path":p,"add":add,"del":del,"state":"changed"});
+        if let Some(old) = old {
+            row["old_path"] = json!(old);
         }
+        files.insert(p.to_string(), row);
     }
-    for (st, p) in git_status(&top, false) {
-        match at(&files, &p) {
-            None if st == "??" => {
-                let row = json!({"path": p, "add": 0, "del": 0, "state": "new"})
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-                files.push((p, row));
-            }
-            Some(i) if st != "??" => {
-                files[i].1.insert("loose".into(), true.into()); // (changed again since its last commit)
-            }
-            _ => {}
+    for (st, p) in checked_status(&top, false)? {
+        if st == "??" {
+            files
+                .entry(p.clone())
+                .or_insert_with(|| json!({"path":p,"add":0,"del":0,"state":"new"}));
+        } else if let Some(row) = files.get_mut(&p) {
+            row["loose"] = json!(true);
         }
     }
     let ahead = if base.is_empty() {
         0
     } else {
-        py::split(&git(&top, &["rev-list", &format!("{base}..HEAD")]).unwrap_or_default()).len()
+        ahead_count(&top, &format!("{base}..HEAD"))?
     };
     let more = files.len().saturating_sub(400);
-    files.sort_by(|a, b| a.0.chars().cmp(b.0.chars()));
-    let shown: Vec<Value> = files
-        .into_iter()
-        .take(400)
-        .map(|(_, f)| Value::Object(f))
-        .collect();
+    let shown: Vec<_> = files.into_values().take(400).collect();
     json!({"top": top, "show": tilde(&top), "branch": branch, "main": main, "own": root != top, "ahead": ahead,
            "files": shown, "more": more})
     .as_object()

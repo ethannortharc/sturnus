@@ -1647,3 +1647,52 @@ mod reading_6 {
         assert_eq!(b.stale().unwrap().len(), 1);
     }
 }
+
+#[test]
+fn recent_segments_takes_the_last_two_per_session_in_order() {
+    let (_dir, b) = book();
+    b.tx(|c| {
+        c.execute_batch(
+            "INSERT INTO kept(id,made,at) VALUES ('a',0,1),('b',0,1),('c',0,2),('d',0,3);
+            INSERT INTO segs(kept,n,kind,conv,began) VALUES
+            ('a',1,'codex','a-1',1),('a',9,'codex','a-9',9),('a',4,'codex','a-4',4),
+            ('b',3,'codex','b-3',3),('c',1,'codex','c-1',1);",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let rows = b.recent_segments().unwrap();
+    let convs: Vec<_> = rows.iter().map(|s| s["conv"].as_str().unwrap()).collect();
+    assert_eq!(convs, ["c-1", "a-4", "a-9", "b-3"]);
+}
+
+#[test]
+fn a_writer_can_commit_during_an_export_without_extending_it() {
+    let (_dir, b) = book();
+    b.tx(|c| {
+        c.execute_batch(
+            "WITH RECURSIVE seq(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM seq WHERE i<260)
+        INSERT INTO said(kept,seg,n,who,text) SELECT 'a',1,i,'assistant','row-'||i FROM seq;",
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let mut count = 0;
+    b.each_turn("a", |row, _| {
+        count += 1;
+        assert_eq!(row["text"], format!("row-{count}"));
+        if count == 1 {
+            b.tx(|c| {
+                c.execute(
+                    "INSERT INTO said(kept,seg,n,who,text) VALUES ('a',1,261,'user','new')",
+                    [],
+                )?;
+                Ok(())
+            })?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(count, 260);
+    assert_eq!(b.said_n("a").unwrap().0, 261);
+}

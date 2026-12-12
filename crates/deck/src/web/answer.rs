@@ -100,6 +100,68 @@ pub fn has_it(req: &Req, mark: &str) -> bool {
         })
 }
 
+/// Shared by readers of one immutable state. The timestamp is outside the ETag.
+pub struct JsonSnapshot {
+    mark: String,
+    at: String,
+    data: Vec<u8>,
+    packed: std::sync::OnceLock<Vec<u8>>,
+}
+
+impl JsonSnapshot {
+    pub fn new(o: &serde_json::Map<String, Value>, apart: &str) -> Self {
+        // (`json.dumps` of the dict without that key, written entry by entry)
+        let mut body = String::from("{");
+        for (k, v) in o.iter().filter(|(k, _)| k.as_str() != apart) {
+            if body.len() > 1 {
+                body.push_str(", ");
+            }
+            body.push_str(&py::dumps(&Value::String(k.clone()), false));
+            body.push_str(": ");
+            body.push_str(&py::dumps(v, false));
+        }
+        body.push('}');
+        let m = format!(
+            "\"{}\"",
+            Sha256::digest(body.as_bytes())[..12]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        let at = py::dumps(o.get(apart).unwrap_or(&Value::Null), true);
+        let key = py::dumps(&Value::String(apart.to_string()), true);
+        let data = format!(
+            "{}{}{key}: {at}}}",
+            &body[..body.len() - 1],
+            if body.len() > 2 { ", " } else { "" }
+        )
+        .into_bytes();
+        Self {
+            mark: m,
+            at,
+            data,
+            packed: Default::default(),
+        }
+    }
+
+    pub fn answer(&self, req: &Req, cookies: &[String]) -> Answer {
+        if has_it(req, &self.mark) {
+            return Answer::new(304)
+                .head("ETag", self.mark.clone())
+                .head("X-Apart", self.at.clone())
+                .head("Cache-Control", "no-store")
+                .secure();
+        }
+        let packed = self.data.len() >= PACK_FROM && takes_gzip(req);
+        let data = if packed {
+            self.packed.get_or_init(|| gz(&self.data, 5))
+        } else {
+            &self.data
+        };
+        Answer::json_payload(data.clone(), packed, Some(self.mark.clone()), 200, cookies)
+    }
+}
+
 impl Answer {
     fn new(status: u16) -> Answer {
         Answer {
@@ -193,48 +255,22 @@ impl Answer {
         code: u16,
         cookies: &[String],
     ) -> Answer {
-        let mut mark = None;
-        let data = match apart {
-            Some((o, apart)) => {
-                // (`json.dumps` of the dict without that key, written entry by entry)
-                let mut body = String::from("{");
-                for (k, v) in o.iter().filter(|(k, _)| k.as_str() != apart) {
-                    if body.len() > 1 {
-                        body.push_str(", ");
-                    }
-                    body.push_str(&py::dumps(&Value::String(k.clone()), false));
-                    body.push_str(": ");
-                    body.push_str(&py::dumps(v, false));
-                }
-                body.push('}');
-                let m = format!(
-                    "\"{}\"",
-                    Sha256::digest(body.as_bytes())[..12]
-                        .iter()
-                        .map(|b| format!("{b:02x}"))
-                        .collect::<String>()
-                );
-                let at = py::dumps(o.get(apart).unwrap_or(&Value::Null), true);
-                if has_it(req, &m) {
-                    return Answer::new(304)
-                        .head("ETag", m)
-                        .head("X-Apart", at)
-                        .head("Cache-Control", "no-store")
-                        .secure();
-                }
-                mark = Some(m);
-                let key = py::dumps(&Value::String(apart.to_string()), true);
-                format!(
-                    "{}{}{key}: {at}}}",
-                    &body[..body.len() - 1],
-                    if body.len() > 2 { ", " } else { "" }
-                )
-                .into_bytes()
-            }
-            _ => py::dumps(obj, false).into_bytes(),
-        };
+        if let Some((o, apart)) = apart {
+            return JsonSnapshot::new(o, apart).answer(req, cookies);
+        }
+        let data = py::dumps(obj, false).into_bytes();
         let packed = data.len() >= PACK_FROM && takes_gzip(req);
         let data = if packed { gz(&data, 5) } else { data };
+        Self::json_payload(data, packed, None, code, cookies)
+    }
+
+    fn json_payload(
+        data: Vec<u8>,
+        packed: bool,
+        mark: Option<String>,
+        code: u16,
+        cookies: &[String],
+    ) -> Answer {
         let mut a = Answer::new(code)
             .head("Content-Type", "application/json; charset=utf-8")
             .head("Cache-Control", "no-store");

@@ -7,6 +7,7 @@ cd "$(dirname "$0")/.."
 say() { printf '== %s\n' "$*"; }
 say "format";  cargo fmt --all --check
 say "lints";   cargo clippy --workspace --all-targets -- -D warnings
+say "web sessions and queue"; node --test crates/deck/tests/review_page.js
 say "tests";   cargo test --workspace
 say "build";   cargo build -p sturnus
 # (the two small files beside the program, and the release archive as it is made: nothing is built here)

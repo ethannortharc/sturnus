@@ -171,12 +171,12 @@ impl Drop for Server {
     }
 }
 
+// Rename only once the line has been written. A reader may see an empty file after redirection.
 /// A stand-in that shows a prompt mark, echoes what is typed after it (the terminal's own echo), and writes down the
 /// line once Enter comes.
-const ECHOES: &str =
-    "printf '> '\nIFS= read -r line\nprintf '%s\\n' \"$line\" > \"$1\"\nexec sleep 600\n";
+const ECHOES: &str = "printf '> '\nIFS= read -r line\nprintf '%s\\n' \"$line\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\nexec sleep 600\n";
 /// A stand-in that echoes nothing typed (a menu that takes the keys), and writes down the line once Enter comes.
-const SILENT: &str = "stty -echo\nprintf 'Pick one:\\n  1. first\\n  2. second\\n'\nIFS= read -r line\nprintf '%s\\n' \"$line\" > \"$1\"\nexec sleep 600\n";
+const SILENT: &str = "stty -echo\nprintf 'Pick one:\\n  1. first\\n  2. second\\n'\nIFS= read -r line\nprintf '%s\\n' \"$line\" > \"$1.tmp\" && mv \"$1.tmp\" \"$1\"\nexec sleep 600\n";
 
 #[test]
 fn words_that_stand_alone_after_a_prompt_mark_are_sent() {

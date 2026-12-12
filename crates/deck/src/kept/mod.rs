@@ -75,8 +75,11 @@ pub struct Keep {
     kept: RwLock<Arc<Obj>>,
     /// `self.items`
     items: Mutex<Items>,
-    /// `self.keep_lock`: one reading of a conversation's file into the record at a time.
-    keep_lock: Mutex<()>,
+    /// A rebuild renumbers messages. Serialize copies and exports of the same session.
+    copies: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
+    /// Only one large reread in memory at a time.
+    rebuilding: Mutex<()>,
+    launching: crate::util::InFlight,
     /// `self.recovered`: the restart whose sessions were offered and answered for (`book.meta('recover')`).
     recovered: Mutex<Option<String>>,
 }
@@ -119,7 +122,9 @@ impl Keep {
             phone: Late::new(),
             kept: RwLock::new(Arc::new(Obj::new())),
             items: Mutex::new(HashMap::new()),
-            keep_lock: Mutex::new(()),
+            copies: Mutex::new(HashMap::new()),
+            rebuilding: Mutex::new(()),
+            launching: Default::default(),
             recovered: Mutex::new(recovered),
         }
     }

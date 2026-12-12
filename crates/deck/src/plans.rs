@@ -315,7 +315,19 @@ impl Plans {
             let next = at(&p, "next");
             if has(&p, "live") && py::truthy(next) && py::num0(next) <= now {
                 // (one that fails does not hold the others up)
-                if let Err(e) = self.plan_run(&p, true) {
+                let start = || -> anyhow::Result<()> {
+                    if self.book.plan_claim(
+                        &py::py_str(at(&p, "id")),
+                        py::num0(next),
+                        &py::py_str(at(&p, "every")),
+                        now.max(sturnus_base::now()),
+                    )? {
+                        // The clock has already advanced. A change during startup must survive.
+                        self.plan_run(&p, false)?;
+                    }
+                    Ok(())
+                };
+                if let Err(e) = start() {
                     let (title, e) = (py::py_str(at(&p, "title")), repr_of(&e));
                     self.sessions.note(
                         tx(

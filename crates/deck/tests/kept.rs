@@ -3793,6 +3793,8 @@ fn the_git_helpers_as_the_python_s_do() {
         json!({"do": "mkdir", "p": "<R>/home/plain"}),
         json!({"do": "mkdir", "p": format!("{app}/src")}),
         git(app, &["init", "-q", "-b", "main"]),
+        // Compare the actual paths. The reference reads a quoted path as its literal name.
+        git(app, &["config", "core.quotePath", "false"]),
         json!({"do": "write", "p": format!("{app}/README"), "text": "the app\n"}),
         json!({"do": "write", "p": format!("{app}/src/a.txt"), "text": "one\ntwo\nthree\n"}),
         git(app, &["add", "-A"]),
@@ -4561,4 +4563,239 @@ fn the_real_setup_then_its_agent_reads_as_setting_up_then_as_running() {
         json!({"cmd": "npm ci", "code": 1})
     );
     assert!(m.ended.lock().unwrap().is_empty());
+}
+
+#[test]
+fn review_concurrent_resume() {
+    let w = world();
+    fn slow_tmux(argv: &[String]) -> Ran {
+        if argv.iter().any(|a| a == "new-session" || a == "new-window") {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        tmux_opens(argv)
+    }
+    let m = made(&w, vec![], slow_tmux);
+    let kid = stopped(
+        &w,
+        &m,
+        &w.folder("home/proj"),
+        "conv-1",
+        "Fix the list",
+        "fixer",
+    );
+    m.keep.kept_refresh().unwrap();
+    let b = std::sync::Barrier::new(2);
+    let call = || {
+        b.wait();
+        answer(m.keep.act(
+            "resume",
+            &obj(json!({"id":kid,"text":"go on","group":"tmux:work"})),
+        ))
+    };
+    let (x, y) = std::thread::scope(|scope| {
+        let first = scope.spawn(call);
+        (call(), first.join().unwrap())
+    });
+    let n = m
+        .ran
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|a| a.iter().any(|x| x == "new-session" || x == "new-window"))
+        .count();
+    assert_eq!(n, 1, "resume replies: {x:?}, {y:?}");
+}
+
+fn review_run_fixture_git(dir: &str, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn review_merge_preserves_ignored_files_in_main_checkout() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    std::fs::write(format!("{app}/.gitignore"), "local.ini\n").unwrap();
+    review_run_fixture_git(&app, &["add", ".gitignore"]);
+    review_run_fixture_git(&app, &["commit", "-qm", "Ignore local settings"]);
+    let (wt, branch) = kept::worktree_add(&app, "change").unwrap();
+    let local = format!("{app}/local.ini");
+    std::fs::write(&local, "local only").unwrap();
+    std::fs::write(format!("{wt}/local.ini"), "from session").unwrap();
+    review_run_fixture_git(&wt, &["add", "-f", "local.ini"]);
+    review_run_fixture_git(&wt, &["commit", "-qm", "Add tracked settings"]);
+    let (merged, _) = kept::worktree_done(&wt, &branch, false);
+    assert_eq!(std::fs::read_to_string(&local).unwrap(), "local only");
+    assert!(!merged);
+    assert!(Path::new(&wt).is_dir());
+}
+
+#[test]
+fn review_diff_paths_open_for_chinese_and_renamed_files() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    for name in ["记录.txt", "first.txt"] {
+        std::fs::write(format!("{app}/{name}"), format!("{name}\n")).unwrap();
+    }
+    review_run_fixture_git(&app, &["add", "-A"]);
+    review_run_fixture_git(&app, &["commit", "-qm", "Two files"]);
+    review_run_fixture_git(&app, &["mv", "first.txt", "second.txt"]);
+    std::fs::write(format!("{app}/记录.txt"), "more\n").unwrap();
+    let view = kept::changes(&app, "").unwrap();
+    let rows = view["files"].as_array().unwrap();
+    assert!(!rows.is_empty());
+    let missing: Vec<_> = rows
+        .iter()
+        .filter_map(|f| {
+            let path = f["path"].as_str().unwrap();
+            let diff = kept::changes(&app, path).unwrap();
+            (diff["diff"] == "").then_some(path)
+        })
+        .collect();
+    assert!(missing.is_empty(), "Paths with no diff: {missing:?}");
+}
+
+fn review_long_conversation(w: &World, m: &Made, extra: i64) -> String {
+    let kid = stopped(
+        w,
+        m,
+        &w.folder("home/proj"),
+        "long-1",
+        "A long task",
+        "writer",
+    );
+    m.keep.keep_talk(Some(&kid), 8 << 20).unwrap();
+    let rows = m.book.said(&kid, 2, true).unwrap();
+    assert_eq!(rows[0]["text"], "hello");
+    let seg = rows[0]["seg"].as_i64().unwrap();
+    m.book
+        .tx(|c| {
+            c.execute(
+                "WITH RECURSIVE seq(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM seq WHERE i<=?1)
+            INSERT INTO said(kept,seg,n,who,text) SELECT ?2,?3,i,'assistant','row-'||i FROM seq",
+                rusqlite::params![extra, kid, seg],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(m.book.said_n(&kid).unwrap().0, extra + 1);
+    kid
+}
+
+#[test]
+fn review_full_handover_includes_first_message() {
+    let w = world();
+    let m = made(&w, vec![], nothing);
+    let kid = review_long_conversation(&w, &m, 4000);
+    let (_, file) = m.keep.handover(&kid, "").unwrap();
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("row-4001"));
+    assert!(
+        text.contains("hello"),
+        "Missing the initial instruction from the full handover"
+    );
+}
+
+#[test]
+fn review_earlier_words_make_progress_or_stop() {
+    let w = world();
+    let m = made(&w, vec![], nothing);
+    let kid = review_long_conversation(&w, &m, 20_000);
+    let (first, more) = m.keep.kept_said(&kid, 20_200).unwrap();
+    if more {
+        let (next, again) = m.keep.kept_said(&kid, 20_600).unwrap();
+        assert!(
+            !again || next.len() > first.len(),
+            "Both requests return {} rows and more=true",
+            first.len()
+        );
+    }
+}
+
+#[test]
+fn a_history_cursor_reaches_the_first_word_across_the_old_limit() {
+    let w = world();
+    let m = made(&w, vec![], nothing);
+    let kid = review_long_conversation(&w, &m, 20_000);
+    let mut cursor = None;
+    let mut seen = 0;
+    loop {
+        let (rows, more, reset) = m.keep.history_page(&kid, cursor).unwrap();
+        assert!(!reset);
+        for item in rows.iter().rev() {
+            assert_eq!(item["n"], 20001 - seen);
+            seen += 1;
+        }
+        let first = rows.first().unwrap();
+        if !more {
+            assert_eq!(first["text"], "hello");
+            break;
+        }
+        assert!(seen < 20001);
+        cursor = Some((first["seg"].as_i64().unwrap(), first["n"].as_i64().unwrap()));
+    }
+    assert_eq!(seen, 20001);
+}
+
+#[test]
+fn a_partial_handover_preserves_the_persons_exact_words() {
+    let w = world();
+    let m = made(&w, vec![], nothing);
+    let kid = review_long_conversation(&w, &m, 2);
+    sql(&m.book, "UPDATE reads SET clipped = 2");
+    let words = "把完整记录保存到 full record.md";
+    let (note, file) = m.keep.handover(&kid, words).unwrap();
+    assert!(note.ends_with(words), "{note}");
+    assert!(note.contains("已保存的部分记录") || note.contains("available partial record"));
+    let saved = std::fs::read_to_string(file).unwrap();
+    assert!(!saved.contains("Everything said") && !saved.contains("到目前为止说过的话"));
+    assert!(saved.contains("hello"));
+}
+
+#[test]
+fn initial_history_can_use_the_file_when_the_saved_copy_is_unavailable() {
+    let w = world();
+    let m = made(&w, vec![], nothing);
+    let kid = review_long_conversation(&w, &m, 2);
+    sql(&m.book, "DROP TABLE said");
+    let (items, more, _) = m.keep.history_page(&kid, None).unwrap();
+    assert_eq!(items[0]["text"], "hello");
+    assert!(!more);
+    assert!(m.keep.history_page(&kid, Some((1, 3))).is_err());
+}
+
+#[test]
+fn removing_a_worktree_clears_its_path_even_when_git_keeps_the_branch() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    let m = made(&w, vec![], tmux_opens);
+    let (ok, r) = answer(m.keep.new_session(&obj(json!({"kind": "claude", "cwd": app,
+        "group": "tmux:work", "title": "Keep branch", "worktree": true}))));
+    assert!(ok, "{r}");
+    let kid = r["kept"].as_str().unwrap();
+    let record = m.book.get(kid).unwrap().unwrap();
+    let wt = record["wt"].as_str().unwrap();
+    let branch = record["wt_branch"].as_str().unwrap();
+    // branch -d checks its configured upstream, which has not yet taken this commit.
+    review_run_fixture_git(wt, &["branch", "upstream"]);
+    review_run_fixture_git(wt, &["branch", "--set-upstream-to=upstream"]);
+    review_run_fixture_git(wt, &["commit", "--allow-empty", "-qm", "Local work"]);
+    m.rows.launched.lock().unwrap().clear();
+    let (ok, msg) = answer(m.keep.kept_act(&obj(json!({"id":kid, "do":"merge"}))));
+    assert!(ok && msg.as_str().unwrap().contains("未删除"), "{msg}");
+    assert!(!Path::new(wt).exists());
+    assert_eq!(m.book.get(kid).unwrap().unwrap()["wt"], "");
+    review_run_fixture_git(&app, &["rev-parse", "--verify", branch]);
 }

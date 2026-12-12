@@ -549,7 +549,9 @@ impl Keep {
         kind: &str,
         force: bool,
     ) -> anyhow::Result<Done> {
-        if (!force && self.kept_live(kid).is_some())
+        let launch = self.launching.reserve(kid);
+        if launch.is_none()
+            || (!force && self.kept_live(kid).is_some())
             || self.sessions.launched_kept(kid)
             || !self.preparing(kid).is_empty()
         {

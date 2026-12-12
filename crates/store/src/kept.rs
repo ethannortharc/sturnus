@@ -56,14 +56,17 @@ CREATE TABLE IF NOT EXISTS terms (kept TEXT NOT NULL, n INTEGER NOT NULL, mux TE
     pane TEXT NOT NULL DEFAULT '', sock TEXT NOT NULL DEFAULT '', origin TEXT NOT NULL DEFAULT '', pid INTEGER, pid_at REAL,
     began REAL NOT NULL, ended REAL, why TEXT NOT NULL DEFAULT '', PRIMARY KEY (kept, n));
 CREATE INDEX IF NOT EXISTS terms_open ON terms (ended);
+CREATE INDEX IF NOT EXISTS terms_active ON terms(kept,n DESC) WHERE ended IS NULL;
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
 CREATE TABLE IF NOT EXISTS said (kept TEXT NOT NULL, seg INTEGER NOT NULL, n INTEGER NOT NULL, who TEXT NOT NULL, text TEXT NOT NULL, at REAL,
     pics TEXT NOT NULL DEFAULT '', PRIMARY KEY (kept, seg, n));
 CREATE TABLE IF NOT EXISTS reads (path TEXT PRIMARY KEY, off INTEGER NOT NULL, kept TEXT NOT NULL, seg INTEGER NOT NULL, clipped INTEGER NOT NULL DEFAULT 0,
     v INTEGER NOT NULL DEFAULT 0);
+CREATE INDEX IF NOT EXISTS reads_kept_clipped ON reads(kept, clipped);
 CREATE TABLE IF NOT EXISTS plans (id TEXT PRIMARY KEY, title TEXT NOT NULL, prompt TEXT NOT NULL, kind TEXT NOT NULL, folder TEXT NOT NULL, space TEXT,
     every TEXT NOT NULL, live INTEGER NOT NULL DEFAULT 1, made REAL NOT NULL, last REAL, next REAL);
 CREATE TABLE IF NOT EXISTS plan_runs (plan TEXT NOT NULL, kept TEXT NOT NULL, at REAL NOT NULL);
+CREATE INDEX IF NOT EXISTS plan_runs_plan_at ON plan_runs(plan, at DESC);
 CREATE TABLE IF NOT EXISTS starts (mark TEXT PRIMARY KEY, kept TEXT NOT NULL, at REAL NOT NULL, pid INTEGER, pid_at REAL);
 CREATE TABLE IF NOT EXISTS dropped (kind TEXT NOT NULL, conv TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (kind, conv));
 CREATE TABLE IF NOT EXISTS reviews (span TEXT NOT NULL, key TEXT NOT NULL, made REAL NOT NULL, whole INTEGER NOT NULL DEFAULT 0,
@@ -802,6 +805,63 @@ impl Book {
         })?;
         out.sort_by(|a, b| num0(at(b, "at")).total_cmp(&num0(at(a, "at"))));
         Ok(out)
+    }
+
+    /// The deck polls for a summary of every session, including older and archived ones.
+    /// Read only the latest segment, active terminal and last stop, with indexed counts.
+    pub fn view_rows(&self) -> Result<Vec<Row>> {
+        let mut out=self.read(|c| dicts(c, "SELECT k.*,
+            (SELECT count(*) FROM segs WHERE kept=k.id) AS nsegs,
+            (SELECT count(*) FROM terms WHERE kept=k.id) AS nterms,
+            s.kind AS seg_kind, s.conv AS conv, s.path AS seg_path,
+            t.n AS term_n, t.mux, t.grp, t.pane, t.origin, t.began, e.ended, e.why
+            FROM kept k
+            LEFT JOIN segs s ON s.rowid=(SELECT rowid FROM segs WHERE kept=k.id ORDER BY n DESC LIMIT 1)
+            LEFT JOIN terms t ON t.rowid=(SELECT rowid FROM terms WHERE kept=k.id AND ended IS NULL ORDER BY n DESC LIMIT 1)
+            LEFT JOIN terms e ON e.rowid=(SELECT rowid FROM terms WHERE kept=k.id ORDER BY n DESC LIMIT 1)
+            ORDER BY k.at DESC, k.rowid", []))?;
+        for row in &mut out {
+            let mut take = |key: &str| row.shift_remove(key).unwrap_or(Value::Null);
+            let kind = take("seg_kind");
+            let conv = take("conv");
+            let path = take("seg_path");
+            let seg = if kind.is_null() {
+                Value::Null
+            } else {
+                json!({"kind":kind,"conv":conv,"path":path})
+            };
+            let n = take("term_n");
+            let term = if n.is_null() {
+                Value::Null
+            } else {
+                json!({"n":n,"mux":take("mux"),"grp":take("grp"),"pane":take("pane"),"origin":take("origin"),"began":take("began")})
+            };
+            let ended = take("ended");
+            let last = if ended.is_null() {
+                Value::Null
+            } else {
+                json!({"ended":ended,"why":take("why")})
+            };
+            row.insert("seg".into(), seg);
+            row.insert("term".into(), term);
+            row.insert("last_term".into(), last);
+        }
+        Ok(out)
+    }
+
+    /// The background reader needs only the two newest segments of each session.
+    // CROSS JOIN keeps sessions on the outside. The (kept, n) index supplies
+    // at most two rowids per session, even for very long histories.
+    pub fn recent_segments(&self) -> Result<Vec<Row>> {
+        self.read(|c| {
+            dicts(
+                c,
+                "SELECT s.* FROM kept k CROSS JOIN segs s
+            ON s.rowid IN (SELECT rowid FROM segs WHERE kept=k.id ORDER BY n DESC LIMIT 2)
+            ORDER BY k.at DESC, k.rowid, s.n",
+                [],
+            )
+        })
     }
 
     /// The person's word on a session: its title, its workspace ('' takes it back to the one its folder is in),
@@ -1593,6 +1653,28 @@ impl Book {
     /// with TALK, only the person's and the agent's words. One that pictures came with also says which it is in its
     /// conversation (n) and its pics as a page needs them: [{h, t, w, ht}] (where they lie stays here: pic).
     pub fn said(&self, kid: &str, limit: i64, talk: bool) -> Result<Vec<Row>> {
+        self.said_window(kid, limit, talk, None, false)
+    }
+
+    /// Also return the sequence number of messages without pictures for stable pagination.
+    pub fn said_before(
+        &self,
+        kid: &str,
+        limit: i64,
+        before: Option<(i64, i64)>,
+    ) -> Result<Vec<Row>> {
+        self.said_window(kid, limit, false, before, true)
+    }
+
+    fn said_window(
+        &self,
+        kid: &str,
+        limit: i64,
+        talk: bool,
+        before: Option<(i64, i64)>,
+        numbered: bool,
+    ) -> Result<Vec<Row>> {
+        let (seg, n) = before.unwrap_or((i64::MAX, i64::MAX));
         let (kinds, rows) = self.read(|c| {
             let kinds: HashMap<i64, Value> =
                 dicts(c, "SELECT n, kind FROM segs WHERE kept = ?", [kid])?
@@ -1602,10 +1684,10 @@ impl Book {
             let rows = dicts(
                 c,
                 &format!(
-                    "SELECT * FROM said WHERE kept = ? {} ORDER BY seg DESC, n DESC LIMIT ?",
+                    "SELECT * FROM said WHERE kept = ? AND (seg,n) < (?,?) {} ORDER BY seg DESC, n DESC LIMIT ?",
                     if talk { "AND who != 'tool'" } else { "" }
                 ),
-                params![kid, limit],
+                params![kid, seg, n, limit],
             )?;
             Ok((kinds, rows))
         })?;
@@ -1624,8 +1706,10 @@ impl Book {
                         .cloned()
                         .unwrap_or_else(|| "".into()),
                 );
-                if truthy(at(&r, "pics")) {
+                if numbered || truthy(at(&r, "pics")) {
                     o.insert("n".into(), at(&r, "n").clone());
+                }
+                if truthy(at(&r, "pics")) {
                     let pics = pics_in(&text(at(&r, "pics")))
                         .iter()
                         .map(|p| {
@@ -1642,6 +1726,60 @@ impl Book {
                 o
             })
             .collect())
+    }
+
+    /// Visit messages up to the last saved turn at the start. Finish each SQL
+    /// statement before file I/O so a slow export does not block other writers.
+    /// The caller serializes rebuilds that could renumber this session.
+    pub fn each_turn(
+        &self,
+        kid: &str,
+        mut visit: impl FnMut(&Row, usize) -> Result<()>,
+    ) -> Result<()> {
+        self.read(|c| {
+            let Some(end) = one(
+                c,
+                "SELECT seg,n FROM said WHERE kept=? ORDER BY seg DESC,n DESC LIMIT 1",
+                [kid],
+            )?
+            else {
+                return Ok(());
+            };
+            let last = (int(at(&end, "seg")), int(at(&end, "n")));
+            let mut after = (i64::MIN, i64::MIN);
+            loop {
+                let batch = dicts(
+                    c,
+                    "SELECT s.seg,s.n,s.who,s.text,s.at,s.pics,COALESCE(g.kind,'') AS kind
+                    FROM said s LEFT JOIN segs g ON g.kept=s.kept AND g.n=s.seg
+                    WHERE s.kept=? AND (s.seg,s.n) > (?,?) AND (s.seg,s.n) <= (?,?)
+                    AND s.who != 'tool' ORDER BY s.seg,s.n LIMIT 128",
+                    params![kid, after.0, after.1, last.0, last.1],
+                )?;
+                let Some(row) = batch.last() else { break };
+                after = (int(at(row, "seg")), int(at(row, "n")));
+                for item in &batch {
+                    visit(item, pics_in(&text(at(item, "pics"))).len())?;
+                }
+                if batch.len() < 128 || after == last {
+                    break;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    pub fn clipped_paths(&self, kid: &str, include_unavailable: bool) -> Result<Vec<String>> {
+        self.read(|c| {
+            Ok(dicts(
+                c,
+                "SELECT path FROM reads WHERE kept=? AND clipped BETWEEN 1 AND ?",
+                params![kid, if include_unavailable { 2 } else { 1 }],
+            )?
+            .iter()
+            .map(|r| text(at(r, "path")))
+            .collect())
+        })
     }
 
     /// One picture as the record keeps it ({p, o, l, h, t, w, ht, k}): the I-th of item N of a session's conversation SEG.
@@ -1805,6 +1943,18 @@ impl Book {
             c.execute("DELETE FROM plan_runs WHERE plan = ?", [pid])?;
             Ok(())
         })
+    }
+
+    /// Advance exactly the occurrence read by the scheduler before calling the external
+    /// launcher. Disabled, removed, rescheduled or already claimed occurrences cannot run.
+    pub fn plan_claim(&self, pid: &str, expected: f64, every: &str, now: f64) -> Result<bool> {
+        let Some(next) = next_at(every, now) else {
+            return Ok(false);
+        };
+        self.tx(|c| Ok(c.execute(
+            "UPDATE plans SET next = ? WHERE id = ? AND live = 1 AND next = ? AND every = ? AND next <= ?",
+            params![next, pid, expected, every, now],
+        )? == 1))
     }
 
     /// A run noted (its session, when there is one); the next time set from now when it ran because it was due.

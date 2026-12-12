@@ -81,8 +81,16 @@ pub(crate) fn pid_at(s: &Obj, k: &str) -> Option<i64> {
 struct Shown {
     /// The state the page polls.
     state: Arc<Obj>,
+    encoded: Arc<std::sync::OnceLock<crate::web::answer::JsonSnapshot>>,
     /// All the sessions, the ended ones too; the state holds those on the page.
     everyone: Arc<Vec<Obj>>,
+}
+
+impl Shown {
+    fn replace(&mut self, state: Obj) {
+        self.state = Arc::new(state);
+        self.encoded = Default::default();
+    }
 }
 
 /// What only a collect reads and writes, from one to the next.
@@ -201,6 +209,7 @@ impl Hub {
             go_on: Mutex::new(go_on::Memo::default()),
             shown: Mutex::new(Shown {
                 state: Arc::new(empty_state()),
+                encoded: Default::default(),
                 everyone: Arc::new(Vec::new()),
             }),
             all: RwLock::new(Arc::new(Vec::new())),
@@ -357,7 +366,7 @@ impl api::Sessions for Hub {
             }
         }
         shown.everyone = Arc::new(everyone);
-        shown.state = Arc::new(state);
+        shown.replace(state);
         *self.all.write().unwrap() = shown.everyone.clone();
     }
 
@@ -369,7 +378,7 @@ impl api::Sessions for Hub {
         let mut shown = self.shown.lock().unwrap();
         let mut state = (*shown.state).clone();
         state.extend(keys);
-        shown.state = Arc::new(state);
+        shown.replace(state);
     }
 
     fn changed_notify(&self) {

@@ -105,7 +105,13 @@ impl Hub {
 
     /// (asked for every two seconds: 'not changed' when nothing but its time is new)
     fn state_answer(&self, a: &Asked) -> Answer {
-        Answer::json_apart(a.req, &self.state(), "at")
+        let (state, encoded) = {
+            let shown = self.shown.lock().unwrap();
+            (shown.state.clone(), shown.encoded.clone())
+        };
+        encoded
+            .get_or_init(|| crate::web::answer::JsonSnapshot::new(&state, "at"))
+            .answer(a.req, &[])
     }
 
     /// (a pane as it looks now, read only: the phone's terminal tab)

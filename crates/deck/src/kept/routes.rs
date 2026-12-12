@@ -568,6 +568,21 @@ impl Keep {
                 .query("n")
                 .map_or(Some(200), |n| py::py_int(&n))
                 .unwrap_or(200);
+            if q("page") == "1" {
+                let before = q("before");
+                let cursor = before
+                    .split_once(':')
+                    .and_then(|(seg, n)| Some((seg.parse().ok()?, n.parse().ok()?)));
+                if !before.is_empty() && cursor.is_none() {
+                    return Ok(json!({"ok":false,"msg":"Invalid cursor"}));
+                }
+                let (items, more, reset) = self.history_page(&kid, cursor)?;
+                let sig = format!("{:x}", Sha1::digest(serde_json::to_vec(&items)?));
+                if cursor.is_none() && q("have") == sig {
+                    return Ok(json!({"same":true,"sig":sig,"more":more}));
+                }
+                return Ok(json!({"items":items,"sig":sig,"more":more,"reset":reset}));
+            }
             let (items, more) = self.kept_said(&kid, n)?;
             // (the page that shows it asks every second or so while it works: what it already has is not sent again)
             let mut mark = vec![json!(items.len())];
