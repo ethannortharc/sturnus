@@ -26,9 +26,8 @@ pub const FILE: &str = "know.json";
 pub const FILE_MOST: u64 = 1 << 20;
 
 /// The clause, in the voice of what amail tells a session of itself.
-pub const CLAUSE: &str = " What earlier sessions did, decided and learned is kept by sturnus: amail find WORDS looks \
-through it (your project's first) and amail open ID shows one item whole; what you learn that the next session should \
-know, of any agent, is left with amail learn \"TEXT\".";
+pub const CLAUSE: &str = " What earlier sessions did, decided and learned is kept: amail find WORDS looks through it, \
+amail open ID shows one item, amail learn \"TEXT\" leaves a note for the next session.";
 
 impl Know {
     /// The counts a new session is told, by folder: `{root, matter, learned, issues}` for each repository's matter
@@ -204,7 +203,7 @@ pub fn said(counts: Option<&Value>, project: Option<&str>, here: Option<&str>) -
     out
 }
 
-/// The clause told to the session ME as it begins in the folder CWD (`sturnus_mail::set_more_intro`): empty while no
+/// The clause told to the session ME as it begins in the folder CWD (`sturnus_mail::help::More::intro`): empty while no
 /// deck runs here. It reads two small files of the mail home (the deck's view of the sessions, and the counts) and
 /// nothing else of the deck's: no record is opened and no deck is waited for.
 pub fn intro(me: &str, cwd: Option<&str>) -> String {

@@ -146,6 +146,9 @@ struct P {
     comm: String,
     ppid: i64,
     start: f64,
+    /// (its command line and environment: none unless a test gives them)
+    args: Vec<String>,
+    env: HashMap<String, String>,
 }
 
 fn proc(pid: i64, ppid: i64, start: f64) -> P {
@@ -154,6 +157,7 @@ fn proc(pid: i64, ppid: i64, start: f64) -> P {
         comm: "claude".into(),
         ppid,
         start,
+        ..P::default()
     }
 }
 
@@ -182,11 +186,11 @@ impl Procs for Table {
     fn proc(&self, pid: i64) -> Option<(String, i64, f64)> {
         self.find(pid).map(|p| (p.comm, p.ppid, p.start))
     }
-    fn proc_args(&self, _pid: i64) -> Option<Vec<String>> {
-        None
+    fn proc_args(&self, pid: i64) -> Option<Vec<String>> {
+        self.find(pid).map(|p| p.args).filter(|a| !a.is_empty())
     }
-    fn proc_env(&self, _pid: i64) -> HashMap<String, String> {
-        HashMap::new()
+    fn proc_env(&self, pid: i64) -> HashMap<String, String> {
+        self.find(pid).map(|p| p.env).unwrap_or_default()
     }
     fn proc_cwd(&self, _pid: i64) -> Option<String> {
         None
@@ -211,6 +215,28 @@ impl Procs for Table {
     }
     fn mac(&self) -> bool {
         cfg!(target_os = "macos")
+    }
+}
+
+/// A process of the table that runs MARK's setup command (this program by its word, before it becomes the agent):
+/// PID, under PPID; with WORD another word in its place (what the agent it became says, for one).
+fn setup_proc(pid: i64, ppid: i64, mark: &str, word: &str) -> P {
+    P {
+        pid,
+        comm: "sturnus".into(),
+        ppid,
+        start: 100.0,
+        args: [
+            "/opt/made-up/sturnus",
+            word,
+            "zh",
+            "/x/setups/m",
+            "npm ci",
+            "claude",
+        ]
+        .map(String::from)
+        .to_vec(),
+        env: HashMap::from([("STURNUS_NEW".to_string(), mark.to_string())]),
     }
 }
 
@@ -4030,4 +4056,509 @@ fn the_record_s_views_and_what_is_said_and_opened_as_the_python_s_do() {
         json!({"do": "recover", "b": {}}),
         json!({"do": "kept_refresh"}),
     ]);
+}
+
+// ---------- a new worktree: the files git ignores brought over, the person's setup command first ----------
+
+/// New: a worktree made for a session gets the main checkout's files that `.worktreeinclude` names and git ignores,
+/// said where its making is said; the person's setup command for the repository (written on the form, remembered for
+/// the repository in the settings, never read from the repository) runs in its terminal before the agent, and a
+/// failure is said on the session's page. With neither, the terminal runs what it always ran.
+#[test]
+fn a_new_worktree_gets_the_ignored_files_named_and_runs_the_person_s_setup_first() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    std::fs::write(format!("{app}/.gitignore"), ".env\n").unwrap();
+    std::fs::write(format!("{app}/.worktreeinclude"), ".env\n").unwrap();
+    std::fs::write(format!("{app}/.env"), "KEY=made-up\n").unwrap();
+    let root = py::realpath(&app);
+    let m = made(&w, vec![], tmux_opens);
+    let new = |title: &str, more: Value| {
+        let mut b = obj(
+            json!({"kind": "claude", "cwd": app, "group": "tmux:work", "title": title, "worktree": true}),
+        );
+        b.extend(obj(more));
+        answer(m.keep.new_session(&b))
+    };
+    let (ok, r) = new("Fix the list", json!({"setup": "  npm ci  "}));
+    assert!(ok, "{r}");
+    let wt = format!("{app}/.claude/worktrees/fix-the-list");
+    assert_eq!(
+        std::fs::read_to_string(format!("{wt}/.env")).unwrap(),
+        "KEY=made-up\n"
+    );
+    assert_eq!(
+        r["msg"],
+        json!(
+            "新建了 tmux 组 work，在 work 里开了「Fix the list」（Claude Code，~/app/.claude/worktrees/fix-the-list）。从主工作区带过来 1 个 git 不管的文件（按 .worktreeinclude）"
+        )
+    );
+    assert_eq!(
+        m.rows.notes.lock().unwrap().last().unwrap().0,
+        r["msg"].as_str().unwrap()
+    );
+    // (remembered for the repository, by its main checkout, in the settings)
+    assert_eq!(m.cfg.get("worktree_setup"), json!({root.clone(): "npm ci"}));
+    // (what its terminal runs: this program with the command and where to write how it ended, then the agent's words)
+    let mark = r["marker"].as_str().unwrap().to_string();
+    let file = format!("{}/setups/{mark}", w.p("cache"));
+    let me = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(
+        runs(&m),
+        [
+            me.as_str(),
+            "worktree-setup",
+            "zh",
+            &file,
+            "npm ci",
+            "claude"
+        ]
+    );
+    assert!(Path::new(&w.p("cache/setups")).is_dir());
+    let launched = m.rows.launched.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        (launched.0.as_str(), &launched.1["setup"]),
+        (mark.as_str(), &json!("npm ci"))
+    );
+    // (how it ended: not known yet, then a failure, read once and kept)
+    let kid = r["kept"].as_str().unwrap().to_string();
+    let page = |m: &Made| m.keep.kept_page(&kid).unwrap().unwrap()["kept"].clone();
+    assert_eq!(page(&m).get("setup"), None);
+    assert!(!kept::setup::done(&m.book, &mark));
+    std::fs::write(&file, "1\n").unwrap();
+    assert!(kept::setup::done(&m.book, &mark));
+    assert_eq!(page(&m)["setup"], json!({"cmd": "npm ci", "code": 1}));
+    assert!(!Path::new(&file).exists());
+    assert_eq!(page(&m)["setup"], json!({"cmd": "npm ci", "code": 1}));
+    // (what the deck knows of its end is what the record keeps: the file read and taken away, it has still ended)
+    assert!(kept::setup::done(&m.book, &mark));
+    // (a second session in the same worktree: it is not new any more)
+    let (ok, r) = answer(m.keep.new_session(&obj(
+        json!({"kind": "claude", "cwd": wt, "group": "tmux:work"}),
+    )));
+    assert!(ok, "{r}");
+    assert_eq!(runs(&m), ["claude"]);
+    // (the next worktree of the repository: the command remembered, though the form did not send one; it succeeds,
+    // and success is not said)
+    let (ok, r) = new("Second", json!({}));
+    assert!(ok, "{r}");
+    let (mark, kid) = (r["marker"].as_str().unwrap(), r["kept"].as_str().unwrap());
+    assert_eq!(runs(&m)[4..], ["npm ci", "claude"]);
+    std::fs::write(kept::setup::code_file(mark).unwrap(), "0\n").unwrap();
+    assert_eq!(
+        m.keep.kept_page(kid).unwrap().unwrap()["kept"].get("setup"),
+        None
+    );
+    // (a team's worktree: made by the teams, new until a session is started in it; the session is started in its folder,
+    // with no worktree asked for)
+    sturnus_base::carry::made_new(&wt);
+    let (ok, _) = answer(m.keep.new_session(&obj(
+        json!({"kind": "claude", "cwd": wt, "group": "tmux:work"}),
+    )));
+    assert!(ok);
+    assert_eq!(
+        runs(&m)[1..5],
+        ["worktree-setup", "zh", &runs(&m)[3], "npm ci"]
+    );
+    // (the form's field emptied: none from now on, and the terminal runs what it always ran, word for word)
+    let (ok, r) = new("Third", json!({"setup": ""}));
+    assert!(ok, "{r}");
+    assert_eq!(runs(&m), ["claude"]);
+    assert_eq!(m.cfg.get("worktree_setup"), json!({}));
+    // (a command of more than one line is refused before anything is made)
+    let before = std::fs::read_dir(format!("{app}/.claude/worktrees"))
+        .unwrap()
+        .count();
+    let (ok, r) = new("Fourth", json!({"setup": "npm ci\nrm -rf x"}));
+    assert_eq!(
+        (ok, r),
+        (false, json!("准备命令只能是一行：换行和控制字符都不行"))
+    );
+    assert_eq!(
+        std::fs::read_dir(format!("{app}/.claude/worktrees"))
+            .unwrap()
+            .count(),
+        before
+    );
+}
+
+/// New: with no `.worktreeinclude` and no setup command, a session's worktree is made, said and run as it always was.
+#[test]
+fn with_no_worktreeinclude_and_no_setup_nothing_differs() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    std::fs::write(format!("{app}/.gitignore"), ".env\n").unwrap();
+    std::fs::write(format!("{app}/.env"), "KEY=made-up\n").unwrap();
+    let m = made(&w, vec![], tmux_opens);
+    let (ok, r) = answer(m.keep.new_session(&obj(json!({"kind": "claude", "cwd": app, "group": "tmux:work", "title": "Fix the list", "worktree": true, "prompt": "Go"}))));
+    assert!(ok, "{r}");
+    assert_eq!(
+        r["msg"],
+        json!(
+            "新建了 tmux 组 work，在 work 里开了「Fix the list」（Claude Code，~/app/.claude/worktrees/fix-the-list）"
+        )
+    );
+    assert_eq!(runs(&m), ["claude", "Go"]);
+    assert!(!Path::new(&format!("{app}/.claude/worktrees/fix-the-list/.env")).exists());
+    assert!(
+        m.rows
+            .launched
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .1
+            .get("setup")
+            .is_none()
+    );
+    assert_eq!(m.cfg.get("worktree_setup"), Value::Null);
+    let kid = r["kept"].as_str().unwrap();
+    assert_eq!(
+        m.keep.kept_page(kid).unwrap().unwrap()["kept"].get("setup"),
+        None
+    );
+}
+
+/// New: the setup command of a folder's repository, as the form asks for it, and set or cleared from the settings.
+#[test]
+fn a_repository_s_setup_command_is_read_set_and_cleared_by_the_terminal_action() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    let sub = w.folder("home/app/src");
+    let plain = w.folder("home/plain");
+    let root = py::realpath(&app);
+    let m = made(&w, vec![], tmux_opens);
+    let ask = |b: Value| answer(m.keep.act("terminal", &obj(b)));
+    assert_eq!(
+        ask(json!({"setup_of": sub})),
+        (true, json!({"repo": root, "show": "~/app", "setup": ""}))
+    );
+    assert_eq!(
+        ask(json!({"setup_of": plain})),
+        (false, json!("这个目录不在 git 仓库里"))
+    );
+    assert_eq!(
+        ask(json!({"setup_for": sub, "setup": "make deps"})),
+        (
+            true,
+            json!("~/app 的新 worktree 里，agent 开始前会先跑：make deps")
+        )
+    );
+    assert_eq!(
+        m.cfg.get("worktree_setup"),
+        json!({root.clone(): "make deps"})
+    );
+    assert_eq!(ask(json!({"setup_of": app})).1["setup"], json!("make deps"));
+    assert_eq!(
+        kept::setup::view(&m.cfg.all()),
+        [json!({"repo": root, "show": "~/app", "setup": "make deps"})]
+    );
+    // (one kept for a checkout that is gone is still cleared by the name it was kept under)
+    kept::setup::remember(&m.cfg, "/nowhere/gone", "x").unwrap();
+    assert_eq!(
+        ask(json!({"setup_for": "/nowhere/gone", "setup": ""})),
+        (true, json!("/nowhere/gone 的新 worktree 不再先跑准备命令"))
+    );
+    assert_eq!(
+        ask(json!({"setup_for": "/nowhere/gone", "setup": "y"})),
+        (false, json!("这个目录不在 git 仓库里"))
+    );
+    assert_eq!(
+        ask(json!({"setup_for": app, "setup": "x".repeat(1001)})),
+        (false, json!("准备命令太长了：最多 1000 个字"))
+    );
+    assert!(ask(json!({"setup_for": app, "setup": ""})).0);
+    assert_eq!(m.cfg.get("worktree_setup"), json!({}));
+}
+
+// ---------- a setup command that runs: the session runs; stopped with it; ended at its bound ----------
+
+/// New: a session whose setup command still runs (its terminal's process is this program by its word, with the mark
+/// the terminal was opened under) is one that runs: it is not gone on with a second time, nor its worktree merged away;
+/// stopped, that process is ended first and then what it started, so that no agent starts after it, and the session
+/// is gone as any stopped one. A deck to try things on ends nothing.
+#[test]
+fn a_session_whose_setup_runs_is_one_that_runs_and_its_stop_ends_the_setup_first() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    let m = made(&w, vec![], tmux_opens);
+    let (ok, r) = answer(m.keep.new_session(&obj(
+        json!({"kind": "claude", "cwd": app, "group": "tmux:work", "title": "Fix the list", "worktree": true, "setup": "npm ci"}),
+    )));
+    assert!(ok, "{r}");
+    let (mark, kid) = (
+        r["marker"].as_str().unwrap().to_string(),
+        r["kept"].as_str().unwrap().to_string(),
+    );
+    // (its terminal is not up yet: nothing of it runs)
+    assert!(m.keep.preparing(&kid).is_empty());
+    {
+        let mut t = m.table.0.lock().unwrap();
+        t.push(setup_proc(700, 1, &mark, "worktree-setup"));
+        // (the shell that runs the command, and what that started)
+        let mut sh = proc(701, 700, 100.0);
+        sh.env.insert("STURNUS_NEW".into(), mark.clone());
+        t.push(sh);
+        t.push(proc(702, 701, 100.0));
+        // (another terminal's, and one with this mark that is this program no longer: neither is its setup)
+        t.push(setup_proc(800, 1, "0123abcd", "worktree-setup"));
+        t.push(setup_proc(801, 1, &mark, "--resume"));
+    }
+    assert_eq!(m.keep.preparing(&kid), [700]);
+    assert!(api::Kept::preparing(&*m.keep, &kid));
+    // (not gone on with a second time, even once the page has forgotten the card it put up for it)
+    m.rows.launched.lock().unwrap().clear();
+    assert_eq!(
+        line(m.keep.launch(&kid, "", "", "", true)),
+        (false, "这条会话已经在跑了：进它现在的终端".to_string())
+    );
+    assert_eq!(
+        line(m.keep.kept_act(&obj(json!({"id": kid, "do": "merge"})))),
+        (false, "它还在跑：先停止，再合并".to_string())
+    );
+    // (a deck to try things on ends nothing, and says so)
+    assert_eq!(
+        line(m.keep.kept_act(&obj(json!({"id": kid, "do": "stop"})))),
+        (false, "（试用）这里不会真的结束进程".to_string())
+    );
+    assert!(m.ended.lock().unwrap().is_empty());
+    let _in_use = InUse::new();
+    assert!(line(m.keep.kept_act(&obj(json!({"id": kid, "do": "stop"})))).0);
+    assert_eq!(*m.ended.lock().unwrap(), [700, 701, 702]);
+    // (gone as any stopped one: stopped in the record, nothing of it runs, nothing more is said. No agent came up in
+    // its terminal, so it has no terminal of its own to mark over)
+    assert!(m.keep.preparing(&kid).is_empty());
+    let k = m.book.get(&kid).unwrap().unwrap();
+    assert_eq!(
+        (k["terms"].clone(), k["state"].clone()),
+        (json!([]), json!("stopped"))
+    );
+    assert!(kept::setup::done(&m.book, &mark));
+    assert_eq!(
+        m.keep.kept_page(&kid).unwrap().unwrap()["kept"].get("setup"),
+        None
+    );
+    assert_eq!(
+        api::Kept::stop_setup(&*m.keep, &kid, "stopped").unwrap(),
+        None
+    );
+    // (archived while its setup runs: the same)
+    let (ok, r) = answer(m.keep.new_session(&obj(
+        json!({"kind": "claude", "cwd": app, "group": "tmux:work", "title": "Second", "worktree": true}),
+    )));
+    assert!(ok, "{r}");
+    let (mark, kid) = (
+        r["marker"].as_str().unwrap().to_string(),
+        r["kept"].as_str().unwrap().to_string(),
+    );
+    m.table
+        .0
+        .lock()
+        .unwrap()
+        .push(setup_proc(710, 1, &mark, "worktree-setup"));
+    assert!(line(m.keep.kept_act(&obj(json!({"id": kid, "do": "archive"})))).0);
+    assert_eq!(*m.ended.lock().unwrap(), [700, 701, 702, 710]);
+}
+
+/// New: a setup command may run `MOST_SECONDS` (30 minutes): past them, at a pass of the deck's clock (the test's own
+/// here), it is ended with what it started, its agent does not start, its terminal is marked over and the failure is
+/// said, on the deck's line and on the session's page. At the same passes the end of one that ended by itself is read,
+/// and one whose terminal went without a word is looked for no more. A deck to try things on ends nothing.
+#[test]
+fn a_setup_command_past_its_bound_is_ended_at_the_clock_s_pass_and_said() {
+    let w = world();
+    let app = w.p("home/app");
+    repo(&app);
+    let m = made(&w, vec![], tmux_opens);
+    let new = |title: &str| {
+        let (ok, r) = answer(m.keep.new_session(&obj(
+            json!({"kind": "claude", "cwd": app, "group": "tmux:work", "title": title, "worktree": true, "setup": "npm ci"}),
+        )));
+        assert!(ok, "{r}");
+        (
+            r["marker"].as_str().unwrap().to_string(),
+            r["kept"].as_str().unwrap().to_string(),
+        )
+    };
+    let t0 = sturnus_base::now();
+    let (slow, slow_k) = new("Slow");
+    let (quick, _) = new("Quick");
+    let (closed, closed_k) = new("Closed");
+    m.table.0.lock().unwrap().extend([
+        setup_proc(700, 1, &slow, "worktree-setup"),
+        proc(701, 700, 100.0),
+    ]);
+    std::fs::write(kept::setup::code_file(&quick).unwrap(), "0\n").unwrap();
+    let page = |kid: &str| m.keep.kept_page(kid).unwrap().unwrap()["kept"].clone();
+    // (a minute on: nothing to end; the one that ended is read and kept; the one not seen yet is not given up yet)
+    assert!(m.keep.setups_pass(t0 + 60.0).unwrap().is_empty());
+    assert!(kept::setup::done(&m.book, &quick));
+    assert!(!kept::setup::code_file(&quick).unwrap().exists());
+    assert!(!kept::setup::done(&m.book, &closed));
+    let past = t0 + kept::setup::MOST_SECONDS + 1.0;
+    assert!(m.keep.setups_pass(past).unwrap().is_empty());
+    assert!(m.ended.lock().unwrap().is_empty());
+    // (the one whose terminal went: looked for no more, and nothing said of it)
+    assert!(kept::setup::done(&m.book, &closed));
+    assert_eq!(page(&closed_k).get("setup"), None);
+    let _in_use = InUse::new();
+    assert_eq!(m.keep.setups_pass(past).unwrap(), [slow_k.as_str()]);
+    assert_eq!(*m.ended.lock().unwrap(), [700, 701]);
+    assert_eq!(
+        page(&slow_k)["setup"],
+        json!({"cmd": "npm ci", "code": -1, "late": 30})
+    );
+    assert_eq!(
+        m.book.get(&slow_k).unwrap().unwrap()["state"],
+        json!("stopped")
+    );
+    assert_eq!(
+        m.rows.notes().last().unwrap(),
+        "「Slow」的准备命令跑了超过 30 分钟，结束了它，agent 没有开始：npm ci"
+    );
+    // (once)
+    assert!(m.keep.setups_pass(past + 60.0).unwrap().is_empty());
+    assert_eq!(m.ended.lock().unwrap().len(), 2);
+}
+
+// ---------- a session whose agent runs is never setting up (fixed in the second review) ----------
+
+/// A process of the session's own making that looks like its setup (this program's word and the session's mark, here
+/// under its agent) beside the live agent, while the record still has the setup open: the person's Stop ends the agent,
+/// with what it started, and the record says stopped, truly. (Before, Stop ended only that process, the agent went on,
+/// and the record said stopped.) The setup is taken to have ended, once, with no code known and nothing said; Archive
+/// does the same.
+#[test]
+fn a_forged_setup_beside_a_live_agent_is_no_setup_and_stop_stops_the_agent() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(&w, vec![proc(500, 1, 70.0), proc(501, 500, 80.0)], nothing);
+    let (_row, kid) = at_rest(&w, &m, 500, json!({}));
+    assert!(m.keep.kept_live(&kid).is_some());
+    let mark = "abcdef012345";
+    kept::setup::keep(&m.book, &kid, "npm ci", mark).unwrap();
+    let mut forged = setup_proc(900, 501, mark, "worktree-setup");
+    forged.comm = "sh".into();
+    m.table.0.lock().unwrap().push(forged.clone());
+    assert!(line(m.keep.kept_act(&obj(json!({"id": kid, "do": "stop"})))).0);
+    assert_eq!(*m.ended.lock().unwrap(), [500, 501, 900]);
+    let k = m.book.get(&kid).unwrap().unwrap();
+    assert_eq!(
+        (k["state"].clone(), k["terms"][0]["why"].clone()),
+        (json!("stopped"), json!("stopped"))
+    );
+    // (its setup was taken to have ended, with no code known, and nothing is said of it)
+    assert!(kept::setup::done(&m.book, mark));
+    assert_eq!(
+        m.keep.kept_page(&kid).unwrap().unwrap()["kept"].get("setup"),
+        None
+    );
+    assert!(m.rows.notes().is_empty());
+    // (archived, the same: the agent is stopped, the look-alike with it)
+    let m = made_at(
+        &w.dir.join("state/archived.db"),
+        vec![proc(500, 1, 70.0), proc(501, 500, 80.0), forged],
+        nothing,
+    );
+    let (_row, kid) = at_rest(&w, &m, 500, json!({}));
+    kept::setup::keep(&m.book, &kid, "npm ci", mark).unwrap();
+    assert!(m.keep.preparing(&kid).is_empty());
+    assert!(!api::Kept::preparing(&*m.keep, &kid));
+    assert!(line(m.keep.kept_act(&obj(json!({"id": kid, "do": "archive"})))).0);
+    assert_eq!(*m.ended.lock().unwrap(), [500, 501, 900]);
+}
+
+/// The same look-alike, alive after the agent has ended: once the deck has seen the agent running (at its clock's pass
+/// here), the setup is over, and the look-alike holds up neither Merge nor Continue, and at 30 minutes nothing is
+/// ended, closed or said. (Before, Merge and Continue were refused for up to 30 minutes, and then the session was
+/// closed with "the agent did not start" while it ran.)
+#[test]
+fn a_forged_setup_holds_up_nothing_once_the_agent_has_been_seen() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(&w, vec![proc(500, 1, 70.0)], nothing);
+    let (_row, kid) = at_rest(&w, &m, 500, json!({}));
+    let mark = "abcdef012346";
+    let t0 = sturnus_base::now();
+    kept::setup::keep(&m.book, &kid, "npm ci", mark).unwrap();
+    m.table
+        .0
+        .lock()
+        .unwrap()
+        .push(setup_proc(900, 1, mark, "worktree-setup"));
+    assert!(m.keep.setups_pass(t0 + 60.0).unwrap().is_empty());
+    assert!(kept::setup::done(&m.book, mark));
+    // (its agent ends; the look-alike goes on)
+    m.table.0.lock().unwrap().retain(|p| p.pid != 500);
+    m.rows.set(vec![]);
+    m.keep.kept_refresh().unwrap();
+    assert!(m.keep.kept_live(&kid).is_none() && m.keep.preparing(&kid).is_empty());
+    assert_eq!(
+        line(m.keep.kept_act(&obj(json!({"id": kid, "do": "merge"})))),
+        (false, "这条会话没有 Sturnus 给它开的 worktree".to_string())
+    );
+    // (gone on with, as far as its terminal: the stand-in here opens none)
+    assert_eq!(
+        line(m.keep.launch(&kid, "", "", "", false)),
+        (false, "建不了组 work：".to_string())
+    );
+    let past = t0 + kept::setup::MOST_SECONDS + 1.0;
+    assert!(m.keep.setups_pass(past).unwrap().is_empty());
+    assert!(m.ended.lock().unwrap().is_empty());
+    assert!(
+        m.rows.notes().iter().all(|n| !n.contains("准备命令")),
+        "{:?}",
+        m.rows.notes()
+    );
+    assert_eq!(
+        m.keep.kept_page(&kid).unwrap().unwrap()["kept"].get("setup"),
+        None
+    );
+}
+
+/// The real order, unchanged: this program in the terminal runs the setup command (the session is setting up), writes
+/// how it ended, then becomes the agent, which the deck sees running: no longer setting up, and the code the terminal
+/// wrote is what the record keeps (a failure said on the page), whoever looks first.
+#[test]
+fn the_real_setup_then_its_agent_reads_as_setting_up_then_as_running() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(&w, vec![], nothing);
+    let (row, kid) = at_rest(&w, &m, 500, json!({}));
+    // (before its agent: no row of it yet, and this program with the terminal's mark)
+    m.rows.set(vec![]);
+    m.keep.kept_refresh().unwrap();
+    let mark = "abcdef012347";
+    kept::setup::keep(&m.book, &kid, "npm ci", mark).unwrap();
+    m.table
+        .0
+        .lock()
+        .unwrap()
+        .push(setup_proc(500, 1, mark, "worktree-setup"));
+    assert_eq!(m.keep.preparing(&kid), [500]);
+    assert_eq!(
+        line(m.keep.launch(&kid, "", "", "", false)),
+        (false, "这条会话已经在跑了：进它现在的终端".to_string())
+    );
+    // (the command ends with 1, and the same process becomes the agent, which comes up as the session's row)
+    let file = kept::setup::code_file(mark).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "1\n").unwrap();
+    *m.table.0.lock().unwrap() = vec![proc(500, 1, 70.0)];
+    m.rows.set(vec![row]);
+    m.keep.kept_refresh().unwrap();
+    assert!(m.keep.kept_live(&kid).is_some());
+    assert!(m.keep.preparing(&kid).is_empty());
+    assert_eq!(
+        m.keep.kept_page(&kid).unwrap().unwrap()["kept"]["setup"],
+        json!({"cmd": "npm ci", "code": 1})
+    );
+    assert!(m.ended.lock().unwrap().is_empty());
 }

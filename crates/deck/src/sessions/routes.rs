@@ -196,7 +196,7 @@ fn serve_term(
 }
 
 /// This part's actions (`api::ACTIONS`).
-pub const ACTS: [&str; 12] = [
+pub const ACTS: [&str; 13] = [
     "say",
     "attribute",
     "board_post",
@@ -209,6 +209,7 @@ pub const ACTS: [&str; 12] = [
     "stop",
     "unlock",
     "titles",
+    "go_on",
 ];
 
 impl Hub {
@@ -226,6 +227,7 @@ impl Hub {
             "stop" => self.act_stop(b),
             "unlock" => self.act_unlock(b),
             "titles" => self.act_titles(b),
+            "go_on" => self.act_go_on(b),
             _ => Ok((
                 false,
                 Reply::Msg(
@@ -304,6 +306,7 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
             api::late(ctx, api::PLANS, &hub.plans)?;
             api::late(ctx, api::MATTERS, &hub.matters)?;
             api::late(ctx, api::MIND, &hub.mind)?;
+            api::late(ctx, api::PACKAGE, &hub.packs)?;
             // (what the web side has to say goes on the page's line of events; taken back when this part goes)
             let h = hub.clone();
             web.set_note(Arc::new(move |text, ok| h.note(text, ok)));

@@ -1,0 +1,24 @@
+{
+  "format": "sturnus.platform/1",
+  "id": "hn",
+  "name": "Hacker News",
+  "name_zh": "Hacker News",
+  "lang": "en",
+  "compose": "https://news.ycombinator.com/submit",
+  "takes": {
+    "title": {"most": 80, "needed": true},
+    "text": {"format": "plain", "about": "Optional. Hacker News states no limit: keep it short. With a link, most leave it empty and say more in the first comment.", "about_zh": "可以不写。Hacker News 没有写明上限，写短一点。有链接时多半留空，细节放到第一条评论里。"},
+    "summary": null,
+    "link": {"needed": false},
+    "where": null,
+    "tags": null,
+    "images": {"least": 0, "most": 0},
+    "video": false,
+    "either": [["link", "text"]]
+  },
+  "voice": "Plain and factual. For your own project the title begins with 'Show HN: ', then what it is in a few words ('Show HN: X – a tool that does Y'). No marketing words, no superlatives, no emoji, no exclamation marks, no all-capitals. Say what it does and what is different in one line; details, how it was made and what you want to hear go in the first comment, written as one maker to others. Readers are developers who distrust hype and like to try things: a link they can try at once, without signing up, does best.",
+  "fill": "Open https://news.ycombinator.com/submit in the person's browser. If it shows a login form, the person is signed out: stop and say so. Put the version's title in the field 'title'. If the version has a link, put it in 'url'. Put the text, if any, in 'text'. Leave everything else as it is. Do not press 'submit'.",
+  "secrets": [],
+  "track": {"kind": "hn"},
+  "post_url": "^https://news\\.ycombinator\\.com/item\\?id=(\\d{1,12})$"
+}

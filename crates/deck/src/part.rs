@@ -7,7 +7,7 @@ use std::time::Duration;
 use sturnus_base::py;
 use sturnus_kernel::{Context, KernelError};
 
-use crate::web::{Action, Route, Web};
+use crate::web::{Action, Counter, Route, Web};
 
 /// The config a part's plugin is given when the program wants the deck made and not run (`sturnus check`: the
 /// Python's `Deck()` with no `serve()` around it): `ctx.plugin(&plugin, part::quietly())`.
@@ -55,6 +55,12 @@ pub fn action(
     action: Action,
 ) -> Result<(), KernelError> {
     let (web, id) = (web.clone(), web.action(what, action));
+    ctx.defer(move || web.remove(id)).map(|_| ())
+}
+
+/// A counter of this plugin's of what is used (`Web::counter`): taken off when the plugin unloads.
+pub fn counter(ctx: &Context, web: &Arc<Web>, counter: Counter) -> Result<(), KernelError> {
+    let (web, id) = (web.clone(), web.counter(counter));
     ctx.defer(move || web.remove(id)).map(|_| ())
 }
 

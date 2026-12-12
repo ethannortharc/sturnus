@@ -50,10 +50,31 @@ const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () =>
 // (what a built-in plugin adds to this frame while it is on (plug.js loads its scripts): `tabs`, its way in on the top
 // bar after the overview ({ key, href, zh, en, at: the route names it is open at, more: what stands after its name });
 // `here`, the addresses that are this side's and not the sessions' (tested on the hash); `cards`, its kinds of cards on
-// the desk (tested on a card's key; drawn from DKC like any card). A plugin that is off adds nothing: its way in is
-// not there, and a card of its kind is not a card)
-const DKPLUG = { tabs: [], here: [], cards: [] };
+// the desk (tested on a card's key; drawn from DKC like any card); `parts`, a section of its own on a page of the frame,
+// below the page's own ({ view: the route's name, key: one word, load: asks for what it needs, sig: what it is drawn
+// from, html }: dkPlugParts); `rows`, by the plugin's id, what it adds under its row in the settings. A plugin that is
+// off adds nothing: its way in is not there, and a card of its kind is not a card)
+const DKPLUG = { tabs: [], here: [], cards: [], parts: [], rows: {} };
 const dkKey = k => DKS_KEY.test(k) || DKPLUG.cards.some(re => re.test(k));
+// (when each section's `load` was last called from a draw, and how often it may be: no more than once in five seconds,
+// whatever the section does, so that no plugin's script can make the page ask in a loop)
+const DKPLUG_LOADED = new Map(), DKPLUG_EVERY = 5000;
+// (the sections built-in plugins add to the page VIEW, each in a box of its own inside BOX, drawn when what it is drawn
+// from changed; one that fails is left out, and the page is drawn all the same)
+function dkPlugParts(view, box) {
+  if (!box) return;
+  const now = Date.now();
+  for (const p of DKPLUG.parts) {
+    if (!p || p.view !== view || typeof p.key !== 'string' || !/^[a-z0-9-]{1,32}$/.test(p.key) || typeof p.html !== 'function') continue;
+    const k = `plug-${view}-${p.key}`, last = DKPLUG_LOADED.get(k);
+    let el = box.querySelector(`:scope > [data-plug-part="${p.key}"]`);
+    if (!el) { el = document.createElement('div'); el.dataset.plugPart = p.key; box.appendChild(el); delete sig[k]; }
+    try {
+      if (typeof p.load === 'function' && (last === undefined || Math.abs(now - last) >= DKPLUG_EVERY)) { DKPLUG_LOADED.set(k, now); p.load(); }
+      draw(k, [p.sig ? p.sig() : 0, LANG], () => { el.innerHTML = p.html(); });
+    } catch (e) { console.error(e); }
+  }
+}
 const dkPlugSig = () => DKPLUG.tabs.map(p => [p.key, p.more ? p.more() : '']);
 const dkOn = () => (phone() ? DKP : [...DKP, 'review']).includes(route.name);
 const dkDur = s => (s < 3600 ? tt(`${Math.max(1, Math.round(s / 60))} 分钟`, `${Math.max(1, Math.round(s / 60))} min`) : s < 86400 ? tt(`${Math.floor(s / 3600)} 小时`, `${Math.floor(s / 3600)} h`) : tt(`${Math.floor(s / 86400)} 天`, `${Math.floor(s / 86400)} d`));
@@ -1172,7 +1193,7 @@ function dkHead(d) {
       `You were away ${dkDur(away)}. ${done ? `${done} done` : 'Nothing new is done'}${you ? `, ${you} waiting on you.` : go ? `, ${go} still moving.` : '.'}`)
     : tt(`${go ? `${go} 件在动` : '现在没有在动的'}${you ? `，${you} 件停在你这。` : done ? `，${done} 件做完了还没看。` : '。'}`,
       `${go ? `${go} moving` : 'Nothing is moving'}${you ? `, ${you} waiting on you.` : done ? `, ${done} done and not read.` : '.'}`);
-  return { k: wd + part, head, away, go, done, you, n: act.length };
+  return { k: tt(wd + part, `${wd} ${part}`), head, away, go, done, you, n: act.length };  // (周五深夜; Friday night)
 }
 // The kinds of card. Each says what it is called, what it shows (as text built from what the deck gave, or by a page's
 // own drawing where one is there already), what must be read for it, and the page it is a part of.
@@ -2110,7 +2131,7 @@ function dkTeamForm(c) {
 // what needs what, every agent with what it is at (each a session: opened by a click), and what happened as one stream.
 const DSTEP = [['planning', '规划', 'Plan'], ['working', '分头做', 'Pieces'], ['accepting', '验收', 'Acceptance'], ['done', '完成', 'Done']];
 const DJLOG = { made: ['派出去了', 'Put on it'], plan: ['开始规划', 'Planning began'], accept: ['开始验收', 'Acceptance began'], planned: ['分好了工', 'Split into pieces'],
-  started: ['开工', 'Begun'], merged: ['检查通过，合进去了', 'Passed its check: merged'], 'sent back': ['没过检查，退回给它', 'Failed its check: sent back'],
+  started: ['开工', 'Begun'], 'ignored files brought over': ['带过来 git 不管的文件', 'Files git ignores brought over'], merged: ['检查通过，合进去了', 'Passed its check: merged'], 'sent back': ['没过检查，退回给它', 'Failed its check: sent back'],
   'to be taken up again': ['没人在做了，等新的 agent 接手', 'Nobody on it any more: waits for a new agent'], 'piece failed': ['这一块没做成', 'This piece failed'],
   'asked again': ['又问了一次', 'Asked again'], 'another round': ['验收发现缺的，补一轮', 'Acceptance found gaps: one more round'], 'nothing to do': ['这一块没什么要改的', 'Nothing to change in this piece'],
   done: ['做完了', 'Done'], failed: ['没做成', 'Failed'], stopped: ['停掉了', 'Stopped'] };

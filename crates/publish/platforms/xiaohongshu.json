@@ -1,0 +1,25 @@
+{
+  "format": "sturnus.platform/1",
+  "id": "xiaohongshu",
+  "name": "Xiaohongshu",
+  "name_zh": "小红书",
+  "lang": "zh",
+  "compose": "https://creator.xiaohongshu.com/publish/publish",
+  "takes": {
+    "title": {"most": 20, "needed": true},
+    "text": {"most": 1000, "needed": true, "format": "plain"},
+    "summary": null,
+    "link": null,
+    "where": null,
+    "tags": {"most": 10, "each": 20, "about": "Topics, without #.", "about_zh": "话题，不带 #。"},
+    "images": {"least": 0, "most": 18, "about": "The first picture is the cover.", "about_zh": "第一张图是封面。"},
+    "video": {"needed": false},
+    "either": [["images", "video"]],
+    "apart": [["images", "video"]]
+  },
+  "voice": "用中文，像一个做东西的人在分享自己的作品，不像广告。标题短，说清楚是什么、对谁有用，可以有一个 emoji，不要标题党。正文分几小段：遇到了什么问题，做了什么，怎么用，效果怎样；口语、具体，可以用少量 emoji 分段，不要堆砌形容词。小红书的笔记里放不了能点的链接，需要的话写「项目名 + 去哪里搜」。结尾加几个相关话题。",
+  "fill": "Open https://creator.xiaohongshu.com/publish/publish in the person's browser. If it shows a login page or a QR code, the person is signed out: stop and say so. Choose '上传图文' for pictures or '上传视频' for a video. Upload the files given, in the order given (the first picture is the cover). Put the title in the title field ('填写标题') and the text in the body. Add each topic with '# 话题' and pick the matching topic offered; if none is offered, leave that one out and say so. Leave the other settings as they are. Do not press '发布'.",
+  "secrets": [],
+  "track": {"kind": "none"},
+  "post_url": "^https://(?:www\\.xiaohongshu\\.com/(?:explore|discovery/item|user/profile/[0-9a-f]{24})/([0-9a-f]{24})|xhslink\\.com/(?:[a-z]/)?([A-Za-z0-9]{4,24}))(?:[/?#]|$)"
+}

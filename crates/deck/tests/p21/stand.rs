@@ -58,6 +58,8 @@ type AnswerFn = dyn Fn(&str, &str) -> anyhow::Result<String> + Send + Sync;
 
 pub struct Sessions {
     pub everyone: Mutex<Arc<Vec<Obj>>>,
+    /// The sessions `find_name` finds by their names: none unless a test gives them (a session that asks for a team).
+    pub named: Mutex<Vec<Obj>>,
     /// What `say` was given, in order.
     pub said: Mutex<Vec<Obj>>,
     pub say: Mutex<Arc<SayFn>>,
@@ -70,6 +72,7 @@ impl Default for Sessions {
     fn default() -> Sessions {
         Sessions {
             everyone: Mutex::new(Arc::new(vec![])),
+            named: Mutex::default(),
             said: Mutex::default(),
             say: Mutex::new(Arc::new(|_| Ok((true, json!(""))))),
             notes: Mutex::default(),
@@ -92,8 +95,11 @@ impl api::Sessions for Sessions {
     fn find(&self, sid: &str) -> Option<Obj> {
         Some(obj(json!({"id": sid})))
     }
-    fn find_name(&self, _name: &str) -> Option<Obj> {
-        None
+    fn find_name(&self, name: &str) -> Option<Obj> {
+        lock(&self.named)
+            .iter()
+            .find(|s| s.get("name").and_then(Value::as_str) == Some(name))
+            .cloned()
     }
     fn note(&self, text: &str, ok: bool) {
         lock(&self.notes).push((text.to_string(), ok));
@@ -144,6 +150,10 @@ pub struct Kept {
     pub started: Mutex<Vec<Obj>>,
     pub new: Mutex<Arc<NewFn>>,
     pub stopped: Mutex<Vec<(String, Option<String>)>>,
+    /// The sessions whose terminal runs the person's setup command now, before the agent (as a test says).
+    pub preparing: Mutex<Vec<String>>,
+    /// The sessions whose setup command was ended while it ran, in order.
+    pub setups_stopped: Mutex<Vec<String>>,
 }
 
 impl Default for Kept {
@@ -164,6 +174,8 @@ impl Default for Kept {
                 Ok((true, json!({"kept": kid})))
             })),
             stopped: Mutex::default(),
+            preparing: Mutex::default(),
+            setups_stopped: Mutex::default(),
         }
     }
 }
@@ -227,6 +239,18 @@ impl api::Kept for Kept {
     fn stop(&self, s: &Obj, kid: Option<&str>, _why: &str) -> anyhow::Result<bool> {
         lock(&self.stopped).push((py::py_str(&s["id"]), kid.map(str::to_string)));
         Ok(true)
+    }
+    fn preparing(&self, kid: &str) -> bool {
+        lock(&self.preparing).iter().any(|k| k == kid)
+    }
+    fn stop_setup(&self, kid: &str, _why: &str) -> anyhow::Result<Option<bool>> {
+        let mut p = lock(&self.preparing);
+        let Some(i) = p.iter().position(|k| k == kid) else {
+            return Ok(None);
+        };
+        p.remove(i);
+        lock(&self.setups_stopped).push(kid.to_string());
+        Ok(Some(true))
     }
     fn type_in(&self, _s: Option<&Obj>, _text: &str, _enter: bool) -> (bool, String) {
         unreachable!("the matters type into nothing themselves")

@@ -7,7 +7,8 @@
 //! ```
 //!
 //! A group is a Zellij session (its name) or a tmux session ("tmux:<name>"). The deck finds where an agent runs
-//! (place_of), types into it (type_in), reads it (pane_screen), shows it in the page (term_argv), brings a terminal to
+//! (place_of), types into it (type_in; type_seen where it types on its own, and presses Enter only once it has read
+//! its words back), reads it (pane_screen), shows it in the page (term_argv), brings a terminal to
 //! it (go_to, and enter for `sturnus open`), and asks whether it is still there (there).
 //!
 //! How a session GETS its terminal is one of the ways at the end of this file: a tab in a Zellij group, a window in a
@@ -22,6 +23,7 @@
 //! the `Procs` trait so that a test can put a table of its own in its place, as the Python's tests put theirs.
 
 pub mod bridge;
+pub mod echo;
 pub mod run;
 mod tmux;
 mod ways;
@@ -38,6 +40,7 @@ use sturnus_base::lang::{Lang, lang_now};
 use sturnus_base::py::{self, expanduser, realpath, strip, truthy};
 use sturnus_base::{now, py_slice};
 
+pub use echo::Echo;
 pub use run::{Env, Ran, which};
 pub use tmux::{Tmux, TmuxClient};
 pub use ways::{TmuxOwn, TmuxWindow, WAYS, Way, ZellijTab, way, way_named};
@@ -100,6 +103,28 @@ pub type RunFn = dyn Fn(&[String], u64, Option<&Env>) -> Ran + Send + Sync;
 
 /// The settings as they are now (the deck's `config()`).
 pub type ConfigFn = dyn Fn() -> Value + Send + Sync;
+
+/// What became of words the deck typed into a pane on its own (`Terms::type_seen`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Typed {
+    /// They stood alone on a line of it, and Enter was pressed after them.
+    Sent,
+    /// They went in beside something else (a draft, a search field), and as many backspaces took them out again
+    /// (false: those could not be sent, or the screen read after them shows the words still). No Enter.
+    Mixed(bool),
+    /// They did not show (a menu or a notice took the keys): nothing more was sent.
+    NotShown,
+    /// Nothing was typed: the screen could not be read, or this terminal cannot do every step.
+    Unseen,
+    /// They stand alone on a line of it, and the Enter after them could not be sent: they stand there, unsent.
+    Unsent,
+    /// The words could not be sent.
+    Failed,
+}
+
+/// How long the screen is read again after typing, at most, for the words to show (seconds); and how often.
+pub const ECHO_WAIT: f64 = 2.0;
+pub const ECHO_EVERY: f64 = 0.15;
 
 /// A pane's place: `{'mux': 'zellij' | 'tmux', 'session': <group>, 'pane': <id>, 'sock': <tmux server socket>}`.
 /// A pane of "" is none (the browser's terminal opened on a group, wherever it stands).
@@ -736,6 +761,14 @@ impl Terms {
 
     pub fn env_of(&self, pid: i64, key: &str) -> Option<String> {
         self.a.proc_env(pid).get(key).cloned()
+    }
+
+    /// Whether the agent whose process is PID runs under another agent: a process above it is one an agent starts
+    /// things from, by its command name and line (`sturnus_base::procs::under_in`, asked of this part's processes).
+    /// What such a run's environment names (the pane, the deck's marks for a session it started) is its starter's.
+    pub fn under_agent(&self, pid: i64) -> bool {
+        let up = self.a.ancestors(Some(pid));
+        sturnus_base::procs::under_in(&up, pid, &|p| self.a.proc_args(p))
     }
 
     pub fn cwd_of(&self, pid: i64) -> Option<String> {
@@ -1496,6 +1529,83 @@ impl Terms {
             }
         }
         (true, "")
+    }
+
+    /// Type TEXT into the pane at LOC as if at its keyboard, and press Enter only once the words are read back
+    /// standing alone on one line of it (`echo`): the screen read first (where it cannot be, nothing is typed); the
+    /// words typed with no Enter; the screen read again every `ECHO_EVERY` seconds for `ECHO_WAIT` at most. Where they
+    /// went in beside something else, as many backspaces as they have characters take them out again
+    /// (`echo::strokes`), and the screen is read once more: they are out only where it says so. Where they did not
+    /// show, nothing more is sent. A Zellij too old to be asked by pane (its plugin would be) has nothing typed:
+    /// every step must be one this terminal can do. What became of them.
+    pub fn type_seen(&self, loc: &Loc, text: &str) -> Typed {
+        let screen = || {
+            let (ok, s, _) = self.pane_screen(loc);
+            ok.then_some(s)
+        };
+        let Some(before) = screen() else {
+            return Typed::Unseen;
+        };
+        // (the words, and no Enter)
+        if loc.mux == "tmux" {
+            if !self.tmux().r#type(loc, text, false) {
+                return Typed::Failed;
+            }
+        } else {
+            match self.pane_action(loc, "write-chars", &[text]) {
+                None => return Typed::Unseen,
+                Some(r) if r.returncode != 0 => return Typed::Failed,
+                Some(_) => {}
+            }
+        }
+        let since = now();
+        let mut seen = Echo::NotShown;
+        loop {
+            sleep(ECHO_EVERY);
+            if let Some(after) = screen() {
+                seen = echo::judge(&before, &after, text);
+                if seen == Echo::Alone {
+                    break;
+                }
+            }
+            if now() - since >= ECHO_WAIT {
+                break;
+            }
+        }
+        match seen {
+            Echo::Alone if self.press(loc, &["Enter"], &["13"]) => Typed::Sent,
+            Echo::Alone => Typed::Unsent,
+            Echo::Mixed => {
+                let n = echo::strokes(text);
+                if !self.press(loc, &vec!["BSpace"; n], &vec!["127"; n]) {
+                    return Typed::Mixed(false);
+                }
+                // (read once more: they are out where no line holds them that did not before)
+                let since = now();
+                loop {
+                    sleep(ECHO_EVERY);
+                    if screen().is_some_and(|s| echo::judge(&before, &s, text) == Echo::NotShown) {
+                        return Typed::Mixed(true);
+                    }
+                    if now() - since >= ECHO_WAIT {
+                        return Typed::Mixed(false);
+                    }
+                }
+            }
+            Echo::NotShown => Typed::NotShown,
+        }
+    }
+
+    /// Keys pressed in the pane at LOC, by tmux's names of them (TMUX) or the bytes Zellij writes (ZELLIJ): whether
+    /// they went. A Zellij too old to be asked by pane is not asked by its plugin either: nothing is pressed.
+    fn press(&self, loc: &Loc, tmux: &[&str], zellij: &[&str]) -> bool {
+        if loc.mux == "tmux" {
+            let mut a = vec!["send-keys", "-t", loc.pane.as_str()];
+            a.extend_from_slice(tmux);
+            return self.tmux().tm(loc.sock(), &a, 5, None).returncode == 0;
+        }
+        self.pane_action(loc, "write", zellij)
+            .is_some_and(|r| r.returncode == 0)
     }
 
     /// A Zellij pane's title (how the deck shows a session's state in it): by the command line, see pane_action.

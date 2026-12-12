@@ -5,8 +5,8 @@
 //! it a member.
 
 use crate::{
-    Fields, Obj, at, dir, get, get_obj, hhmm, listdir, now, obj_or_empty, path, put, py, uid,
-    value_error,
+    Fields, Obj, at, dir, get, get_obj, guard, hhmm, listdir, now, obj_or_empty, path, put, py,
+    uid, value_error,
 };
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
@@ -434,7 +434,8 @@ pub fn kind_of_name(name: &str) -> std::io::Result<Value> {
 }
 
 /// Post TEXT on channel KEY (into discussion TOPIC); @NAME calls a session (it joins the channel), @all everyone
-/// (a session's @all on a channel of more than ALL_MAX: nobody woken, it reaches them at their next turn).
+/// (a session's @all on a channel of more than ALL_MAX: nobody woken, it reaches them at their next turn). Through
+/// the guards (`post_guarded`): what one of them says of the calls is not told here.
 pub fn post(
     frm: &str,
     key: &str,
@@ -442,15 +443,30 @@ pub fn post(
     topic: Option<&str>,
     title: Option<&str>,
 ) -> anyhow::Result<Obj> {
+    Ok(post_guarded(frm, key, text, topic, title, now(), &guard::limits())?.0)
+}
+
+/// `post` through the guards against mail that runs on (`guard`), NOW their clock and LIM their numbers: the post
+/// and what the guards said of its calls (a call of a session over the limit is left out of the post). ValueError: a
+/// guard refuses the post (the same text again, a burst).
+pub fn post_guarded(
+    frm: &str,
+    key: &str,
+    text: &str,
+    topic: Option<&str>,
+    title: Option<&str>,
+    now: f64,
+    lim: &guard::Limits,
+) -> anyhow::Result<(Obj, Vec<guard::Said>)> {
     let topic = topic.filter(|t| !t.is_empty());
     if let Some(tid) = topic
         && topic_get(key, tid).is_some()
     {
         // (from its closed check to its count: one at a time)
         let _lock = topic_lock(key, tid)?;
-        return post_(frm, key, text, topic, title);
+        return post_(frm, key, text, topic, title, now, lim);
     }
-    post_(frm, key, text, topic, title)
+    post_(frm, key, text, topic, title, now, lim)
 }
 
 fn post_(
@@ -459,7 +475,9 @@ fn post_(
     text: &str,
     topic: Option<&str>,
     title: Option<&str>,
-) -> anyhow::Result<Obj> {
+    clock: f64,
+    lim: &guard::Limits,
+) -> anyhow::Result<(Obj, Vec<guard::Said>)> {
     let mut t = None;
     if let Some(tid) = topic {
         let Some(found) = topic_get(key, tid) else {
@@ -489,6 +507,12 @@ fn post_(
         .collect();
     to.sort();
     to.dedup();
+    if frm == "user" {
+        // (the person calls a session, or all, in a post: the person spoke to it, as by mail (`guard::person_spoke`))
+        for n in &to {
+            guard::person_spoke(n, clock);
+        }
+    }
     let id = uid(10);
     let mut m = Obj::new();
     m.insert("id".into(), json!(id));
@@ -509,9 +533,54 @@ fn post_(
         to.retain(|n| n != "all");
         held = Some(crowd);
     }
+    // (the guards: the same text again or a burst is not posted; a call of a session on the channel is a mail to it,
+    // and over the limit it is not made one: the post is one like any other for it. A call of all is one of the
+    // poster's broadcasts, and over the limit left out the same way: a plain post for everyone. One that is not on
+    // the channel is mailed below, and that mail is judged as any)
+    let gate = guard::Gate::open(frm, clock, lim);
+    let channel = format!("#{}", guard::key(key));
+    let (mut said, mut calls, mut uncalled) = (vec![], vec![], vec![]);
+    if let Some(g) = &gate {
+        let name = get_obj(&at_meta(key))
+            .map(|c| c.str_or("name", "None"))
+            .unwrap_or_else(|| key.to_string());
+        if let Some(no) = g.refused(&channel, &format!("the channel of {name}"), text) {
+            return Err(value_error(no.text(clock)));
+        }
+        to.retain(|n| {
+            if n == "all" {
+                calls.push((guard::Kind::Call, "all".to_string()));
+                return match g.hold_all() {
+                    Some(h) => {
+                        g.told(&h);
+                        said.push(guard::Said::Uncalled(h));
+                        uncalled.push(n.clone());
+                        false
+                    }
+                    None => true,
+                };
+            }
+            if n == frm || !on.contains(n) {
+                return true;
+            }
+            calls.push((guard::Kind::Call, guard::key(n)));
+            match g.hold(n) {
+                Some(h) => {
+                    g.told(&h);
+                    said.push(guard::Said::Uncalled(h));
+                    uncalled.push(n.clone());
+                    false
+                }
+                None => true,
+            }
+        });
+    }
     m.insert("to".into(), json!(to));
     if let Some(h) = held {
         m.insert("held".into(), json!(h));
+    }
+    if !uncalled.is_empty() {
+        m.insert("held_calls".into(), json!(uncalled));
     }
     if let Some(title) = title.filter(|t| !t.is_empty()) {
         m.insert("title".into(), json!(title));
@@ -524,6 +593,11 @@ fn post_(
         &Value::Object(m.clone()),
         None,
     )?;
+    if let Some(g) = &gate {
+        let mut lines = vec![(guard::Kind::Post, channel)];
+        lines.extend(calls);
+        g.sent(&lines, text);
+    }
     join(frm, key, None, false)?;
     let text_kept = m.str_or("text", "");
     for n in &to {
@@ -535,7 +609,15 @@ fn post_(
             let body = format!(
                 "(on the channel of {name}) {text_kept}\n— answer there: amail post --to {name} \"...\""
             );
-            crate::send(frm, n, &body, Some("question"), false)?;
+            let sent = crate::send_guarded(frm, n, &body, Some("question"), false, clock, lim)?;
+            said.extend(sent.said.map(|s| match s {
+                // (the post stands; what was not sent is its mail to N)
+                guard::Said::Same { .. } | guard::Said::Burst { .. } => guard::Said::Unmailed {
+                    to: n.clone(),
+                    why: Box::new(s),
+                },
+                s => s,
+            }));
         }
     }
     if let (Some(_), Some(tid)) = (t, topic) {
@@ -574,7 +656,7 @@ fn post_(
             put(&topic_file(key, tid)?, &Value::Object(t), None)?;
         }
     }
-    Ok(m)
+    Ok((m, said))
 }
 
 fn at_meta(key: &str) -> PathBuf {
@@ -609,13 +691,18 @@ pub fn topic_new(
     for n in &inv {
         join(n, key, Some(at - 0.001), false)?;
     }
-    post(
+    let opened = post(
         frm,
         key,
         if text.is_empty() { title } else { text },
         Some(&tid),
         Some(&kept),
-    )?;
+    );
+    if let Err(e) = opened {
+        // (its opening post refused by a guard, or not written: no discussion is left with none)
+        let _ = std::fs::remove_file(topic_file(key, &tid)?);
+        return Err(e);
+    }
     Ok(t.as_object().cloned().unwrap_or_default())
 }
 
@@ -636,12 +723,18 @@ pub fn topic_close(by: &str, key: &str, tid: &str) -> anyhow::Result<Obj> {
     Ok(t)
 }
 
-/// Whether post P calls ME (by name, or @all).
+/// Whether post P calls ME (by name, or @all): not when the guards left its call of ME out (`held_calls`), whatever
+/// else the post calls.
 pub fn calls(p: &Obj, me: &str) -> bool {
-    p.get("to").and_then(Value::as_array).is_some_and(|to| {
-        to.iter()
-            .any(|x| x.as_str() == Some(me) || x.as_str() == Some("all"))
-    })
+    let left_out = p
+        .get("held_calls")
+        .and_then(Value::as_array)
+        .is_some_and(|h| h.iter().any(|x| x.as_str() == Some(me)));
+    !left_out
+        && p.get("to").and_then(Value::as_array).is_some_and(|to| {
+            to.iter()
+                .any(|x| x.as_str() == Some(me) || x.as_str() == Some("all"))
+        })
 }
 
 fn seen_of(f: &std::path::Path) -> Obj {
@@ -904,7 +997,8 @@ pub fn news_text(
         if intro {
             let n = ps.len() + more.len();
             lines.push(format!(
-                "[amail] {n} new post{} on the channel of {where_} {} (every session on it reads it):",
+                "{} {n} new post{} on the channel of {where_} {} (every session on it reads it):",
+                guard::MARK,
                 if n > 1 { "s" } else { "" },
                 ch.str_or("name", "None")
             ));

@@ -1,5 +1,8 @@
 //! What Sturnus itself writes into a session: a task's brief, the bot's draft, the words the queue's check changed, a
-//! team's instruction to an agent, a handover note, the assistant's draft of a reply. An agent's own files keep all of
+//! team's instruction to an agent, a handover note, the assistant's draft of a reply, what a built-in plugin tells a
+//! session it starts (publish's filling of a compose page), the first words of a session another session asked for
+//! (`amail session start`: the deck's line, then the asking session's words), the words that have a session go on
+//! after its usage limit started anew. An agent's own files keep all of
 //! these as the person's words (they came in where the person types), and so does the record's copy (`said`, `who =
 //! 'user'`). So each place that sends words Sturnus composed writes a row here at the moment they go into the session
 //! (typed into its pane, or its first words when it is started): when, of which kind, to which session, and a digest
@@ -51,9 +54,16 @@ pub enum Kind {
     Draft,
     /// The assistant's draft, which the person changed before sending it, and which still holds what it drafted.
     DraftChanged,
+    /// What a built-in plugin tells a session it starts (publish: how to fill a platform's compose page).
+    Plugin,
+    /// The first words of a session another session asked the deck for (`amail session start`): the deck's line saying
+    /// which session asked and how to answer it, then that session's words.
+    Session,
+    /// The words that have a session go on after its usage limit started anew (`sessions::go_on`), typed by Sturnus.
+    GoOn,
 }
 
-pub const KINDS: [Kind; 9] = [
+pub const KINDS: [Kind; 12] = [
     Kind::Task,
     Kind::Bot,
     Kind::BotChanged,
@@ -63,6 +73,9 @@ pub const KINDS: [Kind; 9] = [
     Kind::HandoverChanged,
     Kind::Draft,
     Kind::DraftChanged,
+    Kind::Plugin,
+    Kind::Session,
+    Kind::GoOn,
 ];
 
 impl Kind {
@@ -78,6 +91,9 @@ impl Kind {
             Kind::HandoverChanged => "handover-changed",
             Kind::Draft => "draft",
             Kind::DraftChanged => "draft-changed",
+            Kind::Plugin => "plugin",
+            Kind::Session => "session",
+            Kind::GoOn => "go-on",
         }
     }
 
@@ -97,6 +113,9 @@ impl Kind {
             Kind::HandoverChanged => "Sturnus's handover note, changed by the person",
             Kind::Draft => "the assistant's draft, sent by the person",
             Kind::DraftChanged => "the assistant's draft, changed by the person",
+            Kind::Plugin => "Sturnus, a built-in plugin's instruction",
+            Kind::Session => "another session, through Sturnus (amail session start)",
+            Kind::GoOn => "Sturnus, going on after a usage limit reset",
         }
     }
 

@@ -53,6 +53,21 @@ What was done before (Sturnus's record of the agents' work, for the agents at wo
                               at once and is found by amail find (this project's). --replaces ID puts a better note
                               in the place of an older one; --wrong ID \"WHY\" says one was found wrong. 20 a day";
 
+/// Its line among the commands most sessions use, in the index `amail help` is.
+pub const COMMAND: &str = "  amail find WORDS...         what was done, decided and learned before (amail open ID: one item whole)";
+
+/// The topic `amail help record` gives (also `amail help find`, `open`, `learn`): the three commands, as `amail help
+/// all` has them.
+pub fn topic() -> sturnus_mail::help::Topic {
+    sturnus_mail::help::Topic {
+        name: "record",
+        about: "what earlier sessions did, decided and learned: find, open, learn".into(),
+        words: &["find", "open", "learn"],
+        text: HELP_MORE.trim_start_matches('\n').to_string(),
+        command: COMMAND,
+    }
+}
+
 /// `amail [--as NAME] find|open|learn ARGS` as a program: prints, and gives the code to end with.
 pub fn program(as_name: Option<&str>, what: &str, args: &[String]) -> i32 {
     use std::io::Write;

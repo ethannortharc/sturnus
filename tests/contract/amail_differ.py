@@ -55,7 +55,9 @@ def steps():
     cursor = lambda ev, **p: hook('cursor', ev, conversation_id=CURSOR_CONV, **p)
     return [
         # who I am, and the words of help
-        cmd('help'), cmd(), cmd('--as', 'lead', 'nonsense'), cmd('whoami'), cmd('--as', 'x', 'whoami'), cmd('whoami', env={'AMAIL_NAME': 'y'}),
+        # (`amail help` is an index since brief 50, which the Python has not: the Rust is asked for everything, `help all`,
+        # which is the help as both printed it before)
+        cmd('help', rust=['help', 'all']), cmd(rust=['help', 'all']), cmd('--as', 'lead', 'nonsense'), cmd('whoami'), cmd('--as', 'x', 'whoami'), cmd('whoami', env={'AMAIL_NAME': 'y'}),
         cmd('status'),
         # a Claude Code session's turn: start, prompt, a tool, a prompt of the person's, its end, the turn's end, the session's end
         claude('SessionStart', source='startup'),
@@ -348,7 +350,8 @@ def run(impls, root, standin):
             out.append(None)
             continue
         prog = impls[i % len(impls)]
-        argv = [fill(a, root, caught) for a in st['argv']]
+        # (a step the Rust is asked in its own words: the Rust is the one program run without an interpreter)
+        argv = [fill(a, root, caught) for a in (st['rust'] if 'rust' in st and len(prog) == 1 else st['argv'])]
         stdin = pay() if st.get('stdin') == 'PAY' else fill(st.get('stdin', ''), root, caught)
         if stdin == 'BIG':  # (more than a pipe holds with nobody reading)
             stdin = json.dumps({'version': '2.1.326', 'pad': 'x' * 70000})
@@ -456,6 +459,8 @@ def left(root):
         (d, ds, fs, root) for d, ds, fs in os.walk(os.path.join(root, 'home')) if not os.path.relpath(d, root).startswith('home/Library')]
     for d, ds, fs, top in walk:
         rel = os.path.relpath(d, top)
+        if top == mail and rel.split(os.sep)[0] == GUARD:
+            continue
         dirs.add(names.name(rel))
         for f in fs:
             p = os.path.join(d, f)
@@ -476,6 +481,8 @@ def left(root):
                         form.append(r)
                 elif text != json.dumps(v, ensure_ascii=ascii_):
                     form.append(r)
+                if r.startswith('board/') and isinstance(v, dict):
+                    v.pop(PERSON_AT, None)
                 files.append((r, 'JSON', json.dumps(names.value(v), sort_keys=True, ensure_ascii=False)))
             elif f.endswith('.log'):
                 with open(p) as o:
@@ -508,44 +515,58 @@ def left(root):
 # Added after the Python: `amail pack` (a project's package handed to sturnus) and `amail file` (a file made for the
 # person to read, kept with its matter). The Python has no such commands, so their lines of the help are this
 # program's alone: they are taken out of the help as printed (an entry is its line and the indented lines under it),
-# and the rest of the help is compared to the character as before. So is the one sentence a session is told at its
-# start of `amail file` (`ADDED_INTRO`): taken out of what a hook prints, the rest compared as before.
-# crates/mail/tests/pack.rs and crates/mail/tests/file.rs hold the commands and their lines of the help. `reference/`
-# is unchanged.
+# and the rest of the help is compared to the character as before. crates/mail/tests/pack.rs and
+# crates/mail/tests/file.rs hold the commands and their lines of the help. `reference/` is unchanged.
 ADDED = ('  amail pack ', '  amail file ')
 # The Rust `amail` keeps the mailbox the person's alone (`own_home`, crates/mail/src/lib.rs: the Python left it open
 # to be read by every user of the machine), and leaves an empty file in it that says every folder and file inside
 # was closed once. It is not compared; crates/mail/src/lib.rs holds its test.
 CLOSED = '.closed'
-ADDED_INTRO = (' A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH'
-               ' [--name NAME] and is kept with the matter.')
+# The guards against mail that runs on between sessions (crates/mail/src/guard.rs, docs/design/briefs/51-mail-guards.md;
+# the Python has none): the Rust keeps each sender's mails and posts of the last day in the mailbox (`guard/`), notes on
+# a session's board entry when the person last spoke to it (`person_at`, which the Python keeps as it keeps any field it
+# does not know), and has a line of help on them under `amail send` and one under `amail inbox` (`ADDED_LINES`). None
+# of them is compared: the folder and the field are left out, the lines taken out of the help as printed. No step here
+# comes near a guard's numbers, so what is sent and handed over is compared as before; crates/mail/tests/guard.rs
+# holds the guards.
+GUARD = 'guard'
+PERSON_AT = 'person_at'
+ADDED_LINES = (' ' * 30 + 'The same text again or a burst is not sent; two sessions mailing on are held for the person\n',
+               ' ' * 30 + 'held mail too, which otherwise waits until the person speaks to you or to its sender\n')
 HELP_HEAD = 'amail - mail and a status board'
 # The deck's built-in plugins (crates/deck/src/builtins.rs; the Python has none) bring commands of their own to the
 # `amail` of the one program: `amail app ...` of the apps plugin (crates/apps). While a plugin is on, the help ends
-# with a block of its commands (`ADDED_TAIL` begins it) and, with a deck running, a session is told of it at its
-# start (`ADDED_PLUGIN_INTRO`: the apps plugin's, as it stands in what a hook prints, plain or inside JSON). Both
-# are taken out here; crates/apps/tests/apps.rs holds the commands themselves.
+# with a block of its commands (`ADDED_TAIL` begins it); crates/apps/tests/apps.rs holds the commands themselves.
 ADDED_TAIL = "\nFrom sturnus's built-in plugins"
 # `amail workflow ...` (crates/deck/src/matters/flows_cli.rs, new in 0.45.2): the files a team follows, listed after the
 # mailbox's own commands and before the plugins'. The Python's help ends before it.
 ADDED_TEAMS = '\nTeams (a goal done by several sessions at once'
-ADDED_PLUGIN_INTRO = re.compile(r' Programs this machine keeps running \(.*?`amail app tell --level ok\|warn\|alert '
-                                r'\\?"text\\?"`\. An app may offer tools to agents: .*? and `amail app guide` says how '
-                                r'to give an app tools\.', re.S)
-# The record's clause (crates/deck/src/know/start.rs, added after 0.46.0; the Python has no record to look in): with a
-# deck running, a session is told at its start that `amail find`, `amail open` and `amail learn` are there and, when
-# its project has learned notes or known issues, how many. Taken out as the apps plugin's sentence is, plain or inside
-# JSON; crates/deck/tests/know.rs holds it.
-ADDED_KNOW_INTRO = re.compile(r' What earlier sessions did, decided and learned is kept by sturnus: .*? is left with '
-                              r'amail learn \\?"TEXT\\?"\.(?: This project has [0-9a-z ]+: amail find --here\.)?', re.S)
+# What a session is told at its start (brief 50, after 0.49.0): the Rust's paragraph is short and says the rest is
+# `amail help TOPIC`'s, where the Python's said each command; the two are each put in the same words here, the
+# session's name kept (crates/mail/tests/help.rs holds the Rust's to the letter). After the tasks' sentence, which both
+# say alike, the Rust says one sentence of triggers (`ADDED_TRIGGERS`: the mailbox's own clauses, and with the one
+# program the teams' and the plugins'), taken out; and, with the one program and a deck running, the record's clause
+# before it (`ADDED_KNOW_INTRO`; crates/deck/tests/know.rs holds it). Plain or inside JSON.
+PY_INTRO = re.compile(r'\[amail\] You are (\\?"[^"\\]*\\?") on amail, the mailbox shared by .*? in a card they use '
+                      r'there\.', re.S)
+RUST_INTRO = re.compile(r'\[amail\] You are (\\?"[^"\\]*\\?") on amail, the mailbox of the .*? is said in full by '
+                        r'amail help TOPIC, when you need it\.', re.S)
+SAME_INTRO = r'[amail] You are \1 on amail: the start (put in the same words).'
+ADDED_TRIGGERS = re.compile(r' Also here \(amail help NAME\): .*?\)\.', re.S)
+ADDED_KNOW_INTRO = re.compile(r' What earlier sessions did, decided and learned is kept: amail find WORDS .*? leaves a '
+                              r'note for the next session\.(?: This project has [0-9a-z ]+: amail find --here\.)?', re.S)
 
 
 def without_added(text):
-    """The help without the entries of commands the Python does not have; what a hook prints without the sentences
-    of them a session is told at its start."""
-    text = ADDED_KNOW_INTRO.sub('', ADDED_PLUGIN_INTRO.sub('', text.replace(ADDED_INTRO, '')))
+    """The help without the entries of commands the Python does not have; what a hook prints with the start's
+    paragraph put in the same words and without the sentences the Python does not say."""
+    text = PY_INTRO.sub(SAME_INTRO, text)
+    text = RUST_INTRO.sub(SAME_INTRO, text)
+    text = ADDED_TRIGGERS.sub('', ADDED_KNOW_INTRO.sub('', text))
     if not text.startswith(HELP_HEAD):
         return text
+    for line in ADDED_LINES:
+        text = text.replace(line, '')
     for tail in (ADDED_TEAMS, ADDED_TAIL):
         if tail in text:
             text = text[:text.index(tail)]

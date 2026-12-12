@@ -21,6 +21,7 @@ mod model;
 mod pics;
 mod py;
 mod read;
+mod stop;
 
 pub use codex::{
     CODEX_NOT_TUI, CODEX_VALUED, CodexSub, codex_asked, codex_family, codex_fileless,
@@ -43,6 +44,7 @@ pub use model::{conv_meta, conv_model};
 pub use pics::{Keep, Spot, pic_kind, pic_seen, pics_out, said_of};
 pub use py::{Obj, dumps, float_repr, loads, loads_bytes, py_repr, py_str, truthy, with_home};
 pub use read::{FURTHEST, LONGEST, PIC_MOST, PIC_TYPES, last_said, lines_of, tail_lines};
+pub use stop::{ERROR_TAIL, codex_error};
 
 /// The caches emptied (the Python's tests empty its module's dicts so).
 pub fn forget() {

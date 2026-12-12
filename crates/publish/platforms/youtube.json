@@ -1,0 +1,25 @@
+{
+  "format": "sturnus.platform/1",
+  "id": "youtube",
+  "name": "YouTube",
+  "name_zh": "YouTube",
+  "lang": "en",
+  "compose": "https://studio.youtube.com",
+  "takes": {
+    "title": {"most": 100, "needed": true},
+    "text": {"most": 5000, "format": "plain", "about": "The description. Its first few lines show under the video before 'more'.", "about_zh": "视频简介。前几行在「更多」之前就显示。"},
+    "summary": null,
+    "link": {"needed": false, "about": "Put the link near the top of the description.", "about_zh": "把链接放在简介靠前的位置。"},
+    "where": null,
+    "tags": {"each": 100, "total": 500, "about": "500 characters in all, the spaces between tags counted; a tag over 100 characters is dropped.", "about_zh": "加起来最多 500 个字符，标签之间的空格也算；超过 100 个字符的标签会被丢掉。"},
+    "images": {"least": 0, "most": 1, "about": "A picture here is the thumbnail: JPG or PNG, 16:9, at least 640 px wide.", "about_zh": "这里的图片当作封面（缩略图）：JPG 或 PNG，16:9，宽至少 640 像素。"},
+    "video": {"needed": true}
+  },
+  "voice": "The title says what the viewer will see or learn, in plain words, under 70 characters if possible so it is not cut. The description's first two lines carry what it is and the link; then what the video shows, with times of its parts if it is long, and where to find more. No clickbait, no all-capitals, no strings of emoji. Tags: the project's name, what it is, and the words someone would search for.",
+  "fill": "Open https://studio.youtube.com in the person's browser. If it asks to sign in, the person is signed out: stop and say so. Press 'Create', then 'Upload videos', and choose the video file given. Put the title and the description (the version's text) in their fields. If a picture is given, set it as the thumbnail. Under 'Show more', put the tags in 'Tags'. Answer 'No, it's not made for kids' only if the person has said so before; otherwise stop at that question and ask. Go through the pages with 'Next' up to 'Visibility', and leave the visibility as 'Private'. Do not press 'Publish' or 'Save' on the visibility page, and do not set it to 'Public'.",
+  "secrets": [
+    {"name": "youtube_api_key", "for": "reading the public numbers of a video (views, likes, comments)", "for_zh": "读回视频公开的数字（播放、点赞、评论）", "how": "A key of the YouTube Data API v3: in the Google Cloud console, make a project, enable 'YouTube Data API v3', then Credentials → Create credentials → API key. Restrict the key to that API.", "how_zh": "YouTube Data API v3 的密钥：在 Google Cloud 控制台建一个项目，启用「YouTube Data API v3」，然后「凭据 → 创建凭据 → API 密钥」，并把这把密钥限定只能用于这个 API。"}
+  ],
+  "track": {"kind": "youtube"},
+  "post_url": "^https://(?:(?:www\\.|m\\.)?youtube\\.com/(?:watch\\?(?:[^#]*&)?v=|shorts/|live/)|youtu\\.be/)([A-Za-z0-9_-]{11})(?:[&?#/]|$)"
+}

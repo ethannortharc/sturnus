@@ -15,15 +15,16 @@ use sturnus_store::{Book, No};
 use sturnus_terms::Terms;
 use sturnus_transcripts::{PIC_TYPES, transcript_items};
 
-use super::git::{Merged, changes, worktree_done};
+use super::git::{Merged, changes, repo_of, worktree_done};
 use super::launch::not_ended;
+use super::setup;
 use super::view::{kept_words, obj};
 use super::{Keep, With, sigterm};
 use crate::api::{self, Done, Kept, Obj};
 use crate::config::Config;
 use crate::part;
 use crate::sessions::{at, has, over, text_at};
-use crate::util::{record_trouble, transcript_of};
+use crate::util::{record_trouble, tilde, transcript_of};
 use crate::web::{Answer, Asked, Reply, Web};
 
 /// The actions this part answers.
@@ -89,12 +90,17 @@ impl Keep {
                     }));
                 }
                 "stop" => {
-                    let stopped = match &s {
+                    // (one whose setup command still runs has no agent yet: that command is what runs, ended with
+                    // what it started, and no agent starts after it. An agent that runs is stopped as any other,
+                    // whatever was found of a setup: none runs beside it)
+                    let setup = self.stop_setup(&kid, "stopped")?;
+                    let agent = match &s {
                         Some(s) => self.stop(s, Some(&kid), "stopped")?,
                         None => false,
                     };
+                    let stopped = setup == Some(true) || agent;
                     if !stopped {
-                        let why = if s.is_some() && paths::dry() {
+                        let why = if (setup.is_some() || s.is_some()) && paths::dry() {
                             not_ended()
                         } else {
                             tx(
@@ -106,14 +112,20 @@ impl Keep {
                     }
                 }
                 "archive" => {
-                    if let Some(s) = s.as_ref().filter(|_| on) {
-                        self.stop(s, Some(&kid), "stopped")?;
+                    if on {
+                        self.stop_setup(&kid, "stopped")?;
+                        if let Some(s) = s.as_ref() {
+                            self.stop(s, Some(&kid), "stopped")?;
+                        }
                     }
                     self.book.set(&kid, &json!({"archived": on}))?;
                 }
                 "delete" => Book::drop(&self.book, &kid)?,
                 // (its own worktree merged into the main branch and taken away)
-                "merge" => return self.merge(&kid, s.is_some(), has(b, "drop")).map(Some),
+                "merge" => {
+                    let running = s.is_some() || !self.preparing(&kid).is_empty();
+                    return self.merge(&kid, running, has(b, "drop")).map(Some);
+                }
                 _ => {
                     let what = py::py_str(at(b, "do"));
                     return Ok(Some((
@@ -300,6 +312,68 @@ impl Keep {
             // (the sessions a restart ended: all of them on again, or the offer put away)
             "recover" => self.recover(b),
             // (how many days a session may rest before its terminal is closed; 0: never)
+            // (the setup command kept for the repository a folder is in, for the form that starts a session to show
+            // when a worktree is asked for: {repo, show, setup})
+            "terminal" if b.contains_key("setup_of") => {
+                let folder = py::realpath(&py::expanduser(&word(b, "setup_of")));
+                match repo_of(&folder) {
+                    Some((root, _, _)) => data(
+                        true,
+                        json!({"repo": root, "show": tilde(&root), "setup": setup::setup_for(&self.cfg.all(), &root)}),
+                    ),
+                    None => msg(
+                        false,
+                        tx(
+                            "这个目录不在 git 仓库里",
+                            "This folder is in no git repository",
+                        ),
+                    ),
+                }
+            }
+            // (the setup command for a repository's new worktrees set, or taken away with '')
+            "terminal" if b.contains_key("setup_for") => {
+                let cmd = match setup::checked(&py::text(at(b, "setup"))) {
+                    Ok(cmd) => cmd,
+                    Err(why) => return msg(false, why),
+                };
+                let named = word(b, "setup_for");
+                let root = match repo_of(&py::realpath(&py::expanduser(&named))) {
+                    Some((root, _, _)) => root,
+                    // (one kept for a checkout that is gone is still taken away by the name it was kept under)
+                    None if cmd.is_empty()
+                        && !setup::setup_for(&self.cfg.all(), &named).is_empty() =>
+                    {
+                        named
+                    }
+                    None => {
+                        return msg(
+                            false,
+                            tx(
+                                "这个目录不在 git 仓库里",
+                                "This folder is in no git repository",
+                            ),
+                        );
+                    }
+                };
+                setup::remember(&self.cfg, &root, &cmd)?;
+                let show = tilde(&root);
+                msg(
+                    true,
+                    if cmd.is_empty() {
+                        tx(
+                            &format!("{show} 的新 worktree 不再先跑准备命令"),
+                            &format!("New worktrees of {show} no longer run a setup command first"),
+                        )
+                        .to_string()
+                    } else {
+                        tx(
+                            &format!("{show} 的新 worktree 里，agent 开始前会先跑：{cmd}"),
+                            &format!("In new worktrees of {show}, this runs before the agent starts: {cmd}"),
+                        )
+                        .to_string()
+                    },
+                )
+            }
             "terminal" if b.contains_key("rest_days") => {
                 let days = py::float(at(b, "rest_days")).unwrap_or(-1.0);
                 if !(0.0..=365.0).contains(&days) {

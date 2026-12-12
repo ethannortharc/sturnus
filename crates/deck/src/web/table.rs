@@ -36,6 +36,8 @@ pub type Action = Arc<dyn Fn(&Asked) -> anyhow::Result<(bool, Reply)> + Send + S
 pub type AgentJob = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 /// Told of what happens, as the page's line of events shows it (`Deck.note`).
 pub type Note = Arc<dyn Fn(&str, bool) + Send + Sync>;
+/// Told that something of the deck was used: (its kind, its name). Names only, never what was sent (`Web::count`).
+pub type Counter = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 /// What of the tables is a built-in plugin's: its id, its routes (the method, the path) and its actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +71,8 @@ pub struct Web {
     note: RwLock<Note>,
     /// The routes and actions on the tables that are a built-in plugin's (`beside`).
     besides: RwLock<Vec<Beside>>,
+    /// Whoever counts what is used (`counter`), each by the id that takes it off.
+    counters: RwLock<Vec<(u64, Counter)>>,
     next: AtomicU64,
 }
 
@@ -87,6 +91,7 @@ impl Web {
             agent_job: RwLock::new(Arc::new(|_| false)),
             note: RwLock::new(Arc::new(|_, _| {})),
             besides: RwLock::default(),
+            counters: RwLock::default(),
             next: AtomicU64::new(1),
         }
     }
@@ -190,6 +195,45 @@ impl Web {
             .clone()
     }
 
+    /// A counter of what is used: told (kind, name) of what `count` is told, from now on. The tables tell it of each
+    /// action on them that the page makes (`action`, and `action/do` with the body's `do` when that is a word of a
+    /// name's shape, else `action/other`) and each posted route (by the word after `/api/` of the route as it was put
+    /// on the tables), by name alone: nothing else of a body. Most actions never read `do`, so the word is the
+    /// caller's: a counter keeps `action/do` only when the pair is on a fixed table of its own (the usage plugin's:
+    /// every `do` the page sends to each action, and what each built-in plugin declares its action takes). What comes
+    /// back takes it off (`remove`).
+    pub fn counter(&self, c: Counter) -> u64 {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.counters
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id, c));
+        id
+    }
+
+    /// KIND NAME was used: whoever counts is told (nothing, when nobody does). NAME is a name of the deck's own
+    /// things, never anything a person or an agent wrote.
+    pub fn count(&self, kind: &str, name: &str) {
+        let counters: Vec<Counter> = self
+            .counters
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, c)| c.clone())
+            .collect();
+        for c in counters {
+            c(kind, name);
+        }
+    }
+
+    fn counting(&self) -> bool {
+        !self
+            .counters
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+    }
+
     /// Take a route or an action off the tables.
     pub fn remove(&self, id: u64) {
         self.routes
@@ -200,6 +244,10 @@ impl Web {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .retain(|_, (i, _)| *i != id);
+        self.counters
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(i, _)| *i != id);
     }
 
     pub fn set_agent_job(&self, f: AgentJob) {
@@ -216,6 +264,11 @@ impl Web {
     }
 
     fn find(&self, method: &str, path: &str) -> Option<Route> {
+        self.find_put(method, path).map(|(route, _)| route)
+    }
+
+    /// The route for PATH, with the path or prefix it was put on the tables with.
+    fn find_put(&self, method: &str, path: &str) -> Option<(Route, String)> {
         let bare = path.split('?').next().unwrap_or("");
         let fits = |e: &&Entry| {
             e.method == method
@@ -230,7 +283,7 @@ impl Web {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .find(fits)
-            .map(|e| e.route.clone())
+            .map(|e| (e.route.clone(), e.prefix.clone()))
     }
 
     /// One request answered: let in or turned away, then handed to its route or action. The request's language (the
@@ -302,7 +355,10 @@ impl Web {
             came: &came,
             body: &body,
         };
-        if let Some(route) = self.find("POST", bare) {
+        if let Some((route, put)) = self.find_put("POST", bare) {
+            if self.counting() {
+                self.count("action", &posted_name(&put));
+            }
             return route(&asked);
         }
         if !bare.starts_with("/api/") || bare.matches('/').count() != 2 {
@@ -322,9 +378,15 @@ impl Web {
             let Some(sid) = sid else {
                 return Answer::json(req, &json!({"ok": false, "msg": msg}), 401);
             };
+            // (`via` is how the request came, and a name the gate compares: only its wording here is English)
+            let via_en = if came.via == "本机" {
+                "this machine".to_string()
+            } else {
+                came.via.replace('（', " (").replace('）', ")")
+            };
             let (zh, en) = (
                 format!("新登录：{}", came.via),
-                format!("New sign-in: {}", came.via),
+                format!("New sign-in: {via_en}"),
             );
             self.note(sturnus_base::tx(&zh, &en), true);
             let cookie = format!(
@@ -354,6 +416,11 @@ impl Web {
             // (`except Exception as e: ok, msg = False, repr(e)`, 8528)
             Err(e) => (false, Reply::Msg(crate::util::repr_of(&e))),
         };
+        // (an action on the tables, by its name and the word its body says to do: whoever counts keeps the word only
+        // when it is on a table of its own)
+        if self.counting() {
+            self.count("action", &action_name(what, &body));
+        }
         match reply {
             // (an answer with data, not a line to show)
             Reply::Data(data) => {
@@ -372,6 +439,39 @@ impl Web {
     /// The sign-in a request carries, for a route that needs to know which browser asks.
     pub fn signed(&self, req: &Req) -> Option<String> {
         signed(req, &self.access)
+    }
+}
+
+/// Whether S may be a counted name's word: lower-case letters, digits and `_`, 1 to 40 of them.
+pub fn a_counted_word(s: &str) -> bool {
+    (1..=40).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+/// An action as it is told to a counter: its name, and `/` and the body's `do` when it has one (`other` for a `do`
+/// that is no such word). Nothing else of the body. The word is the caller's (an action that never reads `do` answers
+/// whatever it says): a counter keeps it only when the pair is on a fixed table of its own (`Web::counter`).
+fn action_name(what: &str, body: &Value) -> String {
+    let what = if a_counted_word(what) { what } else { "other" };
+    match body.get("do") {
+        None | Some(Value::Null) => what.to_string(),
+        Some(Value::String(d)) if a_counted_word(d) => format!("{what}/{d}"),
+        Some(_) => format!("{what}/other"),
+    }
+}
+
+/// A posted route as it is counted: the word after `/api/` of the path or prefix it was put on the tables with (`other`
+/// for anything else).
+fn posted_name(bare: &str) -> String {
+    let word = bare
+        .strip_prefix("/api/")
+        .map(|r| r.split('/').next().unwrap_or(""))
+        .unwrap_or("");
+    if a_counted_word(word) {
+        word.to_string()
+    } else {
+        "other".into()
     }
 }
 
@@ -444,6 +544,122 @@ mod tests {
             ),
             (401, json!(true))
         );
+    }
+
+    #[test]
+    fn whoever_counts_is_told_each_action_by_its_name_and_nothing_of_its_body() {
+        let (_d, web) = web();
+        let sid = web.access.login(&web.access.token(), "browser").0.unwrap();
+        let cookie = format!("deck={sid}");
+        let post = |path: &str, body: &str, deck: bool| {
+            let mut h = vec![ME, ("Cookie", cookie.as_str())];
+            if deck {
+                h.push(("X-Deck", "1"));
+            }
+            let mut req = Req::new("POST", path, "127.0.0.1", &h);
+            req.body = body.as_bytes().to_vec();
+            web.handle(&req)
+        };
+        web.action("say", Arc::new(|_| Ok((true, Reply::Msg("said".into())))));
+        web.route_exact(
+            10,
+            "POST",
+            "/api/stt",
+            Arc::new(|a| Answer::json(a.req, &json!({"ok": true}), 200)),
+        );
+        // (nobody counts: nothing is told, and nothing breaks)
+        assert_eq!(post("/api/say", "{}", true).status, 200);
+        let told: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+        let t = told.clone();
+        let id = web.counter(Arc::new(move |kind, name| {
+            t.lock().unwrap().push((kind.into(), name.into()))
+        }));
+        post(
+            "/api/say",
+            r#"{"do": "add", "text": "<b>secret words</b>"}"#,
+            true,
+        );
+        post("/api/say", r#"{"text": "no do"}"#, true);
+        post("/api/say", r#"{"do": "<img src=x>/../etc"}"#, true);
+        post("/api/say", r#"{"do": 7}"#, true);
+        post("/api/say", r#"{"do": "x"}"#, false); // (refused at the gate: not counted)
+        post("/api/nothing", r#"{"do": "add"}"#, true); // (no such action: not counted)
+        post("/api/stt?lang=<x>", "", true);
+        let got = told.lock().unwrap().clone();
+        assert_eq!(
+            got,
+            [
+                ("action", "say/add"),
+                ("action", "say"),
+                ("action", "say/other"),
+                ("action", "say/other"),
+                ("action", "stt"),
+            ]
+            .map(|(k, n)| (k.to_string(), n.to_string()))
+        );
+        assert!(!format!("{got:?}").contains("secret"));
+        web.remove(id);
+        post("/api/say", r#"{"do": "add"}"#, true);
+        assert_eq!(told.lock().unwrap().len(), 5);
+        assert!(
+            a_counted_word("say_to") && !a_counted_word("") && !a_counted_word(&"a".repeat(41))
+        );
+        assert!(!a_counted_word("Say") && !a_counted_word("a-b") && !a_counted_word("a/b"));
+    }
+
+    /// An action is told to a counter after it answered, with the `do` its body says whatever the answer: the tables
+    /// cannot tell a word the action did from one it never read (most never read `do`), so the counter keeps the pair
+    /// only when it is on a table of its own (the usage plugin's `names::ACTIONS`).
+    #[test]
+    fn an_action_is_told_after_it_answered_with_the_do_its_body_says() {
+        let (_d, web) = web();
+        let sid = web.access.login(&web.access.token(), "browser").0.unwrap();
+        let cookie = format!("deck={sid}");
+        let post = |path: &str, body: &str| {
+            let mut req = Req::new(
+                "POST",
+                path,
+                "127.0.0.1",
+                &[ME, ("Cookie", cookie.as_str()), ("X-Deck", "1")],
+            );
+            req.body = body.as_bytes().to_vec();
+            web.handle(&req)
+        };
+        let told: Arc<Mutex<Vec<String>>> = Arc::default();
+        let t = told.clone();
+        web.counter(Arc::new(move |_, name| t.lock().unwrap().push(name.into())));
+        // (the action looks at the counts as it answers: nothing is told before it has answered)
+        let seen: Arc<Mutex<Vec<usize>>> = Arc::default();
+        let (t, s) = (told.clone(), seen.clone());
+        web.action(
+            "matter",
+            Arc::new(move |a| {
+                s.lock().unwrap().push(t.lock().unwrap().len());
+                match a.body.get("do").and_then(Value::as_str) {
+                    Some("tell") => Ok((true, Reply::Msg("told".into()))),
+                    Some("boom") => anyhow::bail!("it broke"),
+                    _ => Ok((false, Reply::Msg("unknown".into()))),
+                }
+            }),
+        );
+        for body in [
+            r#"{"do": "tell", "text": "words"}"#,
+            r#"{"do": "acme_merger_with_bigco_q3"}"#,
+            r#"{"do": "boom"}"#,
+            r#"{"text": "no do"}"#,
+        ] {
+            assert_eq!(post("/api/matter", body).status, 200);
+        }
+        assert_eq!(
+            *told.lock().unwrap(),
+            [
+                "matter/tell",
+                "matter/acme_merger_with_bigco_q3",
+                "matter/boom",
+                "matter"
+            ]
+        );
+        assert_eq!(*seen.lock().unwrap(), [0, 1, 2, 3]);
     }
 
     #[test]
@@ -593,6 +809,28 @@ mod tests {
             web.handle(&Req::new("PUT", "/api/say", "127.0.0.1", &[ME]))
                 .status,
             501
+        );
+    }
+
+    #[test]
+    fn a_sign_in_from_an_english_page_is_noted_in_english() {
+        let (_d, web) = web();
+        let noted: Arc<Mutex<Vec<(String, bool)>>> = Arc::default();
+        let n = noted.clone();
+        web.set_note(Arc::new(move |text, ok| {
+            n.lock().unwrap().push((text.to_string(), ok))
+        }));
+        let mut req = Req::new(
+            "POST",
+            "/api/login",
+            "127.0.0.1",
+            &[ME, ("X-Deck", "1"), ("X-Lang", "en")],
+        );
+        req.body = format!(r#"{{"token": "{}"}}"#, web.access.token()).into_bytes();
+        assert_eq!(web.handle(&req).status, 200);
+        assert_eq!(
+            *noted.lock().unwrap(),
+            [("New sign-in: this machine".to_string(), true)]
         );
     }
 

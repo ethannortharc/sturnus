@@ -134,9 +134,22 @@ fn pane() -> Value {
 struct Table {
     procs: Mutex<HashMap<i64, (String, i64, f64)>>,
     envs: Mutex<HashMap<i64, HashMap<String, String>>>,
+    lines: Mutex<HashMap<i64, Vec<String>>>,
 }
 
 impl Table {
+    /// A process of the table: its command name, the process above it, its command line.
+    fn put(&self, pid: i64, comm: &str, ppid: i64, line: &[&str]) {
+        self.procs
+            .lock()
+            .unwrap()
+            .insert(pid, (comm.into(), ppid, 10.0));
+        self.lines
+            .lock()
+            .unwrap()
+            .insert(pid, line.iter().map(|x| x.to_string()).collect());
+    }
+
     fn env(&self, pid: i64, pairs: &[(&str, &str)]) {
         self.envs.lock().unwrap().insert(
             pid,
@@ -155,8 +168,8 @@ impl Procs for Table {
     fn proc(&self, pid: i64) -> Option<(String, i64, f64)> {
         self.procs.lock().unwrap().get(&pid).cloned()
     }
-    fn proc_args(&self, _pid: i64) -> Option<Vec<String>> {
-        None
+    fn proc_args(&self, pid: i64) -> Option<Vec<String>> {
+        self.lines.lock().unwrap().get(&pid).cloned()
     }
     fn proc_env(&self, pid: i64) -> HashMap<String, String> {
         self.envs
@@ -178,8 +191,14 @@ impl Procs for Table {
     fn proc_nofile(&self, _pid: i64) -> Option<i64> {
         None
     }
-    fn ancestors(&self, _pid: Option<i64>) -> Vec<(i64, String)> {
-        Vec::new()
+    fn ancestors(&self, pid: Option<i64>) -> Vec<(i64, String)> {
+        let (procs, mut pid, mut out) = (self.procs.lock().unwrap(), pid.unwrap_or(0), Vec::new());
+        while pid > 1 && out.len() < 30 {
+            let Some(p) = procs.get(&pid) else { break };
+            out.push((pid, p.0.clone()));
+            pid = p.1;
+        }
+        out
     }
     fn mac(&self) -> bool {
         cfg!(target_os = "macos")
@@ -649,6 +668,147 @@ fn test_a_window_this_page_started_is_its_session_by_its_own_process() {
     );
     assert!(rows[1]["kept"] != json!(kid) && rows[1]["kept"] != json!(other));
     assert_eq!(m.book.get(&other).unwrap().unwrap()["terms"], json!([]));
+}
+
+/// New after 0.49.0. The marks the deck gives the terminal it opens for a session are inherited by whatever the
+/// agent there starts. A process that runs under another agent names none: seen as a window (of Codex's here), it is
+/// not what the deck started, and is not taken for its starter's session. (Until 0.49.0 it was, where the session had
+/// been started again to go on with its conversation, and gave the session its own kind.)
+#[test]
+fn what_an_agent_starts_names_none_of_the_marks_its_starter_was_given() {
+    let w = world();
+    let d = w.folder("t-nested");
+    let m = made_at(
+        Path::new(&format!("{d}/sessions.db")),
+        Arc::new(sturnus_deck::projects::lasting),
+        "",
+    );
+    let kid = m.book.add("Mine", &d, "claude", None, "", None).unwrap();
+    m.book.start("m1", &kid, None).unwrap();
+    let marks = [("STURNUS_SESSION", kid.as_str()), ("STURNUS_NEW", "m1")];
+    // (the session's own process, and a window its shell opened: both carry the marks)
+    m.table.put(500, "claude", 1, &["claude", "--resume", "c1"]);
+    m.table.put(600, "bash", 500, &["bash", "-c", "codex"]);
+    m.table.put(4242, "codex", 600, &["codex"]);
+    m.table.env(500, &marks);
+    m.table.env(4242, &marks);
+    let now = sturnus_base::now();
+    let loc = sturnus_terms::Loc::zellij("work", "3");
+    let window = |pid: i64| {
+        sturnus_deck::sessions::window("codex", pid, Some(&loc), now - 60.0, Some(&d), None, None)
+    };
+    let mut rows = vec![window(4242)];
+    let born: Born = HashMap::from([(4242, now - 60.0), (4243, now - 60.0)]);
+    m.sp.bind(&mut rows, &born, now).unwrap();
+    assert_eq!(
+        (&rows[0]["want"], &rows[0]["mark"], &rows[0]["kept"]),
+        (&Value::Null, &Value::Null, &Value::Null),
+        "{:?}",
+        rows[0]
+    );
+    let k = m.book.get(&kid).unwrap().unwrap();
+    assert_eq!((&k["kind"], &k["terms"]), (&json!("claude"), &json!([])));
+    // (a window that is under no agent is what was started: its session's, by its mark. A script of the agent's own
+    // name that only runs it is no other agent)
+    m.table
+        .put(700, "codex", 1, &["node", "/made-up/bin/codex"]);
+    m.table.put(4243, "codex", 700, &["codex"]);
+    m.table.env(4243, &marks);
+    let mut rows = vec![window(4243)];
+    m.sp.bind(&mut rows, &born, now + 5.0).unwrap();
+    assert_eq!(rows[0]["kept"], json!(kid), "{:?}", rows[0]);
+}
+
+/// New after 0.49.0: a conversation the record filed under another session goes to the session its process was
+/// started for. Until 0.49.0 two live Claude Code sessions of one name (`<folder>-xx`: Claude Code's own, 256 for
+/// every folder of that name) were one row, and a new session's first event was read as the next conversation of an
+/// older session of that name; the session the person had started stayed empty. The row of the new session's own
+/// process carries what the deck gave its terminal: by that it takes its conversation back.
+#[test]
+fn a_conversation_filed_under_a_session_of_the_same_name_goes_back_to_the_one_the_person_started() {
+    let w = world();
+    let d = w.folder("t-twins");
+    let m = made_at(
+        Path::new(&format!("{d}/sessions.db")),
+        Arc::new(sturnus_deck::projects::lasting),
+        "",
+    );
+    let now = sturnus_base::now();
+    let seen = |conv: &str, name: &str, pid: i64, pane: &str| {
+        obj(
+            json!({"id": format!("claude:{conv}"), "kind": "claude", "session": conv, "name": name, "state": "idle",
+            "at": now - 50.0, "since": now - 60.0, "born": now - 4000.0, "home": d, "cwd": d, "pid": pid,
+            "loc": {"mux": "zellij", "session": "work", "pane": pane}, "transcript": "", "title": "", "summary": ""}),
+        )
+    };
+    m.table.put(7011, "claude", 1, &["claude"]);
+    m.table.put(7022, "claude", 1, &["claude"]);
+    let born: Born = HashMap::from([(7011, now - 4000.0), (7022, now - 62.0)]);
+    // The older session, long at work.
+    let mut rows = vec![seen("C-old", "project-3c", 7011, "1")];
+    m.sp.bind(&mut rows, &born, now - 3000.0).unwrap();
+    let j = py::py_str(&rows[0]["kept"]);
+    // The person starts a session; its terminal carries the deck's marks. What 0.49.0 made of its first event: the
+    // older session's row, with the new conversation.
+    let k = m.book.add("Learn", &d, "claude", None, "", None).unwrap();
+    m.book.start("0a1b2c3d4e5f", &k, Some(now - 63.0)).unwrap();
+    m.table.env(
+        7022,
+        &[
+            ("STURNUS_SESSION", k.as_str()),
+            ("STURNUS_NEW", "0a1b2c3d4e5f"),
+        ],
+    );
+    let mut rows = vec![seen("C-new", "project-3c", 7011, "1")];
+    m.sp.bind(&mut rows, &born, now - 58.0).unwrap();
+    assert_eq!(rows[0]["kept"], json!(j), "{:?}", rows[0]);
+    let convs = |kid: &str| -> Vec<(String, bool)> {
+        m.book.get(kid).unwrap().unwrap()["segs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| (py::py_str(&s["conv"]), s["ended"].is_null()))
+            .collect()
+    };
+    assert_eq!(
+        convs(&j),
+        [("C-old".to_string(), false), ("C-new".to_string(), true)]
+    );
+
+    // Each as a row of its own, with its own process: the conversation is the started session's, the older
+    // session's own stands open again, and each has the terminal its process is in.
+    let mut rows = vec![
+        seen("C-old", "project-3c", 7011, "1"),
+        seen("C-new", "project-3c-1a2b", 7022, "3"),
+    ];
+    m.sp.bind(&mut rows, &born, now).unwrap();
+    assert_eq!(
+        (&rows[0]["kept"], &rows[1]["kept"]),
+        (&json!(j), &json!(k)),
+        "{rows:?}"
+    );
+    assert_eq!(convs(&k), [("C-new".to_string(), true)]);
+    assert_eq!(convs(&j), [("C-old".to_string(), true)]);
+    let pane = |kid: &str| -> Vec<(String, i64)> {
+        m.book.get(kid).unwrap().unwrap()["terms"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["ended"].is_null())
+            .map(|t| (py::py_str(&t["pane"]), t["pid"].as_i64().unwrap_or(0)))
+            .collect()
+    };
+    assert_eq!(pane(&k), [("3".to_string(), 7022)]);
+    assert_eq!(pane(&j), [("1".to_string(), 7011)]);
+    // (and it stays so, in the other order of the rows too)
+    rows.reverse();
+    m.sp.bind(&mut rows, &born, now + 5.0).unwrap();
+    assert_eq!(
+        (&rows[0]["kept"], &rows[1]["kept"]),
+        (&json!(k), &json!(j)),
+        "{rows:?}"
+    );
+    assert_eq!(convs(&k), [("C-new".to_string(), true)]);
 }
 
 /// class OwnSessions

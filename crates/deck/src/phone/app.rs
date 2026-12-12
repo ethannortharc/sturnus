@@ -621,7 +621,7 @@ impl PhoneSide {
                 .as_str()
                 .and_then(|w| spaces.get(w))
                 .map_or("".into(), |n| py::or(n, ""));
-            rows.push(obj(json!({
+            let mut row = obj(json!({
                 "id": at(s, "id"),
                 "name": at(s, "name"),
                 "kind": at(s, "kind"),
@@ -647,7 +647,17 @@ impl PhoneSide {
                 "group": or_text(loc, "session"),
                 "parent": or_text(s, "parent_id"),
                 "kept": if has(s, "parent_id") { "".into() } else { or_text(s, "kept") },
-            })));
+            }));
+            // (why its turn ended on an error, and whether it goes on: one line in the asker's language, only where
+            // there is one: `sessions::go_on`)
+            if let Some(line) = at(s, "stop").get("line") {
+                let words = tx(
+                    py::get(line, "zh").as_str().unwrap_or(""),
+                    py::get(line, "en").as_str().unwrap_or(""),
+                );
+                row.insert("stop".into(), json!(words));
+            }
+            rows.push(row);
         }
         // (within a standing, by when it began: rows keep their places)
         rows.sort_by(|a, b| {

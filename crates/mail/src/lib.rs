@@ -15,15 +15,19 @@ pub mod board;
 pub mod channels;
 pub mod cli;
 pub mod git;
+pub mod guard;
+pub mod help;
 pub mod hooks;
 pub mod install;
 pub mod locks;
 pub mod mailbox;
 pub mod selftest;
 pub mod statusline;
+pub mod stops;
 pub mod tasks;
 pub mod waking;
 pub mod who;
+pub mod zone;
 
 /// What the Python does without saying (`sturnus_base::py`), and JSON as Python's `json.dumps` writes it: the files
 /// amail leaves are read by the Python program too, and its hooks' answers are read by the agents, so both are

@@ -61,19 +61,26 @@ pub type Now = Arc<dyn Fn(&Obj) -> anyhow::Result<(Option<Obj>, Obj)> + Send + S
 /// "What Claude Code's registry and amail's board say of a session this moment, not at the last collect." (7365)
 pub fn phone_now(s: &Obj) -> anyhow::Result<(Option<Obj>, Obj)> {
     let name = at(s, "name");
-    let reg = if text_at(s, "kind") == "claude" {
+    let lines = if text_at(s, "kind") == "claude" {
         sturnus_mail::claude_sessions()
-            .into_iter()
-            .find(|x| py::eq(at(x, "name"), name))
     } else {
-        None
+        vec![]
     };
+    let reg = lines.iter().find(|x| py::eq(at(x, "name"), name)).cloned();
     let board = sturnus_mail::board()?;
     let raw = name
         .as_str()
         .and_then(|n| board.get(n))
         .filter(|e| py::truthy(e))
         .and_then(Value::as_object)
+        // (an entry under its name that tells of another live session's conversation is that session's: what it
+        // asks is not this one's question, and an answer to it must not be typed into this one's pane)
+        .filter(|e| {
+            !reg.as_ref().is_some_and(|r| {
+                at(e, "session") != at(r, "sessionId")
+                    && sturnus_mail::of_another(e, py::int_of(at(r, "pid")), &lines)
+            })
+        })
         .cloned()
         .unwrap_or_default();
     Ok((reg, raw))

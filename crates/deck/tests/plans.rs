@@ -170,6 +170,9 @@ struct Lasts {
     asked: Mutex<Vec<Obj>>,
     rested: Mutex<Vec<Option<f64>>>,
     rest_fails: Mutex<bool>,
+    /// When the setup commands were looked at, and whether that fails.
+    setups: Mutex<Vec<f64>>,
+    setups_fail: Mutex<bool>,
     stopped: Mutex<Vec<(String, Option<String>, String)>>,
 }
 
@@ -214,6 +217,13 @@ impl api::Kept for Lasts {
         self.rested.lock().unwrap().push(now);
         if *self.rest_fails.lock().unwrap() {
             return Err(py::raise("RuntimeError", "the record is locked"));
+        }
+        Ok(vec![])
+    }
+    fn setups_pass(&self, now: f64) -> anyhow::Result<Vec<String>> {
+        self.setups.lock().unwrap().push(now);
+        if *self.setups_fail.lock().unwrap() {
+            return Err(py::raise("RuntimeError", "the setups could not be read"));
         }
         Ok(vec![])
     }
@@ -840,6 +850,65 @@ fn a_pass_of_the_clock_runs_what_is_due_and_stops_what_it_started_and_left_at_re
         )]
     );
     assert_eq!(m.lasts.asked.lock().unwrap().len(), asked_before);
+}
+
+/// Fixed in the second review: the setup commands run before an agent are looked at at every pass, whatever came of
+/// the look for rest before them (its failure returned before they were); a failure of theirs holds up no plan, and is
+/// the one the loop says when nothing failed before it.
+#[test]
+fn the_setup_commands_are_looked_at_at_every_pass_whatever_came_before() {
+    let w = world();
+    let app = w.folder("home/app");
+    let t0 = sturnus_base::now();
+    let m = made(&w, t0);
+    let every = *plans::REST_EVERY;
+    m.plans.plan_pass(t0).unwrap();
+    assert_eq!(*m.lasts.setups.lock().unwrap(), [t0]);
+    // (the look for rest, due a minute on, fails: the setups are looked at all the same, and the rest's failure said)
+    *m.lasts.rest_fails.lock().unwrap() = true;
+    let first = t0 + every.min(60.0);
+    *m.clock.lock().unwrap() = first;
+    assert_eq!(m.plans.plan_loop(), every.min(30.0));
+    assert_eq!(*m.lasts.rested.lock().unwrap(), [Some(first)]);
+    assert_eq!(*m.lasts.setups.lock().unwrap(), [t0, first]);
+    assert_eq!(
+        m.rows.take(),
+        vec![(
+            "定时任务出错：RuntimeError('the record is locked')".to_string(),
+            false
+        )]
+    );
+    // (the setups fail, nothing before them: what is due is started all the same, and the setups' failure is said)
+    *m.lasts.rest_fails.lock().unwrap() = false;
+    *m.lasts.setups_fail.lock().unwrap() = true;
+    let due = m
+        .book
+        .plan_add(
+            "Due",
+            "y",
+            "codex",
+            &app,
+            "hours 1",
+            None,
+            Some(first - 2.0 * 3600.0),
+        )
+        .unwrap();
+    m.lasts
+        .says
+        .lock()
+        .unwrap()
+        .push_back(Says::Done(true, json!({"kept": "s-due", "msg": "Started"})));
+    *m.clock.lock().unwrap() = first + 1.0;
+    m.plans.plan_loop();
+    assert_eq!(m.lasts.setups.lock().unwrap().len(), 3);
+    assert_eq!(plan_of(&m, &due).unwrap()["runs"][0]["kept"], "s-due");
+    assert_eq!(
+        m.rows.take(),
+        vec![(
+            "定时任务出错：RuntimeError('the setups could not be read')".to_string(),
+            false
+        )]
+    );
 }
 
 /// The add-ons' action and how the page is told: at once, whatever the action said.

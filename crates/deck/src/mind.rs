@@ -40,6 +40,8 @@ pub const SHOWS_A_LOOK: usize = 20;
 /// hands in none over half of it: `sturnus_mail::PACK_BYTES`).
 pub const PACKS_A_LOOK: usize = 20;
 pub const PACK_FILE_BYTES: u64 = 4 << 20;
+/// Holds the mail's guards left word of (`guard/held/`) that one look says: the rest wait for the next.
+pub const HOLDS_A_LOOK: usize = 20;
 /// Waking for mail is tried no more often than this (seconds).
 pub const WAKE_GAP: f64 = 20.0;
 /// After a wake that went through, not again for this long (its hook has the mail by then).
@@ -49,6 +51,87 @@ pub const WAKE_MAX: usize = 6;
 
 /// The actions this part answers (`api::ACTIONS`).
 pub const ACTS: [&str; 3] = ["wake", "mail_read", "mail_reply"];
+
+/// The line typed into an idle session's pane to wake it for its mail: its hook then hands the mail over. It begins
+/// with amail's mark (`sturnus_mail::guard::MARK`), so the hook does not take it for the person speaking.
+pub fn wake_line() -> String {
+    format!("{} 有新消息", sturnus_mail::guard::MARK)
+}
+
+/// What the person is told of a hold the mail's guards left word of (R: its file), in Chinese and in English; None
+/// when it is not as the guard writes it. Only names and numbers are taken from it: the two names (each one word of
+/// letters, digits, `_ . -`, or a session SS has whose name holds nothing a page would read as its own; B `all` when
+/// it is one session's broadcasts that were held, said as one writing to all the others), how many messages, why, and
+/// for a fast one its numbers.
+pub fn hold_said(r: &Value, ss: &Obj) -> Option<(String, String)> {
+    let name = |k: &str| -> Option<String> {
+        let n = r.get(k)?.as_str()?;
+        let shown = n.chars().count() <= 80
+            && !n.chars().any(|c| c.is_control() || "<>&\"'`\\".contains(c));
+        (sturnus_mail::guard::plain(n) || (ss.contains_key(n) && shown)).then(|| n.to_string())
+    };
+    let (a, b) = (name("a")?, name("b")?);
+    if a == b || a == "all" {
+        return None;
+    }
+    let whole = |k: &str| r.get(k)?.as_u64().filter(|n| (1..=100_000).contains(n));
+    let n = whole("n")?;
+    // (B `all`: one session writing to all the others)
+    let all = b == "all";
+    let rest = if all {
+        "后面的先不递了：对它说句话就继续。"
+    } else {
+        "后面的先不递了：对其中一个说句话就继续。"
+    };
+    let rest_en = if all {
+        "what follows is held: say something to it and it goes on."
+    } else {
+        "what follows is held: say something to either of them and it goes on."
+    };
+    match r.get("why")?.as_str()? {
+        "long" if all => Some((
+            format!("{a} 在你没说话的情况下给所有会话发了 {n} 条消息，{rest}"),
+            format!(
+                "{a} sent {n} messages to all the other sessions with no word from you; {rest_en}"
+            ),
+        )),
+        "long" => Some((
+            format!("{a} 和 {b} 在你没说话的情况下来回了 {n} 条消息，{rest}"),
+            format!("{a} and {b} sent each other {n} messages with no word from you; {rest_en}"),
+        )),
+        "fast" => {
+            let limit = whole("limit")?;
+            let secs = r
+                .get("secs")?
+                .as_f64()
+                .filter(|s| s.is_finite() && *s >= 1.0 && *s <= sturnus_mail::guard::DAY)?;
+            let s = secs.round() as u64;
+            let zh = if s >= 60 && s.is_multiple_of(60) {
+                format!("{} 分钟", s / 60)
+            } else {
+                format!("{s} 秒")
+            };
+            Some(if all {
+                (
+                    format!("{a} 在你没说话的情况下 {zh}内给所有会话发了 {limit} 条消息，{rest}"),
+                    format!(
+                        "{a} sent {limit} messages to all the other sessions within {} with no word from you; {rest_en}",
+                        sturnus_mail::guard::span(secs)
+                    ),
+                )
+            } else {
+                (
+                    format!("{a} 和 {b} 在你没说话的情况下 {zh}内来回了 {limit} 条消息，{rest}"),
+                    format!(
+                        "{a} and {b} sent each other {limit} messages within {} with no word from you; {rest_en}",
+                        sturnus_mail::guard::span(secs)
+                    ),
+                )
+            })
+        }
+        _ => None,
+    }
+}
 
 /// A mail's id, as the page names one (`[0-9a-f]{12}`).
 static MID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[0-9a-f]{12}\z").unwrap());
@@ -84,14 +167,50 @@ pub trait World: Send + Sync {
         sturnus_mail::send(frm, to, text, kind, routed)
     }
 
-    /// `A.take(name, peek=…, ids=…)`: NAME's unread mail, oldest first (taken unless PEEK; only IDS when given).
+    /// A note to all (R, as amail left it in `route/`) passed on to TO, one of the sessions it concerns: from its
+    /// writer, routed, and held as the note was (`sturnus_mail::pass_on`). The names it went to.
+    fn pass_on(&self, r: &Value, to: &str) -> anyhow::Result<Vec<String>> {
+        let (frm, text) = (py::py_str(item(r, "from")?), py::py_str(item(r, "text")?));
+        let kind = dget(r, "kind")?.as_str();
+        let marks = r.as_object().and_then(sturnus_mail::guard::Marks::read);
+        Ok(sturnus_mail::pass_on(
+            &frm,
+            to,
+            &text,
+            kind,
+            marks.as_ref(),
+        )?)
+    }
+
+    /// A watch's word to its keeper WATCHER that WATCHED stopped (or what else the watch came to): from the deck, and
+    /// for the mail's guards a mail from WATCHED to WATCHER (`sturnus_mail::send_notice`), with the settings' numbers.
+    fn notice(
+        &self,
+        watched: &str,
+        watcher: &str,
+        text: &str,
+        kind: &str,
+    ) -> std::io::Result<sturnus_mail::Sent> {
+        sturnus_mail::send_notice(
+            watched,
+            watcher,
+            text,
+            Some(kind),
+            now(),
+            &crate::config::mail_guard(&crate::config::config()),
+        )
+    }
+
+    /// `A.take(name, peek=…, ids=…)`: NAME's unread mail, oldest first (taken unless PEEK; only IDS when given). Mail
+    /// the guards held is left for a turn the person starts (`sturnus_mail::guard`): a wake does not hand it over,
+    /// unless the person has released it by speaking to its sender (`sturnus_mail::Release`), when it goes as any.
     fn take(
         &self,
         name: &str,
         peek: bool,
         ids: Option<&HashSet<String>>,
     ) -> std::io::Result<Vec<Obj>> {
-        sturnus_mail::take(name, peek, false, ids)
+        sturnus_mail::take(name, peek, false, ids, sturnus_mail::Held::Leave)
     }
 
     /// `A.mail_text(me, mails)`: mail as a session reads it.
@@ -208,6 +327,8 @@ struct Own {
     lock_seen: Option<Obj>,
     /// (when the channels were last cut to their last posts)
     pruned: f64,
+    /// (when the holds said a day ago were last let go)
+    held_pruned: f64,
 }
 
 /// Waking sessions for their mail.
@@ -369,6 +490,7 @@ impl Minder {
         // (the posts looked at keep the posts' own times, measured against how far their channel was read, which is
         // a post's time too: no clock of the deck's)
         own.pruned -= secs;
+        own.held_pruned -= secs;
     }
 
     /// How many channels this part remembers how far it read, and how many posts it remembers it looked at. (For
@@ -402,6 +524,17 @@ impl Minder {
             _ => Value::Null,
         };
         py::truthy(&first).then(|| py::py_str(&first))
+    }
+
+    /// A watch's word to its keeper BY that ON stopped (or what else the watch came to): a question from the deck, and
+    /// for the mail's guards a mail from ON to BY (`World::notice`). BY is woken for it unless the guards held it: it
+    /// then waits for a turn the person starts with BY, as held mail does.
+    pub fn watch_notice(&self, on: &str, by: &str, text: &str) -> anyhow::Result<()> {
+        let sent = self.world.notice(on, by, text, "question")?;
+        if !sent.names.is_empty() && sent.said.is_none() {
+            self.wake(by, false)?;
+        }
+        Ok(())
     }
 
     /// "Mail from the deck itself, and the reader woken if it is idle."
@@ -489,7 +622,7 @@ impl Minder {
         if !asked && self.world.in_view(loc) {
             return Ok((false, "in view"));
         }
-        Ok(if self.kept.type_in(Some(s), "[amail] 有新消息", true).0 {
+        Ok(if self.kept.type_in(Some(s), &wake_line(), true).0 {
             (true, "")
         } else {
             (false, "failed")
@@ -605,7 +738,13 @@ impl Minder {
                 }
                 let to = py::items(at(p, "to"));
                 if to.iter().any(|x| x == "all") {
-                    who.extend(on.iter().cloned());
+                    // (but those whose call of the same post the mail's guards left out: `held_calls`)
+                    let left_out = py::items(at(p, "held_calls"));
+                    who.extend(
+                        on.iter()
+                            .filter(|n| !left_out.iter().any(|x| x.as_str() == Some(n.as_str())))
+                            .cloned(),
+                    );
                 } else {
                     who.extend(
                         to.iter()
@@ -723,6 +862,70 @@ impl Minder {
         Ok(())
     }
 
+    /// The holds the mail's guards left word of (`guard/held/`, `sturnus_mail::guard`): each said to the person once
+    /// (`hold_said`), then kept a day as said (`.said`), so that the guard leaves no second word of the same pair and
+    /// hold. Read with the care of the pages above: folders of their own, a small plain file of its own or not opened,
+    /// so many at a look; one not as the guard writes it is removed unsaid. A look at a folder that is not there, or
+    /// empty, is all it costs when nothing is held.
+    fn holds(&self, ss: &Obj, now: f64) {
+        let home = sturnus_mail::home();
+        let d = home.join("guard").join("held");
+        let real = |p: &std::path::Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_dir());
+        if !real(&home.join("guard")) || !real(&d) {
+            return;
+        }
+        let Ok(listed) = std::fs::read_dir(&d) else {
+            return;
+        };
+        let mut names: Vec<String> = listed
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        let new: Vec<&String> = names.iter().filter(|n| n.ends_with(".json")).collect();
+        for name in new.iter().take(HOLDS_A_LOOK) {
+            let f = d.join(name);
+            let said = crate::util::read_own(&f, 4096)
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|text| py::loads(&text).ok())
+                .and_then(|r| hold_said(&r, ss));
+            match said {
+                // (kept as said first: what could not be kept so is not said, and so never said twice)
+                Some((zh, en)) => {
+                    if std::fs::rename(&f, f.with_extension("said")).is_ok() {
+                        self.sessions.note(tx(&zh, &en), false);
+                    }
+                }
+                None => {
+                    let _ = std::fs::remove_file(&f);
+                }
+            }
+        }
+        // (a day on, what was said is let go, and what was left there half-written: a hold that still stands then is
+        // said again)
+        let due = {
+            let mut own = lock(&self.own);
+            let due = now - own.held_pruned > 600.0;
+            if due {
+                own.held_pruned = now;
+            }
+            due
+        };
+        if due {
+            for name in &names {
+                let f = d.join(name);
+                let old = std::fs::symlink_metadata(&f)
+                    .ok()
+                    .and_then(|m| m.modified().ok())
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age.as_secs_f64() > sturnus_mail::guard::DAY);
+                if old {
+                    let _ = std::fs::remove_file(&f);
+                }
+            }
+        }
+    }
+
     /// F, a file in the mailbox that is not as amail writes it (made or changed by hand): passed over, and said on the
     /// page once while it is there. (Fixed in 0.45.1: the Python failed the whole look at such a file — a watch, a
     /// mail, a lock — at every look while it was there, and nothing after it was done.)
@@ -794,7 +997,12 @@ impl Minder {
             }
         }
         lock(&self.own).answers.retain(|f, _| watches.contains(f));
-        // (mail that should not wait — a question, a block, one sent to wake — wakes an idle reader)
+        // (mail that should not wait — a question, a block, one sent to wake — wakes an idle reader. What the mail's
+        // guards held wakes nobody while it is held; once the person has spoken to its sender it is released
+        // (`sturnus_mail::Release`) and is mail as any, a question among it too: else the question would wait with an
+        // idle reader for good, and its sender, asking again, be refused the same text. Asked only of held mail, once
+        // for each sender in a look)
+        let mut release = sturnus_mail::Release::new(sturnus_mail::guard::person_at);
         for bx in py::glob(&mailbox(&["mail", "*", "new"])?) {
             let name = py::basename(&py::dirname(&bx)).to_string();
             if name == ME_NAME {
@@ -806,6 +1014,8 @@ impl Minder {
                     .filter(py::truthy)
                     .unwrap_or_else(|| json!({}));
                 let kind = match &m {
+                    // (held by the guards, and held still: it waits for the person, and wakes nobody)
+                    Value::Object(o) if release.held(o) => continue,
                     Value::Object(o) => o.get("kind").cloned().unwrap_or_else(|| json!("fyi")),
                     _ => {
                         self.passed_over(&f);
@@ -827,6 +1037,7 @@ impl Minder {
                 waking.retain(|_, w| now - w.tried < 3600.0);
             }
         }
+        self.holds(&ss, now);
         // (a web page a session wants in front of the person: on their desk, as a card. Written by any session: each
         // file is small or not read, is gone once looked at whatever was in it, and no more than a few are taken at
         // one look)
@@ -945,10 +1156,8 @@ impl Minder {
             }
             if py::truthy(&r) {
                 for n in self.route(&r, &ss)? {
-                    let (frm, text) =
-                        (py::py_str(item(&r, "from")?), py::py_str(item(&r, "text")?));
-                    let kind = dget(&r, "kind")?.as_str();
-                    self.world.send(&frm, &n, &text, kind, true)?;
+                    // (held as the note was, when the guards held it: the copy waits as held mail does)
+                    self.world.pass_on(&r, &n)?;
                 }
             }
         }
@@ -994,14 +1203,14 @@ impl Minder {
     /// "One wait: told when its session stops (once the stop is in its summary), or once its condition holds."
     /// F: its file; W: the wait; T: the session it is on, when it is among them.
     pub fn watch(&self, f: &str, w: &Value, t: Option<&Obj>, now: f64) -> anyhow::Result<()> {
+        let on = py::py_str(item(w, "on")?);
         let done = |text: &str| -> anyhow::Result<()> {
-            self.notify(&py::py_str(item(w, "by")?), text, "question")?;
+            self.watch_notice(&on, &py::py_str(item(w, "by")?), text)?;
             if py::exists(f) {
                 std::fs::remove_file(f)?;
             }
             Ok(())
         };
-        let on = py::py_str(item(w, "on")?);
         let w_at = item(w, "at")?;
         let waited = now - number(w_at, "-")?;
         if waited > 86400.0 {

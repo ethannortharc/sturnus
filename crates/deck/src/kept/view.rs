@@ -78,6 +78,13 @@ impl Keep {
                 live.insert(kid.to_string(), i);
             }
         }
+        // (which session asked for each one a session had started: said on its row. A record that cannot be read for
+        // it just now says nothing of it, and the list is shown all the same)
+        let by: HashMap<String, super::StartedBy> = super::by_all(&self.book)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|b| (b.kept.clone(), b))
+            .collect();
         let mut out: Vec<Obj> = vec![];
         for k in self.book.all()? {
             let (t, lt) = (at(&k, "term"), at(&k, "last_term"));
@@ -136,6 +143,13 @@ impl Keep {
             v.insert("acct".into(), acct);
             v.insert("term".into(), term);
             v.insert("ended".into(), ended);
+            // (only on the row of one a session started: the others' rows are as they always were)
+            if let Some(b) = by.get(text_at(&k, "id")) {
+                v.insert(
+                    "by".into(),
+                    json!({"name": b.by, "kept": b.by_kept, "at": b.at}),
+                );
+            }
             out.push(v);
         }
         let by_id: Obj = out
@@ -247,6 +261,10 @@ impl Keep {
             s.map_or(Value::Null, |s| at(&s, "id").clone()),
         );
         k.insert("show".into(), tilde(text_at(&k, "folder")).into());
+        if let Some(failed) = super::setup::said(&self.book, kid)? {
+            // (the setup command run before its agent ended with a failure: {cmd, code})
+            k.insert("setup".into(), failed);
+        }
         Ok(Some(obj(json!({"ok": true, "kept": k}))))
     }
 

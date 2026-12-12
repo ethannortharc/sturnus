@@ -1,0 +1,24 @@
+{
+  "format": "sturnus.platform/1",
+  "id": "x",
+  "name": "X",
+  "name_zh": "X（推特）",
+  "lang": "en",
+  "compose": "https://x.com/compose/post",
+  "takes": {
+    "title": null,
+    "text": {"most": 280, "needed": true, "posts": 25, "format": "plain", "count": "x", "about": "A thread: each post on its own, parted by a line that holds only ---. Counted here as X counts: a link (http:// or https://) as 23 characters, a Chinese, Japanese or Korean character and each part of an emoji as two.", "about_zh": "一串帖子：每条单独写，中间用只有 --- 的一行隔开。这里按 X 的算法计数：一个链接（http:// 或 https://）算 23 个字符，一个中日韩文字、一个表情的每一部分算两个。"},
+    "summary": null,
+    "link": {"needed": false, "about": "Put the link into a post's text where it belongs; X shows a card for the first link.", "about_zh": "把链接写进某一条帖子的正文里；X 会给第一个链接显示卡片。"},
+    "where": null,
+    "tags": {"most": 2, "each": 30, "about": "Hashtags, without #: one or two at most, or none.", "about_zh": "话题标签，不带 #：最多一两个，或不加。"},
+    "images": {"least": 0, "most": 20, "about": "X raised a post's pictures from 4 to 20 in late 2026; an app that is behind may still take 4.", "about_zh": "X 在 2026 年底把一条帖子的图片从 4 张提到 20 张；没更新的客户端可能还只收 4 张。"},
+    "video": {"needed": false},
+    "apart": [["images", "video"]]
+  },
+  "voice": "Short and concrete, in the person's own voice. The first post must stand alone: what it is and why someone would care, in one or two sentences, with a picture or a short video if there is one. A thread goes on with how it works, one idea a post, and ends with the link. No marketing words, no strings of emoji, hashtags only where they help people find it (one or two at most).",
+  "fill": "Open https://x.com/compose/post in the person's browser. If it asks to log in, the person is signed out: stop and say so. Put the first post's text in the composer. For a thread, add each further post with the '+' (Add post) button and put its text in. Add the pictures or the video to the first post, in the order given. Do not press 'Post' or 'Post all'.",
+  "secrets": [],
+  "track": {"kind": "none"},
+  "post_url": "^https://(?:x|twitter)\\.com/[A-Za-z0-9_]{1,15}/status/(\\d{1,25})(?:[/?]|$)"
+}

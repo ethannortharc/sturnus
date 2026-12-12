@@ -84,8 +84,19 @@ fn head_of(top: &str) -> Option<String> {
 
 /// A worktree and a branch of its own for a session, off the main branch, at
 /// <repository>/.claude/worktrees/<name> (kept out of the repository's own view: its local excludes say so when its
-/// ignore rules do not). Ok: (its folder, its branch); Err: why.
+/// ignore rules do not), with the files of the main checkout that `.worktreeinclude` names and git ignores brought over
+/// (`worktree_add_carried`, which says what was). Ok: (its folder, its branch); Err: why.
 pub fn worktree_add(folder: &str, want: &str) -> Result<(String, String), String> {
+    worktree_add_carried(folder, want).map(|(path, branch, _)| (path, branch))
+}
+
+/// `worktree_add`, with what was brought over (`sturnus_base::carry`; None: there is no `.worktreeinclude`, and nothing
+/// to say). The worktree is new until a session is started in it (`carry::made_new`): the first one runs the person's
+/// setup command for the repository before its agent (`kept::setup`).
+pub fn worktree_add_carried(
+    folder: &str,
+    want: &str,
+) -> Result<(String, String, Option<sturnus_base::carry::Carried>), String> {
     let Some((root, _, common)) = repo_of(folder) else {
         return Err(tx(
             "这个目录不在 git 仓库里，开不了 worktree",
@@ -149,7 +160,10 @@ pub fn worktree_add(folder: &str, want: &str) -> Result<(String, String), String
         )
         .into());
     }
-    Ok((path, branch))
+    // (from the main checkout, wherever the worktree was asked for: a session's own worktree is no main checkout)
+    let carried = sturnus_base::carry::carry(&root, &path);
+    sturnus_base::carry::made_new(&path);
+    Ok((path, branch, carried))
 }
 
 /// A checkout's status as [(two letters, path)]: '??' a file git does not know, '!!' one it ignores (with IGNORED).

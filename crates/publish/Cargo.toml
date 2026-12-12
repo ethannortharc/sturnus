@@ -1,0 +1,26 @@
+[package]
+name = "sturnus-publish"
+description = "Publish: a project's words to the platforms, drafted, confirmed, sent by the person, and followed. A built-in plugin of Sturnus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+ureq.workspace = true
+tracing.workspace = true
+libc.workspace = true
+regex.workspace = true
+rusqlite.workspace = true
+unicode-normalization.workspace = true
+sturnus-base.workspace = true
+sturnus-deck.workspace = true
+sturnus-kernel.workspace = true
+sturnus-mail.workspace = true
+sturnus-matters.workspace = true
+sturnus-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

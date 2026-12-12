@@ -385,6 +385,9 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
             // (the questions of `amail team …`, left in the mail home: answered at once, apart from everything else)
             let d = desk.clone();
             part::looping(ctx, "team-asked", move || d.team_asked_pass())?;
+            // (the questions of `amail session …`, apart from the teams': a start makes a worktree and opens a terminal)
+            let d = desk.clone();
+            part::looping(ctx, "session-asked", move || d.session_asked_pass())?;
             Ok(())
         },
     )

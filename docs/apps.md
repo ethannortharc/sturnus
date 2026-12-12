@@ -115,7 +115,7 @@ The same is in `apps.json` in the mail home, which Sturnus rewrites whenever som
 
 Apps on the same machine reach each other at their addresses. To act on what a monitor sees, have it `tell --level alert` and name a session with `--tell`: the session reads the alert, looks at the app's page or log, and does the work.
 
-A new session is told in a few lines that apps exist and how to use `amail app`, while the plugin is on. `amail help` lists the commands.
+While the plugin is on, a new session is told in a clause that a program this machine should keep running is Sturnus's to run, not a background shell's; `amail help app` gives the commands.
 
 An app can also offer tools to agents: data an agent reads, and things it does when asked. See the next section.
 
@@ -187,7 +187,7 @@ This keeps one session from changing another's app by a slip. It is no wall: `am
 
 ## Switching it off
 
-**Settings → Add-ons**, under *Built in*: **Apps**. Switched off:
+**Settings → Program & plugins**, under *Built-in plugins*: **Apps**. Switched off:
 
 - the programs Sturnus started are stopped (which were running is remembered);
 - the tab, the pages, the desk cards and the address `/api/apps` are gone;

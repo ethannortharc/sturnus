@@ -79,9 +79,14 @@ impl Desk {
         Ok(self.sessions.say(&b)?.0)
     }
 
-    /// How a team's session stands, and when its last turn ended: ('working' | 'prompt' | 'idle' | 'stopped' |
-    /// 'gone', time). One just started and not yet seen in its terminal is at work (for two minutes: then it never
-    /// came up); a turn has ended when the agent said so (its own end-of-turn), not when it was merely seen at rest.
+    /// How a team's session stands, and when its last turn ended: ('working' | 'prompt' | 'idle' | 'paused' |
+    /// 'stopped' | 'gone', time). One just started and not yet seen in its terminal is at work (for two minutes: then
+    /// it never came up); a turn has ended when the agent said so (its own end-of-turn), not when it was merely seen
+    /// at rest. One whose terminal runs the person's setup command before its agent is at work for as long as that
+    /// runs, and has its two minutes to come up from when it was last seen running it (new with the setup command: a
+    /// piece's session preparing is not lost, nor given to a second session in the same worktree). One whose turn
+    /// ended on a usage limit and that goes on once it resets (its row's stop `waits`: `sessions::go_on`) is paused:
+    /// its piece waits for it, and no try is used up.
     pub fn team_standing(&self, kid: &str) -> anyhow::Result<(String, f64)> {
         if !self.kept.kept().contains_key(kid) {
             return Ok(("gone".into(), 0.0));
@@ -95,6 +100,9 @@ impl Desk {
         let live = py::truthy(py::get(&l, "live"));
         if live {
             lock(&self.team_seen).insert(kid.to_string());
+        } else if self.kept.preparing(kid) {
+            lock(&self.team_began).insert(kid.to_string(), self.now());
+            return Ok(("working".into(), 0.0));
         } else if !lock(&self.team_seen).contains(kid) {
             let began = lock(&self.team_began).get(kid).copied().unwrap_or(0.0);
             if self.now() - began < 120.0 {
@@ -109,10 +117,20 @@ impl Desk {
             "stopped".into()
         };
         let st = if st == "unseen" { "idle".into() } else { st };
+        let paused = st == "idle"
+            && py::get(&l, "live").as_str().is_some_and(|id| {
+                self.sessions.everyone().iter().any(|s| {
+                    py::at(s, "id") == id && py::get(py::at(s, "stop"), "waits") == &json!(true)
+                })
+            });
+        let st = if paused { "paused".into() } else { st };
         Ok((st, py::num0(&py::or(py::get(&l, "replied"), 0))))
     }
 
     pub fn team_stop(&self, kid: &str) -> anyhow::Result<()> {
+        // (one whose setup command still runs has no agent yet: that command is ended, and no agent starts after it. An
+        // agent that runs is stopped as any other, whatever was found of a setup)
+        self.kept.stop_setup(kid, "stopped")?;
         let k = self.kept.kept_of(kid).unwrap_or_default();
         let live = py::at(&k, "live");
         let s = if py::truthy(live) {
@@ -446,6 +464,14 @@ impl Desk {
             sturnus_teams::flows::card(&py::text(py::at(&j, "workflow")), &from, &w)
         });
         let mut out: Obj = j.into_iter().filter(|(k, _)| k != "check_").collect();
+        // (the lines a job's log keeps in both languages: the page's own, as the page's words for the others are)
+        if let Some(log) = out.get_mut("log").and_then(Value::as_array_mut) {
+            for x in log.iter_mut() {
+                if let Some((zh, en)) = sturnus_teams::two_tongues(x) {
+                    x["text"] = json!(tx(&zh, &en));
+                }
+            }
+        }
         out.insert("inputs".into(), Value::Object(inputs));
         out.insert("flow".into(), flow.unwrap_or(Value::Null));
         let mut sessions = Obj::new();

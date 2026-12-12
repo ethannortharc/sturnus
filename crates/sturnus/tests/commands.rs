@@ -570,10 +570,17 @@ fn amail_workflow_is_the_program_s_and_help_says_so() {
     assert_eq!((code, out.trim()), (0, "mine: right"));
     let (code, _, err) = run(&["workflow", "show", "none-such"]);
     assert!(code == 1 && err.contains("no workflow"), "{err}");
-    let (code, out, _) = run(&["help"]);
+    let (code, out, _) = run(&["help", "all"]);
     assert!(
         code == 0
             && out.contains("\nTeams (a goal done by several sessions at once")
+            && out.contains("  amail workflow [list] / show NAME"),
+        "{out}"
+    );
+    let (code, out, _) = run(&["help", "workflow"]);
+    assert!(
+        code == 0
+            && out.starts_with("Teams (a goal done by several sessions at once")
             && out.contains("  amail workflow [list] / show NAME"),
         "{out}"
     );
@@ -630,7 +637,7 @@ fn amail_learn_is_the_program_s_and_a_session_s_start_is_told_of_it() {
         err.contains("no answer: sturnus does not run here"),
         "{err}"
     );
-    let (code, out, _) = run(&["help"], "");
+    let (code, out, _) = run(&["help", "record"], "");
     assert!(code == 0 && out.contains("  amail learn \"TEXT\""), "{out}");
     // (a session begins in the project's folder)
     let proj = root.join("proj").to_string_lossy().into_owned();
@@ -676,6 +683,343 @@ fn amail_learn_is_the_program_s_and_a_session_s_start_is_told_of_it() {
         "{out}"
     );
     assert!(!root.join("state/sessions.db").exists());
+}
+
+/// `amail ARGS` as the one program, in ROOT's home, run in its project's folder with STDIN: (exit code, stdout,
+/// stderr).
+fn amail_in(root: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
+    use std::io::Write;
+    let amail = root.join("links/amail");
+    if !amail.exists() {
+        std::fs::create_dir_all(root.join("links")).unwrap();
+        std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sturnus"), &amail).unwrap();
+    }
+    let amail = amail.to_string_lossy().into_owned();
+    let argv: Vec<&str> = [amail.as_str()]
+        .into_iter()
+        .chain(args.iter().copied())
+        .collect();
+    let mut child = command(root, &argv)
+        .current_dir(root.join("proj"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let got = child.wait_with_output().unwrap();
+    (
+        got.status.code().unwrap_or(-1),
+        String::from_utf8(got.stdout).unwrap(),
+        String::from_utf8(got.stderr).unwrap(),
+    )
+}
+
+/// The topics of `amail help` with every built-in plugin on, in the index's order.
+const TOPICS: &[&str] = &[
+    "mail", "channels", "tasks", "show", "pack", "locks", "setup", "teams", "sessions", "record",
+    "app", "publish", "usage",
+];
+
+/// The pieces of a topic's text that stand together in `amail help all`: each entry (a line `  amail …` and the lines
+/// indented under it) and each paragraph (lines that begin at the margin, up to a blank line or an entry).
+fn pieces(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut open = false;
+    for line in text.lines() {
+        if line.trim().is_empty() {
+            open = false;
+            continue;
+        }
+        let starts = line.starts_with("  amail ")
+            || (!line.starts_with(' ') && out.last().is_none_or(|l| l.starts_with("  ")))
+            || !open;
+        if starts {
+            out.push(line.to_string());
+        } else if let Some(last) = out.last_mut() {
+            last.push('\n');
+            last.push_str(line);
+        }
+        open = true;
+    }
+    out
+}
+
+/// `amail help all` is the mailbox's own help (`help.txt`) followed by the others' texts, each whole and in its order:
+/// the workflows', the teams', the sessions' sessions start, the record's, then the commands of the built-in plugins
+/// (all on here). Byte for byte: a line lost, moved or cut shows.
+#[test]
+fn amail_help_all_is_the_mailbox_s_help_then_the_others_whole_and_in_order() {
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    let (code, all, err) = amail_in(&root, &["help", "all"], "");
+    assert_eq!((code, err.as_str()), (0, ""));
+    let plugins: Vec<&str> = [
+        sturnus_apps::builtin(),
+        sturnus_publish::builtin(),
+        sturnus_usage::builtin(),
+    ]
+    .iter()
+    .map(|b| b.help)
+    .filter(|h| !h.is_empty())
+    .collect();
+    assert_eq!(plugins.len(), 3);
+    let want = format!(
+        "{}\n{}{}{}\n{}\n\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}\n",
+        sturnus_mail::cli::HELP,
+        sturnus_deck::matters::flows_cli::HELP_MORE,
+        sturnus_deck::matters::team_cli::HELP_MORE,
+        sturnus_deck::matters::session_cli::HELP_MORE,
+        sturnus_deck::know::cli::HELP_MORE,
+        plugins.join("\n")
+    );
+    assert_eq!(all, want);
+    assert!(all.starts_with(sturnus_mail::cli::HELP));
+}
+
+/// New in brief 50: `amail help` is an index of at most 2,500 bytes (what amail is, the commands most sessions use,
+/// every topic, who I am), `amail help TOPIC` one topic in full and `amail help all` everything, holding every line
+/// the help held before (`help_lines.txt`). A command's word leads to its topic, by `help WORD` and by `WORD --help`
+/// (a command with a help of its own keeps it); a word that is no topic ends 2 and names the topics.
+#[test]
+fn amail_help_is_an_index_and_each_topic_in_full() {
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    let (code, index, err) = amail_in(&root, &["help"], "");
+    assert_eq!((code, err.as_str()), (0, ""), "{index}");
+    assert!(index.len() <= 2500, "{} bytes:\n{index}", index.len());
+    assert!(
+        index.starts_with("amail - mail and a status board"),
+        "{index}"
+    );
+    for t in TOPICS {
+        assert!(index.contains(&format!("\n  {t} ")), "{t}: {index}");
+    }
+    assert!(index.contains("\n  amail find WORDS..."), "{index}");
+    assert!(
+        index.contains("\nWho I am: --as NAME, else $AMAIL_NAME"),
+        "{index}"
+    );
+    assert!(index.trim_end().ends_with("amail help all."), "{index}");
+    for same in [&[][..], &["-h"], &["--help"], &["--as", "s-1", "help"]] {
+        assert_eq!(amail_in(&root, same, "").1, index, "{same:?}");
+    }
+    // everything, holding every line the help held before it had topics
+    let (code, all, _) = amail_in(&root, &["help", "all"], "");
+    assert_eq!(code, 0);
+    let fixture =
+        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/help_lines.txt"))
+            .unwrap();
+    let mut held = 0;
+    for want in fixture.lines().filter(|l| !l.starts_with('#')) {
+        let words: Vec<&str> = want.split_whitespace().collect();
+        assert!(
+            all.lines().any(|l| l
+                .split_whitespace()
+                .take(words.len())
+                .eq(words.iter().copied())),
+            "a line of the help before is not in amail help all: {want}"
+        );
+        held += 1;
+    }
+    assert!(held > 140, "{held}");
+    // each topic in full, every piece of it found whole in everything
+    for t in TOPICS {
+        let (code, text, err) = amail_in(&root, &["help", t], "");
+        assert_eq!((code, err.as_str()), (0, ""), "{t}");
+        assert!(text.trim().len() > 100, "{t}: {text}");
+        for piece in pieces(&text) {
+            assert!(
+                all.contains(&piece),
+                "{t}: not whole in amail help all:\n{piece}"
+            );
+        }
+        if ["teams", "sessions", "record", "app", "publish", "usage"].contains(t) {
+            assert!(all.contains(text.trim_end()), "{t}");
+        }
+    }
+    // a command's word leads to its topic
+    let leads: &[(&str, &[&str])] = &[
+        (
+            "mail",
+            &[
+                "send", "wake", "ask", "wait", "inbox", "status", "whoami", "rename",
+            ],
+        ),
+        ("channels", &["post", "read", "topic", "topics"]),
+        ("tasks", &["task"]),
+        ("show", &["file"]),
+        ("locks", &["lock", "unlock", "install-git"]),
+        (
+            "setup",
+            &["install", "uninstall", "statusline", "hook", "selftest"],
+        ),
+        ("teams", &["workflow", "team"]),
+        ("sessions", &["session"]),
+        ("record", &["find", "open", "learn"]),
+    ];
+    for (topic, words) in leads {
+        let (_, text, _) = amail_in(&root, &["help", topic], "");
+        for w in words.iter() {
+            assert_eq!(amail_in(&root, &["help", w], "").1, text, "help {w}");
+            if !["workflow", "team", "session", "find", "open", "learn"].contains(w) {
+                for flag in ["--help", "-h"] {
+                    assert_eq!(
+                        amail_in(&root, &["--as", "s-1", w, flag], ""),
+                        (0, text.clone(), String::new()),
+                        "{w} {flag}"
+                    );
+                }
+            }
+        }
+    }
+    // (the status line's own word too, which Claude Code runs with a command after it)
+    let (_, setup, _) = amail_in(&root, &["help", "setup"], "");
+    assert_eq!(
+        amail_in(&root, &["statusline", "--help"], ""),
+        (0, setup, String::new())
+    );
+    // (nothing was done by a command asked for its help: no hooks installed, no lock taken)
+    assert!(!root.join("home/.claude/settings.json").exists());
+    assert!(
+        !root.join("mail/locks").exists()
+            || std::fs::read_dir(root.join("mail/locks")).unwrap().count() == 0
+    );
+    // a command with a help of its own keeps it
+    let (code, out, _) = amail_in(&root, &["team", "--help"], "");
+    assert!(
+        code == 0 && out.starts_with("usage: amail team start"),
+        "{out}"
+    );
+    let (code, out, _) = amail_in(&root, &["find", "-h"], "");
+    assert!(code == 0 && out.starts_with("usage: amail find"), "{out}");
+    let (code, out, _) = amail_in(&root, &["session", "--help"], "");
+    assert!(
+        code == 0 && out.starts_with("usage: amail session start"),
+        "{out}"
+    );
+    // a word that is no topic
+    let (code, out, err) = amail_in(&root, &["help", "nonsense"], "");
+    assert_eq!((code, out.as_str()), (2, ""));
+    assert!(err.starts_with("amail: no such topic: nonsense\n"), "{err}");
+    for t in TOPICS {
+        assert!(err.contains(t), "{t}: {err}");
+    }
+    // a plugin switched off has no topic
+    std::fs::write(
+        root.join("conf/config.json"),
+        json!({"tailnet": false, "port": 7791, "plugins": {"publish": {"on": false}}}).to_string(),
+    )
+    .unwrap();
+    let (_, index, _) = amail_in(&root, &["help"], "");
+    assert!(
+        !index.contains("\n  publish ") && index.contains("\n  app "),
+        "{index}"
+    );
+    assert_eq!(amail_in(&root, &["help", "publish"], "").0, 2);
+}
+
+/// New in brief 50: a session's start is the mailbox's short paragraph, the tasks' sentence, the record's clause and
+/// one sentence of triggers, a clause of each part that is on, while a deck runs here: under 2,300 characters with
+/// every plugin on and no task. A plugin switched off is not named; with no deck, nothing of the deck's parts is.
+#[test]
+fn a_session_s_start_says_when_to_reach_for_what() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    std::fs::set_permissions(root.join("mail"), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let proj = root.join("proj").to_string_lossy().into_owned();
+    let start = json!({"session_id": "aaaaaaaa-1111-2222-3333-777777777777", "cwd": proj,
+                       "hook_event_name": "SessionStart"})
+    .to_string();
+    let told = || -> String {
+        let (code, out, err) = amail_in(&root, &["hook", "claude"], &start);
+        assert_eq!(code, 0, "{err}");
+        let v: Value = serde_json::from_str(&out).unwrap();
+        v["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    std::fs::write(
+        root.join("mail/deck.json"),
+        json!({"at": now, "sessions": {}}).to_string(),
+    )
+    .unwrap();
+    let first = told();
+    let me = first
+        .strip_prefix("[amail] You are \"")
+        .and_then(|r| r.split('"').next())
+        .unwrap()
+        .to_string();
+    let paragraph = format!(
+        "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code, Codex and Cursor sessions on this machine; \
+         mail to you shows up here. Send: amail --as {me} send <name|all|user> \"text\" (user is the person; a note \
+         waits for the reader's next turn, a question or --wake reaches it now). Who is doing what: amail status. \
+         Those waiting on you are told when you stop; no DONE notes needed. A web page the person should see is not \
+         opened in a browser: amail show URL puts it on their desk; a file made for them to read is handed in with \
+         amail file PATH. Each of these and what follows is said in full by amail help TOPIC, when you need it. Your \
+         project keeps its tasks across sessions"
+    );
+    assert!(first.starts_with(&paragraph), "{first}");
+    let triggers = " Also here (amail help NAME): channels (amail post \"...\" tells every session of your project), \
+                    wait (be told when another session stops), teams (a team of agents on this repository, by a \
+                    workflow), sessions (another agent here, to answer you), app (a program this machine should keep running \u{2014} a monitor, a console, a web \
+                    tool \u{2014} is sturnus's to run, not a background shell's), publish (a project's news drafted \
+                    for the person's platforms), pack (the project's package), locks (a push lock).";
+    assert!(
+        first.ends_with(&format!("{}{triggers}", sturnus_deck::know::start::CLAUSE)),
+        "{first}"
+    );
+    assert!(
+        first.chars().count() < 2300,
+        "{} characters: {first}",
+        first.chars().count()
+    );
+    // a plugin switched off is not named
+    std::fs::write(
+        root.join("conf/config.json"),
+        json!({"tailnet": false, "port": 7791, "plugins": {"publish": {"on": false}, "apps": {"on": false}}}).to_string(),
+    )
+    .unwrap();
+    let off = told();
+    assert!(
+        !off.contains("publish (") && !off.contains("app (") && off.contains("teams ("),
+        "{off}"
+    );
+    assert!(
+        off.ends_with(
+            "by a workflow), sessions (another agent here, to answer you), pack (the project's package), locks (a \
+             push lock)."
+        ),
+        "{off}"
+    );
+    // no deck: the mailbox's own clauses only
+    std::fs::remove_file(root.join("mail/deck.json")).unwrap();
+    let alone = told();
+    assert!(alone.starts_with(&paragraph), "{alone}");
+    for gone in [
+        "teams (",
+        "sessions (",
+        "app (",
+        "publish (",
+        "What earlier sessions",
+    ] {
+        assert!(!alone.contains(gone), "{gone}: {alone}");
+    }
+    assert!(
+        alone.ends_with(
+            " Also here (amail help NAME): channels (amail post \"...\" tells every session of your project), wait \
+             (be told when another session stops), pack (the project's package), locks (a push lock)."
+        ),
+        "{alone}"
+    );
 }
 
 #[test]
@@ -1179,4 +1523,65 @@ fn check_is_there_and_any_other_word_is_the_help() {
             (0, format!("{}\n", commands::HELP).as_str(), "", "")
         );
     }
+}
+
+/// The deck takes a question only from amail's own program (new after the first mending of `amail session`): the real
+/// one, run as a session runs it (`amail`, a link to the program), is that by the file it runs, as the system gives
+/// it; another program, a `sleep`, is not. Its question waits in the mail home while the deck looks, and its answer is
+/// printed.
+#[test]
+fn the_real_amail_is_known_by_its_program() {
+    use sturnus_deck::matters::asker;
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs_f64();
+    std::fs::write(
+        root.join("mail/deck.json"),
+        json!({"at": now, "sessions": {}}).to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(root.join("links")).unwrap();
+    let amail = root.join("links/amail");
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_sturnus"), &amail).unwrap();
+    let child = command(&root, &[amail.to_str().unwrap(), "session", "list"])
+        .env("AMAIL_NAME", "tester-1")
+        .current_dir(root.join("proj"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // (its question, as the deck takes it, while it waits for the answer)
+    let home = root.join("mail");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(8);
+    let q = loop {
+        if let Some(q) = sturnus_mail::answered::take_at(&home, &["session-list"], 1).pop() {
+            break q;
+        }
+        assert!(std::time::Instant::now() < end, "amail asked nothing");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let pid = q.body["pid"].as_i64().unwrap();
+    assert_eq!(pid, child.id() as i64);
+    assert_eq!(q.from, "tester-1");
+    assert_eq!(asker::program_name(pid), "sturnus");
+    assert!(asker::amail_program(pid));
+    let mut sleep = Command::new("/bin/sleep").arg("30").spawn().unwrap();
+    assert_eq!(asker::program_name(sleep.id() as i64), "sleep");
+    assert!(!asker::amail_program(sleep.id() as i64));
+    let _ = sleep.kill();
+    let _ = sleep.wait();
+    sturnus_mail::answered::answer_at(&home, false, &q.id, &json!({"code": 0, "text": "listed"}))
+        .unwrap();
+    let got = child.wait_with_output().unwrap();
+    assert_eq!(
+        (
+            got.status.code(),
+            String::from_utf8_lossy(&got.stdout).as_ref()
+        ),
+        (Some(0), "listed\n"),
+        "{}",
+        String::from_utf8_lossy(&got.stderr)
+    );
 }

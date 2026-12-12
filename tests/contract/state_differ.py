@@ -392,8 +392,10 @@ class Machine:
         """Claude Code's own record of a live session (its registry: one file per process)."""
         ms = int((at or time.time()) * 1000)
         pid = self.pids[role]
+        # (`startedAt` is when its process began, as Claude Code writes it: the stand-in's, a moment ago. The Rust program
+        # takes a line whose process began long after that for one left behind, its number given to another since)
         with open(f'{self.R}/reg/{pid}.json', 'w') as f:
-            json.dump({'pid': pid, 'sessionId': sid(n), 'cwd': cwd, 'startedAt': ms, 'kind': 'interactive', 'entrypoint': entry,
+            json.dump({'pid': pid, 'sessionId': sid(n), 'cwd': cwd, 'startedAt': int(time.time() * 1000), 'kind': 'interactive', 'entrypoint': entry,
                        'name': name, 'status': status, 'updatedAt': ms, 'statusUpdatedAt': ms}, f)
 
     # ----- the deck -----

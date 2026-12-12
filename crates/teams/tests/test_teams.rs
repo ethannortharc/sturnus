@@ -1545,3 +1545,98 @@ fn added_a_workflows_folder_that_cannot_be_listed_is_taken_as_empty() {
     }
     assert_eq!(b.t.workflows(), shipped);
 }
+
+// ---------- new: what git ignores, brought into every worktree of a team ----------
+
+/// New: the planner's worktree, each piece's and the tree the check runs on get the main checkout's files that its
+/// `.worktreeinclude` names and git ignores (the check's tree again before each check: putting it back takes
+/// everything untracked away); none of them is ever committed. Each is said once in the job's log. A session's
+/// worktree is new until a session is started in it (the deck then runs the person's setup command first); the
+/// check's tree never is.
+#[test]
+fn test_every_worktree_of_a_team_gets_the_files_git_ignores_that_worktreeinclude_names() {
+    let b = Base::setup();
+    put(
+        &format!("{}/.git/info/exclude", b.repo),
+        ".env\n.worktreeinclude\n",
+    );
+    put(&format!("{}/.worktreeinclude", b.repo), ".env\n");
+    put(&format!("{}/.env", b.repo), "KEY=made-up\n");
+    let jid = b.new_job("add two things", 1, "test -e .env && test -e base.txt");
+    assert_eq!(
+        read(&format!("{}/.env", b.wt(&jid, "-plan"))),
+        "KEY=made-up\n"
+    );
+    b.plan(
+        &jid,
+        json!([{"id": "p1", "title": "the first", "brief": "write one.txt"}]),
+    );
+    let piece = b.s.of("p1");
+    assert_eq!(read(&format!("{}/.env", piece.cwd)), "KEY=made-up\n");
+    assert!(sturnus_base::carry::taken(&piece.cwd));
+    b.work(&piece.id, &[("one.txt", "1\n")], true);
+    b.tick();
+    // (the check, which needs .env, passed on the team's tree: the file was there. Put back after the merge, the
+    // tree has nothing untracked again, until the next check)
+    assert_eq!(b.states(&jid), ("accepting".into(), m(&[("p1", "merged")])));
+    let trunk = b.wt(&jid, "");
+    assert!(!exists(&format!("{trunk}/.env")));
+    assert!(!sturnus_base::carry::taken(&trunk));
+    let branch = s(&b.job(&jid), "branch").to_string();
+    assert_eq!(
+        git(&b.repo, &["ls-tree", "-r", "--name-only", &branch]),
+        "base.txt\none.txt"
+    );
+    // (each line in both languages: the page shows the one it is in, agents read the English)
+    let said: Vec<(String, String)> = at(&b.job(&jid), "log")
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x["what"] == "ignored files brought over")
+        .map(|x| sturnus_teams::two_tongues(x).expect("kept in both languages"))
+        .rev()
+        .collect();
+    let line = |name: &str| {
+        (
+            format!("{branch}{name}：从主工作区带过来 1 个 git 不管的文件（按 .worktreeinclude）"),
+            format!(
+                "{branch}{name}: 1 file git ignores brought over from the main checkout (as .worktreeinclude says)"
+            ),
+        )
+    };
+    assert_eq!(
+        said,
+        [line("-plan"), line("-p1"), line(""), line("-accept0")]
+    );
+    assert_eq!(
+        sturnus_teams::two_tongues(
+            &serde_json::json!({"what": "started", "text": "{\"zh\": \"x\", \"en\": \"y\"}"})
+        ),
+        None
+    );
+    // (the one that accepts works in a worktree of its own, with the same files)
+    assert_eq!(
+        read(&format!("{}/.env", b.s.of("验收").cwd)),
+        "KEY=made-up\n"
+    );
+}
+
+/// New: with no `.worktreeinclude`, a team's worktrees are as they always were, and the job's log says nothing of it.
+#[test]
+fn test_with_no_worktreeinclude_a_team_s_worktrees_are_as_before() {
+    let b = Base::setup();
+    put(&format!("{}/.git/info/exclude", b.repo), ".env\n");
+    put(&format!("{}/.env", b.repo), "KEY=made-up\n");
+    let jid = b.new(1);
+    assert!(!exists(&format!("{}/.env", b.wt(&jid, "-plan"))));
+    b.one(&jid, &[("one.txt", "1\n")], "one");
+    assert_eq!(b.states(&jid), ("accepting".into(), m(&[("p1", "merged")])));
+    assert!(!exists(&format!("{}/.env", b.wt(&jid, ""))));
+    assert!(
+        at(&b.job(&jid), "log")
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|x| x["what"] != "ignored files brought over")
+    );
+}

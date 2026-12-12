@@ -89,6 +89,8 @@ impl Keep {
                 continue;
             };
             let n = py::num0(at(&seg, "n")) as i64;
+            // (the conversation this segment is now: `say_for` writes nothing where it is another's by then)
+            let of = Some((text_at(&seg, "kind"), text_at(&seg, "conv")));
             let _one = self.keep_lock.lock().unwrap_or_else(|e| e.into_inner());
             // (an error of the system on the file: this one is left for the next pass)
             let Ok(size) = size_of(&path) else { continue };
@@ -99,7 +101,7 @@ impl Keep {
             };
             if size < off {
                 // (the file was cut short or written anew: on from its end as it is, not from the middle of a line later)
-                self.book.say(&kid, n, &path, size, &[], 0, false)?;
+                self.book.say_for(of, &kid, n, &path, size, &[], 0, false)?;
             }
             if size <= off {
                 continue;
@@ -125,8 +127,16 @@ impl Keep {
             if end < head {
                 if data.len() as i64 == room {
                     // (one line longer than a pass reads: past it)
-                    self.book
-                        .say(&kid, n, &path, off + data.len() as i64, &[], clipped, false)?;
+                    self.book.say_for(
+                        of,
+                        &kid,
+                        n,
+                        &path,
+                        off + data.len() as i64,
+                        &[],
+                        clipped,
+                        false,
+                    )?;
                 }
                 continue;
             }
@@ -141,7 +151,7 @@ impl Keep {
             .map(Value::Object)
             .collect();
             self.book
-                .say(&kid, n, &path, off + end + 1, &items, clipped, false)?;
+                .say_for(of, &kid, n, &path, off + end + 1, &items, clipped, false)?;
         }
         Ok(())
     }
@@ -163,6 +173,7 @@ impl Keep {
             return Ok(false);
         };
         let n = py::num0(at(seg, "n")) as i64;
+        let of = Some((text_at(seg, "kind"), text_at(seg, "conv")));
         let _one = self.keep_lock.lock().unwrap_or_else(|e| e.into_inner());
         let keep = self.keeper(kid);
         let read = || -> std::io::Result<(i64, i64, i64, Vec<Obj>)> {
@@ -216,7 +227,8 @@ impl Keep {
             return Ok(false);
         }
         // (2: from as far back as is read at all)
-        self.book.say(
+        self.book.say_for(
+            of,
             kid,
             n,
             &path,

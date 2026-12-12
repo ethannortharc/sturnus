@@ -39,7 +39,18 @@ pub fn rows() -> std::io::Result<Obj> {
     for s in &live_sessions {
         // (Claude Code keeps its own: busy / idle, always current)
         let name = name_str(s.get("name"));
-        if !b.contains_key(&name) {
+        // (an entry of that name that tells of another live session's conversation is that session's word, not this
+        // one's: two sessions of one name wrote into one entry until 0.49.0, and a session Claude Code has renamed
+        // since leaves its last word under the old name. This one is shown by what its own line says)
+        let anothers = b.get(&name).and_then(Value::as_object).is_some_and(|e| {
+            e.s("session") != s.s("sessionId")
+                && crate::of_another(
+                    e,
+                    s.get("pid").and_then(py::num).map(|p| p as i64),
+                    &live_sessions,
+                )
+        });
+        if anothers || !b.contains_key(&name) {
             let sid = s.get("sessionId").cloned().unwrap_or(Value::Null);
             b.insert(name.clone(), json!({"name": s.get("name").cloned().unwrap_or(Value::Null), "kind": "claude", "session": sid}));
         }

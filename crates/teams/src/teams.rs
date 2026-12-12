@@ -130,6 +130,22 @@ static BLANK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{\{(\w+)\}\}").un
 static TARGET: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^([A-Za-z][\w-]*)[\s\x1c-\x1f]*:").unwrap());
 
+/// (the line of a job's log that says what was brought into one of its worktrees: kept in both languages)
+pub const CARRIED: &str = "ignored files brought over";
+
+/// What a line of a job's log X says in both languages, (Chinese, English), when it is kept so (the files brought into
+/// a worktree, `_carry`); None for every other line, kept in English as it always was.
+pub fn two_tongues(x: &Value) -> Option<(String, String)> {
+    if x.get("what")?.as_str()? != CARRIED {
+        return None;
+    }
+    let v: Value = serde_json::from_str(x.get("text")?.as_str()?).ok()?;
+    Some((
+        v.get("zh")?.as_str()?.to_string(),
+        v.get("en")?.as_str()?.to_string(),
+    ))
+}
+
 /// `clip(s, n)`: control characters and runs of white space made single spaces, and no more than N characters, the last
 /// of them `…` when something was cut.
 pub fn clip(s: &str, n: usize) -> String {
@@ -584,10 +600,11 @@ pub struct Teams {
 
 impl Teams {
     /// START(kind, cwd, prompt, title) -> a session's id or None; SAY(session, text) -> whether it got there;
-    /// STANDING(session) -> ('working' | 'prompt' | 'idle' | 'stopped' | 'gone', when it last said its turn was over,
-    /// or 0); STOP(session). HOME: where each job keeps its files (PLAN.json, ACCEPT.json). OWN: the person's own
-    /// folder of workflows and skills, looked in first. (The Python's `Teams(...)`; `git_` and `check` are given by
-    /// `with_git` and `with_check`.)
+    /// STANDING(session) -> ('working' | 'prompt' | 'idle' | 'paused' | 'stopped' | 'gone', when it last said its turn
+    /// was over, or 0: 'paused' is a turn ended on a usage limit, which goes on once the limit resets: not over, and no
+    /// try is used up while it waits); STOP(session). HOME: where each job keeps its files (PLAN.json, ACCEPT.json).
+    /// OWN: the person's own folder of workflows and skills, looked in first. (The Python's `Teams(...)`; `git_` and
+    /// `check` are given by `with_git` and `with_check`.)
     pub fn open(
         book: Arc<Book>,
         start: impl Fn(&str, &str, &str, &str) -> Result<Option<String>> + Send + Sync + 'static,
@@ -942,17 +959,23 @@ impl Teams {
     /// A worktree of the job on a branch of the given name (made at a commit when it is new): (its folder, '') or
     /// (None, why not). A folder that is already there and is not that worktree is in the way: it is left alone.
     pub fn _make(&self, j: &Row, branch: &str, at: &str) -> (Option<String>, String) {
+        let (path, why, _) = self._make_at(j, branch, at);
+        (path, why)
+    }
+
+    /// `_make`, and whether the worktree was made just now (false: it was there from before).
+    fn _make_at(&self, j: &Row, branch: &str, at: &str) -> (Option<String>, String, bool) {
         let path = self._path(j, branch);
         if lexists(&path) {
             return if self._mine(j, &path, branch) {
-                (Some(path), String::new())
+                (Some(path), String::new(), false)
             } else {
                 let why = format!("{path} is in the way");
-                (None, why)
+                (None, why, false)
             };
         }
         if !NAME.is_match(branch) || !SHA.is_match(at) {
-            return (None, "not a name or a commit of the job".into());
+            return (None, "not a name or a commit of the job".into(), false);
         }
         let repo = s(j, "repo");
         let (mut code, mut out) =
@@ -962,7 +985,7 @@ impl Teams {
             (code, out) = self.git(repo, &["worktree", "add", "-q", &path, branch]);
         }
         if code == 0 && self._mine(j, &path, branch) {
-            (Some(path), String::new())
+            (Some(path), String::new(), true)
         } else {
             let why = clip(&out, 200);
             (
@@ -972,8 +995,31 @@ impl Teams {
                 } else {
                     why
                 },
+                false,
             )
         }
+    }
+
+    /// Into the job's worktree PATH (on BRANCH), the files of the main checkout that its `.worktreeinclude` names and
+    /// git ignores (`sturnus_base::carry`), as into every worktree Sturnus makes; said in the job's log when TELL. A
+    /// worktree a session will be started in (SESSION: the pieces', the planner's and the acceptor's) is new until
+    /// one is, and the deck runs the person's setup command for the repository in that session's terminal first; the
+    /// tree the check runs on is never one (the check is the person's command, and prepares what it needs itself).
+    fn _carry(&self, j: &Row, path: &str, branch: &str, tell: bool, session: bool) -> Result<()> {
+        let carried = sturnus_base::carry::carry(s(j, "repo"), path);
+        if session {
+            sturnus_base::carry::made_new(path);
+        }
+        if let Some(c) = carried.filter(|_| tell) {
+            // (in both languages: the page shows the one it is in, as it shows its own words for the other lines;
+            // what agents read, `amail team show`, is the English, `two_tongues`)
+            let (zh, en) = c.words();
+            let line = serde_json::json!({"zh": clip(&format!("{branch}：{zh}"), 900),
+                                          "en": clip(&format!("{branch}: {en}"), 900)});
+            self.book
+                .tx(|db| self.log(db, s(j, "id"), CARRIED, &line.to_string()))?;
+        }
+        Ok(())
     }
 
     /// A worktree of the job removed, and its branch when asked: only one that is this job's own.
@@ -1383,9 +1429,10 @@ impl Teams {
     fn _lead(&self, jid: &str, step: &str) -> Result<()> {
         let j = self.job(jid)?.ok_or_else(none_subscript)?;
         let w = self.flow_of(&j)?;
-        let (path, why) = match &w {
-            Some(_) => self._make(&j, &Self::_lead_name(&j, step), s(&j, "tip")),
-            None => (None, self.flow_gone(jid)?.into()),
+        let name = Self::_lead_name(&j, step);
+        let (path, why, new) = match &w {
+            Some(_) => self._make_at(&j, &name, s(&j, "tip")),
+            None => (None, self.flow_gone(jid)?.into(), false),
         };
         let (Some(path), Some(w)) = (path, w) else {
             return self._end(
@@ -1394,6 +1441,9 @@ impl Teams {
                 &format!("no worktree for the step {step}: {why}"),
             );
         };
+        if new {
+            self._carry(&j, &path, &name, true, true)?;
+        }
         let began = time();
         // (the step has begun: what is written from here on is this step's, and a session that ends before its id is known ended after it)
         self.book.tx(|c| {
@@ -1611,7 +1661,7 @@ impl Teams {
         if st == "working" {
             lock(&self.worked).insert(sid.to_string(), now);
         }
-        if ["working", "idle", "prompt"].contains(&st.as_str()) {
+        if ["working", "idle", "prompt", "paused"].contains(&st.as_str()) {
             lock(&self.alive).insert(sid.to_string());
         }
         // (seen at work after it said its turn was over: it was pulled back to it)
@@ -1978,7 +2028,10 @@ impl Teams {
                 continue;
             }
             let branch = format!("{}-{}", s(&j, "branch"), s(p, "id"));
-            let (wt, why) = self._make(&j, &branch, s(&j, "tip"));
+            let (wt, why, new) = self._make_at(&j, &branch, s(&j, "tip"));
+            if let Some(wt) = wt.as_ref().filter(|_| new) {
+                self._carry(&j, wt, &branch, true, true)?;
+            }
             let Some(wt) = wt else {
                 self.book.tx(|c| {
                     c.execute(
@@ -2311,7 +2364,7 @@ impl Teams {
             self._end(jid, "failed", "the team's worktree is no longer its own (what the check ran switched its branch or its repository), or could not be put back: nothing is touched there")?;
             Ok(false)
         };
-        let (trunk, why) = self._make(j, branch, tip);
+        let (trunk, why, new) = self._make_at(j, branch, tip);
         let Some(trunk) = trunk else {
             self._end(
                 jid,
@@ -2323,6 +2376,9 @@ impl Teams {
         if !self._clean(j, &trunk, tip) {
             return lost();
         }
+        // (what git ignores that `.worktreeinclude` names, brought in again before each check: putting the tree back
+        // above took everything git does not track away. Said once, when the tree is made)
+        self._carry(j, &trunk, branch, new, false)?;
         let head = s(p, "head");
         if self
             .git(repo, &["merge-base", "--is-ancestor", head, tip])

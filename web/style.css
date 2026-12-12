@@ -135,6 +135,9 @@ a.attn-row { color: inherit; text-decoration: none; }
 .card .ttl time { margin-left: auto; font-size: 11.5px; color: var(--c-mut); white-space: nowrap; }
 .card .desc { font-size: 13px; line-height: 1.5; color: var(--c-ink2); display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .card .desc.none { color: var(--c-mut); font-style: italic; }
+.card .stop-line, .s-hero .sub .stop-line, .ph-id .stop-line { font-size: 12px; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ph-id .stop-line { display: block; margin-top: 2px; }
+.card .stop-line { padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 6%, transparent); justify-self: start; max-width: 100%; }
 .card .foot { display: flex; align-items: center; gap: 10px; min-width: 0; font-size: 11.5px; color: var(--c-mut); margin-top: auto; padding-top: 4px; }
 .card .need { grid-column: 2; font-size: 12.5px; line-height: 1.45; padding: 6px 9px; border-radius: 8px; color: var(--c-ink); background: color-mix(in srgb, var(--c-warn) 13%, transparent); }
 .card .need > span { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -379,6 +382,14 @@ a.attn-row { color: inherit; text-decoration: none; }
 .modal-body > p.lead { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
 .mblock { border: 1px solid var(--hair); border-radius: 14px; padding: 16px 18px; margin-bottom: 16px; }
 .mblock h4 { margin: 0; font-size: 14px; } .mblock .what { font-size: 12.5px; color: var(--muted); margin: 2px 0 14px; }
+/* 程序和插件: the program's parts (always on), then the built-in plugins and the add-ons */
+.plug-h { margin: 22px 0 4px; font-size: 13.5px; } .plug-h:first-of-type { margin-top: 10px; }
+.plug-parts { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr)); gap: 1px; margin: 0 0 8px; border: 1px solid var(--hair); border-radius: 12px; overflow: hidden; background: var(--hair-2); }
+.plug-part { min-width: 0; padding: 10px 12px; background: var(--panel); overflow-wrap: anywhere; }
+.plug-pn { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.plug-pn b { font-size: 12.8px; font-weight: 620; min-width: 0; } .plug-pn small { flex: none; font-size: 11px; color: var(--faint); }
+.plug-part p { margin: 3px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); }
+.plug-sw { display: inline-block; margin-top: 5px; padding: 0; border: 0; background: none; color: var(--accent); cursor: pointer; text-align: left; overflow-wrap: anywhere; }
 .opt { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 14px 0; border-bottom: 1px solid var(--hair-2); }
 .opt h4 { margin: 0; font-size: 13.5px; } .opt p { margin: 2px 0 0; font-size: 12.5px; color: var(--muted); }
 .switch { position: relative; width: 38px; height: 22px; flex: none; }

@@ -266,7 +266,7 @@ fn what_cannot_be_handed_in_is_refused_in_words_and_nothing_is_written() {
 #[test]
 fn the_help_and_a_session_s_start_say_how_a_file_is_handed_in() {
     let s = common::Sealed::new();
-    let r = amail(&s, &["help"]);
+    let r = amail(&s, &["help", "all"]);
     let entry = "  amail file PATH [--name NAME] [--note TEXT] [--for MATTER]\n";
     assert!(r.out.contains(entry), "{}", r.out);
     let show = r.out.find("  amail show URL").unwrap();
@@ -275,6 +275,20 @@ fn the_help_and_a_session_s_start_say_how_a_file_is_handed_in() {
     assert!(show < file && file < pack);
     // (no `amail files`: amail has no way to ask the running deck what a matter holds)
     assert!(!r.out.contains("amail files"));
+    // (its topic, the same as show's, holds the entry; the index names the command)
+    let topic = amail(&s, &["help", "file"]);
+    assert!(
+        topic.code == Some(0)
+            && topic.out.starts_with("  amail show URL")
+            && topic.out.contains(entry),
+        "{}",
+        topic.out
+    );
+    assert!(
+        amail(&s, &["help"])
+            .out
+            .contains("  amail show URL / amail file PATH")
+    );
     // (the text a session is given at its start: one sentence of it)
     let o = s
         .command(env!("CARGO_BIN_EXE_amail"))
@@ -299,9 +313,7 @@ fn the_help_and_a_session_s_start_say_how_a_file_is_handed_in() {
         .as_str()
         .unwrap();
     assert!(
-        ctx.contains(
-            "A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH [--name NAME] and is kept with the matter."
-        ),
+        ctx.contains("a file made for them to read is handed in with amail file PATH."),
         "{ctx}"
     );
 }

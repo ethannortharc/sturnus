@@ -1,0 +1,26 @@
+[package]
+name = "sturnus-usage"
+description = "Usage: which views, actions and amail words of Sturnus are used, how often and for how long, kept on this machine. A built-in plugin of Sturnus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+libc.workspace = true
+memchr.workspace = true
+rusqlite.workspace = true
+sturnus-base.workspace = true
+sturnus-deck.workspace = true
+sturnus-kernel.workspace = true
+sturnus-mail.workspace = true
+sturnus-matters.workspace = true
+sturnus-store.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

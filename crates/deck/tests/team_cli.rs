@@ -3,14 +3,19 @@
 //! and once through the mail home as the command asks it). Over a record, a mail home, settings and a home folder of
 //! the test's own: every place the program reads is pointed into the test's folder before anything is made, and that
 //! is checked. No agent is ever started: the sessions a team starts are the stand-in's (`p21::stand::Kept`), which
-//! only write down what they were asked. No program but git is run (to make the repositories).
+//! only write down what they were asked. A session that asks for a team runs a stand-in agent of the test's own
+//! (`p21::Agent`: a `/bin/sh` with a stand-in amail under it, which asks, and a `sleep`), as the deck finds out who
+//! asks from the process tree; those are ended by their numbers when a test ends. The stand-in amail is this test
+//! binary copied as `amail` (`p21::amail_at`), running only its test `p21_as_amail`. No program but git, `sh`, `sleep`
+//! and that copy is run.
 //!
 //!     cargo test -p sturnus-deck --test team_cli
 
 mod p21;
 
+use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -73,6 +78,8 @@ struct W {
     beta: String,
     beta_dir: String,
     files: Files,
+    /// The stand-in agents of the sessions that ask for a team, by their names.
+    agents: Mutex<HashMap<String, p21::Agent>>,
     _env: p21::EnvGuard,
     _temp: Temp,
     _one: MutexGuard<'static, ()>,
@@ -145,6 +152,7 @@ fn world(tag: &str) -> W {
         beta,
         beta_dir,
         files,
+        agents: Mutex::default(),
         _env: env,
         _temp: temp,
         _one: one,
@@ -152,8 +160,43 @@ fn world(tag: &str) -> W {
 }
 
 impl W {
-    /// What the deck answers the question KIND of the session FROM, asked in the folder CWD with BODY: (code, text).
+    /// The stand-in amail of the test (`p21::amail_at`).
+    fn amail(&self) -> std::path::PathBuf {
+        p21::amail_at(&self.d.dir.join("amail-bin"))
+    }
+
+    /// The session NAME as one that runs here, standing in the folder CWD, with a stand-in agent of its own (made the
+    /// first time): its row, as the sessions' part finds it by its name. The stand-in amail under its agent, which
+    /// asks.
+    fn session(&self, name: &str, cwd: &str) -> i64 {
+        self.session_kept(name, cwd, "")
+    }
+
+    /// `session`, the session's record being KID ('' for none).
+    fn session_kept(&self, name: &str, cwd: &str, kid: &str) -> i64 {
+        let amail = self.amail();
+        let mut all = self.agents.lock().unwrap();
+        let a = all
+            .entry(name.to_string())
+            .or_insert_with(|| p21::Agent::new(&amail));
+        let mut row = json!({"id": format!("sid-{name}"), "name": name, "kind": "claude", "state": "working",
+                         "home": cwd, "cwd": cwd, "pid": a.pid(), "proc": a.pid(), "pid_at": a.started()});
+        if !kid.is_empty() {
+            row["kept"] = json!(kid);
+        }
+        let mut named = self.d.sessions.named.lock().unwrap();
+        named.retain(|s| s["name"] != name);
+        named.push(row.as_object().unwrap().clone());
+        a.asker
+    }
+
+    /// What the deck answers the question KIND of the session FROM, asked in the folder CWD with BODY: (code, text). A
+    /// start is asked by the process under FROM's own agent, FROM standing in CWD (`session`).
     fn ask(&self, kind: &str, from: &str, cwd: &str, body: Value) -> (i64, String) {
+        let mut body = body;
+        if kind == "team-start" && body.get("pid").is_none() {
+            body["pid"] = json!(self.session(from, cwd));
+        }
         let v = self.d.d.team_answer(&Asked {
             id: "0".repeat(32),
             kind: kind.into(),
@@ -989,6 +1032,75 @@ fn a_project_s_own_workflow_is_drafted_for_the_person_never_started() {
 /// Nothing is started past the overview's switches (packages off, the project held, a day's count used up), nor with
 /// an input missing, a workflow that is not right, or from a folder of no matter; each refusal says why, and none
 /// counts against the day.
+/// A team is put on the asker's own repository: the one of the folder the deck knows its session to be in (its
+/// record's, a worktree's being its repository's), never where its words went. (Fixed after the first mending: a
+/// session in alpha that had read files of beta was refused a team in alpha, which 0.49.0 started.) A session that
+/// changed its folder to beta in a tool call is still alpha's.
+#[test]
+fn a_team_is_put_on_the_repository_of_the_asker_s_folder() {
+    let w = world("whose");
+    let go = ["--workflow", "build", "--goal", "Add a thing", "--n", "1"];
+    let ask = |who: &str, cwd: &str, pid: i64| {
+        let mut body =
+            team_cli::start_args(&go.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap();
+        body["pid"] = json!(pid);
+        w.ask("team-start", who, cwd, body)
+    };
+    // in alpha, its last words traced to beta (it read files of beta)
+    let kid =
+        w.d.book
+            .add(
+                "Work on alpha",
+                &w.alpha_dir,
+                "claude",
+                None,
+                "reader-1",
+                None,
+            )
+            .unwrap();
+    w.d.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO went (kept, seg, n, matter, how, at) VALUES (?, 1, 1, ?, 'steps', ?)",
+                rusqlite::params![kid, w.beta, sturnus_base::now()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let pid = w.session_kept("reader-1", &w.alpha_dir, &kid);
+    let (code, text) = ask("reader-1", &w.alpha_dir, pid);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("started: t-") && text.contains(" on alpha,"),
+        "{text}"
+    );
+    let jid = started_id(&text);
+    w.d.d.teams.stop(&jid).unwrap();
+    // the same session, a tool call having changed its folder to beta: its program says beta, its record alpha
+    let pid = w.session_kept("reader-1", &w.beta_dir, &kid);
+    let (code, text) = ask("reader-1", &w.beta_dir, pid);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains(
+            "is not in your repository (alpha): a team is put only on your own repository"
+        ),
+        "{text}"
+    );
+    // a session in a worktree of alpha
+    let (place, _) = sturnus_deck::kept::worktree_add(&w.alpha_dir, "mine").unwrap();
+    let wkid =
+        w.d.book
+            .add("In a worktree", &place, "claude", None, "wt-1", None)
+            .unwrap();
+    let pid = w.session_kept("wt-1", &place, &wkid);
+    let (code, text) = ask("wt-1", &place, pid);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("started: t-") && text.contains(" on alpha,"),
+        "{text}"
+    );
+}
+
 #[test]
 fn a_start_is_refused_by_the_switches_and_by_what_is_wrong() {
     let w = world("refused");
@@ -1339,12 +1451,30 @@ fn teams_are_listed_shown_and_a_session_s_one_stopped() {
 
 // ---------- through the mail home, as the command asks ----------
 
+/// What a stand-in amail of this binary does (`p21::Agent`, `p21::amail_runs`): `amail team ARGS` as the command runs
+/// it. Nothing in a test run.
+#[test]
+fn p21_as_amail() {
+    p21::as_amail(|cwd, args| team_cli::run(None, cwd, args));
+}
+
 /// `amail team list` as the command runs it: the question left in the mail home of the test's own, taken by the
-/// deck's loop, the answer printed plain. With no deck there, said at once.
+/// deck's loop, the answer printed plain; a start asked by a stand-in amail (`p21::amail_runs`) as the session
+/// tester-1, whose agent this test's process stands in for (this process itself, no amail, is refused). With no deck
+/// there, said at once.
 #[test]
 fn the_command_asks_through_the_mail_home_and_prints_the_answer_plain() {
     let w = world("door");
     let args = |a: &[&str]| a.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let mut env = p21::EnvGuard::new();
+    env.set("AMAIL_NAME", "tester-1");
+    w.d.sessions.named.lock().unwrap().push(
+        json!({"id": "sid-tester", "name": "tester-1", "kind": "claude", "state": "working",
+               "cwd": w.alpha_dir, "pid": std::process::id()})
+        .as_object()
+        .unwrap()
+        .clone(),
+    );
     // (no deck runs here: said at once)
     let (said, code) = team_cli::run(Some("tester-1"), &w.alpha_dir, &args(&["list"]));
     assert_eq!(code, 3, "{said}");
@@ -1385,22 +1515,28 @@ fn the_command_asks_through_the_mail_home_and_prints_the_answer_plain() {
             std::thread::sleep(Duration::from_millis(20));
         }
     });
-    let (said, code) = team_cli::run(
-        Some("tester-1"),
-        &w.alpha_dir,
-        &args(&[
-            "start",
-            "--workflow",
-            "build",
-            "--goal",
-            "Through\u{1b}[2J the door",
-            "--n",
-            "1",
-        ]),
-    );
+    let start = [
+        "start",
+        "--workflow",
+        "build",
+        "--goal",
+        "Through\u{1b}[2J the door",
+        "--n",
+        "1",
+    ];
+    let (refused, rcode) = team_cli::run(Some("tester-1"), &w.alpha_dir, &args(&start));
+    let (said, code) = p21::amail_runs(&w.amail(), &w.alpha_dir, &start);
     let (listed, lcode) = team_cli::run(Some("tester-1"), &w.alpha_dir, &args(&["list"]));
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     looping.join().unwrap();
+    assert_eq!(rcode, 1, "{refused}");
+    assert!(
+        refused.starts_with(&format!(
+            "amail: the process that asked ({}) is not amail (its program is team_cli-",
+            std::process::id()
+        )),
+        "{refused}"
+    );
     assert_eq!(code, 0, "{said}");
     assert!(said.starts_with("started: t-"), "{said}");
     assert_eq!(lcode, 0, "{listed}");

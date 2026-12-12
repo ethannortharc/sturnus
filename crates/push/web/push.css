@@ -1,0 +1,30 @@
+/* Sturnus: push to the phone (crates/push): its section of 设置 → 通知, and the line under its row in 程序和插件. Nothing
+   in it may run out of its box, however narrow the settings' pane is (on a phone it is a column beside the list of
+   panes): the section is laid out by its own width, every field shrinks, every button and address wraps. */
+.pu { container-type: inline-size; }
+.pu .lead { margin: 0 0 12px; color: var(--muted); font-size: 13px; }
+.pu-more { margin: 0 0 16px; font-size: 12.5px; color: var(--muted); }
+.pu-more summary { cursor: pointer; color: var(--ink); }
+.pu-more p { margin: 6px 0 0; line-height: 1.55; }
+.pu .f-row > * { min-width: 0; }
+.pu .field { width: 100%; min-width: 0; }
+.pu .inline { flex-wrap: wrap; align-items: center; min-width: 0; }
+.pu .inline .field { flex: 1 1 180px; }
+.pu .btn { display: inline-block; white-space: normal; height: auto; min-height: 32px; max-width: 100%; padding: 7px 12px; line-height: 1.35; text-align: left; }
+.pu .seg { max-width: 100%; flex-wrap: wrap; }
+.pu-form { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; min-width: 0; }
+.pu-quiet { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.pu-quiet .field { flex: 0 1 150px; width: auto; }
+.pu-hint { margin: 6px 0 0; }
+.pu .pu-link { margin-top: 10px; }
+.pu .hint, .pu .check, .pu-last, .pu-row .hint { overflow-wrap: anywhere; }
+.pu-last .pu-ok { color: var(--ok); }
+.pu-last .pu-bad { color: var(--bad); }
+.pu-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-top: 8px; min-width: 0; }
+/* (a narrow pane: each label above its field) */
+@container (max-width: 420px) {
+  .pu .f-row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .pu .f-row > label:empty { display: none; }
+  .pu-quiet .field { flex: 1 1 90px; }
+  .pu .btn { padding: 7px 7px; overflow-wrap: anywhere; }
+}

@@ -742,6 +742,84 @@ fn test_remarks_on_a_product_become_one_message_to_its_session_or_tasks_of_its_r
 }
 
 #[test]
+fn test_a_team_s_session_is_paused_no_longer_than_its_wait_for_a_usage_limit() {
+    // (the stop as the deck shows it, `go_on::judge` and `go_on::shown` at the test's clock, a moment before its
+    // wait ends and a moment after: paused, then at rest, which the team's engine judges as any stopped turn)
+    use sturnus_deck::sessions::go_on::{self, Seen, judge, shown};
+    let _one = serial();
+    let t = team("waits-end", &[]);
+    let d = &t.d;
+    let now = sturnus_base::now();
+    let kid =
+        d.d.team_start("claude", &t.repo, "do it", "a step")
+            .unwrap()
+            .unwrap();
+    d.running(
+        &kid,
+        "claude:1",
+        "idle",
+        json!({"unseen": true, "replied": now}),
+    );
+    let at = now - 60.0;
+    let row = obj(json!({"id": "claude:1", "kind": "claude", "state": "idle"}));
+    for (case, stop, version, known, end) in [
+        (
+            "it goes on by itself",
+            json!({"kind": "limit", "at": at}),
+            "2.1.300",
+            Some(now + 600.0),
+            now + 600.0 + go_on::AGENT_AFTER,
+        ),
+        (
+            "no time to start anew known",
+            json!({"kind": "limit", "at": at}),
+            "2.1.100",
+            None,
+            at + go_on::NO_RESET,
+        ),
+        (
+            "a time that cannot be one",
+            json!({"kind": "limit", "at": at, "text": "usage limit reached|9999999999"}),
+            "2.1.100",
+            None,
+            at + go_on::NO_RESET,
+        ),
+    ] {
+        let stop = obj(stop);
+        for (when, standing) in [(end - 60.0, "paused"), (end + 60.0, "idle")] {
+            let plan = judge(
+                &row,
+                &stop,
+                &Seen {
+                    now: when,
+                    on: true,
+                    limits: &[],
+                    known,
+                    version: Some(version),
+                    person_at: 0.0,
+                    done: None,
+                    count: 0,
+                    pane_count: 0,
+                    all_count: 0,
+                },
+            );
+            let mut all: Vec<sturnus_deck::api::Obj> =
+                lock(&d.sessions.everyone).iter().cloned().collect();
+            for s in all.iter_mut().filter(|s| s["id"] == "claude:1") {
+                s.insert("stop".into(), Value::Object(shown(&stop, &plan, "", when)));
+            }
+            *lock(&d.sessions.everyone) = Arc::new(all);
+            assert_eq!(
+                d.d.team_standing(&kid).unwrap().0,
+                standing,
+                "{case}, {}",
+                when - end
+            );
+        }
+    }
+}
+
+#[test]
 fn test_how_a_team_s_session_stands_is_what_the_agent_itself_said() {
     let _one = serial();
     let t = team("stands", &[]);
@@ -766,6 +844,22 @@ fn test_how_a_team_s_session_stands_is_what_the_agent_itself_said() {
     );
     // (its turn ended when it said so)
     assert_eq!(st(&kid), ("idle".into(), now));
+    // (its turn ended on a usage limit, and it goes on once that resets: paused, not over; once it will not, at rest)
+    for (waits, standing) in [(true, "paused"), (false, "idle")] {
+        let mut all: Vec<sturnus_deck::api::Obj> =
+            lock(&d.sessions.everyone).iter().cloned().collect();
+        for s in all.iter_mut().filter(|s| s["id"] == "claude:1") {
+            s.insert("stop".into(), json!({"kind": "limit", "waits": waits}));
+        }
+        *lock(&d.sessions.everyone) = Arc::new(all);
+        assert_eq!(st(&kid), (standing.into(), now), "{waits}");
+    }
+    d.running(
+        &kid,
+        "claude:1",
+        "idle",
+        json!({"unseen": true, "replied": now}),
+    );
     assert_eq!(
         (d.d.team_say(&kid, "again").unwrap(), d.sessions.said()),
         (true, vec![("claude:1".into(), "again".into())])
@@ -3987,4 +4081,154 @@ fn fixed_a_judging_with_no_span_is_shown_for_a_day_and_written_once() {
     ));
     assert_eq!(got.err().map(|e| py::str_of(&e)), Some("'why'".to_string()));
     assert_eq!(t.d.m.asks(0.0, Some("show"), 100).unwrap().len(), before);
+}
+
+/// New with the setup command: a team's session whose terminal still runs the person's setup command (no agent in it
+/// yet, so no session seen there) is at work for as long as that runs, longer than a step may be without its session:
+/// the plan step does not fail, and a piece's session is neither taken for lost nor followed by a second one in the
+/// same worktree. Once the command has ended, the agent has its two minutes to come up. A job stopped meanwhile ends
+/// the setup.
+#[test]
+fn a_team_s_session_whose_setup_runs_is_at_work_and_its_piece_is_not_given_again() {
+    let _one = serial();
+    let t = team("prep", &[]);
+    let d = &t.d;
+    d.d.teams
+        .settle
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let done =
+        d.d.team_act(&obj(
+            json!({"do": "team", "id": t.mid, "goal": "add a thing", "n": 1, "check": "true"}),
+        ))
+        .unwrap();
+    let jid = r(&done)["team"].as_str().unwrap().to_string();
+    let job = || d.d.teams.job(&jid).unwrap().unwrap();
+    let (planner, began) = (py::text(&job()["lead"]), sturnus_base::now());
+    lock(&d.kept.preparing).push(planner.clone());
+    let tick = |at: f64| {
+        *lock(&d.wide.clock) = Some(at);
+        d.d.teams.tick(Some(at), true).unwrap();
+    };
+    // (well past the time a step may be without its session: still planning, nobody else started)
+    let later = began + sturnus_teams::START_SECONDS + 300.0;
+    tick(later);
+    assert_eq!(
+        (
+            job()["state"].clone(),
+            d.kept.started().len(),
+            d.d.team_standing(&planner).unwrap()
+        ),
+        (json!("planning"), 1, ("working".into(), 0.0))
+    );
+    // (its setup ends; a minute on, its agent not seen yet, it is still coming up)
+    lock(&d.kept.preparing).clear();
+    tick(later + 60.0);
+    assert_eq!(job()["state"], json!("planning"));
+    // (the agent came up and wrote the plan)
+    std::fs::write(
+        format!("{}/PLAN.json", d.d.teams.dir(&jid)),
+        json!({"pieces": [{"id": "p1", "title": "the first", "brief": "write one.txt"}]})
+            .to_string(),
+    )
+    .unwrap();
+    d.running(
+        &planner,
+        "claude:1",
+        "idle",
+        json!({"replied": later + 61.0}),
+    );
+    tick(later + 62.0);
+    assert_eq!(job()["state"], json!("working"));
+    let started = d.kept.started();
+    assert_eq!(started.len(), 2);
+    let piece = py::text(&job()["pieces"][0]["by"]);
+    assert!(!piece.is_empty() && piece != planner);
+    // (the piece's session prepares for longer than a step may be without its session)
+    lock(&d.kept.preparing).push(piece.clone());
+    let much_later = later + 62.0 + sturnus_teams::START_SECONDS + 300.0;
+    tick(much_later);
+    tick(much_later + 5.0);
+    let p = job()["pieces"][0].clone();
+    assert_eq!(
+        (
+            p["state"].clone(),
+            py::text(&p["by"]),
+            p["tries"].clone(),
+            d.kept.started().len()
+        ),
+        (json!("doing"), piece.clone(), json!(0), 2),
+        "{:?}",
+        job()["log"]
+    );
+    // (the job stopped meanwhile: its setup is what is ended, with what it started)
+    assert!(act_ok(&t, json!({"do": "team_stop", "team": jid})));
+    assert_eq!(*lock(&d.kept.setups_stopped), [piece]);
+    assert_eq!(job()["state"], json!("stopped"));
+}
+
+/// A team's stop stops a session's running agent the usual way, whatever the part that keeps the sessions found and
+/// ended of a setup (fixed in the second review: a setup found ended the stop there, and the agent went on).
+#[test]
+fn a_team_s_stop_stops_the_running_agent_whatever_was_found_of_a_setup() {
+    let _one = serial();
+    let t = team("both", &[]);
+    let d = &t.d;
+    let done =
+        d.d.team_act(&obj(
+            json!({"do": "team", "id": t.mid, "goal": "add a thing", "n": 1, "check": "true"}),
+        ))
+        .unwrap();
+    let jid = r(&done)["team"].as_str().unwrap().to_string();
+    let lead = py::text(&d.d.teams.job(&jid).unwrap().unwrap()["lead"]);
+    lock(&d.kept.preparing).push(lead.clone());
+    d.running(&lead, "claude:1", "working", json!({}));
+    assert!(act_ok(&t, json!({"do": "team_stop", "team": jid})));
+    assert_eq!(
+        (
+            lock(&d.kept.setups_stopped).clone(),
+            lock(&d.kept.stopped).clone()
+        ),
+        (
+            vec![lead.clone()],
+            vec![("claude:1".to_string(), Some(lead))]
+        )
+    );
+}
+
+/// New with `.worktreeinclude`: the line of a team's log that says what was brought into one of its worktrees is shown
+/// in the page's language, as the page's own words for the other lines are; agents read it in English.
+#[test]
+fn the_log_line_of_files_brought_over_is_in_the_page_s_language() {
+    let _one = serial();
+    let t = team("tongues", &[]);
+    let d = &t.d;
+    let done =
+        d.d.team_act(&obj(
+            json!({"do": "team", "id": t.mid, "goal": "add a thing", "n": 1, "check": "true"}),
+        ))
+        .unwrap();
+    let jid = r(&done)["team"].as_str().unwrap().to_string();
+    let line = json!({"zh": "team-x-plan：从主工作区带过来 1 个 git 不管的文件（按 .worktreeinclude）",
+                      "en": "team-x-plan: 1 file git ignores brought over from the main checkout (as .worktreeinclude says)"});
+    d.book
+        .tx(|c| {
+            d.d.teams
+                .log(c, &jid, sturnus_teams::CARRIED, &line.to_string())
+        })
+        .unwrap();
+    let said = |lang| {
+        sturnus_base::with_lang(Some(lang), || {
+            let v = d.d.team_view(&jid).unwrap().unwrap();
+            v["log"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|x| x["what"] == sturnus_teams::CARRIED)
+                .map(|x| x["text"].clone())
+                .unwrap()
+        })
+    };
+    assert_eq!(said(sturnus_base::Lang::Zh), line["zh"]);
+    assert_eq!(said(sturnus_base::Lang::En), line["en"]);
+    assert!(act_ok(&t, json!({"do": "team_stop", "team": jid})));
 }

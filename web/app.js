@@ -198,8 +198,11 @@ function standing(s) {
   return ['idle', s.bg && s.bg.length ? t('空闲 · 后台在跑') : t('空闲')];  // (its turn is over; a command or a Monitor it left runs on: not work going on)
 }
 const titleOf = s => s.title || (s.summary ? s.summary.split(/[，。；,;：:]/)[0].slice(0, 18) : '') || (s.unknown ? t('还认不出在做什么') : s.name);
+// (why its turn ended on an error, and whether it goes on after a usage limit: one line the deck wrote in both
+// languages; never a "needs you")
+const stopLine = s => (s && s.stop && s.stop.line && (LANG === 'en' ? s.stop.line.en : s.stop.line.zh)) || '';
 // how words for a session get there (as the deck's say_how): typed when idle, held while it works, never into a prompt
-const asking = s => ['AskUserQuestion', 'ExitPlanMode'].includes(s.tool) && s.state === 'working' && (s.tool_at || 0) > (s.tool_end || 0);
+const asking = s => ['AskUserQuestion', 'ExitPlanMode'].includes(s.tool) && s.state === 'working' && (s.tool_at || 0) > (s.tool_end || 0) && (s.tool_at || 0) >= (s.cc_since || 0) - 5;  // (as the deck's at_menu: a question of the stretch of work Claude Code says it is in)
 const sayHow = s => (['gone', 'ended'].includes(s.state) ? 'gone' : s.prompting || asking(s) ? 'menu' : !s.loc ? 'mail' : 'type');  // (at work or not, words go into its terminal: its own command line takes them mid-turn)
 const projOf = k => (S.projects || {})[k] || null;
 const wsOf = k => (S.workspaces || []).find(w => w.key === k) || null;
@@ -207,7 +210,7 @@ const boardOf = k => (S.boards || {})[k] || null;
 const live = s => !s.stale && !['gone', 'ended'].includes(s.state);
 
 // ---------- language: the menus and navigation in Chinese or English (the Chinese is the key) ----------
-const EN = { "插件": "Add-ons", "任务": "Tasks", "任务：每个项目在推进的事": "Tasks: what each project is working through", "每个项目在推进的事": "What each project is working through", "总览": "Overview", "总览：所有工作区": "Overview: all workspaces", "讨论：所有讨论区": "Channels: all of them", "消息：会话之间的信": "Messages: mail between sessions", "报告：每个会话的简报": "Reports: a brief per session", "排队：等会话空了再发": "Queue: sent once a session is free", "所有工作区（还有 {n} 个安静的）": "All workspaces ({n} more, quiet)", "所有工作区": "All workspaces", "不在工作区里的会话": "Sessions in no workspace", "不在工作区里": "In no workspace", "（再点一下：收起或展开旁边那栏）": " (click again: fold or unfold the column)", "目录不在任何工作区里的会话": "sessions whose folder is in no workspace", "仪表盘": "Dashboard", "项目": "Projects", "工作项": "Work items", "讨论区": "Channel", "终端": "Terminal", "讨论": "Channels", "每个工作区、每个项目一个讨论区": "one per workspace and per project", "{name} 工作区": "{name} workspace", "消息": "Messages", "会话之间的信，和写给你的": "mail between sessions, and to you", "会话之间": "Between sessions", "与你有关": "To and from you", "报告": "Reports", "每个会话的简报": "a brief per session", "排队": "Queue", "等会话空了再发的事": "things to send once a session is free", "可以发了": "Ready to send", "排着": "Waiting", "已发出": "Sent", "不用发了": "Dropped", "{n} 个 · 有会话的在前": "{n} · busy ones first", "筛选工作区": "Filter workspaces", "有会话": "With sessions", "安静": "Quiet", "{n} 个会话": "{n} sessions", "没有这个名字的工作区": "No workspace by that name", "{a} 个工作区 · {b} 个会话": "{a} workspaces · {b} sessions", "等你": "Needs you", "工作中": "Working", "空闲": "Idle", "空闲 · 后台在跑": "Idle · running in the background", "卡住": "Blocked", "待验收": "To review", "已离开": "Gone", "已结束": "Ended", "一天以上没动静 {n} 个": "{n} quiet for a day", "现在没有会话": "No sessions now", "工作区顶层": "workspace top", "概览": "Overview", "对话": "Conversation", "在终端里打开": "Open in terminal", "进入": "Enter", "让连着这个组的终端切到它": "Switch the attached terminal to it", "会话": "Sessions", "{n} 条新": "{n} new", "在这里新建会话": "New session here", "收起旁边那栏（⌘B）": "Fold the column (⌘B)", "展开旁边那栏（⌘B）": "Unfold the column (⌘B)", "设置": "Settings", "助手与模型": "Assistant & models", "语音输入": "Voice input", "显示": "Display", "访问": "Access", "关于": "About", "这台机器上的显示偏好。": "Display preferences on this machine.", "主题": "Theme", "跟随系统，或固定浅色、深色。": "Follow the system, or always light or dark.", "跟随系统": "System", "浅色": "Light", "深色": "Dark", "工作区图标": "Workspace marks", "最左边那条栏里工作区的颜色。": "The color of workspaces on the rail.", "石墨": "Graphite", "暗彩": "Muted colors", "石墨加色条": "Graphite with a stripe", "页面配色": "Page colors", "外框和中间页面的颜色，浅色、深色主题都适用。": "The colors of the frame and of the page inside it, in light and dark.", "暖灰": "Warm grey", "冷灰": "Cool grey", "深色外框": "Dark frame", "窗格标题": "Pane titles", "用「状态 · 会话名 · 在做的事」做每个 agent 窗格的标题，在 Zellij 或 tmux 里一眼认出是哪个（tmux 要开 pane-border-status 才看得到）。": "Title each agent pane \"state · name · what it does\", to tell them apart in Zellij or tmux (tmux shows them with pane-border-status).", "语言": "Language", "菜单和导航用的语言；页面内容暂时还是中文。": "The language of menus and navigation; page content is in Chinese for now.", "agent 的工作语言": "Agents’ working language", "总结、简报、助手的回答、帮你起草的话用哪种语言写。已经写好的，等它们下次更新时换过来。": "The language summaries, reports, the assistant’s answers and drafts are written in. Ones already written change at their next update.", "搜索工作区、项目、会话": "Search…", "新建会话": "New session", "新建会话（N）": "New session (N)", "实时": "Live", "连接中断，重试中": "Disconnected, retrying", "与本机 sturnus 服务的连接": "Connection to Sturnus on this machine", "主题：跟随系统": "Theme: system", "主题：浅色": "Theme: light", "主题：深色": "Theme: dark", "助手：问各个会话的事（⌘/Ctrl+J）": "Assistant: ask about the sessions (⌘/Ctrl+J)", "工作区、项目、会话的名字，任务，目录……": "Names of workspaces, projects, sessions; tasks; folders…", "选择": "select", "打开": "open", "进终端": "terminal", "关闭": "close", "没有匹配的工作区、项目或会话": "No matching workspace, project or session", "工作区 · {p}": "Workspace · {p}", "项目 · {w}": "Project · {w}", "总结模型出错，去设置里看看": "The summary model failed: see Settings", "总结：{m}": "Summaries: {m}", " · 正在更新": " · updating", "刷新于 {t}": "Refreshed {t}", "刚刚": "just now", "{t}前": "{t} ago", "{n} 分钟": "{n} min", "{n} 小时": "{n} h", "{n} 天": "{n} d", "工作区与全局入口": "Workspaces and global places", "Sturnus 总览": "Sturnus overview", "搜索会话": "Search" };
+const EN = { "插件": "Add-ons", "程序和插件": "Program & plugins", "任务": "Tasks", "任务：每个项目在推进的事": "Tasks: what each project is working through", "每个项目在推进的事": "What each project is working through", "总览": "Overview", "总览：所有工作区": "Overview: all workspaces", "讨论：所有讨论区": "Channels: all of them", "消息：会话之间的信": "Messages: mail between sessions", "报告：每个会话的简报": "Reports: a brief per session", "排队：等会话空了再发": "Queue: sent once a session is free", "所有工作区（还有 {n} 个安静的）": "All workspaces ({n} more, quiet)", "所有工作区": "All workspaces", "不在工作区里的会话": "Sessions in no workspace", "不在工作区里": "In no workspace", "（再点一下：收起或展开旁边那栏）": " (click again: fold or unfold the column)", "目录不在任何工作区里的会话": "sessions whose folder is in no workspace", "仪表盘": "Dashboard", "项目": "Projects", "工作项": "Work items", "讨论区": "Channel", "终端": "Terminal", "讨论": "Channels", "每个工作区、每个项目一个讨论区": "one per workspace and per project", "{name} 工作区": "{name} workspace", "消息": "Messages", "会话之间的信，和写给你的": "mail between sessions, and to you", "会话之间": "Between sessions", "与你有关": "To and from you", "报告": "Reports", "每个会话的简报": "a brief per session", "排队": "Queue", "等会话空了再发的事": "things to send once a session is free", "可以发了": "Ready to send", "排着": "Waiting", "已发出": "Sent", "不用发了": "Dropped", "{n} 个 · 有会话的在前": "{n} · busy ones first", "筛选工作区": "Filter workspaces", "有会话": "With sessions", "安静": "Quiet", "{n} 个会话": "{n} sessions", "没有这个名字的工作区": "No workspace by that name", "{a} 个工作区 · {b} 个会话": "{a} workspaces · {b} sessions", "等你": "Needs you", "工作中": "Working", "空闲": "Idle", "空闲 · 后台在跑": "Idle · running in the background", "卡住": "Blocked", "待验收": "To review", "已离开": "Gone", "已结束": "Ended", "一天以上没动静 {n} 个": "{n} quiet for a day", "现在没有会话": "No sessions now", "工作区顶层": "workspace top", "概览": "Overview", "对话": "Conversation", "在终端里打开": "Open in terminal", "进入": "Enter", "让连着这个组的终端切到它": "Switch the attached terminal to it", "会话": "Sessions", "{n} 条新": "{n} new", "在这里新建会话": "New session here", "收起旁边那栏（⌘B）": "Fold the column (⌘B)", "展开旁边那栏（⌘B）": "Unfold the column (⌘B)", "设置": "Settings", "助手与模型": "Assistant & models", "语音输入": "Voice input", "显示": "Display", "访问": "Access", "关于": "About", "这台机器上的显示偏好。": "Display preferences on this machine.", "主题": "Theme", "跟随系统，或固定浅色、深色。": "Follow the system, or always light or dark.", "跟随系统": "System", "浅色": "Light", "深色": "Dark", "工作区图标": "Workspace marks", "最左边那条栏里工作区的颜色。": "The color of workspaces on the rail.", "石墨": "Graphite", "暗彩": "Muted colors", "石墨加色条": "Graphite with a stripe", "页面配色": "Page colors", "外框和中间页面的颜色，浅色、深色主题都适用。": "The colors of the frame and of the page inside it, in light and dark.", "暖灰": "Warm grey", "冷灰": "Cool grey", "深色外框": "Dark frame", "窗格标题": "Pane titles", "用「状态 · 会话名 · 在做的事」做每个 agent 窗格的标题，在 Zellij 或 tmux 里一眼认出是哪个（tmux 要开 pane-border-status 才看得到）。": "Title each agent pane \"state · name · what it does\", to tell them apart in Zellij or tmux (tmux shows them with pane-border-status).", "语言": "Language", "菜单和导航用的语言；页面内容暂时还是中文。": "The language of menus and navigation; page content is in Chinese for now.", "agent 的工作语言": "Agents’ working language", "总结、简报、助手的回答、帮你起草的话用哪种语言写。已经写好的，等它们下次更新时换过来。": "The language summaries, reports, the assistant’s answers and drafts are written in. Ones already written change at their next update.", "搜索工作区、项目、会话": "Search…", "新建会话": "New session", "新建会话（N）": "New session (N)", "实时": "Live", "连接中断，重试中": "Disconnected, retrying", "与本机 sturnus 服务的连接": "Connection to Sturnus on this machine", "主题：跟随系统": "Theme: system", "主题：浅色": "Theme: light", "主题：深色": "Theme: dark", "助手：问各个会话的事（⌘/Ctrl+J）": "Assistant: ask about the sessions (⌘/Ctrl+J)", "工作区、项目、会话的名字，任务，目录……": "Names of workspaces, projects, sessions; tasks; folders…", "选择": "select", "打开": "open", "进终端": "terminal", "关闭": "close", "没有匹配的工作区、项目或会话": "No matching workspace, project or session", "工作区 · {p}": "Workspace · {p}", "项目 · {w}": "Project · {w}", "总结模型出错，去设置里看看": "The summary model failed: see Settings", "总结：{m}": "Summaries: {m}", " · 正在更新": " · updating", "刷新于 {t}": "Refreshed {t}", "刚刚": "just now", "{t}前": "{t} ago", "{n} 分钟": "{n} min", "{n} 小时": "{n} h", "{n} 天": "{n} d", "工作区与全局入口": "Workspaces and global places", "Sturnus 总览": "Sturnus overview", "搜索会话": "Search" };
 Object.assign(EN, {
 "你": "You",
 "还认不出在做什么": "Can’t tell yet what it is doing",
@@ -306,9 +309,9 @@ Object.assign(EN, {
 "还没有工作区：会话在某个 git 仓库里干活后，它上面的文件夹就是一个工作区。": "No workspaces yet: once a session works in a git repository, the folder above it becomes a workspace.",
 "现在没有进行中的工作项。": "No work items in progress now.",
 "进度": "Progress",
-"比 {m} 多 {n} 个提交": "{n} commits ahead of {m}",
+"比 {m} 多 {n} 个提交": "{n} commits ahead of {m}", "比 {m} 多 {n} 个提交|1": "1 commit ahead of {m}",
 "落后 {n} 个": "{n} behind",
-"{n} 个文件没提交": "{n} files not committed",
+"{n} 个文件没提交": "{n} files not committed", "{n} 个文件没提交|1": "1 file not committed",
 "已在 {m} 里": "already in {m}",
 "比远端多 {n} 个": "{n} ahead of remote",
 "比远端少 {n} 个": "{n} behind remote",
@@ -621,6 +624,19 @@ Object.assign(EN, {
 "MATE 终端": "MATE Terminal"
 });
 let LANG = 'zh';
+// Every request to the deck says the page's language, so that what the deck words itself (what a prompt asks for, why
+// something was refused) comes back in it. Before, only some requests said it, and the rest were answered in Chinese
+// on an English page. A request that names a language itself keeps it, however it writes the header's name, and its
+// headers may come as a table, a list of pairs or a `Headers`.
+{
+  const ask = window.fetch.bind(window);
+  window.fetch = (what, how) => {
+    if (typeof what !== 'string' || !what.startsWith('/api/')) return ask(what, how);
+    const head = new Headers((how && how.headers) || undefined);
+    if (!head.has('X-Lang')) head.set('X-Lang', LANG);
+    return ask(what, { ...how, headers: head });
+  };
+}
 const tt = (zh, en) => (LANG === 'en' ? en : zh);  // (a label whose English differs by where it stands)
 // (a Codex window that shows a conversation while its hooks have said nothing to this deck: what the page then cannot know, and why when the deck can tell)
 const silentText = s => (s.silent && s.silent.why === 'elsewhere'
@@ -628,7 +644,8 @@ const silentText = s => (s.silent && s.silent.why === 'elsewhere'
        `This Codex window has not reported here: Codex’s background service was started in another environment and notes its sessions in ${s.silent.home}. The conversation and the terminal work as usual, but this page is not told when the window stops to ask you or has mail. Running codex app-server daemon restart in a plain terminal puts it right (Codex sessions at work are interrupted).`)
   : tt('这个 Codex 窗口没有向这里报到，所以这里只按它的对话文件显示：它停下来问你、有新消息时，这里不知道。在这个窗口里输入 /hooks，看看 amail 的 hook 是否需要信任。',
        'This Codex window has not reported here, so the page goes by its conversation file alone: it is not told when the window stops to ask you or has mail. Type /hooks in the window to see whether amail’s hooks need to be trusted.'));
-const t = (s, v) => { let x = LANG === 'en' && EN[s] !== undefined ? EN[s] : s; for (const k in v || {}) x = x.split('{' + k + '}').join(v[k]); return x.replace('刚刚前', '刚刚').replace('just now ago', 'just now'); };
+// (English counts one thing in the singular: an entry "KEY|1" is what the page says when n is 1)
+const t = (s, v) => { let x = LANG !== 'en' ? s : v && +v.n === 1 && EN[s + '|1'] !== undefined ? EN[s + '|1'] : EN[s] !== undefined ? EN[s] : s; for (const k in v || {}) x = x.split('{' + k + '}').join(v[k]); return x.replace('刚刚前', '刚刚').replace('just now ago', 'just now'); };
 // Pictures in a conversation: those the person sent, and those a step showed the agent (a screenshot, a picture it
 // read). Each is small where it stands and opens large on a click. Its address carries its digest, so the browser
 // keeps it; one whose file is gone says so.
@@ -834,10 +851,10 @@ function renderPhoneHome() {
   });
   const idle = roots(S.sessions).filter(s => live(s) && standing(s)[0] === 'idle').sort((a, b) => (b.at || 0) - (a.at || 0));
   const open = (S.tasks || []).filter(x => taskOpen(x)).length, ws = S.workspaces || [], idleOpen = quietOpen.has('ph-idle');
-  draw('phmore', [idle.map(s => [s.id, s.title, s.at && Math.floor(s.at / 60)]), open, ws.length, idleOpen, LANG], () => {
+  draw('phmore', [idle.map(s => [s.id, s.title, s.at && Math.floor(s.at / 60), stopLine(s)]), open, ws.length, idleOpen, LANG], () => {
     $('#phMore').innerHTML = `<div class="ph-list">
       <button class="ph-row" data-quiet="ph-idle"><span class="ph-t"><b>${t('空闲的会话')}</b></span><span class="n">${idle.length}</span>${chev(idleOpen)}</button>
-      ${idleOpen ? idle.map(s => `<a class="ph-row sub" href="#/s/${encodeURIComponent(s.id)}"><i class="dot idle"></i><span class="ph-t"><b>${esc(titleOf(s))}</b><span>${esc(s.name)} · ${ago(s.at)}</span></span>${I.chev}</a>`).join('') : ''}
+      ${idleOpen ? idle.map(s => `<a class="ph-row sub" href="#/s/${encodeURIComponent(s.id)}"><i class="dot idle"></i><span class="ph-t"><b>${esc(titleOf(s))}</b><span>${esc(s.name)} · ${stopLine(s) ? esc(stopLine(s)) : ago(s.at)}</span></span>${I.chev}</a>`).join('') : ''}
       <a class="ph-row" href="#/tasks"><span class="ph-t"><b>${t('没做完的任务')}</b></span><span class="n">${open}</span>${I.chev}</a>
       <a class="ph-row" href="#/workspaces"><span class="ph-t"><b>${t('所有工作区')}</b></span><span class="n">${ws.length}</span>${I.chev}</a></div>`;
   });
@@ -854,10 +871,10 @@ function renderPhoneSession() {
   phoneInbox();
   const k = FULL[s.kind] ? s.kind : 'codex', [st, label] = standing(s), w = wsOf(s.workspace), p = projOf(s.project);
   $('#crumbs').innerHTML = `${I.chev}<b>${esc(titleOf(s))}</b>`;
-  draw('phhead', [s.id, st, label, s.title, s.summary, sessTab, s.workspace, s.project, LANG], () => {
+  draw('phhead', [s.id, st, label, s.title, s.summary, sessTab, s.workspace, s.project, LANG, stopLine(s)], () => {
     $('#phHead').innerHTML = `<div class="ph-hrow"><a class="ph-back" href="${w ? `#/w/${encodeURIComponent(w.key)}` : '#/'}">${I.back}${esc(w ? w.name : t('总览'))}</a><span class="sp"></span>
         <button class="ph-more" type="button" data-phmore aria-label="${t('更多')}"><svg viewBox="0 0 20 20"><circle cx="4.5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15.5" cy="10" r="1.6"/></svg></button></div>
-      <div class="ph-id ${k}">${mark(k, st, 'lg')}<div class="ph-t"><h1>${esc(titleOf(s))}</h1><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''} · <b class="${st}">${label}</b></span></div></div>
+      <div class="ph-id ${k}">${mark(k, st, 'lg')}<div class="ph-t"><h1>${esc(titleOf(s))}</h1><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''} · <b class="${st}">${label}</b></span>${stopLine(s) ? `<span class="stop-line">${esc(stopLine(s))}</span>` : ''}</div></div>
       <nav class="ph-tabs">${[['overview', '概要'], ['chat', '对话'], ['report', '报告'], ['term', '终端']].map(([x, l]) => `<button data-tab-go="${x}" class="${sessTab === x ? 'on' : ''}">${t(l)}</button>`).join('')}</nav>`;
   });
   const full = sessTab === 'term' && phoneFull === s.id;
@@ -1579,7 +1596,7 @@ function kidRows(s, all) {
 }
 function srow(s) {  // (a session in one line: where there are too many for cards)
   const [st, label] = standing(s), p = projOf(s.project);
-  return `<div class="srow" data-go="${esc(s.id)}">${mark(FULL[s.kind] ? s.kind : 'codex', st, 'xs')}<b>${esc(titleOf(s))}</b><em class="${st}">${label}</em><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''}</span><p>${esc(s.summary || '')}</p></div>`;
+  return `<div class="srow" data-go="${esc(s.id)}">${mark(FULL[s.kind] ? s.kind : 'codex', st, 'xs')}<b>${esc(titleOf(s))}</b><em class="${st}">${label}</em><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''}</span><p>${stopLine(s) ? esc(stopLine(s)) + ' · ' : ''}${esc(s.summary || '')}</p></div>`;
 }
 function card(s) {
   const [st, label] = standing(s), a = attention(s);
@@ -1592,6 +1609,7 @@ function card(s) {
     <div class="mk-col">${mark(k, st)}</div>
     <div class="ttl"><b>${esc(titleOf(s))}</b></div>
     <div class="desc${desc ? '' : ' none'}">${esc(desc || (s.silent ? silentText(s) : s.unknown ? t('这个窗口开得比 amail 早，它下次干活就能认出来') : t('还没有总结')))}</div>
+    ${stopLine(s) && live(s) ? `<div class="stop-line">${esc(stopLine(s))}</div>` : ''}
     ${s.origin ? `<div class="origin">${I.term}${esc(originT(s.origin))}</div>` : ''}
     ${kidRows(s)}
     ${a && needOf(s) ? `<div class="need ${ATT[a][1]}"><span><b>${st === 'asking' ? t('等你确认') : t(ATT[a][0])}</b>${esc(needOf(s))}</span></div>` : ''}
@@ -1868,10 +1886,10 @@ function renderSession() {
   { const w = wsOf(s.workspace), p = projOf(s.project);
     $('#crumbs').innerHTML = (w ? `${I.chev}<a href="#/w/${encodeURIComponent(w.key)}">${esc(w.name)}</a>` : '') + (p ? `${I.chev}<a href="#/p/${encodeURIComponent(p.key)}">${esc(p.name)}</a>` : '')
       + (p && s.work && s.work !== p.path && s.branch ? `${I.chev}<span>${I.branch}${esc(s.branch)}</span>` : '') + `${I.chev}<b>${esc(titleOf(s))}</b>`; }
-  draw('hero', [s.id, s.name, st, s.title, s.summary, s.loc, s.cwd, s.project, s.branch, sessTab, tick()], () => {
+  draw('hero', [s.id, s.name, st, s.title, s.summary, s.loc, s.cwd, s.project, s.branch, sessTab, tick(), stopLine(s)], () => {
     $('#hero').innerHTML = `<div class="s-hero ${k}">
       <div class="row">${mark(k, st, 'lg')}<div style="min-width:0"><h1>${esc(titleOf(s))}</h1>
-        <div class="sub"><span class="nm">${esc(s.name)}</span>${projOf(s.project) ? `<a class="pj-link" href="#/p/${encodeURIComponent(s.project)}">${I.folder}${esc(projOf(s.project).name)}${s.branch && s.work !== projOf(s.project).path ? ` / ${esc(s.branch)}` : ''}</a>` : ''}${parentOf(s) ? `<span>${t('由 {n} 启动', { n: `<a data-go="${esc(parentOf(s).id)}">${esc(parentOf(s).name)}</a>` })}</span>` : s.origin && !s.loc ? `<span>${esc(originT(s.origin))}</span>` : ''}<span>${FULL[s.kind] || esc(s.kind)}</span><span>${label} · ${ago(s.since)}</span>${s.loc ? `<span>${esc(groupName(s.loc.session))} › ${t('窗格 {n}', { n: esc(s.loc.pane) })}</span>` : ''}<span title="${esc(s.cwd || '')}">${esc(home(s.cwd))}</span></div></div>
+        <div class="sub"><span class="nm">${esc(s.name)}</span>${projOf(s.project) ? `<a class="pj-link" href="#/p/${encodeURIComponent(s.project)}">${I.folder}${esc(projOf(s.project).name)}${s.branch && s.work !== projOf(s.project).path ? ` / ${esc(s.branch)}` : ''}</a>` : ''}${parentOf(s) ? `<span>${t('由 {n} 启动', { n: `<a data-go="${esc(parentOf(s).id)}">${esc(parentOf(s).name)}</a>` })}</span>` : s.origin && !s.loc ? `<span>${esc(originT(s.origin))}</span>` : ''}<span>${FULL[s.kind] || esc(s.kind)}</span><span>${label} · ${ago(s.since)}</span>${stopLine(s) ? `<span class="stop-line">${esc(stopLine(s))}</span>` : ''}${s.loc ? `<span>${esc(groupName(s.loc.session))} › ${t('窗格 {n}', { n: esc(s.loc.pane) })}</span>` : ''}<span title="${esc(s.cwd || '')}">${esc(home(s.cwd))}</span></div></div>
       </div>
       <nav class="tabs">${[['overview', '概览'], ['report', '报告'], ['chat', '对话'], ['term', '终端'], ['msgs', '消息']].map(([x, l]) => `<button data-tab-go="${x}" class="${sessTab === x ? 'on' : ''}">${t(l)}</button>`).join('')}
         <div class="acts"><button class="hbtn" data-act="jump" ${s.loc ? '' : 'disabled'} title="${tt('让这台 Mac 上连着它的终端窗口跳到它的窗格（不在网页里打开）', 'Makes the terminal on this Mac that is attached to it jump to its pane (nothing opens in the page)')}">${I.jump}${tt('在本机终端里切过去', 'Switch to it in my terminal')}</button></div></nav></div>`;
@@ -2042,7 +2060,7 @@ function drawProjOverview(p, ss) {
       ${w.ss.length ? `<div class="wi-ss">${w.ss.map(sRow).join('')}</div>` : ''}</div>`;
     const qk = 'wi:' + p.key;
     const left = `<div class="panel"><h4>${t('工作项')}<span class="r hint">${works.length ? t('{n} 个 worktree · 一个工作项就是一个 worktree 和它的分支', { n: works.length }) : ''}</span></h4>
-      ${p.git ? busy.map(wi).join('') : `<div class="hint">${t('这个项目是个文件夹，没有分支和 worktree。')}</div>`}
+      ${p.git ? `<div id="pjPlug"></div>${busy.map(wi).join('')}` : `<div class="hint">${t('这个项目是个文件夹，没有分支和 worktree。')}</div>`}
       ${loose.length ? `<div class="wi loose"><div class="wi-head"><b>${t('看不出在哪个工作项')}</b></div><div class="wi-ss">${loose.map(sRow).join('')}</div></div>` : ''}
       ${idle.length ? `<button class="quiet-tg" data-quiet="${esc(qk)}">${chev(quietOpen.has(qk))}${t('没有会话的 {n} 个工作项', { n: idle.length })}</button>${quietOpen.has(qk) ? idle.map(wi).join('') : ''}` : ''}
       ${!ss.length ? `<div class="hint" style="margin-top:10px">${t('现在没有会话在这个项目上。')}</div>` : ''}</div>`;
@@ -2057,6 +2075,8 @@ function drawProjOverview(p, ss) {
       ${refs.length ? `<div class="panel"><h4>${t('产出')}</h4><div class="refs">${refs.map(x => /^https?:\/\//.test(x) ? `<a href="${esc(x)}" target="_blank" rel="noopener noreferrer">${esc(refLabel(x))}</a>` : `<code>${esc(x)}</code>`).join('')}</div></div>` : ''}`;
     $('#tabBody').innerHTML = `<div class="s-body wide"><div class="s-grid">${left}<div>${right}</div></div></div>`;
   });
+  // (what built-in plugins add above a repository's work items, view `project`: desk.js's dkPlugParts)
+  if (window.dkPlugParts) dkPlugParts('project', $('#pjPlug'));
 }
 
 // ---------- a channel: a project's (or a workspace's) room, its discussions ----------
@@ -2552,7 +2572,7 @@ function addonsPane() {
       ${a.settings.length || a.links.length ? `<div class="f-row"><label></label><div class="inline">${a.settings.length ? `<button class="btn primary" data-ad-save="${esc(a.id)}">${tt('保存', 'Save')}</button>` : ''}${a.links.filter(l => /^https?:\/\//.test(l.url)).map(l => `<a class="btn" href="${esc(l.url)}" target="_blank" rel="noopener noreferrer">${aw(l.name)}</a>`).join('')}</div></div>` : ''}
       ${a.rows.length ? `<dl class="kv said">${a.rows.map(r => `<dt>${aw(r.name)}</dt><dd>${aw(r.value)}</dd>`).join('')}</dl>` : ''}
       ${a.tasks.map(k => `<div class="opt"><div><h4>${aw(k.name)} <small class="hint">${adEvery(k.every)}</small></h4><p>${aw(k.about)}${adLast(k) ? `<br>${adLast(k)}` : ''}</p></div><button class="btn" data-ad-task="${esc(a.id)}:${esc(k.id)}" ${k.busy || !a.on ? 'disabled' : ''}>${tt('现在做一次', 'Run now')}</button></div>`).join('')}</div>`;
-  return `<h3>${t('插件')}</h3>${window.plugPane ? plugPane() : ''}<p class="lead">${tt('别的程序加到 Sturnus 上的功能。Sturnus 给插件三样东西：会话开始、一轮结束、会话结束时告诉它；按时运行它（在「定时」页能看到）；在这里显示它的设置和状态。插件是在这台机器上以你的身份运行的程序，所以只能由你在命令行里装：', 'What other programs add to Sturnus. It gives an add-on three things: word when a session starts, a turn ends or a session ends; runs by the clock (shown on the By the clock page); its settings and state shown here. An add-on is a program that runs as you on this machine, so only you put one in, at the command line: ')}<span class="mono">sturnus addon add ${tt('文件夹', 'DIR')}</span></p>
+  return `<h3>${tt('程序和插件', 'The program and its plugins')}</h3>${window.plugPane ? plugPane() : ''}<p class="lead">${tt('别的程序加到 Sturnus 上的功能。Sturnus 给插件三样东西：会话开始、一轮结束、会话结束时告诉它；按时运行它（在「定时」页能看到）；在这里显示它的设置和状态。插件是在这台机器上以你的身份运行的程序，所以只能由你在命令行里装：', 'What other programs add to Sturnus. It gives an add-on three things: word when a session starts, a turn ends or a session ends; runs by the clock (shown on the By the clock page); its settings and state shown here. An add-on is a program that runs as you on this machine, so only you put one in, at the command line: ')}<span class="mono">sturnus addon add ${tt('文件夹', 'DIR')}</span></p>
     ${list.length ? list.map(one).join('') : `<div class="calm">${tt('还没有装插件。', 'No add-ons yet.')}</div>`}`;
 }
 function drawSettings() {

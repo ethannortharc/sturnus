@@ -14,4 +14,4 @@ pub mod table;
 pub use answer::Answer;
 pub use gate::{Came, gate};
 pub use req::Req;
-pub use table::{Action, Asked, Beside, Reply, Route, Web};
+pub use table::{Action, Asked, Beside, Counter, Reply, Route, Web};

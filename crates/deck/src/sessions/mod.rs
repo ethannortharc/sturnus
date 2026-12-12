@@ -12,6 +12,7 @@
 
 mod acts;
 mod collect;
+pub mod go_on;
 mod routes;
 pub mod talk;
 mod views;
@@ -102,6 +103,9 @@ pub(crate) struct Own {
     pub dirs_at: f64,
     /// (the page's view of the channels: channel -> (what its folders said then, the view))
     pub boards_at: HashMap<String, (Value, Obj)>,
+    /// (a Codex thread's file -> its size and time when read, and the error its last turn ended on: `go_on::mark`)
+    #[allow(clippy::type_complexity)]
+    pub errors: HashMap<String, ((u64, Option<std::time::SystemTime>), Option<(f64, Obj)>)>,
 }
 
 /// What the hub is made with: the settings, the world, the parts below it.
@@ -134,6 +138,11 @@ pub struct Hub {
     pub plans: Arc<Late<dyn api::Plans>>,
     pub matters: Arc<Late<dyn api::Matters>>,
     pub mind: Arc<Late<dyn api::Mind>>,
+    /// The packages, taken late: the overview's switches, which hold a session's going on after a usage limit too
+    /// (`go_on`).
+    pub packs: Arc<Late<dyn api::Packs>>,
+    /// What going on after a usage limit keeps in memory (`go_on::Memo`).
+    pub(crate) go_on: Mutex<go_on::Memo>,
     shown: Mutex<Shown>,
     /// The sessions as a collect has them a moment before the state is put together.
     all: RwLock<Arc<Vec<Obj>>>,
@@ -188,6 +197,8 @@ impl Hub {
             plans: Late::new(),
             matters: Late::new(),
             mind: Late::new(),
+            packs: Late::new(),
+            go_on: Mutex::new(go_on::Memo::default()),
             shown: Mutex::new(Shown {
                 state: Arc::new(empty_state()),
                 everyone: Arc::new(Vec::new()),
@@ -255,6 +266,17 @@ impl Hub {
                 tx(
                     &format!("队伍推进出错：{e}"),
                     &format!("Moving the teams on failed: {e}"),
+                ),
+                false,
+            );
+        }
+        // (sessions whose usage limit has reset go on: on what this collect saw, every few seconds)
+        if seen && let Err(e) = self.go_on_pass() {
+            let e = crate::util::repr_of(&e);
+            self.note(
+                tx(
+                    &format!("额度重置后让会话接着做时出错：{e}"),
+                    &format!("Having sessions go on after a usage limit failed: {e}"),
                 ),
                 false,
             );

@@ -69,6 +69,8 @@ fn git_init(repo: &Path) -> anyhow::Result<()> {
 }
 
 pub fn selftest(me: &Path) -> anyhow::Result<String> {
+    // (with the guards' usual numbers, whatever the person's settings say: it sends a great deal, and tests them)
+    guard::usual_only(true);
     let old_home = std::env::var("AMAIL_HOME").ok();
     let old_tasks = std::env::var("STURNUS_TASKS").ok();
     let home = mkdtemp("amail-t")?;
@@ -89,6 +91,7 @@ pub fn selftest(me: &Path) -> anyhow::Result<String> {
         Some(t) => set_env("STURNUS_TASKS", &t),
         None => unset_env("STURNUS_TASKS"),
     }
+    guard::usual_only(false);
     r
 }
 
@@ -142,19 +145,19 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
             && sent_text("all", &["a".into(), "b".into()], "fyi")? == "sent to a, b"
     );
     check!(
-        take("codex-456789", true, false, None)?
+        take("codex-456789", true, false, None, Held::Leave)?
             .iter()
             .map(|m| m.str_or("kind", ""))
             .collect::<Vec<_>>()
             == ["fyi"]
-            && take("codex-456789", true, true, None)?.is_empty()
+            && take("codex-456789", true, true, None, Held::Leave)?.is_empty()
     );
     check!(
         wake_mail("lead", "codex-456789")? == 1
             && wake_mail("lead", "codex-456789")? == 0
             && wake_mail("other", "codex-456789")? == 0
     );
-    let got = take("codex-456789", true, true, None)?;
+    let got = take("codex-456789", true, true, None, Held::Leave)?;
     // Codex's sub-agent threads say their hooks under the session of the thread that started them, and name their own
     // file: such an event is a sign of work and no more. The session's file, state, last words and mail stay its own
     let (root, child, forked) = (
@@ -273,7 +276,7 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
     );
     check!(b.s("tool") == Some("Bash") && b.f("at") >= was.f("at")); // (it stirred the session, and what it ran is seen)
     check!(
-        take("codex-555555", true, false, None)?
+        take("codex-555555", true, false, None, Held::Leave)?
             .iter()
             .map(|m| m.str_or("text", ""))
             .collect::<Vec<_>>()
@@ -370,11 +373,12 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
         "SessionStart",
         json!({"session_id": "sess-codex-show-01"}),
     )?);
-    check!(started.contains("do not open a browser: amail show URL"));
-    // (not the Python's: a file made for the person to read is handed in with amail file, and the session is told so)
+    // (in the short paragraph of brief 50: the Python's said "do not open a browser: amail show URL")
     check!(started.contains(
-        "A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH [--name NAME] and is kept with the matter."
+        "A web page the person should see is not opened in a browser: amail show URL puts it on their desk"
     ));
+    // (not the Python's: a file made for the person to read is handed in with amail file, and the session is told so)
+    check!(started.contains("a file made for them to read is handed in with amail file PATH."));
     check!(
         show(
             "lead",
@@ -494,9 +498,24 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
     );
     let first = got[0].str_or("id", "");
     check!(
-        take("codex-456789", false, false, Some(&ids(&["no-such"])))?.is_empty()
-            && take("codex-456789", false, false, Some(&ids(&[&first])))?.len() == 1
-            && take("codex-456789", false, false, None)?.is_empty()
+        take(
+            "codex-456789",
+            false,
+            false,
+            Some(&ids(&["no-such"])),
+            Held::Leave
+        )?
+        .is_empty()
+            && take(
+                "codex-456789",
+                false,
+                false,
+                Some(&ids(&[&first])),
+                Held::Leave
+            )?
+            .len()
+                == 1
+            && take("codex-456789", false, false, None, Held::Leave)?.is_empty()
     );
     ev("codex", "PreToolUse", json!({"tool_name": "Bash"}))?;
     check!(
@@ -558,9 +577,9 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
         .collect();
     check!(all.contains("codex-456789") && all.contains("cursor-abcdef"));
     check!(
-        take("codex-456789", true, false, None)?.len() == 1
-            && take("codex-456789", false, false, None)?.len() == 1
-            && take("codex-456789", false, false, None)?.is_empty()
+        take("codex-456789", true, false, None, Held::Leave)?.len() == 1
+            && take("codex-456789", false, false, None, Held::Leave)?.len() == 1
+            && take("codex-456789", false, false, None, Held::Leave)?.is_empty()
     );
     check!(status_text(None)?.contains("codex-456789"));
     // Claude Code's status line: the person's own runs through amail's (once), and is put back as it was
@@ -577,7 +596,26 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
     );
     let sf = home.join("claude-settings.json");
     put(&sf, &Value::Object(st.clone()), None)?;
-    install_claude(&sf, &mut st)?;
+    // (a Claude Code of a version given: the one on this machine is not asked here)
+    install_claude_for(&sf, &mut st, Some("2.1.300 (Claude Code)"))?;
+    let s2 = get_obj(&sf).unwrap_or_default();
+    // (one that has StopFailure is given it; taken out again once one older than that is here)
+    check!(py::truthy(&s2["hooks"]["StopFailure"]));
+    check!(
+        !stop_failure_out(&sf, "2.1.300")?
+            && py::truthy(&get_obj(&sf).unwrap_or_default()["hooks"]["StopFailure"])
+    );
+    check!(
+        stop_failure_out(&sf, "2.1.50")?
+            && get_obj(&sf).unwrap_or_default()["hooks"]
+                .get("StopFailure")
+                .is_none()
+    );
+    check!(!stop_failure_out(&sf, "2.1.50")?);
+    let mut older = get_obj(&sf).unwrap_or_default();
+    install_claude_for(&sf, &mut older, Some("2.1.50"))?;
+    check!(older["hooks"].get("StopFailure").is_none() && py::truthy(&older["hooks"]["Stop"]));
+    put(&sf, &Value::Object(st.clone()), None)?;
     let mut s2 = get_obj(&sf).unwrap_or_default();
     let words =
         py::shlex_split(s2["statusLine"]["command"].as_str().unwrap_or("")).unwrap_or_default();
@@ -595,7 +633,7 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
             && py::truthy(&s2["hooks"]["Stop"])
     );
     let mut again = s2.clone();
-    install_claude(&sf, &mut again)?;
+    install_claude_for(&sf, &mut again, Some("2.1.300"))?;
     check!(get_obj(&sf).unwrap_or_default()["statusLine"] == s2["statusLine"]); // (not put in front of itself)
     check!(
         statusline_back(&mut s2)
@@ -847,7 +885,7 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
     check!(out.contains("看一下") && out.contains("[calls you]") && !out.contains("heads up"));
     check!(
         !seen_file(&key, "helper")?.exists()
-            && take("helper", false, false, None)?[0]
+            && take("helper", false, false, None, Held::Leave)?[0]
                 .str_or("text", "")
                 .contains("看一下")
     ); // (not on it: by mail)
@@ -1021,7 +1059,137 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
     std::fs::remove_dir_all(&other)?;
     tasks_part(home, &ev)?;
     unset_env("AMAIL_NAME");
+    guards_part(home, &ev)?;
     Ok("selftest ok".into())
+}
+
+/// The guards against mail that runs on between sessions (`guard`; not in the Python), on the clock as it goes: the
+/// same text again, two sessions mailing on, held mail handed over only at a turn the person starts.
+fn guards_part(home: &Path, ev: Ev) -> anyhow::Result<()> {
+    let (a, b) = ("codex-aaaaaa", "codex-bbbbbb");
+    let on = |s: &str, name: &str, p: Value| {
+        let mut p = o(p);
+        p.insert("session_id".into(), json!(format!("sess-guard-{s}")));
+        ev("codex", name, Value::Object(p))
+    };
+    on("aaaaaa", "SessionStart", json!({}))?;
+    on("bbbbbb", "SessionStart", json!({}))?;
+    let person_at = |n: &str| {
+        board().map(|b| {
+            b.get(n)
+                .and_then(|e| e.get("person_at"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)
+        })
+    };
+    check!(person_at(a)? > 0.0 && person_at(b)? > 0.0); // (a start is the person's)
+    // the same text again is not sent; it is noted in the sender's log
+    let lim = guard::Limits::default();
+    check!(
+        send_guarded(a, b, "the same words", None, false, now(), &lim)?
+            .said
+            .is_none()
+    );
+    let again = send_guarded(a, b, "the  same words ", None, false, now(), &lim)?;
+    check!(again.names.is_empty() && matches!(again.said, Some(guard::Said::Same { .. })));
+    check!(guard::lines(a, now())?.len() == 1);
+    // twelve between the two, both ways, and the thirteenth is held: written, marked, the person told
+    for i in 0..11 {
+        let (f, t) = if i % 2 == 0 { (b, a) } else { (a, b) };
+        check!(
+            send_guarded(f, t, &format!("round {i}"), None, false, now(), &lim)?
+                .said
+                .is_none()
+        );
+    }
+    let held = send_guarded(a, b, "and on?", None, false, now(), &lim)?;
+    let Some(guard::Said::Held(h)) = &held.said else {
+        anyhow::bail!("selftest: the thirteenth was not held: {:?}", held.said)
+    };
+    check!(h.n == 12 && h.why == guard::Why::Fast && held.names == [b]);
+    check!(held.said.as_ref().is_some_and(|s| {
+        s.text(now())
+            .starts_with("held: 12 messages went between you and codex-bbbbbb")
+    }));
+    let told = listdir(&home.join("guard").join("held"))?;
+    check!(told.len() == 1 && told[0].ends_with(".json"), "{told:?}");
+    // not handed over at a tool call or a stop, nor by `amail wait`'s taking, nor made one to act on now
+    take(b, false, false, None, Held::Leave)?; // (what was not held: read)
+    check!(take(b, true, false, None, Held::Leave)?.is_empty() && unread(b)? == 1);
+    check!(on("bbbbbb", "PostToolUse", json!({}))?.is_none());
+    check!(on("bbbbbb", "Stop", json!({}))?.is_none()); // (the stop does not go on for it)
+    check!(wake_mail(a, b)? == 0 && held_mail(a, b)? == 1);
+    // the deck's line is not the person: not handed over, the person's time not moved
+    let was = person_at(b)?;
+    check!(
+        on(
+            "bbbbbb",
+            "UserPromptSubmit",
+            json!({"prompt": "[amail] 有新消息"})
+        )?
+        .is_none()
+    );
+    check!(person_at(b)? == was && unread(b)? == 1);
+    // the person's words: handed over with that turn, saying why it is late; and the pair counts from nothing
+    let got = ctx(&on(
+        "bbbbbb",
+        "UserPromptSubmit",
+        json!({"prompt": "go on"}),
+    )?);
+    check!(got.contains("and on?") && got.contains("[held: 12 messages went between you and codex-aaaaaa with no word from the person; it waited for the person's word, or for you to ask for your mail]"), "{got}");
+    check!(person_at(b)? > was && unread(b)? == 0);
+    check!(
+        send_guarded(a, b, "after the person", None, false, now(), &lim)?
+            .said
+            .is_none()
+    );
+    // `amail inbox` hands held mail over too (numbers of the test's own: one between them holds the next)
+    let one = guard::Limits {
+        fast: (1, 300.0),
+        ..lim
+    };
+    take(a, false, false, None, Held::Leave)?; // (what was not held: read)
+    check!(matches!(
+        send_guarded(b, a, "one more", None, false, now(), &one)?.said,
+        Some(guard::Said::Held(_))
+    ));
+    check!(take(a, false, false, None, Held::Leave)?.is_empty());
+    let inbox = take(a, false, false, None, Held::Hand)?;
+    check!(
+        inbox.len() == 1
+            && inbox[0].t("held")
+            && mail_text(a, &inbox).contains("[held: 1 message went between you and codex-bbbbbb")
+    );
+    // the person's word to the sender releases what was held: handed over as any mail from then on
+    check!(matches!(
+        send_guarded(b, a, "two more?", None, false, now(), &one)?.said,
+        Some(guard::Said::Held(_))
+    ));
+    check!(take(a, true, false, None, Held::Leave)?.is_empty());
+    on(
+        "bbbbbb",
+        "UserPromptSubmit",
+        json!({"prompt": "that will do"}),
+    )?;
+    let released = take(a, false, false, None, Held::Leave)?;
+    check!(released.len() == 1 && mail_text(a, &released).contains("two more?"));
+    // the person and the deck: never counted or held
+    check!(
+        send_guarded("user", a, "x", None, false, now(), &one)?
+            .said
+            .is_none()
+    );
+    check!(
+        send_guarded(a, "user", "x", None, false, now(), &one)?
+            .said
+            .is_none()
+    );
+    check!(
+        send_guarded("sturnus", a, "x", None, false, now(), &one)?
+            .said
+            .is_none()
+    );
+    Ok(())
 }
 
 type Ev<'a> = &'a dyn Fn(&str, &str, Value) -> anyhow::Result<Option<Value>>;

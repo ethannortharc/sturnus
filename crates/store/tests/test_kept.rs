@@ -415,6 +415,403 @@ mod binding {
         );
     }
 
+    /// New after 0.49.0 (seen on a machine: a session at work in Claude Code was continued as a Cursor session). A
+    /// session started again to go on with the conversation it has is known by that conversation, and the mark the
+    /// deck issued for the start stayed unclaimed: the next process seen with it took the session, a run the session
+    /// itself started (it inherits the mark), and gave the session its own kind. The mark is that process's from the
+    /// pass it is first seen in, however it was known.
+    #[test]
+    fn test_a_session_gone_on_with_its_conversation_claims_the_mark_it_was_started_with() {
+        let (_t, b) = book();
+        let kid = b
+            .add("Mine", "/r/sturnus", "claude", None, "", None)
+            .unwrap();
+        b.start("m0", &kid, None).unwrap();
+        bind(&b, &[row(json!({"want": kid, "mark": "m0"}))], 200.0);
+        // (the machine restarts: its terminal is over)
+        bind(&b, &[], 230.0);
+        bind(&b, &[], 260.0);
+        // (the deck starts it again, to go on with the conversation it has: known by that, not by its mark)
+        b.start("m1", &kid, Some(300.0)).unwrap();
+        let again = row(json!({"pid": 600, "pid_at": 300, "want": kid, "mark": "m1"}));
+        assert_eq!(
+            bind(&b, std::slice::from_ref(&again), 310.0),
+            map(&[("claude:c1", &kid)])
+        );
+        // (what it starts inherits both words: seen as a window of another agent, with no conversation yet, and then
+        // with one)
+        let stray = json!({"id": "cursor-window:700", "kind": "cursor", "session": null, "name": "Cursor · work:3", "state": "idle",
+            "at": 400, "since": 400, "cwd": "/r/sturnus", "loc": {"mux": "zellij", "session": "work", "pane": "3"}, "pid": 700,
+            "pid_at": 400, "want": kid, "mark": "m1", "unknown": true});
+        assert!(
+            !bind(&b, &[again.clone(), stray.clone()], 410.0).contains_key("cursor-window:700")
+        );
+        // (and in a pass that does not see the session itself)
+        assert!(!bind(&b, std::slice::from_ref(&stray), 420.0).contains_key("cursor-window:700"));
+        let mut talking = stray.clone();
+        talking["session"] = json!("chat-9");
+        let got = bind(&b, std::slice::from_ref(&talking), 430.0);
+        assert_ne!(got["cursor-window:700"], kid);
+        let k = get(&b, &kid);
+        assert_eq!(k["kind"], "claude");
+        same(
+            pick(&k["segs"], &["kind", "conv"]),
+            json!([["claude", "c1"]]),
+        );
+    }
+
+    /// New after 0.49.0: a conversation filed under another session than the one its process was started for goes
+    /// to that one. Seen on a machine: a session just started was called what an older session in another project
+    /// was called (Claude Code's own names, `<folder>-xx`), the deck read its first event as that session's next
+    /// conversation, and the session the person had started stayed empty; started a second time, it took the second
+    /// terminal's conversation, and that terminal was closed.
+    #[test]
+    fn test_a_conversation_filed_under_another_session_goes_to_the_one_its_process_was_started_for()
+    {
+        let (_t, b) = book();
+        // (the older session, in its terminal since long)
+        let old = row(
+            json!({"id": "claude:c-old", "session": "c-old", "name": "project-3c", "pid": 7000, "pid_at": 50,
+            "loc": {"mux": "tmux", "session": "tmux:shop", "pane": "%1"}}),
+        );
+        let j = bind(&b, std::slice::from_ref(&old), 100.0)["claude:c-old"].clone();
+        // (the person starts a new one: the deck issues a mark for its terminal)
+        let k = b.add("Mine", "/r/notes", "claude", None, "", None).unwrap();
+        b.start("m1", &k, Some(1000.0)).unwrap();
+        // (what 0.49.0 made of its first event: the older session's row, with the new conversation)
+        let mixed = row(
+            json!({"id": "claude:c-new", "session": "c-new", "name": "project-3c", "pid": 7000, "pid_at": 50,
+            "loc": {"mux": "tmux", "session": "tmux:shop", "pane": "%1"}, "transcript": "/t/c-new.jsonl"}),
+        );
+        assert_eq!(
+            bind(&b, std::slice::from_ref(&mixed), 1002.0)["claude:c-new"],
+            j
+        );
+        // (the person, seeing the new session empty, starts it once more, and closes that second terminal)
+        b.start("m2", &k, Some(1050.0)).unwrap();
+        let second = row(
+            json!({"id": "claude:c-two", "session": "c-two", "name": "project-d0", "pid": 7200, "pid_at": 1050,
+            "loc": {"mux": "zellij", "session": "notes", "pane": "4"}, "want": k, "mark": "m2", "transcript": "/t/c-two.jsonl"}),
+        );
+        assert_eq!(
+            bind(&b, &[mixed.clone(), second.clone()], 1052.0)["claude:c-two"],
+            k
+        );
+        for at in [1090.0, 1120.0, 1150.0] {
+            bind(&b, std::slice::from_ref(&mixed), at);
+        }
+        assert_eq!(get(&b, &k)["state"], "stopped");
+        same(
+            pick(&get(&b, &j)["segs"], &["conv", "how"]),
+            json!([["c-old", "found"], ["c-new", "clear"]]),
+        );
+        // (what the deck copied of the two conversations meanwhile, each under the session it was filed under)
+        let item = |who: &str, text: &str, at: f64| json!({"who": who, "text": text, "at": at});
+        b.say(
+            &j,
+            1,
+            "/t/c-old.jsonl",
+            500,
+            &[item("user", "release the build", 90.0)],
+            0,
+            false,
+        )
+        .unwrap();
+        b.say(
+            &j,
+            2,
+            "/t/c-new.jsonl",
+            300,
+            &[
+                item("user", "a picture book of notes", 1001.0),
+                item("assistant", "starting on the knowledge map", 1003.0),
+            ],
+            0,
+            false,
+        )
+        .unwrap();
+
+        // Now each is seen as what it is: the new session's own process, with the mark it was started with, and the
+        // older one with its own conversation.
+        let new = row(
+            json!({"id": "claude:c-new", "session": "c-new", "name": "notes-map", "pid": 7100, "pid_at": 1000,
+            "loc": {"mux": "zellij", "session": "notes", "pane": "3"}, "want": k, "mark": "m1", "transcript": "/t/c-new.jsonl"}),
+        );
+        let got = bind(&b, &[new.clone(), old.clone()], 1200.0);
+        assert_eq!(got, map(&[("claude:c-new", &k), ("claude:c-old", &j)]));
+        let (kk, jj) = (get(&b, &k), get(&b, &j));
+        same(
+            pick(&kk["segs"], &["conv", "ended"]),
+            json!([["c-two", 1200.0], ["c-new", null]]),
+        );
+        same(
+            pick(&jj["segs"], &["conv", "ended"]),
+            json!([["c-old", null]]),
+        );
+        // (its terminal is the pane its own process is in, and the older session keeps its own)
+        let last = kk["terms"].as_array().unwrap().last().cloned().unwrap();
+        same(
+            pick(&json!([last]), &["mux", "pane", "pid", "ended"]),
+            json!([["zellij", "3", 7100, null]]),
+        );
+        same(
+            pick(&jj["terms"], &["mux", "pane", "pid", "ended"]),
+            json!([["tmux", "%1", 7000, null]]),
+        );
+        // (what was said in it is the started session's too, with how far its file is read; the older session
+        // keeps its own words)
+        let texts = |kid: &str| -> Vec<String> {
+            b.said(kid, 100, false)
+                .unwrap()
+                .iter()
+                .map(|x| x["text"].as_str().unwrap_or_default().to_string())
+                .collect()
+        };
+        assert_eq!(
+            texts(&k),
+            ["a picture book of notes", "starting on the knowledge map"]
+        );
+        assert_eq!(texts(&j), ["release the build"]);
+        let read = b.reading("/t/c-new.jsonl").unwrap().unwrap();
+        same(
+            json!([read["kept"], read["seg"], read["off"]]),
+            json!([k, 2, 300]),
+        );
+        assert_eq!(
+            b.reading("/t/c-old.jsonl").unwrap().unwrap()["kept"],
+            json!(j)
+        );
+        if b.fts {
+            let found = b.find("knowledge map", 5).unwrap();
+            same(pick(&json!(found), &["kept", "seg"]), json!([[k, 2]]));
+        }
+        // (a copy made by one who looked before the move is not written under the place the conversation left:
+        // the older session's next conversation takes that number, and would show the words as its own)
+        let stale = |b: &Book, kid: &str| {
+            b.say_for(
+                Some(("claude", "c-new")),
+                kid,
+                2,
+                "/t/c-new.jsonl",
+                400,
+                &[item("user", "one more page", 1201.0)],
+                0,
+                false,
+            )
+            .unwrap()
+        };
+        stale(&b, &j);
+        assert_eq!(texts(&j), ["release the build"]);
+        let read = b.reading("/t/c-new.jsonl").unwrap().unwrap();
+        same(
+            json!([read["kept"], read["seg"], read["off"]]),
+            json!([k, 2, 300]),
+        );
+        // (and it stays so, in either order of the rows)
+        assert_eq!(
+            bind(&b, &[old.clone(), new.clone()], 1210.0),
+            map(&[("claude:c-new", &k), ("claude:c-old", &j)])
+        );
+        // (found by the second independent review: nor once the older session's next conversation has taken that
+        // number. The one who looked before says which conversation the segment was, not only its number)
+        let mut next = old.clone();
+        next["id"] = json!("claude:c-next");
+        next["session"] = json!("c-next");
+        bind(&b, &[next, new.clone()], 1220.0);
+        same(
+            pick(&get(&b, &j)["segs"], &["n", "conv"]),
+            json!([[1, "c-old"], [2, "c-next"]]),
+        );
+        stale(&b, &j);
+        assert_eq!(texts(&j), ["release the build"]);
+        let read = b.reading("/t/c-new.jsonl").unwrap().unwrap();
+        same(
+            json!([read["kept"], read["seg"], read["off"]]),
+            json!([k, 2, 300]),
+        );
+        // (what is the session's own is written as ever)
+        stale(&b, &k);
+        assert_eq!(texts(&k).last().map(String::as_str), Some("one more page"));
+        let read = b.reading("/t/c-new.jsonl").unwrap().unwrap();
+        same(
+            json!([read["kept"], read["seg"], read["off"]]),
+            json!([k, 2, 400]),
+        );
+
+        // The other session's own process showing a conversation is that session's, whatever mark it carries (a mark
+        // is claimed by the first process seen with it; one that names another session moves nothing of this one).
+        let (_t, b) = book();
+        let j = bind(&b, std::slice::from_ref(&old), 100.0)["claude:c-old"].clone();
+        let k = b.add("Mine", "/r/notes", "claude", None, "", None).unwrap();
+        b.start("m1", &k, Some(1000.0)).unwrap();
+        let mut theirs = mixed.clone();
+        theirs["want"] = json!(k);
+        theirs["mark"] = json!("m1");
+        assert_eq!(
+            bind(&b, std::slice::from_ref(&mixed), 1002.0)["claude:c-new"],
+            j
+        );
+        assert_eq!(
+            bind(&b, std::slice::from_ref(&theirs), 1010.0)["claude:c-new"],
+            j
+        );
+
+        // Found by the first independent review: the same, where 0.49.0 had made the new session's process the
+        // older session's terminal. After Claude Code renamed the new session there were two rows a pass, both the
+        // older session's to 0.49.0 (the new one's by its conversation), and the one that came first in a pass
+        // became its terminal: the new session's own, where the board listed it first. The older session's own row
+        // was passed over from then on, and so it stayed, in the same order of rows, after an upgrade.
+        let (_t, b) = book();
+        let j = bind(&b, std::slice::from_ref(&old), 100.0)["claude:c-old"].clone();
+        let k = b.add("Mine", "/r/notes", "claude", None, "", None).unwrap();
+        b.start("m1", &k, Some(1000.4)).unwrap();
+        assert_eq!(
+            bind(&b, std::slice::from_ref(&mixed), 1002.0)["claude:c-new"],
+            j
+        );
+        // (0.49.0 after the rename: the new session's own row, with its process and pane, and the older one's)
+        let mut title = new.clone();
+        title["want"] = json!(k);
+        let as_0490 = {
+            let mut t = title.clone();
+            t.as_object_mut().unwrap().remove("want");
+            t.as_object_mut().unwrap().remove("mark");
+            t
+        };
+        for at in [1010.0, 1020.0] {
+            let got = bind(&b, &[as_0490.clone(), old.clone()], at);
+            assert_eq!((&got["claude:c-new"], &got["claude:c-old"]), (&j, &j));
+        }
+        let open = |kid: &str| -> Value {
+            let terms = get(&b, kid)["terms"].clone();
+            pick(
+                &json!(
+                    terms
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|t| t["ended"].is_null())
+                        .collect::<Vec<_>>()
+                ),
+                &["pane", "pid"],
+            )
+        };
+        same(open(&j), json!([["3", 7100]]));
+        // (the upgraded deck, the rows in that same order: put right in the first pass, and it stays so)
+        for at in [1200.0, 1210.0] {
+            let got = bind(&b, &[title.clone(), old.clone()], at);
+            assert_eq!(
+                got,
+                map(&[("claude:c-new", &k), ("claude:c-old", &j)]),
+                "at {at}"
+            );
+            same(pick(&get(&b, &k)["segs"], &["conv"]), json!([["c-new"]]));
+            same(
+                pick(&get(&b, &j)["segs"], &["conv", "ended"]),
+                json!([["c-old", null]]),
+            );
+            same(open(&k), json!([["3", 7100]]));
+            same(open(&j), json!([["%1", 7000]]));
+        }
+
+        // Found by the second independent review: the second terminal the person opened for the new session is
+        // still open (its start claimed, its process alive). The conversation goes to the session all the same, in
+        // either order of the rows, and the older session has its own again; which of the new session's two
+        // processes is its terminal is the first row's.
+        for second_first in [true, false] {
+            let (_t, b) = book();
+            let j = bind(&b, std::slice::from_ref(&old), 100.0)["claude:c-old"].clone();
+            let k = b.add("Mine", "/r/notes", "claude", None, "", None).unwrap();
+            b.start("m1", &k, Some(1000.0)).unwrap();
+            bind(&b, std::slice::from_ref(&mixed), 1002.0);
+            b.start("m2", &k, Some(1050.0)).unwrap();
+            let second = row(
+                json!({"id": "claude:c-two", "session": "c-two", "name": "project-d0", "pid": 7200, "pid_at": 1050,
+                "loc": {"mux": "zellij", "session": "notes", "pane": "4"}, "want": k, "mark": "m2", "transcript": "/t/c-two.jsonl"}),
+            );
+            bind(&b, &[mixed.clone(), second.clone()], 1052.0);
+            let mut first = new.clone();
+            first["want"] = json!(k);
+            let rows = if second_first {
+                vec![second.clone(), first, old.clone()]
+            } else {
+                vec![first, second.clone(), old.clone()]
+            };
+            for at in [1200.0, 1210.0, 1220.0] {
+                let got = bind(&b, &rows, at);
+                assert_eq!(
+                    got,
+                    map(&[
+                        ("claude:c-new", &k),
+                        ("claude:c-old", &j),
+                        ("claude:c-two", &k)
+                    ]),
+                    "second first: {second_first}, at {at}"
+                );
+                same(
+                    pick(&get(&b, &j)["segs"], &["conv", "ended"]),
+                    json!([["c-old", null]]),
+                );
+                same(
+                    pick(&get(&b, &k)["segs"], &["n", "conv"]),
+                    json!([[1, "c-two"], [2, "c-new"]]),
+                );
+                let open: Vec<Value> = get(&b, &k)["terms"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| t["ended"].is_null())
+                    .map(|t| t["pid"].clone())
+                    .collect();
+                assert_eq!(
+                    open,
+                    [json!(if second_first { 7200 } else { 7100 })],
+                    "second first: {second_first}, at {at}"
+                );
+            }
+        }
+
+        // A conversation older than the mark is another session's that the new process took up (`/resume` in a
+        // session just started): that session going on, as before; nothing of it is moved.
+        let (_t, b) = book();
+        let j = bind(&b, std::slice::from_ref(&old), 100.0)["claude:c-old"].clone();
+        bind(&b, &[], 130.0);
+        bind(&b, &[], 160.0);
+        bind(&b, &[], 190.0);
+        let k = b.add("Mine", "/r/notes", "claude", None, "", None).unwrap();
+        b.start("m1", &k, Some(1000.0)).unwrap();
+        let resumed = row(
+            json!({"id": "claude:c-old", "session": "c-old", "name": "notes-map", "pid": 7100, "pid_at": 1000,
+            "loc": {"mux": "zellij", "session": "notes", "pane": "3"}, "want": k, "mark": "m1"}),
+        );
+        assert_eq!(
+            bind(&b, std::slice::from_ref(&resumed), 1010.0)["claude:c-old"],
+            j
+        );
+        same(pick(&get(&b, &j)["segs"], &["conv"]), json!([["c-old"]]));
+        same(get(&b, &k)["segs"].clone(), json!([]));
+    }
+
+    /// A mark waits for its process as long as that takes. Claude Code has no row here before its first hook, and
+    /// that comes only once the person has answered what it asks at its start (whether the folder is trusted): a
+    /// session started from the phone may stand there for hours. (A time limit on unclaimed marks was tried after
+    /// 0.49.0 and taken out again: such a session's conversation became a second session, the started one left empty.)
+    #[test]
+    fn test_a_mark_waits_for_its_process_as_long_as_it_takes() {
+        let (_t, b) = book();
+        let kid = b
+            .add("Mine", "/r/sturnus", "claude", None, "", None)
+            .unwrap();
+        b.start("m1", &kid, Some(1000.0)).unwrap();
+        let late = row(
+            json!({"id": "claude:c7", "session": "c7", "pid": 700, "pid_at": 30000, "want": kid, "mark": "m1"}),
+        );
+        assert_eq!(
+            bind(&b, &[late], 1000.0 + 9.0 * 3600.0),
+            map(&[("claude:c7", &kid)])
+        );
+    }
+
     #[test]
     fn test_a_cleared_conversation_stays_with_the_session_its_terminal_shows() {
         let (_t, b) = book();

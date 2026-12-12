@@ -22,16 +22,9 @@ use super::{
     ARGS_MOST, CALL_WAIT, CALL_WAIT_MOST, LIST_WAIT, a_command, a_name, a_path, an_address,
 };
 
-/// What a session is told of the apps as it begins (while the plugin is on).
-pub const BLURB: &str = "Programs this machine keeps running (\"apps\": a monitor, a console, a small web tool) are \
-sturnus's to run, not a background shell's: in the program's folder `amail app add --name NAME --run \"COMMAND\"` \
-(its port comes as $PORT; --build and --test where it has them), then `amail app deploy NAME` builds, tests and \
-starts it anew and mails you how it went; the person opens it from the desk. What a service manager runs already \
-(systemd, launchd, a container) is added by its address, `amail app add --name NAME --url http://127.0.0.1:PORT/`, and \
-nothing is stopped. `amail app list` shows what runs, `amail app log NAME` what one printed, `amail app remove NAME` \
-takes one away; a program says how it is with `amail app tell --level ok|warn|alert \"text\"`. An app may offer \
-tools to agents: `amail app tools NAME` lists them, `amail app call NAME TOOL` uses one, and `amail app guide` says \
-how to give an app tools.";
+/// When a session should reach for the apps, as it is told at its start while the plugin is on: its clause of the
+/// sentence of triggers (`app (…)`); how is said by `amail help app`.
+pub const BLURB: &str = "a program this machine should keep running — a monitor, a console, a web tool — is sturnus's to run, not a background shell's";
 
 /// What `amail app guide` prints: how to give an app tools agents can use.
 pub const GUIDE: &str = include_str!("guide.txt");

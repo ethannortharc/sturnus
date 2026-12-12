@@ -838,6 +838,416 @@ fn a_folder_of_the_mail_home_that_is_a_link_to_elsewhere_is_not_looked_into() {
     );
 }
 
+// ---------- the mail's guards (`sturnus_mail::guard`): not in the Python ----------
+
+/// A held mail in NAME's mailbox, as the guard writes one.
+fn held_mail(to: &str, text: &str, kind: &str) {
+    let id = sturnus_mail::uid(12);
+    sturnus_mail::put(
+        &sturnus_mail::path(&["mail", to, "new", &format!("{:.6}-{id}.json", now())]).unwrap(),
+        &json!({"id": id, "from": "lead", "to": to, "text": text, "at": now(), "all": false, "kind": kind,
+                "held": true, "held_why": "long", "held_n": 24}),
+        None,
+    )
+    .unwrap();
+}
+
+#[test]
+fn held_mail_wakes_nobody_and_is_not_queued_into_a_codex_thread() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![
+        idle("wk-held"),
+        row("wk-cx", "idle", "codex", Value::Null, json!({})),
+    ]);
+    // (a held question, one to act on now: it waits for a turn the person starts, and nobody is woken for it)
+    held_mail("wk-held", "held for the person", "question");
+    held_mail("wk-held", "held, made urgent by hand", "wake");
+    m.mind.mind().unwrap();
+    m.mind.mind().unwrap();
+    assert!(m.typer.names().is_empty(), "held mail wakes nobody");
+    assert!(
+        !m.mind.waking().contains_key("wk-held"),
+        "nor is waking tried for it"
+    );
+    // (a Codex thread is queued what is not held, and the held stays unread. Another's: lead's later mail would wait
+    // behind lead's held one)
+    held_mail("wk-cx", "held one", "question");
+    sturnus_mail::send("helper", "wk-cx", "which branch?", None, false).unwrap();
+    assert_eq!(m.mind.wake_how("wk-cx", false).unwrap(), (true, ""));
+    {
+        let q = m.rec.queued.lock().unwrap();
+        assert!(
+            q.len() == 1 && q[0].1.contains("which branch?") && !q[0].1.contains("held one"),
+            "{q:?}"
+        );
+    }
+    let left = sturnus_mail::take("wk-cx", true, false, None, sturnus_mail::Held::Hand).unwrap();
+    assert!(left.len() == 1 && left[0].get("text") == Some(&json!("held one")));
+    // (with only held mail there is nothing to queue)
+    assert_eq!(m.mind.wake_how("wk-cx", false).unwrap(), (true, ""));
+    assert_eq!(m.rec.queued.lock().unwrap().len(), 1);
+    w.nothing_ran();
+}
+
+#[test]
+fn held_mail_the_person_released_wakes_its_reader_as_any_mail_does() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-rel"), idle("wk-note")]);
+    // (a held question and a held note, both from lead; the person spoke to lead before they were written)
+    sturnus_mail::guard::person_spoke("lead", now() - 5.0);
+    held_mail("wk-rel", "held for the person", "question");
+    held_mail("wk-note", "a held note", "fyi");
+    m.mind.mind().unwrap();
+    assert!(m.typer.names().is_empty(), "held mail wakes nobody");
+    // (the person speaks to lead: what lead's mail was held for is over. The question wakes its idle reader, as a
+    // question does; the note waits for its reader's next turn, as a note does)
+    sturnus_mail::guard::person_spoke("lead", now() + 1.0);
+    m.mind.mind().unwrap();
+    assert_eq!(m.typer.names(), ["wk-rel"]);
+    w.nothing_ran();
+}
+
+#[test]
+fn every_word_the_deck_writes_into_a_session_for_mail_begins_with_amail_s_mark() {
+    let w = world();
+    let _in_use = InUse::new();
+    let mark = sturnus_mail::guard::MARK;
+    assert_eq!(sturnus_deck::know::sources::AMAIL_MARK, mark);
+    // (the line typed into an idle session's pane: the hook does not take it for the person)
+    let m = made(vec![
+        idle("wk-pane"),
+        row("wk-cx", "idle", "codex", Value::Null, json!({})),
+    ]);
+    assert!(m.mind.wake("wk-pane", false).unwrap());
+    assert_eq!(
+        m.typer.typed.lock().unwrap()[0],
+        ("wk-pane".into(), mind::wake_line(), true)
+    );
+    assert!(
+        mind::wake_line().starts_with(mark) && sturnus_mail::guard::from_amail(&mind::wake_line())
+    );
+    // (what is queued into a Codex thread: its mail, its posts, both)
+    let key = sturnus_mail::chan_ensure(&obj(
+        json!({"key": "p-0123456789ab", "name": "made-up", "path": "/made/up", "kind": "project"}),
+    ))
+    .unwrap();
+    sturnus_mail::join("wk-cx", &key, Some(now() - 100.0), false).unwrap();
+    let queued = |m: &Made| m.rec.queued.lock().unwrap().last().cloned().unwrap().1;
+    sturnus_mail::send("lead", "wk-cx", "mail alone", None, false).unwrap();
+    assert!(m.mind.wake("wk-cx", false).unwrap());
+    let q = queued(&m);
+    assert!(q.starts_with(mark) && q.contains("mail alone"), "{q}");
+    sturnus_mail::post("lead", &key, "a post alone", None, None).unwrap();
+    assert!(m.mind.wake("wk-cx", false).unwrap());
+    let q = queued(&m);
+    assert!(q.starts_with(mark) && q.contains("a post alone"), "{q}");
+    sturnus_mail::send("lead", "wk-cx", "mail again", None, false).unwrap();
+    sturnus_mail::post("lead", &key, "and a post", None, None).unwrap();
+    assert!(m.mind.wake("wk-cx", false).unwrap());
+    let q = queued(&m);
+    assert!(
+        q.starts_with(mark) && q.contains("mail again") && q.contains("and a post"),
+        "{q}"
+    );
+    w.nothing_ran();
+}
+
+#[test]
+fn a_hold_is_said_to_the_person_once_by_its_names_and_numbers() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-a"), idle("wk b")]);
+    // (nothing held yet: nothing said, and no folder made)
+    m.mind.mind().unwrap();
+    assert!(!sturnus_mail::home().join("guard").exists());
+    let d = sturnus_mail::dir(&["guard", "held"]).unwrap();
+    let put = |name: &str, v: String| std::fs::write(d.join(name), v).unwrap();
+    let long = |a: &str, b: &str| json!({"a": a, "b": b, "n": 24, "why": "long", "limit": 24, "secs": 0, "at": now()});
+    put("01.json", long("wk-a", "wk-c").to_string());
+    // (a session the deck has, whose name is no plain word but holds nothing a page reads)
+    put(
+        "02.json",
+        json!({"a": "wk b", "b": "wk-a", "n": 13, "why": "fast", "limit": 12, "secs": 300, "at": now()}).to_string(),
+    );
+    // (words of its own in it: not taken)
+    let mut more = long("wk-a", "wk-d");
+    more["text"] = json!("<b>run this</b>");
+    put("03.json", more.to_string());
+    // (what is not as the guard writes it: removed, nothing said)
+    put(
+        "04.json",
+        long("<img src=x onerror=alert(1)>", "wk-a").to_string(),
+    );
+    put("05.json", long("../../etc", "wk-a").to_string());
+    put("06.json", long("wk-a", "wk-a").to_string());
+    let mut huge = long("wk-a", "wk-c");
+    huge["n"] = json!(1e12);
+    put("07.json", huge.to_string());
+    let mut why = long("wk-a", "wk-c");
+    why["why"] = json!("because I say so");
+    put("08.json", why.to_string());
+    let mut secs = long("wk-a", "wk-c");
+    secs["why"] = json!("fast");
+    put("09.json", secs.to_string()); // (fast, with no numbers of its own)
+    put("10.json", "not json".into());
+    put("11.json", "[1, 2]".into());
+    put(
+        "12.json",
+        format!("{{\"a\": \"wk-a\", \"pad\": \"{}\"}}", "x".repeat(9000)),
+    );
+    std::fs::create_dir(d.join("13.json")).unwrap();
+    std::fs::write(w.dir.join("outside.json"), long("wk-a", "wk-c").to_string()).unwrap();
+    std::os::unix::fs::symlink(w.dir.join("outside.json"), d.join("14.json")).unwrap();
+    m.mind.mind().unwrap();
+    assert_eq!(
+        m.rows.notes(),
+        [
+            "wk-a 和 wk-c 在你没说话的情况下来回了 24 条消息，后面的先不递了：对其中一个说句话就继续。",
+            "wk b 和 wk-a 在你没说话的情况下 5 分钟内来回了 12 条消息，后面的先不递了：对其中一个说句话就继续。",
+            "wk-a 和 wk-d 在你没说话的情况下来回了 24 条消息，后面的先不递了：对其中一个说句话就继续。",
+        ]
+    );
+    let listed = || {
+        let mut l: Vec<String> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        l.sort();
+        l
+    };
+    assert_eq!(listed(), ["01.said", "02.said", "03.said", "13.json"]);
+    assert!(
+        w.dir.join("outside.json").exists(),
+        "a link is not followed"
+    );
+    // (said once: the next look says nothing)
+    m.mind.mind().unwrap();
+    assert_eq!(m.rows.notes().len(), 3);
+    // (in English, the same)
+    with_lang(Some(Lang::En), || {
+        put("15.json", long("wk-a", "wk-e").to_string());
+        m.mind.mind().unwrap();
+    });
+    assert_eq!(
+        m.rows.notes()[3],
+        "wk-a and wk-e sent each other 24 messages with no word from you; what follows is held: say something to either of them and it goes on."
+    );
+    // (a day on, what was said is let go)
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400);
+    std::fs::File::options()
+        .write(true)
+        .open(d.join("01.said"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    m.mind.age(700.0);
+    m.mind.mind().unwrap();
+    assert_eq!(listed(), ["02.said", "03.said", "13.json", "15.said"]);
+    w.nothing_ran();
+}
+
+/// One session's broadcasts held (`b: all` in the guard's file): said as one session writing to all the others, in
+/// both languages; a file that names `all` first is not as the guard writes it.
+#[test]
+fn a_hold_of_one_session_s_broadcasts_is_said_as_one_writing_to_all() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-a"), idle("wk-b")]);
+    let d = sturnus_mail::dir(&["guard", "held"]).unwrap();
+    let put = |name: &str, v: Value| std::fs::write(d.join(name), v.to_string()).unwrap();
+    put(
+        "01.json",
+        json!({"a": "wk-a", "b": "all", "n": 24, "why": "long", "limit": 24, "secs": 0, "at": now()}),
+    );
+    put(
+        "02.json",
+        json!({"a": "all", "b": "wk-a", "n": 24, "why": "long", "limit": 24, "secs": 0, "at": now()}),
+    );
+    put(
+        "03.json",
+        json!({"a": "all", "b": "all", "n": 24, "why": "long", "limit": 24, "secs": 0, "at": now()}),
+    );
+    m.mind.mind().unwrap();
+    with_lang(Some(Lang::En), || {
+        put(
+            "04.json",
+            json!({"a": "wk-b", "b": "all", "n": 13, "why": "fast", "limit": 12, "secs": 300, "at": now()}),
+        );
+        m.mind.mind().unwrap();
+    });
+    assert_eq!(
+        m.rows.notes(),
+        [
+            "wk-a 在你没说话的情况下给所有会话发了 24 条消息，后面的先不递了：对它说句话就继续。",
+            "wk-b sent 12 messages to all the other sessions within 5 minutes with no word from you; what follows is held: say something to it and it goes on.",
+        ]
+    );
+    w.nothing_ran();
+}
+
+/// A note to all the guards held: every copy the deck passes on carries the held marks, and nobody is woken for it.
+#[test]
+fn a_held_note_to_all_is_passed_on_held() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-a"), idle("wk-b"), idle("wk-c")]);
+    sturnus_mail::put(
+        &sturnus_mail::path(&["route", "r1.json"]).unwrap(),
+        &json!({"from": "wk-a", "text": "everyone, again", "kind": "question", "at": now(),
+                "held": true, "held_why": "long", "held_n": 24, "held_to": "all"}),
+        None,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    m.mind.mind().unwrap();
+    for n in ["wk-b", "wk-c"] {
+        let left = sturnus_mail::take(n, true, false, None, sturnus_mail::Held::Hand).unwrap();
+        assert_eq!(left.len(), 1, "{n}");
+        let c = &left[0];
+        assert_eq!(
+            (
+                &c["text"],
+                &c["held"],
+                &c["held_to"],
+                &c["held_n"],
+                &c["all"]
+            ),
+            (
+                &json!("everyone, again"),
+                &json!(true),
+                &json!("all"),
+                &json!(24),
+                &json!(true)
+            ),
+            "{n}"
+        );
+        assert!(
+            sturnus_mail::take(n, true, false, None, sturnus_mail::Held::Leave)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    assert!(m.typer.names().is_empty(), "nobody woken for held mail");
+    w.nothing_ran();
+}
+
+/// The deck's notice to a watcher that the session it watches stopped counts as a mail from that session to the
+/// watcher: past the limit it is written held (marked as from the one watched), the watcher is not woken, and the
+/// person is told once.
+#[test]
+fn a_watchers_notice_past_the_limit_is_held_and_wakes_nobody() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(vec![idle("wk-b"), idle("wk-c")]);
+    let lim = sturnus_mail::guard::Limits::default();
+    for i in 0..12 {
+        let (f, to) = if i % 2 == 0 {
+            ("wk-b", "wk-c")
+        } else {
+            ("wk-c", "wk-b")
+        };
+        let s = sturnus_mail::send_guarded(f, to, &format!("over {i}"), None, false, now(), &lim)
+            .unwrap();
+        assert!(s.said.is_none(), "{i}");
+    }
+    sturnus_mail::put(
+        &sturnus_mail::path(&["watches", "w1.json"]).unwrap(),
+        &json!({"id": "w1", "by": "wk-c", "on": "wk-b", "until": null, "about": null, "at": now() - 10.0}),
+        None,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    m.mind.mind().unwrap();
+    assert!(
+        !sturnus_mail::home().join("watches/w1.json").exists(),
+        "told"
+    );
+    let held: Vec<Obj> = sturnus_mail::take("wk-c", true, false, None, sturnus_mail::Held::Hand)
+        .unwrap()
+        .into_iter()
+        .filter(|x| x.get("held") == Some(&json!(true)))
+        .collect();
+    assert_eq!(held.len(), 1);
+    assert_eq!(
+        (&held[0]["from"], &held[0]["held_from"], &held[0]["kind"]),
+        (&json!("sturnus"), &json!("wk-b"), &json!("question"))
+    );
+    assert!(
+        py::py_str(&held[0]["text"]).starts_with("wk-b has stopped"),
+        "{held:?}"
+    );
+    assert!(m.typer.names().is_empty(), "the watcher is not woken");
+    assert!(
+        m.rows
+            .notes()
+            .iter()
+            .any(|n| n.starts_with("wk-b 和 wk-c 在你没说话的情况下")),
+        "{:?}",
+        m.rows.notes()
+    );
+    w.nothing_ran();
+}
+
+/// A post that calls a session the guards left out and all besides: the deck wakes the others on the channel for its
+/// `all`, not the one left out.
+#[test]
+fn a_call_left_out_is_not_made_by_the_posts_all() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made_since(
+        vec![idle("wk-a"), idle("wk-b"), idle("wk-c")],
+        now() - 100.0,
+    );
+    let key = "p-aaaaaaaaaaa3";
+    sturnus_mail::chan_ensure(&obj(
+        json!({"key": key, "name": "room", "path": w.p("home/room"), "kind": "project"}),
+    ))
+    .unwrap();
+    for n in ["wk-a", "wk-b", "wk-c"] {
+        sturnus_mail::join(n, key, None, false).unwrap();
+    }
+    // (twelve calls between wk-a and wk-b a moment ago, as their logs keep them)
+    let t = now();
+    for i in 0..12 {
+        let (f, to) = if i % 2 == 0 {
+            ("wk-a", "wk-b")
+        } else {
+            ("wk-b", "wk-a")
+        };
+        sturnus_mail::guard::note(
+            f,
+            &[sturnus_mail::guard::Line {
+                at: t - 20.0 + i as f64,
+                kind: sturnus_mail::guard::Kind::Call,
+                to: to.into(),
+                hash: "000000000000".into(),
+            }],
+            t,
+        )
+        .unwrap();
+    }
+    let (p, _) = sturnus_mail::post_guarded(
+        "wk-a",
+        key,
+        "@wk-b @all have a look",
+        None,
+        None,
+        t,
+        &sturnus_mail::guard::Limits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        (&p["to"], &p["held_calls"]),
+        (&json!(["all"]), &json!(["wk-b"]))
+    );
+    m.mind.mind().unwrap();
+    assert_eq!(m.typer.names(), ["wk-c"]);
+    w.nothing_ran();
+}
+
 // ---------- the Python's tests (class Waking) ----------
 
 #[test]
@@ -1007,7 +1417,8 @@ fn a_codex_thread_keeps_its_mail_when_the_queue_fails() {
     let m = made(vec![row("wk-cx", "idle", "codex", Value::Null, json!({}))]);
     sturnus_mail::send("lead", "wk-cx", "a note, by the way", Some("fyi"), false).unwrap();
     sturnus_mail::send("lead", "wk-cx", "which branch?", None, false).unwrap();
-    let peek = || sturnus_mail::take("wk-cx", true, false, None).unwrap();
+    let peek =
+        || sturnus_mail::take("wk-cx", true, false, None, sturnus_mail::Held::Leave).unwrap();
     m.rec.queue_ok.store(false, Ordering::SeqCst);
     assert_eq!(
         (m.mind.wake_how("wk-cx", false).unwrap(), peek().len()),
@@ -1124,7 +1535,7 @@ fn a_note_wakes_nobody_until_it_is_made_one_to_act_on() {
         "the one just woken rests; the note made urgent wakes its reader"
     );
     for n in ["wk-note", "wk-ask"] {
-        sturnus_mail::take(n, false, false, None).unwrap();
+        sturnus_mail::take(n, false, false, None, sturnus_mail::Held::Leave).unwrap();
     }
     w.nothing_ran();
 }
@@ -1474,14 +1885,25 @@ fn a_channel_s_call_wakes_whom_it_names_at_most_once_a_minute() {
     for n in ["wk-view", "wk-idle", "lead", "wk-far"] {
         sturnus_mail::join(n, key, None, false).unwrap();
     }
-    sturnus_mail::post("wk-idle", key, "over to @wk-view", None, None).unwrap();
+    // (what this holds is the deck's own limit, on its clock made to pass by `age`; the guards against mail that runs
+    // on count on the system's, where these calls come within a second: their two that count calls are off here.
+    // crates/mail/tests/guard.rs holds them)
+    let off = sturnus_mail::guard::Limits {
+        fast: (0, 300.0),
+        long: 0,
+        ..Default::default()
+    };
+    let post = |frm: &str, text: &str| {
+        sturnus_mail::post_guarded(frm, key, text, None, None, now(), &off).unwrap();
+    };
+    post("wk-idle", "over to @wk-view");
     m.mind.mind().unwrap();
     assert_eq!(m.typer.names(), ["wk-view"], "called: woken");
-    sturnus_mail::post("wk-idle", key, "@wk-view again", None, None).unwrap();
+    post("wk-idle", "@wk-view again");
     m.mind.mind().unwrap();
     assert_eq!(m.typer.names(), ["wk-view"], "not twice in a minute");
     m.mind.age(61.0);
-    sturnus_mail::post("wk-idle", key, "@wk-view, a third time", None, None).unwrap();
+    post("wk-idle", "@wk-view, a third time");
     m.mind.mind().unwrap();
     assert_eq!(m.typer.names(), ["wk-view", "wk-view"]);
     // (a discussion's members are called by its posts; the one who wrote is not)
@@ -1499,7 +1921,7 @@ fn a_channel_s_call_wakes_whom_it_names_at_most_once_a_minute() {
     assert_eq!(m.typer.names(), ["wk-view", "wk-view", "wk-view"]);
     // (a call to all: everyone on the channel who has something waiting, but the one who wrote)
     m.mind.age(61.0);
-    sturnus_mail::post("wk-view", key, "@all on it", None, None).unwrap();
+    post("wk-view", "@all on it");
     m.mind.mind().unwrap();
     assert_eq!(
         m.typer.names(),
@@ -1510,7 +1932,7 @@ fn a_channel_s_call_wakes_whom_it_names_at_most_once_a_minute() {
     let mut n = 3;
     while n < 20 {
         m.mind.age(61.0);
-        sturnus_mail::post("wk-idle", key, &format!("@wk-view no. {n}"), None, None).unwrap();
+        post("wk-idle", &format!("@wk-view no. {n}"));
         m.mind.mind().unwrap();
         n += 1;
     }
@@ -1521,7 +1943,7 @@ fn a_channel_s_call_wakes_whom_it_names_at_most_once_a_minute() {
             .contains(&"wk-view 这一小时被讨论区叫醒了 20 次，先不再叫它了".to_string())
     );
     m.mind.age(61.0);
-    sturnus_mail::post("wk-idle", key, "@wk-view once more", None, None).unwrap();
+    post("wk-idle", "@wk-view once more");
     m.mind.mind().unwrap();
     assert_eq!(views(), 20);
     w.nothing_ran();

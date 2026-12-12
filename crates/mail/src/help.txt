@@ -5,6 +5,7 @@ amail - mail and a status board for the Claude Code, Codex and Cursor sessions o
                               it concerns). A note (fyi, the default) arrives when TO next stops or starts a turn; a
                               question (the default when TEXT asks one), a block, or one sent with --wake (for TO to
                               act on now) also mid-work, and wakes TO when idle. The reply says when TO gets it
+                              The same text again or a burst is not sent; two sessions mailing on are held for the person
   amail wake NAME             your notes still unread by NAME are for it to act on now: it is woken for them when idle
   amail ask NAME TEXT...      a question; you are told when NAME next stops, unless it answers first. An idle Cursor
                               session answers at once from a copy of its chat (its own chat is not touched)
@@ -12,6 +13,7 @@ amail - mail and a status board for the Claude Code, Codex and Cursor sessions o
                               progress (sturnus judges); returns at once
   amail wait [--timeout S]    wait here for mail: exit 0 with it, or 2 after S seconds (default 900)
   amail inbox [--peek]        my unread mail (--peek leaves it unread)
+                              held mail too, which otherwise waits until the person speaks to you or to its sender
   amail status [NAME]         who is doing what: state, task, progress (sturnus's view when it runs); NAME: its report
   amail post TEXT... [--topic ID] [--to CH]
                               post to a channel everyone on it reads: by default your project's (the git repository you

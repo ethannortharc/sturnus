@@ -1,7 +1,7 @@
 //! Mail: between two sessions (or to all of them, or to the person), in maildir-like folders: mail/NAME/new for what
 //! is unread, mail/NAME/cur for what was handed over. And a web page put in front of the person (shows/).
 
-use crate::{Fields, Obj, dir, get, hhmm, listdir, now, path, put, py, uid, value_error};
+use crate::{Fields, Obj, dir, get, guard, hhmm, listdir, now, path, put, py, uid, value_error};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -43,7 +43,8 @@ pub fn deck_session(d: Option<&Obj>, me: &str) -> Obj {
 }
 
 /// Mail TEXT from FRM to TO (a name, "user" for the person, or "all": sturnus passes it on to the sessions it concerns
-/// when it runs). The names it went to.
+/// when it runs). The names it went to. Through the guards (`send_guarded`), without what one of them said: where a
+/// session sends (`amail send`, `ask`, a channel's calls) that is `send_guarded`'s, which tells it.
 pub fn send(
     frm: &str,
     to: &str,
@@ -51,37 +52,262 @@ pub fn send(
     kind: Option<&str>,
     routed: bool,
 ) -> std::io::Result<Vec<String>> {
+    Ok(send_guarded(frm, to, text, kind, routed, now(), &guard::limits())?.names)
+}
+
+/// What a mail came to: the names it went to, and what a guard said of it, if anything (not sent: no names; or held
+/// for its reader).
+#[derive(Debug, Default)]
+pub struct Sent {
+    pub names: Vec<String>,
+    pub said: Option<guard::Said>,
+}
+
+/// `send` through the guards against mail that runs on (`guard`): NOW is their clock (the mail is stamped with the
+/// system's), LIM their numbers. Mail to or from the person, the deck or the mailbox itself, and mail the deck routes
+/// (ROUTED: it was judged when it was written to all), is not counted. To all it is one mail for guards 1 and 2, and
+/// one of the sender's broadcasts for 3 and 4 (held for every reader, or in the note the deck passes on). Mail from the
+/// person to a session is the person speaking to it (`guard::person_spoke`). Mail held for its reader and not read yet
+/// holds the same sender's later mail to it behind it (to all as well, reader by reader where the copies are written).
+pub fn send_guarded(
+    frm: &str,
+    to: &str,
+    text: &str,
+    kind: Option<&str>,
+    routed: bool,
+    now: f64,
+    lim: &guard::Limits,
+) -> std::io::Result<Sent> {
+    deliver(frm, to, text, kind, routed, now, lim, None)
+}
+
+/// A note to all that the deck passes on to TO, one of the sessions it concerns (FRM's, TEXT, KIND as amail left it in
+/// `route/`, MARKS: its held marks): as `send` with ROUTED, held as the note was, or behind mail of FRM's held there.
+pub fn pass_on(
+    frm: &str,
+    to: &str,
+    text: &str,
+    kind: Option<&str>,
+    marks: Option<&guard::Marks>,
+) -> std::io::Result<Vec<String>> {
+    Ok(deliver(
+        frm,
+        to,
+        text,
+        kind,
+        true,
+        now(),
+        &guard::Limits::default(),
+        marks.cloned(),
+    )?
+    .names)
+}
+
+/// `send_guarded`, with MARKS for every copy (a note to all passed on held).
+#[allow(clippy::too_many_arguments)]
+fn deliver(
+    frm: &str,
+    to: &str,
+    text: &str,
+    kind: Option<&str>,
+    routed: bool,
+    now: f64,
+    lim: &guard::Limits,
+    marks: Option<guard::Marks>,
+) -> std::io::Result<Sent> {
     let kind = kind_of(text, kind);
+    if frm == "user" && !guard::exempt(to) && !routed {
+        // (the person spoke to it: noted before the mail is there to be taken, so that the hook that hands it over
+        // hands over what was held too)
+        guard::person_spoke(to, now);
+    }
+    let gate = if routed || guard::exempt(to) {
+        None
+    } else {
+        guard::Gate::open(frm, now, lim)
+    };
+    let to_key = if to == "all" {
+        "all".to_string()
+    } else {
+        guard::key(to)
+    };
+    if let Some(no) = gate.as_ref().and_then(|g| g.refused(&to_key, to, text)) {
+        return Ok(Sent {
+            names: vec![],
+            said: Some(no),
+        });
+    }
+    let noted = |g: &Option<guard::Gate>| {
+        if let Some(g) = g {
+            g.sent(&[(guard::Kind::Mail, to_key.clone())], text);
+        }
+    };
+    let mut sent = Sent::default();
+    // (one of the sender's broadcasts over the limit: held for every reader, and the person told once)
+    let all_hold = match &gate {
+        Some(g) if to == "all" => g.hold_all(),
+        _ => None,
+    };
+    if let (Some(h), Some(g)) = (&all_hold, &gate) {
+        g.told(h);
+        sent.said = Some(guard::Said::Held(h.clone()));
+    }
+    let marks = all_hold.as_ref().map(guard::Marks::of).or(marks);
     if to == "all" && !routed && deck().is_some() {
-        // (sturnus passes it on to the sessions it concerns)
-        let f = path(&["route", &format!("{:.6}-{}.json", now(), uid(8))])?;
-        put(
-            &f,
-            &json!({"from": frm, "text": text, "kind": kind, "at": now()}),
-            None,
-        )?;
-        return Ok(vec!["(the sessions it concerns, by sturnus)".into()]);
+        // (sturnus passes it on to the sessions it concerns, held if it is)
+        let f = path(&["route", &format!("{:.6}-{}.json", crate::now(), uid(8))])?;
+        let mut r = json!({"from": frm, "text": text, "kind": kind, "at": crate::now()});
+        if let Some(m) = &marks {
+            m.put(&mut r);
+        }
+        put(&f, &r, None)?;
+        noted(&gate);
+        sent.names = vec!["(the sessions it concerns, by sturnus)".into()];
+        return Ok(sent);
     }
     let names = if to == "all" {
         everyone()?
     } else {
         vec![to.to_string()]
     };
-    let mut sent = Vec::new();
+    let mut behind = Vec::new();
     for n in names {
         if n == frm {
             continue;
         }
-        let id = uid(12);
-        let m = json!({"id": id, "from": frm, "to": n, "text": text, "at": now(), "all": to == "all" || routed, "kind": kind});
-        put(
-            &path(&["mail", &n, "new", &format!("{:.6}-{id}.json", now())])?,
-            &m,
-            None,
-        )?;
-        sent.push(n);
+        let (copy, hold) = match &marks {
+            Some(m) => (Some(m.clone()), None),
+            None => match held_behind(frm, &n) {
+                // (behind mail of the sender's held there: it carries that one's marks, its why among them)
+                Some(m) => {
+                    behind.push(n.clone());
+                    (Some(m), None)
+                }
+                None => match &gate {
+                    Some(g) if to != "all" => match g.hold(&n) {
+                        Some(h) => (Some(guard::Marks::of(&h)), Some(h)),
+                        None => (None, None),
+                    },
+                    _ => (None, None),
+                },
+            },
+        };
+        write_one(frm, &n, text, &kind, to == "all" || routed, copy.as_ref())?;
+        if let (Some(h), Some(g)) = (hold, &gate) {
+            g.told(&h);
+            sent.said = Some(guard::Said::Held(h));
+        }
+        sent.names.push(n);
+    }
+    if !behind.is_empty() && sent.said.is_none() {
+        sent.said = Some(guard::Said::Behind {
+            with: behind.join(", "),
+        });
+    }
+    if !sent.names.is_empty() {
+        noted(&gate);
     }
     Ok(sent)
+}
+
+/// One mail written into TO's mailbox, held with MARKS when there are any.
+fn write_one(
+    frm: &str,
+    to: &str,
+    text: &str,
+    kind: &str,
+    all: bool,
+    marks: Option<&guard::Marks>,
+) -> std::io::Result<()> {
+    let id = uid(12);
+    let mut m = json!({"id": id, "from": frm, "to": to, "text": text, "at": crate::now(), "all": all, "kind": kind});
+    if let Some(h) = marks {
+        h.put(&mut m);
+    }
+    put(
+        &path(&["mail", to, "new", &format!("{:.6}-{id}.json", crate::now())])?,
+        &m,
+        None,
+    )
+}
+
+/// The marks of the newest mail held for TO and not read yet that counts as from FRM (`guard::counted_from`): while
+/// there is one, FRM's later mail to TO is held behind it. None between the person, the deck or the mailbox and
+/// another, and when TO has no mailbox (nothing made).
+fn held_behind(frm: &str, to: &str) -> Option<guard::Marks> {
+    if guard::exempt(frm) || guard::exempt(to) || frm == to || to == "all" {
+        return None;
+    }
+    let d = crate::at(&["mail", to, "new"]);
+    let mut names = listdir(&d).ok()?;
+    names.sort();
+    // (one the person released by speaking to FRM since it was written holds nothing behind it)
+    let mut release = Release::new(guard::person_at);
+    names
+        .iter()
+        .rev()
+        .filter(|f| f.ends_with(".json"))
+        .filter_map(|f| crate::get_obj(&d.join(f)))
+        .filter(|m| m.t("held") && guard::counted_from(m) == frm && release.held(m))
+        .find_map(|m| guard::Marks::read(&m))
+}
+
+/// The deck's notice to WATCHER that WATCHED stopped, or what else a watch on it comes to (`amail wait`, `amail ask`):
+/// mail from `sturnus`, KIND, as before, but for guards 3 and 4 a mail from WATCHED to WATCHER, a line of its own
+/// kind in WATCHED's log (guards 1 and 2 do not apply to it). Over the limit, or behind mail of WATCHED's held there,
+/// it is written held, marked as from WATCHED (`held_from`), and the person is told once, as for mail; the deck wakes
+/// nobody for it. Between the person, the deck or the mailbox and another it is the deck's plain mail.
+pub fn send_notice(
+    watched: &str,
+    watcher: &str,
+    text: &str,
+    kind: Option<&str>,
+    now: f64,
+    lim: &guard::Limits,
+) -> std::io::Result<Sent> {
+    if guard::exempt(watched) || guard::exempt(watcher) || watched == watcher || watcher == "all" {
+        return send_guarded("sturnus", watcher, text, kind, false, now, lim);
+    }
+    let gate = guard::Gate::open(watched, now, lim);
+    let (marks, said, hold) = match held_behind(watched, watcher) {
+        Some(m) => (
+            Some(m),
+            Some(guard::Said::Behind {
+                with: watcher.to_string(),
+            }),
+            None,
+        ),
+        None => match gate.as_ref().and_then(|g| g.hold(watcher)) {
+            Some(h) => (
+                Some(guard::Marks::of(&h)),
+                Some(guard::Said::Held(h.clone())),
+                Some(h),
+            ),
+            None => (None, None, None),
+        },
+    };
+    let marks = marks.map(|mut m| {
+        m.from = Some(watched.to_string());
+        m
+    });
+    write_one(
+        "sturnus",
+        watcher,
+        text,
+        &kind_of(text, kind),
+        false,
+        marks.as_ref(),
+    )?;
+    if let Some(g) = &gate {
+        g.sent(&[(guard::Kind::Watch, guard::key(watcher))], text);
+        if let Some(h) = &hold {
+            g.told(h);
+        }
+    }
+    Ok(Sent {
+        names: vec![watcher.to_string()],
+        said,
+    })
 }
 
 /// Everyone on the board, and every live Claude session.
@@ -493,11 +719,13 @@ pub fn hand_file(
     ))
 }
 
-/// My notes TO has not read yet become ones for it to act on now (sturnus then wakes it when idle). How many.
+/// My notes TO has not read yet become ones for it to act on now (sturnus then wakes it when idle). How many. Held
+/// mail stays held: it waits for a turn the person starts with TO, or for the person to speak to me (`Release`).
 pub fn wake_mail(me: &str, to: &str) -> std::io::Result<usize> {
     let d = dir(&["mail", to, "new"])?;
     let mut names = listdir(&d)?;
     names.sort();
+    let mut release = Release::new(guard::person_at);
     let mut n = 0;
     for f in names {
         if !f.ends_with(".json") {
@@ -509,6 +737,7 @@ pub fn wake_mail(me: &str, to: &str) -> std::io::Result<usize> {
         if m.is_empty()
             || m.s("from") != Some(me)
             || m.get("kind").map(|k| k.as_str() == Some("fyi")) == Some(false)
+            || release.held(&m)
         {
             continue;
         }
@@ -522,17 +751,91 @@ pub fn wake_mail(me: &str, to: &str) -> std::io::Result<usize> {
     Ok(n)
 }
 
+/// What `take` does with held mail (`guard`): every caller says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Held {
+    /// Left unread (but what the person released by speaking to its sender: `Release`): at a tool call, at a stop,
+    /// `amail wait`, the deck's waking, a Codex thread queued into.
+    Leave,
+    /// Handed over too, whatever its kind: at a turn the person starts, at a start, `amail inbox`.
+    Hand,
+}
+
+/// How many unread mails of mine to TO are held for it still (not released: `Release`).
+pub fn held_mail(me: &str, to: &str) -> std::io::Result<usize> {
+    let d = dir(&["mail", to, "new"])?;
+    let mut release = Release::new(guard::person_at);
+    Ok(listdir(&d)?
+        .iter()
+        .filter(|f| f.ends_with(".json"))
+        .filter_map(|f| crate::get_obj(&d.join(f)))
+        .filter(|m| m.s("from") == Some(me) && release.held(m))
+        .count())
+}
+
+/// Which held mails of one reading are held still. A held mail is held until the person next speaks to either of
+/// the two: the reader (a turn the person starts with it, the person's mail to it: `take` is then told `Held::Hand`),
+/// or whom it counts as from (`guard::counted_from`: its sender, the one a watcher's notice is of). The latter is
+/// LOOK's (`guard::person_at`): later than the mail's own time, strictly, and it is released, ordinary mail from then
+/// on (still marked, so that it reads as late). LOOK is asked only of held mail, and once for each sender in one
+/// reading: a reading with no held mail reads nothing more than it did.
+pub struct Release<F: FnMut(&str) -> f64> {
+    look: F,
+    seen: std::collections::HashMap<String, f64>,
+}
+
+impl<F: FnMut(&str) -> f64> Release<F> {
+    pub fn new(look: F) -> Release<F> {
+        Release {
+            look,
+            seen: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Whether M is held still: held, and the person has not spoken to whom it counts as from since it was written (a
+    /// mail that says no time of its own is held).
+    pub fn held(&mut self, m: &Obj) -> bool {
+        if !m.t("held") {
+            return false;
+        }
+        let Some(at) = m.f("at").filter(|t| t.is_finite()) else {
+            return true;
+        };
+        let from = guard::counted_from(m);
+        let look = &mut self.look;
+        let spoke = *self.seen.entry(from).or_insert_with_key(|from| look(from));
+        spoke <= at
+    }
+}
+
 /// My unread mail, oldest first; taken (marked read) unless peek; urgent: all but notes (those wait for a stop);
-/// ids: only these (what was handed over by another way). Two hooks at once: each takes what it renamed.
+/// ids: only these (what was handed over by another way); held mail as HELD says (handed over, it is handed whatever
+/// its kind, and every note written before it with it: nothing held comes before an earlier note), and held mail the
+/// person released by speaking to its sender (`Release`) as any mail of its kind. Two hooks at once: each takes what
+/// it renamed.
 pub fn take(
     name: &str,
     peek: bool,
     urgent: bool,
     ids: Option<&HashSet<String>>,
+    held: Held,
 ) -> std::io::Result<Vec<Obj>> {
     let d = dir(&["mail", name, "new"])?;
     let mut names = listdir(&d)?;
     names.sort();
+    let mut release = Release::new(guard::person_at);
+    // (held mail handed over where notes wait, after a tool: what was written before the newest of it goes with it,
+    // the notes too, so that it does not come before an earlier note. The names are the mails' times)
+    let wanted = |m: &Obj| ids.is_none_or(|ids| m.s("id").is_some_and(|i| ids.contains(i)));
+    let through = (held == Held::Hand && urgent)
+        .then(|| {
+            names.iter().rev().find(|f| {
+                f.ends_with(".json")
+                    && crate::get_obj(&d.join(f)).is_some_and(|m| m.t("held") && wanted(&m))
+            })
+        })
+        .flatten()
+        .cloned();
     let mut out = Vec::new();
     for f in names {
         if !f.ends_with(".json") {
@@ -543,8 +846,16 @@ pub fn take(
             continue;
         };
         let note = m.get("kind").is_none_or(|k| k.as_str() == Some("fyi"));
-        let wanted = ids.is_none_or(|ids| m.s("id").is_some_and(|i| ids.contains(i)));
-        if m.is_empty() || (urgent && note) || !wanted {
+        let wanted = wanted(&m);
+        let waits = match held {
+            // (handed over, held mail is handed whatever its kind)
+            Held::Hand if m.t("held") => false,
+            Held::Leave if release.held(&m) => true,
+            // (any other, a released one among them: a note waits for a stop, unless held mail written after it is
+            // handed over now)
+            _ => urgent && note && through.as_ref().is_none_or(|t| &f > t),
+        };
+        if m.is_empty() || waits || !wanted {
             continue;
         }
         if !peek
@@ -567,11 +878,12 @@ pub fn unread(name: &str) -> std::io::Result<usize> {
         .count())
 }
 
-/// Mail as a session reads it.
+/// Mail as a session reads it (held mail says why it comes late: `guard::held_tag`).
 pub fn mail_text(me: &str, mails: &[Obj]) -> String {
     let n = mails.len();
     let mut lines = vec![format!(
-        "[amail] {n} new message{} for you ({me}):",
+        "{} {n} new message{} for you ({me}):",
+        guard::MARK,
         if n > 1 { "s" } else { "" }
     )];
     for m in mails {
@@ -582,10 +894,11 @@ pub fn mail_text(me: &str, mails: &[Obj]) -> String {
             _ => "",
         };
         lines.push(format!(
-            "- from {} at {}{}{tag}: {}",
+            "- from {} at {}{}{tag}{}: {}",
             m.str_or("from", "None"),
             hhmm(m.f("at").unwrap_or(0.0)),
             if m.t("all") { " (to all)" } else { "" },
+            guard::held_tag(m),
             m.str_or("text", "None"),
         ));
     }
@@ -598,6 +911,44 @@ pub fn mail_text(me: &str, mails: &[Obj]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The person's word to whom a held mail counts as from releases it, if later than the mail (strictly), and is
+    /// looked up only for held mail, once for each sender in one reading.
+    #[test]
+    fn a_held_mail_is_released_by_the_persons_word_to_its_sender_looked_up_once() {
+        let mail = |v: Value| v.as_object().cloned().unwrap();
+        let asked = std::cell::RefCell::new(Vec::<String>::new());
+        let mut r = Release::new(|s: &str| {
+            asked.borrow_mut().push(s.to_string());
+            match s {
+                "a" => 100.0,
+                "w" => 50.0,
+                _ => 0.0,
+            }
+        });
+        // (no held mail: nothing looked up)
+        for m in [
+            json!({"from": "a", "at": 10.0}),
+            json!({"from": "b", "at": 10.0, "held": false}),
+        ] {
+            assert!(!r.held(&mail(m)));
+        }
+        assert!(asked.borrow().is_empty());
+        // (held: released when the person spoke to its sender later than it was written, not at the same time)
+        assert!(!r.held(&mail(json!({"from": "a", "at": 99.5, "held": true}))));
+        assert!(r.held(&mail(json!({"from": "a", "at": 100.0, "held": true}))));
+        assert!(r.held(&mail(json!({"from": "a", "at": 120.0, "held": true}))));
+        // (a notice counts as from the one watched; a mail with no time of its own stays held)
+        assert!(!r.held(&mail(
+            json!({"from": "sturnus", "held_from": "w", "at": 40.0, "held": true})
+        )));
+        assert!(r.held(&mail(
+            json!({"from": "sturnus", "held_from": "w", "at": 60.0, "held": true})
+        )));
+        assert!(r.held(&mail(json!({"from": "b", "held": true}))));
+        assert!(r.held(&mail(json!({"from": "b", "at": 1.0, "held": true}))));
+        assert_eq!(*asked.borrow(), ["a", "w", "b"], "once for each sender");
+    }
 
     #[test]
     fn a_question_is_told_by_its_mark() {

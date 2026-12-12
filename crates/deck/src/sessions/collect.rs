@@ -140,6 +140,18 @@ impl Hub {
         t
     }
 
+    /// The setup commands that run in terminals this deck has no card for (it started anew since it opened them): their
+    /// cards again, as they were put (`kept::setup::unshown`). What cannot be read now is looked at again at the next.
+    fn setups_seen(&self) {
+        let shown: HashSet<String> = self.launched.lock().unwrap().keys().cloned().collect();
+        if let Ok(again) = crate::kept::setup::unshown(&self.book, &*self.terms.a, &shown) {
+            let mut launched = self.launched.lock().unwrap();
+            for (mark, card) in again {
+                launched.insert(mark, Value::Object(card));
+            }
+        }
+    }
+
     pub fn collect(&self) -> anyhow::Result<()> {
         let mut own = self.own.lock().unwrap();
         let own = &mut *own;
@@ -167,6 +179,27 @@ impl Hub {
                 "?".into()
             };
             let parent = at(e, "parent").as_object().filter(|p| !p.is_empty());
+            // (a run with no window names the pane it was started from, `from`. An entry whose own process is alive
+            // and has a window is no such run: until 0.49.0 a run a session started went by the session's name and
+            // wrote that into the session's entry (`sturnus_mail::name_ours`), which keeps it until the session's next
+            // event; the session was then no session of the person's here, and shown as stopped while it worked)
+            // (its own process: not one that began after the entry's last event, given its number since. A Codex
+            // thread's is the shared service, where its hooks run: a run of Codex's own, `codex exec`, has a process
+            // of its own, so an entry the service holds is a window's thread, and the word in it was left by a run
+            // one of its commands started)
+            let windowed = pid_at(e, "pid")
+                .and_then(|p| ps.iter().find(|x| x.pid == p))
+                .is_some_and(|x| {
+                    let service = kind == "codex"
+                        && x.comm == "codex"
+                        && x.args.iter().any(|a| a.contains("app-server"));
+                    (service
+                        || (sturnus_base::procs::agent_line(&x.comm, &x.args)
+                            && !sturnus_base::procs::headless_line(&kind, &x.args)))
+                        && !(x.start > 0.0
+                            && py::num0(at(e, "at")) > 0.0
+                            && x.start > py::num0(at(e, "at")) + sturnus_mail::HELD_SLACK)
+                });
             let sid = if has(e, "session") {
                 py::py_str(at(e, "session"))
             } else {
@@ -183,10 +216,16 @@ impl Hub {
                 "transcript": at(e, "transcript"), "loc": loc_value(t.place_from(&Value::Object(e.clone())).as_ref()),
                 "parent": parent.map(|p| at(p, "name").clone()), "parent_pid": parent.map(|p| at(p, "pid").clone()),
                 // (a headless run: the pane it was started from)
-                "from": if at(e, "from").is_object() { loc_value(t.place_from(at(e, "from")).as_ref()) } else { Value::Null },
+                "from": if at(e, "from").is_object() && !windowed { loc_value(t.place_from(at(e, "from")).as_ref()) } else { Value::Null },
             }));
             let empty = Obj::new();
-            let r = raw.get(name).and_then(Value::as_object).unwrap_or(&empty);
+            // (the entry as it is on the board, where it is this row's: one that tells of another live session's
+            // conversation was not merged into the row (`rows`), and what it asks is not this session's question)
+            let r = raw
+                .get(name)
+                .and_then(Value::as_object)
+                .filter(|r| at(r, "session") == at(e, "session"))
+                .unwrap_or(&empty);
             // (Claude Code's own registry says whether it waits: that is taken as it is)
             let listed = reg.get(name).filter(|_| kind == "claude");
             if at(r, "state") == "waiting"
@@ -222,7 +261,10 @@ impl Hub {
             }
             set(&mut s, "home", home);
             if let Some(c) = listed {
-                let live = py::int_of(at(c, "pid")).and_then(|pid| t.place_of(pid));
+                // (the pane its process runs in now: its own process, not another given its number since)
+                let live = py::int_of(at(c, "pid"))
+                    .filter(|_| sturnus_mail::claude_own(c))
+                    .and_then(|pid| t.place_of(pid));
                 if let Some(live) = &live {
                     set(&mut s, "loc", live.to_value());
                 }
@@ -555,6 +597,11 @@ impl Hub {
                 // (its hooks may not know its process: a run it starts names it as parent)
                 set(hit, "window_pid", p.pid);
             } else {
+                if t.under_agent(p.pid) {
+                    // (a session's own shell ran it: `cursor-agent --version`, a script of its. No window of the
+                    // person's; one that is a session of its own has hooks, and its entry says who started it)
+                    continue;
+                }
                 let chat =
                     cursor_chat(p.pid, &sturnus_base::procs::proc_files).filter(|c| !c.is_empty());
                 let session = chat.as_deref().map(|c| {
@@ -572,7 +619,11 @@ impl Hub {
                 ));
             }
         }
+        // (why a turn ended on an error: the board's word, or a Codex thread's file's: `go_on`)
+        self.go_on_mark(own, &mut sessions, &raw);
         let now = now();
+        // (a setup command that still runs in a terminal the deck opened before it started anew: its card again)
+        self.setups_seen();
         // (what this page started and is not a session yet: a card that says so)
         let launched: Vec<(String, Obj)> = self
             .launched
@@ -581,6 +632,15 @@ impl Hub {
             .iter()
             .map(|(k, l)| (k.clone(), l.as_object().cloned().unwrap_or_default()))
             .collect();
+        // (those whose terminal runs the person's setup command before the agent: what the deck sees for sure is that
+        // program's process there, with the mark the terminal was opened under; once it has become the agent, or what
+        // it ended with is known, it is not setting up any more)
+        let setting: Vec<&str> = launched
+            .iter()
+            .filter(|(m, l)| has(l, "setup") && !crate::kept::setup::done(&self.book, m))
+            .map(|(m, _)| m.as_str())
+            .collect();
+        let setting = crate::kept::setup::wrappers(&*t.a, &setting);
         for (marker, l) in launched {
             let since = now - py::num0(at(&l, "at"));
             let forget = || {
@@ -602,6 +662,8 @@ impl Hub {
             let slow = since > 8.0;
             let lv = loc_value(loc.as_ref());
             sessions.retain(|x| !(has(x, "unknown") && py::eq(at(x, "loc"), &lv)));
+            // (its terminal runs the person's setup command before the agent: at work, and nothing to look at yet)
+            let setting_up = setting.contains_key(&marker);
             let mut card = obj(json!({
                 "id": format!("new:{marker}"), "name": at(&l, "name"), "kind": at(&l, "kind"),
                 "state": if slow { "waiting" } else { "working" },
@@ -628,6 +690,21 @@ impl Hub {
                     tx(
                         "开好了，等你说第一句话（Codex 收到第一句话才登记成会话；窗格里若在问是否信任这个目录，先在那里回答）",
                         "Ready for your first message (Codex registers a session at its first message; if its pane asks whether to trust this folder, answer there first)",
+                    ),
+                );
+            }
+            if setting_up {
+                let cmd = py::text(at(&l, "setup"));
+                set(&mut card, "state", "working");
+                set(&mut card, "needs_you", "");
+                set(
+                    &mut card,
+                    "summary",
+                    tx(
+                        &format!("在跑这个仓库的准备命令，跑完 agent 才开始：{cmd}"),
+                        &format!(
+                            "Running the repository's setup command; the agent starts once it ends: {cmd}"
+                        ),
                     ),
                 );
             }
@@ -1025,6 +1102,8 @@ impl Hub {
             }
             Err(e) => return Err(e),
         };
+        // (and how it is shown, its sessions bound to their accounts and kept: `go_on`)
+        self.go_on_view(&mut sessions, now);
         let cfg = self.cfg.all();
         let summaries = self.summaries.get();
         let (reports, stories, digests) = (
@@ -1136,10 +1215,13 @@ impl Hub {
         put("plans", json!(plans));
         put("accounts", json!(self.accounts.accounts_view(now)));
         put("agents", json!(self.accounts.agents_view()));
-        put(
-            "terminal",
-            json!({"way": sturnus_terms::way(&cfg, "").key(), "usable": usable, "rest_days": rest_days}),
-        );
+        let mut terminal = json!({"way": sturnus_terms::way(&cfg, "").key(), "usable": usable, "rest_days": rest_days});
+        let setups = crate::kept::setup::view(&cfg);
+        if !setups.is_empty() {
+            // (the setup commands for new worktrees, by repository: there only when one is set)
+            terminal["setups"] = json!(setups);
+        }
+        put("terminal", terminal);
         put("workspaces", json!(workspaces));
         put("projects", json!(projects));
         put("boards", json!(boards));
@@ -1202,7 +1284,13 @@ impl Hub {
         );
         put(
             "inbox",
-            json!(sturnus_mail::take(ME_NAME, true, false, None)?),
+            json!(sturnus_mail::take(
+                ME_NAME,
+                true,
+                false,
+                None,
+                sturnus_mail::Held::Hand
+            )?),
         );
         put("lock_issues", json!(views::lock_issues(&sessions, &locks)));
         put("reports", json!(reports_shown));
@@ -1253,6 +1341,11 @@ impl Hub {
             ),
         );
         put("me", json!(ME_NAME));
+        // (going on after a usage limit: the settings' switch and words, for the settings page)
+        put(
+            "go_on",
+            json!({"on": crate::config::go_on(&cfg), "words": crate::config::go_on_words(&cfg)}),
+        );
         put("dirs", json!(own.dirs));
         put("launch", json!(py::get(&cfg, "launch")));
         put(

@@ -12,60 +12,134 @@ use sturnus_kernel::{Context, Fiber, Plugin};
 
 /// The built-in plugins of this program: what comes with it and stands beside the deck's parts.
 fn builtin_list() -> Vec<builtins::Builtin> {
-    vec![sturnus_apps::builtin()]
+    vec![
+        sturnus_apps::builtin(),
+        sturnus_publish::builtin(),
+        sturnus_usage::builtin(),
+        sturnus_overlap::builtin(),
+        sturnus_push::builtin(),
+    ]
 }
 
-/// What the built-in plugins that are on have to say to a session as it begins, while a deck runs here.
-fn plugins_intro() -> String {
-    if sturnus_mail::deck().is_none() {
-        return String::new();
+/// What amail says beside the mailbox's own, as this program has it (`sturnus_mail::help::set_more`): at a session's
+/// start the record's clause and the clauses of the teams and of the built-in plugins that are on, while a deck runs
+/// here; in `amail help`, the topics of the teams, the record and the plugins the settings have on (whether a deck runs
+/// now or not: help says what there is to use). Only small files of the mail home and the settings are read: no record
+/// is opened, no deck waited for.
+fn more() -> sturnus_mail::help::More {
+    sturnus_mail::help::More {
+        intro: know::start::intro,
+        triggers: || {
+            if sturnus_mail::deck().is_none() {
+                return Vec::new();
+            }
+            let config = sturnus_deck::config::Config::load();
+            triggers_of(&|id| builtins::is_on(&config, id))
+        },
+        topics: || {
+            let config = sturnus_deck::config::Config::load();
+            topics_of(&|id| builtins::is_on(&config, id))
+        },
+        all: || {
+            let config = sturnus_deck::config::Config::load();
+            help_all(&|id| builtins::is_on(&config, id))
+        },
     }
-    let config = sturnus_deck::config::Config::load();
-    builtin_list()
-        .iter()
-        .filter(|b| !b.blurb.is_empty() && builtins::is_on(&config, b.id))
-        .map(|b| format!(" {}", b.blurb))
-        .collect()
 }
 
-/// What a session is told as it begins beside the mailbox's own: the record's clause (`amail find`, `amail open`,
-/// `amail learn`, and how many notes and known issues its project has), the teams' (`amail team start` with a
-/// workflow), then the built-in plugins' lines; nothing while no deck runs here. Only small files of the mail home are
-/// read: no record is opened, no deck waited for.
-fn more_intro(me: &str, cwd: Option<&str>) -> String {
-    know::start::intro(me, cwd) + &matters::team_cli::intro() + &plugins_intro()
+/// The clauses of the start's sentence of triggers beside the mailbox's own, those of the built-in plugins ON says
+/// are on: the teams', the sessions' sessions start, then each plugin's under its `amail` word.
+fn triggers_of(on: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+    let mut out = vec![
+        ("teams", matters::team_cli::CLAUSE),
+        ("sessions", matters::session_cli::CLAUSE),
+    ];
+    for b in builtin_list() {
+        if let Some(word) = b.word().filter(|_| !b.blurb.is_empty() && on(b.id)) {
+            out.push((word, b.blurb));
+        }
+    }
+    out
 }
 
-/// The commands the built-in plugins bring to `amail`, for `amail help`: those of the plugins the settings have on
-/// (whether a deck runs now or not: help says what there is to use).
-fn plugins_help() -> String {
-    let config = sturnus_deck::config::Config::load();
+/// The topics of `amail help` beside the mailbox's own: the teams, the sessions sessions start, the record, then each
+/// built-in plugin ON says is on, named by its `amail` word, its text the plugin's help as it gives it.
+fn topics_of(on: &dyn Fn(&str) -> bool) -> Vec<sturnus_mail::help::Topic> {
+    let mut out = vec![
+        matters::team_cli::topic(),
+        matters::session_cli::topic(),
+        know::cli::topic(),
+    ];
+    for b in builtin_list() {
+        let Some(word) = b.word().filter(|_| on(b.id)) else {
+            continue;
+        };
+        let about = if b.blurb.is_empty() {
+            let mut name = b.name.1.chars();
+            name.next()
+                .map(|c| c.to_lowercase().chain(name).collect())
+                .unwrap_or_default()
+        } else {
+            b.blurb.to_string()
+        };
+        out.push(sturnus_mail::help::Topic {
+            name: word,
+            about,
+            words: &[],
+            text: b.help.to_string(),
+            command: "",
+        });
+    }
+    out
+}
+
+/// What `amail help all` has after the mailbox's own help, as `amail help` printed it before it had topics: the
+/// workflows and the teams, the sessions sessions start, the record, the commands of the built-in plugins ON says are
+/// on.
+fn help_all(on: &dyn Fn(&str) -> bool) -> String {
     let lines: Vec<&str> = builtin_list()
         .iter()
-        .filter(|b| !b.help.is_empty() && builtins::is_on(&config, b.id))
+        .filter(|b| !b.help.is_empty() && on(b.id))
         .map(|b| b.help)
         .collect();
-    if lines.is_empty() {
-        return String::new();
+    let mut out = format!(
+        "{}{}{}\n{}\n",
+        matters::flows_cli::HELP_MORE,
+        matters::team_cli::HELP_MORE,
+        matters::session_cli::HELP_MORE,
+        know::cli::HELP_MORE
+    );
+    if !lines.is_empty() {
+        out.push_str(&format!(
+            "\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}\n",
+            lines.join("\n")
+        ));
     }
-    format!(
-        "\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}",
-        lines.join("\n")
-    )
+    out
 }
 
 /// `amail …`: the mailbox's commands, those of the deck's own parts that are files a session may read and write
-/// (`amail workflow …`), a team asked of the deck (`amail team …`), the questions a session asks of the record and the
-/// notes it leaves there (`amail find …`, `amail open …`, `amail learn …`), and those the built-in plugins bring
-/// (`amail app …`).
+/// (`amail workflow …`), a team asked of the deck (`amail team …`), one more session asked of the deck (`amail session
+/// …`), the questions a session asks of the record and the notes it leaves there (`amail find …`, `amail open …`,
+/// `amail learn …`), and those the built-in plugins bring (`amail app …`, `amail publish …`).
 fn amail(args: Vec<String>) -> i32 {
-    sturnus_mail::set_more_intro(more_intro);
+    sturnus_mail::help::set_more(more());
+    sturnus_mail::guard::set_limits(|| {
+        sturnus_deck::config::mail_guard(&sturnus_deck::config::config())
+    });
     let (as_name, rest) = match args.as_slice() {
         [flag, name, rest @ ..] if flag == "--as" => (Some(name.as_str()), rest),
         rest => (None, rest),
     };
+    // (counted where the usage plugin counts; `amail usage` its own)
+    if let Some(code) = sturnus_usage::cli::amail(rest) {
+        return code;
+    }
     if rest.first().map(String::as_str) == Some("app") {
         return sturnus_apps::cli::program(as_name, &rest[1..]);
+    }
+    if rest.first().map(String::as_str) == Some("publish") {
+        return sturnus_publish::cli::program(as_name, &rest[1..]);
     }
     if rest.first().map(String::as_str) == Some("workflow") {
         return matters::flows_cli::program(&rest[1..]);
@@ -73,27 +147,13 @@ fn amail(args: Vec<String>) -> i32 {
     if rest.first().map(String::as_str) == Some("team") {
         return matters::team_cli::program(as_name, &rest[1..]);
     }
+    if rest.first().map(String::as_str) == Some("session") {
+        return matters::session_cli::program(as_name, &rest[1..]);
+    }
     if let Some(what @ ("find" | "open" | "learn")) = rest.first().map(String::as_str) {
         return know::cli::program(as_name, what, &rest[1..]);
     }
-    let help = matches!(
-        rest.first().map(String::as_str),
-        None | Some("-h" | "--help" | "help")
-    );
-    let code = sturnus_mail::cli::program(args);
-    if help && code == 0 {
-        println!(
-            "{}{}",
-            matters::flows_cli::HELP_MORE,
-            matters::team_cli::HELP_MORE
-        );
-        println!("{}", know::cli::HELP_MORE);
-        let more = plugins_help();
-        if !more.is_empty() {
-            println!("{more}");
-        }
-    }
-    code
+    sturnus_mail::cli::program(args)
 }
 
 fn main() {
@@ -142,8 +202,14 @@ fn main() {
             }
         }
         Some("amail") => amail(args[2..].to_vec()),
+        // (the small credential layer: a named secret the deck's own code uses, set and taken away by the person at
+        // this machine; `sturnus_publish::secrets`)
+        Some("secret") => sturnus_publish::secrets::cli(&args[2..]),
         // (the tools of a job, to the agent that does it: started by that agent's command line, not by a person)
         Some("agent-mcp") => sturnus_agents::mcp_main(),
+        // (the person's setup command for a repository's new worktrees, then the agent: started in a new session's
+        // terminal by the deck, not by a person)
+        Some(kept::setup::WORD) => kept::setup::setup_main(&args[2..]),
         // (installing, upgrading, taking out again; the service with them)
         Some("install" | "upgrade" | "uninstall") => sturnus::setup::cli(&args[1..]),
         // (ls, open, pair, addon, review, status; any other word, or none: the help)
@@ -413,6 +479,82 @@ async fn mail_moved(at: std::path::PathBuf) -> std::path::PathBuf {
 #[cfg(test)]
 mod tests {
     use std::os::unix::fs::symlink;
+
+    /// The settings' list of what the program is made of (`builtins::PROGRAM`) is held to what the deck is really
+    /// made of: every part `parts()` loads has its row there, in the order they load, and nothing else has one. (The
+    /// parts are made, not loaded: nothing is read or started.)
+    #[test]
+    fn every_part_the_deck_is_made_of_has_its_row_in_the_settings() {
+        let made: Vec<String> = super::parts()
+            .iter()
+            .map(|p| p.name().to_string())
+            .collect();
+        let listed: Vec<&str> = super::builtins::PROGRAM.iter().map(|p| p.id).collect();
+        assert!(made.iter().all(|n| !n.is_empty()), "{made:?}");
+        assert_eq!(
+            made, listed,
+            "a part of the deck with no row in builtins::PROGRAM, or a row of none"
+        );
+    }
+
+    /// What a session is told at its start beside the mailbox's own (brief 50): a clause for each part that has one,
+    /// at most 160 characters and no sentence, under a name `amail help` takes; each built-in plugin's under the word
+    /// it brings to `amail`. Every topic is counted by its name where the usage plugin counts `amail help`, and no
+    /// word leads to two topics.
+    #[test]
+    fn each_clause_is_short_and_each_topic_is_counted_by_its_name() {
+        // (those that bring a word to amail; a plugin may bring none, as push does)
+        let words: Vec<&str> = super::builtin_list()
+            .iter()
+            .filter_map(|b| b.word())
+            .collect();
+        assert_eq!(words, ["app", "publish", "usage"]);
+        let on = |_: &str| true;
+        let ours = super::triggers_of(&on);
+        assert_eq!(
+            ours.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
+            ["teams", "sessions", "app", "publish"]
+        );
+        let topics = super::topics_of(&on);
+        for (name, clause) in sturnus_mail::help::TRIGGERS_FIRST
+            .iter()
+            .chain(&ours)
+            .chain(sturnus_mail::help::TRIGGERS_LAST)
+        {
+            let n = clause.chars().count();
+            assert!(n > 0 && n <= 160, "{name}: {n} characters");
+            assert!(
+                !clause.ends_with(['.', '!', '?']) && !clause.contains(". "),
+                "{name}: a clause, not a sentence: {clause}"
+            );
+            assert!(
+                sturnus_mail::help::topic_of(name).is_some()
+                    || topics.iter().any(|t| t.name == *name),
+                "{name} leads to no topic"
+            );
+        }
+        let counted = sturnus_usage::names::AMAIL
+            .iter()
+            .find(|(w, _)| *w == "help")
+            .map(|(_, s)| *s)
+            .unwrap();
+        let mut seen = std::collections::HashSet::new();
+        for t in sturnus_mail::help::topics().iter().chain(&topics) {
+            assert!(counted.contains(&t.name), "{} is not counted", t.name);
+            assert!(seen.insert(t.name), "{} twice", t.name);
+            for w in t.words {
+                assert!(seen.insert(w), "{w} leads to two topics");
+            }
+            assert!(!t.text.is_empty() && !t.about.is_empty(), "{}", t.name);
+            assert!(!t.about.contains('\n'), "{}", t.name);
+        }
+        assert!(counted.contains(&"all"));
+        // (and help all is what help printed before topics: the mailbox's, the teams', the record's, the plugins')
+        let all = super::help_all(&on);
+        for t in &topics {
+            assert!(all.contains(&t.text), "{}", t.name);
+        }
+    }
 
     /// `becomes`: the copy above the versions becomes what `current` names when that is another program, be it of
     /// another version or another build that says the same one; it stays what it is when `current` names its like

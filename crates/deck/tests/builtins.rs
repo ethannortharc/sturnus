@@ -2,7 +2,7 @@
 //! the settings do not say otherwise, its files given to the page, its routes and actions known to `sturnus check`
 //! for what they are, and unloaded and loaded again on the person's switch with the deck running.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,6 +40,8 @@ fn toy(offs: Rc<Cell<u32>>) -> Builtin {
         about: ("测试用的内置插件", "A built-in plugin of the test's"),
         routes: &[("GET", "/api/toy")],
         actions: &["toy"],
+        views: &["detail"],
+        dos: &["play"],
         files: &[("toy.css", ".toy { color: grey }\n"), ("toy.js", SCRIPT)],
         blurb: "the toy is on",
         help: "",
@@ -486,4 +488,96 @@ fn a_plugin_switched_on_after_the_decks_beginning_starts_its_loops() {
         fiber.dispose().await;
         below.dispose().await;
     }));
+}
+
+/// Each plugin this part loads is told which built-in plugins are registered, each with the views of its page, its
+/// actions and the `do` words they take (in its config: `builtins::registered`), so that one of them (the usage plugin)
+/// may know the others' names without naming any. A view or a `do` that is not one word keeps the part from loading.
+#[test]
+fn each_plugin_loaded_is_told_the_built_ins_registered() {
+    let w = world(json!({"port": 7788}));
+    type Registered = Vec<builtins::Registered>;
+    let told: Rc<RefCell<Option<Registered>>> = Rc::default();
+    let t = told.clone();
+    let teller = Builtin {
+        id: "teller",
+        routes: &[],
+        actions: &[],
+        files: &[],
+        views: &[],
+        dos: &[],
+        plugin: Box::new(move || {
+            let t = t.clone();
+            plugin_fn("teller", Inject::default(), move |_, config| {
+                *t.borrow_mut() = Some(builtins::registered(&config));
+                Ok(())
+            })
+        }),
+        off: None,
+        ..toy(Rc::default())
+    };
+    let w = &w;
+    let told = &told;
+    rt().block_on(sturnus_kernel::run(|root| async move {
+        let below = root.plugin(&w.below(), Value::Null).unwrap();
+        below.settled().await.unwrap();
+        let fiber = root
+            .plugin(
+                &builtins::plugin(vec![toy(Rc::default()), teller]),
+                Value::Null,
+            )
+            .unwrap();
+        fiber.settled().await.unwrap();
+        let r = |id: &str, views: &[&str], actions: &[&str], dos: &[&str]| builtins::Registered {
+            id: id.into(),
+            views: views.iter().map(|v| v.to_string()).collect(),
+            actions: actions.iter().map(|v| v.to_string()).collect(),
+            dos: dos.iter().map(|v| v.to_string()).collect(),
+        };
+        assert_eq!(
+            told.borrow().clone(),
+            Some(vec![
+                r("toy", &["detail"], &["toy"], &["play"]),
+                r("teller", &[], &[], &[]),
+            ])
+        );
+        fiber.dispose().await;
+        // (a view that is not one word)
+        let bad = Builtin {
+            views: &["a b"],
+            ..toy(Rc::default())
+        };
+        let fiber = root
+            .plugin(&builtins::plugin(vec![bad]), Value::Null)
+            .unwrap();
+        assert!(fiber.settled().await.is_err());
+        fiber.dispose().await;
+        // (a `do` that is not one word)
+        let bad = Builtin {
+            dos: &["play", "Play-It"],
+            ..toy(Rc::default())
+        };
+        let fiber = root
+            .plugin(&builtins::plugin(vec![bad]), Value::Null)
+            .unwrap();
+        assert!(fiber.settled().await.is_err());
+        fiber.dispose().await;
+        below.dispose().await;
+    }));
+    // (what a config holds that is no such list is passed over)
+    assert!(builtins::registered(&Value::Null).is_empty());
+    assert_eq!(
+        builtins::registered(&json!({"builtins": [
+            {"id": "ok", "views": ["v", "<b>", 7, "two words"], "actions": ["ok", "Ok"], "dos": ["go", "<b>", "a/b"]},
+            {"id": "No Good", "views": []},
+            {"id": "noviews"},
+            "x",
+        ]})),
+        vec![builtins::Registered {
+            id: "ok".into(),
+            views: vec!["v".into()],
+            actions: vec!["ok".into()],
+            dos: vec!["go".into()],
+        }]
+    );
 }

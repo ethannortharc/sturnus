@@ -4,6 +4,7 @@
 //! do, a JSON file is written whole or not at all, time is seconds since the epoch as a float, and two strings are as
 //! alike as difflib says.
 
+pub mod carry;
 pub mod difflib;
 pub mod lang;
 pub mod paths;

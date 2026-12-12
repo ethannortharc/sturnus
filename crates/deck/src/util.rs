@@ -68,13 +68,23 @@ pub fn one_line(x: &Value, n: usize) -> String {
 /// (tools that put a choice to the person in the terminal)
 pub const ASKS: [&str; 2] = ["AskUserQuestion", "ExitPlanMode"];
 
-/// At a permission or choice prompt in its terminal: typed text would answer it.
+/// How long before Claude Code's own word that it is at work a question may have begun and still be of that stretch
+/// of work (its word and the hook's are written by two programs: the phone's keys allow the same, `phone_keys_reach`).
+pub const SAME_STRETCH: f64 = 5.0;
+
+/// At a permission or choice prompt in its terminal: typed text would answer it. A question put by a tool of its own
+/// (`ASKS`) counts while that tool has not ended and, where Claude Code's own registry says since when the session is
+/// at work (`cc_since`), only when it was put in that stretch of work. A question the person turned down at the
+/// terminal gets no end of its own (no PostToolUse, and no Stop after an interruption); when Claude Code later begins
+/// a turn by itself (a command it left running ends, a wake-up it set), no hook says that either, and the row would
+/// read as waiting on the person through that whole turn. (The Python has no such check: `docs/design/porting.md`.)
 pub fn at_menu(s: &Obj) -> bool {
     let get = |k: &str| s.get(k).unwrap_or(&Value::Null);
     py::truthy(get("prompting"))
         || (get("tool").as_str().is_some_and(|t| ASKS.contains(&t))
             && get("state") == "working"
-            && py::num0(get("tool_at")) > py::num0(get("tool_end")))
+            && py::num0(get("tool_at")) > py::num0(get("tool_end"))
+            && py::num0(get("tool_at")) >= py::num0(get("cc_since")) - SAME_STRETCH)
 }
 
 /// It waits on the person: its own program is stopped at a prompt only they can answer (a permission, a choice, a

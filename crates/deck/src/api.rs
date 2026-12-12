@@ -204,6 +204,7 @@ pub const LATE: &[(&str, &str, &[&str])] = &[
     ),
     (MATTERS, FILES, &["file_act"]),
     (MATTERS, PACKAGE, &["spend_why"]),
+    (SESSIONS, PACKAGE, &["spend_why"]),
 ];
 
 // ---------- where the Python's chains put the routes and actions ----------
@@ -337,6 +338,8 @@ pub const ACTIONS: &[(&str, &str, u32)] = &[
     ("plugin", BUILTINS, 4840),
     // (no branch of the Python's)
     ("know", KNOW, 4840),
+    // (no branch of the Python's: going on after a usage limit, `sessions::go_on`)
+    ("go_on", SESSIONS, 4840),
 ];
 
 // ---------- the parts ----------
@@ -528,8 +531,10 @@ pub trait Packs: Send + Sync {
     /// None when it may; else why not, a word: `off` (the person switched packages off: the master switch), `held`
     /// (the person holds this project), `spent` (a day's count of what the deck does by itself is used up, this
     /// project's or that of all projects together). Asked of the settings and the record as they are at this moment.
-    /// Called by `matters` before a team a session asked for is started (`amail team start`), which takes this part
-    /// late; while it is not loaded no such team is started. A part that cannot ask says `unknown`.
+    /// Called by `matters` before a team a session asked for is started (`amail team start`), and one more session
+    /// (`amail session start`), which takes this part late; while it is not loaded neither is started. And by
+    /// `sessions` before a session is had to go on after a usage limit (`go_on`; `spent` does not hold that). A part
+    /// that cannot ask says `unknown`.
     fn spend_why(&self, _mid: &str) -> anyhow::Result<Option<&'static str>> {
         Ok(Some("unknown"))
     }
@@ -743,10 +748,43 @@ pub trait Kept: Send + Sync {
     /// by `matters` (`team_stop`, 3887) and `plans` (`plan_loop`, 6636).
     fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool>;
 
+    /// Whether the session KID runs the person's setup command now, before its agent (`kept::setup`): no agent is in
+    /// its terminal yet, and it is at work all the same. Never while its agent runs. New with the setup command (not in
+    /// the Python); false by default (a stand-in part knows of none). Called by `matters` (`team_standing`).
+    fn preparing(&self, kid: &str) -> bool {
+        let _ = kid;
+        false
+    }
+
+    /// The setup command of the session KID ended while it runs, with what it started, so that no agent starts after
+    /// it; its terminal marked over for WHY, as `stop` marks one. None when none of it runs (none does while its agent
+    /// runs: that one is `stop`'s, whatever this found); Some(false) in a deck to try things on, which ends nothing.
+    /// New with the setup command; None by default. Called by `matters` (`team_stop`).
+    fn stop_setup(&self, kid: &str, why: &str) -> anyhow::Result<Option<bool>> {
+        let _ = (kid, why);
+        Ok(None)
+    }
+
+    /// One pass of the deck's clock at NOW over the setup commands: one run past its bound is ended, and said
+    /// (`kept::setup::MOST_SECONDS`). The sessions whose setup it ended. New with the setup command; none by default.
+    /// Called by `plans` (`plan_pass`).
+    fn setups_pass(&self, now: f64) -> anyhow::Result<Vec<String>> {
+        let _ = now;
+        Ok(vec![])
+    }
+
     /// Type into a session's pane as if at its keyboard (and press Enter). (6795) S: None when the session was not
     /// found (the action `type`). Called by `sessions` (`say`, 4566), `mind` (`wake_how`, 4059), `queue` (`deliver`,
     /// 4925) and `phone` (`phone_answer`, 7396).
     fn type_in(&self, s: Option<&Obj>, text: &str, enter: bool) -> (bool, String);
+
+    /// Type into a session's pane on the deck's own, and press Enter only once the words are read back standing alone
+    /// on a line of it (`sturnus_terms::Terms::type_seen`): what became of them. New in the Rust program; called by
+    /// `sessions` (`go_on`: a session had to go on after a usage limit). A part that cannot look types nothing.
+    fn type_seen(&self, s: &Obj, text: &str) -> sturnus_terms::Typed {
+        let _ = (s, text);
+        sturnus_terms::Typed::Unseen
+    }
 
     /// One session that lasts for its page: `{ok: True, kept: its record, with the words each terminal still open
     /// shows, the session running it now (live) and its folder as shown}`; None when the record has none. (6097; no
@@ -1290,7 +1328,7 @@ mod tests {
     #[test]
     fn every_action_has_one_part_and_the_routes_keep_the_chain_s_order() {
         let whats: HashSet<_> = ACTIONS.iter().map(|(w, _, _)| *w).collect();
-        assert_eq!((ACTIONS.len(), whats.len()), (44, 44));
+        assert_eq!((ACTIONS.len(), whats.len()), (45, 45));
         assert!(
             ACTIONS.windows(2).all(|w| w[0].2 <= w[1].2),
             "the actions go as act's chain does"

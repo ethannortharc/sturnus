@@ -1,7 +1,10 @@
 //! Waking: a question to a session (an idle Codex one queued into its thread, an idle Cursor one answered from a copy of
 //! its chat), and being told when another session stops or gets somewhere (a watch sturnus keeps).
 
-use crate::{Fields, Obj, deck, git, mail_text, now, path, put, py, pyjson, rows, send, take, uid};
+use crate::{
+    Fields, Held, Obj, deck, git, guard, mail_text, now, path, put, py, pyjson, rows, send_guarded,
+    take, uid,
+};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -107,7 +110,9 @@ pub fn watch(me: &str, on: &str, until: Option<&str>, about: Option<&str>) -> st
     Ok(w.as_object().cloned().unwrap_or_default())
 }
 
-/// A question to TO; I am told when it next stops, unless it answers first. What I am told now.
+/// A question to TO; I am told when it next stops, unless it answers first. What I am told now. One the guards hold
+/// (`guard`) is not queued or asked of a copy, and nobody watches for its answer: what I am told is why. Exit: a
+/// guard refuses it.
 pub fn ask(me: &str, to: &str, text: &str) -> anyhow::Result<String> {
     let b = rows()?;
     let e = b
@@ -115,7 +120,21 @@ pub fn ask(me: &str, to: &str, text: &str) -> anyhow::Result<String> {
         .and_then(Value::as_object)
         .filter(|e| !e.is_empty())
         .cloned();
-    let sent = send(me, to, text, Some("question"), false)?;
+    let sent = send_guarded(
+        me,
+        to,
+        text,
+        Some("question"),
+        false,
+        now(),
+        &guard::limits(),
+    )?;
+    match &sent.said {
+        Some(s) if !s.written() => return Err(crate::exit(format!("amail: {}", s.text(now())))),
+        Some(s) => return Ok(s.text(now())),
+        None => {}
+    }
+    let sent = sent.names;
     if !sent.is_empty() && deck().is_some() {
         watch(me, to, None, Some(py::head(text, 200)))?; // (told when it stops, unless it answers first)
     }
@@ -130,7 +149,7 @@ pub fn ask(me: &str, to: &str, text: &str) -> anyhow::Result<String> {
     let st = e.str_or("state", "None");
     let working = e.s("state") == Some("working");
     if e.s("kind") == Some("codex") && !working {
-        let mails = take(to, false, false, None)?;
+        let mails = take(to, false, false, None, Held::Leave)?;
         let (ok, msg) = wake_codex(&e, &mail_text(to, &mails))?;
         if ok {
             return Ok(format!(

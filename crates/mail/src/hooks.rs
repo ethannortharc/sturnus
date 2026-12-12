@@ -17,6 +17,8 @@ pub fn event_of(name: &str) -> Option<&'static str> {
         "afterAgentResponse" => "said",
         "PermissionRequest" | "Notification" => "ask",
         "Stop" | "stop" => "stop",
+        // (Claude Code's in the place of Stop, when the turn ended on an API error: `stops`)
+        "StopFailure" => "failed",
         "SessionEnd" | "sessionEnd" => "end",
         _ => return None,
     })
@@ -519,26 +521,15 @@ pub fn parent_of(pid: Option<&Value>, me: &str) -> std::io::Result<Value> {
     })
 }
 
-/// What else a session is told as it begins: given the session's name and the folder it begins in.
-pub type MoreIntro = fn(&str, Option<&str>) -> String;
-
-static MORE_INTRO: std::sync::OnceLock<MoreIntro> = std::sync::OnceLock::new();
-
-/// What else a session is told as it begins, beside the mailbox's own: set once by the program that holds the
-/// mailbox (the deck's record has a clause, and its built-in plugins a line each while they are on). Its words come
-/// from the program, never from a file a session could have written.
-pub fn set_more_intro(more: MoreIntro) {
-    let _ = MORE_INTRO.set(more);
-}
-
+/// What a session is told as it begins after the mailbox's paragraph and the tasks': what the program that holds the
+/// mailbox adds (the record's clause), then one sentence of triggers (`help::start`).
 fn more_intro(me: &str, cwd: Option<&str>) -> String {
-    MORE_INTRO
-        .get()
-        .map(|more| more(me, cwd))
-        .unwrap_or_default()
+    crate::help::start(me, cwd)
 }
 
-const INTRO: &str = "[amail] You are \"{me}\" on amail, the mailbox shared by the Claude Code, Codex and Cursor sessions on this machine; mail to you shows up here. Send: amail --as {me} send <name|all> \"text\" (a note waits for the reader's next turn; add --wake when it should act on it now, as a question does by itself). Who is doing what: amail status (NAME: its report). To be told when another session stops or gets somewhere: amail wait NAME [--until \"what\"]. Those waiting on you are told when you stop; no DONE notes needed. The person: send user. Your project has a channel every session on it reads: amail post \"...\" tells them all (what you changed, what they should know); its posts reach you here. When the person wants to see a web page you built or run (its interface, a console, a demo), do not open a browser: amail show URL [--name NAME] puts it on their desk, in a card they use there. A file you made for the person to read (a report, a table, a picture) is handed in with amail file PATH [--name NAME] and is kept with the matter.";
+/// The mailbox's paragraph a session is told as it begins: what it is and the verbs most sessions use; the rest is
+/// said by `amail help TOPIC`, when asked.
+const INTRO: &str = "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code, Codex and Cursor sessions on this machine; mail to you shows up here. Send: amail --as {me} send <name|all|user> \"text\" (user is the person; a note waits for the reader's next turn, a question or --wake reaches it now). Who is doing what: amail status. Those waiting on you are told when you stop; no DONE notes needed. A web page the person should see is not opened in a browser: amail show URL puts it on their desk; a file made for them to read is handed in with amail file PATH. Each of these and what follows is said in full by amail help TOPIC, when you need it.";
 
 /// One event of a session (KIND: claude, codex, cursor; EV: what it means here): its entry on the board kept, and what
 /// it is to be handed (its mail, its channels' posts, at its start a word of welcome), in the shape its agent reads.
@@ -562,9 +553,27 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
             crate::type_name(&session)
         )
     };
+    // (that a session's turn stopped, and how Claude Code's own wait at a usage limit went, may have the deck type into
+    // that session: taken only from Claude Code, and only from a hook that runs under that session's own process. From
+    // anyone else they change nothing: `stops::from_its_session`)
+    let stop_event = crate::stops::is_stop_event(ev, p);
+    if stop_event && (kind != "claude" || !crate::stops::from_its_session(&session)) {
+        return Ok(None);
+    }
     let mut named = std::env::var("AMAIL_NAME").ok().filter(|v| !v.is_empty());
     if named.is_some() && kind == "codex" && sturnus_base::procs::codex_shared() {
         named = None; // (the name of the window that started the service, not this thread's)
+    }
+    // (the agent's own process, where it is found above this one)
+    let agent = sturnus_base::procs::agent_pid(kind).filter(|p| *p != 0);
+    let mut inherited = false;
+    if let Some(n) = &named
+        && !crate::who::name_ours(agent, n)?
+    {
+        // (the name of the session that started this run, inherited with its environment: `claude -p` from a
+        // session's shell is not that session, and keeps an entry of its own)
+        named = None;
+        inherited = true;
     }
     let me = match named {
         Some(n) => n,
@@ -574,6 +583,28 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     };
     let f = board_file(&me)?;
     let mut e = obj_or_empty(get(&f).as_ref())?;
+    if kind == "claude"
+        && agent.is_some()
+        && e.s("session").is_some_and(|c| c != session)
+        && crate::who::of_another(&e, agent, &crate::claude_sessions())
+    {
+        // (what is filed under this name tells of a conversation another live session shows: that session's word,
+        // left here when the two went by one name, or before Claude Code gave it another. Nothing of it is this
+        // one's: its folder, who started it, what it said, when the person last spoke to it)
+        e = Obj::new();
+    }
+    if crate::who::held_by_another(&e, agent)
+        && agent.is_some_and(|a| {
+            sturnus_base::procs::headless(kind, Some(a)) || sturnus_base::procs::under_agent(a)
+        })
+    {
+        // (a run with no window, or one another agent started, that took up the very conversation of a session
+        // that runs: it is not that session, and writes nothing into its entry)
+        return Ok(None);
+    }
+    if stop_event && e.s("session").is_some_and(|was| was != session) {
+        return Ok(None); // (the entry it names is another session's: one under the same name)
+    }
     let now = now();
     if kind == "codex" && codex_sub_thread(&session, &py::text_opt(p.get("transcript_path")))? {
         return on_sub_event(&f, e, ev, p, now);
@@ -600,12 +631,51 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
         })
     })?;
     e.insert("cwd".into(), cwd);
+    // (the person spoke to it: at its start, and at a prompt that is not amail's or the deck's handing mail over (they
+    // begin with `guard::MARK`). Not at a start its agent makes of itself, compacting the conversation, nor at one that
+    // takes an old conversation up again (`resume`): whether a person did that or a program queued words into an idle
+    // thread is not told there, and where a person did, their first words are a prompt and count. Nor at the start of
+    // one the deck began at another session's word a moment ago (`guard::deck_starts`, `amail session start`): its
+    // first words, the deck's, begin with the mark. Mail the guards held goes with the person's turn, and the counts
+    // between it and the others start from nothing)
+    let persons = match ev {
+        "start" => {
+            !matches!(p.s("source"), Some("compact" | "resume"))
+                && !(-60.0..=crate::guard::STARTED_WITHIN)
+                    .contains(&(now - crate::guard::deck_started(&me)))
+        }
+        "prompt" => {
+            // (nor the words the deck typed to have it go on after a usage limit: `stops::deck_typed`)
+            let said = p.s("prompt").unwrap_or("");
+            !crate::guard::from_amail(said) && !crate::stops::deck_typed(&me, said, now)
+        }
+        _ => false,
+    };
+    // (and the person's mail to it, or to all, since it last heard from the person (`guard::person_spoke`: the page's
+    // reply, a word to a session in no pane, `amail send` as the person): the person spoke to it too. Looked at, by
+    // two `lstat`s, only where mail is handed over, and taken as the person's word there, at a stop or after a tool
+    // as well)
+    let hands = matches!(ev, "start" | "post" | "stop") || (ev == "prompt" && kind != "cursor");
+    let mailed = if hands {
+        Some(crate::guard::person_mailed(&me))
+            .filter(|t| *t > e.f("person_at").filter(|t| t.is_finite()).unwrap_or(0.0))
+    } else {
+        None
+    };
+    if let Some(t) = mailed {
+        e.insert("person_at".into(), json!(t));
+    }
+    // (a turn the person began that has not ended yet: Cursor's prompt can be handed nothing, its first tool's end can)
+    let persons_turn = persons || e.f("person_at").unwrap_or(0.0) > e.f("turn_end").unwrap_or(0.0);
+    if persons {
+        e.insert("person_at".into(), json!(now));
+    }
     if !matches!(kind, "claude" | "codex" | "cursor") {
         anyhow::bail!("KeyError: {}", py::repr_str(kind));
     }
-    let pid = match sturnus_base::procs::agent_pid(kind) {
-        Some(p) if p != 0 => json!(p),
-        _ => e.get("pid").cloned().unwrap_or(Value::Null),
+    let pid = match agent {
+        Some(p) => json!(p),
+        None => e.get("pid").cloned().unwrap_or(Value::Null),
     };
     e.insert("pid".into(), pid.clone());
     if !e.contains_key("parent") {
@@ -628,14 +698,32 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
         }
         e.shift_remove("tmux");
         e.shift_remove("zellij");
-    } else if kind != "codex" && !pane.is_empty() {
-        // (a Codex hook runs in its daemon: its env is not the window's)
-        e.shift_remove("tmux");
-        e.shift_remove("zellij");
-        e.extend(pane);
+    } else {
+        if agent
+            .and_then(sturnus_base::procs::proc_args)
+            .is_some_and(|a| !a.is_empty())
+        {
+            // (its own process is seen, and it is no run with no window: for Codex, its shared service, whose
+            // threads are windows'. An entry that says a pane it was started from was written into by a run the
+            // session started, which until 0.49.0 went by the session's name: the deck took the session for that
+            // run from then on, and showed it as stopped)
+            e.shift_remove("from");
+        }
+        if kind != "codex" && !pane.is_empty() {
+            // (a Codex hook runs in its daemon: its env is not the window's)
+            e.shift_remove("tmux");
+            e.shift_remove("zellij");
+            e.extend(pane);
+        }
     }
     if p.t("transcript_path") {
         e.insert("transcript".into(), p["transcript_path"].clone());
+    }
+    // (a turn ended on an error, and Claude Code's word on its own going on after a usage limit: why is kept, nothing
+    // is handed over and no turn is started. A new turn or a turn's end takes the stop away: `stops::note`)
+    if crate::stops::note(&mut e, ev, p, now) {
+        put(&f, &Value::Object(e), None)?;
+        return Ok(None);
     }
     if p.s("hook_event_name") == Some("Notification")
         && !text_of(p, "message")?.to_lowercase().contains("permission")
@@ -695,6 +783,13 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     if ev == "post" {
         e.insert("tool_end".into(), json!(now)); // (a question or plan it put to the person is answered by now)
     }
+    // (a new turn of the person's: a tool call still open is over. One the person turned down at the terminal, a
+    // question or a plan above all, gets no end of its own (no PostToolUse, and no Stop after an interruption), and
+    // where the session stood at work all the while, nothing else here says that it is over: the page read the new
+    // turn as still waiting at the old question until its first tool call. The Python leaves it open: porting.md)
+    if ev == "prompt" && e.f("tool_at").unwrap_or(0.0) > e.f("tool_end").unwrap_or(0.0) {
+        e.insert("tool_end".into(), json!(now));
+    }
     if matches!(ev, "pre" | "post" | "prompt" | "stop") {
         e.shift_remove("waiting_for");
     }
@@ -725,6 +820,18 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     }
     let cwd = e.get("cwd").cloned();
     put(&f, &Value::Object(e), None)?;
+    if inherited
+        && agent.is_some_and(|a| {
+            sturnus_base::procs::headless(kind, Some(a)) || sturnus_base::procs::under_agent(a)
+        })
+    {
+        // (a run a session started, with that session's name in its environment: its entry is kept, by which the
+        // deck shows it under its starter, and that is all. What it types to `amail` speaks under the name in its
+        // environment (`whoami`), so it is told no other name here, joins no channel under one, and no channel's
+        // posts hold its stop. A window of its own that only inherited the name, opened in another pane, is a
+        // session: it is told its own name, as before)
+        return Ok(None);
+    }
     if matches!(ev, "pre" | "said" | "end" | "ask") {
         return Ok(None); // (never answer a permission request: that is the person's)
     }
@@ -745,7 +852,15 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
             Vec::new()
         }
     };
-    let mails = crate::take(&me, false, ev == "post", None)?;
+    let held = if persons
+        || mailed.is_some()
+        || (kind == "cursor" && persons_turn && matches!(ev, "post" | "stop"))
+    {
+        crate::Held::Hand
+    } else {
+        crate::Held::Leave
+    };
+    let mails = crate::take(&me, false, ev == "post", None, held)?;
     let intro = if ev == "start" {
         INTRO.replace("{me}", &me)
             + &crate::task_intro(&me, cwd.as_deref())

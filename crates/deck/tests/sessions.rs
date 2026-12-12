@@ -777,7 +777,7 @@ fn the_person_s_words_reach_a_session_in_no_pane_by_mail() {
         d["msg"],
         "放进了 codex-1 的信箱：它不在 Zellij 或 tmux 里，下一步就会看到"
     );
-    let got = sturnus_mail::take("codex-1", true, false, None).unwrap();
+    let got = sturnus_mail::take("codex-1", true, false, None, sturnus_mail::Held::Leave).unwrap();
     assert_eq!(
         got.iter()
             .map(|x| (&x["from"], &x["text"], &x["kind"]))
@@ -798,7 +798,7 @@ fn the_person_s_words_reach_a_session_in_no_pane_by_mail() {
         (false, "缺少收件人或内容".into())
     );
     assert_eq!(
-        sturnus_mail::take("codex-1", true, false, None)
+        sturnus_mail::take("codex-1", true, false, None, sturnus_mail::Held::Leave)
             .unwrap()
             .len(),
         2
@@ -1889,7 +1889,7 @@ fn what_sturnus_composed_is_written_down_when_typed_in_and_not_when_mailed() {
     assert!(act(&m.hub, "say", json!({"id": "codex:T-1", "text": draft})).0);
     part_say(brief);
     assert_eq!(
-        sturnus_mail::take("codex-1", true, false, None)
+        sturnus_mail::take("codex-1", true, false, None, sturnus_mail::Held::Leave)
             .unwrap()
             .len(),
         2
@@ -1924,4 +1924,383 @@ fn what_sturnus_composed_is_written_down_when_typed_in_and_not_when_mailed() {
             ("task".to_string(), k)
         ]
     );
+}
+
+/// New with the setup command: the card of a session whose terminal runs the person's setup command says so while that
+/// program's process is there with the terminal's mark (made again from the record when the deck started anew after
+/// it opened the terminal), and no longer once the process has become the agent, or once how the command ended is
+/// known (read, kept, and its file taken away).
+#[test]
+fn a_card_says_its_setup_runs_only_while_it_does_and_comes_back_after_the_deck_starts_anew() {
+    let w = world();
+    let (hub, table) = hub_over(&w, vec![]);
+    let kid = hub
+        .book
+        .add("Fix the list", &w.p("ws/demo"), "claude", None, "", None)
+        .unwrap();
+    let mark = "0a1b2c3d4e5f";
+    sturnus_deck::kept::setup::keep(&hub.book, &kid, "npm ci", mark).unwrap();
+    let mut p = proc(
+        700,
+        "sturnus",
+        &[
+            "/opt/made-up/sturnus",
+            "worktree-setup",
+            "zh",
+            "/x",
+            "npm ci",
+            "claude",
+        ],
+    );
+    for (k, v) in [
+        ("STURNUS_NEW", mark),
+        ("ZELLIJ_SESSION_NAME", "work"),
+        ("ZELLIJ_PANE_ID", "3"),
+    ] {
+        p.env.insert(k.into(), v.into());
+    }
+    table.0.lock().unwrap().push(p);
+    let card = || {
+        hub.collect().unwrap();
+        let c = row(&hub, &format!("new:{mark}"));
+        (py_s(&c["state"]), py_s(&c["kept"]), py_s(&c["summary"]))
+    };
+    let running = "在跑这个仓库的准备命令，跑完 agent 才开始：npm ci".to_string();
+    // (no card was put up by this deck: it comes back from the record, as at work)
+    assert_eq!(card(), ("working".into(), kid.clone(), running.clone()));
+    // (the process has become the agent: starting, not setting up)
+    table.0.lock().unwrap()[0].args = vec!["claude".into()];
+    assert_ne!(card().2, running);
+    // (how it ended is known, read and kept, its file taken away: the deck knows it ended, whatever runs there)
+    table.0.lock().unwrap()[0].args = vec!["/opt/made-up/sturnus".into(), "worktree-setup".into()];
+    assert_eq!(card().2, running);
+    let file = sturnus_deck::kept::setup::code_file(mark).unwrap();
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, "0\n").unwrap();
+    assert_eq!(
+        sturnus_deck::kept::setup::said(&hub.book, &kid).unwrap(),
+        None
+    );
+    assert!(!file.exists());
+    assert_ne!(card().2, running);
+}
+
+// ---------- put right after 0.49.0: a session at work shown as stopped, then gone on with as another agent ----------
+
+/// An agent's process in a Zellij pane of the group "work", reporting to the test's mailbox.
+fn in_pane(w: &World, mut p: P, pane: &str) -> P {
+    for (k, v) in [
+        ("ZELLIJ_SESSION_NAME", "work"),
+        ("ZELLIJ_PANE_ID", pane),
+        ("AMAIL_HOME", &w.p("mail")),
+    ] {
+        p.env.insert(k.into(), v.into());
+    }
+    p
+}
+
+/// The board's entry of a Claude Code session "lead" whose process is this test's (one that is alive), in pane 1, and
+/// its line in Claude Code's own list.
+fn lead_entry(w: &World, more: Value) {
+    let now = sturnus_base::now();
+    let mut e = obj(
+        json!({"name": "lead", "kind": "claude", "session": "C-9", "state": "idle", "since": now - 30.0, "at": now - 5.0,
+               "cwd": w.p("ws/demo"), "home": w.p("ws/demo"), "pid": std::process::id(), "parent": null,
+               "zellij": {"session": "work", "pane": "1"}}),
+    );
+    e.extend(obj(more));
+    put(w.dir.join("mail/board/lead.json"), &Value::Object(e));
+    // (and in Claude Code's own list, as a session that runs is)
+    let me = std::process::id();
+    put(
+        w.dir.join(format!("claude/{me}.json")),
+        &json!({"pid": me, "sessionId": "C-9", "name": "lead", "cwd": w.p("ws/demo"), "status": "idle", "kind": "interactive",
+                "entrypoint": "cli", "updatedAt": (now - 5.0) * 1000.0, "statusUpdatedAt": (now - 30.0) * 1000.0}),
+    );
+}
+
+#[test]
+fn a_session_whose_entry_names_a_pane_it_was_started_from_is_the_person_s_while_its_process_has_a_window()
+ {
+    // Until 0.49.0 a run with no window that a session started (`claude -p` from its shell) went by the session's
+    // mailbox name, and its hooks wrote the pane it was started from into the session's own entry, for good. A row
+    // with that word is a run another session started, no session of the person's: the session was shown as stopped
+    // while it worked. An entry whose own process is alive and has a window is no such run, whatever it says.
+    let w = world();
+    let me = i64::from(std::process::id());
+    lead_entry(
+        &w,
+        json!({"from": {"zellij": {"session": "work", "pane": "1"}}}),
+    );
+    let own = proc(
+        me,
+        "claude",
+        &["claude", "--resume", "C-9", "--name", "lead"],
+    );
+    let (hub, table) = hub_over(&w, vec![in_pane(&w, own, "1")]);
+    hub.collect().unwrap();
+    let r = row(&hub, "claude:C-9");
+    assert!(r["from"].is_null(), "{r:?}");
+    assert!(sturnus_store::bindable(&Value::Object(r.clone())), "{r:?}");
+    assert_eq!(pane_of(&r), Some(("work".into(), "1".into())));
+    assert!(shown_ids(&hub).contains(&"claude:C-9".to_string()));
+    // (a run with no window keeps the pane it was started from: its own process says what it is)
+    table.0.lock().unwrap()[0].args = ["claude", "-p", "look at the build"]
+        .map(String::from)
+        .to_vec();
+    hub.collect().unwrap();
+    let r = row(&hub, "claude:C-9");
+    assert!(r["from"].is_object(), "{r:?}");
+    assert!(!sturnus_store::bindable(&Value::Object(r)));
+    // (and a window whose process began long after the entry's last event is another's, given the run's number
+    // since: the entry is the run's still)
+    {
+        let mut ps = table.0.lock().unwrap();
+        ps[0].args = ["claude", "--resume", "C-1"].map(String::from).to_vec();
+        ps[0].start = sturnus_base::now() + 3600.0;
+    }
+    hub.collect().unwrap();
+    assert!(row(&hub, "claude:C-9")["from"].is_object());
+}
+
+#[test]
+fn a_codex_thread_whose_entry_names_a_pane_is_a_thread_still_where_the_shared_service_holds_it() {
+    // The same through Codex's shared service: a run with no window that a command of a thread started went by the
+    // name of the window that had started the service, and left its word in that Codex session's entry. The entry's
+    // process is the service, where a thread's hooks run; a run of Codex's own has a process of its own.
+    let w = world();
+    let me = i64::from(std::process::id());
+    let now = sturnus_base::now();
+    put(
+        w.dir.join("mail/board/cx.json"),
+        &json!({"name": "cx", "kind": "codex", "session": "T-7", "state": "idle", "since": now - 30.0, "at": now - 5.0,
+                "cwd": w.p("ws/demo"), "home": w.p("ws/demo"), "pid": me, "parent": null,
+                "zellij": {"session": "work", "pane": "2"},
+                "from": {"zellij": {"session": "work", "pane": "2"}}}),
+    );
+    let service = proc(me, "codex", &["codex", "app-server", "--listen", "unix://"]);
+    let (hub, table) = hub_over(&w, vec![service]);
+    hub.collect().unwrap();
+    let r = row(&hub, "codex:T-7");
+    // (whether it is a session of the person's is then said by the rest, as for any thread: this world keeps no
+    // conversation file for it)
+    assert!(r["from"].is_null(), "{r:?}");
+    // (a run of Codex's own keeps the pane it was started from)
+    table.0.lock().unwrap()[0].args = ["codex", "exec", "review the branch"]
+        .map(String::from)
+        .to_vec();
+    hub.collect().unwrap();
+    let r = row(&hub, "codex:T-7");
+    assert!(r["from"].is_object(), "{r:?}");
+}
+
+#[test]
+fn what_a_session_s_own_shell_runs_is_no_window_of_another_agent() {
+    // Cursor's CLI is known by its command line, and any process with that line in a pane was a window of Cursor's:
+    // `cursor-agent --version` from a Claude Code session's shell too, for the second or two it ran. It carries what
+    // its starter's terminal was given (the pane, the deck's marks), and was taken for the session it was started
+    // by, which became a Cursor session from then on. What runs under another agent is no window of the person's.
+    let w = world();
+    let me = i64::from(std::process::id());
+    lead_entry(&w, json!({}));
+    let own = proc(
+        me,
+        "claude",
+        &["claude", "--resume", "C-9", "--name", "lead"],
+    );
+    let mut run = proc(
+        801,
+        "MainThread",
+        &["/made-up/.local/bin/agent", "--version"],
+    );
+    run.ppid = me;
+    // (one the person opened in a pane of its own)
+    let apart = proc(802, "MainThread", &["/made-up/.local/bin/agent"]);
+    let (hub, _) = hub_over(
+        &w,
+        vec![
+            in_pane(&w, own, "1"),
+            in_pane(&w, run, "1"),
+            in_pane(&w, apart, "2"),
+        ],
+    );
+    hub.collect().unwrap();
+    let ids: Vec<String> = hub.everyone().iter().map(|s| py_s(&s["id"])).collect();
+    assert!(!ids.contains(&"cursor-window:801".to_string()), "{ids:?}");
+    assert!(ids.contains(&"cursor-window:802".to_string()), "{ids:?}");
+    assert!(ids.contains(&"claude:C-9".to_string()), "{ids:?}");
+}
+
+// ---------- put right after 0.49.0: a session called what a live one is called was that session to the deck ----------
+
+/// A child that sleeps, ended when the test is over (by its own handle: no other process is touched).
+struct Sleeper(std::process::Child);
+
+impl Drop for Sleeper {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Claude Code calls a session nobody named `<folder>-xx`, and a person's projects are folders named alike: a
+/// session started in one was called what a session at work in another was called. The board had one entry for the
+/// name, the deck one row: the new session's first event went into the older one's entry, and the row was given
+/// the older one's process and place. Each is a row of its own now, with its own process, place and folder. (What
+/// the record makes of the two: `spaces.rs`, `test_kept.rs`.)
+#[test]
+fn a_session_called_what_a_live_one_is_called_is_a_row_of_its_own() {
+    let w = world();
+    std::fs::create_dir_all(w.dir.join("ws/notes")).unwrap();
+    let now = sturnus_base::now();
+    // (the new session's process is this test's, the older one's a child of it that sleeps: both alive)
+    let new = i64::from(std::process::id());
+    let child = Sleeper(
+        std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .spawn()
+            .unwrap(),
+    );
+    let old = i64::from(child.0.id());
+    let listed = |pid: i64, conv: &str, folder: &str, status: &str, began: f64| {
+        put(
+            w.dir.join(format!("claude/{pid}.json")),
+            &json!({"pid": pid, "sessionId": conv, "name": "project-3c", "cwd": w.p(folder), "status": status,
+                    "kind": "interactive", "entrypoint": "cli", "startedAt": began * 1000.0, "updatedAt": (now - 5.0) * 1000.0,
+                    "statusUpdatedAt": (now - 30.0) * 1000.0}),
+        );
+    };
+    listed(old, "C-old", "ws/demo", "idle", now + 1.0);
+    listed(new, "C-new", "ws/notes", "busy", now + 2.0);
+    let table = || {
+        vec![
+            in_pane(&w, proc(old, "claude", &["claude"]), "1"),
+            in_pane(&w, proc(new, "claude", &["claude"]), "3"),
+        ]
+    };
+    let shown = |hub: &Hub, conv: &str| {
+        let s = row(hub, &format!("claude:{conv}"));
+        (
+            py_s(&s["name"]),
+            s["pid"].as_i64().unwrap_or(0),
+            pane_of(&s).map(|p| p.1).unwrap_or_default(),
+            py_s(&s["home"]),
+            py_s(&s["cc_status"]),
+        )
+    };
+    let own = |name: &str| name.starts_with("project-3c-") && name.len() == "project-3c-".len() + 4;
+
+    // Before either has said a word to the mailbox: the one that began first keeps the name.
+    let (hub, _) = hub_over(&w, table());
+    hub.collect().unwrap();
+    let (theirs, mine) = (shown(&hub, "C-old"), shown(&hub, "C-new"));
+    assert_eq!(
+        theirs,
+        (
+            "project-3c".into(),
+            old,
+            "1".into(),
+            w.p("ws/demo"),
+            "idle".into()
+        )
+    );
+    assert!(own(&mine.0), "{mine:?}");
+    assert_eq!(
+        (mine.1, mine.2.as_str(), mine.3.as_str(), mine.4.as_str()),
+        (new, "3", w.p("ws/notes").as_str(), "busy")
+    );
+
+    // What 0.49.0 left under the name: the new session's first event, in the older one's entry. The entry is of the
+    // new session (its process): that one keeps the name, and the older one is shown by what Claude Code says of it.
+    put(
+        w.dir.join("mail/board/project-3c.json"),
+        &json!({"name": "project-3c", "kind": "claude", "session": "C-new", "state": "working", "since": now - 30.0,
+                "at": now - 5.0, "cwd": w.p("ws/notes"), "home": w.p("ws/notes"), "pid": new, "parent": null,
+                "zellij": {"session": "work", "pane": "3"}}),
+    );
+    let (hub, _) = hub_over(&w, table());
+    hub.collect().unwrap();
+    let (theirs, mine) = (shown(&hub, "C-old"), shown(&hub, "C-new"));
+    assert_eq!(
+        mine,
+        (
+            "project-3c".into(),
+            new,
+            "3".into(),
+            w.p("ws/notes"),
+            "busy".into()
+        )
+    );
+    assert!(own(&theirs.0), "{theirs:?}");
+    assert_eq!(
+        (
+            theirs.1,
+            theirs.2.as_str(),
+            theirs.3.as_str(),
+            theirs.4.as_str()
+        ),
+        (old, "1", w.p("ws/demo").as_str(), "idle")
+    );
+    assert_eq!(shown_ids(&hub), ["claude:C-new", "claude:C-old"]);
+
+    // Claude Code has given the new session a name of its own since (as it does a few seconds on), and the entry
+    // under the old name is still there: the older session is not shown with the new one's conversation and pane.
+    listed(new, "C-new", "ws/notes", "busy", now + 2.0);
+    put(
+        w.dir.join(format!("claude/{new}.json")),
+        &json!({"pid": new, "sessionId": "C-new", "name": "notes-map", "cwd": w.p("ws/notes"), "status": "busy",
+                "kind": "interactive", "entrypoint": "cli", "startedAt": (now + 2.0) * 1000.0, "updatedAt": (now - 5.0) * 1000.0,
+                "statusUpdatedAt": (now - 30.0) * 1000.0}),
+    );
+    let (hub, _) = hub_over(&w, table());
+    hub.collect().unwrap();
+    assert_eq!(
+        shown(&hub, "C-old"),
+        (
+            "project-3c".into(),
+            old,
+            "1".into(),
+            w.p("ws/demo"),
+            "idle".into()
+        )
+    );
+    assert_eq!(
+        shown(&hub, "C-new"),
+        (
+            "notes-map".into(),
+            new,
+            "3".into(),
+            w.p("ws/notes"),
+            "busy".into()
+        )
+    );
+
+    // The older session stands at a question of its own (Claude Code's list says so), and the entry left under its
+    // name tells of a question of the new session's: that is not shown as the older one's, and not what an answer
+    // from the phone is held against.
+    put(
+        w.dir.join(format!("claude/{old}.json")),
+        &json!({"pid": old, "sessionId": "C-old", "name": "project-3c", "cwd": w.p("ws/demo"), "status": "waiting",
+                "kind": "interactive", "entrypoint": "cli", "startedAt": (now + 1.0) * 1000.0, "updatedAt": (now - 5.0) * 1000.0,
+                "statusUpdatedAt": (now - 30.0) * 1000.0}),
+    );
+    put(
+        w.dir.join("mail/board/project-3c.json"),
+        &json!({"name": "project-3c", "kind": "claude", "session": "C-new", "state": "waiting", "since": now - 30.0,
+                "at": now + 60.0, "cwd": w.p("ws/notes"), "home": w.p("ws/notes"), "pid": new, "parent": null,
+                "zellij": {"session": "work", "pane": "3"}, "waiting_for": "permission",
+                "asking": {"tool": "Bash", "what": "the other session's question"}}),
+    );
+    let (hub, _) = hub_over(&w, table());
+    hub.collect().unwrap();
+    let theirs = row(&hub, "claude:C-old");
+    let said = |k: &str| theirs.get(k).filter(|v| !v.is_null()).cloned();
+    assert_eq!(
+        (py_s(&theirs["state"]), said("asking"), said("waiting_for")),
+        ("waiting".to_string(), None, None),
+        "{theirs:?}"
+    );
+    let (line, entry) = sturnus_deck::phone::phone_now(&theirs).unwrap();
+    assert_eq!(line.unwrap()["sessionId"], "C-old");
+    assert!(entry.is_empty(), "{entry:?}");
 }

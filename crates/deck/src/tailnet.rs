@@ -38,6 +38,20 @@ fn named(cfg: &Value, name: &str) -> (Option<String>, String) {
     (https, format!("http://{short}:{}", port("port", "None")))
 }
 
+/// The address a phone reaches this deck at: its tailnet address by this machine's name (https when it has one), as
+/// the phone is paired with; '' for a machine that is on no tailnet. CFG: the settings. (Also where a push to the
+/// phone leads, `sturnus_push`.)
+pub fn phone_url(cfg: &Value, tailnet: &dyn Tailnet) -> String {
+    // (the setting first: with the tailnet off it is not asked. Fixed in 0.45.1, the Python asked and then threw the
+    // answer away)
+    let name = wanted(cfg).then(|| tailnet.this().0).flatten();
+    let Some(name) = name.filter(|n| !n.is_empty()) else {
+        return String::new();
+    };
+    let (https, plain) = named(cfg, &name);
+    https.unwrap_or(plain)
+}
+
 /// What the phone opens to pair: this deck's tailnet address (https when it has one) and the link a camera opens
 /// the app with; two empty texts for a machine that is on no tailnet. (`pair_link`.) CFG: the settings.
 pub fn pair_link(cfg: &Value, tailnet: &dyn Tailnet, code: &str) -> (String, String) {

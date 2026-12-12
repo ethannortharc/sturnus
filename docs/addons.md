@@ -6,19 +6,19 @@ An add-on is a small program of yours that Sturnus runs for you. Sturnus knows n
 |---|---|
 | **Events** | Tells the add-on when a session starts, a turn ends or a session ends |
 | **Tasks** | Runs the add-on every so many seconds, and shows that on the By the clock page |
-| **Settings** | Shows the fields the add-on asks for under Settings → Add-ons, and hands it what you fill in |
+| **Settings** | Shows the fields the add-on asks for under Settings → Program & plugins, and hands it what you fill in |
 | **State** | Shows there what the add-on says about itself: a status line, a few rows, links |
 
 An add-on runs as a process of its own. It is never loaded into the Sturnus service, and it puts no script or markup into the page: Sturnus draws everything from what the add-on declares and answers, as plain text.
 
-Not to be mixed up with the **built-in plugins** listed above the add-ons under Settings → Add-ons: those are parts of Sturnus itself, such as [Apps](apps.md), that come with it and can be switched off there. An add-on is yours, runs as a process of its own, and gets only the four things above; a built-in plugin is compiled into Sturnus and brings pages, commands and work of its own.
+Not to be mixed up with the **built-in plugins** listed above the add-ons under Settings → Program & plugins: those are parts of Sturnus itself, such as [Apps](apps.md), that come with it and can be switched off there. An add-on is yours, runs as a process of its own, and gets only the four things above; a built-in plugin is compiled into Sturnus and brings pages, commands and work of its own.
 
 ## Putting one in
 
 ```sh
 sturnus addon add DIR        # put the add-on in folder DIR in (again: replace it; whether it is on stays)
 sturnus addon                # the add-ons here, on or off
-sturnus addon on ID          # switch it on (also under Settings → Add-ons)
+sturnus addon on ID          # switch it on (also under Settings → Program & plugins)
 sturnus addon off ID
 sturnus addon remove ID
 ```

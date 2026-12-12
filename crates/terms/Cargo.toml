@@ -16,6 +16,7 @@ base64.workspace = true
 libc.workspace = true
 getrandom.workspace = true
 portable-pty.workspace = true
+unicode-normalization.workspace = true
 sturnus-base.workspace = true
 
 [dev-dependencies]

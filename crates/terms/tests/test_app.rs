@@ -360,6 +360,83 @@ fn test_a_new_tmux_server_has_a_terminal_s_environment() {
     ); // (tmux gives its panes their TERM itself)
 }
 
+/// A start folder, a window's name and a pane's title go to tmux with every '#' doubled: tmux reads each as a format,
+/// where `#{l:..}` and `#H` become something else and `##` is one '#' (fixed after 0.49.0: a folder named
+/// `x/#{l:..}/#{l:y}` opened the pane in x's parent, `x#H` in the home folder). What is no format (the environment, the
+/// agent's words after `--`, a target) is given as it is. On a real tmux: `tests/sessions.rs`.
+#[test]
+fn test_a_folder_a_name_and_a_title_reach_tmux_to_the_letter() {
+    let tmp = lock();
+    let d = fresh(&tmp, "tmux-hash");
+    let procs = Fake::new(vec![]);
+    let runs = Runs::new(
+        vec![
+            Rule::new(&["tmux", "-S", "*", "list-panes"], 0, "%5\tg\n", ""),
+            Rule::new(&["tmux"], 0, "%5\n", ""),
+            Rule::new(&["defaults"], 0, LOCALE, ""),
+        ],
+        Some(procs.clone()),
+    );
+    let t = common::terms(&d, procs, &runs);
+    let folder = "/w/alpha/#{l:..}/#{l:beta}/x#H;";
+    let (ok, _made, loc) = {
+        let mut env = EnvGuard::new();
+        env.set("TMUX_TMPDIR", d.join("tm").to_str().unwrap());
+        t.tmux()
+            .new(
+                "g",
+                "Review #12 on #H",
+                folder,
+                &sv(&["AMAIL_NAME=x#H"]),
+                &sv(&["claude", "look at #{l:..}"]),
+            )
+            .unwrap()
+    };
+    assert!(ok);
+    let first = runs
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.argv[0] == "tmux" && c.argv.iter().any(|w| w == "new-session"))
+        .cloned()
+        .unwrap();
+    let a = &first.argv;
+    let after = |flag: &str| a[a.iter().position(|x| x == flag).unwrap() + 1].clone();
+    assert_eq!(after("-c"), r"/w/alpha/##{l:..}/##{l:beta}/x##H\;");
+    assert_eq!(after("-n"), "Review ##12 on ##H");
+    assert_eq!(after("-s"), "g");
+    let e = a.iter().position(|x| x == "-e").unwrap();
+    let dd = a.iter().position(|x| x == "--").unwrap();
+    assert_eq!(
+        a[e..],
+        sv(&[
+            "-e",
+            "COLORTERM=truecolor",
+            "-e",
+            "AMAIL_NAME=x#H",
+            "--",
+            "claude",
+            "look at #{l:..}"
+        ])
+    );
+    assert!(dd > e);
+    // a pane's title (a session's summary is in it)
+    assert!(
+        t.tmux()
+            .title(&loc.unwrap(), "○ rev-1 · fix #3 in #{pane_id}")
+    );
+    let calls = runs.calls.lock().unwrap();
+    let title = calls
+        .iter()
+        .find(|c| c.argv.iter().any(|w| w == "select-pane"))
+        .unwrap();
+    assert_eq!(
+        title.argv[title.argv.iter().position(|x| x == "-T").unwrap() + 1],
+        "○ rev-1 · fix ##3 in ##{pane_id}"
+    );
+}
+
 // ---------- LeftRunning ----------
 //
 // A Claude Code session whose turn is over and that left a command or a Monitor running in the background is idle,

@@ -1,0 +1,24 @@
+{
+  "format": "sturnus.platform/1",
+  "id": "reddit",
+  "name": "Reddit",
+  "name_zh": "Reddit",
+  "lang": "en",
+  "compose": "https://www.reddit.com/submit",
+  "takes": {
+    "title": {"most": 300, "needed": true},
+    "text": {"most": 40000, "format": "markdown", "about": "Markdown. Each subreddit has its own rules on self-promotion: read them first.", "about_zh": "Markdown。每个子版块对自我推广有自己的规矩，先读一遍。"},
+    "summary": null,
+    "link": {"needed": false},
+    "where": {"needed": true, "most": 21, "what": "subreddit (without r/)", "what_zh": "子版块（不带 r/）", "pattern": "^[A-Za-z0-9_]{2,21}$"},
+    "tags": null,
+    "images": {"least": 0, "most": 20},
+    "video": false,
+    "either": [["link", "text", "images"]]
+  },
+  "voice": "Write as a member of the subreddit, not as a company. Say plainly that you made it ('I built …'), what problem it solves for people like the readers, and what you would like to hear back. A title that states what it is beats a clever one. No marketing words, no emoji, no hashtags. Many subreddits allow self-promotion only on certain days or in a set thread, or not at all: the person checks the subreddit's rules before posting. Markdown is fine in the text: short paragraphs, a list of what it does, a link.",
+  "fill": "Open https://www.reddit.com/submit in the person's browser. If it asks to log in, the person is signed out: stop and say so. Choose the community given as 'Where' (type its name into the community picker and pick the exact one; if it is not offered, stop and say so). Pick the kind of post: 'Text' when there is text, 'Link' when there is only a link, 'Images' when there are only pictures. Put the title in the title field. Put the text in the body (it is Markdown: switch the editor to Markdown mode if it offers one), the link in the link field, and add the pictures in the order given. If the community asks for a flair and one plainly fits (such as 'Show-off', 'Project', 'Tool'), pick it; if none plainly fits, leave it and say so. Do not press 'Post'.",
+  "secrets": [],
+  "track": {"kind": "none"},
+  "post_url": "^https://(?:(?:www\\.|old\\.|new\\.)?reddit\\.com/(?:r/[A-Za-z0-9_]{2,21}/)?comments/|redd\\.it/)([a-z0-9]{1,12})(?:[/?#]|$)"
+}

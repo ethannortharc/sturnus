@@ -291,6 +291,56 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
     assert_eq!(String::from_utf8_lossy(&title.stdout).trim(), "○ one");
     assert_eq!(sturnus_terms::attach_words(&loc), "tmux attach -t agents");
 
+    // a folder, a window's name and a title that tmux would read as formats: taken to the letter (fixed after 0.49.0:
+    // `#{l:..}` opened the pane in the folder above, `#H` in the home folder, and showed the machine's name)
+    let odd = d.join("x#H").join("#{l:..}");
+    std::fs::create_dir_all(&odd).unwrap();
+    let odd = odd.display().to_string();
+    let (ok, made, hashed) = TmuxWindow
+        .start(
+            &t,
+            "agents",
+            "w#H #{l:..}",
+            &odd,
+            &sv(&["STURNUS_NEW=mk5"]),
+            &agent(),
+            "mk5",
+        )
+        .unwrap();
+    assert!(ok, "{made}");
+    let hashed = hashed.unwrap();
+    let shown = |what: &str| {
+        let r = std::process::Command::new("tmux")
+            .args([
+                "-u",
+                "-S",
+                &sock,
+                "display-message",
+                "-p",
+                "-t",
+                &hashed.pane,
+                what,
+            ])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&r.stdout).trim().to_string()
+    };
+    assert_eq!(shown("#{window_name}"), "w#H #{l:..}");
+    let in_it = until(
+        || {
+            t.a.pids()
+                .into_iter()
+                .find(|&p| t.env_of(p, "STURNUS_NEW").as_deref() == Some("mk5"))
+        },
+        "the window's process was not found",
+    );
+    assert_eq!(
+        t.cwd_of(in_it).map(|c| sturnus_base::py::realpath(&c)),
+        Some(sturnus_base::py::realpath(&odd))
+    );
+    assert!(t.tmux().title(&hashed, "○ two · fix #3 on #H"));
+    assert_eq!(shown("#{pane_title}"), "○ two · fix #3 on #H");
+
     // a second window in the group that is there, and a session of its own
     let (ok, made, two) = TmuxWindow
         .start(&t, "agents", "two", &cwd, &[], &agent(), "mk2")

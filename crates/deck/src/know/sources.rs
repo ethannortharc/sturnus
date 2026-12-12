@@ -90,8 +90,9 @@ pub fn by_session(name: &str) -> String {
 /// session (`sturnus_mail::mail_text`, `news_text`; through a Codex thread's queue, `codex queue --message`, they land
 /// in the thread as the person's message), what it tells a session at its start, and the line the deck types in to
 /// wake one (`[amail] 有新消息`). The reports of days read words that begin so as no word of the person's either
-/// (`sturnus_reviews::review::HARNESS`).
-pub const AMAIL_MARK: &str = "[amail]";
+/// (`sturnus_reviews::review::HARNESS`), and a session's hook does not take them for the person speaking. amail's own
+/// (`sturnus_mail::guard::MARK`): one constant for all who write or read it.
+pub const AMAIL_MARK: &str = sturnus_mail::guard::MARK;
 
 /// A sender's line of what amail hands a session: `- from NAME at 12:00…` (a mail), `- NAME (kind) at 12:00…` (a
 /// post on a channel).

@@ -152,12 +152,30 @@ pub fn install() -> anyhow::Result<String> {
     Ok(done.join("\n"))
 }
 
+/// Claude Code's hooks and status line into its settings F (read as S), for the Claude Code here
+/// (`stops::claude_version_here`).
 pub fn install_claude(f: &Path, s: &mut Obj) -> anyhow::Result<()> {
+    install_claude_for(f, s, crate::stops::claude_version_here().as_deref())
+}
+
+/// `install_claude` for a Claude Code of VERSION (None: not known), asking nothing of the machine for it.
+pub fn install_claude_for(f: &Path, s: &mut Obj, version: Option<&str>) -> anyhow::Result<()> {
     backup(f)?;
     let hooks = setdefault(s, "hooks", json!({}));
     let Some(hooks) = hooks.as_object_mut() else {
         anyhow::bail!("hooks is not a dict")
     };
+    // (a turn ended on an API error runs StopFailure in the place of Stop: given only to a Claude Code known to have
+    // it, `stops::knows_stop_failure`. It takes no matcher of `*`; with none it runs for every error.
+    // Notification has no matcher either: Claude Code's notices of its own going on after a usage limit reach it)
+    let failure = crate::stops::knows_stop_failure(version).then_some(("StopFailure", None));
+    // (and taken out, where it stands, for a Claude Code known to be older than the first that has it: such a one
+    // ignores the whole settings file. A version not known leaves what is there)
+    if version
+        .is_some_and(|v| crate::stops::at_least(v, crate::stops::STOP_FAILURE_FROM) == Some(false))
+    {
+        stop_failure_of_ours_out(hooks);
+    }
     for (ev, matcher) in [
         ("SessionStart", None),
         ("UserPromptSubmit", None),
@@ -167,7 +185,10 @@ pub fn install_claude(f: &Path, s: &mut Obj) -> anyhow::Result<()> {
         ("Notification", None),
         ("Stop", None),
         ("SessionEnd", None),
-    ] {
+    ]
+    .into_iter()
+    .chain(failure)
+    {
         let Some(groups) = setdefault(hooks, ev, json!([])).as_array_mut() else {
             anyhow::bail!("{ev} is not a list")
         };
@@ -211,6 +232,52 @@ pub fn install_claude(f: &Path, s: &mut Obj) -> anyhow::Result<()> {
     }
     put(f, &Value::Object(s.clone()), Some(2))?;
     Ok(())
+}
+
+/// Claude Code's `StopFailure` hook of amail's taken out of its settings F again, where the Claude Code here is of
+/// VERSION and that is older than the first that has the event (`stops::STOP_FAILURE_FROM`): such a one ignores the
+/// whole settings file for an event name it does not know, every hook and the status line with it. Whether it was
+/// there and was taken out (the file backed up first, as an install does). A later install for a newer one puts it
+/// back. A file that is not there, or cannot be read, is left as it is.
+pub fn stop_failure_out(f: &Path, version: &str) -> anyhow::Result<bool> {
+    if crate::stops::at_least(version, crate::stops::STOP_FAILURE_FROM) != Some(false) {
+        return Ok(false);
+    }
+    let Some(Value::Object(mut s)) = get(f) else {
+        return Ok(false);
+    };
+    let Some(hooks) = s.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return Ok(false);
+    };
+    if !stop_failure_of_ours_out(hooks) {
+        return Ok(false);
+    }
+    backup(f)?;
+    put(f, &Value::Object(s), Some(2))?;
+    Ok(true)
+}
+
+/// amail's groups taken out of the hooks' `StopFailure` (the event gone with them where nothing else is left in it):
+/// whether there were any.
+fn stop_failure_of_ours_out(hooks: &mut Obj) -> bool {
+    let Some(groups) = hooks.get_mut("StopFailure").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let ours = |g: &Value| {
+        g.get("hooks").and_then(Value::as_array).is_some_and(|hs| {
+            hs.iter()
+                .any(|h| command_of(h).contains("hook claude") && command_of(h).contains("amail"))
+        })
+    };
+    let before = groups.len();
+    groups.retain(|g| !ours(g));
+    if groups.len() == before {
+        return false;
+    }
+    if groups.is_empty() {
+        hooks.shift_remove("StopFailure");
+    }
+    true
 }
 
 /// How Claude Code's status line stands, by its settings: 'on' (run through amail's, or amail's alone), 'off' (the

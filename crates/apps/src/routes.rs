@@ -1928,6 +1928,28 @@ fn mail(to: &str, text: &str, question: bool) {
     }
 }
 
+/// The `do` words the apps' action takes (`Apps::act`), as it dispatches them: what is counted of the person's actions
+/// by name (the usage plugin); a test holds the two together.
+pub const DOS: &[&str] = &[
+    "add",
+    "set",
+    "drop",
+    "start",
+    "stop",
+    "restart",
+    "deploy",
+    "test",
+    "cancel",
+    "seen",
+    "away_open",
+    "only_read",
+    "tool_open",
+    "kind_taken",
+    "key_new",
+    "call",
+    "agent",
+];
+
 /// The plugin as the deck's built-in plugins are described (`sturnus_deck::builtins`): its id, its name, what of the
 /// web's tables is its own, the files of its page, and what sessions are told of it.
 pub fn builtin() -> sturnus_deck::builtins::Builtin {
@@ -1946,6 +1968,8 @@ pub fn builtin() -> sturnus_deck::builtins::Builtin {
         ),
         routes: &[("GET", "/api/apps")],
         actions: &["apps"],
+        views: &["app"],
+        dos: DOS,
         files: &[
             ("apps.css", include_str!("../web/apps.css")),
             ("apps.js", include_str!("../web/apps.js")),

@@ -1,0 +1,24 @@
+[package]
+name = "sturnus-overlap"
+description = "Sessions that change the same files of one repository, each in its own checkout, told early and once, with one line on the project's page. A built-in plugin of Sturnus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+rusqlite.workspace = true
+tempfile.workspace = true
+sturnus-base.workspace = true
+sturnus-deck.workspace = true
+sturnus-kernel.workspace = true
+sturnus-mail.workspace = true
+sturnus-matters.workspace = true
+sturnus-store.workspace = true
+sturnus-teams.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true

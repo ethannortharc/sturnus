@@ -1051,8 +1051,10 @@ fn amail_app_guide_needs_no_deck_and_no_mail_home() {
     assert!(said.lines().count() <= 115, "{}", said.lines().count());
 }
 
+/// The help names the commands, the guide among them (`amail help app` gives the plugin's help, brief 50); a session
+/// is told at its start only when to reach for an app, in a clause.
 #[test]
-fn the_help_names_the_commands_and_a_session_is_told_of_the_guide() {
+fn the_help_names_the_commands_and_a_session_is_told_when_to_reach_for_an_app() {
     let (usage, _) = cli("claude-h", &["help"]);
     assert!(
         usage.contains("amail app check NAME [--json] | guide | kit [--update]"),
@@ -1065,8 +1067,10 @@ fn the_help_names_the_commands_and_a_session_is_told_of_the_guide() {
     ] {
         assert!(apps::cli::HELP.contains(c), "{c}");
     }
-    assert!(apps::cli::BLURB.ends_with(
-        " An app may offer tools to agents: `amail app tools NAME` lists them, `amail app call NAME TOOL` uses one, \
-         and `amail app guide` says how to give an app tools."
-    ));
+    assert!(apps::cli::HELP.contains("how to give an app tools agents can use"));
+    assert_eq!(
+        apps::cli::BLURB,
+        "a program this machine should keep running \u{2014} a monitor, a console, a web tool \u{2014} is sturnus's to \
+         run, not a background shell's"
+    );
 }

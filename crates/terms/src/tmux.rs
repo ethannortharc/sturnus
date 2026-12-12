@@ -41,6 +41,15 @@ fn word(s: &str) -> String {
     }
 }
 
+/// A start folder, a window's name or a pane's title as tmux will take it to the letter: tmux reads each of those as a
+/// format (tmux 3.6a, measured), where `#{l:..}` and `#H` are made into something else (a folder named
+/// `x/#{l:..}/#{l:y}` opened the pane in x's parent, one named `x#H` in the home folder) and `##` is one '#'. So every '#'
+/// is given doubled. (`#(…)` ran nothing in any of them. A session's name is given as it is: only names of letters,
+/// digits, `_`, `.` and `-` reach `new`. A target, `-t`, is no format: it too is given as it is.)
+fn literal(s: &str) -> String {
+    s.replace('#', "##")
+}
+
 /// Where tmux keeps its default server's socket: `$TMUX_TMPDIR/tmux-<uid>/default`.
 fn default_sock() -> String {
     let dir = env_set("TMUX_TMPDIR").unwrap_or_else(|| "/tmp".into());
@@ -225,8 +234,14 @@ impl Tmux<'_> {
 
     pub fn title(&self, loc: &Loc, text: &str) -> bool {
         let sock = loc.sock.as_deref().unwrap_or("");
-        self.tm(sock, &["select-pane", "-t", &loc.pane, "-T", text], 5, None)
-            .returncode
+        // (the title has a session's summary in it: taken to the letter, see `literal`)
+        self.tm(
+            sock,
+            &["select-pane", "-t", &loc.pane, "-T", &literal(text)],
+            5,
+            None,
+        )
+        .returncode
             == 0
     }
 
@@ -274,8 +289,10 @@ impl Tmux<'_> {
             envs.push("-e".into()); // (tmux gives its panes their TERM itself)
             envs.push(word(&kv));
         }
-        // (what is not tmux's own word, as tmux will read it: see `word`; a first prompt among the agent's arguments)
-        let (tab, cwd) = (word(tab), word(cwd));
+        // (what is not tmux's own word, as tmux will read it: see `word`; a first prompt among the agent's arguments.
+        // The window's name and its folder are also read as formats: see `literal`. Fixed after 0.49.0: a folder or a
+        // title with a '#' in it, the page's form's or a session's, opened elsewhere or showed another name)
+        let (tab, cwd) = (word(&literal(tab)), word(&literal(cwd)));
         let argv: Vec<String> = argv.iter().map(|a| word(a)).collect();
         let group = format!("tmux:{name}");
         let have = self.sessions().iter().any(|(k, _)| *k == group);

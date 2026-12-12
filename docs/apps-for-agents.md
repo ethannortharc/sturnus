@@ -386,7 +386,7 @@ amail app kit             # writes sturnus_app.py into this folder
 amail app kit --update    # writes it over a copy that differs from the one this program carries
 ```
 
-`amail app guide` prints a page of text, carried in the program, that tells an agent how to make an app usable by agents: choosing the tools and their kinds, the kit, the contract for another language, the key, `check`, `tools` and `call`, and what stays with you. Every new session is told, in one sentence, that it is there. It needs no running Sturnus.
+`amail app guide` prints a page of text, carried in the program, that tells an agent how to make an app usable by agents: choosing the tools and their kinds, the kit, the contract for another language, the key, `check`, `tools` and `call`, and what stays with you. `amail help app` names it (a new session is told only, in a clause, that apps are Sturnus's to run). It needs no running Sturnus.
 
 `amail app kit`, run in an app's folder, writes the kit the program carries there as `sturnus_app.py` (mode 0644), and needs no running Sturnus either. Run again, it says whether the copy there is this program's kit (ends 0). One that differs (an older kit, or one changed by hand) is left as it is and the command ends 2; with `--update` this program's kit is written whole beside it and renamed over it. That is done only to a plain file of yours, judged by what was opened: a link at that name (to a file elsewhere or to nothing), a folder, or another user's file is left as it is, with or without `--update`, and the command ends 2.
 

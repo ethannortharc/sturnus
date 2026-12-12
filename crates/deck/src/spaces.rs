@@ -368,12 +368,18 @@ impl Spaces {
                     match had {
                         Some(w) => w,
                         None => {
-                            let w = (
-                                self.terms
-                                    .env_of(key.0, "STURNUS_SESSION")
-                                    .unwrap_or_default(),
-                                self.terms.env_of(key.0, "STURNUS_NEW").unwrap_or_default(),
-                            );
+                            // (the marks of the process the deck started. A run that agent starts in its turn
+                            // inherits them with its environment and is not what was started: it names none)
+                            let w = if self.terms.under_agent(key.0) {
+                                Default::default()
+                            } else {
+                                (
+                                    self.terms
+                                        .env_of(key.0, "STURNUS_SESSION")
+                                        .unwrap_or_default(),
+                                    self.terms.env_of(key.0, "STURNUS_NEW").unwrap_or_default(),
+                                )
+                            };
                             lock(&self.wants).insert(key, w.clone());
                             w
                         }

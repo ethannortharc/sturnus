@@ -201,15 +201,17 @@ fn a_package_is_handed_in_only_whole_and_by_a_session_with_a_name() {
 #[test]
 fn the_help_says_how_a_package_is_handed_in() {
     let s = common::Sealed::new();
-    let r = amail(&s, &["help"]);
+    let line = "  amail pack FILE [--for FOLDER] / amail pack patch FILE [--for FOLDER] / amail pack check FILE / amail pack format\n";
+    let r = amail(&s, &["help", "all"]);
     assert!(
-        r.code == Some(0)
-            && r.out.contains(
-                "\n  amail pack FILE [--for FOLDER] / amail pack patch FILE [--for FOLDER] / amail pack check FILE / amail pack format\n"
-            ),
+        r.code == Some(0) && r.out.contains(&format!("\n{line}")),
         "{}",
         r.out
     );
+    for asked in [&["help", "pack"][..], &["pack", "--help"]] {
+        let r = amail(&s, asked);
+        assert!(r.code == Some(0) && r.out.starts_with(line), "{}", r.out);
+    }
 }
 
 #[test]

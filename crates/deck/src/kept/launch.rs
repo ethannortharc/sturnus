@@ -11,7 +11,8 @@ use sturnus_store::Book;
 use sturnus_terms::{Loc, NAME, Terms};
 use sturnus_transcripts::began_in;
 
-use super::git::{worktree_add, worktree_gone};
+use super::git::{repo_of, worktree_add_carried, worktree_gone};
+use super::setup;
 use super::view::obj;
 use super::{Keep, rows_at, seg_file};
 use crate::api::{Done, Obj};
@@ -192,6 +193,14 @@ pub fn how_kept(book: &Book, kid: &str, kind: &str) -> anyhow::Result<Result<Vec
         )
         .to_string()
     }))
+}
+
+/// What a new session's making adds to what `started` says and keeps: the line said of the files brought into its new
+/// worktree, and the setup command run in its terminal before the agent ('' for none).
+#[derive(Default)]
+pub struct Started<'a> {
+    pub carried: &'a str,
+    pub setup: &'a str,
 }
 
 /// What `launch_session` opened.
@@ -530,7 +539,8 @@ impl Keep {
     }
 
     /// A stopped session goes on in a new terminal; with KIND, another agent takes it on. Refused while one already
-    /// runs for it: two processes on one conversation would both write it (FORCE: the caller has seen to that).
+    /// runs for it: two processes on one conversation would both write it (FORCE: the caller has seen to that). One
+    /// whose setup command still runs is one that runs: its agent starts once that ends.
     pub fn launch(
         &self,
         kid: &str,
@@ -539,7 +549,10 @@ impl Keep {
         kind: &str,
         force: bool,
     ) -> anyhow::Result<Done> {
-        if (!force && self.kept_live(kid).is_some()) || self.sessions.launched_kept(kid) {
+        if (!force && self.kept_live(kid).is_some())
+            || self.sessions.launched_kept(kid)
+            || !self.preparing(kid).is_empty()
+        {
             return msg(
                 false,
                 tx(
@@ -658,6 +671,16 @@ impl Keep {
                 ),
             );
         }
+        // (the setup command the person wrote on the form for the repository's new worktrees, '' to have none: looked
+        // at before anything is made, and remembered once the worktree is)
+        let setup_given = if has(&b, "worktree") && kind != "shell" && b.contains_key("setup") {
+            match setup::checked(&py::text(at(&b, "setup"))) {
+                Ok(cmd) => Some(cmd),
+                Err(why) => return msg(false, why),
+            }
+        } else {
+            None
+        };
         let spaces = self.book.spaces()?;
         let mut space = py::py_str(&py::or(at(&b, "space"), ""));
         if !space.is_empty() && !spaces.iter().any(|x| at(x, "id").as_str() == Some(&space)) {
@@ -712,13 +735,24 @@ impl Keep {
             argv.push(prompt.clone());
         }
         let mut wt: Option<(String, String)> = None;
+        // (what was said of the files brought into it: one line more where its making is told)
+        let mut carried = String::new();
         if has(&b, "worktree") && !shell {
-            // (a worktree and branch of its own, off the main branch)
-            let (place, branch) =
-                match worktree_add(&cwd, if title.is_empty() { &name } else { &title }) {
+            // (a worktree and branch of its own, off the main branch, with what git ignores that the repository's
+            // .worktreeinclude names)
+            let (place, branch, brought) =
+                match worktree_add_carried(&cwd, if title.is_empty() { &name } else { &title }) {
                     Ok(made) => made,
                     Err(why) => return msg(false, why),
                 };
+            if let Some(c) = brought {
+                let (zh, en) = c.words();
+                carried = tx(&zh, &en).to_string();
+            }
+            if let (Some(cmd), Some((root, _, _))) = (&setup_given, repo_of(&place)) {
+                // (what could not be saved is still what runs now)
+                let _ = setup::remember(&self.cfg, &root, cmd);
+            }
             if space.is_empty()
                 && let Some(near) = sturnus_store::nearest(&spaces, &cwd).filter(|n| !n.is_empty())
             {
@@ -727,6 +761,16 @@ impl Keep {
             cwd = place.clone();
             wt = Some((place, branch));
         }
+        // (the first session in a worktree just made, this one's or a team's: the person's setup command for its
+        // repository runs in its terminal before the agent)
+        let fresh = !shell && sturnus_base::carry::taken(&cwd);
+        let run_first = if fresh {
+            setup_given.clone().unwrap_or_else(|| {
+                repo_of(&cwd).map_or(String::new(), |(root, _, _)| setup::setup_for(&cfg, &root))
+            })
+        } else {
+            String::new()
+        };
         let mut kid: Option<String> = None;
         if !shell {
             let new = self.book.add(
@@ -796,6 +840,14 @@ impl Keep {
             };
             format!("{what}·{}", if base.is_empty() { "~" } else { &base })
         };
+        if !run_first.is_empty()
+            && let (Some(kid), Some(file)) = (&kid, setup::code_file(&marker))
+        {
+            // (this program first, in the terminal: it runs the command, writes how it ended, and becomes the agent)
+            setup::prepare();
+            setup::keep(&self.book, kid, &run_first, &marker)?;
+            argv = setup::wrapped(&run_first, &file.to_string_lossy(), argv);
+        }
         // (the first process seen with this mark is the session's; what that one starts is not)
         let sent_at = now();
         let opened = kid
@@ -822,6 +874,8 @@ impl Keep {
             }
             if let Some((place, branch)) = &wt {
                 worktree_gone(place, branch, true);
+            } else if fresh {
+                sturnus_base::carry::made_new(&cwd); // (a team's: the next session started there is still the first)
             }
             return msg(false, made);
         }
@@ -842,7 +896,13 @@ impl Keep {
         } else {
             group
         };
-        Ok(self.started(&b, &kind, &name, &tab, &group, &cwd, &marker, &made, loc))
+        let how = Started {
+            carried: &carried,
+            setup: &run_first,
+        };
+        Ok(self.started(
+            &b, &kind, &name, &tab, &group, &cwd, &marker, &made, loc, &how,
+        ))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -857,6 +917,7 @@ impl Keep {
         marker: &str,
         made: &str,
         mut loc: Option<Loc>,
+        how: &Started,
     ) -> Done {
         if kind == "shell" {
             // (not an agent: no card; the page opens it in its terminal once it runs)
@@ -878,11 +939,15 @@ impl Keep {
         if kind == "codex" && !name.is_empty() {
             self.sessions.pending_put(marker, name); // (a Codex thread takes its name once it shows up)
         }
-        self.sessions.launched_put(
-            marker,
-            obj(json!({"kind": kind, "name": if name.is_empty() { tab } else { name }, "group": group, "cwd": cwd,
-                       "at": now(), "kept": at(b, "kept")})),
+        let mut launched = obj(
+            json!({"kind": kind, "name": if name.is_empty() { tab } else { name }, "group": group, "cwd": cwd,
+                   "at": now(), "kept": at(b, "kept")}),
         );
+        if !how.setup.is_empty() {
+            // (its card says what it waits on until the agent is up)
+            launched.insert("setup".into(), how.setup.into());
+        }
+        self.sessions.launched_put(marker, launched);
         if has(b, "task") {
             let loc = loc.as_ref().map_or(Value::Null, Loc::to_value);
             self.sessions.linking_put(
@@ -901,7 +966,7 @@ impl Keep {
             _ => "Cursor",
         };
         let at_home = cwd.replace(&py::expanduser("~"), "~");
-        let words = tx(
+        let mut words = tx(
             &format!(
                 "{made}在 {} 里开了「{tab}」（{full}，{at_home}）",
                 bare(group)
@@ -912,6 +977,10 @@ impl Keep {
             ),
         )
         .to_string();
+        if !how.carried.is_empty() {
+            // (what was brought into its new worktree: the same line, one sentence more)
+            words = format!("{words}{}{}", tx("。", ". "), how.carried);
+        }
         self.sessions.note(&words, true);
         (
             true,
@@ -985,6 +1054,16 @@ impl Keep {
             .to_string()
         };
         (ok, words)
+    }
+
+    /// Type TEXT into S's pane on the deck's own, Enter pressed only once the words are read back standing alone on
+    /// a line of it (`Terms::type_seen`): what became of them. In no pane, or in a trial (`STURNUS_DRY`), nothing is
+    /// typed (`Unseen`).
+    pub fn type_seen(&self, s: &Obj, text: &str) -> sturnus_terms::Typed {
+        match loc_of(s) {
+            Some(loc) if !paths::dry() => self.terms.type_seen(&loc, text),
+            _ => sturnus_terms::Typed::Unseen,
+        }
     }
 }
 

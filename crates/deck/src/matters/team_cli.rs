@@ -31,6 +31,11 @@
 //!   `TEAMS_A_DAY_ALL` by all sessions together. Names are a session's own word: the second bound is the one that
 //!   holds. One team at a time on a repository holds for every team.
 //! - A session stops only a team a session started (any session's); one the person started is the person's to stop.
+//! - **Who starts one is found out** (new after 0.49, as for `amail session start`: `asker`): the session `amail` runs
+//!   in, not a name it is given (`--as` names no other), checked by the deck to be a session that runs here whose agent
+//!   the asking process runs under; and on that session's own repository only (the folder it stands in must lie in
+//!   it). A session started by a session, an agent or the lead of a team, or a run another session's process started
+//!   starts no team (`Desk::chain_of`, the one rule of both commands).
 
 use std::time::Duration;
 
@@ -40,6 +45,7 @@ use sturnus_mail::answered::{self, Asked, Failed};
 use sturnus_matters::Matters;
 use sturnus_teams::{LIVE, clip, guess_check};
 
+use super::asker;
 use super::flows_cli::when;
 use super::{Desk, dict, lock};
 use crate::api::Obj;
@@ -92,15 +98,21 @@ pub const HELP_MORE: &str = "
                               this matter's teams (or every one), one team's pieces and where they stand, a team a
                               session started stopped";
 
-/// The clause a new session is told, while a deck runs here.
-pub const CLAUSE: &str = " A session can start a team of agents on this repository with a workflow: amail workflow lists the workflows, amail team start --workflow NAME --goal \"TEXT\" starts one (amail team --help says what the person allows).";
+/// Its clause of the sentence of triggers a new session is told while a deck runs here (`teams (…)`): when to reach
+/// for a team; how is `amail help teams`.
+pub const CLAUSE: &str = "a team of agents on this repository, by a workflow";
 
-/// The clause told to a session as it begins: empty while no deck runs here.
-pub fn intro() -> String {
-    if sturnus_mail::deck().is_none() {
-        String::new()
-    } else {
-        CLAUSE.to_string()
+/// The topic `amail help teams` gives (also `amail help workflow`, `amail help team`): the workflows' lines and the
+/// teams', as `amail help all` has them.
+pub fn topic() -> sturnus_mail::help::Topic {
+    sturnus_mail::help::Topic {
+        name: "teams",
+        about: format!("{CLAUSE}: workflow, team"),
+        words: &["workflow", "team"],
+        text: format!("{}{HELP_MORE}", super::flows_cli::HELP_MORE)
+            .trim_start_matches('\n')
+            .to_string(),
+        command: "",
     }
 }
 
@@ -175,8 +187,8 @@ pub fn start_args(a: &[String]) -> Result<Value, String> {
     Ok(Value::Object(out))
 }
 
-/// `amail team ARGS` asked from the folder CWD by the session AS_NAME (else the one this runs in): what it prints, and
-/// the code to end with.
+/// `amail team ARGS` asked from the folder CWD by the session AS_NAME (else the one this runs in; a start, by the one
+/// this runs in only): what it prints, and the code to end with.
 pub fn run(as_name: Option<&str>, cwd: &str, args: &[String]) -> (String, i32) {
     let what = args.first().map(String::as_str).unwrap_or("");
     if args.iter().any(|a| matches!(a.as_str(), "-h" | "--help")) || what == "help" {
@@ -209,16 +221,29 @@ pub fn run(as_name: Option<&str>, cwd: &str, args: &[String]) -> (String, i32) {
     if sturnus_mail::deck().is_none() {
         return (format!("amail: {}", Failed::NoDeck), 3);
     }
-    let me = sturnus_mail::whoami(as_name)
-        .ok()
-        .flatten()
-        .unwrap_or_default();
+    // (a start is asked by the session this runs in, as itself only; the others as before)
+    let me = if what == "start" {
+        match asker::asking_session(as_name, "a team") {
+            Ok(me) => me,
+            Err(why) => return (why, 2),
+        }
+    } else {
+        sturnus_mail::whoami(as_name)
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    };
     if me.is_empty() {
         return (
             "amail: no session's name here (amail whoami): a team is asked for by a session".into(),
             2,
         );
     }
+    let body = if what == "start" {
+        asker::with_pid(body)
+    } else {
+        body
+    };
     let v = match answered::ask(
         &format!("team-{what}"),
         &me,
@@ -336,7 +361,7 @@ impl Desk {
     }
 
     /// The matter's title as the desk shows it: the person's, else its folder's name.
-    fn title_of(&self, mid: &str) -> String {
+    pub(super) fn title_of(&self, mid: &str) -> String {
         let rows = self.matters.rows().unwrap_or_default();
         let real = self.matters.real(&rows, mid);
         rows.get(&real)
@@ -420,8 +445,8 @@ impl Desk {
         })
     }
 
-    /// `amail team start`: a team started on the matter of the folder CWD, or drafted for the person (a project's own
-    /// workflow), or why not.
+    /// `amail team start`: a team started on the asker's own repository (the folder CWD it stands in lies in it), or
+    /// drafted for the person (a project's own workflow), or why not.
     fn team_start_answer(&self, who: &str, cwd: &str, b: &Value) -> anyhow::Result<Value> {
         let t = &self.teams;
         let word = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -430,14 +455,35 @@ impl Desk {
         if workflow.is_empty() {
             return Ok(said(2, "--workflow NAME is needed (amail workflow list)"));
         }
-        let Some(mid) = self.matter_of_folder(cwd) else {
-            return Ok(said(
-                1,
-                format!(
-                    "{} is in no repository that has a matter on the person's desk: a team is put on a matter's repository (one comes to be once the person has spoken to a session in it)",
-                    clip(cwd, 200)
-                ),
-            ));
+        // (who asks, found out: a session that runs here, the asking process under its agent; not one started by a
+        // session or a team)
+        let a = match self.asker_of(who, b, "a team") {
+            Ok(a) => a,
+            Err(why) => return Ok(said(1, why)),
+        };
+        if let Some(why) = self.chain_of(&a.row, true)? {
+            return Ok(said(1, why));
+        }
+        // (its own repository, as the deck knows its session (`asker_matter`: the folder it is in, never where its words
+        // went); the folder it stands in must lie in it)
+        let mid = match self.asker_matter(&a)? {
+            Ok(m) if self.folder_in(cwd, &m) => m,
+            Ok(m) => {
+                return Ok(said(
+                    1,
+                    format!(
+                        "{} is not in your repository ({}): a team is put only on your own repository",
+                        clip(cwd, 200),
+                        self.title_of(&m)
+                    ),
+                ));
+            }
+            Err(why) => {
+                return Ok(said(
+                    1,
+                    format!("{why}: a team is put only on your own repository"),
+                ));
+            }
         };
         let rows = self.matters.rows()?;
         let row = rows.get(&mid).cloned().unwrap_or(Value::Null);

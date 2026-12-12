@@ -280,7 +280,10 @@ impl Plans {
     /// the deck was down: once, late). A session the clock started is stopped once it has rested half an hour
     /// (PLAN_REST), while nobody but the clock has said anything in it: it is still there to read and go on with. One
     /// the person has spoken in, or pinned, is theirs to stop. (The first pass also looks at the sessions for rest a
-    /// minute later than it, not at once.) What fails here is the loop's to say.
+    /// minute later than it, not at once.) And at every pass, a setup command run before an agent past its bound is
+    /// ended (`kept::setup`, new with it), whatever came of the look for rest before it; what fails there holds up no
+    /// plan. What fails here is the loop's to say: the first that failed (the look for rest, which holds up the plans,
+    /// as it always did; else the setups; else the plans).
     pub fn plan_pass(&self, now: f64) -> anyhow::Result<()> {
         let every = *REST_EVERY;
         let rest = {
@@ -293,9 +296,21 @@ impl Plans {
             }
             due
         };
-        if rest {
-            self.kept.rest_pass(Some(now))?;
-        }
+        let rested = if rest {
+            self.kept.rest_pass(Some(now)).map(drop)
+        } else {
+            Ok(())
+        };
+        // (a setup command run past its bound is ended at every pass, whatever came of the look for rest)
+        let setups = self.kept.setups_pass(now).map(drop);
+        rested?;
+        let planned = self.plans_due(now);
+        setups.and(planned)
+    }
+
+    /// The rest of `plan_pass` at NOW, after its looks at the sessions: what is due by the clock started, and the
+    /// sessions it started that have rested long enough stopped.
+    fn plans_due(&self, now: f64) -> anyhow::Result<()> {
         for p in self.book.plans()? {
             let next = at(&p, "next");
             if has(&p, "live") && py::truthy(next) && py::num0(next) <= now {

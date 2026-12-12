@@ -9,10 +9,12 @@
 //! which agents a job with tools may run on.
 
 mod act;
+pub mod asker;
 pub mod flows_cli;
 mod live;
 mod routes;
 mod secretary;
+pub mod session_cli;
 pub mod team_cli;
 mod teams;
 
@@ -135,6 +137,16 @@ pub struct Desk {
     pub packs: Arc<Late<dyn api::Packs>>,
     /// When the questions of the teams' kinds were asked in the last minute (`team_cli`).
     pub(crate) team_asks: Mutex<VecDeque<f64>>,
+    /// When the questions of the kinds of sessions started by sessions were asked in the last minute, and by whom (its
+    /// record's id, else its name: `session_cli`).
+    pub(crate) session_asks: Mutex<VecDeque<(f64, String)>>,
+    /// When the questions of those kinds refused for their asker were asked in the last minute: counted apart, so that
+    /// they spend nothing of the others' (`session_cli`).
+    pub(crate) session_refused: Mutex<VecDeque<f64>>,
+    /// Sessions started at a session's word whose start could not be written down: stopped as soon as they are seen
+    /// running, by their record's id, with when that was asked (`session_cli`). Kept in the cache's
+    /// `sessions-unwanted.json` too, so that a restart does not lose them: None until it is first read there.
+    pub(crate) session_unwanted: Mutex<Option<HashMap<String, f64>>>,
     /// `self.matters_tasks_at, self.matters_tasks_got`
     tasks_got: Mutex<(f64, Arc<Vec<Value>>)>,
     /// `self.matter_lock`: one sending at a time.
@@ -277,6 +289,9 @@ impl Desk {
             files: Late::new(),
             packs: Late::new(),
             team_asks: Mutex::new(VecDeque::new()),
+            session_asks: Mutex::new(VecDeque::new()),
+            session_refused: Mutex::new(VecDeque::new()),
+            session_unwanted: Mutex::new(None),
             tasks_got: Mutex::new((0.0, Arc::new(Vec::new()))),
             matter_lock: Mutex::new(()),
             shows: Mutex::new(Vec::new()),

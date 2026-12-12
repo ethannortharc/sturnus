@@ -190,10 +190,10 @@ On each, these and nothing else: **搁置** (set aside: agents no longer find it
 
 ## What a new session is told
 
-While Sturnus runs, a session is told at its start, after amail's own lines:
+While Sturnus runs, a session is told at its start, after amail's own lines and before the sentence that names the rest by topic (`amail help record` gives the three commands in full):
 
 ```text
-What earlier sessions did, decided and learned is kept by sturnus: amail find WORDS looks through it (your project's first) and amail open ID shows one item whole; what you learn that the next session should know, of any agent, is left with amail learn "TEXT". This project has 1 learned note and 1 known issue: amail find --here.
+What earlier sessions did, decided and learned is kept: amail find WORDS looks through it, amail open ID shows one item, amail learn "TEXT" leaves a note for the next session. This project has 1 learned note and 1 known issue: amail find --here.
 ```
 
 The last sentence only when its project has learned notes that stand or open issues in its package. Nothing else of the record is put into a session unasked.

@@ -6,9 +6,11 @@
 //! record, starts and stops their terminals. What it needs of the world comes in through `With`: the terminals (and
 //! with them the processes and how a program is run), and how a process is told to end.
 
+mod by;
 mod git;
 mod launch;
 mod routes;
+pub mod setup;
 mod talk;
 mod view;
 
@@ -24,10 +26,12 @@ use crate::config::Config;
 use crate::sessions::{at, has, text_at};
 use crate::util::transcript_of;
 
+pub use by::{StartedBy, by_all, by_of, by_put, by_stopped};
 pub use git::{
-    Merged, changes, git_status, main_branch, repo_of, worktree_add, worktree_done, worktree_gone,
+    Merged, changes, git_status, main_branch, repo_of, worktree_add, worktree_add_carried,
+    worktree_done, worktree_gone,
 };
-pub use launch::{Launched, agent_argv, how_kept, launch_session, with_more};
+pub use launch::{Launched, Started, agent_argv, how_kept, launch_session, with_more};
 pub use routes::{ACTS, Parts, plugin};
 pub use view::kept_words;
 
@@ -170,6 +174,15 @@ impl api::Kept for Keep {
     fn rest_pass(&self, now: Option<f64>) -> anyhow::Result<Vec<String>> {
         Keep::rest_pass(self, now)
     }
+    fn preparing(&self, kid: &str) -> bool {
+        !Keep::preparing(self, kid).is_empty()
+    }
+    fn stop_setup(&self, kid: &str, why: &str) -> anyhow::Result<Option<bool>> {
+        Keep::stop_setup(self, kid, why)
+    }
+    fn setups_pass(&self, now: f64) -> anyhow::Result<Vec<String>> {
+        Keep::setups_pass(self, now)
+    }
 
     fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool> {
         Keep::stop(self, s, kid, why)
@@ -177,6 +190,10 @@ impl api::Kept for Keep {
 
     fn type_in(&self, s: Option<&Obj>, text: &str, enter: bool) -> (bool, String) {
         Keep::type_in(self, s, text, enter)
+    }
+
+    fn type_seen(&self, s: &Obj, text: &str) -> sturnus_terms::Typed {
+        Keep::type_seen(self, s, text)
     }
 
     fn kept_page(&self, kid: &str) -> anyhow::Result<Option<Obj>> {

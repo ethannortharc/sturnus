@@ -1,0 +1,23 @@
+{
+  "format": "sturnus.platform/1",
+  "id": "wechat-mp",
+  "name": "WeChat Official Account",
+  "name_zh": "公众号",
+  "lang": "zh",
+  "compose": "https://mp.weixin.qq.com",
+  "takes": {
+    "title": {"most": 64, "needed": true},
+    "text": {"most": 40000, "needed": true, "format": "markdown", "about": "The article. Headings, lists and bold are kept when it is pasted into the editor. 40,000 characters is the most this program keeps of a version; the editor itself takes somewhat more, WeChat's own interface for drafts under 20,000.", "about_zh": "正文。小标题、列表和加粗在贴进编辑器时会保留。4 万字是这个程序一个版本最多存的；编辑器本身能收得更多一些，微信自己的草稿接口只收 2 万字以内。"},
+    "summary": {"most": 120, "about": "Shown under the title when the article is shared.", "about_zh": "文章被转发时显示在标题下面。"},
+    "link": {"needed": false, "about": "Outside links cannot be clicked in an article: write it out, or put it as '阅读原文'.", "about_zh": "正文里的外部链接点不了：写出来，或放到「阅读原文」。"},
+    "where": null,
+    "tags": null,
+    "images": {"least": 1, "most": 20, "about": "The first picture is the cover (2.35:1 shown large, 1:1 small); the others go into the article where the text says. 20 is the most this program attaches to a version; the editor takes more.", "about_zh": "第一张图是封面（大图 2.35:1，小图 1:1）；其余的按正文里说的位置插入。20 张是这个程序一个版本最多带的；编辑器能收更多。"},
+    "video": false
+  },
+  "voice": "用中文写一篇完整的文章，读者是对这类工具感兴趣的开发者或用户。开头两三句说清楚这是什么、解决什么问题；然后分几个小标题讲：为什么做、怎么用、背后的做法、局限和下一步。语气平实、具体，少用形容词，不夸大，不用「震惊」「重磅」这类词。摘要一句话，说清楚读完能得到什么。",
+  "fill": "Open https://mp.weixin.qq.com in the person's browser. If it shows a QR code to scan, the person is signed out: stop and say so. Go to '内容管理 → 草稿箱' (or '新的创作 → 文章') to open a new article. Put the title in the title field and paste the text into the body, keeping its headings and lists. Insert the pictures other than the first where the text says. Set the first picture as the cover ('封面') and put the summary in '摘要'. If there is a link, put it in '原文链接'. Save it as a draft ('保存为草稿') only if the person asked for that; otherwise leave the page open. Do not press '发表' or '群发'.",
+  "secrets": [],
+  "track": {"kind": "none"},
+  "post_url": "^https://mp\\.weixin\\.qq\\.com/s(?:/([A-Za-z0-9_-]{6,64})(?:[?#]|$)|\\?__biz=[A-Za-z0-9=%_-]{4,40}&mid=\\d{1,20}&idx=\\d{1,3}&sn=([0-9a-f]{8,64})(?:[&#]|$))"
+}

@@ -151,6 +151,12 @@ html:not(.phone) .asst-fab { display: none; }
 .kchip.working { background: var(--ok-soft); color: var(--ok); } .kchip.working i { background: var(--ok); }
 .kchip.waiting, .kchip.asking { background: var(--warn-soft); color: var(--warn-ink); } .kchip.waiting i, .kchip.asking i { background: var(--warn); }
 .kchip.blocked { background: var(--bad-soft); color: var(--bad); } .kchip.blocked i { background: var(--bad); }
+/* why its turn ended on an error, and whether it goes on: a quiet line under the head, never a "needs you" */
+.kh-stop { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 3px; font-size: 12px; color: var(--ink-2); }
+.kh-stop span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 2px 8px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.kh-stop-no { flex: none; height: 22px; padding: 0 8px; border: 1px solid var(--hair); border-radius: 6px; background: none; color: var(--muted); font-size: 11.5px; cursor: pointer; }
+.kh-stop-no:hover { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 25%, transparent); }
+.ks-row .w.stop { color: var(--ink-2); }
 .kchip.review { background: var(--review-soft); color: var(--review); } .kchip.review i { background: var(--review); }
 .kchip.stopped i { width: 9px; height: 9px; background: none; box-shadow: inset 0 0 0 1.5px var(--muted); }
 .kmenu { position: relative; }
@@ -417,6 +423,17 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 .kset-h { margin-top: 26px; }
 .kset-row { display: flex; align-items: center; gap: 10px; font-size: 13px; }
 .kset-row .sel { height: 30px; }
+/* (a repository's setup command for new worktrees: on the form that starts a session, and kept under Settings → Terminals) */
+.kn-setup { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.kn-setup .field { width: 100%; max-width: 560px; height: 34px; font-size: 12.5px; }
+.kn-setup .hint { line-height: 1.55; overflow-wrap: anywhere; }
+.ksu-list { display: flex; flex-direction: column; gap: 8px; margin: 12px 0 6px; }
+.ksu { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.ksu-repo { flex: 0 1 220px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
+.ksu .field { flex: 1 1 240px; min-width: 0; height: 30px; font-size: 12.5px; }
+.kp-info .kv dd.ksu-bad { color: var(--bad); overflow-wrap: anywhere; word-break: break-word; }
+/* (a setup command that failed, said quietly in the session's head: one line, cut where the head ends) */
+.kh-l .kh-setup { min-width: 0; font-size: 12px; color: color-mix(in srgb, var(--bad) 80%, var(--muted)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* ---------- the model a session runs on, in its head; the menu that changes it ---------- */
 .kh-l { position: relative; }
@@ -515,6 +532,7 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 .kv-ed:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
 .kv-ed svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
 .kp-info .kv dd.kconv { display: flex; align-items: center; min-width: 0; }
+.kp-info .kv dd.kby { min-width: 0; overflow-wrap: anywhere; }
 .kp-info .kv dd.kconv span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .kp-info .kname .inline { align-items: center; gap: 6px; }
 .kp-info .kname .field { height: 28px; min-width: 0; font-size: 12px; font-family: var(--font-mono); background: var(--panel); padding: 0 8px; }

@@ -2,11 +2,11 @@
 
 use crate::channels::{TOPIC_MAX, chan_name};
 use crate::{
-    Closed, Exit, Fields, KINDS, Obj, channels, deck, deck_session, exit, get, hhmm,
+    Closed, Exit, Fields, Held, KINDS, Obj, channels, deck, deck_session, exit, get, guard, hhmm,
     is_value_error, kind_of, listdir, member_of, news, news_text, now, path, posts, project_of,
-    put, py, rows, send, sent_text, show, status_text, take, task_do, task_get, task_me, task_text,
-    task_who, tasks_query, topic_close, topic_find, topic_n, topic_new, topic_posts, topics,
-    value_error, wake_mail, watch, whoami,
+    put, py, rows, send_guarded, sent_text, show, status_text, take, task_do, task_get, task_me,
+    task_text, task_who, tasks_query, topic_close, topic_find, topic_n, topic_new, topic_posts,
+    topics, value_error, wake_mail, watch, whoami,
 };
 use serde_json::{Value, json};
 
@@ -300,11 +300,24 @@ fn channel_cmd(me: &str, c: &str, a: &[String], out: &mut Out) -> anyhow::Result
                 topic.unwrap_or("None")
             )));
         };
-        let m = crate::post(me, &key, &text, topic, None)?;
+        let (m, said) = crate::post_guarded(me, &key, &text, topic, None, now(), &guard::limits())?;
+        // (one called by mail whose mail a guard did not send is not called: what follows says why)
+        let unmailed: Vec<&str> = said
+            .iter()
+            .filter_map(|s| match s {
+                guard::Said::Unmailed { to, .. } => Some(to.as_str()),
+                _ => None,
+            })
+            .collect();
         let to: Vec<String> = m
             .get("to")
             .and_then(Value::as_array)
-            .map(|a| a.iter().map(py::py_str).collect())
+            .map(|a| {
+                a.iter()
+                    .map(py::py_str)
+                    .filter(|n| !unmailed.contains(&n.as_str()))
+                    .collect()
+            })
             .unwrap_or_default();
         let mut line = format!("posted on {}", chan_name(&channels()?, &key));
         if let Some(t) = topic.filter(|t| !t.is_empty()) {
@@ -323,6 +336,9 @@ fn channel_cmd(me: &str, c: &str, a: &[String], out: &mut Out) -> anyhow::Result
             );
         }
         out.print(&line);
+        for s in &said {
+            out.print(&s.text(now()));
+        }
         return Ok(0);
     }
     if c == "topics" {
@@ -533,8 +549,23 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
         as_ = Some(&argv[1]);
         argv = &argv[2..];
     }
+    // (the index, a topic, or everything: `help`; and `WORD --help`, the topic a command's word leads to)
     if argv.is_empty() || matches!(argv[0].as_str(), "-h" | "--help" | "help") {
-        out.print(HELP);
+        return match crate::help::said(argv.get(1).map(String::as_str)) {
+            Ok(text) => {
+                out.print(&text);
+                Ok(0)
+            }
+            Err(why) => Err(anyhow::Error::new(Exit {
+                code: 2,
+                msg: Some(why),
+            })),
+        };
+    }
+    if matches!(argv.get(1).map(String::as_str), Some("-h" | "--help"))
+        && let Some(text) = crate::help::topic_text(&argv[0])
+    {
+        out.print(&text);
         return Ok(0);
     }
     let (c, a) = (argv[0].as_str(), &argv[1..]);
@@ -638,18 +669,21 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
     };
     let me = me.as_str();
     if c == "rename" {
-        let ok = a.first().is_some_and(|n| {
-            let b = n.as_bytes();
-            (1..=41).contains(&b.len())
-                && b[0].is_ascii_alphanumeric()
-                && b[1..]
-                    .iter()
-                    .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(c))
-        });
-        if !ok {
-            return Err(exit("usage: amail rename NEW (letters, digits, _ . -)"));
+        // (the one rule of a session's name, `guard::name_refused`: also that of a session another asks the deck for)
+        let new = a.first().map(String::as_str).unwrap_or("");
+        match crate::guard::name_refused(new) {
+            Some(crate::guard::NameRefused::Shape) => {
+                return Err(exit("usage: amail rename NEW (letters, digits, _ . -)"));
+            }
+            // (the person's, the deck's and the mailbox's names, and the word for everyone: a session that took one
+            // would be counted by no guard, and its mail be the person's word)
+            Some(crate::guard::NameRefused::Reserved) => {
+                return Err(exit(format!(
+                    "amail: {new} is not a name a session can take"
+                )));
+            }
+            None => {}
         }
-        let new = a[0].as_str();
         if new == me {
             // (fixed in 0.45.1: the Python wrote board/<name>.json and then removed it, and the entry was gone)
             out.print(&format!("{me} is already called {new}"));
@@ -701,9 +735,14 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
             .join(" ");
         if c == "ask" {
             out.print(&crate::ask(me, &a[0], &text)?);
-        } else {
-            let sent = send(me, &a[0], &text, kind, false)?;
-            out.print(&sent_text(&a[0], &sent, &kind_of(&text, kind))?);
+            return Ok(0);
+        }
+        let sent = send_guarded(me, &a[0], &text, kind, false, now(), &guard::limits())?;
+        match &sent.said {
+            // (not sent: the same text again, a burst)
+            Some(s) if !s.written() => return Err(exit(format!("amail: {}", s.text(now())))),
+            Some(s) => out.print(&s.text(now())),
+            None => out.print(&sent_text(&a[0], &sent.names, &kind_of(&text, kind))?),
         }
         return Ok(0);
     }
@@ -801,6 +840,13 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
             return Err(exit("usage: amail wake NAME"));
         };
         let n = wake_mail(me, to)?;
+        let held = crate::held_mail(me, to)?;
+        if n == 0 && held > 0 {
+            out.print(&format!(
+                "your mail to {to} is held ({held}): it reads it at the next turn the person starts with it, or once the person has spoken to you, and `amail wake` does not change that"
+            ));
+            return Ok(0);
+        }
         out.print(&if n > 0 {
             format!(
                 "{n} unread note{} of yours to {to}: for it to act on now{}",
@@ -817,7 +863,7 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
         return Ok(0);
     }
     if c == "inbox" {
-        let mails = take(me, a.iter().any(|x| x == "--peek"), false, None)?;
+        let mails = take(me, a.iter().any(|x| x == "--peek"), false, None, Held::Hand)?;
         out.print(&if mails.is_empty() {
             "no new mail".into()
         } else {
@@ -865,7 +911,7 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
         }
         let end = now() + t;
         while now() < end {
-            let mails = take(me, false, false, None)?;
+            let mails = take(me, false, false, None, Held::Leave)?;
             if !mails.is_empty() {
                 out.print(&crate::mail_text(me, &mails));
                 return Ok(0);
@@ -915,8 +961,10 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
 /// The program `amail`, ARGS being what follows its name. Everything that is amail runs this one function: this
 /// crate's own `amail`, and `sturnus` started by that name or with that word (the program a release holds).
 pub fn program(args: Vec<String>) -> i32 {
-    // (Claude Code's status line runs at every redraw: nothing else is done for it)
-    if args.first().map(String::as_str) == Some("statusline") {
+    // (Claude Code's status line runs at every redraw: nothing else is done for it; `statusline --help` is its topic)
+    if args.first().map(String::as_str) == Some("statusline")
+        && !matches!(args.get(1).map(String::as_str), Some("-h" | "--help"))
+    {
         return crate::statusline::statusline(&args[1..]);
     }
     main(args)

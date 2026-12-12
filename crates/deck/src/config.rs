@@ -193,6 +193,46 @@ pub fn pack_on(cfg: &Value) -> bool {
     !matches!(py::get(cfg, "pack_on"), Value::Bool(false))
 }
 
+// ---------- going on after a usage limit ----------
+
+/// The words typed into a session whose usage limit started anew, to have it go on, when the settings name none.
+pub const GO_ON_WORDS: &str = "continue";
+/// The most characters those words may have.
+pub const GO_ON_WORDS_MOST: usize = 200;
+
+/// Whether a session whose turn ended on a usage limit is had to go on by the deck once the limit starts anew (the
+/// settings' `go_on`; on unless it says otherwise, as the agents' own is). Switched off, the deck types nothing and
+/// presses no key for it; what an agent does by itself is its own.
+pub fn go_on(cfg: &Value) -> bool {
+    !matches!(py::get(cfg, "go_on"), Value::Bool(false))
+}
+
+/// Whether WORDS may be typed to have a session go on: some text, `GO_ON_WORDS_MOST` characters at most, and no
+/// control character (a line break, a tab, an escape: each would be a key of its own in the terminal).
+pub fn go_on_words_ok(words: &str) -> bool {
+    !py::strip(words).is_empty()
+        && !words.chars().any(char::is_control)
+        && sturnus_base::py_len(words) <= GO_ON_WORDS_MOST
+}
+
+/// The words typed for it (the settings' `go_on_words`, when `go_on_words_ok`; anything else is `GO_ON_WORDS`). Read
+/// again at each typing, so words set by hand in the file are held to the same.
+pub fn go_on_words(cfg: &Value) -> String {
+    match py::get(cfg, "go_on_words") {
+        Value::String(s) if go_on_words_ok(s) => py::strip(s).to_string(),
+        _ => GO_ON_WORDS.into(),
+    }
+}
+
+// ---------- the mail's guards ----------
+
+/// The numbers of the guards against mail that runs on between sessions (`mail_guard`: `{"same": 600, "burst": [30,
+/// 60], "fast": [12, 300], "long": 24}`, seconds and counts, 0 switching that guard off), as they hold: what the
+/// settings say laid over the usual ones (`sturnus_mail::guard::Limits::of`). The program hands this to amail.
+pub fn mail_guard(cfg: &Value) -> sturnus_mail::guard::Limits {
+    sturnus_mail::guard::Limits::of(py::get(cfg, "mail_guard"))
+}
+
 // ---------- the models each kind of work is given to ----------
 
 pub const ROLES: [(&str, &str, &str); 4] = [

@@ -947,6 +947,38 @@ impl Book {
         Ok(())
     }
 
+    /// A conversation that goes from one session to another takes along what the record copied of it: what was said
+    /// (and the index of its words), how far its file is read, and the pictures kept for those words (copied: the
+    /// session it leaves may name them too; one not copied is read from the conversation's file, as before it was
+    /// kept).
+    fn _seg_moved(&self, c: &Connection, from: (&str, i64), to: (&str, i64)) -> Result<()> {
+        let pics: Vec<String> = dicts(
+            c,
+            "SELECT pics FROM said WHERE kept = ? AND seg = ? AND pics != ''",
+            params![from.0, from.1],
+        )?
+        .iter()
+        .flat_map(|r| pics_in(&text(at(r, "pics"))))
+        .filter(|p| truthy(get(p, "k")))
+        .map(|p| format!("{}.{}", text(get(&p, "h")), text(get(&p, "t"))))
+        .collect();
+        let words: &[&str] = if self.fts { &["words"] } else { &[] };
+        for t in ["said", "reads"].iter().chain(words) {
+            c.execute(
+                &format!("UPDATE {t} SET kept = ?, seg = ? WHERE kept = ? AND seg = ?"),
+                params![to.0, to.1, from.0, from.1],
+            )?;
+        }
+        if let (Some(a), Some(b)) = (self.pic_dir(from.0), self.pic_dir(to.0)) {
+            for name in pics.iter().filter(|n| PIC_NAME.is_match(n)) {
+                if a.join(name).is_file() && !b.join(name).exists() && makedirs(&b, 0o700).is_ok() {
+                    let _ = std::fs::copy(a.join(name), b.join(name));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Conversations found on disk that no session has yet: each becomes a stopped session, as it was left. convs:
     /// [{kind, conv, path, folder, began, at, title, note}]. One written in the last ten minutes is left for now: it
     /// is running, and the deck binds it to the session it runs for. Returns how many were new.
@@ -1079,6 +1111,69 @@ impl Book {
                 {
                     how = again(k, &kept, &nseg);
                     kid = Some(k.clone());
+                }
+                // (a conversation filed under another session than the one its process was started for. Until
+                // 0.49.0 two live Claude Code sessions of one name were one to the deck, and the first event of a
+                // session just started could be read as the other's next conversation; the session the person had
+                // started stayed empty, its start never claimed. The mark of a start no process has claimed, in
+                // the environment of the process that shows the conversation, is the stronger word, where that
+                // process is not the other session's own and the conversation was first seen after the mark was
+                // issued (one older than the mark is another session's that this process took up, `/resume`: that
+                // session going on, as ever): the conversation goes to the session it was started for, and the
+                // other one's conversation before it stands open again)
+                if let Some(j) = kid.clone()
+                    && truthy(&pid)
+                    && let Some(st) = starts.get(&text(get(s, "mark")))
+                    && at(st, "pid").is_null()
+                    && eq(at(st, "kept"), get(s, "want"))
+                {
+                    let k = text(at(st, "kept"));
+                    // (the other session's own terminal, as the record has it. Where the process began once the mark
+                    // was issued, the record is wrong there too: 0.49.0 took the rows of both sessions for the
+                    // older one, and whichever came first in a pass became its terminal)
+                    let theirs = by_pid.iter().any(|(p, a, o)| *o == j && eq(p, &pid) && *a == pid_at)
+                        && !(pid_at != 0 && pid_at as f64 >= num0(at(st, "at")).floor());
+                    let was = one(c, "SELECT n, began FROM segs WHERE kind = ? AND conv = ?", params![kind_s, conv])?.unwrap_or_default();
+                    let since = truthy(at(&was, "began")) && num0(at(&was, "began")) >= num0(at(st, "at"));
+                    // (also where the session it was started for is another row's already in this pass: a second
+                    // terminal opened for it meanwhile and still open. The conversation is that session's all the
+                    // same; which of the two processes is its terminal is the first row's, as for any session in two)
+                    if k != j && kept.contains_key(&k) && !theirs && since {
+                        let m = one(c, "SELECT MAX(n) m FROM segs WHERE kept = ?", [&k])?.unwrap_or_default();
+                        let n = int(crate::py::at(&m, "m")) + 1;
+                        c.execute("UPDATE segs SET ended = ? WHERE kept = ? AND ended IS NULL", params![now, k])?;
+                        c.execute(
+                            "UPDATE segs SET kept = ?, n = ?, how = ? WHERE kind = ? AND conv = ?",
+                            params![k, n, again(&k, &kept, &nseg), kind_s, conv],
+                        )?;
+                        self._seg_moved(c, (&j, int(at(&was, "n"))), (&k, n))?;
+                        // (the one before it in the other session was ended by it, at the very moment it began)
+                        c.execute(
+                            "UPDATE segs SET ended = NULL WHERE kept = ? AND ended = ? AND n = (SELECT MAX(n) FROM segs WHERE kept = ?)",
+                            params![j, Arg(at(&was, "began")), j],
+                        )?;
+                        by_conv.insert((kind_s.clone(), conv.clone()), k.clone());
+                        *nseg.entry(k.clone()).or_insert(0) += 1;
+                        if let Some(n) = nseg.get_mut(&j) {
+                            *n -= 1;
+                        }
+                        how = "";
+                        kid = Some(k);
+                    }
+                }
+                if let Some(k) = &kid
+                    && truthy(&pid)
+                    && let Some(st) = starts.get_mut(&text(get(s, "mark")))
+                    && at(st, "pid").is_null()
+                    && text(at(st, "kept")) == *k
+                {
+                    // (the mark issued for this start is this process's, however the row was known: by its
+                    // conversation, when the session was started again to go on with the one it has. Until 0.49.0
+                    // it stayed unclaimed then, and the next process seen with it took the session: a run this one
+                    // started, which inherits the mark, and gave the session its own kind)
+                    c.execute("UPDATE starts SET pid = ?, pid_at = ? WHERE mark = ?", params![Arg(&pid), opt(pid_at), Arg(at(st, "mark"))])?;
+                    st.insert("pid".into(), pid.clone());
+                    st.insert("pid_at".into(), pid_at.into());
                 }
                 if kid.is_none()
                     && let Some(st) = starts.get_mut(&text(get(s, "mark")))
@@ -1380,7 +1475,32 @@ impl Book {
         clipped: i64,
         whole: bool,
     ) -> Result<()> {
+        self.say_for(None, kid, seg, path, off, items, clipped, whole)
+    }
+
+    /// `say` by one who read the record a moment ago and the file since (the copying of conversations runs on a
+    /// thread of its own): OF is the conversation, (kind, id), that segment was when it looked. Where the session
+    /// has no such segment any more (`bind` gave the conversation to the session its process was started for, the
+    /// number is another conversation's by now, the session is gone), nothing is written, and how far the file is
+    /// read stays as it is: the next pass reads on where the conversation is now.
+    #[allow(clippy::too_many_arguments)]
+    pub fn say_for(
+        &self,
+        of: Option<(&str, &str)>,
+        kid: &str,
+        seg: i64,
+        path: &str,
+        off: i64,
+        items: &[Value],
+        clipped: i64,
+        whole: bool,
+    ) -> Result<()> {
         self.tx(|c| {
+            if let Some((kind, conv)) = of
+                && one(c, "SELECT n FROM segs WHERE kept = ? AND n = ? AND kind = ? AND conv = ?", params![kid, seg, kind, conv])?.is_none()
+            {
+                return Ok(());
+            }
             if whole {
                 c.execute("DELETE FROM said WHERE kept = ? AND seg = ?", params![kid, seg])?;
                 if self.fts {
