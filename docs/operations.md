@@ -342,7 +342,7 @@ A second instance can run beside the installed one: `STURNUS_CONF`, `STURNUS_CAC
 
 Where the usual place is there and is not a folder of yours (another user of the machine made it first, or it is a link or a file), Sturnus does not use it and reads nothing from it: the mail is then in `~/.local/state/sturnus/amail`, and the service says so in its log as it starts. A session in a sandbox may not be able to write there. Only the folder's owner or the machine's administrator can remove it from `/tmp`; until then, name a place of your own with `AMAIL_HOME` for the service and the sessions. When the other's folder goes, every program comes back to the usual place, a deck that runs as a service ends and is started anew by what keeps it running (one started by hand ends, and says why), and what was put apart meanwhile stays where it is (mail not yet read is not carried over). This rests on `/tmp` being a folder in which only a thing's owner removes it (the sticky bit, as every usual system has it).
 
-To reproduce the README media without contacting agent sessions or model services, use the [fixture capture runbook](../.demo-studio/runbook.md). That browser harness serves the unmodified frontend with fictional API responses and rejects mutating requests.
+The [English README capture notes](../.demo-studio/english-050.md) describe the 0.50.0 walkthroughs, recorded with sample projects and simulated sessions. The [fixture capture runbook](../.demo-studio/runbook.md) covers the earlier 0.13.1 tour.
 
 ## Building
 

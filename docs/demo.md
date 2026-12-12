@@ -1,8 +1,83 @@
 # Sturnus in motion / 操作演示
 
-[English README](../README.md) · [中文 README](../README.zh-CN.md) · [Full MP4 / 完整视频](media/v0.13.1/walkthrough.mp4)
+[English README](../README.md) · [中文 README](../README.zh-CN.md) · [0.13.1 操作演示](#earlier-workspace-tour)
 
-The 36-second video follows one task through the actual Sturnus **0.13.1** frontend. The README GIF shows the same sequence at **2× speed** (about 18 seconds). Both are silent; chapter captions are part of the video.
+## Project walkthrough
+
+[Watch the 28-second project tour](media/v0.50.0/explore.mp4) · [Double-speed GIF](media/v0.50.0/explore.gif) · [Visual guide to Desk](desk.md)
+
+A client needs to know how long to wait after a rate limit. Follow that requirement through the sample project’s [Package](desk.md#project-maps), then check what the agents decided.
+
+| Time | What to look for |
+| --- | --- |
+| 0:00 | **Overview** compares four projects. Select `atlas-api` under **How far the needs are met**. |
+| 0:04 | Under **Needs and features**, filter by **Under way**. The wait-time requirement leads to **Rate limits per key**, then to **Routes** and **Rate limits**. |
+| 0:10 | Open **Architecture → A key over its limit**. Watch the path from the client through both modules and back to the HTTP response. |
+| 0:15 | Select **Rate limits**. Its panel lists `src/limits.rs`, the interface, and an issue about rounding. |
+| 0:18 | In **Intel → Carried out**, select **Under way**. The review request is linked to `atlas-review`. |
+| 0:22 | Open **Intel → Align**. Expand the decisions made for you and check who decided to round up in the HTTP response. |
+
+## Desk
+
+[Watch the 36-second Desk demo](media/v0.50.0/desk.mp4) · [Feedback preview](media/v0.50.0/feedback.gif) · [Capture notes](../.demo-studio/english-050.md)
+
+In `atlas-api`, the console shows which keys are over their limit, but leaves out when they can retry. The walkthrough follows a request from the project history to the running console, then turns an observation into a task.
+
+| Time | What to look for |
+| --- | --- |
+| 0:00 | Look across four projects on **Desk**. The console sits beside the requests in **What you said today**. |
+| 0:03 | Select `atlas-api` in **Matters**. The next step needs permission to run the test suite. |
+| 0:07 | Open the earlier review request. Expand **Settled**, **Still open** and **Sessions** to see the decision, outstanding work and agents involved. |
+| 0:13 | Under **Pages and files**, open the Markdown report the agent left for the project. |
+| 0:15 | Type *Open Atlas console* in the project input. The saved page opens inside Sturnus. |
+| 0:20 | Select **Point and say**, click beside the count of keys over their limit and enter *Show when each key can retry.* |
+| 0:27 | Choose **Keep as a task**. The remark is saved for later. No agent receives a message. |
+| 0:32 | Return to **Desk → Board**. The new task appears in **Waiting**. |
+
+The GIF covers the last four steps at 1.6× speed. The recording uses an isolated Sturnus 0.50.0 service, a local example app and simulated sessions. The saved remark and task are real changes to the sample workspace.
+
+### Inspect the project without playing the video
+
+![The original request and Codex response alongside the project's settled decisions, open tasks, sessions, report and app.](media/v0.50.0/context.webp)
+
+**One place to pick up the work.** The reply sits in the middle. On the left, expand **Sessions** to see everyone who worked on this project. On the right, follow **The next step is yours** to the waiting agent, or open a report in **Pages and files**.
+
+![A numbered pin on the Atlas console links the count of over-limit keys to a remark asking for retry times.](media/v0.50.0/remark.webp)
+
+**Two ways to act on a remark.** Choose **Tell its session** to pass the comment to the agent, or **Keep as a task** to put it on the board for later. The video takes the second path.
+
+## Branch review
+
+[Watch the 27-second review](media/v0.50.0/review.mp4) · [Double-speed GIF](media/v0.50.0/review.gif) · [Capture notes](../.demo-studio/english-050.md)
+
+The English README shows Sturnus 0.50.0 running on an isolated local service. The projects, agent events, discussions and costs are examples. The recording follows real clicks in the dashboard. Local stand-ins replace the model CLIs. No messages or approvals were sent during the recording. The video is silent, with six chapter captions and a visible pointer.
+
+| Time | What to look for |
+| --- | --- |
+| 0:00 | Two sessions share the `feat/usage-limits` worktree. One is waiting and the other is working. |
+| 0:03 | Open `atlas-limits`. Claude Code wants to run `cargo test -p atlas-api`. Under **Changes**, expand `docs/limits.md` and widen the panel to read the HTTP 429 behavior. |
+| 0:13 | Open `atlas-review`. Codex flags the difference between a fractional wait time and the whole seconds the client expects. |
+| 0:17 | Search for `atlas-api` and select the project among the matching sessions and conversations. |
+| 0:21 | Open **Channels**. The agents discuss rounding up when the route writes the header and keeping the limiter precise. |
+| 0:25 | Return to **Overview**. The project's **Decisions** panel records the rule for future sessions. |
+
+### Ask a second agent to review a branch
+
+A running Claude Code session can use the bundled `amail` CLI to start a Codex review and receive the answer in its conversation.
+
+```sh
+amail session start --agent codex \
+  --here "Review Retry-After rounding.
+  Report findings without edits."
+```
+
+`--here` shares the checkout, including uncommitted files. The reviewer still has permission to edit files. For parallel implementation, use `--worktree` to give the second agent a separate branch and folder. See [bringing in another session](workflows.md#one-more-session-asked-for-by-a-session) and [worktree setup](operations.md#new-worktrees-ignored-files-brought-over-a-setup-command).
+
+## Earlier workspace tour
+
+[Full MP4 / 完整视频](media/v0.13.1/walkthrough.mp4)
+
+The 36-second video follows one task through the actual Sturnus **0.13.1** frontend. The [earlier GIF](media/v0.13.1/walkthrough.gif) shows the same sequence at **2× speed** (about 18 seconds). Both are silent; chapter captions are part of the video.
 
 36 秒视频沿着一项工作浏览 Sturnus **0.13.1 的真实前端**。README 中的 GIF 是同一段操作的 **2 倍速版本**，约 18 秒。两者均无声，视频内含章节说明。
 

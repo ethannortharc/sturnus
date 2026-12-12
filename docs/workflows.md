@@ -1,6 +1,6 @@
 # Workflows: how a team works, in one file
 
-A team (see "A team on a matter" in the README) follows a **workflow**. A workflow is one JSON file that puts in one place what would otherwise be said again each time: the instructions of each step (its skills), the model and tools of each step's agent, the rules every agent is told, the limits, and what the workflow asks you for when you use it. It is used by its name: on the matter's team page under **Workflow**, or by a session that reads and writes the files with `amail workflow`.
+A [team](desk.md#run-a-team) follows a **workflow**. A workflow is one JSON file that puts in one place what would otherwise be said again each time: the instructions of each step (its skills), the model and tools of each step's agent, the rules every agent is told, the limits, and what the workflow asks you for when you use it. It is used by its name: on the matter's team page under **Workflow**, or by a session that reads and writes the files with `amail workflow`.
 
 ## Where the files are
 
