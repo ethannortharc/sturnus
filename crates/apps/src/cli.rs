@@ -117,8 +117,7 @@ fn listed() -> Option<Vec<Value>> {
 
 /// Whether the plugin is at work: the deck runs, and the settings have the plugin on.
 fn at_work() -> bool {
-    sturnus_mail::deck().is_some()
-        && sturnus_deck::builtins::is_on(&sturnus_deck::config::Config::load(), super::APPS)
+    sturnus_mail::deck().is_some() && super::builtin().on_in(&sturnus_deck::config::Config::load())
 }
 
 fn one<'a>(apps: &'a [Value], name: &str) -> Option<&'a Value> {

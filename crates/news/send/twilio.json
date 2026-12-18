@@ -1,0 +1,18 @@
+{
+  "format": "sturnus.news.send/1",
+  "id": "twilio",
+  "kind": "sms",
+  "name": "Twilio",
+  "about": "SMS by Twilio's API: your Account SID and Auth Token, and a number of yours there to send from.",
+  "about_zh": "用 Twilio 的接口发短信：要你的 Account SID 和 Auth Token，以及你在 Twilio 的一个发信号码。",
+  "docs": "https://www.twilio.com/docs/messaging/api/message-resource",
+  "key": {"label": "Auth Token"},
+  "account": {"label": "Account SID"},
+  "from": {"label": "From", "hint": "+12025550123"},
+  "request": {
+    "method": "POST",
+    "url": "https://api.twilio.com/2010-04-01/Accounts/{{account}}/Messages.json",
+    "auth": {"basic": ["{{account}}", "{{key}}"]},
+    "form": {"To": "{{to}}", "From": "{{from}}", "Body": "{{text}}"}
+  }
+}

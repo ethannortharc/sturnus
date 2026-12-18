@@ -1019,6 +1019,7 @@ pub fn builtin() -> sturnus_deck::builtins::Builtin {
         ],
         blurb: "",
         help: cli::HELP,
+        usual_on: true,
         plugin: Box::new(move || {
             let made = made.clone();
             plugin_made(Parts::real(), move |u| *made.borrow_mut() = Some(u.clone()))

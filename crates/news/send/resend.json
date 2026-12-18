@@ -1,0 +1,17 @@
+{
+  "format": "sturnus.news.send/1",
+  "id": "resend",
+  "kind": "email",
+  "name": "Resend",
+  "about": "Email by Resend's API: an API key of yours, and a sender address on a domain you verified there.",
+  "about_zh": "用 Resend 的接口发邮件：要你自己的 API key，发件地址要用你在 Resend 验证过的域名。",
+  "docs": "https://resend.com/docs/api-reference/emails/send-email",
+  "key": {"label": "API key"},
+  "from": {"label": "From", "hint": "News <news@your-domain.example>"},
+  "request": {
+    "method": "POST",
+    "url": "https://api.resend.com/emails",
+    "headers": {"Authorization": "Bearer {{key}}", "Idempotency-Key": "{{once}}"},
+    "json": {"from": "{{from}}", "to": "{{to}}", "subject": "{{subject}}", "html": "{{html}}", "text": "{{text}}"}
+  }
+}

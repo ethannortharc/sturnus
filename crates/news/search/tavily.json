@@ -1,0 +1,29 @@
+{
+  "format": "sturnus.news.search/1",
+  "id": "tavily",
+  "name": "Tavily",
+  "about": "A search API made for agents; asked for news (topic news), with the date each page was published.",
+  "about_zh": "为 agent 做的搜索接口；按新闻来搜（topic news），带每个网页的发布日期。",
+  "docs": "https://docs.tavily.com/documentation/api-reference/endpoint/search",
+  "key": {"label": "API key (tvly-…)"},
+  "request": {
+    "method": "POST",
+    "url": "https://api.tavily.com/search",
+    "headers": {"Authorization": "Bearer {{key}}"},
+    "json": {
+      "query": "{{q}}",
+      "topic": "news",
+      "max_results": "{{n}}",
+      "time_range": "{{fresh}}",
+      "include_published_date": true
+    }
+  },
+  "fresh": {"day": "day", "week": "week", "month": "month"},
+  "read": {
+    "items": "results",
+    "title": "title",
+    "url": "url",
+    "text": "content",
+    "when": "published_date"
+  }
+}

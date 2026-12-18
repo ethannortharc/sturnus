@@ -18,6 +18,7 @@ fn builtin_list() -> Vec<builtins::Builtin> {
         sturnus_usage::builtin(),
         sturnus_overlap::builtin(),
         sturnus_push::builtin(),
+        sturnus_news::builtin(),
     ]
 }
 
@@ -34,28 +35,28 @@ fn more() -> sturnus_mail::help::More {
                 return Vec::new();
             }
             let config = sturnus_deck::config::Config::load();
-            triggers_of(&|id| builtins::is_on(&config, id))
+            triggers_of(&|b| b.on_in(&config))
         },
         topics: || {
             let config = sturnus_deck::config::Config::load();
-            topics_of(&|id| builtins::is_on(&config, id))
+            topics_of(&|b| b.on_in(&config))
         },
         all: || {
             let config = sturnus_deck::config::Config::load();
-            help_all(&|id| builtins::is_on(&config, id))
+            help_all(&|b| b.on_in(&config))
         },
     }
 }
 
 /// The clauses of the start's sentence of triggers beside the mailbox's own, those of the built-in plugins ON says
 /// are on: the teams', the sessions' sessions start, then each plugin's under its `amail` word.
-fn triggers_of(on: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
+fn triggers_of(on: &dyn Fn(&builtins::Builtin) -> bool) -> Vec<(&'static str, &'static str)> {
     let mut out = vec![
         ("teams", matters::team_cli::CLAUSE),
         ("sessions", matters::session_cli::CLAUSE),
     ];
     for b in builtin_list() {
-        if let Some(word) = b.word().filter(|_| !b.blurb.is_empty() && on(b.id)) {
+        if let Some(word) = b.word().filter(|_| !b.blurb.is_empty() && on(&b)) {
             out.push((word, b.blurb));
         }
     }
@@ -64,14 +65,14 @@ fn triggers_of(on: &dyn Fn(&str) -> bool) -> Vec<(&'static str, &'static str)> {
 
 /// The topics of `amail help` beside the mailbox's own: the teams, the sessions sessions start, the record, then each
 /// built-in plugin ON says is on, named by its `amail` word, its text the plugin's help as it gives it.
-fn topics_of(on: &dyn Fn(&str) -> bool) -> Vec<sturnus_mail::help::Topic> {
+fn topics_of(on: &dyn Fn(&builtins::Builtin) -> bool) -> Vec<sturnus_mail::help::Topic> {
     let mut out = vec![
         matters::team_cli::topic(),
         matters::session_cli::topic(),
         know::cli::topic(),
     ];
     for b in builtin_list() {
-        let Some(word) = b.word().filter(|_| on(b.id)) else {
+        let Some(word) = b.word().filter(|_| on(&b)) else {
             continue;
         };
         let about = if b.blurb.is_empty() {
@@ -96,10 +97,10 @@ fn topics_of(on: &dyn Fn(&str) -> bool) -> Vec<sturnus_mail::help::Topic> {
 /// What `amail help all` has after the mailbox's own help, as `amail help` printed it before it had topics: the
 /// workflows and the teams, the sessions sessions start, the record, the commands of the built-in plugins ON says are
 /// on.
-fn help_all(on: &dyn Fn(&str) -> bool) -> String {
+fn help_all(on: &dyn Fn(&builtins::Builtin) -> bool) -> String {
     let lines: Vec<&str> = builtin_list()
         .iter()
-        .filter(|b| !b.help.is_empty() && on(b.id))
+        .filter(|b| !b.help.is_empty() && on(b))
         .map(|b| b.help)
         .collect();
     let mut out = format!(
@@ -509,7 +510,7 @@ mod tests {
             .filter_map(|b| b.word())
             .collect();
         assert_eq!(words, ["app", "publish", "usage"]);
-        let on = |_: &str| true;
+        let on = |_: &super::builtins::Builtin| true;
         let ours = super::triggers_of(&on);
         assert_eq!(
             ours.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
@@ -554,6 +555,31 @@ mod tests {
         for t in &topics {
             assert!(all.contains(&t.text), "{}", t.name);
         }
+    }
+
+    /// The news plugin begins off: with settings that say nothing of the plugins, it alone is off and the others are
+    /// on, as they were.
+    #[test]
+    fn news_begins_off_and_every_other_plugin_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        std::fs::write(&file, "{}").unwrap();
+        let cfg = sturnus_deck::config::Config::load_at(&file);
+        let on: Vec<(&str, bool)> = super::builtin_list()
+            .iter()
+            .map(|b| (b.id, b.on_in(&cfg)))
+            .collect();
+        assert_eq!(
+            on,
+            [
+                ("apps", true),
+                ("publish", true),
+                ("usage", true),
+                ("overlap", true),
+                ("push", true),
+                ("news", false)
+            ]
+        );
     }
 
     /// `becomes`: the copy above the versions becomes what `current` names when that is another program, be it of

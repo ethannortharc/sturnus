@@ -124,6 +124,7 @@ pub fn builtin_with(parts: impl Fn() -> Parts + 'static) -> sturnus_deck::builti
         ],
         blurb: "",
         help: "",
+        usual_on: true,
         plugin: Box::new(move || plugin(parts())),
         off: None,
     }

@@ -202,6 +202,7 @@ fn a_built_in_plugin_s_action_is_counted_by_the_words_it_declares() {
             files: &[],
             blurb: "",
             help: "",
+            usual_on: true,
             plugin: Box::new(|| {
                 sturnus_kernel::plugin_fn("toy", sturnus_kernel::Inject::default(), |ctx, _| {
                     let web = ctx.get::<sturnus_deck::web::Web>(sturnus_deck::api::WEB)?;

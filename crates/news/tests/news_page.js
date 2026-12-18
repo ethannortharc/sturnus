@@ -1,0 +1,189 @@
+// Draws the news plugin's page (the issue, 调整, the first newsletter's form, an issue being made, a run that failed,
+// the section under its row in the settings) with crates/news/web/news.js's own functions, from what the deck answered,
+// and prints the HTML each makes. For tests/page.rs: nothing the web, a model or a file said (titles, summaries, sites,
+// names, words, faults) may reach the page as markup, nor as "[object Object]"; a link only where it is a whole
+// http(s) address, a picture only from the deck's own route. Then the same with an answer whose texts are of another
+// kind or are markup where a number is looked for (`hostile`): none of it may reach the page as markup either. Last, a
+// few presses on the page's own handlers, and what they sent.
+//
+// stdin: {"web": the page's folder, "news_js": the plugin's script, "answers": {address: what GET answered},
+//         "first": the address of the answer with newsletters, "empty": that of the answer with none, "unsigned": that of
+//         the answer with newsletters as a reader not signed in is given it}
+// stdout: [[what was drawn, its HTML], …, ["sent", what the handlers sent]]
+//
+// news.js is run whole, as the browser runs it after the page's own scripts, with the page's own esc, ago, agoT and
+// desk.js's DKPLUG, dkHref, dkWfTxt and dkSee; the rest of what it names is given here, and a name it uses that is not
+// given is an error, so that nothing is drawn by a stand-in without this file saying so.
+
+const fs = require('fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const read = name => fs.readFileSync(input.web + '/' + name, 'utf8');
+const line = (src, begins) => {
+  const l = src.split('\n').find(l => l.startsWith(begins));
+  if (!l) throw new Error('not found in the page: ' + begins);
+  return l;
+};
+const block = (src, begins) => {
+  const ls = src.split('\n'), i = ls.findIndex(l => l.startsWith(begins));
+  if (i < 0) throw new Error('not found in the page: ' + begins);
+  const j = ls.findIndex((l, k) => k > i && l === '}');
+  return ls.slice(i, j + 1).join('\n');
+};
+const app = read('app.js'), desk = read('desk.js');
+const real = [
+  line(app, 'const esc = '), block(app, 'function ago('), line(app, 'const agoT = '),
+  line(desk, 'const DKPLUG = '), line(desk, 'const dkHref = '), line(desk, 'const dkWfTxt = '),
+  line(desk, 'const DKUNSEEN = '), line(desk, 'const dkSee = '),
+].join('\n');
+
+// (no timer of the page's keeps this program running)
+globalThis.setInterval = () => 0;
+const out = [];
+const given = {
+  window: { parseRoute: () => ({ name: '' }), build() {}, render() {}, dkCrumb: () => '', drawSettings() {} },
+  // (in the browser a name of the window's is a name of the page's: the address is read by whatever stands there now)
+  get parseRoute() { return this.window.parseRoute; },
+  document: { addEventListener(t, f) { (given.__on[t] = given.__on[t] || []).push(f); }, hidden: true, activeElement: null, getElementById: () => null },
+  // (the page was opened at one of the plugin's addresses, which the page's own scripts read as the first page)
+  location: { hash: '#/news/new' },
+  store: { get: (k, d) => d, set() {} },
+  S: { sessions: [] }, DKP: [], LANG: 'zh', pane: '',
+  route: { name: 'home' },
+  tt: (zh, en) => (given.LANG === 'en' ? en : zh),
+  t: (zh, more) => (more ? zh.replace(/\{(\w+)\}/g, (_, k) => more[k]) : zh),
+  dkGet: async u => { given.__asked.push(u); const a = given.__in.answers; return a && Object.prototype.hasOwnProperty.call(a, u) ? JSON.parse(JSON.stringify(a[u])) : null; },
+  toast() {}, render() {}, build() {}, drawSettings() {}, phone: () => given.__phone, dkLoad: undefined,
+  confirm: () => true,
+  api: async (name, body) => { given.__sent.push([name, body]); return { ok: true, id: 'l-00000000' }; }, $: () => null, dkFrame: b => b,
+  __in: input, __out: out, __asked: [], __on: {}, __sent: [], __phone: false,
+};
+const world = new Proxy(given, {
+  has: (t, k) => typeof k === 'string' && !(k in globalThis),
+  get: (t, k) => {
+    if (k === Symbol.unscopables) return undefined;
+    if (!(k in t)) throw new ReferenceError(`the page uses ${String(k)}, which this test does not give it`);
+    return t[k];
+  },
+  set: (t, k, v) => { t[k] = v; return true; },
+});
+
+const driver = `
+// (where the page stands once the plugin's script has run: at the address it was opened at)
+__out.push(['opened at', JSON.stringify(route)]);
+const M = '<xss a="1">&', IMG = '<img src=x onerror=alert(1)>';
+const TEXTS = ['name', 'title', 'lead', 'summary', 'why', 'site', 'host', 'when', 'topic_name', 'want', 'wish', 'text', 'about',
+  'label', 'key_label', 'path', 'docs', 'url', 'image', 'note', 'own_at', 'own_fault', 'until', 'since', 'step', 'source', 'lang', 'thumb', 'kind', 'at', 'sha',
+  'to', 'service', 'state', 'by', 'from_value', 'from_label', 'from_hint', 'account_label', 'about_zh'];
+const NUMS = ['n', 'size', 'weight', 'rated', 'avg', 'score', 'begun', 'ended', 'since', 'from', 'searches', 'calls', 'pages', 'pictures', 'secs', 'ratings', 'learned_at', 'by_hand_today',
+  'count', 'status', 'tries', 'email', 'sms', 'recipients', 'sends_an_hour'];
+function hostile(v, k, n) {
+  if (Array.isArray(v)) return v.map((x, i) => hostile(x, k, n + i));
+  if (v && typeof v === 'object') { const o = {}; for (const [kk, x] of Object.entries(v)) o[kk] = hostile(x, kk, n + 1); return o; }
+  if (typeof v === 'string' && TEXTS.includes(k)) return n % 3 === 0 ? { x: M } : n % 3 === 1 ? [M, 5] : M + v;
+  if (typeof v === 'number' && NUMS.includes(k)) return IMG;
+  if (k === 'words' || k === 'deck_words' || k === 'blocked' || k === 'faults' || k === 'skipped' || k === 'what' || k === 'models') return [M, { x: M }, 7];
+  return v;
+}
+function draw(tag, j) {
+  for (const lang of ['zh', 'en']) {
+    LANG = lang;
+    const put = (what, html) => __out.push([tag + ' · ' + lang + ' · ' + what, String(html)]);
+    NW.j = j; NW.form = null; NW.formOf = ''; NW.open = {}; NW.why = {};
+    route = { name: 'news', view: 'issue', l: '', i: '' };
+    NW.of = nwQ();
+    put('head', nwHeadHtml());
+    put('issue', nwBodyHtml());
+    // (every item with its line of why open)
+    for (const x of nwA(nwO(j && j.issue).items)) if (x && typeof x.id === 'string') NW.why[x.id] = true;
+    put('issue, why open', nwBodyHtml());
+    NW.why = {};
+    // (the issue's sending asked for: it names to whom and through what, and waits for a yes)
+    NW.confirm = nwT(nwO(j && j.issue).id);
+    put('issue, confirm', nwBodyHtml());
+    NW.confirm = '';
+    route = { name: 'news', view: 'adjust', l: '', i: '' };
+    NW.open = { 0: true, 1: true, 2: true };
+    put('adjust', nwBodyHtml());
+    NW.form = null; NW.formOf = ''; NW.sform = null; NW.sformOf = '';
+    route = { name: 'news', view: 'new', l: '', i: '' };
+    put('new', nwBodyHtml());
+    put('settings row', nwServicesHtml());
+    __phone = true;
+    route = { name: 'news', view: 'issue', l: '', i: '' };
+    put('phone issue', nwBodyHtml());
+    __phone = false;
+  }
+}
+// (an answer as it is when an issue of the shown newsletter is being made, and when the last one failed)
+function made(j, latest) {
+  const r = JSON.parse(JSON.stringify(j));
+  if (latest) r.latest = latest; else r.run = { letter: r.letter, issue: 'i-0000000009', step: 'links', counts: { words: [2, 2], topics: [2, 2], candidates: 9, links: [4, 9] }, since: r.now };
+  return r;
+}
+const first = __in.answers[__in.first], empty = __in.answers[__in.empty], unsigned = __in.answers[__in.unsigned];
+draw('real', first);
+draw('hostile', hostile(JSON.parse(JSON.stringify(first)), '', 0));
+draw('empty', empty);
+draw('hostile empty', hostile(JSON.parse(JSON.stringify(empty)), '', 0));
+draw('unsigned', unsigned);
+draw('hostile unsigned', hostile(JSON.parse(JSON.stringify(unsigned)), '', 0));
+for (const lang of ['zh', 'en']) {
+  LANG = lang;
+  route = { name: 'news', view: 'issue', l: '', i: '' };
+  NW.j = made(first); NW.of = nwQ();
+  __out.push(['made · ' + lang, nwBodyHtml()]);
+  NW.j = hostile(made(first), '', 0);
+  __out.push(['hostile made · ' + lang, nwBodyHtml()]);
+  NW.j = made(first, { id: 'i-0000000010', n: 9, state: 'failed', why: M + ' the search failed', begun: first.now + 60, steps: {} });
+  __out.push(['failed · ' + lang, nwBodyHtml()]);
+}
+// (what 调整 sends when saved, as made from the newsletter the deck answered, with a topic added and one weight moved)
+NW.j = JSON.parse(JSON.stringify(first)); NW.form = null; NW.formOf = '';
+const f = nwFormOf(nwLetter());
+f.topics.push({ id: '', name: 'Added', want: 'a line', words: 'one\\ntwo', deck: [], on: false, weight: 0, rated: 0, avg: 0 });
+f.topics[0].weight = 2; f.kind = 'day'; f.at = '06:45';
+__out.push(['form body', JSON.stringify(nwFormBody(f))]);
+NW.form = null; NW.formOf = '';
+// (the addresses the page reads, as the browser gives them)
+const routes = ['#/news', '#/news/new', '#/news/l/l-0123abcd', '#/news/l/l-0123abcd/adjust', '#/news/l/l-0123abcd/i/i-0123456789', '#/news/l/x<b>', '#/news/l/l-0123abcd/i/../../x'];
+__out.push(['routes', JSON.stringify(routes.map(h => { location.hash = h; return window.parseRoute(); }))]);
+// (presses: 赞 on an item, then 赞 again; a score; a block; 发送这一期, which asks first, then 发送)
+async function presses() {
+  LANG = 'en';
+  NW.j = JSON.parse(JSON.stringify(first)); route = { name: 'news', view: 'issue', l: '', i: '' }; NW.of = nwQ();
+  const item = nwA(nwO(NW.j.issue).items)[0];
+  const fire = async (type, e) => { for (const f of __on[type] || []) await f(e); };
+  const press = attrs => ({ target: { closest: s => { const m = s.match(/^\\[data-([a-z-]+)\\]$/); if (!m) return null; const k = m[1].replace(/-([a-z])/g, (_, c) => c.toUpperCase()); return Object.prototype.hasOwnProperty.call(attrs, k) ? { dataset: attrs, disabled: false, closest: () => ({ dataset: { nwItem: item.id } }) } : null; } } });
+  await fire('click', press({ nwThumb: 'up' }));
+  await fire('click', press({ nwThumb: 'up' }));
+  await fire('click', press({ nwScore: '4' }));
+  await fire('click', press({ nwBlock: 'spam.example', nwOn: '1' }));
+  const issue = nwT(nwO(NW.j.issue).id);
+  await fire('click', press({ nwSend: issue }));
+  __out.push(['asked before sending', JSON.stringify({ sent: __sent.length, html: nwBodyHtml() })]);
+  // (the sending set again meanwhile, in another tab say: the bar closes and says so; asked again, then 发送)
+  const lt = nwLetter(), was = lt.send.at;
+  lt.send.at = was + 5; nwConfirmCheck();
+  __out.push(['asked, then the sending changed', nwBodyHtml()]);
+  lt.send.at = was;
+  await fire('click', press({ nwSend: issue }));
+  // (another newsletter looked at meanwhile: the bar is closed there and nothing is said; back, it is asked again)
+  // (a second newsletter, whose sending was set at another time: that is no change of the first one's)
+  const letterWas = NW.j.letter, twin = Object.assign({}, lt, { id: lt.id.slice(0, -1) + (lt.id.endsWith('9') ? '8' : '9'), send: Object.assign({}, lt.send, { at: was + 3 }) });
+  NW.j.letters.push(twin); NW.j.letter = twin.id; nwConfirmCheck();
+  __out.push(['asked, then another newsletter', JSON.stringify({ confirm: NW.confirm, gone: NW.confirmGone, other: nwLetter() === twin })]);
+  NW.j.letters.pop(); NW.j.letter = letterWas;
+  await fire('click', press({ nwSend: issue }));
+  // (the sending set again after the bar was drawn and before the page read it: 发送 carries the time the bar was
+  // opened with, which the server refuses, not the time the page holds by now)
+  lt.send.at = was + 9;
+  await fire('click', press({ nwSendgo: issue }));
+  lt.send.at = was;
+  __out.push(['sent', JSON.stringify(__sent)]);
+}
+__wait = presses();
+`;
+given.__wait = null;
+given.__text = "'use strict';\n" + real + '\n' + fs.readFileSync(input.news_js, 'utf8') + '\n' + driver;
+with (world) { eval(__text); }
+Promise.resolve(given.__wait).then(() => console.log(JSON.stringify(out)), e => { console.error((e && e.stack) || String(e)); process.exit(1); });

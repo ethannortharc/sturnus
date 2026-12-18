@@ -327,6 +327,7 @@ fn toy() -> Builtin {
         files: &[],
         blurb: "",
         help: "",
+        usual_on: true,
         plugin: Box::new(|| {
             plugin_fn("toy", Inject::new([api::WEB]), |ctx, _| {
                 let web = ctx.get::<Web>(api::WEB)?;
@@ -498,7 +499,7 @@ fn settings_by_hand_take_switches_only_as_booleans() {
         json!({"url": s.url("/deck"), "names": "false", "links": "true",
                          "link": "http://deck.example.invalid:7788", "lang": "en"}),
     );
-    assert!(!builtins::is_on(&cfg, "push"));
+    assert!(!builtins::is_on(&cfg, "push", true));
     let read = push::Settings::of(&cfg.get("push"));
     assert_eq!((read.names, read.links), (false, false));
     let mut p = w.push();
@@ -521,7 +522,7 @@ fn settings_by_hand_take_switches_only_as_booleans() {
         cfg.set_saved(c).unwrap();
         let read = push::Settings::of(&cfg.get("push"));
         assert_eq!((read.names, read.links), (false, false), "{names} {links}");
-        assert!(!builtins::is_on(&cfg, "push"), "{on}");
+        assert!(!builtins::is_on(&cfg, "push", true), "{on}");
     }
     // (nothing written: the name on, the link off, the plugin on)
     let cfg = set(json!({"url": s.url("/deck")}));
@@ -529,5 +530,5 @@ fn settings_by_hand_take_switches_only_as_booleans() {
         .unwrap();
     let read = push::Settings::of(&cfg.get("push"));
     assert_eq!((read.names, read.links), (true, false));
-    assert!(builtins::is_on(&cfg, "push"));
+    assert!(builtins::is_on(&cfg, "push", true));
 }

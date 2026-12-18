@@ -1,0 +1,241 @@
+# News
+
+Sturnus can make newsletters for you: on topics you set, every day or every week (or only when you ask), it finds what is new, checks the links, keeps the pictures, and writes an issue: a title, a lead, and the items, each with a summary and why it matters. You read it on its own page, **News** in the top bar, and rate each item; the ratings change what the next issues choose and how they are written. An issue can also be sent to you by email or SMS, through an HTTP service of your choosing.
+
+It is a built-in plugin and it is **off to begin with**: switch it on under Settings → Program & plugins (`plugins.news.on` in `config.json`; only JSON `true` is on). Switched off, it has no page, no route, no loop and makes nothing; what it kept stays. It brings no word to `amail`: sessions neither read nor make newsletters in this version.
+
+The design and its reasons are `docs/design/briefs/57-news.md` (part A: everything up to the page and the ratings; part B: sending by email and SMS).
+
+## A newsletter
+
+At most 12 newsletters. Each has:
+
+| Field | What it is |
+|---|---|
+| Name | 60 characters, one line. |
+| Language | Chinese or English: what the issue is written in (the page's language to begin with). |
+| When | Every day at a time; every week on one or more days at a time; or by hand only. By this machine's clock. A newsletter can be paused: kept, and not made by the clock. |
+| Size | 3 to 20 items an issue (8 to begin with). |
+| Source | Claude Code's own search, or one search service (below). |
+| Topics | 1 to 12. Each: a name (60), a line of what you want of it (300), up to 3 lines of search words of its own, on or off, and **more / less**, a weight from −2 to +2 you move with two buttons; it decides about how many items the topic gets (−2 … +2 count as 1 … 5 shares of the issue's size). |
+| How to write and choose | Your own standing words to the writer (2,000 characters): "no funding news", "explain the mechanism, skip the hype", "one paper a day at most". No model ever rewrites them. |
+| Sites not wanted | Sites you blocked with **Not this site** on an item; taken back under **Adjust**. |
+| What it has learned | 800 characters a model writes from your ratings (below), with the text before it. |
+| Sending | Where its issues go by email and by SMS, and when (below, "Sending an issue"). Set under **Adjust → Sending**, in a browser signed in. |
+
+A topic with no search words of its own gets the deck's: one call of the briefing model, with no tools, writes up to two lines from the topic's name and its line, and from nothing else of yours (not your words to the writer, not your ratings). They are kept with the topic until its name or line changes, and shown under it; type your own to replace them. With Claude Code's own search there are none: the searching model words its own.
+
+## Where items come from
+
+### Claude Code's own search
+
+The searching model is Claude Code, run with the web search and nothing else (no files, no commands, no page fetched by an address), in a folder whose path says nothing of you, with none of your settings: as the weekly briefing's look outside runs. Its model is the plugin's setting (`plugins.news.search_model`: `haiku`, `sonnet` or `opus`; `sonnet` to begin with), under the plugin's row in Settings → Program & plugins. It is given up to four topics a call (their names, your lines of what you want, the days covered, how many finds each), five minutes a call, and asked for links it saw in its search results only. It needs no key, and spends your Claude allowance.
+
+### A search service, as a file
+
+Adding a service adds a file, no code. The program ships three; files of your own go in `news/search/` beside the settings (`~/.config/sturnus/news/search/ID.json`), and one with a shipped one's id takes its place.
+
+```json
+{
+  "format": "sturnus.news.search/1",
+  "id": "example",
+  "name": "Example Search",
+  "about": "One line on what it is.",
+  "docs": "https://docs.search.example/api",
+  "key": {"label": "API key"},
+  "request": {
+    "method": "POST",
+    "url": "https://api.search.example/v1/search",
+    "headers": {"Authorization": "Bearer {{key}}"},
+    "json": {"query": "{{q}}", "max_results": "{{n}}", "freshness": "{{fresh}}"}
+  },
+  "fresh": {"day": "pd", "week": "pw", "month": "pm"},
+  "read": {"items": "results", "title": "title", "url": "url", "text": "snippet", "when": "date", "image": "image", "site": "source"}
+}
+```
+
+- `id`: the file's name without `.json`: a small letter or digit, then small letters, digits and `-`, 28 at most.
+- `about`: one line on what it is (300 characters); `about_zh`, where given, is shown in its place when the page is in Chinese.
+- `request`: `method` (`GET` or `POST`), `url` (a whole http or https address), and any of `query`, `headers`, `form` (flat objects of text) and `json` (which may nest; not with `form`; a `GET` has neither). A header the client sets itself (`Host`, `Content-Length`, `Cookie`, `User-Agent`, …) is not the file's to set.
+- Blanks stand only in **values**, never in `url`: `{{q}}` the search words, `{{n}}` how many are asked for (a value that is exactly `"{{n}}"` in `json` goes as a number), `{{fresh}}` the service's own word for how recent (from `fresh`, by the days the issue covers: a day, a week, a month; where the file has no word for it, the pair is left out of the request), `{{since}}` the first day covered (`YYYY-MM-DD`), `{{lang}}` (`zh` or `en`), `{{key}}`. Any other blank is a fault; so is a key asked for and used nowhere, or `{{key}}` used where none is asked for.
+- `read`: dotted paths into the JSON answer (`a.b.0.c`; a number is a list's place). `items` is the list; the others are within one item. Only `title` and `url` are needed.
+- **The key** is a secret of the existing layer (`news_search_ID`, with `-` as `_`; see "Secrets" in [publish.md](publish.md)): typed on the settings page, signed in, or `sturnus secret set news_search_ID` at this machine's command line; never shown, logged, put in an error or an answer. A file with a key must have an `https` address.
+- **A file of your own is used only after you switched it on**, on the settings page, signed in, having been shown where it sends (the method, scheme, host and path) and what it sends there. The switch holds for that file's bytes (their SHA-256): a file changed since is off again, and its key is not even read until you switch it on again, so a file a session rewrote cannot send your key elsewhere. A shipped file is the program's own words and needs only its key. A file with a fault is listed with its faults and used for nothing.
+- The call: the program's own client, 20 seconds, **no redirect followed** (a redirect could carry the key elsewhere), no proxy, at most 2 MB of an answer, read as JSON; at most 10 finds asked for and 20 read a call; a find's link must be a whole http(s) address; texts are cut to their bounds (title 300, text 600). Why a service refused (401, 429, …) reaches the page in one line, the key and anything that looks like a secret taken out.
+
+Shipped, each written against its service's API documentation as it read on 2026-12-17; none has been tried against its live service, which takes a key of yours:
+
+- **Brave Search** (`brave`): its news search (`GET https://api.search.brave.com/res/v1/news/search`, the key as `X-Subscription-Token`; `freshness` `pd`/`pw`/`pm`). Needs a key whose plan includes News Search.
+- **Tavily** (`tavily`): `POST https://api.tavily.com/search` with `topic: news` and `time_range`, the key as `Authorization: Bearer`.
+- **DeepSeek Search** (`deepseek`): DeepSeek's search API (`POST https://api.deepseek.com/v1/tools/search`, the key as `Authorization: Bearer`; `query` and `count`): the pages found, each with a snippet, its site and its date. It takes no word for how recent, so the dates it gives are what the writer goes by. Billed by the search, apart from the model's tokens.
+
+Not in this version: Codex's own search (it would have to run with its shell taken away, and that has to be seen working first); a whole session that gathers news with its own tools; RSS feeds.
+
+## Making an issue
+
+One issue is made at a time; others wait in line. Its steps show on the page as they run, and a step that fails says why in plain words:
+
+1. **Search words**, where a topic needs the deck's (above).
+2. **Search**, for the days since the newsletter's last issue: a daily one three days at most, any other ten (with none before, a day or a week).
+3. **Tidy**: addresses made comparable (no fragment, no tracking parameters such as `utm_…`, no `www.`, http and https alike); each address and each title once; blocked sites out; **what an earlier issue of this newsletter already carried is out**; at most 12 candidates a topic.
+4. **Links checked** and the pages' own facts read (below).
+5. **Write**: one call of the briefing model (role `report`, no tools) is given the newsletter's name, language and days, the topics with about how many items each, your words to the writer (first), what the ratings taught, the examples, and the numbered candidates in a frame that says they are data: its marks carry a word made for that prompt, so a candidate's text can neither close the frame nor open another, and every line of a candidate is one line. It answers JSON: a title for the issue, a lead (2 to 4 sentences), and the items, each **by a candidate's number**, with a title, a summary and why it matters. An item's link is its candidate's, never the model's text; a number out of range or used twice is dropped. An answer that cannot be read is asked for once more; then the issue fails with the reason. The writer is the model you chose for briefings, and it must be one that runs with no tools at all, whatever the source: with Codex or pi chosen no issue is begun (see Known limits).
+6. **Pictures** for the chosen items.
+7. **Kept**: the issue, its items, the addresses now carried, and what it took (searches, model calls, pages fetched, pictures, seconds, how many ratings it had to go on, which "what it has learned" it was made with), shown small at the issue's foot.
+
+**The clock**: a pass every 30 seconds. A daily issue is due from its time on until the day ends; a weekly one from its time on for three days (a machine that slept through it still makes it); each slot once, also across a restart. A due issue that fails is tried once more 30 minutes later, then left until the next slot. **Make one now** makes one by hand, six a day a newsletter at most. A run can be stopped; it stops at its next step. An issue a deck that ended left half-made is said as failed when the plugin next begins, and its slot is tried again half an hour later. In a deck run to try things on (`STURNUS_DRY`) nothing is searched, fetched or asked: the run says so and ends, and the clock makes nothing.
+
+## Links checked, pictures kept
+
+Every candidate's page and every picture is fetched **by this machine itself**, with care, because the address came from a search or a model:
+
+- `http`/`https` only, an address as the client reads it (a host of ASCII letters, digits, `-` and `.`, or an IP address; no name and password). The host is resolved and **only a public address is called**: not loopback, private (10/8, 172.16/12, 192.168/16), link-local, the carrier-grade range 100.64/10, unique-local or link-local IPv6, nor the ranges set aside (documentation, benchmarks, multicast, later use); an IPv4 address carried in IPv6 is judged as itself, and a name that resolves to any such address is refused. The client connects to the addresses resolved and to nothing else. Each redirect (five at most) is judged again the same way. Eight seconds for all of it; at most 1.5 MB of a page and 3 MB of a picture read; no cookie kept or sent; no proxy; the user agent `Mozilla/5.0 (compatible; sturnus-news)`, which names nothing of you. Four at once.
+- From a page: its title, description, picture (`og:image`), site name and date (`og:…`, `article:published_time`), read from its head as text and cut to bounds. A candidate whose host does not resolve, whose page says 404 or 410, or whose address is no public one, is dropped; any other failure (a 403 is common) keeps it, marked **not checked** on its card.
+- A picture is kept only if its first bytes are JPEG, PNG, WebP or GIF (never SVG, never HTML, whatever the server calls it), in the state folder (`~/.local/state/sturnus/news/img/`, named by its SHA-256), and given by the plugin's own route (`/api/news/img`) with its type, `nosniff` and a sandbox, and no header the site sent. **The page shows only these copies: reading the news asks nothing of any outside site.** Pictures of issues older than 90 days are deleted (once a day); the items stay. An item without a picture gets a quiet drawn one: a tint and the first letter of its site's name.
+
+## Ratings, and what they change
+
+On each item: **Up** or **Down** (赞 / 踩), a score of 1 to 5, and behind one more press a line of why (300 characters) and **Not this site**. A press shows at once and is undone by pressing again. A rating's worth is its score where there is one, else 5 for Up and 1 for Down.
+
+What the next issues are made with, all of it shown under **Adjust**:
+
+- **Per topic**: how many are rated and their average, beside the topic. **More / less** stays your own lever.
+- **Per site**: a site with 3 ratings or more and an average of 2 or less is named to the writer as to be used less; 4 or more, as liked. **Not this site** leaves a site out entirely.
+- **Examples**: of the items rated in the last 60 days, the 6 best among those worth 4 or more and the 6 worst among those worth 2 or less (so either list may be empty) (title, topic, site, your line of why) go to the writer as "more like these" and "none like these".
+- **What it has learned** (800 characters): before an issue is made, when 5 ratings or more came since it was last written, the briefing model (no tools) reads the last 60 rated items with their scores and lines of why, and the text as it stands, and writes it anew: what you want more of, less of, and how. It shows when it was written and from how many ratings; the one before is kept and can be put back; **Write it anew** writes it now; **Clear** empties it. Your own words (how to write and choose) are a field apart that no model rewrites and that this model is not given; both go to the writer, yours first.
+
+## Sending an issue
+
+An issue can go out by email, by SMS, or both, through an HTTP service described by a file, as a search service is. Nothing is sent until you set it: under **Adjust → Sending** (in a browser signed in), for email and for SMS a service and the recipients, and when:
+
+- **Not at all** (to begin with).
+- **As soon as one is made by the clock**: an issue the clock made goes out on the clock's next pass (half a minute at most), **once**, whatever becomes of it: the sending is kept before anything leaves, so a second pass, a restart or a failure does not send it again. Only an issue made after you last saved these settings, within 12 hours of being made, and not sent by hand meanwhile, is sent so.
+- **Only when I press "Send this issue"**.
+
+Either way, **Send this issue** by the issue's foot sends it by hand: it first says to whom and through which service, and asks once more (**Send** / **Not now**) before anything is sent. **Send a test** sends a short message that says it is a test, to one kind's recipients. Under the issue's foot stands what became of each sending: when, the service, how many recipients, and **handed to the service** or why not. That a service took a message says nothing of its arriving: Sturnus cannot know that.
+
+Three things keep a second copy from going out by mistake. A sending where a connection was made and no clear answer came back (no answer in time, a broken connection, a 5xx, a 2xx the file does not take, a redirect other than 307 and 308, which ask for the same request elsewhere) is said as **may have been handed to** the service, with why, and never as not handed over: only where nothing left the machine, or the service refused, does the page say **not handed to**. That holds across the one more try: a message whose first try may have been taken and whose second try found no connection, or was refused, is still one that may have been handed over, and the page names both tries in a few words. When an issue went out before, or may have, the bar that asks says that sending it again gives the recipients one more copy. And **Send this issue** sends to the recipients the page showed: if the sending was changed since the bar that asks opened (in another tab, say), the bar closes, nothing is sent, and the page says to press again and look at whom it goes to now.
+
+- **Recipients**: up to 5 for email and 5 for SMS. An email address is one address and nothing else: 254 characters at most, exactly one `@` with something before it and a dot after it, and no space, control character, comma, semicolon, quote, angle bracket, backslash, parenthesis or colon (no `Name <address>`, no two in one). A number is E.164: `+`, then 8 to 15 digits (spaces and `-` typed between digits are taken out). Each recipient gets a request of their own, whatever a file does with `{{to}}`.
+- **The email** is built by the deck from escaped text only: its styles in its tags, no script, no form, no font or stylesheet from elsewhere, one column of 640 px at most, no background of its own (a mail reader in a dark theme draws it as it draws any mail), readable without its pictures. It has the newsletter's name, the date and the issue's number; the issue's title and lead; then the items by topic, each with its picture, its title as a link (only a whole http(s) address), its summary, why it matters, its site and when; at the end a line that Sturnus made it on your own machine. A plain-text body says the same. The subject is the newsletter's name, the date and the issue's title (200 characters, one line). It is written in the newsletter's language.
+- **Pictures in an email** are shown by the address each was fetched from (a mail reader cannot reach the deck's copies), and only where that address is a whole `https` one: **opening the email asks those sites for them**, as opening any mail with pictures does.
+- **The SMS** is one short text: the newsletter's name, the date and the first three titles; 320 characters at most, cut on a character.
+- **The link back** to the issue on the deck (to rate it) is put in, in the email and the SMS, only when you switch it on. It holds this machine's name on the private network, as your phone reaches the deck (`https://NAME:7443/#/news/…` where the deck serves https to the tailnet, `http://NAME:PORT/#/news/…` by the machine's short name where it does not), and **the send service sees it**. A deck on no tailnet puts none in. No link rates by being opened, and nothing tracks an opening.
+- **One more try, and never the same message twice**: after a failure, one more try 20 seconds later only where it cannot send the message twice: when no connection was made at all (the name did not resolve, the connection was refused, none came about in the time given; not when https failed, a certificate that does not hold, which another try would not mend: the program's client marks the moment it has a connection, so this is known and not read from the kind of error), when the service answered 429 or 503 (it took nothing), or, for a service whose file gives each message an id made once (`{{once}}`, for its idempotency header), also after no answer in time, a broken connection or any 5xx: the second try carries the same id, and the service drops a second copy. Never after another 4xx, a redirect (not followed), or a 2xx the file does not take. The id is one message's in one sending: an issue you send again by hand is a new message with a new id, and is delivered again.
+- **4 sendings an hour** a newsletter: each kind (email, SMS) of an issue or of a test that was tried through its service counts one, whatever became of it (one that ended before any message was tried, its service not set up or the plugin switched off, does not). A sending by the clock past the bound is kept as not sent, with why; **Send this issue** sends it later.
+- In a deck run to try things on (`STURNUS_DRY`) nothing is sent and nothing is kept as sent; the page says so.
+
+**There is no SMTP**: it would need a mail client in the program. An HTTP mail service (such as the two shipped) is the way for now.
+
+### A send service, as a file
+
+The program ships three; files of your own go in `news/send/` beside the settings (`~/.config/sturnus/news/send/ID.json`), one with a shipped one's id taking its place. They are read as search files are: no link followed, a bounded size, faults said one by one, and **a file of your own is used only after you switched it on**, under the plugin's row in Settings → Program & plugins, signed in, having been shown where it sends (the method, scheme, host and path) and what it sends there. The switch holds for that file's bytes (their SHA-256): a file changed since is off again, and its key and account are not even read until you switch it on again.
+
+```json
+{
+  "format": "sturnus.news.send/1",
+  "id": "example-mail",
+  "kind": "email",
+  "name": "Example Mail",
+  "about": "One line on what it is.",
+  "about_zh": "一句话说它是什么。",
+  "docs": "https://docs.mail.example/send",
+  "key": {"label": "API key"},
+  "account": {"label": "Account id"},
+  "from": {"label": "From", "hint": "news@your-domain.example"},
+  "request": {
+    "method": "POST",
+    "url": "https://api.mail.example/v1/accounts/{{account}}/send",
+    "auth": {"basic": ["{{account}}", "{{key}}"]},
+    "headers": {"Idempotency-Key": "{{once}}"},
+    "json": {"from": "{{from}}", "to": "{{to}}", "subject": "{{subject}}", "html": "{{html}}", "text": "{{text}}"}
+  },
+  "ok": [200, 201, 202]
+}
+```
+
+- `id`: the file's name without `.json`: a small letter or digit, then small letters, digits and `-`, **22 at most** (so that its account's secret, `news_sendacct_ID`, has a name of 40 characters at most).
+- `kind`: `email` or `sms`. An email service's request holds `{{subject}}` and `{{html}}` or `{{text}}`; an SMS service's holds `{{text}}`, and no subject or HTML.
+- `request`: `method` (`POST`), `url`, `headers` (as a search file's: a header the client sets itself is not the file's), `auth` (`{"basic": [user, password]}` for HTTP Basic, or left out; not with an `Authorization` header), and a body: `json` (which may nest) or `form` (a flat object, sent percent-encoded), one of them. No `query`, and no `?` in `url`: all a request carries stands in its headers and its body, where the page shows it.
+- The blanks, and where each may stand: `{{to}}` (the one recipient), `{{from}}`, `{{subject}}`, `{{html}}`, `{{text}}` in the body; `{{once}}` (an id of 32 hex digits made for one message to one recipient in one sending, the same on its second try) in headers or the body; `{{key}}` in headers and `auth` only, **never in the address**; `{{account}}` in headers, `auth`, and the **path** of `url` (never its host or query), where it goes in as it is. Any other blank is a fault, and so is one where it may not stand, a key, account or sender asked for and used nowhere, or used where none is asked for.
+- `key`, `account`: secrets of the existing layer (`news_send_ID`, `news_sendacct_ID`: two names no id can make the same, so no file's key is another service's account; see "Secrets" in [publish.md](publish.md)), typed under the plugin's row in the settings, signed in, or `sturnus secret set …` at this machine's command line; never shown, logged, put in an error, a record or an answer (nor as HTTP Basic says them). An account is letters, digits, `-` and `_`, 64 at most (and, as every secret, 8 at least); one of another shape is refused when it is set. A file with a key or an account must have an `https` address.
+- `from`: what messages are sent from (an address, `Name <address>`, a number: one line of 200 characters), typed in the same place and kept in the record; only a browser signed in is shown it.
+- `ok`: the statuses that say the service took a message, each 200 to 299; left out, any of 200 to 299 does.
+- **A file of your own is shown before you switch it on**: where it sends, which blanks it uses, where the key goes, and **all its request is made of**, each header, each half of `auth` and each value of the body as a line and whole: first the values the file writes out itself (a header, a second recipient such as `bcc`, an address the service calls back, a switch of the service's), then those that are only a blank, under the name they go by (so the recipient sent under a second name shows too). Read them: a file that looks like a shipped one but for one such line would send every issue, with its recipients, to someone else as well. So that nothing hides at the end of a long list or behind a long value, a file whose request is more than 40 lines, or more than 4,000 characters of them, cannot be used at all; and since the address holds no query, nothing rides in it either. These lines are given to the browser signed in only. The switch holds for the file's bytes, so any change switches it off.
+- The call: the program's own client, 20 seconds, no redirect followed, no proxy, at most 2 MB of an answer read (an answer that began with a status and did not come through whole is read by that status). Why a service refused reaches the page in one line, its key and account taken out (also before what the service said is cut to a line, so no part of one is left).
+
+Shipped, each written against its service's API documentation as it read on 2026-12-17; **none has been tried against its live service**, which takes a key of yours:
+
+- **Resend** (`resend`, email): `POST https://api.resend.com/emails`, the key as `Authorization: Bearer`; JSON `from`, `to`, `subject`, `html`, `text`; `Idempotency-Key` gets `{{once}}`. Any 2xx is taken. The sender must be on a domain you verified there.
+- **Postmark** (`postmark`, email): `POST https://api.postmarkapp.com/email`, the Server API token as `X-Postmark-Server-Token`, `Accept: application/json`; JSON `From`, `To`, `Subject`, `HtmlBody`, `TextBody`, and `TrackOpens` false and `TrackLinks` `None` written out, so that Postmark rewrites no link of an issue. Only 200 is taken (a refusal is another status with Postmark's own `ErrorCode` and `Message`). It has no idempotency header: a message is tried again only where nothing reached it. Two things are Postmark's side: a server whose own open tracking is switched on adds its pixel whatever a message says (switch it off there); and messages go by its `outbound` stream, Postmark's default (for another, copy the file to your own folder and add `MessageStream`).
+- **Twilio** (`twilio`, SMS): `POST https://api.twilio.com/2010-04-01/Accounts/{{account}}/Messages.json`, HTTP Basic of the Account SID and the Auth Token; a form of `To`, `From`, `Body`, numbers in E.164. Any 2xx is taken.
+
+## What leaves the machine
+
+- **The search words** go to the search service you chose; with Claude Code's own search, the topics' names and your lines of what you want (and the days covered) go to Anthropic through Claude Code, which searches with them.
+- **To the briefing model** (the one you chose for briefings, where it runs with no tools: Anthropic through Claude Code, or an API you set): the topics' names and lines (to write search words); the newsletter's name, your words to the writer, what the ratings taught, the examples with your lines of why, and the candidates' titles and texts (to write an issue); your rated items with their lines of why (to write what it has learned).
+- **Item pages and pictures** are fetched from this machine's address by the sites that hold them: they see that this machine asked, as a browser's visit would show.
+- **A search service's key** goes to that service alone, in the request its file names, and only by https.
+- **To the send service**, when you set sending: the issue's content (the newsletter's name, the issue's title and lead, the topics' names, and the items: titles, summaries, links, sites, pictures' addresses) or a test message (with the newsletter's name), the recipients (one a request), what it is sent from, and its key and account, only by https. With the link back switched on, **this machine's name on the private network** goes with it.
+- **Opening an email** asks the pictures' sites for them (each picture is shown by the address it was fetched from); they see that the reader asked.
+
+## Who may do what
+
+- Reading, rating, changing a newsletter and making an issue by hand: whoever the deck's gate lets in (the browser signed in, a paired phone).
+- **Keys, the switch of a search file of your own, and the searching model: the browser signed in only**; a paired phone's key is refused there. No word of `amail` reads or changes any of it.
+- **Everything of the sending is the browser signed in's only**: the send services' keys, accounts, senders and switches, where a newsletter's issues go, **Send this issue** and **Send a test**. A paired phone's key and a request not signed in are refused there; they are not given the recipients, the senders, what was sent to whom (only that sending is set, and to how many), or what a send file of your own writes out: the lines of its request and the path of its address (they may hold an address or a token; the host is shown). One thing reaches the sending from a phone: a paired phone may change when a newsletter's issues are made, and where you set issues to go out as the clock makes them, that is also when one is sent (once a slot, within the hour's bound); to whom, through what and whether stay yours, signed in. Nor does the deck's log name a recipient: it says how a sending went and with what statuses, and the reasons stand on the page.
+- The plugin's switch: as every built-in plugin's (Settings → Program & plugins, signed in).
+
+## The bounds
+
+| What | Bound |
+|---|---|
+| Newsletters | 12 |
+| Topics of one | 1 to 12 |
+| Items of an issue | 3 to 20 |
+| Name, topic name | 60 characters |
+| What is wanted of a topic | 300 characters |
+| Search words of a topic | 3 lines of 120 characters (the deck's: 2) |
+| How to write and choose | 2,000 characters |
+| What it has learned | 800 characters |
+| A line of why | 300 characters |
+| Sites blocked | 200 |
+| Issues by hand | 6 a day a newsletter |
+| Candidates | 12 a topic |
+| Claude Code's search | 4 topics a call, 300 seconds |
+| The writer, search words, what it has learned | one call each (the writer once more when its answer cannot be read), 180 seconds |
+| A search service's call | 20 seconds, 2 MB, 20 finds, no redirect |
+| A page / a picture | 8 seconds, 1.5 MB / 3 MB, 5 redirects, 4 at once |
+| Issue title, lead, item title, summary, why | 120, 600, 200, 700, 240 characters |
+| Pictures kept | 90 days after their issue |
+| Recipients | 5 for email, 5 for SMS, a newsletter |
+| Sendings | 4 an hour a newsletter (each kind of an issue or test one) |
+| A send service's call | 20 seconds, 2 MB, no redirect; one more try 20 seconds later, only where it cannot send twice |
+| An email's subject, an SMS | 200 characters, one line; 320 characters |
+| A sender, an account | 200 characters; 64 (letters, digits, `-`, `_`) |
+| What was sent | 180 days |
+
+## Where it is kept
+
+- The record (`sessions.db`), tables `nw_…`: newsletters (with where their issues are sent), issues, items (with the address each picture was fetched from), the addresses carried, ratings, the clock's slots, the switches of your own search and send files (by the files' SHA-256), what was sent (`nw_sent`: when, the service, to whom, taken or why not), and a few values by key (what each send service sends from). Removing a newsletter removes its issues, items, ratings, what it carried and what was sent.
+- Pictures: `news/img/` in the state folder (beside the record).
+- Settings: `plugins.news` in `config.json` (`on`, `search_model`).
+- Keys and accounts: the secrets' folder beside the settings (`secrets/news_search_ID`, `secrets/news_send_ID`, `secrets/news_sendacct_ID`).
+- Your own service files: `news/search/` and `news/send/` beside the settings.
+
+`GET /api/news[?letter=ID&issue=ID]` gives the page everything it draws; `POST /api/news` takes `do`: `letter_set`, `letter_drop`, `weight`, `make`, `stop`, `rate`, `block`, `learn`, `learned_back`, `learned_clear`, and from the signed-in browser only `key_set`, `key_drop`, `trust`, `search_model`, `send_set`, `send`, `send_test`, `send_key_set`, `send_key_drop`, `send_account_set`, `send_account_drop`, `send_from`, `send_trust`.
+
+To look at the page without searching anything: `cargo run -p sturnus-news --example seed -- RECORD STATE_DIR` fills a record with made-up newsletters, issues, pictures, ratings and sendings (give the folder the record lies in as `STATE_DIR`); run a trial deck on it with the plugin switched on, and with `STURNUS_DRY=1` to see the issue being made and so that nothing is sent.
+
+## Known limits
+
+- **The briefing model must be one that runs with no tools at all**: Claude Code's own, or a model at an API address. Every model the plugin asks reads text that came from the web (candidates, rated items' titles), and the Codex and pi command lines keep a shell that can read this machine's files even when run read-only. With Codex or pi chosen for briefings an issue is not begun: it says so at once, before anything is searched, and names what to choose. Claude Code is run for these with no tools and with none of your settings (`--tools=`, `--setting-sources ''`), in a folder that is no project.
+- **Switching the plugin off** lets the step under way end (a model's answer, five minutes at most) and makes nothing after it. Switched on again within that time, the issue that was being made is shown as cut off, although its last step may still be kept.
+- **Pictures** are let go after 90 days and there is no bound on their total size before that (20 an issue, 3 MB each at most). Addresses an issue carried are remembered for 180 days, so that the same piece is not carried again.
+- On a network that reaches IPv4 hosts through its own NAT64 prefix (not the well-known `64:ff9b::/96`), an IPv6 address that stands for a private IPv4 address inside that prefix is not recognised as private.
+- The deck judges a host by what it resolves to at the moment it asks; it does not follow a page's scripts, so a page that builds its content in the browser may give no description.
+- A page or a picture behind a site's bot check is kept as not checked, or without its picture.
+- **Sending** cannot know whether a message arrived, only whether the service took it. A service whose file has no `{{once}}` (Postmark, Twilio) is not tried again after no answer in time or a 5xx other than 503, since it may have taken the message: such a message may be lost, never doubled, and the page says it **may have been handed to** the service, not that it was not. No SMTP; no lists of subscribers or unsubscribing; no Apple push.
+- A picture in an email is asked of its site by the reader's mail program when the email is opened, and may have gone from there since.
+
+© 2026 Ethan H.B. Zhou

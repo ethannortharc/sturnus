@@ -1,0 +1,25 @@
+{
+  "format": "sturnus.news.search/1",
+  "id": "brave",
+  "name": "Brave Search (news)",
+  "about": "Brave's own index, its news search: the newest articles for the search words. Needs an API key with News Search in its plan.",
+  "about_zh": "Brave 自己的索引，它的新闻搜索：按搜索词找最新的文章。密钥的套餐里要有 News Search。",
+  "docs": "https://api-dashboard.search.brave.com/api-reference/news/news_search/get",
+  "key": {"label": "API key (X-Subscription-Token)"},
+  "request": {
+    "method": "GET",
+    "url": "https://api.search.brave.com/res/v1/news/search",
+    "headers": {"X-Subscription-Token": "{{key}}"},
+    "query": {"q": "{{q}}", "count": "{{n}}", "freshness": "{{fresh}}"}
+  },
+  "fresh": {"day": "pd", "week": "pw", "month": "pm"},
+  "read": {
+    "items": "results",
+    "title": "title",
+    "url": "url",
+    "text": "description",
+    "when": "page_age",
+    "image": "thumbnail.src",
+    "site": "profile.name"
+  }
+}

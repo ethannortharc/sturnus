@@ -260,7 +260,7 @@ pub fn run(args: &[String]) -> (String, i32) {
         Ok(b) => b,
         Err(why) => return (format!("amail: usage: {why}"), 2),
     };
-    if !sturnus_deck::builtins::is_on(&sturnus_deck::config::Config::load(), USAGE) {
+    if !super::builtin().on_in(&sturnus_deck::config::Config::load()) {
         return (
             "amail: usage is switched off (Sturnus's settings, \"The program and its plugins\"): nothing is counted"
                 .into(),

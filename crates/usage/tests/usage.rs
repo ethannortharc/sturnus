@@ -670,6 +670,7 @@ fn the_settings_list_every_part_of_the_program_and_every_built_in_registered() {
             files: &[],
             blurb: "",
             help: "",
+            usual_on: true,
             plugin: Box::new(|| {
                 sturnus_kernel::plugin_fn("toy", sturnus_kernel::Inject::default(), |_, _| Ok(()))
             }),

@@ -203,7 +203,7 @@ pub fn body_of(what: &str, a: &[String]) -> Result<(String, Value), String> {
 
 /// Whether the settings have publish on.
 fn is_on() -> bool {
-    sturnus_deck::builtins::is_on(&sturnus_deck::config::Config::load(), super::PUBLISH)
+    super::builtin().on_in(&sturnus_deck::config::Config::load())
 }
 
 /// `amail publish platform new ID [--from ID]`: a starting file in the person's own folder. (what is printed, code)

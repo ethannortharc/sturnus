@@ -118,6 +118,25 @@ pub fn can_search(cfg: &Value, role: &str) -> bool {
     model_for(cfg, role).is_some_and(|m| m.get("source").and_then(Value::as_str) == Some("claude"))
 }
 
+/// Whether a model of SOURCE runs with no tools at all: Claude Code's own (`--tools=`) and a model at an address (a
+/// chat completion). Codex's and pi's command lines keep their shell: Codex's `read-only` only bounds what its
+/// commands may change, they still read any file, so a prompt that holds text from the web is not given to them.
+fn bare_source(source: &str) -> bool {
+    matches!(source, "claude" | "api")
+}
+
+/// Whether the model of a role can be asked with text from outside in the prompt (`Ask::bare`).
+pub fn can_bare(cfg: &Value, role: &str) -> bool {
+    model_for(cfg, role)
+        .is_some_and(|m| bare_source(m.get("source").and_then(Value::as_str).unwrap_or("")))
+}
+
+/// Why a model that keeps tools is not asked with text from outside, as the page says it (Chinese, English).
+pub const NOT_BARE: (&str, &str) = (
+    "这一步要读网上来的文字，只交给不带任何工具的模型：Codex 和 pi 的命令行带着能读本机文件的工具。把简报模型换成 Claude Code 或一个 API 地址的模型",
+    "This step reads text from the web and is given only to a model with no tools at all: the Codex and pi command lines keep tools that read this machine's files. Set the briefing model to Claude Code or to a model at an address",
+);
+
 static SIGN_IN: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)authenticat|oauth|not logged in").unwrap());
 static API_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)api key").unwrap());
@@ -173,6 +192,9 @@ pub fn ask_model(
                 "A model from this source cannot be run with the web search alone: the look outside needs Claude Code as the briefing model",
             ),
         ));
+    }
+    if how.bare && !bare_source(source) {
+        return Err(py::raise("RuntimeError", tx(NOT_BARE.0, NOT_BARE.1)));
     }
     let mut env = (w.environ)();
     env.insert("AMAIL_SKIP".into(), "1".into());
@@ -318,6 +340,14 @@ pub fn ask_model(
             "--allowedTools",
             "WebSearch",
         ]);
+    } else if how.bare {
+        // (text from outside: no tools, and none of the person's settings either, in a folder that is no project)
+        argv.extend([
+            "--setting-sources",
+            "",
+            "--disable-slash-commands",
+            "--tools=",
+        ]);
     } else {
         argv.extend([
             "--setting-sources",
@@ -329,7 +359,7 @@ pub fn ask_model(
     if let Some(tok) = claude_login(&env) {
         env.insert("CLAUDE_CODE_OAUTH_TOKEN".into(), tok);
     }
-    let cwd = if how.search {
+    let cwd = if how.search || how.bare {
         plain_dir(&w.tmp, &w.cache).to_string_lossy().into_owned()
     } else {
         cache
@@ -377,6 +407,10 @@ impl Model for Models {
 
     fn can_search(&self, role: &str) -> bool {
         can_search(&self.cfg.all(), role)
+    }
+
+    fn can_bare(&self, role: &str) -> bool {
+        can_bare(&self.cfg.all(), role)
     }
 }
 
@@ -805,5 +839,87 @@ mod tests {
             can_search(&cfg, "report")
                 && !can_search(&json!({"models": {"report": {"source": "api"}}}), "report")
         );
+    }
+
+    /// A prompt that holds text from the web (`Ask::bare`) is given only to a model that runs with no tools at all:
+    /// Claude Code's own, then with none of the person's settings and in a folder that is no project; a model at an
+    /// address. Codex and pi, whose command lines keep a shell, are refused before anything is run.
+    #[test]
+    fn text_from_outside_is_given_only_to_a_model_with_no_tools_at_all() {
+        let cfg = crate::config::defaults();
+        let bare = |m: Option<Value>| Ask {
+            m: m.map(|m| m.as_object().cloned().unwrap()),
+            bare: true,
+            ..Ask::default()
+        };
+        let m = made(|_| Ok(Ran::new(0, "好的\n", "")), "");
+        assert_eq!(
+            ask_model(&m.world, "写", &cfg, "report", &bare(None)).unwrap(),
+            "好的\n"
+        );
+        {
+            let ran = m.ran.lock().unwrap();
+            assert_eq!(
+                ran[0].argv(),
+                [
+                    "claude",
+                    "-p",
+                    "--model",
+                    "sonnet",
+                    "--no-session-persistence",
+                    "--strict-mcp-config",
+                    "--setting-sources",
+                    "",
+                    "--disable-slash-commands",
+                    "--tools="
+                ]
+            );
+            assert_ne!(
+                ran[0].cwd_dir(),
+                Some(m.world.cache.to_string_lossy().as_ref())
+            );
+        }
+        // (Codex and pi: nothing is run, and the person is told which model to choose)
+        let m = made(|_| unreachable!("no program is run for it"), "");
+        for source in ["codex", "pi", "", "other"] {
+            let e = err(ask_model(
+                &m.world,
+                "写",
+                &cfg,
+                "report",
+                &bare(Some(json!({"source": source, "model": "x"}))),
+            ));
+            assert!(
+                e.starts_with("RuntimeError(") && e.contains("Claude Code"),
+                "{source}: {e}"
+            );
+        }
+        assert!(m.ran.lock().unwrap().is_empty());
+        // (a model at an address has no tools to begin with)
+        let m = made(
+            |_| unreachable!("no program is run for it"),
+            r#"{"choices": [{"message": {"content": "from the api"}}]}"#,
+        );
+        assert_eq!(
+            ask_model(
+                &m.world,
+                "写",
+                &cfg,
+                "report",
+                &bare(Some(
+                    json!({"source": "api", "model": "m-1", "url": "http://models.example/v1/"})
+                )),
+            )
+            .unwrap(),
+            "from the api"
+        );
+        let set = |source: &str| json!({"models": {"report": {"source": source}}});
+        assert!(can_bare(&cfg, "report") && can_bare(&set("api"), "report"));
+        assert!(!can_bare(&set("codex"), "report") && !can_bare(&set("pi"), "report"));
+        // (none chosen for the reports: the assistant's, and so its source)
+        assert!(!can_bare(
+            &json!({"models": {"assist": {"source": "codex"}}}),
+            "report"
+        ));
     }
 }

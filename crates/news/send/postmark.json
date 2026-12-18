@@ -1,0 +1,19 @@
+{
+  "format": "sturnus.news.send/1",
+  "id": "postmark",
+  "kind": "email",
+  "name": "Postmark",
+  "about": "Email by Postmark's API: a Server API token of yours, and a sender signature or domain confirmed there.",
+  "about_zh": "用 Postmark 的接口发邮件：要你自己的 Server API token，发件地址要在 Postmark 确认过。",
+  "docs": "https://postmarkapp.com/developer/api/email-api",
+  "key": {"label": "Server API token"},
+  "from": {"label": "From", "hint": "news@your-domain.example"},
+  "request": {
+    "method": "POST",
+    "url": "https://api.postmarkapp.com/email",
+    "headers": {"X-Postmark-Server-Token": "{{key}}", "Accept": "application/json"},
+    "json": {"From": "{{from}}", "To": "{{to}}", "Subject": "{{subject}}", "HtmlBody": "{{html}}", "TextBody": "{{text}}",
+             "TrackOpens": false, "TrackLinks": "None"}
+  },
+  "ok": [200]
+}

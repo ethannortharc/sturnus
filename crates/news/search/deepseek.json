@@ -1,0 +1,23 @@
+{
+  "format": "sturnus.news.search/1",
+  "id": "deepseek",
+  "name": "DeepSeek Search",
+  "about": "DeepSeek's search API: the pages found for the search words, each with a snippet, its site and its date. Billed by the search.",
+  "about_zh": "DeepSeek 的搜索接口：按搜索词找到的网页，每条带摘要、站点和日期。按搜索次数计费。",
+  "docs": "https://api-docs.deepseek.com/guides/search",
+  "key": {"label": "API key"},
+  "request": {
+    "method": "POST",
+    "url": "https://api.deepseek.com/v1/tools/search",
+    "headers": {"Authorization": "Bearer {{key}}"},
+    "json": {"query": "{{q}}", "count": "{{n}}"}
+  },
+  "read": {
+    "items": "results",
+    "title": "title",
+    "url": "url",
+    "text": "snippet",
+    "when": "date",
+    "site": "site_name"
+  }
+}

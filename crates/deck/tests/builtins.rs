@@ -45,6 +45,7 @@ fn toy(offs: Rc<Cell<u32>>) -> Builtin {
         files: &[("toy.css", ".toy { color: grey }\n"), ("toy.js", SCRIPT)],
         blurb: "the toy is on",
         help: "",
+        usual_on: true,
         plugin: Box::new(|| {
             plugin_fn("toy", Inject::new([api::WEB]), |ctx, _| {
                 let web = ctx.get::<Web>(api::WEB)?;
@@ -293,7 +294,7 @@ fn a_built_in_plugin_is_on_by_itself_and_goes_and_comes_on_the_switch() {
             kept,
             json!({"port": 7788, "plugins": {"toy": {"on": false}}})
         );
-        assert!(!builtins::is_on(&w.config, "toy"));
+        assert!(!builtins::is_on(&w.config, "toy", true));
         // (off twice is off)
         assert_eq!(
             w.post("/api/plugin", json!({"id": "toy", "on": false})).1["ok"],
@@ -313,7 +314,7 @@ fn a_built_in_plugin_is_on_by_itself_and_goes_and_comes_on_the_switch() {
             200
         );
         assert_eq!(w.web.besides().len(), 1);
-        assert!(builtins::is_on(&w.config, "toy"));
+        assert!(builtins::is_on(&w.config, "toy", true));
         assert_eq!(o.get(), 1);
 
         // ---------- no such plugin ----------
@@ -329,6 +330,76 @@ fn a_built_in_plugin_is_on_by_itself_and_goes_and_comes_on_the_switch() {
         below.dispose().await;
     }));
     assert_eq!(offs.get(), 1);
+}
+
+/// A plugin that begins off (`usual_on: false`) is not loaded where the settings say nothing of it, nor where they
+/// say anything but `true`; listed as off, its files not given; on at the person's switch, off again at it, as any.
+#[test]
+fn a_plugin_that_begins_off_waits_for_the_switch() {
+    let w = world(json!({"port": 7788}));
+    let offs = Rc::new(Cell::new(0));
+    let o = offs.clone();
+    let w = &w;
+    rt().block_on(sturnus_kernel::run(|root| async move {
+        let below = root.plugin(&w.below(), Value::Null).unwrap();
+        below.settled().await.unwrap();
+        let shy = Builtin {
+            usual_on: false,
+            ..toy(o.clone())
+        };
+        assert!(!shy.on_in(&w.config));
+        let fiber = root
+            .plugin(&builtins::plugin(vec![shy]), Value::Null)
+            .unwrap();
+        fiber.settled().await.unwrap();
+        assert_eq!(w.get("/api/toy").0, 404);
+        assert_eq!(
+            w.post("/api/toy", json!({})).1,
+            json!({"ok": false, "msg": "不认识的操作 toy"})
+        );
+        assert_eq!(
+            w.ask("GET", "/plug/toy/toy.js", &Value::Null, &[]).status,
+            404
+        );
+        assert_eq!(
+            w.get("/api/plugins").1["plugins"][0],
+            json!({"id": "toy", "name": "玩具", "about": "测试用的内置插件", "on": false,
+                   "styles": [], "scripts": []})
+        );
+        assert!(w.web.besides().is_empty());
+        // (on at the switch, with the deck running)
+        assert_eq!(
+            w.post("/api/plugin", json!({"id": "toy", "on": true})).1["ok"],
+            json!(true)
+        );
+        until("the toy loaded", || w.get("/api/toy").0 == 200).await;
+        assert!(builtins::is_on(&w.config, "toy", false));
+        assert_eq!(w.get("/api/plugins").1["plugins"][0]["on"], json!(true));
+        // (and off again)
+        assert_eq!(
+            w.post("/api/plugin", json!({"id": "toy", "on": false})).1["ok"],
+            json!(true)
+        );
+        until("the toy unloaded", || w.get("/api/toy").0 == 404).await;
+        assert_eq!(o.get(), 1);
+        assert!(!builtins::is_on(&w.config, "toy", false));
+        fiber.dispose().await;
+        below.dispose().await;
+    }));
+    // (what stands in the settings, read as the switch writes it: only `true` is on)
+    for (on, is) in [
+        (json!(true), true),
+        (json!(false), false),
+        (json!("true"), false),
+        (json!(1), false),
+        (Value::Null, false),
+    ] {
+        let w = world(json!({"plugins": {"toy": {"on": on}}}));
+        assert_eq!(builtins::is_on(&w.config, "toy", false), is, "{on}");
+    }
+    let w = world(json!({"plugins": {"toy": {"more": 1}}}));
+    assert!(!builtins::is_on(&w.config, "toy", false));
+    assert!(builtins::is_on(&w.config, "toy", true));
 }
 
 #[test]

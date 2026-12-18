@@ -4,7 +4,8 @@
 //! A built-in plugin is something the deck can be without: a crate of its own that the parts know nothing of, loaded
 //! on the kernel like any plugin, which brings its record, its routes and actions, its loop, and the files of its
 //! page (carried in the program). The person switches it on and off where the add-ons are listed (设置 → 插件; the
-//! settings' `plugins.<id>.on`, on unless it says otherwise), with the deck running: switched off, its routes and
+//! settings' `plugins.<id>.on`; where it says nothing, as the plugin says of itself, `Builtin::usual_on`: on for all but
+//! a plugin that begins off, such as the news), with the deck running: switched off, its routes and
 //! actions are taken off the tables, its loops end, and the page no longer loads its files. Only the person switches
 //! one, in a browser signed in: a paired phone's key is let in by the deck's gate, and not to the switch (a key that
 //! could switch the pushes to the phone off could silence them).
@@ -66,6 +67,10 @@ pub struct Builtin {
     pub blurb: &'static str,
     /// The commands it brings to `amail`, as lines of `amail help` ('' for none): its topic, `amail help WORD`.
     pub help: &'static str,
+    /// Whether it is on where the settings say nothing of it (`is_on`): true for a plugin that is there from the
+    /// start, false for one that waits until the person switches it on (the news: it spends the person's allowance
+    /// and calls the web).
+    pub usual_on: bool,
     /// The plugin itself, made anew each time it is loaded.
     pub plugin: Box<dyn Fn() -> Rc<dyn Plugin>>,
     /// Told when the person switches it off, before it is unloaded (not when the deck ends): where it lets go of
@@ -74,6 +79,11 @@ pub struct Builtin {
 }
 
 impl Builtin {
+    /// Whether the settings CONFIG have it on (`is_on`, by what it is where they say nothing).
+    pub fn on_in(&self, config: &Config) -> bool {
+        is_on(config, self.id, self.usual_on)
+    }
+
     /// The word it brings to `amail` (`amail app …`), as the first line of its help names it: the name of its topic in
     /// `amail help` and of its clause at a session's start. None where it brings no command.
     pub fn word(&self) -> Option<&'static str> {
@@ -402,13 +412,14 @@ pub fn registered(config: &Value) -> Vec<Registered> {
         .collect()
 }
 
-/// Whether the settings have the plugin ID on: on unless `plugins.<id>.on` is there and says otherwise. It is read as
-/// the switch writes it, a JSON boolean: anything else that stands there (a string "false" written by hand, which
-/// would read as true) is off.
-pub fn is_on(config: &Config, id: &str) -> bool {
+/// Whether the settings have the plugin ID on: USUAL (what the plugin is where nothing is said, `Builtin::usual_on`)
+/// unless `plugins.<id>.on` is there. It is read as the switch writes it, a JSON boolean: anything else that stands
+/// there (a string "false" written by hand, which would read as true; a string "true", which would read as on for a
+/// plugin that begins off) is off.
+pub fn is_on(config: &Config, id: &str, usual: bool) -> bool {
     match config.get("plugins").get(id).and_then(|p| p.get("on")) {
         Some(on) => *on == Value::Bool(true),
-        None => true,
+        None => usual,
     }
 }
 
@@ -633,7 +644,7 @@ pub fn plugin(list: Vec<Builtin>) -> Rc<dyn Plugin> {
                         files: b.files,
                     })
                     .collect(),
-                on: Mutex::new(list.iter().map(|b| (b.id, is_on(&config, b.id))).collect()),
+                on: Mutex::new(list.iter().map(|b| (b.id, b.on_in(&config))).collect()),
                 config,
                 switch,
             });

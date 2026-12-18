@@ -1,0 +1,283 @@
+/* Sturnus: news (news.js; the built-in plugin `news`). The page stands in the desk's frame and takes every colour,
+   radius and shade from the desk's (desk.css: --dk-*), in both themes; only the drawn picture of an item without one
+   is tinted, by its site's name, close to grey. Quiet: greys and space; some depth (the desk's card shade, a lift on
+   hover) and a little motion (cards rise in once, the step under way breathes), none of it where motion is asked to be
+   reduced. It uses the window's width up to 2560 px: the issue's front sets its words beside the first item, and a
+   topic's items share its rows, each row filled (a card with room lays its picture beside its words). Every
+   text that came from outside wraps where it must (overflow-wrap: anywhere) or is cut on one line: a title of 200
+   unbroken characters stays in its box at 390, 820, 1440 and 2560 px. The page asks its own width (a container). */
+
+.nw-page { flex: 1; min-height: 0; display: flex; }
+.nw-page > .nw-root { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; gap: 18px; padding: 22px clamp(14px, 2.4vw, 44px) 48px; overflow: auto; scrollbar-width: thin; container: nw / inline-size; }
+.dk.ph .nw-page > .nw-root { padding: 12px 12px 32px; gap: 14px; }
+.nw-root *, .nw-svc * { min-width: 0; }
+.nw-root button:focus-visible, .nw-root a:focus-visible, .nw-root input:focus-visible, .nw-root select:focus-visible, .nw-root textarea:focus-visible { outline: 2px solid var(--dk-key); outline-offset: 2px; }
+.nw-root .sp { flex: 1; }
+/* (what stands under the head: a note, the issues by date, what is being done, the issue; each apart from the next) */
+#nwBody { display: flex; flex-direction: column; gap: 16px; }
+.nw-root code { padding: 1px 6px; border-radius: 6px; background: var(--dk-track); font-size: 11.5px; overflow-wrap: anywhere; }
+.nw-root .dk-btn:disabled { opacity: .45; cursor: default; box-shadow: none; }
+.nw-root .dk-btn.on { background: var(--dk-on); box-shadow: var(--dk-on-shade); }
+.nw-hint { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.nw-note { margin: 0; padding: 8px 12px; border-radius: 12px; background: var(--dk-track); font-size: 12.5px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.nw-fault { margin: 4px 0 0; font-size: 12.5px; line-height: 19px; color: var(--dk-you-ink); overflow-wrap: anywhere; }
+.nw-lnk { padding: 0; border: 0; background: none; font: inherit; font-size: 12.5px; color: var(--dk-mut); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--dk-hair); overflow-wrap: anywhere; text-align: left; }
+.nw-lnk:hover { color: var(--dk-ink); }
+.nw-lnk.danger { color: var(--dk-you-ink); }
+.nw-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+
+/* ---------- the head: the name, which newsletter, what to do ---------- */
+.nw-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; }
+.nw-title { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.nw-title h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 650; letter-spacing: -.01em; }
+.nw-of { font-size: 13px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-letters { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 999px; background: color-mix(in srgb, var(--dk-track) 55%, transparent); max-width: 100%; }
+.nw-letters a { display: inline-flex; align-items: center; gap: 6px; max-width: 32ch; height: 28px; padding: 0 14px; border-radius: 999px; font-size: 13px; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-letters a:hover { color: var(--dk-ink); }
+.nw-letters a.on { background: var(--dk-on); color: var(--dk-ink); box-shadow: var(--dk-on-shade); }
+.nw-letters small { font-size: 11px; color: var(--dk-faint); }
+.nw-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+
+/* ---------- the issues by date ---------- */
+.nw-issues { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.nw-step { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 999px; color: var(--dk-mut); font-size: 18px; background: var(--dk-still); border: var(--dk-still-line); }
+.nw-step:hover { color: var(--dk-ink); }
+.nw-step.off { opacity: .35; }
+.nw-dates { flex: 1; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; padding: 2px; scroll-snap-type: x proximity; }
+.nw-dates > * { flex: none; display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 12px; border-radius: 12px; scroll-snap-align: start; font-size: 12.5px; color: var(--dk-mut); }
+.nw-dates b { font-weight: 600; white-space: nowrap; }
+.nw-dates small { font-size: 11px; color: var(--dk-faint); white-space: nowrap; }
+.nw-dates a:hover { color: var(--dk-ink); background: var(--dk-still); }
+.nw-dates a.on { color: var(--dk-ink); background: var(--dk-on); box-shadow: var(--dk-on-shade); }
+.nw-dates .nw-date-failed small, .nw-dates .nw-date-stopped small { color: var(--dk-you-ink); }
+.nw-dates .nw-date-making small { color: var(--dk-go-ink); }
+.dk.ph .nw-dates { display: none; }
+.dk.ph .nw-issues { justify-content: space-between; }
+
+/* ---------- an issue being made, in line, failed ---------- */
+.nw-run { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); box-shadow: var(--dk-card-shade); }
+.nw-run.quiet, .nw-run.bad { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.nw-run.bad { background: var(--dk-you-tint); border-color: transparent; box-shadow: none; }
+.nw-run.bad .why { flex: 1 1 260px; font-size: 13px; color: var(--dk-you-ink); overflow-wrap: anywhere; }
+.nw-run b { font-size: 13.5px; font-weight: 600; }
+.nw-run-h { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.nw-run-h > span { font-size: 12px; color: var(--dk-faint); }
+.nw-steps { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 0; padding: 0; list-style: none; }
+.nw-steps li { display: flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--dk-faint); }
+.nw-steps li i { width: 8px; height: 8px; border-radius: 999px; background: var(--dk-track); }
+.nw-steps li.done { color: var(--dk-mut); }
+.nw-steps li.done i { background: var(--dk-done); }
+.nw-steps li.now { color: var(--dk-ink); font-weight: 600; }
+.nw-steps li.now i { background: var(--dk-go); box-shadow: var(--dk-go-glow); animation: nwBreathe 1.6s ease-in-out infinite; }
+.nw-steps li small { font-weight: 400; color: var(--dk-mut); }
+@keyframes nwBreathe { 50% { transform: scale(1.35); opacity: .6; } }
+
+/* ---------- the issue: a small magazine ---------- */
+.nw-issue { display: flex; flex-direction: column; gap: 30px; }
+/* (the front: the issue's own words, and beside them the first item, where the width holds both) */
+.nw-front { display: grid; grid-template-columns: minmax(0, 1fr); gap: 22px 44px; align-items: center; padding: 12px 0 30px; border-bottom: 1px solid var(--dk-hair); }
+@container nw (min-width: 1000px) { .nw-front:not(.alone) { grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); } }
+.nw-mast { display: flex; flex-direction: column; gap: 12px; }
+.nw-hero { container: nwhero / inline-size; }
+.nw-mast-l { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; font-size: 12.5px; color: var(--dk-mut); }
+.nw-name { font-weight: 650; letter-spacing: .04em; text-transform: uppercase; color: var(--dk-ink); overflow-wrap: anywhere; }
+.nw-no { color: var(--dk-faint); }
+.nw-mast h2 { margin: 0; font-size: clamp(24px, 2.6vw, 38px); line-height: 1.2; font-weight: 680; letter-spacing: -.02em; overflow-wrap: anywhere; }
+.nw-lead { margin: 0; max-width: 64ch; font-family: var(--font-serif); font-size: clamp(16.5px, 1.25vw, 19px); line-height: 1.75; color: var(--dk-ink); overflow-wrap: anywhere; }
+/* (the other items, by topic: a topic's items side by side, every row of them filled to the width; each stands in a
+   slot that says how wide it came out, so the card can lay itself out by that) */
+.nw-topics { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px 34px; }
+/* (a very wide window: two topics side by side, the shorter one's cards as tall as the other's; one left over takes
+   the row) */
+@container nw (min-width: 1900px) {
+  .nw-topics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nw-topic:last-child:nth-child(odd) { grid-column: 1 / -1; }
+}
+.nw-topic { display: flex; flex-direction: column; gap: 12px; }
+.nw-topic-h { margin: 0; padding: 2px 0 7px; border-bottom: 1px solid var(--dk-hair); font-size: 13px; font-weight: 650; letter-spacing: .02em; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-cards { flex: 1; display: flex; flex-wrap: wrap; gap: 18px; }
+.nw-slot { flex: 1 1 300px; display: flex; container: nwslot / inline-size; }
+.nw-slot > .nw-card { flex: 1; }
+.nw-card { display: flex; flex-direction: column; overflow: hidden; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); box-shadow: var(--dk-card-shade); transition: transform .25s var(--ease, ease), box-shadow .25s var(--ease, ease); animation: nwIn .45s var(--ease, ease) both; animation-delay: calc(var(--i, 0) * 40ms); }
+.nw-card:hover { transform: translateY(-2px); box-shadow: var(--dk-card-shade), 0 16px 34px -22px rgba(20, 24, 34, .45); }
+@keyframes nwIn { from { opacity: 0; transform: translateY(8px); } }
+.nw-pic { position: relative; aspect-ratio: 16 / 9; background: var(--dk-track); overflow: hidden; }
+.nw-pic img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.nw-pic.drawn { display: grid; place-items: center; background: linear-gradient(150deg, hsl(var(--h, 220) 16% 90%), hsl(var(--h, 220) 12% 82%)); }
+:root[data-theme="dark"] .nw-pic.drawn { background: linear-gradient(150deg, hsl(var(--h, 220) 12% 22%), hsl(var(--h, 220) 10% 16%)); }
+.nw-pic.drawn span { font-size: 34px; font-weight: 650; color: hsl(var(--h, 220) 14% 46%); opacity: .7; }
+:root[data-theme="dark"] .nw-pic.drawn span { color: hsl(var(--h, 220) 14% 64%); }
+.nw-body { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px 12px; }
+.nw-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 11.5px; color: var(--dk-faint); }
+.nw-meta .site { max-width: 100%; font-weight: 600; color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-meta .topic { max-width: 100%; padding: 0 8px; border-radius: 999px; background: var(--dk-track); color: var(--dk-mut); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nw-unchecked { padding: 0 6px; border-radius: 999px; background: var(--dk-track); }
+.nw-card h3 { margin: 0; font-size: 15.5px; line-height: 1.4; font-weight: 650; overflow-wrap: anywhere; }
+.nw-card h3 a:hover { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--dk-hair); }
+.nw-card .sum { margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--dk-ink); overflow-wrap: anywhere; }
+.nw-card .why { margin: 0; font-size: 12.5px; line-height: 1.6; color: var(--dk-mut); overflow-wrap: anywhere; }
+.nw-card .why b { margin-right: 8px; font-weight: 600; color: var(--dk-ink); }
+.nw-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 4px; padding-top: 10px; border-top: 1px solid var(--dk-hair); }
+.nw-orig { flex: none; font-size: 12.5px; font-weight: 600; color: var(--dk-ink); }
+.nw-orig:hover { text-decoration: underline; text-underline-offset: 3px; }
+/* (the first of the issue: large; its picture beside its words where its own width holds both, and then as tall as
+   the words are, never the other way round) */
+.nw-card.big h3 { font-size: clamp(17px, 1.5vw, 23px); line-height: 1.32; }
+.nw-card.big .sum { font-family: var(--font-serif); font-size: 15px; line-height: 1.75; }
+@container nwhero (min-width: 600px) {
+  .nw-card.big { display: grid; grid-template-columns: minmax(0, min(52%, 560px)) minmax(0, 1fr); }
+  .nw-card.big .nw-pic { aspect-ratio: auto; align-self: stretch; min-height: calc(min(52cqw, 560px) * .6); }
+  .nw-card.big .nw-pic img { position: absolute; inset: 0; }
+  .nw-card.big .nw-body { padding: 22px 26px 16px; gap: 10px; justify-content: center; }
+  .nw-card.big .nw-body > * { max-width: 62ch; }
+}
+/* (a card of a topic that came out wide: the same, smaller) */
+@container nwslot (min-width: 560px) {
+  .nw-card { display: grid; grid-template-columns: minmax(0, min(38%, 400px)) minmax(0, 1fr); }
+  .nw-card .nw-pic { aspect-ratio: auto; align-self: stretch; min-height: 190px; }
+  .nw-card .nw-pic img { position: absolute; inset: 0; }
+  .nw-card .nw-body { padding: 16px 20px 12px; justify-content: center; }
+  .nw-card .nw-body > * { max-width: 68ch; }
+}
+/* (on a phone the other items are short: a small picture beside the words, which go round it) */
+.dk.ph .nw-topics .nw-card { display: block; }
+.dk.ph .nw-topics .nw-pic { float: right; width: 88px; aspect-ratio: 1; min-height: 0; margin: 14px 14px 6px 12px; border-radius: 12px; }
+.dk.ph .nw-topics .nw-pic.drawn span { font-size: 24px; }
+.dk.ph .nw-topics .nw-body { display: block; padding: 13px 14px 12px; }
+.dk.ph .nw-topics .nw-body > * + * { margin-top: 7px; }
+.dk.ph .nw-topics .nw-foot { clear: both; margin-top: 10px; }
+.nw-took .warn { color: var(--dk-you-ink); }
+.nw-took { padding-top: 12px; border-top: 1px solid var(--dk-hair); font-size: 11.5px; line-height: 18px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.nw-none { display: flex; flex-direction: column; gap: 6px; padding: 24px 4px; }
+.nw-none b { font-size: 15px; font-weight: 600; }
+.nw-none p { margin: 0; font-size: 13.5px; color: var(--dk-mut); overflow-wrap: anywhere; }
+
+/* ---------- rating an item ---------- */
+.nw-rate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
+.nw-th, .nw-score button, .nw-more { height: 26px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--dk-hair); background: transparent; color: var(--dk-mut); font: inherit; font-size: 12px; cursor: pointer; transition: background .15s, color .15s; }
+.nw-th:hover, .nw-score button:hover, .nw-more:hover { color: var(--dk-ink); background: var(--dk-still); }
+.nw-th.on { color: var(--dk-on-key); background: var(--dk-key); border-color: transparent; }
+.nw-score { display: inline-flex; gap: 2px; }
+.nw-score button { width: 24px; padding: 0; }
+.nw-score button.on { color: var(--dk-ink); background: var(--dk-track); border-color: transparent; font-weight: 650; }
+.nw-why { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; flex-basis: 100%; }
+.nw-why input { flex: 1 1 200px; height: 30px; padding: 0 10px; border-radius: 10px; border: 1px solid var(--dk-hair); background: var(--dk-still); color: var(--dk-ink); font: inherit; font-size: 12.5px; }
+.nw-block { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--dk-you-ink); cursor: pointer; text-decoration: underline; text-underline-offset: 3px; overflow-wrap: anywhere; text-align: left; }
+.nw-block.on { color: var(--dk-mut); }
+.dk.ph .nw-score button { width: 28px; height: 30px; }
+
+/* ---------- nothing yet: the first newsletter; 调整 ---------- */
+.nw-first { display: flex; flex-direction: column; gap: 10px; max-width: 760px; padding: 8px 2px; }
+.nw-first h2 { margin: 0; font-size: 17px; font-weight: 650; }
+.nw-first > p { margin: 0; font-size: 13.5px; line-height: 22px; color: var(--dk-mut); }
+.nw-first-f { display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); box-shadow: var(--dk-card-shade); }
+.nw-f2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); gap: 10px; }
+@container nw (max-width: 560px) { .nw-f2 { grid-template-columns: minmax(0, 1fr); } }
+.nw-f { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--dk-mut); }
+.nw-f.short { max-width: 180px; }
+.nw-f input, .nw-f select, .nw-f textarea, .nw-adjust textarea, .nw-when input { width: 100%; min-height: 32px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--dk-hair); background: var(--dk-still); color: var(--dk-ink); font: inherit; font-size: 13px; }
+.nw-f textarea, .nw-adjust textarea { resize: vertical; line-height: 1.55; }
+/* (调整: what the person sets, and beside it, where the width holds both, what the ratings made of it) */
+.nw-adj { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px 22px; align-items: start; }
+@container nw (min-width: 1100px) { .nw-adj { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); } }
+.nw-adj-side { display: flex; flex-direction: column; gap: 18px; }
+.nw-adjust { display: flex; flex-direction: column; gap: 18px; }
+.nw-sec { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); box-shadow: var(--dk-card-shade); }
+.nw-sec h3, .nw-learned h3 { display: flex; align-items: baseline; gap: 10px; margin: 0; font-size: 14px; font-weight: 650; }
+.nw-sec h3 small { font-weight: 400; font-size: 12px; color: var(--dk-faint); }
+.nw-sec h4 { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--dk-mut); }
+.nw-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr)); gap: 10px 14px; }
+.nw-grid .wide { grid-column: span 2; }
+@container nw (max-width: 520px) { .nw-grid .wide { grid-column: auto; } }
+.nw-when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.nw-when input[type="time"] { width: auto; }
+.nw-lab { font-size: 12px; color: var(--dk-mut); }
+.nw-root .seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 999px; background: var(--dk-track); }
+.nw-root .seg button { height: 26px; padding: 0 12px; border: 0; border-radius: 999px; background: transparent; color: var(--dk-mut); font: inherit; font-size: 12.5px; cursor: pointer; }
+.nw-root .seg button.on { background: var(--dk-on); color: var(--dk-ink); box-shadow: var(--dk-on-shade); }
+.nw-root .seg.days button { padding: 0 9px; }
+.nw-sw { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--dk-mut); cursor: pointer; overflow-wrap: anywhere; }
+.nw-sw input { flex: none; width: auto; min-height: 0; }
+.nw-when .nw-sw, .nw-tp-l .nw-sw { flex: none; white-space: nowrap; }
+.nw-tps { display: flex; flex-direction: column; gap: 6px; }
+.nw-tp { border-radius: 12px; background: var(--dk-still); border: var(--dk-still-line); }
+.nw-tp.off { opacity: .6; }
+.nw-tp-l { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 8px 12px; }
+.nw-tp-name { flex: 0 1 auto; max-width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: 13.5px; font-weight: 600; color: var(--dk-ink); cursor: pointer; text-align: left; overflow-wrap: anywhere; }
+.nw-tp-name::after { content: " ▸"; color: var(--dk-faint); font-weight: 400; }
+.nw-tp.open .nw-tp-name::after { content: " ▾"; }
+.nw-tp-rated { font-size: 12px; color: var(--dk-faint); }
+/* (on a phone every topic reads the same: its name and ratings, and under them more / less and its switch) */
+.dk.ph .nw-tp-l > .sp { flex: 0 0 100%; }
+.nw-weight { display: inline-flex; align-items: center; gap: 4px; }
+.nw-weight button { width: 26px; height: 26px; border-radius: 999px; border: 1px solid var(--dk-hair); background: var(--dk-card); color: var(--dk-ink); font: inherit; cursor: pointer; }
+.nw-weight button:disabled { opacity: .35; cursor: default; }
+.nw-weight b { min-width: 2.2em; text-align: center; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.nw-tp-f { display: flex; flex-direction: column; gap: 10px; padding: 4px 12px 12px; }
+.nw-save { position: sticky; bottom: 0; padding: 10px 0; background: linear-gradient(transparent, var(--dk-panel) 40%); }
+.nw-learned { display: flex; flex-direction: column; gap: 8px; padding: 16px 18px; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); box-shadow: var(--dk-card-shade); }
+.nw-ltext { margin: 0; max-width: 80ch; font-family: var(--font-serif); font-size: 15px; line-height: 1.7; overflow-wrap: anywhere; white-space: pre-wrap; }
+.nw-sitelist { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.nw-sitelist li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 12.5px; color: var(--dk-mut); }
+.nw-sitelist .h { font-weight: 600; color: var(--dk-ink); overflow-wrap: anywhere; }
+.nw-sitelist em { font-style: normal; padding: 0 8px; border-radius: 999px; background: var(--dk-track); }
+.nw-sitelist em.less { color: var(--dk-you-ink); background: var(--dk-you-tint); }
+.nw-sitelist em.liked { color: var(--dk-done-ink); background: var(--dk-done-tint); }
+
+/* ---------- sending: 调整's section, the issue's foot ---------- */
+.nw-send .nw-sendf { display: flex; flex-direction: column; gap: 12px; }
+.nw-sendk { display: flex; flex-direction: column; gap: 6px; padding-bottom: 12px; border-bottom: 1px solid var(--dk-hair); }
+.nw-sendk textarea { resize: vertical; line-height: 1.55; }
+/* (when to send: three choices of a line each, one under the other at every width: side by side they wrap inside
+   the pill, in English already at 1440) */
+.nw-send .nw-when { align-items: flex-start; }
+.nw-send .nw-when .nw-lab { flex: 0 0 100%; }
+.nw-send .nw-when .seg { display: flex; flex-direction: column; align-items: stretch; max-width: 100%; height: auto; padding: 4px; gap: 2px; border-radius: 14px; }
+.nw-send .nw-when .seg button { height: auto; min-height: 30px; padding: 5px 12px; border-radius: 10px; white-space: normal; text-align: left; overflow-wrap: anywhere; }
+.nw-sendbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.nw-sendbar.ask { padding: 12px 14px; border-radius: var(--dk-r-card); background: var(--dk-card); border: var(--dk-card-line); box-shadow: var(--dk-card-shade); }
+.nw-sendbar .to { flex: 1 1 260px; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+.nw-sent { display: flex; flex-direction: column; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.nw-sent > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; font-size: 12.5px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.nw-sent > li .w { font-weight: 600; color: var(--dk-ink); }
+.nw-sent > li small { font-size: 11.5px; color: var(--dk-faint); }
+.nw-sent > li .why { flex-basis: 100%; color: var(--dk-you-ink); }
+.nw-sent > li.nw-sent-sent .w { color: var(--dk-done-ink); }
+.nw-sent > li.nw-sent-failed .w, .nw-sent > li.nw-sent-skipped .w, .nw-sent > li.nw-sent-maybe .w { color: var(--dk-you-ink); }
+.nw-sendbar .again { flex: 0 0 100%; order: 3; font-size: 12.5px; line-height: 19px; color: var(--dk-you-ink); }
+.nw-written { display: flex; flex-direction: column; gap: 3px; margin: 0; padding: 0; list-style: none; font-size: 12px; line-height: 18px; color: var(--dk-mut); }
+.nw-written code { font-size: 11.5px; overflow-wrap: anywhere; word-break: break-word; white-space: pre-wrap; }
+.nw-sent ul { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0 0 0 12px; list-style: none; }
+.nw-sent ul b { font-weight: 600; color: var(--dk-ink); }
+
+/* ---------- under its row in 设置 → 程序和插件 (the settings' own styles: --muted, --hair, …) ---------- */
+.nw-svc { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; container-type: inline-size; }
+.nw-svc .hint { margin: 0; overflow-wrap: anywhere; }
+.nw-svc .nw-f { max-width: 320px; color: var(--muted); }
+.nw-svc .nw-f select { min-height: 30px; padding: 4px 8px; border-radius: 9px; border: 1px solid var(--hair); background: transparent; color: inherit; font: inherit; }
+.nw-svc .nw-fault { color: var(--bad); }
+.nw-svs { display: flex; flex-direction: column; gap: 8px; }
+.nw-sv { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--hair); }
+.nw-sv-h { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 13px; }
+.nw-sv-h b { overflow-wrap: anywhere; }
+.nw-sv-h small, .nw-sv-h a { font-size: 12px; color: var(--muted); }
+.nw-sv-h a { text-decoration: underline; text-underline-offset: 3px; }
+.nw-sv-h em { font-style: normal; font-size: 11.5px; padding: 0 8px; border-radius: 999px; background: var(--hair-2, rgba(0, 0, 0, .05)); color: var(--muted); }
+.nw-sv-h em.ok, .nw-key em.ok { color: var(--ok); }
+.nw-svc code { font-size: 11.5px; overflow-wrap: anywhere; }
+.nw-sends { font-size: 12px; }
+.nw-key { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.nw-key .k { flex: 0 1 auto; font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+/* (where the settings give it little room, a service is a part of the list and no box of its own) */
+@container (max-width: 380px) { .nw-sv { padding: 10px 0 0; border: 0; border-top: 1px solid var(--hair); border-radius: 0; } }
+.nw-key em { font-style: normal; }
+.nw-key input { flex: 1 1 180px; min-height: 30px; padding: 4px 10px; border-radius: 9px; border: 1px solid var(--hair); background: transparent; color: inherit; font: inherit; }
+.nw-svc .btn { white-space: normal; height: auto; min-height: 30px; }
+.nw-svc-h { margin: 8px 0 0; font-size: 13px; font-weight: 650; }
+.nw-svc .nw-sw { color: var(--muted); }
+
+@media (prefers-reduced-motion: reduce) {
+  .nw-card { animation: none; transition: none; }
+  .nw-card:hover { transform: none; }
+  .nw-steps li.now i { animation: none; }
+}

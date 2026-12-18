@@ -356,6 +356,11 @@ pub struct Ask {
     pub timeout: Option<f64>,
     /// With the web search and nothing else (Claude Code's own models only).
     pub search: bool,
+    /// For a prompt that holds text from outside (the web): asked only of a source that runs with no tools at all,
+    /// Claude Code's own models (then also with none of the person's settings) or a model at an address. Codex's and
+    /// pi's command lines keep a shell that reads this machine's files, whatever the prompt says: they are refused
+    /// (`Model::can_bare`).
+    pub bare: bool,
 }
 
 /// `models`: a model asked for an answer, with no tools (`ask_model`, 2094). Every part that asks a model gets this
@@ -370,6 +375,13 @@ pub trait Model: Send + Sync {
     /// "Whether the model of a role can be given the web search and nothing else: Claude Code's own." (`can_search`,
     /// 2088)
     fn can_search(&self, role: &str) -> bool;
+
+    /// Whether the model of a role can be asked `bare` (`Ask::bare`), with no tools at all: Claude Code's own and a
+    /// model at an address can, Codex's and pi's command lines cannot. No, unless the model says so itself: text
+    /// from outside is not given to a model nobody vouched for.
+    fn can_bare(&self, _role: &str) -> bool {
+        false
+    }
 }
 
 /// `sessions`: the live sessions, collected every two seconds, and the state the page polls. Takes over `collect`,
