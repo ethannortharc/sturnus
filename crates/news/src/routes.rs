@@ -5,11 +5,14 @@
 //!   else), the chosen one's issues by date, one issue with its items and their ratings (and, to a browser signed in
 //!   only, what became of its sendings), the run under way, and the search and send services (shipped and the person's
 //!   own: whether each can be used, whether its key and account are set, never their values; what a send service sends
-//!   from, to a browser signed in only; for an own file where it sends and whether it is switched on for its bytes).
+//!   from, to a browser signed in only; for an own file where it sends and whether it is switched on for its bytes),
+//!   and the models: who writes (to a browser signed in; never its key, only whether one is kept), the briefing model's
+//!   label, whether Codex is on this machine, the models the agents' own searches and a search service run on.
 //! - `GET /api/news/img?f=NAME`: a picture the deck kept (`fetch::picture_answer`): the page shows only these.
 //! - `POST /api/news`, `do`: `letter_set`, `letter_drop`, `weight`, `make`, `stop`, `rate`, `block`, `learn`,
 //!   `learned_back`, `learned_clear`; and, **only for the person in a browser signed in** (a phone's key is let in by the
-//!   deck's gate and not here), `key_set`, `key_drop`, `trust` (an own search file's switch) and `search_model`, and
+//!   deck's gate and not here), `key_set`, `key_drop`, `trust` (an own search file's switch), the models
+//!   (`search_model`, `codex_model`, `service_model`, `writer_set`, `writer_key_set`, `writer_key_drop`), and
 //!   every word of the sending: `send_set` (where a newsletter's issues go), `send` (an issue, by hand, after the page
 //!   showed to whom), `send_test`, `send_key_set`, `send_key_drop`, `send_account_set`, `send_account_drop`,
 //!   `send_from`, `send_trust` (an own send file's switch).
@@ -62,6 +65,11 @@ pub const DOS: &[&str] = &[
     "key_drop",
     "trust",
     "search_model",
+    "codex_model",
+    "service_model",
+    "writer_set",
+    "writer_key_set",
+    "writer_key_drop",
     "send_set",
     "send",
     "send_test",
@@ -78,6 +86,11 @@ pub const SIGNED_ONLY: &[&str] = &[
     "key_drop",
     "trust",
     "search_model",
+    "codex_model",
+    "service_model",
+    "writer_set",
+    "writer_key_set",
+    "writer_key_drop",
     "send_set",
     "send",
     "send_test",
@@ -222,15 +235,16 @@ impl News {
                "why": in_lang(&i.why), "took": i.took, "steps": i.steps, "items": items, "sendings": sendings})
     }
 
-    /// The search and send services as the page is given them, and the plugin's settings of them. What a send service
-    /// sends from only to a browser signed in (SIGNED).
+    /// The search and send services as the page is given them, and the plugin's settings of them and of its models
+    /// (`News::models_view`). What a send service sends from, and the writer's address and model, only to a browser
+    /// signed in (SIGNED).
     fn services_view(&self, signed: bool) -> Value {
         let (all, skipped) = self.services();
         let (sends, send_skipped) = self.send_services();
         let froms: Vec<String> = sends.iter().map(|s| self.send_from(&s.id)).collect();
-        json!({
-            "search_model": self.search_model(), "models": SEARCH_MODELS,
-            "list": all.iter().map(|s| search::view(s, self.key_is_set(&s.id), self.trusted(s))).collect::<Vec<_>>(),
+        let mut v = json!({
+            "search_model": if signed { self.search_model() } else { String::new() }, "models": SEARCH_MODELS,
+            "list": all.iter().map(|s| search::view(s, self.key_is_set(&s.id), self.trusted(s), &if signed { self.service_model_chosen(&s.id) } else { String::new() })).collect::<Vec<_>>(),
             "own_at": self.own.to_string_lossy(), "own_fault": search::own_fault(&self.own),
             "skipped": skipped.iter().take(20).collect::<Vec<_>>(), "signed": signed,
             "send": {
@@ -244,7 +258,11 @@ impl News {
                 "own_at": self.send_own.to_string_lossy(), "own_fault": send::own_fault(&self.send_own),
                 "skipped": send_skipped.iter().take(20).collect::<Vec<_>>(),
             },
-        })
+        });
+        if let Some(o) = v.as_object_mut() {
+            o.extend(self.models_view(signed));
+        }
+        v
     }
 
     /// `GET /api/news`.
@@ -364,8 +382,8 @@ impl News {
             }
             return said(
                 false,
-                "密钥、自己的搜索文件和搜索用的模型只能在登录了的浏览器里改",
-                "Keys, your own search files and the searching model are changed only in a signed-in browser",
+                "密钥、自己的搜索文件和模型只能在登录了的浏览器里改",
+                "Keys, your own search files and the models are changed only in a signed-in browser",
             );
         }
         let letter = word("letter");
@@ -473,21 +491,44 @@ impl News {
                         "The model is haiku, sonnet or opus",
                     );
                 }
-                let mut plugins = match self.cfg.get("plugins") {
-                    Value::Object(p) => p,
-                    _ => Map::new(),
-                };
-                let mut mine = match plugins.get(NEWS) {
-                    Some(Value::Object(p)) => p.clone(),
-                    _ => Map::new(),
-                };
-                mine.insert("search_model".into(), json!(m));
-                plugins.insert(NEWS.into(), Value::Object(mine));
-                let mut patch = Map::new();
-                patch.insert("plugins".into(), Value::Object(plugins));
-                self.cfg.set_saved(patch)?;
+                self.setting_put("search_model", Some(json!(m)))?;
                 ok("保存了", "Saved")
             }
+            "codex_model" => match self.codex_model_set(&word("model"))? {
+                Ok(()) => ok("保存了", "Saved"),
+                Err(w) => refused(w),
+            },
+            "service_model" => match self.service_model_set(&word("service"), &word("model"))? {
+                Ok(()) => ok("保存了", "Saved"),
+                Err(w) => refused(w),
+            },
+            "writer_set" => match self.writer_set(b)? {
+                Ok(_) => ok("保存了", "Saved"),
+                Err(w) => refused(w),
+            },
+            "writer_key_set" => {
+                // (the page sends the address the key was typed for: a writer set elsewhere meanwhile, by another
+                // window, is not given a key meant for this one)
+                let at = word("url");
+                if !at.is_empty() && !self.writer_is_at(&at) {
+                    said(
+                        false,
+                        "写的模型刚被改到了别的地址：密钥没有存。看一下现在的设置，再存一次",
+                        "The writer was just set to another address: the key was not kept. Look at what is set now, then save again",
+                    )
+                } else {
+                    match self
+                        .writer_key_set(Some(b.get("key").and_then(Value::as_str).unwrap_or("")))
+                    {
+                        Ok(()) => ok("密钥存好了", "The key is kept"),
+                        Err(w) => refused(w),
+                    }
+                }
+            }
+            "writer_key_drop" => match self.writer_key_set(None) {
+                Ok(()) => ok("密钥删掉了", "The key is taken away"),
+                Err(w) => refused(w),
+            },
             "send_set" => match self.send_set(&letter, b)? {
                 Ok(_) => ok("发送设置保存了", "Sending saved"),
                 Err(w) => refused(w),
@@ -605,7 +646,7 @@ fn make_lock(m: &std::sync::Mutex<make::Live>) -> std::sync::MutexGuard<'_, make
 
 /// What the part is made with beside what the kernel gives it: the deck's clock, and where the secrets, the person's
 /// own search files and the pictures are (None: their usual places); a test's resolver and door, its sending of a
-/// search and of a message.
+/// search and of a message, and whether Codex is found.
 #[derive(Clone)]
 pub struct Parts {
     pub clock: Clock,
@@ -615,6 +656,7 @@ pub struct Parts {
     pub pages: Option<fetch::Pages>,
     pub send: Option<search::Send>,
     pub post: Option<super::send::Post>,
+    pub codex: Option<super::Found>,
 }
 
 impl Parts {
@@ -628,6 +670,7 @@ impl Parts {
             pages: None,
             send: None,
             post: None,
+            codex: None,
         }
     }
 }
@@ -646,8 +689,8 @@ pub fn builtin_with(parts: impl Fn() -> Parts + 'static) -> sturnus_deck::builti
         id: NEWS,
         name: ("资讯", "News"),
         about: (
-            "按你定的主题，每天或每周（或者手动）生成一份资讯：用 Claude Code 自带的搜索或你设的搜索服务找新消息，查过链接、存好图片，在「资讯」页里读，可以赞、踩、打分，分数会影响下一期；也可以通过你设的服务用邮件或短信发出去。搜索词会发给搜索服务（或 Anthropic），网页和图片从这台机器去取，发送时一期的内容和收件人交给发送服务。默认关着。",
-            "Makes newsletters on topics you set, every day or week (or by hand): finds news with Claude Code's own search or a search service you set, checks the links, keeps the pictures, and shows them on a News page where you rate each item; the ratings shape the next issue. An issue can also go out by email or SMS through a service you set. Search words go to the search service (or Anthropic); pages and pictures are fetched from this machine; a sent issue's content and recipients go to the send service. Off until you switch it on.",
+            "按你定的主题，每天或每周（或者手动）生成一份资讯：用 Claude Code 或 Codex 自带的搜索、或你设的搜索服务找新消息，查过链接、存好图片，在「资讯」页里读，可以赞、踩、打分，分数会影响下一期；也可以通过你设的服务用邮件或短信发出去。搜索词会发给搜索服务（或 Anthropic、OpenAI），网页和图片从这台机器去取，发送时一期的内容和收件人交给发送服务。默认关着。",
+            "Makes newsletters on topics you set, every day or week (or by hand): finds news with Claude Code's or Codex's own search or a search service you set, checks the links, keeps the pictures, and shows them on a News page where you rate each item; the ratings shape the next issue. An issue can also go out by email or SMS through a service you set. Search words go to the search service (or Anthropic, OpenAI); pages and pictures are fetched from this machine; a sent issue's content and recipients go to the send service. Off until you switch it on.",
         ),
         routes: &[("GET", "/api/news"), ("GET", "/api/news/img")],
         actions: &[NEWS],
@@ -714,6 +757,9 @@ pub fn plugin_made(parts: Parts, made: impl Fn(&News) + 'static) -> Rc<dyn Plugi
             }
             if let Some(p) = &parts.post {
                 n.post = p.clone();
+            }
+            if let Some(c) = &parts.codex {
+                n.codex = c.clone();
             }
             // (the link back an issue sent may carry: the deck's address on the tailnet, as the phone reaches it)
             n.tailnet = web.tailnet.clone();

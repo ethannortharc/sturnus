@@ -1,9 +1,11 @@
 //! Making an issue, and the clock: a whole run with a search service, pages and a model that are all stand-ins; the
 //! deck's search words written from the topics alone and kept; tidy (one address in two forms once, what an earlier
 //! issue carried out, blocked sites out); the writer's frame and what it answers (prose around the JSON, a candidate
-//! named twice or not at all, an answer that cannot be read asked for once more); Claude Code's own search; one issue
-//! at a time, a run stopped, `STURNUS_DRY`; the clock (due, once a slot, across a restart, a slot slept through, the one
-//! more try).
+//! named twice or not at all, an answer that cannot be read asked for once more); Claude Code's own search, and Codex's
+//! (run confined by the model layer: here a stand-in sees what it is asked); the writer of the plugin's own (each
+//! prompt with text from the web asked of it, with its own key at an address and never the deck's; one this version
+//! does not read asked nothing); one issue at a time, a run stopped, `STURNUS_DRY`; the clock (due, once a slot, across
+//! a restart, a slot slept through, the one more try).
 
 mod w;
 
@@ -16,7 +18,7 @@ use sturnus_news::fetch::Pages;
 use sturnus_news::make::{self, Job};
 use sturnus_news::search::Built;
 use sturnus_news::{Letter, News, store};
-use w::{Reply, Stand, W, at, letter_body};
+use w::{KEY, Reply, Stand, W, at, holds, letter_body};
 
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
 
@@ -453,9 +455,11 @@ fn a_model_that_keeps_tools_is_never_given_text_from_the_web() {
     assert_eq!(i.state, "failed");
     let why = i.why.as_ref().unwrap();
     assert!(
-        why.0.contains("不带任何工具") && why.1.contains("no tools at all"),
+        why.0.contains("碰不到这台机器") && why.1.contains("can do nothing on this machine"),
         "{why:?}"
     );
+    // (and it says where to choose a writer of the news' own)
+    assert!(why.1.contains("Adjust → Models"), "{why:?}");
     assert_eq!(
         (r.w.said.asked().len(), r.sent.lock().unwrap().len()),
         (asked_before, sent_before)
@@ -804,4 +808,413 @@ fn the_ratings_go_to_the_next_issue() {
     assert_eq!(second.took["learned_at"], learned.at);
     let p = seen_prompt.lock().unwrap().clone();
     assert!(p.contains("taught so far: Likes it all.") && p.contains("More like these"));
+}
+
+// ---------- brief 58: Codex's own search, a writer of the plugin's own ----------
+
+/// The settings of the plugin, as the person's page saves them: `plugins.news` laid over with MORE.
+fn news_settings(w: &W, more: Value) {
+    let mut mine = w.config.get("plugins")["news"]
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    if let Value::Object(m) = more {
+        mine.extend(m);
+    }
+    let mut s = serde_json::Map::new();
+    s.insert("plugins".into(), json!({"news": mine}));
+    w.config.set_saved(s).unwrap();
+}
+
+/// Codex's own search: the same prompt as Claude Code's, asked of Codex (`m.source` `codex`) with the search and as a
+/// prompt with text from outside (`bare`: the model layer runs it confined), on the model the plugin's settings name
+/// (none: Codex's own); its finds read by the topic's number; no search words of the deck's asked for; a search that
+/// gave no answer said as Codex's.
+#[test]
+fn codex_s_own_search_is_asked_as_claude_code_s_is() {
+    let r = rig();
+    let l = r.letter(
+        &[("T0", "want 0"), ("T1", "")],
+        json!({"source": "codex", "size": 3, "lang": "en"}),
+    );
+    assert_eq!(l.source, "codex");
+    r.pages(&["c"], "");
+    let port = r.stand.port;
+    r.w.said.answer_by(move |q| {
+        if q.search {
+            let finds: Vec<Value> = (1..=2)
+                .map(|n| json!({"n": n, "title": format!("Find {n}"), "url": format!("http://news.example:{port}/c/{n}"), "when": "2026-03-09", "what": "w"}))
+                .collect();
+            Ok(format!("{}", json!({"finds": finds})))
+        } else {
+            Ok(writer_picks(&[1, 2]))
+        }
+    });
+    r.n.make(&r.job(&l));
+    let i = &r.issues(&l)[0];
+    assert_eq!(i.state, "done", "{:?}", i.why);
+    assert_eq!(store::items(&r.w.book, &i.id).unwrap().len(), 2);
+    let asked = r.w.said.asked();
+    let searches: Vec<_> = asked.iter().filter(|a| a.search).collect();
+    assert_eq!(searches.len(), 1);
+    let s = searches[0];
+    assert_eq!(
+        s.m.clone().map(Value::Object),
+        Some(json!({"source": "codex"}))
+    );
+    assert!(s.bare && s.key.is_none(), "{s:?}");
+    assert_eq!((s.role.as_str(), s.timeout), ("report", Some(300.0)));
+    assert!(s.prompt.contains("copy each link exactly") && s.prompt.contains("1 | T0 | want 0"));
+    assert_eq!(
+        s.prompt,
+        make::agent_prompt(
+            &l,
+            &[(&l.topics[0], 4), (&l.topics[1], 4)],
+            &i.since,
+            &i.until
+        )
+    );
+    assert!(
+        !asked
+            .iter()
+            .any(|a| a.prompt.starts_with("Write web search words"))
+    );
+    assert!(r.sent.lock().unwrap().is_empty());
+    // (the model the settings name for it; and a search that gave no answer, said as Codex's)
+    r.n.codex_model_set("gpt-5.2-codex").unwrap().unwrap();
+    r.w.said.answer_by(|q| {
+        if q.search {
+            Err("codex said no".into())
+        } else {
+            Ok(writer_picks(&[1]))
+        }
+    });
+    let l2 = r.letter(&[("T9", "")], json!({"source": "codex", "name": "Two"}));
+    r.n.make(&r.job(&l2));
+    let i = &r.issues(&l2)[0];
+    assert_eq!(i.state, "failed");
+    let why = i.why.clone().unwrap();
+    assert!(
+        why.0.contains("Codex 的搜索没有回答")
+            && why
+                .1
+                .contains("Codex's search gave no answer: codex said no"),
+        "{why:?}"
+    );
+    let last = r.w.said.asked().last().unwrap().clone();
+    assert_eq!(
+        last.m.map(Value::Object),
+        Some(json!({"source": "codex", "model": "gpt-5.2-codex"}))
+    );
+    // (a name that is no model's is not kept; '' goes back to Codex's own)
+    assert!(r.n.codex_model_set("gpt 5; rm").unwrap().is_err());
+    assert_eq!(r.n.codex_model(), "gpt-5.2-codex");
+    r.n.codex_model_set("").unwrap().unwrap();
+    assert_eq!(r.n.codex_model(), "");
+    assert!(
+        r.w.config.get("plugins")["news"]
+            .get("codex_model")
+            .is_none()
+    );
+}
+
+/// A writer of the plugin's own is asked every prompt that holds text from the web (the search words, the writer and
+/// its one more try, what was learned), each with its model; one at an address with the plugin's own key, and with an
+/// empty one where none is kept, never the deck's. With none set, the briefing model, as before. With one set, whether
+/// the briefing model keeps tools is no longer the question: the writer's own source is.
+#[test]
+fn the_plugin_s_own_writer_is_asked_each_prompt_with_text_from_the_web() {
+    let r = rig();
+    let l = r.letter(&[("Rust", "")], json!({}));
+    r.pages(&["rust", "rust again"], "");
+    let wrote = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let model = |r: &Rig, words: &'static str| {
+        let wrote = wrote.clone();
+        r.w.said.answer_by(move |q| {
+            if q.prompt.starts_with("Write web search words") {
+                Ok(json!({"words": [{"n": 1, "lines": [words]}]}).to_string())
+            } else if q.prompt.starts_with("You are writing one issue") {
+                // (the first answer cannot be read: the writer is asked once more)
+                if wrote
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+                    .is_multiple_of(2)
+                {
+                    Ok("No JSON today.".into())
+                } else {
+                    Ok(writer_picks(&[1]))
+                }
+            } else if q.prompt.starts_with("A reader rates") {
+                Ok(r#"{"learned": "Short."}"#.into())
+            } else {
+                Err("not this".into())
+            }
+        });
+    };
+    r.n.writer_set(
+        json!({"source": "api", "url": "https://models.example/v1", "model": "vendor/m-1"})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    r.n.writer_key_set(Some(KEY)).unwrap();
+    // (the deck's briefing model keeps tools: it is not the one asked)
+    r.w.said
+        .tools
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    model(&r, "rust");
+    r.n.make(&r.job(&l));
+    let i = &r.issues(&l)[0];
+    assert_eq!(i.state, "done", "{:?}", i.why);
+    let item = &store::items(&r.w.book, &i.id).unwrap()[0];
+    r.n.rate(&item.id, "up", 5, "").unwrap().unwrap();
+    r.n.learn(&l.id).unwrap().unwrap();
+    let api = json!({"source": "api", "url": "https://models.example/v1", "model": "vendor/m-1"});
+    let asked = r.w.said.asked();
+    let heads: Vec<&str> = asked.iter().map(|a| &a.prompt[..20]).collect();
+    assert_eq!(
+        heads,
+        [
+            "Write web search wor",
+            "You are writing one ",
+            "You are writing one ",
+            "A reader rates the i"
+        ]
+    );
+    for a in &asked {
+        assert_eq!(a.m.clone().map(Value::Object), Some(api.clone()), "{a:?}");
+        assert_eq!(a.key.as_deref(), Some(KEY));
+        assert!(a.bare && !a.search && a.role == "report");
+    }
+    // (no key kept: an empty one, so that the deck's own key for the role is never sent to that address)
+    r.n.writer_key_set(None).unwrap();
+    let before = r.w.said.asked().len();
+    r.n.learn(&l.id).unwrap().unwrap();
+    let a = &r.w.said.asked()[before];
+    assert_eq!(a.key.as_deref(), Some(""));
+    assert_eq!(a.m.clone().map(Value::Object), Some(api));
+    // (Claude Code of the plugin's own, Codex's, then the briefing model again)
+    for (set, m) in [
+        (
+            json!({"source": "claude", "model": "opus"}),
+            Some(json!({"source": "claude", "model": "opus"})),
+        ),
+        (
+            json!({"source": "codex", "model": ""}),
+            Some(json!({"source": "codex"})),
+        ),
+        (
+            json!({"source": "codex", "model": "gpt-5.2"}),
+            Some(json!({"source": "codex", "model": "gpt-5.2"})),
+        ),
+    ] {
+        r.n.writer_set(set.as_object().unwrap()).unwrap().unwrap();
+        let before = r.w.said.asked().len();
+        r.n.learn(&l.id).unwrap().unwrap();
+        let a = &r.w.said.asked()[before];
+        assert_eq!(a.m.clone().map(Value::Object), m, "{set}");
+        assert_eq!(a.key, None, "{set}");
+    }
+    r.w.said
+        .tools
+        .store(false, std::sync::atomic::Ordering::Relaxed);
+    r.n.writer_set(json!({"source": "deck"}).as_object().unwrap())
+        .unwrap()
+        .unwrap();
+    assert!(r.w.config.get("plugins")["news"].get("writer").is_none());
+    let l2 = r.letter(&[("Go", "")], json!({"name": "Two"}));
+    r.pages(&["go"], "");
+    model(&r, "go");
+    let before = r.w.said.asked().len();
+    r.n.make(&r.job(&l2));
+    assert_eq!(r.issues(&l2)[0].state, "done");
+    let asked = r.w.said.asked();
+    assert!(asked.len() > before);
+    assert!(
+        asked[before..]
+            .iter()
+            .all(|a| a.m.is_none() && a.key.is_none() && a.bare),
+        "{asked:?}"
+    );
+}
+
+/// A writer this version does not read (pi, a source it does not know, a field out of its bounds) is asked nothing:
+/// the issue stops before anything is searched, and says where to choose again; what was learned is not written.
+#[test]
+fn a_writer_this_version_does_not_read_stops_the_issue_before_anything_is_asked() {
+    let r = rig();
+    let l = r.letter(&[("Rust", "")], json!({}));
+    r.model(json!([{"n": 1, "lines": ["rust"]}]), |_| writer_picks(&[1]));
+    for unread in [
+        json!({"source": "pi", "model": "x"}),
+        json!({"source": "cursor"}),
+        json!({"source": "api", "url": "http://models.example/v1", "model": "m"}),
+        json!({"source": "claude", "model": "huge"}),
+    ] {
+        news_settings(&r.w, json!({"writer": unread}));
+        r.n.make(&r.job(&l));
+        let i = &r.issues(&l)[0];
+        assert_eq!(i.state, "failed", "{unread}");
+        let why = i.why.clone().unwrap();
+        assert!(
+            why.1.contains("plugins.news.writer") && why.1.contains("Adjust → Models"),
+            "{why:?}"
+        );
+        assert!(r.w.said.asked().is_empty() && r.sent.lock().unwrap().is_empty());
+        let learned = r.n.learn(&l.id).unwrap();
+        assert!(learned.is_err());
+        assert!(r.w.said.asked().is_empty());
+    }
+    // (the page is told it is one this version does not read)
+    let v = r.n.models_view(true);
+    assert_eq!(v["writer"]["unread"], json!(true));
+}
+
+/// Who writes, set from what the page sends: each source judged, the address case by case; the key of a writer at an
+/// address kept as the plugin's own secret, never in the settings or the view, and dropped when the writer is set to
+/// anything but an address on the same host.
+#[test]
+fn a_writer_at_an_address_keeps_its_key_to_its_host() {
+    let w = W::new();
+    let n = w.news();
+    let set = |b: Value| n.writer_set(b.as_object().unwrap()).unwrap();
+    // (refused, and nothing changed)
+    for (bad, says) in [
+        (json!({"source": "pi"}), "Who writes"),
+        (json!({"source": "claude", "model": "huge"}), "haiku"),
+        (json!({"source": "codex", "model": "a b"}), "model's name"),
+        (
+            json!({"source": "api", "url": "https://models.example/v1"}),
+            "model's name",
+        ),
+        (
+            json!({"source": "api", "url": "https://models.example/v1", "model": "m;x"}),
+            "model's name",
+        ),
+        (
+            json!({"source": "api", "url": "http://models.example/v1", "model": "m"}),
+            "address",
+        ),
+        (
+            json!({"source": "api", "url": "https://models.example/v1?k=1", "model": "m"}),
+            "address",
+        ),
+        (
+            json!({"source": "api", "url": "https://models.example/v1#k", "model": "m"}),
+            "address",
+        ),
+        (
+            json!({"source": "api", "url": "https://me:pw@models.example/v1", "model": "m"}),
+            "address",
+        ),
+        (
+            json!({"source": "api", "url": "https://models.example/a b", "model": "m"}),
+            "address",
+        ),
+        (
+            json!({"source": "api", "url": format!("https://models.example/{}", "v".repeat(300)), "model": "m"}),
+            "address",
+        ),
+        (
+            json!({"source": "api", "url": "http://10.0.0.5:8080/v1", "model": "m"}),
+            "address",
+        ),
+    ] {
+        let e =
+            sturnus_base::with_lang(Some(sturnus_base::Lang::En), || set(bad.clone())).unwrap_err();
+        assert!(e.1.contains(says), "{bad}: {e:?}");
+    }
+    assert_eq!(n.writer(), sturnus_news::writer::Writer::Deck);
+    // (a key only for a writer at an address)
+    assert!(n.writer_key_set(Some(KEY)).is_err());
+    assert!(!n.writer_key_is_set());
+    // (at an address, on this machine too; its key kept)
+    for ok in [
+        "http://127.0.0.1:11434/v1",
+        "http://localhost:8080/v1",
+        "http://[::1]:9000/v1",
+    ] {
+        set(json!({"source": "api", "url": ok, "model": "m"})).unwrap();
+    }
+    set(json!({"source": "api", "url": "https://models.example/v1", "model": "vendor/m-1"}))
+        .unwrap();
+    n.writer_key_set(Some(KEY)).unwrap();
+    assert!(n.writer_key_is_set());
+    let conf = std::fs::read_to_string(w.dir.join("conf/config.json")).unwrap();
+    assert!(conf.contains("https://models.example/v1") && !conf.contains(KEY));
+    let v = Value::Object(n.models_view(true)).to_string();
+    assert!(v.contains("https://models.example/v1") && v.contains("\"writer_key_set\":true"));
+    assert!(!v.contains(KEY));
+    // (a reader not signed in is told whose the writer is, not where it is)
+    let v = Value::Object(n.models_view(false));
+    assert_eq!(v["writer"], json!({"source": "api"}));
+    // (the same place, another path or model, the host in other letters: the key stays, and is that address's)
+    set(json!({"source": "api", "url": "https://Models.example/v2", "model": "vendor/m-2"}))
+        .unwrap();
+    assert!(n.writer_key_is_set());
+    assert_eq!(n.bare_ask(1.0).key.as_deref(), Some(KEY));
+    // (what is kept names where the key is for, as one value: the key is never read apart from it)
+    let name = sturnus_news::writer::KEY_NAME;
+    assert_eq!(
+        n.secrets.peek(name),
+        Some(format!("https://models.example {KEY}"))
+    );
+    // (the settings turned to another place by hand, another host or another port: the key is given to neither,
+    // and the page does not say one is set)
+    let by_hand = |url: &str| {
+        let mut plugins = n.cfg.get("plugins");
+        plugins["news"]["writer"]["url"] = json!(url);
+        let mut patch = serde_json::Map::new();
+        patch.insert("plugins".into(), plugins);
+        n.cfg.hold(patch);
+    };
+    let used = || n.secrets.place.about(name).used;
+    let at = used();
+    w.later(60.0);
+    for elsewhere in ["https://other.example/v2", "https://models.example:8443/v2"] {
+        by_hand(elsewhere);
+        assert_eq!(n.writer().source(), "api");
+        assert!(!n.writer_key_is_set(), "{elsewhere}");
+        let how = n.bare_ask(7.0);
+        assert_eq!(how.key.as_deref(), Some(""), "{elsewhere}");
+        assert_eq!(how.m.unwrap()["url"], json!(elsewhere));
+    }
+    // (a key not given is not noted as used; one given is)
+    assert_eq!(used(), at);
+    by_hand("https://models.example/v2");
+    assert_eq!(n.bare_ask(1.0).key.as_deref(), Some(KEY));
+    assert_eq!(used(), at + 60.0);
+    // (turned back: it is that address's key again)
+    by_hand("https://models.example/v2");
+    assert_eq!(n.bare_ask(1.0).key.as_deref(), Some(KEY));
+    // (a value kept under the name with no address beside it, as the command line would set one, goes to no one)
+    n.secrets.set(name, KEY, 0.0).unwrap();
+    assert!(!n.writer_key_is_set());
+    assert_eq!(n.bare_ask(1.0).key.as_deref(), Some(""));
+    n.writer_key_set(Some(KEY)).unwrap();
+    assert!(n.writer_key_is_set());
+    // (another port is another program: the key is dropped; so is it for another host, and for any other writer)
+    set(json!({"source": "api", "url": "https://models.example:8443/v2", "model": "m"})).unwrap();
+    assert!(!n.writer_key_is_set() && !n.secrets.has(name));
+    n.writer_key_set(Some(KEY)).unwrap();
+    set(json!({"source": "api", "url": "https://other.example/v1", "model": "m"})).unwrap();
+    assert!(!n.writer_key_is_set() && !n.secrets.has(name));
+    n.writer_key_set(Some(KEY)).unwrap();
+    set(json!({"source": "claude", "model": "sonnet"})).unwrap();
+    assert!(!n.writer_key_is_set() && !n.secrets.has(name));
+    assert!(n.writer_key_set(Some(KEY)).is_err());
+    // (a model's name a command line would read as a switch is no name)
+    assert!(
+        set(json!({"source": "codex", "model": "--dangerously-bypass-approvals-and-sandbox"}))
+            .is_err()
+    );
+    assert!(
+        set(json!({"source": "api", "url": "https://other.example/v1", "model": "-m"})).is_err()
+    );
+    assert!(n.codex_model_set("-m").unwrap().is_err());
+    assert_eq!(n.writer().source(), "claude");
+    // (a key too short to be told apart in an error is not kept)
+    set(json!({"source": "api", "url": "https://other.example/v1", "model": "m"})).unwrap();
+    assert!(n.writer_key_set(Some("short")).is_err());
+    assert!(!holds(&w.record_bytes(), KEY));
 }

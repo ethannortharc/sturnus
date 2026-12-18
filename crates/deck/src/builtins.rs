@@ -514,19 +514,9 @@ impl State {
             ));
         };
         let on = py::truthy(a.body.get("on").unwrap_or(&Value::Null));
-        let mut plugins = match self.config.get("plugins") {
-            Value::Object(p) => p,
-            _ => Map::new(),
-        };
-        let mut mine = match plugins.get(m.id) {
-            Some(Value::Object(p)) => p.clone(),
-            _ => Map::new(),
-        };
-        mine.insert("on".into(), json!(on));
-        plugins.insert(m.id.into(), Value::Object(mine));
-        let mut patch = Map::new();
-        patch.insert("plugins".into(), Value::Object(plugins));
-        self.config.set_saved(patch)?;
+        self.config.plugin_saved(m.id, |mine| {
+            mine.insert("on".into(), json!(on));
+        })?;
         self.on
             .lock()
             .unwrap_or_else(|e| e.into_inner())

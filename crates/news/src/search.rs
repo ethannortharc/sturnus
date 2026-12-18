@@ -12,14 +12,19 @@
 //! write the person's files, and such a file names an address the deck calls with a secret). A shipped file is the
 //! program's words and needs only its key.
 //!
+//! No file may have the id of an agent's own search (`claude`, `codex`): a newsletter's source of that name is that
+//! agent's search, never a file's.
+//!
 //! A request is built from the file's blanks, which stand only in values, never in the address (`{{q}}` the search
 //! words, `{{n}}` how many are asked for, a value that is exactly `"{{n}}"` in `json` going as a number; `{{fresh}}`
 //! the service's own word for how recent, from `fresh` by the days covered, the pair left out where the file has no
-//! word; `{{since}}` the first day covered; `{{lang}}`; `{{key}}`), and sent by the program's own client: 20 seconds,
-//! no redirect followed (one could carry the key elsewhere), at most 2 MB of an answer read as JSON. A file with a key
-//! must have an `https` address. What the answer holds is read by the file's dotted paths (`a.b.0.c`): at most 20 finds
-//! a call, a find's link a whole http(s) address, its texts cut to bounds. Why a service refused reaches the page in
-//! one line, the key taken out. The sending itself is a function (`Send`): the deck's own, or a test's.
+//! word; `{{since}}` the first day covered; `{{lang}}`; `{{key}}`; `{{model}}`, for a service that is a model given a
+//! search tool, the model the person chose for it, else the one its file names), and sent by the program's own
+//! client: 20 seconds, no redirect followed (one could carry the key elsewhere), at most 2 MB of an answer read as
+//! JSON. A file with a key must have an `https` address. What the answer holds is read by the file's dotted paths
+//! (`a.b.0.c`): at most 20 finds a call, a find's link a whole http(s) address, its texts cut to bounds. Why a service
+//! refused reaches the page in one line, the key taken out. The sending itself is a function (`Send`): the deck's own,
+//! or a test's.
 //!
 //! What a send file (`send`) reads and does the same way is shared with it (`files`): the two layers, the blanks, the
 //! call, a reason with its secrets taken out.
@@ -40,13 +45,14 @@ pub use super::files::{
 /// The format a search file says it is in.
 pub const FORMAT: &str = "sturnus.news.search/1";
 /// The blanks a request may hold.
-pub const BLANKS: [&str; 6] = ["q", "n", "fresh", "since", "lang", "key"];
+pub const BLANKS: [&str; 7] = ["q", "n", "fresh", "since", "lang", "key", "model"];
 /// What the program ships: (the id, the file). Each only after its service's current documentation was read (the file's
 /// `docs` names the page).
-pub const SHIPPED: [(&str, &str); 3] = [
+pub const SHIPPED: [(&str, &str); 4] = [
     ("brave", include_str!("../search/brave.json")),
     ("deepseek", include_str!("../search/deepseek.json")),
     ("tavily", include_str!("../search/tavily.json")),
+    ("openrouter", include_str!("../search/openrouter.json")),
 ];
 /// How long a call is given.
 pub const WAIT: Duration = Duration::from_secs(20);
@@ -103,6 +109,11 @@ pub struct Service {
     pub docs: String,
     /// The label of its key, where it takes one.
     pub key: Option<String>,
+    /// Where it is a model given a search tool (`{{model}}`): the label of the person's choice of model, and the model
+    /// used where none is chosen.
+    pub model: Option<(String, String)>,
+    /// The same label in Chinese, where the file gives one (`model.label_zh`; the page in Chinese shows it).
+    pub model_label_zh: String,
     pub method: String,
     pub url: String,
     pub query: Vec<(String, String)>,
@@ -216,6 +227,11 @@ pub fn read_doc(doc: &Value, file_id: &str, layer: &str, path: &str, bytes: &[u8
             "the file's name is an id: a small letter or digit, then small letters, digits and -, 28 at most".into(),
         );
     }
+    if super::letter::agent_search(file_id) {
+        faults.push(format!(
+            "the file's name {file_id} is an agent's own search (Claude Code's or Codex's): a search file has another id"
+        ));
+    }
     match o.get("id").and_then(Value::as_str) {
         Some(id) if id == file_id => {}
         Some(id) => faults.push(format!(
@@ -263,6 +279,35 @@ pub fn read_doc(doc: &Value, file_id: &str, layer: &str, path: &str, bytes: &[u8
             }
         }
         Some(_) => faults.push("key is an object: {\"label\": …}, or left out".into()),
+    }
+    // (a service that is a model given a search tool: which model, the person's choice or the file's own)
+    let says_model = matches!(o.get("model"), Some(Value::Object(_)));
+    match o.get("model") {
+        None | Some(Value::Null) | Some(Value::Bool(false)) => {}
+        Some(Value::Object(m)) => {
+            let label = m.get("label").and_then(Value::as_str).unwrap_or("Model");
+            let default = m.get("default").and_then(Value::as_str).unwrap_or("");
+            match sturnus_publish::one_line(label, NAME_MOST) {
+                Some(l) if !l.is_empty() && super::letter::a_model_name(default) => {
+                    s.model = Some((l, default.to_string()));
+                    s.model_label_zh = m
+                        .get("label_zh")
+                        .and_then(Value::as_str)
+                        .and_then(|z| sturnus_publish::one_line(z, NAME_MOST))
+                        .unwrap_or_default();
+                }
+                Some(l) if !l.is_empty() => faults.push(format!(
+                    "model.default is the model used where none is chosen: letters, digits and . _ - / :, {} at most",
+                    super::letter::MODEL_NAME_MOST
+                )),
+                _ => faults.push(format!(
+                    "model.label is one line of at most {NAME_MOST} characters"
+                )),
+            }
+        }
+        Some(_) => {
+            faults.push("model is an object: {\"label\": …, \"default\": …}, or left out".into())
+        }
     }
     match o.get("request") {
         Some(Value::Object(r)) => {
@@ -382,6 +427,15 @@ pub fn read_doc(doc: &Value, file_id: &str, layer: &str, path: &str, bytes: &[u8
     if !used.iter().any(|b| b == "q") {
         faults.push("{{q}}, the search words, stands nowhere in the request".into());
     }
+    if says_model && !used.iter().any(|b| b == "model") {
+        faults.push("model is said and {{model}} stands nowhere in the request".into());
+    }
+    if !says_model && used.iter().any(|b| b == "model") {
+        faults.push(
+            "{{model}} stands in the request and no model is said (\"model\": {\"label\": …, \"default\": …})"
+                .into(),
+        );
+    }
     if s.key.is_some() && !s.url.is_empty() && !s.url.starts_with("https://") {
         faults.push("a service with a key is called by https only".into());
     }
@@ -447,6 +501,8 @@ pub struct Blanks {
     pub since: String,
     pub lang: String,
     pub key: Option<String>,
+    /// The model a service that is a model given a search tool runs on (`News::service_model`).
+    pub model: String,
 }
 
 /// The request S makes for the blanks B: `{{fresh}}` the file's word for B's freshness (a pair that holds it left
@@ -465,6 +521,7 @@ pub fn request(s: &Service, b: &Blanks) -> Built {
         "lang" => Fill::Value(&b.lang),
         "fresh" => fresh.map_or(Fill::Drop, Fill::Value),
         "key" => b.key.as_deref().map_or(Fill::Keep, Fill::Value),
+        "model" => Fill::Value(&b.model),
         _ => Fill::Keep,
     };
     let filled = |t: &str| files::filled(t, &value);
@@ -699,8 +756,9 @@ pub fn search(s: &Service, b: &Blanks, send: &Send, wait: Duration) -> Result<Ve
 
 /// A service as the page is given it: what its file says of itself, whether it can be used, its key (set or not,
 /// never its value), and for one of the person's own where it sends and what, and whether the person switched it on
-/// for its bytes as they are (TRUSTED).
-pub fn view(s: &Service, key_set: bool, trusted: bool) -> Value {
+/// for its bytes as they are (TRUSTED); for a model given a search tool, the label of its model, the file's own and the
+/// one the person CHOSE ('' none).
+pub fn view(s: &Service, key_set: bool, trusted: bool, chosen: &str) -> Value {
     let (scheme, host, path) = s.place();
     let key_in = if s.headers.iter().any(|(_, v)| v.contains("{{key}}")) {
         "header"
@@ -718,6 +776,7 @@ pub fn view(s: &Service, key_set: bool, trusted: bool) -> Value {
         "key": s.key.is_some(), "key_label": s.key.clone().unwrap_or_default(), "key_set": key_set,
         "sends": {"method": s.method, "scheme": scheme, "host": host, "path": path, "what": s.blanks(), "key_in": key_in},
         "trusted": !s.own() || trusted, "own": s.own(),
+        "model": s.model.as_ref().map(|(label, default)| json!({"label": label, "label_zh": s.model_label_zh, "default": default, "chosen": chosen})),
         // (an own file with the id of a shipped one stands in its place, and is sent the key set for that one)
         "shadows": s.own() && shipped().iter().any(|x| x.id == s.id),
     })

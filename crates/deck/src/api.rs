@@ -354,12 +354,14 @@ pub struct Ask {
     pub key: Option<String>,
     /// Seconds for the answer (None: the source's usual limit).
     pub timeout: Option<f64>,
-    /// With the web search and nothing else (Claude Code's own models only).
+    /// With the web search and nothing else: Claude Code's own models, and Codex's (run confined, as for `bare`).
     pub search: bool,
-    /// For a prompt that holds text from outside (the web): asked only of a source that runs with no tools at all,
-    /// Claude Code's own models (then also with none of the person's settings) or a model at an address. Codex's and
-    /// pi's command lines keep a shell that reads this machine's files, whatever the prompt says: they are refused
-    /// (`Model::can_bare`).
+    /// For a prompt that holds text from outside (the web): asked only of a source that can do nothing on this
+    /// machine: Claude Code's own models with no tools at all (and none of the person's settings), a model at an
+    /// address, or Codex's command line run confined (a permission profile of its own sandbox under which it reads
+    /// nothing of the person's, writes nothing and reaches no network; an answer in whose making it used a tool is
+    /// thrown away). pi's command line keeps a shell that reads this machine's files, whatever the prompt says: it
+    /// is refused (`Model::can_bare`).
     pub bare: bool,
 }
 
@@ -376,9 +378,9 @@ pub trait Model: Send + Sync {
     /// 2088)
     fn can_search(&self, role: &str) -> bool;
 
-    /// Whether the model of a role can be asked `bare` (`Ask::bare`), with no tools at all: Claude Code's own and a
-    /// model at an address can, Codex's and pi's command lines cannot. No, unless the model says so itself: text
-    /// from outside is not given to a model nobody vouched for.
+    /// Whether the model of a role can be asked `bare` (`Ask::bare`): Claude Code's own, a model at an address and
+    /// Codex's (confined) can, pi's command line cannot. No, unless the model says so itself: text from outside is
+    /// not given to a model nobody vouched for.
     fn can_bare(&self, _role: &str) -> bool {
         false
     }

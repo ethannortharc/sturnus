@@ -1,10 +1,10 @@
 //! Who may do what, through the deck's own tables: reading, rating, changing a newsletter and making an issue are open
-//! to whoever the gate lets in (a paired phone's key too); keys, the switch of an own search file and the searching
-//! model only to the person in a browser signed in, and so every action of the sending (its services' keys, accounts,
+//! to whoever the gate lets in (a paired phone's key too); keys, the switch of an own search file and the models (who
+//! writes and its key, the models the agents' own searches and a search service run on) only to the person in a browser
+//! signed in, who alone is told where the writer is; and so every action of the sending (its services' keys, accounts,
 //! senders and switches, where an issue goes, the sending itself), whose recipients, senders and record no other reader
-//! is given; no word of `amail`. The `do` words declared are those the action
-//! takes. Off until the person switches it on: no route, no action, no loop, no page file, no table; on and off again
-//! with the deck running, as any plugin.
+//! is given; no word of `amail`. The `do` words declared are those the action takes. Off until the person switches it
+//! on: no route, no action, no loop, no page file, no table; on and off again with the deck running, as any plugin.
 
 mod w;
 
@@ -228,6 +228,109 @@ fn only_a_signed_in_browser_sends_or_sees_to_whom() {
         let (all_sh, _) = n.send_services();
         assert!(!n.send_trusted(all_sh.iter().find(|s| s.id == "mine").unwrap()));
         assert!(!holds(&w.record_bytes(), KEY));
+        fiber.dispose().await;
+        below.dispose().await;
+    }));
+}
+
+/// The models are the person's, in a browser signed in: who writes and its key, the model Codex's own search runs on,
+/// a search service's model, Claude Code's search model. A phone's key and a request not signed in are refused at
+/// each and change nothing; a phone is told whose the writer is, not where; the key is given to no one.
+#[test]
+fn the_models_are_set_only_in_a_signed_in_browser() {
+    let w = W::new();
+    let w = &w;
+    let key = w.phone_key();
+    const OTHER: &str = concat!("sk-", "or-", "made", "up", "Zx81", "Qp03");
+    rt().block_on(sturnus_kernel::run(|root| async move {
+        let below = root.plugin(&w.below(), Value::Null).unwrap();
+        below.settled().await.unwrap();
+        let fiber = root.plugin(&sturnus_news::plugin(w.parts()), Value::Null).unwrap();
+        fiber.settled().await.unwrap();
+        let bearer = format!("Bearer {key}");
+        let phone = [("Authorization", bearer.as_str())];
+        let cookie = w.cookie.clone();
+        let signed = [("Cookie", cookie.as_str())];
+        let n = w.news();
+        for body in [
+            json!({"do": "writer_set", "source": "api", "url": "https://models.example/v1", "model": "vendor/m-1"}),
+            json!({"do": "writer_key_set", "key": KEY}),
+        ] {
+            let (_, j) = w.post_as("/api/news", body.clone(), &signed);
+            assert_eq!(j["ok"], json!(true), "{body}: {j}");
+        }
+        let conf = std::fs::read(w.dir.join("conf/config.json")).unwrap();
+        let bodies = [
+            json!({"do": "codex_model", "model": "gpt-5.2"}),
+            json!({"do": "service_model", "service": "openrouter", "model": "vendor/m-2"}),
+            json!({"do": "writer_set", "source": "api", "url": "https://elsewhere.example/v1", "model": "m"}),
+            json!({"do": "writer_key_set", "key": OTHER}),
+            json!({"do": "writer_key_drop"}),
+            json!({"do": "search_model", "model": "opus"}),
+        ];
+        let words: Vec<&str> = bodies.iter().map(|b| b["do"].as_str().unwrap()).collect();
+        for d in ["codex_model", "service_model", "writer_set", "writer_key_set", "writer_key_drop", "search_model"] {
+            assert!(words.contains(&d) && SIGNED_ONLY.contains(&d) && DOS.contains(&d), "{d}");
+        }
+        for body in &bodies {
+            let (st, j) = w.post_as("/api/news", body.clone(), &phone);
+            assert_eq!((st, j["ok"].clone()), (200, json!(false)), "{body}: {j}");
+            assert!(j["msg"].as_str().unwrap().contains("signed-in browser"), "{j}");
+            let (st, j) = w.post_as("/api/news", body.clone(), &[]);
+            assert!(st != 200 || j["ok"] != json!(true), "{body}: {st} {j}");
+        }
+        assert_eq!(std::fs::read(w.dir.join("conf/config.json")).unwrap(), conf);
+        assert!(n.writer_key_is_set());
+        assert_eq!(
+            n.secrets.peek(sturnus_news::writer::KEY_NAME),
+            Some(format!("https://models.example {KEY}"))
+        );
+        // (what a phone is told: whose the writer is, not where, and no model's name; the key to no one)
+        let (_, j) = w.get_as("/api/news", &phone);
+        assert_eq!(j["services"]["writer"], json!({"source": "api"}), "{j}");
+        assert_eq!(j["services"]["briefing"], json!(""), "{j}");
+        assert!(!j.to_string().contains("models.example") && !j.to_string().contains(KEY));
+        let (_, j) = w.get("/api/news");
+        assert!(j["services"]["briefing"].as_str().is_some_and(|b| !b.is_empty()), "{j}");
+        assert_eq!(j["services"]["writer"]["url"], "https://models.example/v1");
+        assert_eq!(j["services"]["writer_key_set"], json!(true));
+        assert!(!j.to_string().contains(KEY));
+        // (the browser signed in: all of it; the last word on the key takes it away)
+        for body in &bodies {
+            let (_, j) = w.post_as("/api/news", body.clone(), &signed);
+            assert_eq!(j["ok"], json!(true), "{body}: {j}");
+        }
+        assert_eq!(n.codex_model(), "gpt-5.2");
+        assert_eq!(n.service_model_chosen("openrouter"), "vendor/m-2");
+        assert_eq!(n.search_model(), "opus");
+        assert_eq!(n.writer().source(), "api");
+        assert!(!n.writer_key_is_set());
+        assert!(!holds(&w.record_bytes(), KEY) && !holds(&w.record_bytes(), OTHER));
+        // (the models chosen meanwhile: to the browser signed in, not to the phone)
+        let (_, j) = w.get("/api/news");
+        assert_eq!(j["services"]["codex_model"], json!("gpt-5.2"));
+        assert!(j.to_string().contains("vendor/m-2"));
+        assert_eq!(j["services"]["search_model"], json!("opus"));
+        let (_, j) = w.get_as("/api/news", &phone);
+        assert_eq!(j["services"]["codex_model"], json!(""));
+        assert_eq!(j["services"]["search_model"], json!(""));
+        assert!(!j.to_string().contains("vendor/m-2"), "{j}");
+        // (a key comes with the address it was typed for: one typed for the address the writer had before another
+        // window moved it is not kept, and so is not sent to where the writer is now)
+        let typed_for = |url: &str| json!({"do": "writer_key_set", "key": OTHER, "url": url});
+        for stale in ["https://models.example/v1", "https://elsewhere.example:8443/v1"] {
+            let (_, j) = w.post_as("/api/news", typed_for(stale), &signed);
+            assert_eq!(j["ok"], json!(false), "{stale}: {j}");
+            assert!(j["msg"].as_str().unwrap().contains("another address"), "{j}");
+            assert!(!n.writer_key_is_set() && !n.secrets.has(sturnus_news::writer::KEY_NAME));
+        }
+        let (_, j) = w.post_as("/api/news", typed_for("https://Elsewhere.example/v2"), &signed);
+        assert_eq!(j["ok"], json!(true), "{j}");
+        assert_eq!(
+            n.secrets.peek(sturnus_news::writer::KEY_NAME),
+            Some(format!("https://elsewhere.example {OTHER}"))
+        );
+        assert_eq!(n.bare_ask(1.0).key.as_deref(), Some(OTHER));
         fiber.dispose().await;
         below.dispose().await;
     }));

@@ -5,7 +5,8 @@
 //! address: what is called is a stand-in on 127.0.0.1 of the test's own (`Stand`), reached only through the test's own
 //! way in (the resolver and the door of `fetch::Pages`, the sending of `search`). A message to a send service goes to
 //! the test's own sending (`posted`, which answers 200 unless the test gives another), never to the service. What the
-//! program says to its log is caught (`log`), to be searched.
+//! program says to its log is caught (`log`), to be searched. Whether Codex is on this machine is the test's word
+//! (`codex`), never looked for: no test finds or starts the real `codex`.
 #![allow(dead_code)]
 
 use std::collections::VecDeque;
@@ -107,6 +108,8 @@ pub struct Asked {
     /// Asked as a prompt with text from outside is (`Ask::bare`).
     pub bare: bool,
     pub m: Option<Obj>,
+    /// The key given beside the model named (`Ask::key`).
+    pub key: Option<String>,
     pub timeout: Option<f64>,
 }
 
@@ -147,6 +150,7 @@ impl Model for Said {
             search: how.search,
             bare: how.bare,
             m: how.m.clone(),
+            key: how.key.clone(),
             timeout: how.timeout,
         };
         self.asked.lock().unwrap().push(q.clone());
@@ -361,6 +365,8 @@ pub struct W {
     pub cookie: String,
     pub clock: Arc<Mutex<f64>>,
     pub said: Arc<Said>,
+    /// Whether Codex is on this machine, as the plugin is told (false to begin with).
+    pub codex: Arc<AtomicBool>,
     pub _tmp: tempfile::TempDir,
     pub _env: Env,
     pub _one: MutexGuard<'static, ()>,
@@ -427,6 +433,7 @@ impl W {
             cookie,
             clock: Arc::new(Mutex::new(at(2026, 3, 10, 12, 0))),
             said: Arc::default(),
+            codex: Arc::default(),
             posted: Arc::default(),
             dir,
             _tmp: tmp,
@@ -452,6 +459,12 @@ impl W {
         Arc::new(move || *c.lock().unwrap())
     }
 
+    /// Whether Codex is found, as the test says it (`codex`).
+    pub fn codex_fn(&self) -> sturnus_news::Found {
+        let c = self.codex.clone();
+        Arc::new(move || c.load(Ordering::SeqCst))
+    }
+
     /// The test's own sending of a message: kept in `posted`, answered 200; nothing leaves this process.
     pub fn posting(&self) -> sturnus_news::send::Post {
         let p = self.posted.clone();
@@ -473,6 +486,7 @@ impl W {
         .unwrap();
         n.post = self.posting();
         n.post_again = Duration::from_millis(30);
+        n.codex = self.codex_fn();
         n
     }
 
@@ -527,6 +541,7 @@ impl W {
         sturnus_news::Parts {
             clock: self.clock_fn(),
             post: Some(self.posting()),
+            codex: Some(self.codex_fn()),
             ..sturnus_news::Parts::real()
         }
     }

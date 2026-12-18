@@ -11,7 +11,7 @@
 //!   less, of 4 or more as liked (`sites`); 「不看这个来源」 blocks a site outright (`block`);
 //! - **examples**: the `EXAMPLES` best and worst rated items of the last `EXAMPLE_DAYS` days (`taught`);
 //! - **what it has learned** (`learned`, `LEARNED_MOST` characters): before an issue is made, when `LEARN_AFTER`
-//!   ratings or more came since it was last written, a model with no tools (role `report`) reads the last
+//!   ratings or more came since it was last written, the writer, with no tools (role `report`), reads the last
 //!   `LEARN_FROM` rated items with their scores and lines of why and the text as it stands, and writes it anew; the one
 //!   before is kept and can be put back; it can be written now, or emptied. The person's own words (`wish`) are a field
 //!   apart that no model rewrites.
@@ -20,7 +20,6 @@ use std::collections::HashMap;
 
 use rusqlite::params;
 use serde_json::{Value, json};
-use sturnus_deck::api::Ask;
 
 use super::letter::{LEARNED_MOST, Learned, Letter};
 use super::make::{Example, Taught, answer_json, framed};
@@ -317,27 +316,21 @@ impl News {
             )));
         }
         // (the rated items' titles came from the web: a model that keeps tools is not asked)
-        if !self.model.can_bare("report") {
-            let (zh, en) = sturnus_deck::models::NOT_BARE;
-            return Ok(Err(why(zh, en)));
+        if let Err(w) = self.writer_ready() {
+            return Ok(Err(w));
         }
         let rated: Vec<Rating> = all.iter().take(LEARN_FROM).cloned().collect();
         let k = sturnus_publish::fill::frame_word();
-        let asked = self.model.ask(
-            &learn_prompt(&l, &rated, &k),
-            "report",
-            &Ask {
-                timeout: Some(self.model_wait),
-                bare: true,
-                ..Ask::default()
-            },
-        );
+        let how = self.bare_ask(self.model_wait);
+        let asked = self
+            .model
+            .ask(&learn_prompt(&l, &rated, &k), "report", &how);
         let text = match asked {
             Ok(a) => answer_json(&a, "learned")
                 .and_then(|o| o.get("learned").and_then(Value::as_str).map(String::from))
                 .map(|t| sturnus_publish::kept(&t, LEARNED_MOST)),
             Err(e) => {
-                let e = super::search::hidden(&e.to_string(), None);
+                let e = super::search::hidden(&e.to_string(), how.key.as_deref());
                 return Ok(Err(why(
                     format!("模型没有回答：{e}"),
                     format!("The model gave no answer: {e}"),

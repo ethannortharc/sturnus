@@ -3,13 +3,16 @@
 //! B: `send`, `message`, `sending`).
 //!
 //! **The things.** A **newsletter** (`letter`) is a name, the language it is written in, a clock (every day at a time,
-//! every week on some days at a time, or by hand only), a size (3 to 20 items an issue), a source (Claude Code's own
-//! search, or one search service described by a file), the topics it follows (1 to 12, each with a line of what is
-//! wanted of it, search words of its own or of the deck's, on or off, and a weight the person moves), the person's own
-//! words to the writer (`wish`), the sites the person blocked, what the ratings taught (`learned`), and where its issues
-//! are sent (`send`: one email and one SMS service, up to five recipients each, and when). An **issue** is
-//! what one run made: a title, a lead and items; an **item** is one piece of news: its title, a summary, why it
-//! matters, its link and its picture.
+//! every week on some days at a time, or by hand only), a size (3 to 20 items an issue), a source (Claude Code's or
+//! Codex's own search, or one search service described by a file), the topics it follows (1 to 12, each with a line of
+//! what is wanted of it, search words of its own or of the deck's, on or off, and a weight the person moves), the
+//! person's own words to the writer (`wish`), the sites the person blocked, what the ratings taught (`learned`), and
+//! where its issues are sent (`send`: one email and one SMS service, up to five recipients each, and when). An
+//! **issue** is what one run made: a title, a lead and items; an **item** is one piece of news: its title, a summary,
+//! why it matters, its link and its picture.
+//!
+//! **Who writes** (`writer`): the deck's briefing model, or a model of the plugin's own (Claude Code, Codex, or a model
+//! at an address with a key of its own), asked with no tools: every prompt of the plugin that holds text from the web.
 //!
 //! This crate is a **built-in plugin** of the deck (`sturnus_deck::builtins`), the first that is **off until the person
 //! switches it on** (`Builtin::usual_on`): its tables (`nw_`, in the sessions' record, made as it loads), its routes,
@@ -26,6 +29,7 @@ pub mod search;
 pub mod send;
 pub mod sending;
 pub mod store;
+pub mod writer;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -49,6 +53,15 @@ pub const LETTERS_MOST: usize = 12;
 
 /// The deck's clock.
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
+/// Whether Codex's command line is on this machine, as the deck's service finds it (`codex_found`).
+pub type Found = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Whether Codex's command line is on this machine: `codex` on the service's `PATH`, as the model layer would start it
+/// (`sturnus_deck::models::codex_program`). Nothing is started.
+pub fn codex_found() -> bool {
+    let env: sturnus_base::run::Env = std::env::vars().collect();
+    sturnus_deck::models::codex_program(&env).is_some()
+}
 
 /// Why something was not done, in Chinese and in English.
 pub type Why = (String, String);
@@ -98,6 +111,9 @@ pub struct News {
     pub model_wait: f64,
     /// A deck run to try things on (`STURNUS_DRY`): nothing is searched, fetched or asked.
     pub dry: bool,
+    /// Whether Codex is on this machine (`codex_found`; a test's own in its tests): the page offers Codex's own search
+    /// and Codex as the writer only where it is, or where it is already chosen.
+    pub codex: Found,
     /// What is known now and kept nowhere: the issues in line, the run under way (`make::Live`).
     pub live: Arc<Mutex<make::Live>>,
     /// Set when the person switches the plugin off: nothing more is begun, and a run under way stops at its next step.
@@ -131,6 +147,7 @@ impl News {
             state: state_folder(),
             model_wait: make::MODEL_WAIT,
             dry: sturnus_base::paths::dry(),
+            codex: Arc::new(codex_found),
             live: Arc::default(),
             off: Arc::default(),
         })
@@ -151,6 +168,17 @@ impl News {
             .get(NEWS)
             .cloned()
             .unwrap_or_default()
+    }
+
+    /// The plugin's setting KEY kept (`plugins.news.KEY`) as VALUE, or taken away (None): saved to the settings' file
+    /// first, and holding in the running deck once that held.
+    pub fn setting_put(&self, key: &str, value: Option<serde_json::Value>) -> std::io::Result<()> {
+        self.cfg.plugin_saved(NEWS, |mine| {
+            match value {
+                Some(v) => mine.insert(key.into(), v),
+                None => mine.remove(key),
+            };
+        })
     }
 
     /// Every newsletter, in the order they were made.
@@ -373,6 +401,65 @@ impl News {
     /// Whether a key is kept for the service ID.
     pub fn key_is_set(&self, id: &str) -> bool {
         self.secrets.has(&search::secret_name(id))
+    }
+
+    /// The model the person chose for the service ID, a model given a search tool (`plugins.news.search_models.ID`):
+    /// '' where none is chosen, or what is kept is no model's name.
+    pub fn service_model_chosen(&self, id: &str) -> String {
+        self.settings()
+            .get("search_models")
+            .and_then(|m| m.get(id))
+            .and_then(serde_json::Value::as_str)
+            .filter(|m| letter::a_model_name(m))
+            .unwrap_or("")
+            .to_string()
+    }
+
+    /// The model S runs on where it is a model given a search tool (`{{model}}`): the person's choice, else the one its
+    /// file names ('' for a service that is none).
+    pub fn service_model(&self, s: &Service) -> String {
+        let Some((_, default)) = &s.model else {
+            return String::new();
+        };
+        let chosen = self.service_model_chosen(&s.id);
+        if chosen.is_empty() {
+            default.clone()
+        } else {
+            chosen
+        }
+    }
+
+    /// The model of the service ID kept as the person's choice (MODEL; '' goes back to the one its file names). Why
+    /// not.
+    pub fn service_model_set(&self, id: &str, model: &str) -> anyhow::Result<Result<(), Why>> {
+        if search::one(&self.own, id).is_none_or(|s| s.model.is_none()) {
+            return Ok(Err(why(
+                "这个搜索服务不用选模型",
+                "This search service takes no model",
+            )));
+        }
+        let model = model.trim();
+        if !model.is_empty() && !letter::a_model_name(model) {
+            return Ok(Err(writer::model_name_why()));
+        }
+        // (the choices as they stand when this one is saved: another service's, saved a moment before, stays)
+        self.cfg.plugin_saved(NEWS, |mine| {
+            let mut all = match mine.get("search_models") {
+                Some(serde_json::Value::Object(m)) => m.clone(),
+                _ => serde_json::Map::new(),
+            };
+            if model.is_empty() {
+                all.remove(id);
+            } else {
+                all.insert(id.to_string(), serde_json::json!(model));
+            }
+            if all.is_empty() {
+                mine.remove("search_models");
+            } else {
+                mine.insert("search_models".into(), serde_json::Value::Object(all));
+            }
+        })?;
+        Ok(Ok(()))
     }
 
     // ---------- the send services ----------

@@ -4,8 +4,9 @@
 // Addresses: #/news (the first newsletter's latest issue), #/news/l/ID (a newsletter's), #/news/l/ID/i/ISSUE (an issue
 // of it), #/news/l/ID/adjust (its settings, 调整), #/news/new (a newsletter more). What the deck answers: GET /api/news
 // [?letter=ID&issue=ID] (everything drawn here); what it does: POST /api/news {do: letter_set | letter_drop | weight |
-// make | stop | rate | block | learn | learned_back | learned_clear | key_set | key_drop | trust | search_model | send_set |
-// send | send_test | send_key_set | send_key_drop | send_account_set | send_account_drop | send_from | send_trust}.
+// make | stop | rate | block | learn | learned_back | learned_clear | key_set | key_drop | trust | search_model | codex_model |
+// service_model | writer_set | writer_key_set | writer_key_drop | send_set | send | send_test | send_key_set | send_key_drop |
+// send_account_set | send_account_drop | send_from | send_trust}.
 //
 // - The issue reads as a small magazine. Its front: the newsletter's name, the date and the issue's number, the issue's
 //   title and its lead in the serif face, and beside them (under them where the page is narrow) the first item drawn
@@ -18,8 +19,10 @@
 //   with their counts as they happen; a failed one says why and offers to try again.
 // - 调整: every field of the newsletter, a topic a line pulled open for its fields, beside each how it is rated;
 //   它学到的; the sites rated and those blocked; 发送 (signed in only: a service and the recipients for email and for SMS,
-//   when, the link back, a test of each), saved by its own button. With nothing yet, a short form for the first
-//   newsletter.
+//   when, the link back, a test of each), saved by its own button; 模型 (signed in only, the same for every newsletter:
+//   who writes, and the models the agents' own searches run on; a line each, the fields behind 改). Codex's own search
+//   is offered where Codex is on this machine, or where the newsletter already has it, with a line on how it is run.
+//   With nothing yet, a short form for the first newsletter.
 // - Sending, in a browser signed in: 发送这一期 by the issue's foot, which names to whom and through what and asks once
 //   more before anything is sent; under it what became of the issue's sendings (handed to the service, or why not:
 //   nothing here can know whether a message arrived). The send services under the plugin's row in the settings.
@@ -33,8 +36,10 @@
 
 // (`j`: the answer as last read; `of`: the address it was asked for; `form`: the newsletter being changed (调整) or made,
 // as typed; `open`: the topics pulled open in it; `why`: the items whose line of why is open; `first`: the short form)
-// `sform`: 调整's sending as typed; `confirm`: the issue whose sending waits for a yes)
-const NW = { j: null, of: '', at: 0, busy: false, again: false, form: null, formOf: '', open: {}, why: {}, sig: '', ssig: '', redraw: false, first: null, sform: null, sformOf: '', confirm: '' };
+// `sform`: 调整's sending as typed; `confirm`: the issue whose sending waits for a yes;
+// `mopen`, `mform`, `mkey`: 调整's 模型 pulled open, as typed, and the key typed in it, kept only until it is saved or
+// left, so that a redraw does not empty its field)
+const NW = { j: null, of: '', at: 0, busy: false, again: false, form: null, formOf: '', open: {}, why: {}, sig: '', ssig: '', redraw: false, first: null, sform: null, sformOf: '', confirm: '', mopen: false, mform: null, mkey: '' };
 const NW2 = { parseRoute: window.parseRoute, build: window.build, render: window.render, crumb: window.dkCrumb };
 const NW_HASH = /^#\/news(\/|$)/;
 DKP.push('news');
@@ -146,7 +151,7 @@ function nwRunHtml(l) {
   const j = NW.j || {}, run = nwO(j.run), latest = nwO(j.latest);
   if (run.letter === l.id) {
     const at = NW_STEPS.findIndex(s => s[0] === run.step);
-    const shown = NW_STEPS.filter(s => (s[0] !== 'learn' || run.step === 'learn') && (s[0] !== 'words' || l.source !== 'claude'));
+    const shown = NW_STEPS.filter(s => (s[0] !== 'learn' || run.step === 'learn') && (s[0] !== 'words' || (l.source !== 'claude' && l.source !== 'codex')));
     return `<section class="nw-run" aria-live="polite"><div class="nw-run-h"><b>${tt('正在生成这一期', 'Making this issue')}</b><span>${nwWhen(run.since)}</span><span class="sp"></span><button type="button" class="dk-btn" data-nw-stop="${esc(l.id)}">${tt('停下', 'Stop')}</button></div>
       <ol class="nw-steps">${shown.map(s => { const k = NW_STEPS.findIndex(x => x[0] === s[0]); const state = k < at ? 'done' : k === at ? 'now' : 'todo'; const c = state === 'todo' ? '' : nwStepCount(s[0], run.counts); return `<li class="${state}"><i></i><span>${tt(s[1], s[2])}</span>${c ? `<small>${esc(c)}</small>` : ''}</li>`; }).join('')}</ol></section>`;
   }
@@ -343,6 +348,65 @@ function nwLearnedHtml(l) {
     <p class="nw-hint">${tt('这是模型按你的打分写的；你自己的话写在「写法和取舍」里，模型不会改它。', 'A model writes this from your ratings; your own words go in “How to write and choose”, which no model changes.')}</p>
     <div class="nw-row"><button type="button" class="dk-btn" data-nw-learn${busy || (NW.j && NW.j.dry) ? ' disabled' : ''}>${busy ? tt('在总结……', 'Writing…') : tt('重新总结', 'Write it anew')}</button>${nwT(before.text) ? `<button type="button" class="dk-btn" data-nw-learnback title="${esc(nwT(before.text))}">${tt('换回之前的', 'Put back the one before')}</button>` : ''}${nwT(le.text) ? `<button type="button" class="dk-btn" data-nw-learnclear>${tt('清掉', 'Clear')}</button>` : ''}</div></section>`;
 }
+// ---------- 调整's 模型: who writes, and the models the agents' own searches run on (the same for every newsletter) ----------
+// (what Codex is, said where it is chosen: as the writer, or as a newsletter's search)
+const nwCodexNote = () => esc(tt('Codex 的命令行自带工具：Sturnus 把它关在一个读不到你的文件、连不了网络的沙箱里运行；每次调用要多用 1–6 万 token。', 'Codex’s command line comes with tools: Sturnus runs it in a sandbox where it reads none of your files and reaches no network; each call uses 10,000 to 60,000 tokens more.'));
+const NW_WRITERS = [['deck', '简报模型', 'The briefing model'], ['claude', 'Claude Code', 'Claude Code'], ['codex', 'Codex', 'Codex'], ['api', 'API 地址', 'An API address']];
+const nwHostOf = u => nwT(u).replace(/^https?:\/\//, '').split('/')[0];
+// (the form as typed, made from what the deck answered when it is pulled open)
+function nwModelsFormOf(sv) {
+  if (NW.mform) return NW.mform;
+  const wr = nwO(sv.writer), src = nwT(wr.source), ms = nwA(sv.models).filter(m => typeof m === 'string');
+  NW.mform = {
+    source: wr.unread !== true && ['claude', 'codex', 'api'].includes(src) ? src : 'deck',
+    claude: src === 'claude' && ms.includes(nwT(wr.model)) ? nwT(wr.model) : 'sonnet', codex: src === 'codex' ? nwT(wr.model) : '',
+    url: src === 'api' ? nwT(wr.url) : '', model: src === 'api' ? nwT(wr.model) : '',
+    search: ms.includes(nwT(sv.search_model)) ? nwT(sv.search_model) : 'sonnet', xsearch: nwT(sv.codex_model),
+  };
+  return NW.mform;
+}
+// (who writes, in a few words)
+function nwWriterWords(sv) {
+  const wr = nwO(sv.writer), src = nwT(wr.source), m = nwT(wr.model);
+  if (wr.unread === true) return tt('设成了这个版本读不懂的：重新选一个', 'set to one this version does not read: choose again');
+  if (src === 'claude') return `Claude Code · ${m}`;
+  if (src === 'codex') return `Codex · ${m || tt('它自己默认的模型', 'its own default model')}`;
+  if (src === 'api') return `${m} · ${nwHostOf(wr.url)}`;
+  return tt(`简报模型（${nwT(sv.briefing)}）`, `The briefing model (${nwT(sv.briefing)})`);
+}
+function nwModelsHtml() {
+  const sv = nwO(NW.j && NW.j.services);
+  if (!nwSigned()) return `<section class="nw-sec nw-models"><h3>${tt('模型', 'Models')}</h3><p class="nw-hint">${tt('谁来写、自带的搜索用哪个模型，在这台机器上登录了的浏览器里设置。', 'Who writes, and the models the agents’ own searches run on, are set in a browser signed in on this machine.')}</p></section>`;
+  const wr = nwO(sv.writer), codexHere = sv.codex === true, xs = nwT(sv.codex_model), ms = nwA(sv.models).filter(m => typeof m === 'string');
+  const showCodex = codexHere || !!xs || nwT(wr.source) === 'codex';
+  const head = `<h3>${tt('模型', 'Models')}<small>${tt('所有资讯共用', 'for every newsletter')}</small></h3>`;
+  if (!NW.mopen) {
+    const row = (k, v) => `<div><dt>${esc(k)}</dt><dd>${esc(dkSee(v))}</dd></div>`;
+    return `<section class="nw-sec nw-models">${head}<dl class="nw-mlist">${row(tt('谁来写', 'Who writes'), nwWriterWords(sv))}${row(tt('Claude Code 自带的搜索', 'Claude Code’s own search'), nwT(sv.search_model))}${showCodex ? row(tt('Codex 自带的搜索', 'Codex’s own search'), xs || tt('它自己默认的模型', 'its own default model')) : ''}</dl>
+      ${wr.unread === true ? `<p class="nw-fault">${tt('写的模型设成了这个版本读不懂的，或者是 pi：生成前会停下。', 'The writer is set to one this version does not read, or to pi: issues stop before they begin.')}</p>` : ''}
+      ${nwT(wr.source) === 'codex' ? `<p class="nw-hint">${nwCodexNote()}</p>` : ''}
+      <div class="nw-row"><button type="button" class="dk-btn" data-nw-mopen>${tt('改', 'Change')}</button></div></section>`;
+  }
+  const f = nwModelsFormOf(sv), opt = (list, v) => list.map(m => `<option value="${esc(m)}"${m === v ? ' selected' : ''}>${esc(m)}</option>`).join('');
+  const own = { placeholder: tt('空着就用它自己默认的', 'empty: its own default'), attrs: 'maxlength="80" autocomplete="off" spellcheck="false"' };
+  const saved = nwT(wr.source) === 'api', keySet = sv.writer_key_set === true;
+  const fields = {
+    deck: `<p class="nw-hint">${esc(tt(`用 设置 → 助手与模型 里给简报选的模型：${nwT(sv.briefing)}。它得是碰不到这台机器的模型（Claude Code、Codex 或一个 API 地址的模型，不能是 pi）。`, `The briefing model chosen under Settings → Assistant & models: ${nwT(sv.briefing)}. It must be one that can do nothing on this machine (Claude Code, Codex or a model at an address; not pi).`))}</p>`,
+    claude: `<label class="nw-f short"><span>${tt('Claude Code 的模型', 'Claude Code’s model')}</span><select data-nw-mf="claude">${opt(ms, f.claude)}</select></label><p class="nw-hint">${tt('不带任何工具、不带你的设置运行；用你的 Claude 额度。', 'Run with no tools and none of your settings; it uses your Claude allowance.')}</p>`,
+    codex: `<label class="nw-f"><span>${tt('Codex 的模型', 'Codex’s model')}</span><input data-nw-mf="codex" ${own.attrs} value="${esc(f.codex)}" placeholder="${esc(own.placeholder)}"></label><p class="nw-hint">${nwCodexNote()}</p>${codexHere ? '' : `<p class="nw-fault">${tt('这台机器上没找到 codex：选它，生成时会失败。', 'codex is not found on this machine: with it chosen, an issue fails.')}</p>`}`,
+    api: `<div class="nw-grid"><label class="nw-f wide"><span>${tt('地址', 'Address')}</span><input data-nw-mf="url" maxlength="300" autocomplete="off" spellcheck="false" value="${esc(f.url)}" placeholder="https://…"></label>
+        <label class="nw-f"><span>${tt('模型', 'Model')}</span><input data-nw-mf="model" ${own.attrs} value="${esc(f.model)}" placeholder="vendor/model"></label></div>
+      <div class="nw-row"><button type="button" class="nw-lnk" data-nw-openrouter>OpenRouter</button><span class="nw-hint">${tt('填上 OpenRouter 的地址；模型照 OpenRouter 的写法填，比如 openai/gpt-5.2。', 'Fills in OpenRouter’s address; the model as OpenRouter writes it, such as openai/gpt-5.2.')}</span></div>
+      <div class="nw-mkey"><span class="k">${tt('密钥', 'Key')}${tt('：', ': ')}${saved && keySet ? `<em class="ok">${tt('已设好', 'set')}</em>` : `<em>${tt('还没设', 'not set')}</em>`}</span><input type="password" name="key" data-nw-mf="key" autocomplete="new-password" value="${esc(NW.mkey)}" placeholder="${esc(saved && keySet ? tt('换一个', 'replace it') : tt('贴在这里', 'paste it here'))}" aria-label="${esc(tt('密钥', 'Key'))}">${saved && keySet ? `<button type="button" class="dk-btn" data-nw-mkeydrop>${tt('删掉密钥', 'Remove the key')}</button>` : ''}</div>
+      <p class="nw-hint">${tt('密钥只发到这个地址，不显示出来；地址换到别的网站或端口，或者改由别的来写，它就删掉。', 'The key is sent to this address only and never shown; it is dropped when the address moves to another site or port, or another writer is chosen.')}</p>`,
+  };
+  return `<section class="nw-sec nw-models">${head}<form class="nw-mform" data-nw-mform>
+    <div class="nw-when"><span class="nw-lab">${tt('谁来写', 'Who writes')}</span><span class="seg">${NW_WRITERS.filter(([v]) => v !== 'codex' || codexHere || f.source === 'codex' || nwT(wr.source) === 'codex').map(([v, zh, en]) => `<button type="button" data-nw-msrc="${v}" class="${f.source === v ? 'on' : ''}">${tt(zh, en)}</button>`).join('')}</span></div>
+    ${fields[Object.prototype.hasOwnProperty.call(fields, f.source) ? f.source : 'deck']}
+    <div class="nw-grid"><label class="nw-f"><span>${tt('Claude Code 自带的搜索用', 'Claude Code’s own search runs on')}</span><select data-nw-mf="search">${opt(ms, f.search)}</select></label>
+      ${showCodex ? `<label class="nw-f"><span>${tt('Codex 自带的搜索用', 'Codex’s own search runs on')}</span><input data-nw-mf="xsearch" ${own.attrs} value="${esc(f.xsearch)}" placeholder="${esc(own.placeholder)}"></label>` : ''}</div>
+    <div class="nw-row"><button type="submit" class="dk-btn key">${tt('保存模型', 'Save the models')}</button><button type="button" class="dk-btn" data-nw-mclose>${tt('不改了', 'Leave it')}</button></div></form></section>`;
+}
 function nwAdjustHtml() {
   const l = nwLetter();
   if (!l) return '';
@@ -350,13 +414,18 @@ function nwAdjustHtml() {
   const lo = Math.max(1, Math.min(nwN(nwA(lim.size)[0]) || 3, 50)), hi = Math.max(lo, Math.min(nwN(nwA(lim.size)[1]) || 20, 50));
   const sizes = []; for (let n = lo; n <= hi; n++) sizes.push(n);
   const sites = nwA(l.sites).filter(s => s && typeof s === 'object'), blocked = nwA(l.blocked).filter(b => typeof b === 'string');
-  const sources = [['claude', tt('Claude Code 自带的搜索（用你的 Claude 额度，不用密钥）', 'Claude Code’s own search (your Claude allowance, no key)')], ...svc.map(s => [s.id, `${dkSee(nwT(s.name))}${s.usable === true && s.trusted === true && (s.key !== true || s.key_set === true) ? '' : tt('（还不能用）', ' (not usable yet)')}`])];
+  // (Codex's own search where Codex is on this machine, or where this newsletter already has it)
+  const codexHere = nwO(NW.j && NW.j.services).codex === true;
+  const sources = [['claude', tt('Claude Code 自带的搜索（用你的 Claude 额度，不用密钥）', 'Claude Code’s own search (your Claude allowance, no key)')],
+    ...(codexHere || f.source === 'codex' ? [['codex', tt('Codex 自带的搜索（用你的 Codex 额度，不用密钥）', 'Codex’s own search (your Codex allowance, no key)') + (codexHere ? '' : tt('（这台机器上没找到 codex）', ' (codex is not found on this machine)'))]] : []),
+    ...svc.map(s => [s.id, `${dkSee(nwT(s.name))}${s.usable === true && s.trusted === true && (s.key !== true || s.key_set === true) ? '' : tt('（还不能用）', ' (not usable yet)')}`])];
   return `<div class="nw-adj"><form class="nw-adjust" data-nw-adjust>
     <section class="nw-sec"><h3>${tt('这份资讯', 'This newsletter')}</h3><div class="nw-grid">
       <label class="nw-f"><span>${tt('名字', 'Name')}</span><input data-nw-ff="name" maxlength="60" value="${esc(f.name)}"></label>
       <label class="nw-f"><span>${tt('用什么语言写', 'Written in')}</span><select data-nw-ff="lang">${[['zh', '中文'], ['en', 'English']].map(([v, n]) => `<option value="${v}"${f.lang === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
       <label class="nw-f"><span>${tt('一期几条', 'Items an issue')}</span><select data-nw-ff="size">${sizes.map(n => `<option value="${n}"${f.size === n ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
       <label class="nw-f wide"><span>${tt('从哪里找', 'Where items come from')}</span><select data-nw-ff="source">${sources.map(([v, n]) => `<option value="${esc(v)}"${f.source === v ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label></div>
+      ${f.source === 'codex' ? `<p class="nw-hint">${nwCodexNote()}</p>` : ''}
       <div class="nw-when"><span class="nw-lab">${tt('什么时候', 'When')}</span><span class="seg">${[['day', tt('每天', 'Every day')], ['week', tt('每周', 'Every week')], ['hand', tt('只手动', 'By hand')]].map(([v, n]) => `<button type="button" data-nw-kind="${v}" class="${f.kind === v ? 'on' : ''}">${n}</button>`).join('')}</span>
         ${f.kind === 'week' ? `<span class="seg days">${NW_DAYS.map(([d, zh, en]) => `<button type="button" data-nw-day="${d}" class="${f.days.includes(d) ? 'on' : ''}">${tt(zh, en)}</button>`).join('')}</span>` : ''}
         ${f.kind !== 'hand' ? `<input type="time" data-nw-ff="at" value="${esc(f.at)}" aria-label="${esc(tt('几点', 'At'))}"><span class="nw-hint">${tt('按这台机器的时间', 'by this machine’s clock')}</span>` : ''}
@@ -369,7 +438,7 @@ function nwAdjustHtml() {
       <textarea data-nw-ff="wish" rows="4" maxlength="2000">${esc(f.wish)}</textarea></section>
     <div class="nw-row nw-save"><button type="submit" class="dk-btn key">${tt('保存', 'Save')}</button><a class="dk-btn" href="${nwTo(l.id)}" data-nw-cancel>${tt('不改了', 'Leave it')}</a><span class="sp"></span><button type="button" class="nw-lnk danger" data-nw-drop="${esc(l.id)}">${tt('删掉这份资讯', 'Remove this newsletter')}</button></div>
   </form>
-  <aside class="nw-adj-side">${nwLearnedHtml(l)}${nwSendHtml(l)}
+  <aside class="nw-adj-side">${nwLearnedHtml(l)}${nwModelsHtml()}${nwSendHtml(l)}
   <section class="nw-sec nw-sites"><h3>${tt('来源', 'Sites')}</h3>
     ${sites.length ? `<ul class="nw-sitelist">${sites.map(s => `<li><span class="h">${nwLine(s.host)}</span><span>${esc(tt(`${nwN(s.n) || 0} 个打分，平均 ${nwN(s.avg) || 0}`, `${nwN(s.n) || 0} ratings, average ${nwN(s.avg) || 0}`))}</span>${s.how === 'less' ? `<em class="less">${tt('少用', 'used less')}</em>` : s.how === 'liked' ? `<em class="liked">${tt('喜欢', 'liked')}</em>` : ''}</li>`).join('')}</ul>` : `<p class="nw-hint">${tt('一个网站打过 3 个分以后列在这里：平均 2 分以下的少用，4 分以上的多用。', 'A site is listed here once 3 of its items are rated: an average of 2 or less is used less, of 4 or more liked.')}</p>`}
     ${blocked.length ? `<h4>${tt('不看的来源', 'Sites left out')}</h4><ul class="nw-sitelist">${blocked.map(b => `<li><span class="h">${nwLine(b)}</span><button type="button" class="nw-lnk" data-nw-block="${esc(b)}" data-nw-on="0">${tt('又可以看', 'Let it in again')}</button></li>`).join('')}</ul>` : ''}</section></aside></div>`;
@@ -401,7 +470,7 @@ function nwDraw() {
   if (!el || !j) return;
   if (NW.of !== nwQ() && route.view !== 'new') return;
   nwConfirmCheck();
-  const sig = JSON.stringify([j.letters, j.letter, j.issues, j.issue, j.latest, j.run, j.queue, j.note, j.dry, j.sending, j.send_tests, nwO(j.services).send, nwSigned(), route.view, route.l, route.i, NW.form, NW.sform, NW.confirm, NW.confirmGone, NW.open, NW.why, NW.first && route.view, LANG, phone(), Math.floor(Date.now() / 60000)]);
+  const sig = JSON.stringify([j.letters, j.letter, j.issues, j.issue, j.latest, j.run, j.queue, j.note, j.dry, j.sending, j.send_tests, nwO(j.services).send, ['writer', 'writer_key_set', 'briefing', 'codex', 'codex_model', 'search_model', 'models'].map(k => nwO(j.services)[k]), NW.mopen, nwSigned(), route.view, route.l, route.i, NW.form, NW.sform, NW.confirm, NW.confirmGone, NW.open, NW.why, NW.first && route.view, LANG, phone(), Math.floor(Date.now() / 60000)]);
   if (sig === NW.sig) return;
   if (nwTyping()) { NW.redraw = true; return; }
   NW.sig = sig; NW.redraw = false;
@@ -420,9 +489,8 @@ function nwServicesHtml() {
   if (!j) { nwLoad(true); return `<div class="nw-svc"><span class="hint">${tt('读取中……', 'Loading…')}</span></div>`; }
   const sv = nwO(j.services), signed = sv.signed === true, dis = signed ? '' : ' disabled';
   const list = nwA(sv.list).filter(s => s && typeof s === 'object' && typeof s.id === 'string');
-  const model = nwT(sv.search_model);
   const keyIn = { header: ['请求头里', 'a header'], query: ['地址的查询串里', 'the address’s query'], body: ['请求体里', 'the body'] };
-  const what = { q: tt('搜索词', 'the search words'), n: tt('要几条', 'how many'), fresh: tt('多新', 'how recent'), since: tt('从哪天起', 'the first day'), lang: tt('语言', 'the language'), key: tt('密钥', 'the key') };
+  const what = { q: tt('搜索词', 'the search words'), n: tt('要几条', 'how many'), fresh: tt('多新', 'how recent'), since: tt('从哪天起', 'the first day'), lang: tt('语言', 'the language'), key: tt('密钥', 'the key'), model: tt('模型的名字', 'the model’s name') };
   const row = s => {
     const sends = nwO(s.sends), faults = nwA(s.faults).filter(f => typeof f === 'string'), id = esc(nwT(s.id));
     const ready = s.usable === true && s.trusted === true && (s.key !== true || s.key_set === true);
@@ -433,11 +501,12 @@ function nwServicesHtml() {
       ${s.own === true ? `<p class="hint nw-sends">${esc(tt(`发到 ${place}，带上：${nwA(sends.what).map(w => Object.prototype.hasOwnProperty.call(what, w) ? what[w] : '').filter(Boolean).join('、')}`, `Sends to ${place}, with ${nwA(sends.what).map(w => Object.prototype.hasOwnProperty.call(what, w) ? what[w] : '').filter(Boolean).join(', ')}`))}${Object.prototype.hasOwnProperty.call(keyIn, nwT(sends.key_in)) ? esc(tt(`；密钥放在${keyIn[nwT(sends.key_in)][0]}`, `; the key goes in ${keyIn[nwT(sends.key_in)][1]}`)) : ''}${nwT(s.path) ? ` <code>${nwLine(s.path)}</code>` : ''}</p>
         ${s.shadows === true ? `<p class="nw-fault">${tt('这个文件和随程序带的一个服务同名：打开以后它顶替那个服务，为那个服务设的密钥会发到上面这个地址。', 'This file has the id of a shipped service: switched on, it stands in that service’s place, and the key set for that service is sent to the address above.')}</p>` : ''}
         <label class="nw-sw"><input type="checkbox" data-nw-trust="${id}" data-nw-sha="${esc(nwT(s.sha))}"${s.trusted === true ? ' checked' : ''}${faults.length ? ' disabled' : dis}><span>${s.trusted === true ? tt('打开着：生成时可以用它', 'On: issues may use it') : tt('看过上面它发到哪里，再打开（文件一改就会关掉）', 'Switch it on once you have seen where it sends (any change to the file switches it off)')}</span></label>` : ''}
-      ${s.key === true ? `<form class="nw-key" data-nw-keyform="${id}"><span class="k">${nwLine(nwT(s.key_label) || tt('密钥', 'Key'))}${tt('：', ': ')}${s.key_set === true ? `<em class="ok">${tt('已设好', 'set')}</em>` : `<em>${tt('还没设', 'not set')}</em>`}</span><input type="password" name="key" autocomplete="new-password" placeholder="${esc(s.key_set === true ? tt('换一个', 'replace it') : tt('贴在这里', 'paste it here'))}" aria-label="${esc(nwT(s.key_label) || 'key')}"${dis}><button type="submit" class="btn"${dis}>${tt('保存', 'Save')}</button>${s.key_set === true ? `<button type="button" class="btn" data-nw-keydrop="${id}"${dis}>${tt('删掉', 'Remove')}</button>` : ''}</form>` : ''}</div>`;
+      ${s.key === true ? `<form class="nw-key" data-nw-keyform="${id}"><span class="k">${nwLine(nwT(s.key_label) || tt('密钥', 'Key'))}${tt('：', ': ')}${s.key_set === true ? `<em class="ok">${tt('已设好', 'set')}</em>` : `<em>${tt('还没设', 'not set')}</em>`}</span><input type="password" name="key" autocomplete="new-password" placeholder="${esc(s.key_set === true ? tt('换一个', 'replace it') : tt('贴在这里', 'paste it here'))}" aria-label="${esc(nwT(s.key_label) || 'key')}"${dis}><button type="submit" class="btn"${dis}>${tt('保存', 'Save')}</button>${s.key_set === true ? `<button type="button" class="btn" data-nw-keydrop="${id}"${dis}>${tt('删掉', 'Remove')}</button>` : ''}</form>` : ''}
+      ${s.model && typeof s.model === 'object' && !Array.isArray(s.model) ? (md => `<form class="nw-key" data-nw-smodelform="${id}"><span class="k">${nwLine(tt(nwT(md.label_zh) || nwT(md.label), nwT(md.label)) || tt('模型', 'Model'))}${tt('：', ': ')}</span><input type="text" name="model" maxlength="80" autocomplete="off" spellcheck="false" value="${esc(nwT(md.chosen))}" placeholder="${esc(nwT(md.default))}" aria-label="${esc(nwT(md.label) || 'model')}"${dis}><button type="submit" class="btn"${dis}>${tt('保存', 'Save')}</button></form>`)(nwO(s.model)) : ''}</div>`;
   };
   return `<div class="nw-svc">
-    ${signed ? '' : `<p class="nw-fault">${tt('密钥、自己的搜索文件和搜索用的模型只能在登录了的浏览器里改。', 'Keys, your own search files and the searching model are changed only in a signed-in browser.')}</p>`}
-    <label class="nw-f"><span>${tt('Claude Code 自带搜索用的模型', 'The model Claude Code’s own search runs on')}</span><select data-nw-model${dis}>${nwA(sv.models).filter(m => typeof m === 'string').map(m => `<option value="${esc(m)}"${m === model ? ' selected' : ''}>${esc(m)}</option>`).join('')}</select></label>
+    ${signed ? '' : `<p class="nw-fault">${tt('密钥、自己的搜索文件和模型只能在登录了的浏览器里改。', 'Keys, your own search files and the models are changed only in a signed-in browser.')}</p>`}
+    <p class="hint">${tt('谁来写、自带的搜索用哪个模型：在一份资讯的「调整 → 模型」里设，所有资讯共用。', 'Who writes, and the models the agents’ own searches run on: under a newsletter’s Adjust → Models, the same for every newsletter.')}</p>
     <div class="nw-svs">${list.map(row).join('')}</div>
     <p class="hint">${esc(tt(`加一个搜索服务就是在 ${nwT(sv.own_at)} 里放一个文件（格式见 docs/news.md）。`, `A search service more is a file in ${nwT(sv.own_at)} (the format is in docs/news.md).`))}</p>
     ${nwT(sv.own_fault) ? `<p class="nw-fault">${esc(nwT(sv.own_fault))}</p>` : ''}${nwA(sv.skipped).length ? `<p class="nw-fault">${tt('没读的文件：', 'Files not read: ')}${nwA(sv.skipped).filter(s => typeof s === 'string').map(nwLine).join(', ')}</p>` : ''}
@@ -534,7 +603,18 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-nw-tdrop]'))) { nwFormRead(); NW.form.topics.splice(Number(el.dataset.nwTdrop), 1); NW.open = {}; NW.sig = ''; return void render(); }
   if ((el = q('[data-nw-kind]'))) { nwFormRead(); NW.form.kind = el.dataset.nwKind; if (NW.form.kind === 'week' && !NW.form.days.length) NW.form.days = [1]; NW.sig = ''; return void render(); }
   if ((el = q('[data-nw-day]'))) { nwFormRead(); const d = Number(el.dataset.nwDay), ds = NW.form.days; NW.form.days = ds.includes(d) ? ds.filter(x => x !== d) : [...ds, d].sort(); NW.sig = ''; return void render(); }
-  if ((el = q('[data-nw-cancel]'))) { NW.form = null; NW.formOf = ''; NW.open = {}; NW.sform = null; NW.sformOf = ''; return; }
+  if ((el = q('[data-nw-cancel]'))) { NW.form = null; NW.formOf = ''; NW.open = {}; NW.sform = null; NW.sformOf = ''; NW.mopen = false; NW.mform = null; NW.mkey = ''; return; }
+  // (模型: pulled open and closed; who writes; OpenRouter's address; the key taken away)
+  if ((el = q('[data-nw-mopen]'))) { NW.mopen = true; NW.mform = null; NW.sig = ''; return void render(); }
+  if ((el = q('[data-nw-mclose]'))) { NW.mopen = false; NW.mform = null; NW.mkey = ''; NW.sig = ''; return void render(); }
+  if ((el = q('[data-nw-msrc]'))) { nwModelsRead(); nwModelsFormOf(nwO(NW.j && NW.j.services)).source = el.dataset.nwMsrc; NW.sig = ''; return void render(); }
+  if ((el = q('[data-nw-openrouter]'))) {
+    nwModelsRead();
+    const u = nwT(nwO(NW.j && NW.j.services).openrouter);
+    if (/^https:\/\/[^\s"'<>`\\]+$/.test(u)) nwModelsFormOf(nwO(NW.j && NW.j.services)).url = u;
+    NW.sig = ''; return void render();
+  }
+  if ((el = q('[data-nw-mkeydrop]'))) { const j = await nwAct({ do: 'writer_key_drop' }); if (j && j.ok) await nwLoad(true); return; }
   if ((el = q('[data-nw-drop]'))) {
     if (!confirm(tt('删掉这份资讯？它的每一期和打分都会删掉。', 'Remove this newsletter? Its issues and ratings go with it.'))) return;
     const j = await nwAct({ do: 'letter_drop', id: el.dataset.nwDrop });
@@ -566,6 +646,22 @@ document.addEventListener('click', async e => {
     if (j && j.ok) await nwLoad(true); return;
   }
 });
+// (调整's 模型 as typed; the key apart from the rest, in no signature of what is drawn, and gone once saved or left)
+const nwModelsRead = () => {
+  const f = NW.mform, box = $('#nwBody');
+  if (!f || !box) return;
+  for (const el of box.querySelectorAll('[data-nw-mf]')) { const k = el.dataset.nwMf; if (k === 'key') NW.mkey = el.value; else if (Object.prototype.hasOwnProperty.call(f, k)) f[k] = el.value; }
+};
+// (what saving 模型 sends: who writes; the key where one is typed for a writer at an address, after the address is
+// kept, since a key is kept only for one; the searches' models where they changed)
+function nwModelsBodies(f, sv, key) {
+  const w = f.source === 'claude' ? { source: 'claude', model: f.claude } : f.source === 'codex' ? { source: 'codex', model: f.codex.trim() } : f.source === 'api' ? { source: 'api', url: f.url.trim(), model: f.model.trim() } : { source: 'deck' };
+  const out = [{ do: 'writer_set', ...w }];
+  if (f.source === 'api' && key.trim()) out.push({ do: 'writer_key_set', key, url: w.url });
+  if (f.search !== nwT(sv.search_model)) out.push({ do: 'search_model', model: f.search });
+  if (f.xsearch.trim() !== nwT(sv.codex_model)) out.push({ do: 'codex_model', model: f.xsearch.trim() });
+  return out;
+}
 // (调整's sending as typed)
 const nwSendRead = () => {
   const f = NW.sform, box = $('#nwBody');
@@ -587,7 +683,6 @@ const nwFirstRead = () => {
 document.addEventListener('change', async e => {
   const el = e.target;
   if (!el || !el.dataset) return;
-  if (el.dataset.nwModel !== undefined) { const j = await nwAct({ do: 'search_model', model: el.value }); if (j && j.ok) await nwLoad(true); return; }
   if (el.dataset.nwTrust !== undefined) {
     const on = el.checked;
     el.disabled = true;
@@ -606,10 +701,12 @@ document.addEventListener('change', async e => {
     el.disabled = false;
     return;
   }
-  if (el.dataset.nwFf !== undefined || el.dataset.nwTf !== undefined) { nwFormRead(); if (el.type === 'checkbox') { NW.sig = ''; render(); } }
+  // (a checkbox, and the source, change what is drawn: Codex's line stands under it)
+  if (el.dataset.nwFf !== undefined || el.dataset.nwTf !== undefined) { nwFormRead(); if (el.type === 'checkbox' || el.dataset.nwFf === 'source') { NW.sig = ''; render(); } }
+  if (el.dataset.nwMf !== undefined) nwModelsRead();
   if (el.dataset.nwSf !== undefined) { nwSendRead(); if (el.tagName === 'SELECT' || el.type === 'checkbox') { NW.sig = ''; render(); } }
 });
-document.addEventListener('input', e => { const el = e.target; if (el && el.dataset && (el.dataset.nwFf !== undefined || el.dataset.nwTf !== undefined)) nwFormRead(); if (el && el.dataset && el.dataset.nwSf !== undefined) nwSendRead(); });
+document.addEventListener('input', e => { const el = e.target; if (el && el.dataset && (el.dataset.nwFf !== undefined || el.dataset.nwTf !== undefined)) nwFormRead(); if (el && el.dataset && el.dataset.nwSf !== undefined) nwSendRead(); if (el && el.dataset && el.dataset.nwMf !== undefined) nwModelsRead(); });
 document.addEventListener('submit', async e => {
   const form = e.target && e.target.closest && e.target.closest('form');
   if (!form) return;
@@ -630,6 +727,25 @@ document.addEventListener('submit', async e => {
     const f = nwFirst();
     const j = await nwAct({ do: 'letter_set', name: f.name, when: { kind: 'day', at: f.at }, topics: f.topics.filter(t => t.name.trim()).map(t => ({ name: t.name, want: t.want })) });
     if (j && j.ok) { NW.first = null; location.hash = nwTo(j.id); nwLoad(true); }
+    return;
+  }
+  if (form.dataset.nwMform !== undefined) {
+    e.preventDefault(); nwModelsRead();
+    const f = NW.mform, sv = nwO(NW.j && NW.j.services), k = form.querySelector('[name=key]');
+    if (!f) return;
+    const bodies = nwModelsBodies(f, sv, k ? k.value : NW.mkey);
+    if (k) k.value = '';
+    NW.mkey = '';
+    for (const b of bodies) { const j = await nwAct(b, true); if (!j || !j.ok) return void nwLoad(true); }
+    toast(tt('模型保存了', 'The models are saved'), true);
+    NW.mopen = false; NW.mform = null; NW.sig = '';
+    return void nwLoad(true);
+  }
+  if (form.dataset.nwSmodelform !== undefined) {
+    e.preventDefault();
+    const i = form.querySelector('[name=model]');
+    const j = await nwAct({ do: 'service_model', service: form.dataset.nwSmodelform, model: i ? i.value : '' });
+    if (j && j.ok) await nwLoad(true);
     return;
   }
   if (form.dataset.nwKeyform !== undefined) {

@@ -4,7 +4,7 @@ Sturnus can make newsletters for you: on topics you set, every day or every week
 
 It is a built-in plugin and it is **off to begin with**: switch it on under Settings → Program & plugins (`plugins.news.on` in `config.json`; only JSON `true` is on). Switched off, it has no page, no route, no loop and makes nothing; what it kept stays. It brings no word to `amail`: sessions neither read nor make newsletters in this version.
 
-The design and its reasons are `docs/design/briefs/57-news.md` (part A: everything up to the page and the ratings; part B: sending by email and SMS).
+The design and its reasons are `docs/design/briefs/57-news.md` (part A: everything up to the page and the ratings; part B: sending by email and SMS) and `docs/design/briefs/58-news-agents.md` (Codex's own search, a writer of the plugin's own, OpenRouter's search).
 
 ## A newsletter
 
@@ -16,24 +16,28 @@ At most 12 newsletters. Each has:
 | Language | Chinese or English: what the issue is written in (the page's language to begin with). |
 | When | Every day at a time; every week on one or more days at a time; or by hand only. By this machine's clock. A newsletter can be paused: kept, and not made by the clock. |
 | Size | 3 to 20 items an issue (8 to begin with). |
-| Source | Claude Code's own search, or one search service (below). |
+| Source | Claude Code's own search, Codex's own search, or one search service (below). |
 | Topics | 1 to 12. Each: a name (60), a line of what you want of it (300), up to 3 lines of search words of its own, on or off, and **more / less**, a weight from −2 to +2 you move with two buttons; it decides about how many items the topic gets (−2 … +2 count as 1 … 5 shares of the issue's size). |
 | How to write and choose | Your own standing words to the writer (2,000 characters): "no funding news", "explain the mechanism, skip the hype", "one paper a day at most". No model ever rewrites them. |
 | Sites not wanted | Sites you blocked with **Not this site** on an item; taken back under **Adjust**. |
 | What it has learned | 800 characters a model writes from your ratings (below), with the text before it. |
 | Sending | Where its issues go by email and by SMS, and when (below, "Sending an issue"). Set under **Adjust → Sending**, in a browser signed in. |
 
-A topic with no search words of its own gets the deck's: one call of the briefing model, with no tools, writes up to two lines from the topic's name and its line, and from nothing else of yours (not your words to the writer, not your ratings). They are kept with the topic until its name or line changes, and shown under it; type your own to replace them. With Claude Code's own search there are none: the searching model words its own.
+A topic with no search words of its own gets the deck's: one call of the writer (below, "Who writes"), with no tools, writes up to two lines from the topic's name and its line, and from nothing else of yours (not your words to the writer, not your ratings). They are kept with the topic until its name or line changes, and shown under it; type your own to replace them. With an agent's own search (Claude Code's or Codex's) there are none: the searching model words its own.
 
 ## Where items come from
 
 ### Claude Code's own search
 
-The searching model is Claude Code, run with the web search and nothing else (no files, no commands, no page fetched by an address), in a folder whose path says nothing of you, with none of your settings: as the weekly briefing's look outside runs. Its model is the plugin's setting (`plugins.news.search_model`: `haiku`, `sonnet` or `opus`; `sonnet` to begin with), under the plugin's row in Settings → Program & plugins. It is given up to four topics a call (their names, your lines of what you want, the days covered, how many finds each), five minutes a call, and asked for links it saw in its search results only. It needs no key, and spends your Claude allowance.
+The searching model is Claude Code, run with the web search and nothing else (no files, no commands, no page fetched by an address), in a folder whose path says nothing of you, with none of your settings: as the weekly briefing's look outside runs. Its model is the plugin's setting (`plugins.news.search_model`: `haiku`, `sonnet` or `opus`; `sonnet` to begin with), under **Adjust → Models**. It is given up to four topics a call (their names, your lines of what you want, the days covered, how many finds each), five minutes a call, and asked for links it saw in its search results only. It needs no key, and spends your Claude allowance.
+
+### Codex's own search
+
+The searching model is Codex, run **confined** (below, "Codex, confined"): it is given the same prompt as Claude Code's own search, four topics a call, five minutes a call, asked for links it saw in its search results only, and its answer is read the same way. Its model is the plugin's setting `plugins.news.codex_model` (under **Adjust → Models**; empty for Codex's own default). The page offers it where `codex` is on the deck's `PATH`, or where a newsletter already has it; a newsletter on it, on a machine with no Codex, fails with the model layer's words. It needs no key and spends your Codex allowance (as your Codex is signed in); each call takes 10,000 to 60,000 tokens more than its prompt, for what Codex's command line brings with it.
 
 ### A search service, as a file
 
-Adding a service adds a file, no code. The program ships three; files of your own go in `news/search/` beside the settings (`~/.config/sturnus/news/search/ID.json`), and one with a shipped one's id takes its place.
+Adding a service adds a file, no code. The program ships four; files of your own go in `news/search/` beside the settings (`~/.config/sturnus/news/search/ID.json`), and one with a shipped one's id takes its place.
 
 ```json
 {
@@ -54,10 +58,11 @@ Adding a service adds a file, no code. The program ships three; files of your ow
 }
 ```
 
-- `id`: the file's name without `.json`: a small letter or digit, then small letters, digits and `-`, 28 at most.
+- `id`: the file's name without `.json`: a small letter or digit, then small letters, digits and `-`, 28 at most. `claude` and `codex` are no file's: they are the agents' own searches, and a file of either name is faulty.
 - `about`: one line on what it is (300 characters); `about_zh`, where given, is shown in its place when the page is in Chinese.
 - `request`: `method` (`GET` or `POST`), `url` (a whole http or https address), and any of `query`, `headers`, `form` (flat objects of text) and `json` (which may nest; not with `form`; a `GET` has neither). A header the client sets itself (`Host`, `Content-Length`, `Cookie`, `User-Agent`, …) is not the file's to set.
-- Blanks stand only in **values**, never in `url`: `{{q}}` the search words, `{{n}}` how many are asked for (a value that is exactly `"{{n}}"` in `json` goes as a number), `{{fresh}}` the service's own word for how recent (from `fresh`, by the days the issue covers: a day, a week, a month; where the file has no word for it, the pair is left out of the request), `{{since}}` the first day covered (`YYYY-MM-DD`), `{{lang}}` (`zh` or `en`), `{{key}}`. Any other blank is a fault; so is a key asked for and used nowhere, or `{{key}}` used where none is asked for.
+- Blanks stand only in **values**, never in `url`: `{{q}}` the search words, `{{n}}` how many are asked for (a value that is exactly `"{{n}}"` in `json` goes as a number), `{{fresh}}` the service's own word for how recent (from `fresh`, by the days the issue covers: a day, a week, a month; where the file has no word for it, the pair is left out of the request), `{{since}}` the first day covered (`YYYY-MM-DD`), `{{lang}}` (`zh` or `en`), `{{key}}`, `{{model}}` (below). Any other blank is a fault; so is a key asked for and used nowhere, or `{{key}}` used where none is asked for.
+- `model`, for a service that is a model given a search tool: `{"label": "…", "default": "…"}`: the label of the field beside its key where you choose the model (`label_zh`, optional, is the same label for the page in Chinese), and the model used where you chose none. `{{model}}` stands for it in the request. A file that says `model` and uses no `{{model}}`, or uses `{{model}}` and says no `model`, is faulty. Your choice is kept as `plugins.news.search_models.ID`, set signed in; empty goes back to the file's own.
 - `read`: dotted paths into the JSON answer (`a.b.0.c`; a number is a list's place). `items` is the list; the others are within one item. Only `title` and `url` are needed.
 - **The key** is a secret of the existing layer (`news_search_ID`, with `-` as `_`; see "Secrets" in [publish.md](publish.md)): typed on the settings page, signed in, or `sturnus secret set news_search_ID` at this machine's command line; never shown, logged, put in an error or an answer. A file with a key must have an `https` address.
 - **A file of your own is used only after you switched it on**, on the settings page, signed in, having been shown where it sends (the method, scheme, host and path) and what it sends there. The switch holds for that file's bytes (their SHA-256): a file changed since is off again, and its key is not even read until you switch it on again, so a file a session rewrote cannot send your key elsewhere. A shipped file is the program's own words and needs only its key. A file with a fault is listed with its faults and used for nothing.
@@ -68,8 +73,41 @@ Shipped, each written against its service's API documentation as it read on 2026
 - **Brave Search** (`brave`): its news search (`GET https://api.search.brave.com/res/v1/news/search`, the key as `X-Subscription-Token`; `freshness` `pd`/`pw`/`pm`). Needs a key whose plan includes News Search.
 - **Tavily** (`tavily`): `POST https://api.tavily.com/search` with `topic: news` and `time_range`, the key as `Authorization: Bearer`.
 - **DeepSeek Search** (`deepseek`): DeepSeek's search API (`POST https://api.deepseek.com/v1/tools/search`, the key as `Authorization: Bearer`; `query` and `count`): the pages found, each with a snippet, its site and its date. It takes no word for how recent, so the dates it gives are what the writer goes by. Billed by the search, apart from the model's tokens.
+- **OpenRouter web search** (`openrouter`; added with brief 58, from OpenRouter's documentation as it read that day): OpenRouter has no search endpoint of its own; its search is a model given its server tool. `POST https://openrouter.ai/api/v1/chat/completions`, the key as `Authorization: Bearer`, the model you choose beside the key (`openai/gpt-5.2` to begin with, written as OpenRouter writes it), the tool `openrouter:web_search` with `max_results` the number asked for, and `tool_choice` forcing it; what it found is read from the answer's citations (`choices.0.message.annotations`: each `url_citation`'s address, title and excerpt). It takes no word for how recent. Billed by OpenRouter: the search (Exa: $0.007 a request of up to 10 results, as the documentation said) and the model's tokens. OpenRouter marks its server tools as beta.
 
-Not in this version: Codex's own search (it would have to run with its shell taken away, and that has to be seen working first); a whole session that gathers news with its own tools; RSS feeds.
+Not in this version: pi's search; a whole session that gathers news with its own tools; RSS feeds; a search through OpenRouter's Responses API.
+
+## Who writes
+
+Every model the plugin asks with text from the web (the search words, the issue and its one more try, what it has learned) is **the writer**, the same for every newsletter, set under **Adjust → Models** in a browser signed in (`plugins.news.writer`). The block says, a line each, who writes and the models the agents' own searches run on; **Change** opens the fields.
+
+| Who writes | What it is |
+|---|---|
+| The briefing model (to begin with) | The model chosen for briefings under Settings → Assistant & models: Claude Code's, Codex's (confined, below) or one at an API address. pi is refused: its command line keeps tools that read this machine's files. |
+| Claude Code | `haiku`, `sonnet` or `opus`, run with no tools and none of your settings (`--tools=`, `--setting-sources ''`), in a folder that is no project. It spends your Claude allowance. |
+| Codex | Run confined (below): a model's name, or empty for Codex's own default. Offered where `codex` is on the deck's `PATH`. Each call takes 10,000 to 60,000 tokens more than its prompt. |
+| An API address | A chat completion (`ADDRESS/chat/completions`): the address, the model's name and a key of the plugin's own. The button **OpenRouter** fills `https://openrouter.ai/api/v1`; the model's name is typed as OpenRouter writes it (`vendor/model`). |
+
+- **The address**: `https://HOST[:PORT][/PATH]`, or `http://` only to this machine (`127.0.0.1`, `localhost`, `[::1]`); no `?`, no `#`, no name and password, no space or control character, 300 characters at most.
+- **Its key** is the secret `news_writer` (see "Secrets" in [publish.md](publish.md)): typed in the same block, signed in, after the address is saved; never shown, logged or put in an answer, and sent to that address alone. It is kept together with where the address is (its scheme, host and port, as one value), and given only to an address there: it is dropped when the writer is set to anything else, and an address turned elsewhere by hand in the settings' file gets none (the block then says no key is set). The page sends the address a key was typed for with it: where another window set the writer elsewhere meanwhile, the key is not kept. A value put under that name at the command line names no address and goes to no one. With no key kept the request carries none: the deck's own key for the briefing model is never sent to the plugin's address.
+- **A model's name** (Codex's, an address's, a search service's): letters, digits and `. _ - / :`, not beginning with `-`, 80 characters at most.
+- A writer the settings hold that this version does not read (pi, another source, an address of another shape, written by hand) is asked nothing: an issue says so at once, before anything is searched, and names where to choose again.
+
+The same block sets the models the agents' own searches run on: Claude Code's (`search_model`) and Codex's (`codex_model`). A paired phone is shown none of it, and is told only whose the writer is (not its address, and none of the models chosen): these are set in a browser signed in.
+
+## Codex, confined
+
+Codex's command line keeps tools whatever is switched off, so where it is given text from the web (as the writer) or the web search (as a newsletter's source), Sturnus runs it inside its own sandbox under a permission profile of its own: a wall the operating system holds, its switches only a belt. What was measured on 2026-12-17 (`codex-cli 0.173.0`; the whole account is in `docs/design/briefs/58-news-agents.md`):
+
+- **Switches no longer take its tools away.** The form that left none on Codex 0.162 leaves sixteen on 0.173 (running commands, editing files, starting agents, asking you, …), and in the probe the model called two of them. The set changes with every release of Codex: no list of names is a wall.
+- **Codex's own `read-only` sandbox reads everything**: under it a file under the home folder was printed.
+- **A permission profile that denies reading the disk holds.** Under it Codex could not read a file under the home folder, list its folder or its own working folder, write, or reach the network; the system's own files stay readable, and the model's own attempts got "Operation not permitted". Codex's own file reads pass the same wall, so your `AGENTS.md` is not read either. Sturnus starts Codex by its real path (links followed) and lets it read its own program file alone (for a search also the program beside it that runs what the search writes, its code-mode host), never a folder: wherever Codex is installed, a release folder of its own or your `~/bin`, nothing else that lies there is inside the wall. It runs in a new empty folder taken away after, with none of your settings and rules (`--ignore-user-config --ignore-rules --ephemeral`), its tools switched off by name beside. And Sturnus reads the events it prints: an answer is not used where a tool's item other than its search is among them, where an event has a name this version does not know, where Codex never says the turn was completed, or where it was asked to search and made no search (it then answers from memory). That check reads what Codex reports of itself (what its code-mode host ran for a search is reported as no item of its own): it is a net, and the wall is what holds.
+- **Its search works inside the wall**, through its code-mode host: the probe searched three times and answered its finds as JSON, in about 30 seconds. It is the search OpenAI hosts: beside searching it may open a page it found, by that page's address. Nothing of this machine can reach it there, but what the prompt holds (the topics' names and your lines of what you want) could be carried to an address a page names. Claude Code's own search takes search words only.
+- **What a call costs**: about 9,600 tokens in for a two-line answer without the search, 50,000 to 59,000 with it (most of it cached); 10 to 31 seconds.
+
+A Codex that does not know one of the switches or the profile ends at once, and the call fails with its words: a newer Codex does not quietly run without them. Asked any other way (the deck's own prompts: summaries, the assistant), Codex is called as before.
+
+Not tried: Codex on Linux (its sandbox there is Landlock and bubblewrap; the same arguments are given, and where the profile is refused the call fails with Codex's words); OpenRouter, its search file and its models, against the live service: there was no key to try it with, and they are written from its documentation and tried against a stand-in only.
 
 ## Making an issue
 
@@ -79,7 +117,7 @@ One issue is made at a time; others wait in line. Its steps show on the page as 
 2. **Search**, for the days since the newsletter's last issue: a daily one three days at most, any other ten (with none before, a day or a week).
 3. **Tidy**: addresses made comparable (no fragment, no tracking parameters such as `utm_…`, no `www.`, http and https alike); each address and each title once; blocked sites out; **what an earlier issue of this newsletter already carried is out**; at most 12 candidates a topic.
 4. **Links checked** and the pages' own facts read (below).
-5. **Write**: one call of the briefing model (role `report`, no tools) is given the newsletter's name, language and days, the topics with about how many items each, your words to the writer (first), what the ratings taught, the examples, and the numbered candidates in a frame that says they are data: its marks carry a word made for that prompt, so a candidate's text can neither close the frame nor open another, and every line of a candidate is one line. It answers JSON: a title for the issue, a lead (2 to 4 sentences), and the items, each **by a candidate's number**, with a title, a summary and why it matters. An item's link is its candidate's, never the model's text; a number out of range or used twice is dropped. An answer that cannot be read is asked for once more; then the issue fails with the reason. The writer is the model you chose for briefings, and it must be one that runs with no tools at all, whatever the source: with Codex or pi chosen no issue is begun (see Known limits).
+5. **Write**: one call of the writer (role `report`, no tools) is given the newsletter's name, language and days, the topics with about how many items each, your words to the writer (first), what the ratings taught, the examples, and the numbered candidates in a frame that says they are data: its marks carry a word made for that prompt, so a candidate's text can neither close the frame nor open another, and every line of a candidate is one line. It answers JSON: a title for the issue, a lead (2 to 4 sentences), and the items, each **by a candidate's number**, with a title, a summary and why it matters. An item's link is its candidate's, never the model's text; a number out of range or used twice is dropped. An answer that cannot be read is asked for once more; then the issue fails with the reason. The writer is the one set under **Adjust → Models** (above, "Who writes"), the briefing model to begin with, and it must be one that can do nothing on this machine: with pi as the briefing model and no writer of the plugin's own, no issue is begun (see Known limits).
 6. **Pictures** for the chosen items.
 7. **Kept**: the issue, its items, the addresses now carried, and what it took (searches, model calls, pages fetched, pictures, seconds, how many ratings it had to go on, which "what it has learned" it was made with), shown small at the issue's foot.
 
@@ -102,7 +140,7 @@ What the next issues are made with, all of it shown under **Adjust**:
 - **Per topic**: how many are rated and their average, beside the topic. **More / less** stays your own lever.
 - **Per site**: a site with 3 ratings or more and an average of 2 or less is named to the writer as to be used less; 4 or more, as liked. **Not this site** leaves a site out entirely.
 - **Examples**: of the items rated in the last 60 days, the 6 best among those worth 4 or more and the 6 worst among those worth 2 or less (so either list may be empty) (title, topic, site, your line of why) go to the writer as "more like these" and "none like these".
-- **What it has learned** (800 characters): before an issue is made, when 5 ratings or more came since it was last written, the briefing model (no tools) reads the last 60 rated items with their scores and lines of why, and the text as it stands, and writes it anew: what you want more of, less of, and how. It shows when it was written and from how many ratings; the one before is kept and can be put back; **Write it anew** writes it now; **Clear** empties it. Your own words (how to write and choose) are a field apart that no model rewrites and that this model is not given; both go to the writer, yours first.
+- **What it has learned** (800 characters): before an issue is made, when 5 ratings or more came since it was last written, the writer (no tools) reads the last 60 rated items with their scores and lines of why, and the text as it stands, and writes it anew: what you want more of, less of, and how. It shows when it was written and from how many ratings; the one before is kept and can be put back; **Write it anew** writes it now; **Clear** empties it. Your own words (how to write and choose) are a field apart that no model rewrites and that this model is not given; both go to the writer, yours first.
 
 ## Sending an issue
 
@@ -172,8 +210,8 @@ Shipped, each written against its service's API documentation as it read on 2026
 
 ## What leaves the machine
 
-- **The search words** go to the search service you chose; with Claude Code's own search, the topics' names and your lines of what you want (and the days covered) go to Anthropic through Claude Code, which searches with them.
-- **To the briefing model** (the one you chose for briefings, where it runs with no tools: Anthropic through Claude Code, or an API you set): the topics' names and lines (to write search words); the newsletter's name, your words to the writer, what the ratings taught, the examples with your lines of why, and the candidates' titles and texts (to write an issue); your rated items with their lines of why (to write what it has learned).
+- **The search words** go to the search service you chose (with OpenRouter's, with the model's name); with Claude Code's own search, the topics' names and your lines of what you want (and the days covered) go to Anthropic through Claude Code, which searches with them; with Codex's own search, the same go to OpenAI through Codex, whose search may also open pages it found by their addresses (the sites then see what such an address carries).
+- **To the writer** (the briefing model, or the one set under Adjust → Models: Anthropic through Claude Code, OpenAI through Codex, or the API address you set, with its key): the topics' names and lines (to write search words); the newsletter's name, your words to the writer, what the ratings taught, the examples with your lines of why, and the candidates' titles and texts (to write an issue); your rated items with their lines of why (to write what it has learned).
 - **Item pages and pictures** are fetched from this machine's address by the sites that hold them: they see that this machine asked, as a browser's visit would show.
 - **A search service's key** goes to that service alone, in the request its file names, and only by https.
 - **To the send service**, when you set sending: the issue's content (the newsletter's name, the issue's title and lead, the topics' names, and the items: titles, summaries, links, sites, pictures' addresses) or a test message (with the newsletter's name), the recipients (one a request), what it is sent from, and its key and account, only by https. With the link back switched on, **this machine's name on the private network** goes with it.
@@ -182,7 +220,7 @@ Shipped, each written against its service's API documentation as it read on 2026
 ## Who may do what
 
 - Reading, rating, changing a newsletter and making an issue by hand: whoever the deck's gate lets in (the browser signed in, a paired phone).
-- **Keys, the switch of a search file of your own, and the searching model: the browser signed in only**; a paired phone's key is refused there. No word of `amail` reads or changes any of it.
+- **Keys, the switch of a search file of your own, and the models (who writes and its key, the models the searches run on): the browser signed in only**; a paired phone's key is refused there, and a phone is told whose the writer is, not where. No word of `amail` reads or changes any of it.
 - **Everything of the sending is the browser signed in's only**: the send services' keys, accounts, senders and switches, where a newsletter's issues go, **Send this issue** and **Send a test**. A paired phone's key and a request not signed in are refused there; they are not given the recipients, the senders, what was sent to whom (only that sending is set, and to how many), or what a send file of your own writes out: the lines of its request and the path of its address (they may hold an address or a token; the host is shown). One thing reaches the sending from a phone: a paired phone may change when a newsletter's issues are made, and where you set issues to go out as the clock makes them, that is also when one is sent (once a slot, within the hour's bound); to whom, through what and whether stay yours, signed in. Nor does the deck's log name a recipient: it says how a sending went and with what statuses, and the reasons stand on the page.
 - The plugin's switch: as every built-in plugin's (Settings → Program & plugins, signed in).
 
@@ -202,7 +240,9 @@ Shipped, each written against its service's API documentation as it read on 2026
 | Sites blocked | 200 |
 | Issues by hand | 6 a day a newsletter |
 | Candidates | 12 a topic |
-| Claude Code's search | 4 topics a call, 300 seconds |
+| Claude Code's or Codex's search | 4 topics a call, 300 seconds |
+| A model's name | 80 characters: letters, digits and `. _ - / :` |
+| The writer's address | 300 characters |
 | The writer, search words, what it has learned | one call each (the writer once more when its answer cannot be read), 180 seconds |
 | A search service's call | 20 seconds, 2 MB, 20 finds, no redirect |
 | A page / a picture | 8 seconds, 1.5 MB / 3 MB, 5 redirects, 4 at once |
@@ -219,17 +259,19 @@ Shipped, each written against its service's API documentation as it read on 2026
 
 - The record (`sessions.db`), tables `nw_…`: newsletters (with where their issues are sent), issues, items (with the address each picture was fetched from), the addresses carried, ratings, the clock's slots, the switches of your own search and send files (by the files' SHA-256), what was sent (`nw_sent`: when, the service, to whom, taken or why not), and a few values by key (what each send service sends from). Removing a newsletter removes its issues, items, ratings, what it carried and what was sent.
 - Pictures: `news/img/` in the state folder (beside the record).
-- Settings: `plugins.news` in `config.json` (`on`, `search_model`).
-- Keys and accounts: the secrets' folder beside the settings (`secrets/news_search_ID`, `secrets/news_send_ID`, `secrets/news_sendacct_ID`).
+- Settings: `plugins.news` in `config.json` (`on`, `search_model`, `codex_model`, `search_models`, `writer`).
+- Keys and accounts: the secrets' folder beside the settings (`secrets/news_search_ID`, `secrets/news_send_ID`, `secrets/news_sendacct_ID`, and the writer's `secrets/news_writer`).
 - Your own service files: `news/search/` and `news/send/` beside the settings.
 
-`GET /api/news[?letter=ID&issue=ID]` gives the page everything it draws; `POST /api/news` takes `do`: `letter_set`, `letter_drop`, `weight`, `make`, `stop`, `rate`, `block`, `learn`, `learned_back`, `learned_clear`, and from the signed-in browser only `key_set`, `key_drop`, `trust`, `search_model`, `send_set`, `send`, `send_test`, `send_key_set`, `send_key_drop`, `send_account_set`, `send_account_drop`, `send_from`, `send_trust`.
+`GET /api/news[?letter=ID&issue=ID]` gives the page everything it draws; `POST /api/news` takes `do`: `letter_set`, `letter_drop`, `weight`, `make`, `stop`, `rate`, `block`, `learn`, `learned_back`, `learned_clear`, and from the signed-in browser only `key_set`, `key_drop`, `trust`, `search_model`, `codex_model`, `service_model`, `writer_set`, `writer_key_set`, `writer_key_drop`, `send_set`, `send`, `send_test`, `send_key_set`, `send_key_drop`, `send_account_set`, `send_account_drop`, `send_from`, `send_trust`.
 
 To look at the page without searching anything: `cargo run -p sturnus-news --example seed -- RECORD STATE_DIR` fills a record with made-up newsletters, issues, pictures, ratings and sendings (give the folder the record lies in as `STATE_DIR`); run a trial deck on it with the plugin switched on, and with `STURNUS_DRY=1` to see the issue being made and so that nothing is sent.
 
 ## Known limits
 
-- **The briefing model must be one that runs with no tools at all**: Claude Code's own, or a model at an API address. Every model the plugin asks reads text that came from the web (candidates, rated items' titles), and the Codex and pi command lines keep a shell that can read this machine's files even when run read-only. With Codex or pi chosen for briefings an issue is not begun: it says so at once, before anything is searched, and names what to choose. Claude Code is run for these with no tools and with none of your settings (`--tools=`, `--setting-sources ''`), in a folder that is no project.
+- **The writer must be one that can do nothing on this machine**: Claude Code's own (run with no tools and none of your settings, `--tools=`, `--setting-sources ''`, in a folder that is no project), Codex's run confined (above), or a model at an API address. Every model the plugin asks reads text that came from the web (candidates, rated items' titles), and pi's command line keeps a shell that can read this machine's files. With pi chosen for briefings and no writer of the plugin's own, an issue is not begun: it says so at once, before anything is searched, and names what to choose.
+- **Codex, confined, rests on its sandbox**: on a Codex whose permission profiles change, a call fails with its words rather than running without the wall; on Linux it has not been tried.
+- **OpenRouter's search** is a model that writes an answer with the search forced, within a search call's 20 seconds: a slow model may not finish in time (the call then fails and the issue is made of the other searches).
 - **Switching the plugin off** lets the step under way end (a model's answer, five minutes at most) and makes nothing after it. Switched on again within that time, the issue that was being made is shown as cut off, although its last step may still be kept.
 - **Pictures** are let go after 90 days and there is no bound on their total size before that (20 an issue, 3 MB each at most). Addresses an issue carried are remembered for 180 days, so that the same piece is not carried again.
 - On a network that reaches IPv4 hosts through its own NAT64 prefix (not the well-known `64:ff9b::/96`), an IPv6 address that stands for a private IPv4 address inside that prefix is not recognised as private.

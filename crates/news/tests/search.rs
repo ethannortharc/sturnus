@@ -1,7 +1,9 @@
 //! Search services as files: a file read and its faults said one by one; the request built byte for byte from its
 //! blanks; the answer read by its paths, within bounds; a file of the person's own used only once switched on for its
 //! bytes, off again when it changes, and its key read for nothing meanwhile; no redirect followed; the key in no
-//! answer, log, error or record.
+//! answer, log, error or record. No file may be called as an agent's own search (`claude`, `codex`); a service that is
+//! a model given a search tool names its model (`{{model}}`, the person's choice or the file's own), and OpenRouter's,
+//! shipped, is read and its request built against a stand-in shaped as its documentation says it answers.
 
 mod w;
 
@@ -182,6 +184,7 @@ fn the_request_is_built_byte_for_byte_from_the_blanks() {
         since: "2026-03-03".into(),
         lang: "en".into(),
         key: Some(KEY.into()),
+        model: String::new(),
     };
     let r = search::request(&s, &b);
     assert_eq!(r.method, "POST");
@@ -303,6 +306,7 @@ fn the_shipped_files_read_their_services_answers() {
         since: "2026-03-03".into(),
         lang: "en".into(),
         key: Some(KEY.into()),
+        model: String::new(),
     };
     let r = search::request(&brave, &b);
     assert_eq!(
@@ -535,7 +539,7 @@ fn the_key_is_in_no_answer_log_error_or_record() {
     let (all, _) = n.services();
     let views: Vec<Value> = all
         .iter()
-        .map(|s| search::view(s, n.key_is_set(&s.id), n.trusted(s)))
+        .map(|s| search::view(s, n.key_is_set(&s.id), n.trusted(s), ""))
         .collect();
     let shown = serde_json::to_string(&views).unwrap();
     assert!(!shown.contains(KEY));
@@ -548,4 +552,235 @@ fn the_key_is_in_no_answer_log_error_or_record() {
     n.key_set("tavily", None).unwrap();
     assert!(!n.key_is_set("tavily"));
     assert!(n.key_set("made-up-none", Some(KEY)).is_err());
+}
+
+/// No search file may have the id of an agent's own search: a newsletter's source `claude` or `codex` is that agent's
+/// search, so such a file, shipped or the person's own, is never usable.
+#[test]
+fn no_search_file_is_called_as_an_agent_s_own_search() {
+    for id in ["claude", "codex"] {
+        let s = read(&file(id, "https://api.search.example/v1/s", json!({})), id);
+        assert!(!s.usable());
+        assert!(
+            s.faults.iter().any(|f| f.contains("an agent's own search")),
+            "{:?}",
+            s.faults
+        );
+    }
+    let w = W::new();
+    let n = w.news();
+    let dir = search::own_folder();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("codex.json"),
+        file("codex", "https://api.search.example/v1/s", json!({})).to_string(),
+    )
+    .unwrap();
+    let (all, _) = n.services();
+    let c = all.iter().find(|s| s.id == "codex").unwrap();
+    assert!(!c.usable() && c.own());
+    assert!(n.service_ready("codex").is_err());
+}
+
+/// A service that is a model given a search tool says which model it runs on (`model`: a label and the one used where
+/// none is chosen) and uses `{{model}}`; one without the other is a fault.
+#[test]
+fn a_file_that_names_a_model_says_its_label_and_its_own() {
+    let with = |model: Value, body_model: bool| {
+        let mut f = file(
+            "made-up",
+            "https://api.search.example/v1/s",
+            json!({"model": model}),
+        );
+        if body_model {
+            f["request"]["json"]["model"] = json!("{{model}}");
+        }
+        read(&f, "made-up")
+    };
+    let ok = with(json!({"label": "Model", "default": "vendor/m-1"}), true);
+    assert!(ok.usable(), "{:?}", ok.faults);
+    assert_eq!(
+        ok.model,
+        Some(("Model".to_string(), "vendor/m-1".to_string()))
+    );
+    assert_eq!(ok.model_label_zh, "");
+    assert!(ok.blanks().contains(&"model".to_string()));
+    // (its label in Chinese too, where the file gives one: one line, as the other is)
+    let zh = with(
+        json!({"label": "Model", "label_zh": "模型", "default": "vendor/m-1"}),
+        true,
+    );
+    assert!(zh.usable(), "{:?}", zh.faults);
+    assert_eq!(zh.model_label_zh, "模型");
+    assert_eq!(
+        search::view(&zh, false, true, "")["model"]["label_zh"],
+        "模型"
+    );
+    for (model, body_model, says) in [
+        (
+            json!({"label": "Model", "default": "vendor/m-1"}),
+            false,
+            "{{model}} stands nowhere",
+        ),
+        (Value::Null, true, "no model is said"),
+        (json!({"label": "Model"}), true, "model.default"),
+        (
+            json!({"label": "Model", "default": "a b"}),
+            true,
+            "model.default",
+        ),
+        (
+            json!({"label": "x".repeat(61), "default": "m"}),
+            true,
+            "model.label",
+        ),
+        (json!("m"), true, "model is an object"),
+    ] {
+        let s = with(model.clone(), body_model);
+        assert!(!s.usable(), "{model}");
+        assert!(
+            s.faults.iter().any(|f| f.contains(says)),
+            "{model}: {:?}",
+            s.faults
+        );
+    }
+}
+
+/// OpenRouter's search, shipped: a chat completion with its web search tool forced, on the model the person chose for
+/// it, else the file's own; the number asked for a number; what it found read from the answer's citations. Written
+/// from its documentation: here it meets a stand-in of the test's own, never the service.
+#[test]
+fn openrouter_s_search_is_built_and_read_as_its_documentation_says() {
+    let w = W::new();
+    let mut n = w.news();
+    let or = search::shipped()
+        .into_iter()
+        .find(|s| s.id == "openrouter")
+        .unwrap();
+    assert!(or.usable(), "{:?}", or.faults);
+    assert_eq!(
+        or.model,
+        Some((
+            "Model (as OpenRouter names it)".to_string(),
+            "openai/gpt-5.2".to_string()
+        ))
+    );
+    assert_eq!(n.service_model(&or), "openai/gpt-5.2");
+    let sent: Arc<Mutex<Vec<Built>>> = Arc::default();
+    let s2 = sent.clone();
+    n.send = Arc::new(move |b, _| {
+        s2.lock().unwrap().push(b.clone());
+        Ok((
+            200,
+            json!({"id": "gen-1", "choices": [{"index": 0, "message": {"role": "assistant",
+                "content": "Here are the pages.",
+                "annotations": [
+                    {"type": "url_citation", "url_citation": {"url": "https://news.example/a", "title": "A",
+                     "content": "What happened at A.", "start_index": 0, "end_index": 1}},
+                    {"type": "url_citation", "url_citation": {"url": "javascript:alert(1)", "title": "Bad"}},
+                    {"type": "url_citation", "url_citation": {"url": "https://news.example/b", "title": "B"}}
+                ]}}]})
+            .to_string()
+            .into_bytes(),
+        ))
+    });
+    n.key_set("openrouter", Some(KEY)).unwrap();
+    let ask = |n: &sturnus_news::News| {
+        let (s, key) = n.service_ready("openrouter").unwrap();
+        let b = Blanks {
+            q: "rust \"release\"".into(),
+            n: 10,
+            fresh: "week".into(),
+            since: "2026-03-03".into(),
+            lang: "en".into(),
+            key,
+            model: n.service_model(&s),
+        };
+        search::search(&s, &b, &n.send, n.search_wait).unwrap()
+    };
+    let finds = ask(&n);
+    assert_eq!(finds.len(), 2);
+    assert_eq!(
+        (
+            finds[0].title.as_str(),
+            finds[0].url.as_str(),
+            finds[0].text.as_str()
+        ),
+        ("A", "https://news.example/a", "What happened at A.")
+    );
+    assert_eq!(finds[1].url, "https://news.example/b");
+    let b = sent.lock().unwrap()[0].clone();
+    assert_eq!(
+        (b.method.as_str(), b.url.as_str()),
+        ("POST", "https://openrouter.ai/api/v1/chat/completions")
+    );
+    assert_eq!(
+        b.headers,
+        vec![("Authorization".to_string(), format!("Bearer {KEY}"))]
+    );
+    let (kind, body) = b.body.clone().unwrap();
+    assert_eq!(kind, "application/json");
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "model": "openai/gpt-5.2",
+            "messages": [{"role": "user", "content": "Search the web for recent news about: rust \"release\"\nList the most relevant pages you found, each with its source cited."}],
+            "tools": [{"type": "openrouter:web_search", "parameters": {"max_results": 10}}],
+            "tool_choice": {"type": "openrouter:web_search"}
+        })
+    );
+    // (the model the person chose for it; '' back to the file's own; a service that takes none, or a name that is no
+    // model's, refused)
+    n.service_model_set("openrouter", "anthropic/claude-sonnet-4.5")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        n.service_model_chosen("openrouter"),
+        "anthropic/claude-sonnet-4.5"
+    );
+    ask(&n);
+    let body: Value =
+        serde_json::from_slice(&sent.lock().unwrap()[1].body.clone().unwrap().1).unwrap();
+    assert_eq!(body["model"], "anthropic/claude-sonnet-4.5");
+    let (all, _) = n.services();
+    let v = search::view(
+        all.iter().find(|s| s.id == "openrouter").unwrap(),
+        true,
+        true,
+        &n.service_model_chosen("openrouter"),
+    );
+    assert_eq!(
+        v["model"],
+        json!({"label": "Model (as OpenRouter names it)", "label_zh": "模型（照 OpenRouter 的写法）", "default": "openai/gpt-5.2", "chosen": "anthropic/claude-sonnet-4.5"})
+    );
+    assert!(
+        n.service_model_set("openrouter", "a model")
+            .unwrap()
+            .is_err()
+    );
+    assert!(n.service_model_set("brave", "m").unwrap().is_err());
+    assert!(n.service_model_set("none-such", "m").unwrap().is_err());
+    n.service_model_set("openrouter", "").unwrap().unwrap();
+    assert_eq!(n.service_model(&or), "openai/gpt-5.2");
+    assert!(
+        w.config.get("plugins")["news"]
+            .get("search_models")
+            .is_none()
+    );
+    // (a choice written by hand that is no model's name is not used)
+    let mut s = serde_json::Map::new();
+    s.insert(
+        "plugins".into(),
+        json!({"news": {"search_models": {"openrouter": "x y"}}}),
+    );
+    w.config.set_saved(s).unwrap();
+    assert_eq!(n.service_model(&or), "openai/gpt-5.2");
+    // (the others that ship take no model)
+    assert!(
+        search::shipped()
+            .iter()
+            .filter(|s| s.id != "openrouter")
+            .all(|s| s.model.is_none() && n.service_model(s).is_empty())
+    );
 }

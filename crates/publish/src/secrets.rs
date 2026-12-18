@@ -176,6 +176,15 @@ impl Secrets {
         Some(v)
     }
 
+    /// The secret NAME as it is kept, looked at by the part that keeps it (to tell what it holds, for a page's
+    /// view): not a use of it, so nothing is noted.
+    pub fn peek(&self, name: &str) -> Option<String> {
+        if !a_name(name) {
+            return None;
+        }
+        self.place.read(name).ok().flatten()
+    }
+
     /// The secret NAME taken away: whether there was one. Why not, never with the value in it.
     pub fn drop(&self, name: &str) -> Result<bool, String> {
         if !a_name(name) {

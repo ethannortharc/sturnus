@@ -3,8 +3,9 @@
 // and prints the HTML each makes. For tests/page.rs: nothing the web, a model or a file said (titles, summaries, sites,
 // names, words, faults) may reach the page as markup, nor as "[object Object]"; a link only where it is a whole
 // http(s) address, a picture only from the deck's own route. Then the same with an answer whose texts are of another
-// kind or are markup where a number is looked for (`hostile`): none of it may reach the page as markup either. Last, a
-// few presses on the page's own handlers, and what they sent.
+// kind or are markup where a number is looked for (`hostile`): none of it may reach the page as markup either. Then
+// 调整's 模型 pulled open with each writer, and 调整 where Codex is not on this machine. Last, a few presses on the
+// page's own handlers, and what they sent.
 //
 // stdin: {"web": the page's folder, "news_js": the plugin's script, "answers": {address: what GET answered},
 //         "first": the address of the answer with newsletters, "empty": that of the answer with none, "unsigned": that of
@@ -73,7 +74,8 @@ __out.push(['opened at', JSON.stringify(route)]);
 const M = '<xss a="1">&', IMG = '<img src=x onerror=alert(1)>';
 const TEXTS = ['name', 'title', 'lead', 'summary', 'why', 'site', 'host', 'when', 'topic_name', 'want', 'wish', 'text', 'about',
   'label', 'key_label', 'path', 'docs', 'url', 'image', 'note', 'own_at', 'own_fault', 'until', 'since', 'step', 'source', 'lang', 'thumb', 'kind', 'at', 'sha',
-  'to', 'service', 'state', 'by', 'from_value', 'from_label', 'from_hint', 'account_label', 'about_zh'];
+  'to', 'service', 'state', 'by', 'from_value', 'from_label', 'from_hint', 'account_label', 'about_zh',
+  'briefing', 'codex_model', 'search_model', 'model', 'default', 'chosen', 'openrouter'];
 const NUMS = ['n', 'size', 'weight', 'rated', 'avg', 'score', 'begun', 'ended', 'since', 'from', 'searches', 'calls', 'pages', 'pictures', 'secs', 'ratings', 'learned_at', 'by_hand_today',
   'count', 'status', 'tries', 'email', 'sms', 'recipients', 'sends_an_hour'];
 function hostile(v, k, n) {
@@ -104,6 +106,10 @@ function draw(tag, j) {
     route = { name: 'news', view: 'adjust', l: '', i: '' };
     NW.open = { 0: true, 1: true, 2: true };
     put('adjust', nwBodyHtml());
+    // (模型 pulled open, made from what the deck answered)
+    NW.mopen = true; NW.mform = null;
+    put('adjust, models open', nwBodyHtml());
+    NW.mopen = false; NW.mform = null;
     NW.form = null; NW.formOf = ''; NW.sform = null; NW.sformOf = '';
     route = { name: 'news', view: 'new', l: '', i: '' };
     put('new', nwBodyHtml());
@@ -136,6 +142,30 @@ for (const lang of ['zh', 'en']) {
   __out.push(['hostile made · ' + lang, nwBodyHtml()]);
   NW.j = made(first, { id: 'i-0000000010', n: 9, state: 'failed', why: M + ' the search failed', begun: first.now + 60, steps: {} });
   __out.push(['failed · ' + lang, nwBodyHtml()]);
+}
+// (模型 pulled open with each writer; 调整 where Codex is not on this machine: offered only where the newsletter has it)
+for (const lang of ['zh', 'en']) {
+  LANG = lang;
+  route = { name: 'news', view: 'adjust', l: '', i: '' };
+  NW.j = JSON.parse(JSON.stringify(first)); NW.of = nwQ(); NW.form = null; NW.formOf = ''; NW.open = {};
+  NW.mopen = true;
+  for (const src of ['deck', 'claude', 'codex', 'api']) {
+    NW.mform = null; nwModelsFormOf(nwO(NW.j.services)).source = src;
+    __out.push(['models open · ' + src + ' · ' + lang, nwBodyHtml()]);
+  }
+  NW.mopen = false; NW.mform = null;
+  // (a writer of Codex's, saved: said under who writes)
+  NW.j.services.writer = { source: 'codex', model: '' };
+  __out.push(['models, codex writes · ' + lang, nwBodyHtml()]);
+  const none = JSON.parse(JSON.stringify(first)); none.services.codex = false;
+  NW.j = none; NW.form = null; NW.formOf = '';
+  __out.push(['no codex · ' + lang, nwBodyHtml()]);
+  NW.mopen = true; NW.mform = null;
+  __out.push(['no codex, models open · ' + lang, nwBodyHtml()]);
+  NW.mopen = false; NW.mform = null;
+  nwLetter().source = 'codex'; NW.form = null; NW.formOf = '';
+  __out.push(['no codex, chosen · ' + lang, nwBodyHtml()]);
+  NW.form = null; NW.formOf = '';
 }
 // (what 调整 sends when saved, as made from the newsletter the deck answered, with a topic added and one weight moved)
 NW.j = JSON.parse(JSON.stringify(first)); NW.form = null; NW.formOf = '';
@@ -180,6 +210,21 @@ async function presses() {
   await fire('click', press({ nwSendgo: issue }));
   lt.send.at = was;
   __out.push(['sent', JSON.stringify(__sent)]);
+  // (模型: OpenRouter's button fills the address; saved, who writes, then its key, then the searches' models)
+  NW.j = JSON.parse(JSON.stringify(first)); route = { name: 'news', view: 'adjust', l: '', i: '' }; NW.of = nwQ();
+  NW.mopen = true; NW.mform = null;
+  const mf = nwModelsFormOf(nwO(NW.j.services));
+  mf.source = 'api'; mf.url = '';
+  await fire('click', press({ nwOpenrouter: '' }));
+  __out.push(['openrouter filled', JSON.stringify(NW.mform)]);
+  Object.assign(NW.mform, { model: 'openai/gpt-5.2', search: 'haiku', xsearch: ' gpt-5.2-codex ' });
+  const before = __sent.length, typed = { value: 'sk-' + 'or-' + 'madeup' + 'K3y9' };
+  await fire('submit', { target: { closest: () => ({ dataset: { nwMform: '' }, querySelector: () => typed }) }, preventDefault() {} });
+  __out.push(['models sent', JSON.stringify({ sent: __sent.slice(before), key_left: typed.value, open: NW.mopen })]);
+  // (a service's own model, beside its key)
+  const before2 = __sent.length;
+  await fire('submit', { target: { closest: () => ({ dataset: { nwSmodelform: 'openrouter' }, querySelector: () => ({ value: 'vendor/x' }) }) }, preventDefault() {} });
+  __out.push(['service model sent', JSON.stringify(__sent.slice(before2))]);
 }
 __wait = presses();
 `;

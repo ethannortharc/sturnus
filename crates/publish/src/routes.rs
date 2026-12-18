@@ -1564,21 +1564,9 @@ impl Around for Real {
     }
 
     fn settings_put(&self, patch: Map<String, Value>) -> anyhow::Result<()> {
-        let mut plugins = match self.cfg.get("plugins") {
-            Value::Object(p) => p,
-            _ => Map::new(),
-        };
-        let mut mine = match plugins.get(super::PUBLISH) {
-            Some(Value::Object(p)) => p.clone(),
-            _ => Map::new(),
-        };
-        for (k, v) in patch {
-            mine.insert(k, v);
-        }
-        plugins.insert(super::PUBLISH.into(), Value::Object(mine));
-        let mut top = Map::new();
-        top.insert("plugins".into(), Value::Object(plugins));
-        Ok(self.cfg.set_saved(top)?)
+        Ok(self.cfg.plugin_saved(super::PUBLISH, |mine| {
+            mine.extend(patch);
+        })?)
     }
 
     fn note(&self, text: &str, ok: bool) {

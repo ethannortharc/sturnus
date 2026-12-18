@@ -1,0 +1,27 @@
+{
+  "format": "sturnus.news.search/1",
+  "id": "openrouter",
+  "name": "OpenRouter web search",
+  "about": "A model on OpenRouter given OpenRouter's web search tool: the pages it found, each with a title and an excerpt. Billed by OpenRouter: the search, and the model's tokens.",
+  "about_zh": "OpenRouter 上的一个模型，带上 OpenRouter 的网页搜索工具：它找到的网页，每条带标题和摘录。由 OpenRouter 计费：搜索费，加上模型的 token。",
+  "docs": "https://openrouter.ai/docs/guides/features/server-tools/web-search",
+  "key": {"label": "API key (sk-or-…)"},
+  "model": {"label": "Model (as OpenRouter names it)", "label_zh": "模型（照 OpenRouter 的写法）", "default": "openai/gpt-5.2"},
+  "request": {
+    "method": "POST",
+    "url": "https://openrouter.ai/api/v1/chat/completions",
+    "headers": {"Authorization": "Bearer {{key}}"},
+    "json": {
+      "model": "{{model}}",
+      "messages": [{"role": "user", "content": "Search the web for recent news about: {{q}}\nList the most relevant pages you found, each with its source cited."}],
+      "tools": [{"type": "openrouter:web_search", "parameters": {"max_results": "{{n}}"}}],
+      "tool_choice": {"type": "openrouter:web_search"}
+    }
+  },
+  "read": {
+    "items": "choices.0.message.annotations",
+    "title": "url_citation.title",
+    "url": "url_citation.url",
+    "text": "url_citation.content"
+  }
+}

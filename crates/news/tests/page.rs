@@ -3,8 +3,10 @@
 //! a file holds markup: all of it drawn as text; a link only where it is a whole http(s) address, a picture only from
 //! the deck's own route; the views (the issue, 调整, the first newsletter's form, the settings' section), an issue being
 //! made, a run that failed; the sending (the send services in the settings, 调整's section signed in and not, the
-//! confirmation that names the recipients before anything is sent, what became of a sending); the page's addresses; what
-//! its own handlers send.
+//! confirmation that names the recipients before anything is sent, what became of a sending); 调整's 模型 (who writes, the
+//! agents' own searches' models: a line each, the fields behind a press, signed in only), Codex's own search offered
+//! where Codex is found or already chosen, a search service's own model beside its key; the page's addresses; what its
+//! own handlers send, taken by the deck's own code.
 
 mod w;
 
@@ -274,6 +276,16 @@ reader.two@mail.example"},
         false,
     )
     .unwrap();
+    // (the models: Codex on this machine, a writer at an address with its key)
+    w.codex.store(true, std::sync::atomic::Ordering::SeqCst);
+    n.writer_set(
+        json!({"source": "api", "url": "https://models.example/v1", "model": "vendor/m-1"})
+            .as_object()
+            .unwrap(),
+    )
+    .unwrap()
+    .unwrap();
+    n.writer_key_set(Some(KEY)).unwrap();
     let first = answer(&w, &n, "/api/news");
     assert_eq!(first["issue"]["items"].as_array().unwrap().len(), 3);
     assert!(!first.to_string().contains(KEY));
@@ -390,7 +402,8 @@ reader.two@mail.example"},
         "data-nw-trust=\"mine\"",
         "type=\"password\"",
         "Key &lt;xss",
-        "data-nw-model",
+        // (the searching model moved to 调整 → 模型; the settings say where)
+        "under a newsletter’s Adjust → Models",
         "Brave Search (news)",
         "file has faults",
     ] {
@@ -550,6 +563,110 @@ reader.two@mail.example"},
     assert_eq!(kept_now.wish, kept.wish);
     assert_eq!(kept_now.learned, kept.learned);
     assert_eq!(kept_now.blocked, kept.blocked);
+    // ---------- 调整's 模型 (brief 58): a line each, the fields behind a press ----------
+    let adj = drawn("real · en · adjust");
+    for has in [
+        "Models<small>for every newsletter</small>",
+        "<dt>Who writes</dt><dd>vendor/m-1 · models.example</dd>",
+        "<dt>Claude Code’s own search</dt><dd>sonnet</dd>",
+        "<dt>Codex’s own search</dt><dd>its own default model</dd>",
+        "data-nw-mopen",
+        // (Codex's own search offered: Codex is on this machine)
+        "<option value=\"codex\">Codex’s own search (your Codex allowance, no key)</option>",
+    ] {
+        assert!(adj.contains(has), "{has} in {adj}");
+    }
+    assert!(!adj.contains("data-nw-mform") && !adj.contains("Codex’s command line"));
+    let adj = drawn("real · zh · adjust");
+    for has in [
+        "模型<small>所有资讯共用</small>",
+        "<dt>谁来写</dt>",
+        "Codex 自带的搜索（用你的 Codex 额度，不用密钥）",
+    ] {
+        assert!(adj.contains(has), "{has} in {adj}");
+    }
+    let api = drawn("models open · api · en");
+    for has in [
+        "data-nw-mform",
+        "data-nw-msrc=\"api\" class=\"on\">An API address",
+        "data-nw-mf=\"url\" maxlength=\"300\" autocomplete=\"off\" spellcheck=\"false\" value=\"https://models.example/v1\"",
+        "value=\"vendor/m-1\"",
+        "data-nw-openrouter",
+        "Key: <em class=\"ok\">set</em>",
+        "type=\"password\" name=\"key\"",
+        "data-nw-mkeydrop",
+        "The key is sent to this address only and never shown",
+        "data-nw-mf=\"xsearch\"",
+        "Save the models",
+    ] {
+        assert!(api.contains(has), "{has} in {api}");
+    }
+    const CODEX_EN: &str = "Codex’s command line comes with tools: Sturnus runs it in a sandbox where it reads none of your files and reaches no network; each call uses 10,000 to 60,000 tokens more.";
+    const CODEX_ZH: &str = "Codex 的命令行自带工具：Sturnus 把它关在一个读不到你的文件、连不了网络的沙箱里运行；每次调用要多用 1–6 万 token。";
+    let codex = drawn("models open · codex · en");
+    assert!(
+        codex.contains("data-nw-mf=\"codex\"")
+            && codex.contains(CODEX_EN)
+            && !codex.contains("not found"),
+        "{codex}"
+    );
+    assert!(drawn("models open · codex · zh").contains(CODEX_ZH));
+    let claude = drawn("models open · claude · en");
+    assert!(
+        claude.contains("data-nw-mf=\"claude\"")
+            && claude.contains("<option value=\"opus\">opus</option>")
+            && !claude.contains("data-nw-mf=\"url\""),
+        "{claude}"
+    );
+    let deck = drawn("models open · deck · en");
+    assert!(
+        deck.contains("The briefing model chosen under Settings → Assistant &amp; models: sonnet · Claude Code."),
+        "{deck}"
+    );
+    assert!(drawn("models open · deck · zh").contains(
+        "用 设置 → 助手与模型 里给简报选的模型：sonnet · Claude Code。它得是碰不到这台机器的模型"
+    ));
+    let codex_writes = drawn("models, codex writes · en");
+    assert!(
+        codex_writes.contains("<dd>Codex · its own default model</dd>")
+            && codex_writes.contains(CODEX_EN),
+        "{codex_writes}"
+    );
+    // (Codex not on this machine: not offered, but where a newsletter already has it, kept and said)
+    assert!(!drawn("no codex · en").contains("value=\"codex\""));
+    let open = drawn("no codex, models open · en");
+    assert!(
+        !open.contains("data-nw-msrc=\"codex\"") && open.contains("data-nw-msrc=\"api\""),
+        "{open}"
+    );
+    assert!(drawn("models open · api · en").contains("data-nw-msrc=\"codex\""));
+    let chosen = drawn("no codex, chosen · en");
+    assert!(
+        chosen.contains("<option value=\"codex\" selected>Codex’s own search (your Codex allowance, no key) (codex is not found on this machine)</option>")
+            && chosen.contains(CODEX_EN),
+        "{chosen}"
+    );
+    assert!(drawn("no codex, chosen · zh").contains("（这台机器上没找到 codex）"));
+    // (a reader not signed in: one line, none of the settings, not where the writer is)
+    let un = drawn("unsigned · en · adjust");
+    assert!(
+        un.contains("Who writes, and the models the agents’ own searches run on, are set in a browser signed in on this machine.")
+            && !un.contains("data-nw-mopen")
+            && !un.contains("models.example"),
+        "{un}"
+    );
+    assert!(!unsigned.to_string().contains("models.example"));
+    // (OpenRouter's search, shipped: its own model beside its key)
+    let row = drawn("real · en · settings row");
+    for has in [
+        "OpenRouter web search",
+        "data-nw-smodelform=\"openrouter\"",
+        "Model (as OpenRouter names it): ",
+        "placeholder=\"openai/gpt-5.2\"",
+    ] {
+        assert!(row.contains(has), "{has} in {row}");
+    }
+    assert!(!row.contains(KEY));
     // ---------- what the handlers send ----------
     // (发送这一期 asked first and sent nothing; 发送 sent it)
     let asked: Value = serde_json::from_str(&drawn("asked before sending")).unwrap();
@@ -600,6 +717,42 @@ reader.two@mail.example"},
             .iter()
             .any(|s| s[1]["do"] == "block" && s[1]["host"] == "spam.example" && s[1]["on"] == true)
     );
+    // (模型: OpenRouter's button filled the address; saved, it sent who writes, then the key typed (and left none in its
+    // field), then the searches' models that changed; each taken by the deck's own code)
+    let filled: Value = serde_json::from_str(&drawn("openrouter filled")).unwrap();
+    assert_eq!(filled["url"], "https://openrouter.ai/api/v1");
+    let m: Value = serde_json::from_str(&drawn("models sent")).unwrap();
+    let typed = concat!("sk-", "or-", "madeup", "K3y9");
+    assert_eq!(
+        m["sent"],
+        json!([
+            ["news", {"do": "writer_set", "source": "api", "url": "https://openrouter.ai/api/v1", "model": "openai/gpt-5.2"}],
+            ["news", {"do": "writer_key_set", "key": typed, "url": "https://openrouter.ai/api/v1"}],
+            ["news", {"do": "search_model", "model": "haiku"}],
+            ["news", {"do": "codex_model", "model": "gpt-5.2-codex"}]
+        ])
+    );
+    assert_eq!(
+        (m["key_left"].clone(), m["open"].clone()),
+        (json!(""), json!(false))
+    );
+    n.writer_set(m["sent"][0][1].as_object().unwrap())
+        .unwrap()
+        .unwrap();
+    n.writer_key_set(m["sent"][1][1]["key"].as_str()).unwrap();
+    n.codex_model_set(m["sent"][3][1]["model"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(n.writer().source(), "api");
+    assert_eq!(n.codex_model(), "gpt-5.2-codex");
+    let s: Value = serde_json::from_str(&drawn("service model sent")).unwrap();
+    assert_eq!(
+        s,
+        json!([["news", {"do": "service_model", "service": "openrouter", "model": "vendor/x"}]])
+    );
+    n.service_model_set("openrouter", "vendor/x")
+        .unwrap()
+        .unwrap();
 }
 
 /// An issue the record holds as being made, of no run of this deck's (a deck run to try things on shows the record as

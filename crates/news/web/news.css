@@ -250,6 +250,28 @@
 .nw-sent ul { flex-basis: 100%; display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0 0 0 12px; list-style: none; }
 .nw-sent ul b { font-weight: 600; color: var(--dk-ink); }
 
+/* ---------- 调整's 模型: who writes, and the models the agents' own searches run on ---------- */
+/* (a line each first, a name and what it is; the fields behind 改. A model's name or an address is one word that
+   may be long: it wraps anywhere, at every width) */
+.nw-mlist { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 12.5px; line-height: 19px; }
+.nw-mlist > div { display: contents; }
+.nw-mlist dt { color: var(--dk-mut); overflow-wrap: anywhere; }
+.nw-mlist dd { margin: 0; font-weight: 600; color: var(--dk-ink); overflow-wrap: anywhere; }
+/* (a phone: the name above what it is, so that a long address has the whole width) */
+.dk.ph .nw-mlist { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.dk.ph .nw-mlist dd { margin-bottom: 8px; }
+.nw-mform { display: flex; flex-direction: column; gap: 12px; }
+/* (four choices of who writes: side by side where they fit, else in rows of a box with rounded corners, not a pill) */
+.nw-models .seg { flex-wrap: wrap; border-radius: 14px; }
+.nw-models .seg button { white-space: nowrap; }
+.dk.ph .nw-models .seg { display: flex; flex-direction: column; align-items: stretch; }
+.dk.ph .nw-models .seg button { text-align: left; }
+.nw-mkey { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+.nw-mkey .k { flex: 0 1 auto; font-size: 12.5px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.nw-mkey em { font-style: normal; }
+.nw-mkey em.ok { color: var(--dk-done-ink); }
+.nw-mkey input { flex: 1 1 180px; min-height: 32px; padding: 6px 10px; border-radius: 10px; border: 1px solid var(--dk-hair); background: var(--dk-still); color: var(--dk-ink); font: inherit; font-size: 13px; }
+
 /* ---------- under its row in 设置 → 程序和插件 (the settings' own styles: --muted, --hair, …) ---------- */
 .nw-svc { display: flex; flex-direction: column; gap: 10px; margin-top: 10px; container-type: inline-size; }
 .nw-svc .hint { margin: 0; overflow-wrap: anywhere; }

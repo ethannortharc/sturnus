@@ -33,8 +33,29 @@ pub const WEIGHT_MOST: i64 = 2;
 /// Sites a newsletter blocks, at most, and characters of a site's name.
 pub const BLOCKED_MOST: usize = 200;
 pub const HOST_MOST: usize = 253;
-/// The source that is Claude Code's own search (any other source is a search service's id).
+/// The sources that are an agent's own search: Claude Code's and Codex's (any other source is a search service's id).
 pub const CLAUDE: &str = "claude";
+pub const CODEX: &str = "codex";
+/// Characters of a model's name as the plugin's settings take one (`a_model_name`).
+pub const MODEL_NAME_MOST: usize = 80;
+
+/// Whether SOURCE is an agent's own search (`CLAUDE`, `CODEX`), not a search service's: no search file may have
+/// either id.
+pub fn agent_search(source: &str) -> bool {
+    source == CLAUDE || source == CODEX
+}
+
+/// Whether S may name a model in the plugin's settings (Codex's, a search service's, a writer's at an address): one
+/// line of 1 to `MODEL_NAME_MOST` characters, ASCII letters, digits and `. _ - / :` (`sonnet`, `gpt-5.2`,
+/// `openai/gpt-5.2`, `vendor/model:variant`): nothing a command line, a TOML value or a request could take for more
+/// than a name; and not beginning with `-`, which a command line reads as a switch.
+pub fn a_model_name(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.len() <= MODEL_NAME_MOST
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-/:".contains(&b))
+}
 /// Recipients of a kind of sending at most; characters of an email address; digits of a number (E.164).
 pub const RECIPIENTS_MOST: usize = 5;
 pub const ADDRESS_MOST: usize = 254;
@@ -325,7 +346,7 @@ pub struct Letter {
     /// Kept, and not made by the clock.
     pub paused: bool,
     pub size: usize,
-    /// `claude` (Claude Code's own search), or a search service's id.
+    /// `claude` or `codex` (that agent's own search), or a search service's id.
     pub source: String,
     pub topics: Vec<Topic>,
     /// The person's own standing words to the writer: never rewritten by a model.
@@ -548,11 +569,12 @@ pub fn judged(
     };
     let source = match body.get("source").and_then(Value::as_str) {
         None | Some("") => was.map_or(CLAUDE.to_string(), |w| w.source.clone()),
-        Some(s) if s == CLAUDE || a_service_id(s) => s.to_string(),
+        // (`codex` whether or not Codex is on this machine: an issue then fails with the model layer's own words)
+        Some(s) if agent_search(s) || a_service_id(s) => s.to_string(),
         Some(_) => {
             return Err(why(
-                "来源是 Claude Code 自带的搜索，或者一个搜索服务",
-                "The source is Claude Code's own search, or a search service",
+                "来源是 Claude Code 或 Codex 自带的搜索，或者一个搜索服务",
+                "The source is Claude Code's or Codex's own search, or a search service",
             ));
         }
     };
@@ -785,7 +807,7 @@ impl Letter {
             source: o
                 .get("source")
                 .and_then(Value::as_str)
-                .filter(|s| *s == CLAUDE || a_service_id(s))
+                .filter(|s| agent_search(s) || a_service_id(s))
                 .unwrap_or(CLAUDE)
                 .to_string(),
             topics,

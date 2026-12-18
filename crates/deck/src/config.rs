@@ -130,6 +130,34 @@ impl Config {
         Ok(())
     }
 
+    /// A plugin's settings (`plugins.ID`) changed, only once saved (as `set_saved`): CHANGE is given them as they
+    /// stand, under the lock the settings are written under, so that what another change saved a moment before, of
+    /// this plugin or of another, is not written over by a copy read earlier.
+    pub fn plugin_saved(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut Map<String, Value>),
+    ) -> std::io::Result<()> {
+        let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
+        let mut plugins = match value.get("plugins") {
+            Some(Value::Object(p)) => p.clone(),
+            _ => Map::new(),
+        };
+        let mut mine = match plugins.get(id) {
+            Some(Value::Object(p)) => p.clone(),
+            _ => Map::new(),
+        };
+        change(&mut mine);
+        plugins.insert(id.into(), Value::Object(mine));
+        let mut patch = Map::new();
+        patch.insert("plugins".into(), Value::Object(plugins));
+        save_config_at(&self.file, &patch)?;
+        if let Some(c) = value.as_object_mut() {
+            c.extend(patch);
+        }
+        Ok(())
+    }
+
     /// Set some of them for the running deck, and save those (`self.cfg[k] = v; save_config({k: v})`).
     pub fn set(&self, patch: Map<String, Value>) -> std::io::Result<()> {
         {
@@ -464,6 +492,88 @@ mod tests {
             ),
             "默认模型 · Codex"
         );
+    }
+
+    #[test]
+    fn a_plugin_s_settings_change_from_what_they_are_when_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("conf/config.json");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(
+            &file,
+            r#"{"plugins": {"apps": {"on": true}}, "port": 7801}"#,
+        )
+        .unwrap();
+        let c = Config::load_at(&file);
+        c.plugin_saved("news", |m| {
+            assert!(m.is_empty());
+            m.insert("on".into(), json!(true));
+        })
+        .unwrap();
+        // (each change is made from what stands when it is saved: the one before it is there, another plugin's too)
+        c.plugin_saved("news", |m| {
+            assert_eq!(m.get("on"), Some(&json!(true)));
+            m.insert("writer".into(), json!({"source": "codex"}));
+        })
+        .unwrap();
+        c.plugin_saved("apps", |m| {
+            m.insert("x".into(), json!(1));
+        })
+        .unwrap();
+        c.plugin_saved("news", |m| {
+            m.remove("on");
+        })
+        .unwrap();
+        let want = json!({"apps": {"on": true, "x": 1}, "news": {"writer": {"source": "codex"}}});
+        assert_eq!(c.get("plugins"), want);
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(
+            (kept["plugins"].clone(), kept["port"].clone()),
+            (want.clone(), json!(7801))
+        );
+        // (many at once, each its own key of its own plugin or of a shared one: none is written over by another's
+        // copy read a moment earlier)
+        let c = std::sync::Arc::new(c);
+        let hands: Vec<_> = (0..8)
+            .map(|t| {
+                let c = c.clone();
+                std::thread::spawn(move || {
+                    for k in 0..12 {
+                        let id = if k % 2 == 0 {
+                            "shared".to_string()
+                        } else {
+                            format!("p{t}")
+                        };
+                        c.plugin_saved(&id, |m| {
+                            m.insert(format!("k{t}_{k}"), json!(k));
+                        })
+                        .unwrap();
+                    }
+                })
+            })
+            .collect();
+        for h in hands {
+            h.join().unwrap();
+        }
+        let all = c.get("plugins");
+        let kept: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(kept["plugins"], all);
+        assert_eq!(all["shared"].as_object().unwrap().len(), 8 * 6);
+        for t in 0..8 {
+            assert_eq!(all[format!("p{t}")].as_object().unwrap().len(), 6, "{t}");
+        }
+        assert_eq!(all["news"], want["news"]);
+        let want = all;
+        // (a change that could not be saved does not hold in the running deck either)
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir_all(&file).unwrap();
+        assert!(
+            c.plugin_saved("news", |m| {
+                m.insert("on".into(), json!(true));
+            })
+            .is_err()
+        );
+        assert_eq!(c.get("plugins"), want);
     }
 
     #[test]

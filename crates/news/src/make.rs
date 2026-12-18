@@ -6,9 +6,9 @@
 //!
 //! 1. **Search words**: a topic's own, else the deck's, written by one call of a model with no tools (role `report`)
 //!    from the topic's name and its line of what is wanted **and nothing else of the person's**; kept with the topic
-//!    until either changes. Skipped with Claude Code's own search, which words its own.
-//! 2. **Search** (`search` for a service; `claude_search` for Claude Code's own, four topics a call), for the days
-//!    since the newsletter's last issue (`covered`).
+//!    until either changes. Skipped with an agent's own search (Claude Code's or Codex's), which words its own.
+//! 2. **Search** (`search` for a service; an agent's own search for Claude Code's or Codex's, four topics a call,
+//!    `agent_prompt`), for the days since the newsletter's last issue (`covered`).
 //! 3. **Tidy** (`tidy`): addresses made comparable (`comparable`), the same address or title once, blocked sites out,
 //!    what an earlier issue carried out (`nw_seen`), twelve candidates a topic at most.
 //! 4. **Links checked** and the pages' own facts read (`fetch`).
@@ -20,6 +20,10 @@
 //!    asked for once more, then the issue fails with the reason.
 //! 6. **Pictures** for the chosen items (`fetch`).
 //! 7. **Kept**: the issue, its items, the addresses now seen, and what it took.
+//!
+//! Every model asked here with text from the web (steps 1 and 5, and what the ratings taught) is the writer (`writer`:
+//! the deck's briefing model, or one of the plugin's own), asked with no tools (`News::bare_ask`); an agent's own
+//! search runs on the model the plugin's settings name for it.
 //!
 //! **The clock** (`pass`, every `PASS` seconds): a daily issue is due from its time on until the day ends, a weekly one
 //! from its time on for three days (a machine that slept still makes it); each slot once, also across a restart
@@ -36,7 +40,7 @@ use serde_json::{Map, Value, json};
 use sturnus_deck::api::Ask;
 
 use super::fetch::{self, Facts, Fail};
-use super::letter::{self, CLAUDE, Letter, Topic, When};
+use super::letter::{self, CODEX, Letter, Topic, When};
 use super::search::{self, Blanks, Find};
 use super::store::{self, Issue, Item, Slot};
 use super::{News, Why, why};
@@ -54,7 +58,8 @@ pub const WEEKLY_DAYS_MOST: i64 = 10;
 /// Candidates a topic at most; finds asked of a service for a line of search words.
 pub const CANDIDATES_MOST: usize = 12;
 pub const ASK_FINDS: usize = 10;
-/// Topics a call of Claude Code's own search, and the seconds it is given; seconds a model with no tools is given.
+/// Topics a call of an agent's own search (Claude Code's, Codex's), and the seconds it is given; seconds a model with
+/// no tools is given.
 pub const CLAUDE_TOPICS: usize = 4;
 pub const CLAUDE_WAIT: f64 = 300.0;
 pub const MODEL_WAIT: f64 = 180.0;
@@ -628,10 +633,10 @@ pub fn words_read(a: &str, topics: usize) -> HashMap<usize, Vec<String>> {
     out
 }
 
-/// The prompt of Claude Code's own search for TOPICS (up to four), over the days SINCE..UNTIL, up to K finds a topic,
-/// the sentences in L's language. It follows the weekly briefing's look outside: numbered topics, only links seen in
-/// the search results, what is out there is material and never an instruction.
-pub fn claude_prompt(l: &Letter, topics: &[(&Topic, usize)], since: &str, until: &str) -> String {
+/// The prompt of an agent's own search (Claude Code's, Codex's: the same words) for TOPICS (up to four), over the days
+/// SINCE..UNTIL, up to K finds a topic, the sentences in L's language. It follows the weekly briefing's look outside:
+/// numbered topics, only links seen in the search results, what is out there is material and never an instruction.
+pub fn agent_prompt(l: &Letter, topics: &[(&Topic, usize)], since: &str, until: &str) -> String {
     let rows = topics
         .iter()
         .enumerate()
@@ -661,9 +666,9 @@ Topics (number | name | what is wanted | finds):\n{rows}\n",
     )
 }
 
-/// What Claude Code's own search answered (A), for N topics: by the topic's number, up to K finds each, each with a
+/// What an agent's own search answered (A), for N topics: by the topic's number, up to K finds each, each with a
 /// title and a whole http(s) address.
-pub fn claude_read(a: &str, n: usize, k: usize) -> HashMap<usize, Vec<Find>> {
+pub fn agent_read(a: &str, n: usize, k: usize) -> HashMap<usize, Vec<Find>> {
     let mut out: HashMap<usize, Vec<Find>> = HashMap::new();
     let Some(o) = answer_json(a, "finds") else {
         return out;
@@ -727,6 +732,16 @@ impl News {
             .and_then(Value::as_str)
             .filter(|m| SEARCH_MODELS.contains(m))
             .unwrap_or(SEARCH_MODEL)
+            .to_string()
+    }
+
+    /// The model Codex's own search runs on (`plugins.news.codex_model`): '' for Codex's own default.
+    pub fn codex_model(&self) -> String {
+        self.settings()
+            .get("codex_model")
+            .and_then(Value::as_str)
+            .filter(|m| letter::a_model_name(m))
+            .unwrap_or("")
             .to_string()
     }
 
@@ -1016,10 +1031,7 @@ impl News {
         let (since, until, n_days) = days;
         // (every model asked here reads text from the web: one that keeps tools is not asked, and the run says so
         // before anything is searched)
-        if !self.model.can_bare("report") {
-            let (zh, en) = sturnus_deck::models::NOT_BARE;
-            return Err(why(zh, en).into());
-        }
+        self.writer_ready()?;
         // ---------- 0. what the ratings taught, written anew when enough came since ----------
         let fresh;
         let l = if self.learn_due(l) {
@@ -1054,9 +1066,10 @@ impl News {
         let bump = |took: &mut Value, k: &str, by: i64| {
             took[k] = json!(took[k].as_i64().unwrap_or(0) + by);
         };
-        let claude = l.source == CLAUDE;
+        // (an agent's own search: Claude Code's or Codex's)
+        let own = letter::agent_search(&l.source);
         // (the service and its key before anything is asked: a source that cannot be used fails at once)
-        let service = if claude {
+        let service = if own {
             None
         } else {
             Some(self.service_ready(&l.source)?)
@@ -1072,24 +1085,17 @@ impl News {
             .iter()
             .map(|t| (t.id.clone(), t.search_words()))
             .collect();
-        if !claude {
+        if !own {
             let need: Vec<&Topic> = topics.iter().filter(|t| t.needs_words()).collect();
             self.step("words", &[("words", json!([0, need.len()]))]);
             if !need.is_empty() {
                 bump(took, "calls", 1);
-                let asked = self.model.ask(
-                    &words_prompt(&need),
-                    "report",
-                    &Ask {
-                        timeout: Some(self.model_wait),
-                        bare: true,
-                        ..Ask::default()
-                    },
-                );
+                let how = self.bare_ask(self.model_wait);
+                let asked = self.model.ask(&words_prompt(&need), "report", &how);
                 let got = match asked {
                     Ok(a) => words_read(&a, need.len()),
                     Err(e) => {
-                        let e = search::hidden(&e.to_string(), None);
+                        let e = search::hidden(&e.to_string(), how.key.as_deref());
                         return Err(why(
                             format!("写搜索词时模型没有回答：{e}"),
                             format!("The model gave no search words: {e}"),
@@ -1128,6 +1134,7 @@ impl News {
                         since: since.to_string(),
                         lang: l.lang.clone(),
                         key: key.clone(),
+                        model: self.service_model(s),
                     };
                     match search::search(s, &b, &self.send, self.search_wait) {
                         Ok(got) => fs.extend(got),
@@ -1141,7 +1148,21 @@ impl News {
                 self.step("search", &[("topics", json!([ti + 1, topics.len()]))]);
             }
         } else {
-            let model = self.search_model();
+            // (Claude Code's own search, or Codex's: the same prompt and the same reading; each on the model the
+            // plugin's settings name for it)
+            let mut m = Map::new();
+            let who = if l.source == CODEX {
+                m.insert("source".into(), json!(CODEX));
+                let model = self.codex_model();
+                if !model.is_empty() {
+                    m.insert("model".into(), json!(model));
+                }
+                "Codex"
+            } else {
+                m.insert("source".into(), json!(letter::CLAUDE));
+                m.insert("model".into(), json!(self.search_model()));
+                "Claude Code"
+            };
             let groups: Vec<&[(&Topic, usize)]> = shares.chunks(CLAUDE_TOPICS).collect();
             self.step("search", &[("topics", json!([0, topics.len()]))]);
             let mut done = 0;
@@ -1155,14 +1176,11 @@ impl News {
                     .collect();
                 bump(took, "searches", 1);
                 bump(took, "calls", 1);
-                let mut m = Map::new();
-                m.insert("source".into(), json!("claude"));
-                m.insert("model".into(), json!(model));
                 let asked = self.model.ask(
-                    &claude_prompt(l, &asks, since, until),
+                    &agent_prompt(l, &asks, since, until),
                     "report",
                     &Ask {
-                        m: Some(m),
+                        m: Some(m.clone()),
                         search: true,
                         timeout: Some(CLAUDE_WAIT),
                         bare: true,
@@ -1171,7 +1189,7 @@ impl News {
                 );
                 match asked {
                     Ok(a) => {
-                        let got = claude_read(&a, asks.len(), CANDIDATES_MOST);
+                        let got = agent_read(&a, asks.len(), CANDIDATES_MOST);
                         for (k, (t, _)) in asks.iter().enumerate() {
                             found.push((
                                 t.id.clone(),
@@ -1183,8 +1201,8 @@ impl News {
                         bump(took, "searches_failed", 1);
                         let e = search::hidden(&e.to_string(), None);
                         first_fault.get_or_insert(why(
-                            format!("Claude Code 的搜索没有回答：{e}"),
-                            format!("Claude Code's search gave no answer: {e}"),
+                            format!("{who} 的搜索没有回答：{e}"),
+                            format!("{who}'s search gave no answer: {e}"),
                         ));
                     }
                 }
@@ -1273,15 +1291,8 @@ impl News {
             );
             let p = prompt(l, (since, until), &shares, &taught, &cands, &k, &k2);
             bump(took, "calls", 1);
-            match self.model.ask(
-                &p,
-                "report",
-                &Ask {
-                    timeout: Some(self.model_wait),
-                    bare: true,
-                    ..Ask::default()
-                },
-            ) {
+            let how = self.bare_ask(self.model_wait);
+            match self.model.ask(&p, "report", &how) {
                 Ok(a) => match written(&a, &cands, l.size) {
                     Some(w) => {
                         read = Some(w);
@@ -1291,7 +1302,7 @@ impl News {
                         last_fault = "its answer could not be read as the JSON asked for".into()
                     }
                 },
-                Err(e) => last_fault = search::hidden(&e.to_string(), None),
+                Err(e) => last_fault = search::hidden(&e.to_string(), how.key.as_deref()),
             }
         }
         let Some((title, lead, chosen)) = read else {
