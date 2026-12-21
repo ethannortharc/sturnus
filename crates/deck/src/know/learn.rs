@@ -617,7 +617,7 @@ impl Know {
             )));
         }
         let now = self.now();
-        let here = self.matter_of_folder(cwd).unwrap_or_default();
+        let here = self.matter_here(name, cwd).unwrap_or_default();
         let same = same_of(&text);
         let _held = lock(&self.learning);
         let got = self.book.tx(|c| -> anyhow::Result<Result<(Note, Option<Note>), Value>> {

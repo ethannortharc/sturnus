@@ -206,6 +206,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
         "Session's worktree merged",
     ),
     ("kept/pin", "置顶会话", "Session pinned"),
+    ("kept/place", "改会话的项目", "Session's project set"),
     ("kept/seen", "会话看过了", "Session read"),
     ("kept/seen_all", "全部标为看过", "All marked read"),
     ("kept/space", "改会话的工作区", "Session's workspace set"),

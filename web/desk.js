@@ -29,7 +29,7 @@ const DSTAGE = { idea: ['没开始', 'Not begun'], wait: ['等着', 'Waiting'], 
 const DSTAGES = ['idea', 'wait', 'doing', 'done', 'out'];
 const DHOW = { steps: ['这一轮动了它的文件', 'this turn touched its files'], carry: ['接着同一条会话的上一句', 'it follows the word before it in the session'], home: ['会话开在它的文件夹里', 'the session was opened in its folder'],
   lead: ['这条会话接下来做的就是它', 'it is what the session went on to work in'], talk: ['没动过任何仓库，这条会话自己算一件事', 'no repository was touched: the session itself is the matter'],
-  named: ['你提到了它的名字', 'you named it'], said: ['你自己放的', 'you put it there'], judged: ['模型判断的', 'a model judged it'] };
+  named: ['你提到了它的名字', 'you named it'], said: ['你自己放的', 'you put it there'], placed: ['你把整条会话归到了这里', 'you put the whole session here'], start: ['这条会话是为它开的', 'the session was opened for it'], judged: ['模型判断的', 'a model judged it'] };
 const DWST = { held: ['还没发出', 'Not sent yet', 'you'], on: ['做着时你又说了下一句', 'Next word came mid-work', 'idle'], asking: ['在查记录', 'Reading the record', 'go'], asked: ['答了', 'Answered', 'idle'], failed: ['没答上来', 'No answer', 'you'], go: ['在做', 'Under way', 'go'], done: ['做完了', 'Done', 'done'], cut: ['中断了，没有答完', 'Broken off', 'you'], with: ['和下一句一起', 'With the next', 'idle'], none: ['没有回音', 'No answer', 'idle'], idea: ['收着了', 'Kept', 'idea'], used: ['用上了', 'Used', 'done'], dropped: ['放下了', 'Dropped', 'idle'], next: ['下一步等你定', 'Next step is yours', 'you'], handed: ['交出去了', 'Handed on', 'done'] };
 const DI = {
   gear: KI.gear, find: KI.find, x: KI.x,

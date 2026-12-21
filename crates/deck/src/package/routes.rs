@@ -110,7 +110,19 @@ impl api::Packs for Pack {
         } else {
             "package"
         };
-        let Some(m) = self.matter_of_folder(&folder)? else {
+        // (from a folder that is in no repository at all, with no folder named: the project the asking session's work
+        // is on. In a repository that has no matter yet it is refused as before: its package is no other project's)
+        let found = match self.matter_of_folder(&folder)? {
+            Some(m) => Some(m),
+            None if t("for").is_empty() && !self.record().roots.inside(&folder) => {
+                match self.record().of_named(&t("from"))? {
+                    Some(mid) => self.matter(&mid)?,
+                    None => None,
+                }
+            }
+            None => None,
+        };
+        let Some(m) = found else {
             return Ok(format!(
                 "your {what} was not kept: {} is in no repository that has a matter on the person's desk yet (one comes to be once they have spoken to a session in it)",
                 py_slice(&folder, 0, 200)

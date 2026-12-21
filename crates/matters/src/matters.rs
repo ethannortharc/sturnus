@@ -49,6 +49,63 @@ impl std::fmt::Display for TooLong {
 
 impl std::error::Error for TooLong {}
 
+/// A whole session placed: where the person put it (`said`), or what it was opened for (`start`). A table beside
+/// the record's own (which are the Python's too), made when first there is something to keep.
+// (a session placed whole: by the person's word (`said`), and what it was opened for (`start`). One row for each
+// way, so that the person's word taken back leaves what the session was opened for)
+const PLACED_TABLE: &str = "CREATE TABLE IF NOT EXISTS placed (kept TEXT NOT NULL, how TEXT NOT NULL, matter TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (kept, how))";
+
+fn placed_there(c: &Connection) -> Result<bool> {
+    Ok(one(
+        c,
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'placed'",
+        [],
+    )?
+    .is_some())
+}
+
+/// Where one session was placed whole, and how: the person's word before what it was opened for, and only a matter
+/// that is there.
+pub(crate) fn placed_of(c: &Connection, kept: &str) -> Result<Option<(String, String)>> {
+    if !placed_there(c)? {
+        return Ok(None);
+    }
+    Ok(one(
+        c,
+        "SELECT p.matter, p.how FROM placed p JOIN matters m ON m.id = p.matter WHERE p.kept = ? ORDER BY p.how = 'said' DESC LIMIT 1",
+        [kept],
+    )?
+    .map(|r| {
+        (
+            text(crate::py::at(&r, "matter")),
+            text(crate::py::at(&r, "how")),
+        )
+    }))
+}
+
+/// Every session placed whole: kept id -> (matter, how), the person's word before what it was opened for.
+pub(crate) fn placed_all(c: &Connection) -> Result<HashMap<String, (String, String)>> {
+    if !placed_there(c)? {
+        return Ok(HashMap::new());
+    }
+    Ok(dicts(
+        c,
+        "SELECT p.kept, p.matter, p.how FROM placed p JOIN matters m ON m.id = p.matter ORDER BY p.how = 'said'",
+        [],
+    )?
+    .into_iter()
+    .map(|r| {
+        (
+            text(crate::py::at(&r, "kept")),
+            (
+                text(crate::py::at(&r, "matter")),
+                text(crate::py::at(&r, "how")),
+            ),
+        )
+    })
+    .collect())
+}
+
 /// Where a word went, as it was traced: a repository, the session itself, or a matter the person named.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum Tgt {
@@ -223,12 +280,20 @@ impl Matters {
         let (kid, folder) = (text(at(k, "id")), text(at(k, "folder")));
         let temp = Self::temp(&folder);
         // (read whole and let go of: the deck writes to this file meanwhile, and would wait)
-        let (placed, lines) = self.book.read(|c| {
+        let (placed, lines, whole) = self.book.read(|c| {
             Ok((
                 dicts(c, "SELECT seg, n, matter, why, at FROM went WHERE kept = ? AND how = 'said' ORDER BY seg, n", [&kid])?,
                 dicts(c, "SELECT seg, n, who, text, at FROM said WHERE kept = ? AND who IN ('user', 'tool') ORDER BY seg, n", [&kid])?,
+                placed_of(c, &kid)?,
             ))
         })?;
+        // (the whole session placed: by the person, which every word of it follows but one they placed by itself; or
+        // opened for a matter, which stands where the repository of its folder would)
+        let (put, opened) = match whole {
+            Some((m, how)) if how == "said" => (Some(m), None),
+            Some((m, _)) => (None, Some(m)),
+            None => (None, None),
+        };
         let hook = lock(&self.trace_hook).clone();
         if let Some(h) = hook {
             h();
@@ -309,6 +374,18 @@ impl Matters {
                 });
                 continue;
             }
+            if let Some(m) = &put {
+                last = Some(Tgt::M(m.clone()));
+                rows.push(Traced {
+                    seg,
+                    n,
+                    at: t.at.clone(),
+                    tgt: last.clone(),
+                    how: "placed",
+                    why: String::new(),
+                });
+                continue;
+            }
             if temp {
                 // (a session in a temporary folder is a trial: its words lead nowhere)
                 rows.push(Traced {
@@ -333,6 +410,8 @@ impl Matters {
                 )
             } else if let Some(l) = &last {
                 (l.clone(), "carry", String::new())
+            } else if let Some(m) = &opened {
+                (Tgt::M(m.clone()), "start", String::new())
             } else if let Some(h) = &home {
                 (Tgt::R(h.clone()), "home", String::new())
             } else if let Some(f) = &first {
@@ -412,7 +491,7 @@ impl Matters {
             }
         };
         self.place_roots()?;
-        let (marks, seen, kept) = self.book.read(|c| {
+        let (marks, seen, kept, put) = self.book.read(|c| {
             let marks: Vec<(String, String)> = dicts(
                 c,
                 "SELECT kept, MAX(seg * 1000000 + n) m, COUNT(*) c FROM said GROUP BY kept",
@@ -445,7 +524,16 @@ impl Matters {
                     .into_iter()
                     .map(|r| (text(crate::py::at(&r, "id")), Value::Object(r)))
                     .collect();
-            Ok((marks, seen, kept))
+            // (the sessions placed whole, to let go of the placing of one that is no longer in the record)
+            let put: Vec<String> = if placed_there(c)? {
+                dicts(c, "SELECT kept FROM placed", [])?
+                    .iter()
+                    .map(|r| text(crate::py::at(r, "kept")))
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            Ok((marks, seen, kept, put))
         })?;
         let rested = |k: &str| match lock(&self.walked).get(k) {
             Some((when, took)) => sturnus_base::now() - when >= 30f64.min(took * walk_rest()),
@@ -480,12 +568,17 @@ impl Matters {
             n += 1;
         }
         let gone: Vec<&String> = seen.keys().filter(|k| !kept.contains_key(*k)).collect();
-        if !gone.is_empty() {
+        // (one nothing was ever said in has no mark, and may have been placed all the same)
+        let unput: Vec<&String> = put.iter().filter(|k| !kept.contains_key(*k)).collect();
+        if !gone.is_empty() || !unput.is_empty() {
             self.book.tx(|c| {
                 for kid in &gone {
                     // (a session dropped from the record: nothing of it is left to point at)
                     c.execute("DELETE FROM went WHERE kept = ?", [kid])?;
                     c.execute("DELETE FROM went_seen WHERE kept = ?", [kid])?;
+                }
+                for kid in &unput {
+                    c.execute("DELETE FROM placed WHERE kept = ?", [kid])?;
                 }
                 Ok(())
             })?;
@@ -623,6 +716,118 @@ impl Matters {
             self.place_roots()?;
             let traced = self._trace(&k)?;
             // (its mark is left unset: the next look goes through it once more, with whatever was said since)
+            self.book.tx(|c| self._walk(c, &k, &traced))?;
+        }
+        lock(&self.walked).remove(kept);
+        Ok(true)
+    }
+
+    /// One session's words gone through here and now, where something was said in it since it was last gone through:
+    /// what `index` does for all of them, for the one, and waited for. For an answer that is acted on at once ("this
+    /// project" asked by a session, whose note is filed and whose package is put by it; a session opened to go on
+    /// from another, placed where that one is): the next going-through of all would come too late for it. True when
+    /// it was gone through.
+    pub fn index_one(&self, kept: &str, now: Option<f64>) -> Result<bool> {
+        let now = or_now(now);
+        let _busy = lock(&self.busy);
+        let (k, mark, seen) = self.book.read(|c| {
+            Ok((
+                one(
+                    c,
+                    "SELECT id, folder, title, made FROM kept WHERE id = ?",
+                    [kept],
+                )?,
+                one(
+                    c,
+                    "SELECT MAX(seg * 1000000 + n) m, COUNT(*) c FROM said WHERE kept = ?",
+                    [kept],
+                )?,
+                one(c, "SELECT mark FROM went_seen WHERE kept = ?", [kept])?,
+            ))
+        })?;
+        let (Some(k), Some(mark)) = (k, mark) else {
+            return Ok(false);
+        };
+        let (k, mark) = (Value::Object(k), Value::Object(mark));
+        if !truthy(at(&mark, "c")) {
+            return Ok(false); // (nothing was said in it)
+        }
+        let mark = format!(
+            "{}:{}",
+            crate::py::py_str(at(&mark, "m")),
+            crate::py::py_str(at(&mark, "c"))
+        );
+        if seen.is_some_and(|r| crate::py::at(&r, "mark").as_str() == Some(mark.as_str())) {
+            return Ok(false);
+        }
+        self.place_roots()?;
+        let t = sturnus_base::now();
+        let traced = self._trace(&k)?;
+        self.book.tx(|c| {
+            self._walk(c, &k, &traced)?;
+            c.execute(
+                "INSERT OR REPLACE INTO went_seen (kept, mark, at) VALUES (?, ?, ?)",
+                params![kept, mark, now],
+            )?;
+            Ok(())
+        })?;
+        lock(&self.walked).insert(
+            kept.to_string(),
+            (sturnus_base::now(), sturnus_base::now() - t),
+        );
+        Ok(true)
+    }
+
+    /// The person says where a whole session belongs (HOW `said`; mid '': taken back, and counting says again), or a
+    /// session is opened for a matter (HOW `start`: it stands where the repository of the session's folder would, and
+    /// never in place of the person's word on the session, which it outlasts). Its words are gone through again here
+    /// and now, as when one word is moved.
+    pub fn place(&self, kept: &str, mid: &str, how: &str, now: Option<f64>) -> Result<bool> {
+        if !matches!(how, "said" | "start") {
+            return Ok(false);
+        }
+        let now = or_now(now);
+        {
+            let _busy = lock(&self.busy);
+            let k = self.book.tx(|c| {
+                let Some(k) = one(
+                    c,
+                    "SELECT id, folder, title, made FROM kept WHERE id = ?",
+                    [kept],
+                )?
+                else {
+                    return Ok(None);
+                };
+                // (a project: a repository's matter or one made by hand, never a session's own)
+                if !mid.is_empty()
+                    && one(
+                        c,
+                        "SELECT 1 FROM matters WHERE id = ? AND kind IN ('repo', 'hand')",
+                        [mid],
+                    )?
+                    .is_none()
+                {
+                    return Ok(None);
+                }
+                c.execute_batch(PLACED_TABLE)?;
+                if mid.is_empty() {
+                    c.execute(
+                        "DELETE FROM placed WHERE kept = ? AND how = ?",
+                        params![kept, how],
+                    )?;
+                } else {
+                    c.execute(
+                        "INSERT OR REPLACE INTO placed (kept, how, matter, at) VALUES (?, ?, ?, ?)",
+                        params![kept, how, mid, now],
+                    )?;
+                }
+                c.execute("DELETE FROM went_seen WHERE kept = ?", [kept])?;
+                Ok(Some(Value::Object(k)))
+            })?;
+            let Some(k) = k else { return Ok(false) };
+            self.place_roots()?;
+            let traced = self._trace(&k)?;
+            // (its mark is left unset, as after a word moved: the next look goes through it once more)
             self.book.tx(|c| self._walk(c, &k, &traced))?;
         }
         lock(&self.walked).remove(kept);
@@ -1071,17 +1276,24 @@ impl Matters {
         })
     }
 
-    /// The matter a session's words go to now: where the last of them went. '' when none of them went to a matter.
+    /// The matter a session's words go to now, a project or the session's own: where the person put the whole
+    /// session; else, with nothing said in it yet, what it was opened for; else where the last of its words went.
+    /// '' when none of these. (What `of_sessions` says of a session of a project, but for one nothing was said in
+    /// and nothing placed: that one is here on no matter, there on the repository it was opened in.)
     pub fn of_kept(&self, kid: &str) -> Result<String> {
-        let (r, rows) = self.book.read(|c| {
+        let (r, spoke, placed, rows) = self.book.read(|c| {
             Ok((
                 one(c, "SELECT matter FROM went WHERE kept = ? AND matter != '' ORDER BY at DESC, seg DESC, n DESC LIMIT 1", [kid])?,
+                one(c, "SELECT 1 FROM went WHERE kept = ? LIMIT 1", [kid])?.is_some(),
+                placed_of(c, kid)?,
                 self.rows_c(c)?,
             ))
         })?;
-        let mid = r.map_or(String::new(), |r| {
-            self.real(&rows, &text(crate::py::at(&r, "matter")))
-        });
+        let mid = match (placed, r) {
+            (Some((m, how)), _) if how == "said" || !spoke => self.real(&rows, &m),
+            (_, Some(r)) => self.real(&rows, &text(crate::py::at(&r, "matter"))),
+            _ => String::new(),
+        };
         Ok(if rows.contains_key(&mid) {
             mid
         } else {

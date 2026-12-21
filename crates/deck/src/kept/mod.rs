@@ -6,6 +6,7 @@
 //! record, starts and stops their terminals. What it needs of the world comes in through `With`: the terminals (and
 //! with them the processes and how a program is run), and how a process is told to end.
 
+mod after;
 mod by;
 mod git;
 mod launch;
@@ -26,6 +27,7 @@ use crate::config::Config;
 use crate::sessions::{at, has, text_at};
 use crate::util::transcript_of;
 
+pub use after::{after_all, after_put};
 pub use by::{StartedBy, by_all, by_of, by_put, by_stopped};
 pub use git::{
     Merged, changes, git_status, main_branch, repo_of, worktree_add, worktree_add_carried,
@@ -71,6 +73,8 @@ pub struct Keep {
     kill: Arc<dyn Fn(i64) + Send + Sync>,
     /// The phone's side, taken late: which prompt a session is at, for the keys a phone sends.
     pub phone: Arc<Late<dyn api::Phone>>,
+    /// The matters, taken late: which matter each session's work is on, for the list; and where a session is placed.
+    pub matters: Arc<Late<dyn api::Matters>>,
     /// `self.kept`: the sessions as the page lists them, by id.
     kept: RwLock<Arc<Obj>>,
     /// `self.items`
@@ -120,6 +124,7 @@ impl Keep {
             tasks: with.tasks,
             kill: with.kill,
             phone: Late::new(),
+            matters: Late::new(),
             kept: RwLock::new(Arc::new(Obj::new())),
             items: Mutex::new(HashMap::new()),
             copies: Mutex::new(HashMap::new()),

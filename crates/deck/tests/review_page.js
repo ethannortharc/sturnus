@@ -27,7 +27,7 @@ function page() {
     kChatHtml: k => 'history ' + k.id, picsCount: () => 0, sayHow: () => 'type', mark: () => '',
     KSENT: { sending: ['', 'sending'], type: ['', 'typed'] }, FULL: { codex: 'Codex' }, KI: {},
     md: s => s, toast() {}, load() {}, render() {}, kGoLabel() {}, kInfoW() {},
-    micBtn: () => '', I: { arrow: '' },
+    micBtn: () => '', I: { arrow: '' }, replyBox: s => 'reply box of ' + s.id, drawSay() {},
   });
   vm.runInContext([
     line(app, 'function draw('), 'KV.pages = new Map()', fn(kept, 'function kPage('),
@@ -71,6 +71,215 @@ test('the handover of a stopped session stays with it', async () => {
   v.kBuildKept();
   v.kDrawFoot({ id: 'B', kind: 'claude' }, null, 'chat');
   assert.equal(v.nodes['#kpFoot'].innerHTML.includes('handover of A'), false);
+});
+
+// (the clicks of a session's page that start another agent beside it or in it, put the session on a project, and
+// fold a project's sessions in the list: the page's own handlers, the deck a stand-in that writes down what it is asked)
+function clicks(v) {
+  const calls = [], toasts = [], timers = [], rows = [];
+  v.FULL = { claude: 'Claude Code', codex: 'Codex' };
+  v.S.launch = { claude: 'claude', codex: 'codex' };
+  v.S.kept = rows;
+  v.location = { hash: '' };
+  v.setTimeout = f => { timers.push(f); return 0; };
+  v.nodes['#toasts'] = { appendChild: el => toasts.push(el) };
+  v.document.createElement = () => {
+    const el = { style: {}, remove() { el.gone = true; } };
+    el.querySelector = () => ({ addEventListener: (_what, fn) => { el.undo = fn; } });
+    return el;
+  };
+  v.api = async (what, body) => {
+    calls.push([what, JSON.parse(JSON.stringify(body))]);
+    return what === 'new' ? { ok: true, kept: 'N' } : what === 'handover' ? { ok: true, note: 'note of ' + body.id, file: 'f' } : { ok: true };
+  };
+  vm.runInContext([
+    line(kept, 'const kOf ='), line(kept, 'const kHref ='), line(kept, 'const kDo ='),
+    fn(kept, 'function kProjects('), fn(kept, 'function kUndo('), fn(kept, 'async function kPlace('),
+    'async function click(hit) {',
+    'const q = sel => hit[sel] || null;',
+    'let el; const cur = () => kOf((el && el.dataset.kid) || route.kept);',
+    between(kept, "if (KV.place && !q('.kplace-menu, [data-kplace]'))", "if (KV.acct && !q('.acct-card, [data-kacct]'))"),
+    between(kept, "if (q('[data-khand]'))", "if ((el = q('[data-krecover]')))"),
+    '}',
+  ].join('\n'), v);
+  return { calls, toasts, timers, kept: rows };
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test('another agent beside a session that is alive: a new session goes on from it, never this one resumed', async () => {
+  const v = page(), { calls, kept } = clicks(v);
+  kept.push({ id: 'A', kind: 'claude', live: 'sa' });
+  v.S.sessions = [{ id: 'sa', state: 'idle' }];
+  v.kBuildKept();
+  await v.click({ '[data-khand]': {} });
+  assert.equal(v.kPage('A').hand.beside, true);
+  v.kDrawFoot(kept[0], v.S.sessions[0], 'chat');
+  const foot = v.nodes['#kpFoot'].innerHTML;
+  assert.match(foot, /data-khandkind="claude"/);  // (the same kind too: a conversation begun again with its state)
+  assert.doesNotMatch(foot, /data-khandway/);  // (one that runs is left as it is: only beside it)
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'claude' } } });
+  assert.deepEqual(calls, [['handover', { id: 'A', kind: 'claude', beside: true }]]);
+  assert.equal(v.kPage('A').hand.note, 'note of A');
+  v.nodes['#kNote'] = { dataset: { owner: 'A' }, value: '  go on with the list  ' };
+  await v.click({ '[data-khandgo]': {} });
+  assert.deepEqual(calls.slice(1), [['new', { kind: 'claude', after: 'A', prompt: 'go on with the list' }]]);
+  assert.equal(v.location.hash, '#/k/N');
+  assert.equal(v.kPage('A').hand, null);
+});
+
+test('a stopped session: another agent takes it on in it, or, chosen, in a new session beside it', async () => {
+  const v = page(), { calls, kept } = clicks(v);
+  kept.push({ id: 'B', kind: 'claude' });
+  v.route.kept = 'B';
+  v.kBuildKept();
+  await v.click({ '[data-khand]': {} });
+  assert.equal(v.kPage('B').hand.beside, false);
+  v.kDrawFoot(kept[0], null, 'chat');
+  assert.match(v.nodes['#kpFoot'].innerHTML, /data-khandway="same" aria-pressed="true"/);
+  assert.doesNotMatch(v.nodes['#kpFoot'].innerHTML, /data-khandkind="claude"/);
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'codex' } } });
+  v.nodes['#kNote'] = { dataset: { owner: 'B' }, value: 'the note' };
+  await v.click({ '[data-khandgo]': {} });
+  assert.deepEqual(calls, [['handover', { id: 'B', kind: 'codex', beside: false }], ['resume', { id: 'B', kind: 'codex', text: 'the note' }]]);
+  assert.equal(v.location.hash, '');
+  // (the other way: the agent and its note are cleared, the note is written again for a session beside it)
+  calls.length = 0;
+  await v.click({ '[data-khand]': {} });
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'codex' } } });
+  assert.equal(v.kPage('B').hand.kind, 'codex');
+  await v.click({ '[data-khandway]': { dataset: { khandway: 'beside' } } });
+  assert.deepEqual([v.kPage('B').hand.kind, v.kPage('B').hand.note, v.kPage('B').hand.beside], ['', '', true]);
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'codex' } } });
+  v.nodes['#kNote'] = { dataset: { owner: 'B' }, value: 'the note, beside' };
+  await v.click({ '[data-khandgo]': {} });
+  assert.deepEqual(calls, [['handover', { id: 'B', kind: 'codex', beside: false }], ['handover', { id: 'B', kind: 'codex', beside: true }],
+    ['new', { kind: 'codex', after: 'B', prompt: 'the note, beside' }]]);
+  assert.equal(v.location.hash, '#/k/N');
+});
+
+test('a stopped session that comes alive under the panel: the agent and the note are asked anew, not while its own asking is under way', async () => {
+  const v = page(), { calls, kept } = clicks(v);
+  kept.push({ id: 'C', kind: 'claude' });
+  v.route.kept = 'C';
+  v.kBuildKept();
+  await v.click({ '[data-khand]': {} });
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'codex' } } });
+  const hand = () => [v.kPage('C').hand.kind, v.kPage('C').hand.note, v.kPage('C').hand.beside];
+  assert.deepEqual(hand(), ['codex', 'note of C', false]);
+  // (taken on by this very panel: the session comes alive while that is under way, and the panel is left as it is)
+  const live = { id: 'sc', state: 'idle' };
+  v.kPage('C').hand.busy = true;
+  v.kDrawFoot(kept[0], live, 'chat');
+  assert.deepEqual(hand(), ['codex', 'note of C', false]);
+  // (opened from elsewhere meanwhile: it can only go on beside it now. What the person has in the panel stays, and
+  // the panel says so; the agent picked again, the note is written for a session beside)
+  v.kPage('C').hand.busy = false;
+  v.kPage('C').hand.note = 'note of C, changed by the person';
+  v.kDrawFoot(kept[0], live, 'chat');
+  assert.deepEqual(hand(), ['codex', 'note of C, changed by the person', true]);
+  const foot = v.nodes['#kpFoot'].innerHTML;
+  assert.match(foot, /class="khand-late"/);
+  assert.match(foot, /note of C, changed by the person/);
+  assert.doesNotMatch(foot, /data-khandway/);
+  v.S.sessions = [live]; kept[0].live = 'sc';
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'codex' } } });
+  assert.deepEqual(calls.at(-1), ['handover', { id: 'C', kind: 'codex', beside: true }]);
+  v.kDrawFoot(kept[0], live, 'chat');
+  assert.doesNotMatch(v.nodes['#kpFoot'].innerHTML, /class="khand-late"/);
+  // (one in which nothing was picked yet: the panel goes, as it always did when its session came alive)
+  kept.push({ id: 'D', kind: 'claude' });
+  v.route.kept = 'D';
+  await v.click({ '[data-khand]': {} });
+  v.kDrawFoot(kept[1], { id: 'sd', state: 'idle' }, 'chat');
+  assert.equal(v.kPage('D').hand, null);
+  assert.match(v.nodes['#kpFoot'].innerHTML, /reply box of sd/);  // (the words go to the session again)
+  // (started through the deck, from another tab or the phone: it is first seen starting. The same: what the person
+  // has in the panel stays, and the panel is shown in place of the starting session's line)
+  kept.push({ id: 'E', kind: 'claude' });
+  v.route.kept = 'E';
+  await v.click({ '[data-khand]': {} });
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'codex' } } });
+  v.kPage('E').hand.note = 'note of E, changed by the person';
+  const coming = { id: 'se', state: 'idle', starting: true };
+  v.kDrawFoot(kept[2], coming, 'chat');
+  assert.deepEqual([v.kPage('E').hand.kind, v.kPage('E').hand.note, v.kPage('E').hand.beside, v.kPage('E').hand.late], ['codex', 'note of E, changed by the person', true, true]);
+  assert.match(v.nodes['#kpFoot'].innerHTML, /class="khand-late"/);
+  v.kDrawFoot(kept[2], { id: 'se', state: 'idle' }, 'chat');
+  assert.match(v.nodes['#kpFoot'].innerHTML, /note of E, changed by the person/);
+  // (started by this very panel: seen starting while that is under way, the panel goes with it)
+  kept.push({ id: 'F', kind: 'claude' });
+  v.route.kept = 'F';
+  await v.click({ '[data-khand]': {} });
+  await v.click({ '[data-khandkind]': { dataset: { khandkind: 'codex' } } });
+  v.kPage('F').hand.busy = true;
+  v.kDrawFoot(kept[3], { id: 'sf', state: 'idle', starting: true }, 'chat');
+  assert.equal(v.kPage('F').hand, null);
+});
+
+test('a session put on a project by the person, and taken back with the undo', async () => {
+  const v = page(), { calls, toasts, kept } = clicks(v);
+  kept.push({ id: 'A', kind: 'claude', space: 'w', matter: { id: 'm-app', title: 'app', kind: 'repo' } },
+    { id: 'B', kind: 'claude', space: 'w', matter: { id: 'm-lib', title: 'lib', kind: 'repo', put: true } });
+  v.kBuildKept();
+  const menu = {}, to = id => ({ '[data-kplaceto]': { dataset: { kplaceto: id } }, '.kplace-menu, [data-kplace]': menu });
+  // (the one it is on by what its work says: made the person's word, the whole session kept there; the undo takes that back)
+  await v.click(to('m-app'));
+  assert.deepEqual(calls, [['kept', { id: 'A', do: 'place', to: 'm-app' }]]);
+  toasts.at(-1).undo();
+  await settle();
+  assert.deepEqual(calls.at(-1), ['kept', { id: 'A', do: 'place', to: '' }]);
+  calls.length = 0;
+  // (another: placed; the undo gives it back to what its work says, as no one had put it where it was)
+  await v.click(to('m-lib'));
+  assert.deepEqual(calls, [['kept', { id: 'A', do: 'place', to: 'm-lib' }]]);
+  assert.match(toasts.at(-1).innerHTML, /Now under lib/);
+  toasts.at(-1).undo();
+  await settle();
+  assert.deepEqual(calls.at(-1), ['kept', { id: 'A', do: 'place', to: '' }]);
+  // (an undo undone: back to where the undo took it from, as the rows stand by then)
+  calls.length = 0;
+  await v.click(to('m-lib'));
+  // (the deck's next state has new rows, as a reading of it always does: the row the first click held is not it)
+  kept[0] = { ...kept[0], matter: { id: 'm-lib', title: 'lib', kind: 'repo', put: true } };
+  toasts.at(-1).undo();
+  await settle();
+  kept[0] = { ...kept[0], matter: { id: 'm-app', title: 'app', kind: 'repo' } };
+  toasts.at(-1).undo();
+  await settle();
+  assert.deepEqual(calls, [['kept', { id: 'A', do: 'place', to: 'm-lib' }], ['kept', { id: 'A', do: 'place', to: '' }], ['kept', { id: 'A', do: 'place', to: 'm-lib' }]]);
+  kept[0] = { ...kept[0], matter: { id: 'm-app', title: 'app', kind: 'repo' } };
+  // (one the person had put: where it is already, nothing is asked of the deck; elsewhere, and the undo puts it back there)
+  calls.length = 0;
+  v.route.kept = 'B';
+  await v.click(to('m-lib'));
+  assert.deepEqual(calls, []);
+  const back = () => { kept[1] = { ...kept[1], matter: { id: 'm-app', title: 'app', kind: 'repo', put: true } }; };  // (the deck's next state: no session listed is on lib any more)
+  await v.click(to('m-app'));
+  back();
+  toasts.at(-1).undo();
+  await settle();
+  assert.match(toasts.at(-1).innerHTML, /Now under lib/);  // (named, though no row listed says its name)
+  assert.deepEqual(calls, [['kept', { id: 'B', do: 'place', to: 'm-app' }], ['kept', { id: 'B', do: 'place', to: 'm-lib' }]]);
+  // (back to what its work says)
+  calls.length = 0;
+  await v.click(to(''));
+  assert.deepEqual(calls, [['kept', { id: 'B', do: 'place', to: '' }]]);
+});
+
+test('a project’s line folds its sessions and the browser keeps it; its + opens the panel instead', async () => {
+  const v = page(), { timers } = clicks(v), written = [];
+  v.KV.mshut = new Set();
+  v.store = { set: (key, x) => written.push([key, JSON.parse(JSON.stringify(x))]) };
+  v.kBuildKept();
+  const line = { dataset: { kmshut: 'w|m-app' } };
+  await v.click({ '[data-kmshut]': line });
+  assert.deepEqual([[...v.KV.mshut], written], [['w|m-app'], [['deck.kMShut', ['w|m-app']]]]);
+  await v.click({ '[data-kmshut]': line });
+  assert.deepEqual([[...v.KV.mshut], written.at(-1)], [[], ['deck.kMShut', []]]);
+  await v.click({ '[data-kbeside]': { dataset: { kbeside: 'A' } }, '[data-kmshut]': line, '.ks-ph a': {} });
+  assert.deepEqual([[...v.KV.mshut], written.length], [[], 2]);
+  assert.deepEqual([v.kPage('A').hand.kind, v.kPage('A').hand.beside], ['', true]);
+  assert.equal(timers.length, 1);
 });
 
 test('the queue form sends the entire tmux group name', async () => {

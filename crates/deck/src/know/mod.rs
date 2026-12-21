@@ -323,6 +323,24 @@ impl Know {
         rows.contains_key(&mid).then_some(mid)
     }
 
+    /// Whether FOLDER is inside a repository at all: one that has a matter, one that has none yet, and one Sturnus
+    /// never counts as a project of the person's (in a hidden folder of the home, in a temporary folder, outside the
+    /// home and the workspaces' folders). The home folder itself is not taken for one, as nowhere else.
+    pub fn in_repository(&self, folder: &str) -> bool {
+        self.record().roots.inside(folder)
+    }
+
+    /// The matter "this project" means to the session FROM asking from the folder CWD: the matter of the repository
+    /// the folder is in (none where that repository has no matter yet: what is asked or written there is never
+    /// another project's); and from a folder that is in no repository (one that holds many repositories, each
+    /// session at work in one of them), the matter that session's work is on, as the desk has it.
+    pub fn matter_here(&self, from: &str, cwd: &str) -> Option<String> {
+        if self.in_repository(cwd) {
+            return self.matter_of_folder(cwd);
+        }
+        self.record().of_named(from).ok().flatten()
+    }
+
     /// Every matter's name as the desk shows it (the person's, else its folder's, else its session's), by id.
     pub fn titles(&self) -> (Rows, HashMap<String, String>) {
         let rec = self.record();
@@ -430,7 +448,7 @@ impl Know {
             })
             .unwrap_or_default();
         let found = match q.kind.as_str() {
-            "know-find" => self.find_answer(&args, &q.cwd),
+            "know-find" => self.find_answer_from(&args, &q.from, &q.cwd),
             "know-learn" => self.learn_answer(&args, &q.from, &q.cwd),
             _ => self.open_answer(&args, &q.from),
         };

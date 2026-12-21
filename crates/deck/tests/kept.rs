@@ -4799,3 +4799,1039 @@ fn removing_a_worktree_clears_its_path_even_when_git_keeps_the_branch() {
     assert_eq!(m.book.get(kid).unwrap().unwrap()["wt"], "");
     review_run_fixture_git(&app, &["rev-parse", "--verify", branch]);
 }
+
+// ---------- the sessions of a project together, and another agent that goes on (brief 59) ----------
+
+/// The matters' part as far as the sessions that last ask it: the record of matters, over the test's own record.
+struct Desk(Arc<sturnus_matters::Matters>);
+
+impl api::Matters for Desk {
+    fn matters_live(&self) -> Obj {
+        unimplemented!()
+    }
+    fn matters_tasks(&self) -> Arc<Vec<Value>> {
+        unimplemented!()
+    }
+    fn show_page(
+        &self,
+        _r: &Obj,
+        _ss: Option<&Obj>,
+        _now: Option<f64>,
+    ) -> anyhow::Result<Option<Obj>> {
+        unimplemented!()
+    }
+    fn record(&self) -> Arc<sturnus_matters::Matters> {
+        self.0.clone()
+    }
+    fn remembered_view(&self) -> anyhow::Result<Value> {
+        unimplemented!()
+    }
+    fn teams_tick(&self) -> anyhow::Result<()> {
+        unimplemented!()
+    }
+    fn matters_tasks_anew(&self) {
+        unimplemented!()
+    }
+}
+
+/// The test's own folders counted as no temporary ones while this lives (a session in one is a trial, on no matter),
+/// and what counted as temporary before put back after.
+struct NoTemp(Vec<String>);
+
+impl NoTemp {
+    fn new() -> NoTemp {
+        let was = sturnus_matters::temp_dirs();
+        sturnus_matters::set_temp(&[]);
+        NoTemp(was)
+    }
+}
+
+impl Drop for NoTemp {
+    fn drop(&mut self) {
+        let was: Vec<&str> = self.0.iter().map(String::as_str).collect();
+        sturnus_matters::set_temp(&was);
+    }
+}
+
+/// A folder `home/garden` with the repositories `app` and `lib` in it, a workspace over it, and the matters' part
+/// given to the sessions' part: (the folder, app, lib, the workspace's id, the record of matters).
+fn garden(
+    w: &World,
+    m: &Made,
+) -> (
+    String,
+    String,
+    String,
+    String,
+    Arc<sturnus_matters::Matters>,
+) {
+    let ws = w.folder("home/garden");
+    let (app, lib) = (format!("{ws}/app"), format!("{ws}/lib"));
+    repo(&app);
+    repo(&lib);
+    let space = m
+        .book
+        .space_add("garden", &[ws.as_str()], None, "", None)
+        .unwrap();
+    let roots = Arc::new(sturnus_matters::Roots::new(Some(&w.p("home")), &[]));
+    let record =
+        Arc::new(sturnus_matters::Matters::new(m.book.clone(), Some(roots), None, None).unwrap());
+    m.keep
+        .matters
+        .set(Some(Arc::new(Desk(record.clone())) as Arc<dyn api::Matters>));
+    (ws, app, lib, space, record)
+}
+
+/// What the person said in a session and what the agent did for it, in the record.
+fn told(m: &Made, kid: &str, at: f64, words: &str, step: &str) {
+    let mut rows = vec![json!({"who": "user", "text": words, "at": at})];
+    if !step.is_empty() {
+        rows.push(json!({"who": "tool", "text": step, "at": at + 1.0}));
+    }
+    m.book
+        .say(kid, 1, &format!("/none/{kid}.jsonl"), 0, &rows, 0, false)
+        .unwrap();
+}
+
+#[test]
+fn the_list_says_which_project_a_session_is_on_and_the_person_may_put_it_elsewhere() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    // (with no matters' part there, the list is as it always was, and nothing can be placed)
+    let lone = stopped(&w, &m, &w.folder("home/notes"), "conv-0", "Notes", "");
+    m.keep.kept_refresh().unwrap();
+    assert!(!m.keep.kept_row(&lone).unwrap().contains_key("matter"));
+    assert_eq!(
+        act(
+            &m,
+            "kept",
+            json!({"id": lone, "do": "place", "to": "m-any"})
+        ),
+        (false, "没有这个项目".into())
+    );
+    let (ws, app, lib, _space, record) = garden(&w, &m);
+    let mid = |r: &str| sturnus_matters::Matters::mid("repo", r);
+    // (one opened in a repository; two opened in the folder that holds the repositories, as the person does, each at
+    // work in one of them; one in a folder that is no project)
+    let a = stopped(&w, &m, &app, "conv-a", "Fix the list", "fixer");
+    told(&m, &a, 100.0, "what is this project", "");
+    let b = stopped(&w, &m, &ws, "conv-b", "Tidy the library", "");
+    told(
+        &m,
+        &b,
+        200.0,
+        "tidy the library",
+        &format!("Edit({lib}/util.py)"),
+    );
+    let c = stopped(&w, &m, &ws, "conv-c", "The list, again", "");
+    told(
+        &m,
+        &c,
+        300.0,
+        "look at the list",
+        &format!("Read({app}/list.py)"),
+    );
+    record.index(false, None, true, true).unwrap();
+    m.keep.kept_refresh().unwrap();
+    let matter = |kid: &str| m.keep.kept_row(kid).unwrap().get("matter").cloned();
+    assert_eq!(
+        matter(&a),
+        Some(json!({"id": mid(&app), "title": "app", "kind": "repo"}))
+    );
+    assert_eq!(matter(&b).unwrap()["id"], json!(mid(&lib)));
+    assert_eq!(matter(&c).unwrap()["id"], json!(mid(&app)));
+    assert_eq!(matter(&lone), None);
+    // (the person's word on the whole session: there at once, and said to be theirs)
+    assert_eq!(
+        act(&m, "kept", json!({"id": b, "do": "place", "to": mid(&app)})),
+        (true, String::new())
+    );
+    assert_eq!(
+        matter(&b),
+        Some(json!({"id": mid(&app), "title": "app", "kind": "repo", "put": true}))
+    );
+    // (taken back: where its work is, again)
+    assert_eq!(
+        act(&m, "kept", json!({"id": b, "do": "place", "to": ""})),
+        (true, String::new())
+    );
+    assert_eq!(
+        matter(&b),
+        Some(json!({"id": mid(&lib), "title": "lib", "kind": "repo"}))
+    );
+    assert_eq!(
+        act(&m, "kept", json!({"id": b, "do": "place", "to": "m-none"})),
+        (false, "没有这个项目".into())
+    );
+    assert_eq!(
+        act(
+            &m,
+            "kept",
+            json!({"id": "s-none", "do": "place", "to": mid(&app)})
+        ),
+        (false, "找不到这条会话".into())
+    );
+}
+
+#[test]
+fn another_agent_goes_on_beside_a_session_with_a_note_of_where_it_stands() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (ws, app, lib, space, record) = garden(&w, &m);
+    let mid = |r: &str| sturnus_matters::Matters::mid("repo", r);
+    // (Codex's session, opened in the folder of the repositories and at work in one of them)
+    let a = stopped(&w, &m, &ws, "conv-a", "Fix the list", "fixer");
+    told(
+        &m,
+        &a,
+        100.0,
+        "fix the list",
+        &format!("Edit({app}/list.py)"),
+    );
+    record.index(false, None, true, true).unwrap();
+    m.keep.kept_refresh().unwrap();
+    assert_eq!(m.book.get(&a).unwrap().unwrap()["space"], json!(space));
+    let note_of = |b: Value| {
+        let (ok, r) = answer(m.keep.act("handover", &obj(b)));
+        assert!(ok, "{r}");
+        r["note"].as_str().unwrap().to_string()
+    };
+    // (the note for the agent that takes the session itself on is as it was)
+    let same = note_of(json!({"id": a, "kind": "codex"}));
+    assert!(
+        same.starts_with("你来接手一条进行中的会话，之前由 Claude Code 在做。"),
+        "{same}"
+    );
+    assert!(
+        !same.contains("项目：") && !same.contains("amail find"),
+        "{same}"
+    );
+    // (the one for a session beside it says what it is, that the other has stopped, the project, and how to ask)
+    let note = note_of(json!({"id": a, "kind": "codex", "beside": true}));
+    assert!(
+        note.starts_with(
+            "你来接着做另一条会话在做的事。那条会话由 Claude Code 在做，它已经停了；你是在同一个目录里新开的一条会话。下面是交接说明；要细节时读完整记录："
+        ),
+        "{note}"
+    );
+    let lines: Vec<&str> = note.lines().collect();
+    assert_eq!(lines[1], "那条会话在做的事：Fix the list");
+    assert!(lines.contains(&"项目：app"), "{note}");
+    assert!(
+        lines.contains(
+            &"这个项目以前记下的事（做过什么、定过什么、踩过的坑）可以查：amail find --here 关键词"
+        ),
+        "{note}"
+    );
+    assert!(lines.last().unwrap().starts_with("接下来："), "{note}");
+
+    // (a session to go on from that is not there: nothing is opened)
+    assert_eq!(
+        answer(m.keep.act(
+            "new",
+            &obj(json!({"kind": "codex", "after": "s-none", "group": "tmux:work"}))
+        )),
+        (false, json!("找不到要接着做的那条会话"))
+    );
+    assert!(m.ran.lock().unwrap().is_empty());
+
+    // (started with the note: a session of its own in the other's folder and workspace, called as the other is for
+    // now, on the other's project from the start, tied to it, its first words written down as Sturnus's)
+    let (ok, r) = answer(m.keep.act(
+        "new",
+        &obj(json!({"kind": "codex", "after": a, "prompt": note, "group": "tmux:work"})),
+    ));
+    assert!(ok, "{r}");
+    let new = r["kept"].as_str().unwrap().to_string();
+    assert_ne!(new, a);
+    let asked = opened(&m.ran);
+    let at_c = asked.iter().position(|x| x == "-c").unwrap();
+    assert_eq!(asked[at_c + 1], ws);
+    assert!(asked.contains(&format!("STURNUS_SESSION={new}")));
+    assert_eq!(asked.last().unwrap(), &note);
+    let k = m.book.get(&new).unwrap().unwrap();
+    assert_eq!(
+        (&k["folder"], &k["space"], &k["title"], &k["kind"]),
+        (
+            &json!(ws),
+            &json!(space),
+            &json!("Fix the list"),
+            &json!("codex")
+        )
+    );
+    m.keep.kept_refresh().unwrap();
+    let row = m.keep.kept_row(&new).unwrap();
+    assert_eq!(row["after"], json!({"kept": a, "title": "Fix the list"}));
+    assert_eq!(
+        row["matter"],
+        json!({"id": mid(&app), "title": "app", "kind": "repo"})
+    );
+    assert!(!m.keep.kept_row(&a).unwrap().contains_key("after"));
+    let said: Vec<(String, String)> = m
+        .book
+        .read(|c| {
+            Ok(
+                sturnus_store::dicts(c, "SELECT kind, target FROM deck_said", [])?
+                    .iter()
+                    .map(|r| {
+                        (
+                            r["kind"].as_str().unwrap().to_string(),
+                            r["target"].as_str().unwrap().to_string(),
+                        )
+                    })
+                    .collect(),
+            )
+        })
+        .unwrap();
+    assert_eq!(said, [("handover".to_string(), new.clone())]);
+    // (its own words lead on from there: what it does in another repository goes to that one)
+    told(&m, &new, 500.0, "read the note and go on", "");
+    told(
+        &m,
+        &new,
+        600.0,
+        "the library needs it too",
+        &format!("Edit({lib}/util.py)"),
+    );
+    record.index(false, None, true, true).unwrap();
+    m.keep.kept_refresh().unwrap();
+    assert_eq!(
+        m.keep.kept_row(&new).unwrap()["matter"]["id"],
+        json!(mid(&lib))
+    );
+
+    // (a session opened for a project, with none to go on from: on that project from the start, tied to nothing)
+    let (ok, r) = answer(m.keep.act(
+        "new",
+        &obj(json!({"kind": "claude", "cwd": ws, "matter": mid(&lib), "group": "tmux:work", "name": "n2"})),
+    ));
+    assert!(ok, "{r}");
+    m.keep.kept_refresh().unwrap();
+    let for_lib = m.keep.kept_row(r["kept"].as_str().unwrap()).unwrap();
+    assert_eq!(for_lib["matter"]["id"], json!(mid(&lib)));
+    assert!(!for_lib.contains_key("after"));
+}
+
+#[test]
+fn the_note_for_a_session_beside_one_that_is_open_says_how_to_ask_it() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = made(&w, vec![proc(500, 1, 70.0)], nothing);
+    let (_row, kid) = at_rest(&w, &m, 500, json!({}));
+    assert!(m.keep.kept_live(&kid).is_some());
+    let name = m.book.get(&kid).unwrap().unwrap()["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(!name.is_empty());
+    let (note, _file) = m.keep.handover_how(&kid, "then ship it", true).unwrap();
+    assert!(
+        note.starts_with(&format!(
+            "你来接着做另一条会话在做的事。那条会话由 Claude Code 在做，它还开着，在 amail 上叫 {name}，有要问它的可以发消息；你是在同一个目录里新开的一条会话。"
+        )),
+        "{note}"
+    );
+    // (no project known of it: nothing said of one, nor of its record)
+    assert!(
+        !note.contains("项目：") && !note.contains("amail find"),
+        "{note}"
+    );
+    assert_eq!(note.lines().last().unwrap(), "接下来：then ship it");
+}
+
+// ---------- the page, on the deck's own rows (brief 59) ----------
+
+/// A matter's title and a session's title as no one would give them, set through what the deck allows: neither may
+/// reach the page as markup.
+const MT: &str = "<img src=x onerror=alert(1)>\"'&";
+const ST: &str = "<img src=s onerror=alert(2)>\"'&";
+/// The two as the page's `esc` writes them.
+const MT_TEXT: &str = "&lt;img src=x onerror=alert(1)&gt;&quot;&#39;&amp;";
+const ST_TEXT: &str = "&lt;img src=s onerror=alert(2)&gt;&quot;&#39;&amp;";
+
+/// A stopped Claude Code session begun in FOLDER and last at work at AT, when WORDS were said in it (and STEP done, if
+/// any): its id. (`stopped`, with its moment given: the list orders the stopped ones by it.)
+fn stopped_at(
+    w: &World,
+    m: &Made,
+    folder: &str,
+    conv: &str,
+    at: f64,
+    words: &str,
+    step: &str,
+) -> String {
+    let file = w.p(&format!("home/.claude/projects/-p/{conv}.jsonl"));
+    std::fs::create_dir_all(Path::new(&file).parent().unwrap()).unwrap();
+    let first = json!({"type": "user", "cwd": folder, "sessionId": conv, "timestamp": "2026-11-28T10:00:00.000Z", "message": {"role": "user", "content": "hello"}});
+    std::fs::write(&file, first.to_string() + "\n").unwrap();
+    let before: Vec<String> = m
+        .book
+        .all()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_str().unwrap().to_string())
+        .collect();
+    m.book
+        .learn(&[json!({"kind": "claude", "conv": conv, "path": file, "folder": folder, "began": at - 100.0, "at": at, "title": words, "name": ""})], None)
+        .unwrap();
+    let kid = m
+        .book
+        .all()
+        .unwrap()
+        .iter()
+        .map(|k| k["id"].as_str().unwrap().to_string())
+        .find(|k| !before.contains(k))
+        .expect("a session was learned");
+    told(m, &kid, at, words, step);
+    kid
+}
+
+/// What a sidebar's HTML shows, in order: `line NAME COUNT` for a project's line, `in ID` for a session's row under
+/// one, `row ID` for any other row of a session.
+fn side_shown(html: &str) -> Vec<String> {
+    let cut = |s: &str, from: &str, to: &str| -> String {
+        let i = s
+            .find(from)
+            .map(|i| i + from.len())
+            .unwrap_or_else(|| panic!("no {from} in {s}"));
+        s[i..i + s[i..].find(to).unwrap()].to_string()
+    };
+    let (mut out, mut at) = (vec![], 0);
+    loop {
+        let line = html[at..].find("<div class=\"ks-ph\" data-kmshut=");
+        let row = html[at..].find("<a class=\"ks-row");
+        let Some(next) = [line, row].into_iter().flatten().min() else {
+            break;
+        };
+        let rest = &html[at + next..];
+        if Some(next) == line {
+            out.push(format!(
+                "line {} {}",
+                cut(rest, "<span class=\"nm\">", "</span>"),
+                cut(rest, "<span class=\"c\">", "</span>")
+            ));
+        } else {
+            let class = cut(rest, "<a class=\"", "\"");
+            let how = if class.split(' ').any(|c| c == "in") {
+                "in"
+            } else {
+                "row"
+            };
+            out.push(format!("{how} {}", cut(rest, "href=\"#/k/", "\"")));
+        }
+        at += next + 1;
+    }
+    out
+}
+
+/// A session started beside another is placed where that one works now: what was said in it since the record was last
+/// gone through counts (the deck goes through the record by itself only every so often).
+#[test]
+fn a_session_beside_another_is_placed_where_that_one_works_now_though_the_record_was_not_gone_through()
+ {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (ws, app, lib, _space, record) = garden(&w, &m);
+    let mid = |r: &str| sturnus_matters::Matters::mid("repo", r);
+    let a = stopped_at(
+        &w,
+        &m,
+        &ws,
+        "c-a",
+        1_700_000_000.0,
+        "look at the list",
+        &format!("Read({app}/list.py)"),
+    );
+    // (nothing has gone through the record since that was said)
+    assert!(!record.of_sessions().unwrap().contains_key(&a));
+    let (ok, r) = answer(m.keep.act(
+        "new",
+        &obj(json!({"kind": "codex", "after": a, "prompt": "go on from there", "group": "tmux:work"})),
+    ));
+    assert!(ok, "{r}");
+    let d = r["kept"].as_str().unwrap().to_string();
+    let of = record.of_sessions().unwrap();
+    assert_eq!(
+        (&of[&a]["id"], &of[&d]["id"]),
+        (&json!(mid(&app)), &json!(mid(&app)))
+    );
+    // (it works on the library now, and nothing goes through the record: the note for a session beside it names the
+    // library, where it works by the time the note is asked for)
+    m.book
+        .say(
+            &a,
+            1,
+            &format!("/none/{a}.jsonl"),
+            2,
+            &[
+                json!({"who": "user", "text": "now the library", "at": 1_700_000_100.0}),
+                json!({"who": "tool", "text": format!("Edit({lib}/util.py)"), "at": 1_700_000_101.0}),
+            ],
+            0,
+            false,
+        )
+        .unwrap();
+    assert_eq!(record.of_sessions().unwrap()[&a]["id"], json!(mid(&app)));
+    let (ok, r) = answer(m.keep.act(
+        "handover",
+        &obj(json!({"id": a, "kind": "codex", "beside": true})),
+    ));
+    assert!(ok, "{r}");
+    let note = r["note"].as_str().unwrap();
+    assert!(
+        note.lines()
+            .any(|l| l == "项目：lib" || l == "Project: lib"),
+        "{note}"
+    );
+}
+
+/// The page (`web/kept.js`, run in node as the browser runs it) given the rows the deck makes: the sessions of a
+/// workspace by project in the sidebar and on its page, the project beside a session's title and its menu, the panel
+/// for another agent, the placing and its undo; no matter title or session title drawn as markup.
+#[test]
+fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows() {
+    // (node where it is found now: the test's world has only the system's folders on its PATH)
+    let node = match std::process::Command::new("node")
+        .args(["-e", "process.stdout.write(process.execPath)"])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8(o.stdout).unwrap(),
+        _ => {
+            eprintln!("no node here: the page is not drawn");
+            return;
+        }
+    };
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (ws, app, lib, space, record) = garden(&w, &m);
+    let (web, tools, notes) = (
+        format!("{ws}/web"),
+        format!("{ws}/tools"),
+        w.folder("home/garden/notes"),
+    );
+    repo(&web);
+    repo(&tools);
+    let mid = |r: &str| sturnus_matters::Matters::mid("repo", r);
+    let t0 = 1_700_000_000.0;
+    // (in the folder of the repositories, as the person works, or in one of them; the latest first:)
+    let s1 = stopped_at(&w, &m, &app, "c-s1", t0 + 9000.0, "fix the list", ""); // app, by its folder
+    let s2 = stopped_at(
+        &w,
+        &m,
+        &ws,
+        "c-s2",
+        t0 + 8000.0,
+        "tidy the library",
+        &format!("Edit({lib}/util.py)"),
+    ); // lib, alone on it
+    let s3 = stopped_at(&w, &m, &notes, "c-s3", t0 + 7000.0, "a note to self", ""); // on no project
+    let s4 = stopped_at(
+        &w,
+        &m,
+        &ws,
+        "c-s4",
+        t0 + 6000.0,
+        "look at the list",
+        &format!("Read({app}/list.py)"),
+    ); // app
+    let p = stopped_at(
+        &w,
+        &m,
+        &ws,
+        "c-p",
+        t0 + 5000.0,
+        "the front page",
+        &format!("Edit({web}/index.html)"),
+    ); // web, then put on app
+    let s6 = stopped_at(&w, &m, &web, "c-s6", t0 + 4000.0, "hello", ""); // web, alone on it; its folder is called so
+    let t1 = stopped_at(
+        &w,
+        &m,
+        &ws,
+        "c-t1",
+        t0 + 2000.0,
+        "the build",
+        &format!("Edit({tools}/build.sh)"),
+    ); // tools
+    let t2 = stopped_at(&w, &m, &tools, "c-t2", t0 + 1000.0, "the build again", ""); // tools
+    let x = stopped_at(&w, &m, &app, "c-x", t0 + 500.0, "an old try", ""); // app, archived
+    record.index(false, None, true, true).unwrap();
+    // (the person's word on a whole session; a title of their own; another agent beside a session; one put away)
+    assert_eq!(
+        act(&m, "kept", json!({"id": p, "do": "place", "to": mid(&app)})),
+        (true, String::new())
+    );
+    assert_eq!(
+        act(&m, "kept", json!({"id": s1, "do": "title", "title": ST})),
+        (true, String::new())
+    );
+    let (ok, r) = answer(m.keep.act(
+        "new",
+        &obj(json!({"kind": "codex", "after": s1, "prompt": "go on from there", "group": "tmux:work"})),
+    ));
+    assert!(ok, "{r}");
+    let d = r["kept"].as_str().unwrap().to_string();
+    assert_eq!(
+        act(&m, "kept", json!({"id": x, "do": "archive"})),
+        (true, String::new())
+    );
+    // (the project renamed as the desk renames one)
+    assert!(record.set(&mid(&app), Some(MT), None, None, None).unwrap());
+    // (one that runs, in the repository's folder, stopped at a question for the person)
+    let file = w.p("home/w0.jsonl");
+    std::fs::write(
+        &file,
+        said_line("user", "hello", "2026-11-28T10:00:00.000Z") + "\n",
+    )
+    .unwrap();
+    let now = sturnus_base::now();
+    let mut row = session(
+        json!({"session": "c-w0", "pid": 500, "pid_at": 70, "transcript": file, "home": app, "cwd": app, "state": "waiting", "at": now - 60.0, "since": now - 90.0}),
+    );
+    let w0 = m.book.bind(&rows_of(&row), None, 0.0, None).unwrap()["claude:abc"].clone();
+    row.insert("kept".into(), w0.clone().into());
+    let snap = |live: &mut Vec<Obj>| {
+        let (kept, spaces) = m.keep.kept_view(live).unwrap();
+        json!({"kept": rows(&kept), "spaces": rows(&spaces), "sessions": rows(live)})
+    };
+    let mut live = vec![row];
+    let first = snap(&mut live);
+    // (the rows as the deck has them: each on the project the design says, the person's placing said, the tie kept)
+    let of = |id: &str| {
+        first["kept"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|k| k["id"] == json!(id))
+            .unwrap_or_else(|| panic!("{id} not listed"))
+            .clone()
+    };
+    for (k, on) in [
+        (&w0, &app),
+        (&d, &app),
+        (&s1, &app),
+        (&s4, &app),
+        (&p, &app),
+        (&s2, &lib),
+        (&s6, &web),
+        (&t1, &tools),
+        (&t2, &tools),
+    ] {
+        assert_eq!(of(k)["matter"]["id"], json!(mid(on)), "{k}");
+        assert_eq!(of(k)["space"], json!(space), "{k}");
+    }
+    assert_eq!(of(&s1)["matter"]["title"], json!(MT));
+    assert_eq!(of(&p)["matter"]["put"], json!(true));
+    assert!(of(&s4)["matter"].get("put").is_none());
+    assert!(of(&s3).get("matter").is_none());
+    assert_eq!(of(&d)["after"], json!({"kept": s1, "title": ST}));
+    assert_eq!(of(&d)["title"], json!(ST));
+    assert_eq!(of(&w0)["live"], json!("claude:abc"));
+    assert_eq!(first["kept"].as_array().unwrap().len(), 10);
+    let archived = Value::Object(m.keep.kept_row(&x).unwrap());
+    assert!(
+        archived["archived"].as_f64().is_some_and(|t| t > 0.0),
+        "{archived}"
+    );
+    for k in [&t1, &t2] {
+        assert_eq!(
+            act(&m, "kept", json!({"id": k, "do": "pin"})),
+            (true, String::new())
+        );
+    }
+    let pinned = snap(&mut live);
+
+    let web_dir = format!("{}/../../web", env!("CARGO_MANIFEST_DIR"));
+    let ids = json!({"w0": w0, "d": d, "s1": s1, "s2": s2, "s3": s3, "s4": s4, "p": p, "s6": s6, "t1": t1, "t2": t2, "x": x});
+    let mids = json!({"app": mid(&app), "lib": mid(&lib), "web": mid(&web), "tools": mid(&tools)});
+    let input = json!({"web": web_dir, "space": space, "first": first, "pinned": pinned, "archived": archived, "ids": ids, "mids": mids});
+    let mut node = std::process::Command::new(&node)
+        .arg(format!(
+            "{}/tests/together_page.js",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write;
+        node.stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+    }
+    let r = node.wait_with_output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let out: Vec<(String, String)> = serde_json::from_slice(&r.stdout).unwrap();
+    let drawn = |what: &str| {
+        out.iter()
+            .find(|(w, _)| w == what)
+            .map(|(_, h)| h.clone())
+            .unwrap_or_else(|| panic!("{what} not drawn"))
+    };
+
+    // (nothing reaches the page as markup, nor as a value the page did not mean to write)
+    for (what, html) in &out {
+        for raw in [
+            MT,
+            ST,
+            "<img src=",
+            "alert(1)>",
+            "alert(2)>",
+            "[object",
+            "undefined",
+            "NaN",
+        ] {
+            assert!(
+                !html.contains(raw),
+                "{what}: {raw} comes out as it is: {html}"
+            );
+        }
+    }
+    for lang in ["zh", "en"] {
+        let d_ = |what: &str| drawn(&format!("{lang} · {what}"));
+        // (the sidebar: the project's line where two or more are on it, its sessions under it in the list's order,
+        // brought to the place of the first; one alone on its project, and one on none, plain rows where they stand)
+        let line = format!("line {MT_TEXT} 5");
+        let open = side_shown(&d_("side space open"));
+        assert_eq!(
+            open,
+            [
+                line.clone(),
+                format!("in {w0}"),
+                format!("in {d}"),
+                format!("in {s1}"),
+                format!("in {s4}"),
+                format!("in {p}"),
+                format!("row {s2}"),
+                format!("row {s3}"),
+                format!("row {s6}"),
+                "line tools 2".to_string(),
+                format!("in {t1}"),
+                format!("in {t2}"),
+            ],
+            "{lang}"
+        );
+        // (as it opens: the first six of the list's own order (w0, d, s1, s2, s3, s4) and what runs, and only then
+        // those of one project brought together: s2 and s3 do not give way to the older p. The line still says all
+        // five. The rest behind the cut, a project none of whose rows is in sight without its line)
+        let side = d_("side space");
+        assert_eq!(
+            side_shown(&side),
+            [
+                line.clone(),
+                format!("in {w0}"),
+                format!("in {d}"),
+                format!("in {s1}"),
+                format!("in {s4}"),
+                format!("row {s2}"),
+                format!("row {s3}"),
+            ],
+            "{lang}: {side}"
+        );
+        assert!(
+            side.contains("data-kopen=")
+                && side.contains(if lang == "zh" {
+                    "还有 4 条"
+                } else {
+                    "4 more"
+                }),
+            "{side}"
+        );
+        // (the line: the project's name, how many, and a + that goes on from the latest of them; each row's hover
+        // text names its project, and what it goes on from)
+        assert!(
+            side.contains(&format!("data-kmshut=\"{space}|{}\"", mid(&app))),
+            "{side}"
+        );
+        assert!(side.contains(&format!("data-kbeside=\"{d}\"")), "{side}");
+        let hover = |html: &str, id: &str| -> String {
+            let i = html
+                .find(&format!("href=\"#/k/{id}\" title=\""))
+                .unwrap_or_else(|| panic!("no row {id}"));
+            let rest = &html[i + format!("href=\"#/k/{id}\" title=\"").len()..];
+            rest[..rest.find('"').unwrap()].to_string()
+        };
+        let pj = if lang == "zh" { "项目 " } else { "Project " };
+        let open_html = d_("side space open");
+        assert!(
+            hover(&open_html, &s4).contains(&format!("{pj}{MT_TEXT}")),
+            "{open_html}"
+        );
+        assert!(
+            hover(&open_html, &s2).contains(&format!("{pj}lib")),
+            "{open_html}"
+        );
+        assert!(!hover(&open_html, &s3).contains(pj), "{open_html}");
+        let goes_on = if lang == "zh" {
+            format!("接着「{ST_TEXT}」做")
+        } else {
+            format!("Goes on from “{ST_TEXT}”")
+        };
+        assert!(hover(&open_html, &d).contains(&goes_on), "{open_html}");
+        assert!(
+            open_html.contains(&format!("<span>{ST_TEXT}</span>")),
+            "{open_html}"
+        );
+        // (folded: under the line only the row being looked at; how many wait for the person, said on it)
+        // (a project folded takes one place of the six: folding it hides nothing else, and brings up what was cut)
+        let rest = [
+            format!("row {s2}"),
+            format!("row {s3}"),
+            format!("row {s6}"),
+            "line tools 2".to_string(),
+            format!("in {t1}"),
+            format!("in {t2}"),
+        ];
+        assert_eq!(
+            side_shown(&d_("side space app shut at s4")),
+            [vec![line.clone(), format!("in {s4}")], rest.to_vec()].concat(),
+            "{lang}"
+        );
+        let shut = d_("side space app shut");
+        assert_eq!(
+            side_shown(&shut),
+            [vec![line.clone()], rest.to_vec()].concat(),
+            "{lang}"
+        );
+        assert!(!shut.contains("data-kopen="), "{shut}");
+        // (a folded project behind the cut is one of what "N more" brings up: p, s6 and the line of tools)
+        let tools_shut = d_("side space tools shut");
+        assert_eq!(side_shown(&tools_shut), side_shown(&side), "{lang}");
+        assert!(
+            tools_shut.contains(if lang == "zh" {
+                "还有 3 条"
+            } else {
+                "3 more"
+            }),
+            "{tools_shut}"
+        );
+        // (the latest of the project's sessions pinned, so not under its line: the + still goes on from it)
+        let top = d_("side space top pinned");
+        assert_eq!(
+            side_shown(&top)[..2],
+            [format!("row {d}"), format!("line {MT_TEXT} 4")],
+            "{lang}"
+        );
+        assert!(top.contains(&format!("data-kbeside=\"{d}\"")), "{top}");
+        assert!(
+            shut.contains("<span class=\"c\">5</span><span class=\"n hot\""),
+            "{shut}"
+        );
+        assert!(!open_html.contains("class=\"n hot\""), "{open_html}");
+        let shut_open = d_("side space open app shut");
+        assert_eq!(
+            side_shown(&shut_open),
+            [
+                line.clone(),
+                format!("row {s2}"),
+                format!("row {s3}"),
+                format!("row {s6}"),
+                "line tools 2".into(),
+                format!("in {t1}"),
+                format!("in {t2}")
+            ],
+            "{lang}"
+        );
+        // (by status, agent, date, or as one list; and the pinned: by matter nowhere)
+        for v in [
+            "side view state",
+            "side view kind",
+            "side view day",
+            "side view flat",
+        ] {
+            let h = d_(v);
+            assert!(!h.contains("data-kmshut"), "{lang} {v}: {h}");
+            assert!(
+                side_shown(&h).iter().all(|x| x.starts_with("row ")),
+                "{lang} {v}"
+            );
+        }
+        let pinned_side = side_shown(&d_("side pinned"));
+        assert_eq!(
+            pinned_side[..2],
+            [format!("row {t1}"), format!("row {t2}")],
+            "{lang}: pinned first, plain"
+        );
+        assert_eq!(pinned_side[2], line, "{lang}");
+        assert!(
+            !pinned_side.iter().any(|x| x.starts_with("line tools")),
+            "{lang}"
+        );
+        for k in [&t1, &t2] {
+            assert_eq!(
+                pinned_side
+                    .iter()
+                    .filter(|x| x.ends_with(k.as_str()))
+                    .count(),
+                1,
+                "{lang}: {k}"
+            );
+        }
+
+        // (the workspace's page: a line over a project two are on, the project's name before the folder where the two
+        // differ)
+        let page = d_("space page");
+        let n = |k: usize| {
+            if lang == "zh" {
+                format!("{k} 条会话")
+            } else {
+                format!("{k} sessions")
+            }
+        };
+        assert!(
+            page.contains(&format!(
+                "<div class=\"wk-ph\"><b>{MT_TEXT}</b><span>{}</span></div>",
+                n(5)
+            )),
+            "{page}"
+        );
+        assert!(
+            page.contains(&format!(
+                "<div class=\"wk-ph\"><b>tools</b><span>{}</span></div>",
+                n(2)
+            )),
+            "{page}"
+        );
+        assert_eq!(page.matches("class=\"wk-ph\"").count(), 2, "{page}");
+        assert_eq!(
+            page.matches("<div class=\"wk-row in\">").count(),
+            7,
+            "{page}"
+        );
+        assert_eq!(page.matches("<div class=\"wk-row\">").count(), 3, "{page}");
+        assert!(
+            page.contains("<span class=\"w where\">lib · <span class=\"mono\">garden</span>"),
+            "{page}"
+        );
+        assert!(
+            page.contains("<span class=\"w where\"><span class=\"mono\">web"),
+            "{page}"
+        );
+        assert!(!page.contains("web · "), "{page}");
+        assert!(
+            page.contains("<span class=\"w where\"><span class=\"mono\">notes</span>"),
+            "{page}"
+        );
+        assert!(page.contains(&format!("<b>{ST_TEXT}</b>")), "{page}");
+        let order: Vec<usize> = [&w0, &d, &s1, &s4, &p, &s2, &s3, &s6, &t1, &t2]
+            .iter()
+            .map(|k| page.find(&format!("href=\"#/k/{k}\"")).unwrap())
+            .collect();
+        assert!(order.windows(2).all(|x| x[0] < x[1]), "{page}");
+
+        // (the project beside a session's title: its name, or that it is on none; none on an archived one)
+        let chip = |html: &str| -> Option<String> {
+            let i = html.find("data-kplace aria-haspopup=\"menu\"")?;
+            let rest = &html[i..];
+            let j = rest.find("<span class=\"nm\">").unwrap() + "<span class=\"nm\">".len();
+            Some(rest[j..j + rest[j..].find("</span>").unwrap()].to_string())
+        };
+        assert_eq!(chip(&d_("head s1")), Some(MT_TEXT.into()));
+        assert_eq!(chip(&d_("head s2")), Some("lib".into()));
+        assert_eq!(
+            chip(&d_("head s3")),
+            Some(
+                if lang == "zh" {
+                    "未归到项目"
+                } else {
+                    "No project"
+                }
+                .into()
+            )
+        );
+        assert!(d_("head s3").contains("kh-model kh-proj none"));
+        assert_eq!(chip(&d_("head x")), None);
+        assert!(!d_("head menu x").contains("kplace-menu"));
+        assert!(d_("head s1").contains(&format!(">{ST_TEXT}</h1>")));
+        // (its menu: the projects of the list, the one it is on marked; the way back only where the person put it)
+        let menu = d_("head menu s2");
+        for (m_, on) in [
+            (mid(&app), false),
+            (mid(&lib), true),
+            (mid(&web), false),
+            (mid(&tools), false),
+        ] {
+            assert!(
+                menu.contains(&format!("aria-checked=\"{on}\" data-kplaceto=\"{m_}\"")),
+                "{menu}"
+            );
+        }
+        assert!(
+            menu.contains(&format!(
+                "title=\"{MT_TEXT}\"><span class=\"nm\">{MT_TEXT}</span>"
+            )),
+            "{menu}"
+        );
+        assert!(!menu.contains("data-kplaceto=\"\""), "{menu}");
+        let menu = d_("head menu p");
+        assert!(
+            menu.contains(&format!(
+                "aria-checked=\"true\" data-kplaceto=\"{}\"",
+                mid(&app)
+            )),
+            "{menu}"
+        );
+        assert!(menu.contains("data-kplaceto=\"\""), "{menu}");
+        assert!(!d_("head s1").contains("kplace-menu"));
+
+        // (another session beside one: the way to it beside the words of one that is open; its panel, with any
+        // agent and no choice of where; a stopped one's panel, with the choice)
+        assert!(d_("beside w0").contains("data-khand"));
+        assert!(d_("beside s1").contains("data-khand"));
+        assert_eq!(d_("beside x"), "");
+        let foot = d_("foot w0");
+        assert!(
+            foot.contains("data-khandkind=\"claude\"") && foot.contains("data-khandkind=\"codex\""),
+            "{foot}"
+        );
+        assert!(!foot.contains("data-khandway"), "{foot}");
+        let foot = d_("foot s1");
+        assert!(
+            !foot.contains("data-khandkind=\"claude\"")
+                && foot.contains("data-khandkind=\"codex\""),
+            "{foot}"
+        );
+        assert!(
+            foot.contains("data-khandway=\"same\" aria-pressed=\"true\"")
+                && foot.contains("data-khandway=\"beside\" aria-pressed=\"false\""),
+            "{foot}"
+        );
+        // (the panel of the one that goes on from another: which, by its title)
+        let info = d_("info d");
+        assert!(
+            info.contains(&format!("<a href=\"#/k/{s1}\">{ST_TEXT}</a>")),
+            "{info}"
+        );
+
+        // (placed, said in a line with an undo; the undo puts it back where the person had it, else to what its work
+        // says)
+        let undo = d_("undo s2");
+        let now_under = if lang == "zh" {
+            format!("已归到 {MT_TEXT}")
+        } else {
+            format!("Now under {MT_TEXT}")
+        };
+        assert!(undo.contains(&now_under), "{undo}");
+        assert_eq!(
+            serde_json::from_str::<Value>(&d_("calls s2")).unwrap(),
+            json!([["kept", {"id": s2, "do": "place", "to": mid(&app)}], ["kept", {"id": s2, "do": "place", "to": ""}]])
+        );
+        assert!(d_("undo p").contains(if lang == "zh" {
+            "已归到 lib"
+        } else {
+            "Now under lib"
+        }));
+        assert_eq!(
+            serde_json::from_str::<Value>(&d_("calls p")).unwrap(),
+            json!([["kept", {"id": p, "do": "place", "to": mid(&lib)}], ["kept", {"id": p, "do": "place", "to": mid(&app)}]])
+        );
+    }
+}

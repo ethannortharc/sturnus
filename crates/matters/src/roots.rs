@@ -254,6 +254,26 @@ impl Roots {
         r
     }
 
+    /// Whether P is inside a repository at all: one `of` answers for, or one that is no project of the person's (in
+    /// a hidden folder of the home, in a temporary folder, outside the home and the places). Looked for upwards as
+    /// far as the home folder, which is not taken for one, as `of` does not take it, nor is anything above it; from
+    /// a folder outside the home, as far as there are folders.
+    pub fn inside(&self, p: &str) -> bool {
+        if self.of(p).is_some_and(|r| !r.is_empty()) {
+            return true;
+        }
+        let p = std::path::Path::new(p);
+        if !p.is_absolute() {
+            return false;
+        }
+        let real =
+            |x: &std::path::Path| std::fs::canonicalize(x).unwrap_or_else(|_| x.to_path_buf());
+        let (p, home) = (real(p), real(std::path::Path::new(&self.home)));
+        p.ancestors()
+            .take_while(|d| *d != home)
+            .any(|d| d.parent().is_some() && d.join(".git").exists())
+    }
+
     pub fn mine(&self, root: &str) -> bool {
         let places = self.places();
         self.mine_in(root, &places)

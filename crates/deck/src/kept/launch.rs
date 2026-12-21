@@ -612,9 +612,45 @@ impl Keep {
 
     /// `new_session`, with words MORE for the agent's command line (see `api::Kept::new_session_how`). They are kept
     /// with the session (`kept_how`): gone on with later, it is started with them again.
+    ///
+    /// `after` (a session's id; new after 0.52): the new session goes on from that one, beside it. Where the form
+    /// names none, its folder and its workspace are that session's, and it is called as that one is until it has a
+    /// name of its own. It is placed on the matter that session's work is on (`matter` names another), the tie is
+    /// kept (`kept_after`), and its first words, when they are the note the deck wrote for it (`handover`), are
+    /// written down as Sturnus's. `matter` alone: a session opened for that matter.
     pub fn new_session_how(&self, b: &Obj, more: &[String]) -> anyhow::Result<Done> {
         let mut b = b.clone();
         let kind = text_at(&b, "kind").to_string();
+        let after = stripped(&b, "after");
+        let from = if after.is_empty() || kind == "shell" {
+            None
+        } else {
+            match self.book.get(&after)?.filter(|k| !k.is_empty()) {
+                Some(k) => Some(k),
+                None => {
+                    return msg(
+                        false,
+                        tx(
+                            "找不到要接着做的那条会话",
+                            "The session to go on from was not found",
+                        ),
+                    );
+                }
+            }
+        };
+        if let Some(k) = &from {
+            if !has(&b, "cwd") {
+                // (where that one runs; when that folder is gone, as a worktree taken away is, where it worked)
+                let at_ = [text_at(k, "folder"), text_at(k, "work")]
+                    .into_iter()
+                    .find(|f| !f.is_empty() && py::isdir(f))
+                    .unwrap_or(text_at(k, "folder"));
+                b.insert("cwd".into(), at_.into());
+            }
+            if !has(&b, "space") && has(k, "space") {
+                b.insert("space".into(), at(k, "space").clone());
+            }
+        }
         let (group, name, mut prompt) = (
             stripped(&b, "group"),
             stripped(&b, "name"),
@@ -714,6 +750,12 @@ impl Keep {
                 )?;
                 b.insert("task".into(), new.map_or(Value::Null, Value::String));
             }
+        }
+        if title.is_empty()
+            && let Some(k) = &from
+        {
+            // (not the first line of the note it is started with: what the one before it is called, for now)
+            title = sturnus_store::line(text_at(k, "title"), 60);
         }
         if title.is_empty() {
             title = sturnus_store::line(prompt.split('\n').next().unwrap_or(""), 60);
@@ -892,6 +934,16 @@ impl Keep {
                 sent_at,
             );
         }
+        if let Some(kid) = &kid {
+            self.opened_for(
+                kid,
+                &after,
+                from.is_some(),
+                &stripped(&b, "matter"),
+                &prompt,
+                sent_at,
+            );
+        }
         b.insert("kept".into(), kid.map_or(Value::Null, Value::String));
         let group = if way.mux() == "tmux" {
             format!("tmux:{group}")
@@ -905,6 +957,54 @@ impl Keep {
         Ok(self.started(
             &b, &kind, &name, &tab, &group, &cwd, &marker, &made, loc, &how,
         ))
+    }
+
+    /// What is kept of a session just started KID that goes on from AFTER (FROM: there is such a session), or was
+    /// opened for a MATTER: the tie, the matter it stands on until its own words lead elsewhere, and its first words
+    /// PROMPT as Sturnus's when they are the note offered for AFTER. The session runs whether or not these could be
+    /// written: what could not is noted, and nothing is said to the person.
+    fn opened_for(
+        &self,
+        kid: &str,
+        after: &str,
+        from: bool,
+        matter: &str,
+        prompt: &str,
+        sent_at: f64,
+    ) {
+        let mut mid = matter.to_string();
+        if from {
+            if let Err(e) = super::after_put(&self.book, kid, after, sent_at) {
+                self.sessions
+                    .note(&format!("kept_after: {}", crate::util::repr_of(&e)), false);
+            }
+            if !prompt.is_empty()
+                && let Some(kind) =
+                    crate::deck_said::offered(&format!("kept:{after}"), prompt, sent_at)
+            {
+                crate::deck_said::record(&self.book, kind, kid, prompt, sent_at);
+            }
+        }
+        let Some(m) = self.matters.get() else { return };
+        let record = m.record();
+        if mid.is_empty() && from {
+            // (where that session's work is now: what it said since the record was last gone through counts)
+            if let Err(e) = record.index_one(after, None) {
+                self.sessions
+                    .note(&format!("placed: {}", crate::util::repr_of(&e)), false);
+            }
+            mid = record
+                .of_sessions()
+                .ok()
+                .and_then(|of| of.get(after).map(|x| py::text(py::get(x, "id"))))
+                .unwrap_or_default();
+        }
+        if !mid.is_empty()
+            && let Err(e) = record.place(kid, &mid, "start", Some(sent_at))
+        {
+            self.sessions
+                .note(&format!("placed: {}", crate::util::repr_of(&e)), false);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

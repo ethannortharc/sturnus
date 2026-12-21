@@ -2006,10 +2006,15 @@ function replyBox(s) {
   // (on a desk Enter sends and Shift+Enter makes a new line; a phone's keyboard keeps Enter for the line)
   return `<div class="reply"><textarea id="rText" placeholder="${phone() ? t('对 {n} 说……  ⌘/Ctrl+Enter 发送', { n: esc(s.name) }) : esc(tt(`对 ${s.name} 说……  Enter 发送，Shift+Enter 换行`, `Words for ${s.name}…  Enter sends, Shift+Enter for a new line`))}"></textarea><div class="row" id="sayRow">${sayRow(s)}</div></div>`;
 }
+// (on a kept session's own page: another session that goes on from this one, beside it. Its menu has the same)
+function sayBeside() {
+  const k = route.kept && typeof kOf === 'function' ? kOf(route.kept) : null;
+  return k && !k.archived ? `<button class="btn say-beside" data-khand title="${tt('另开一条会话，带着这条会话的交接说明接着做；这条会话照常开着', 'Another session goes on from this one, with a note of where it stands; this one stays open')}">${tt('另开会话接着做', 'Go on in a new session')}</button>` : '';
+}
 function sayRow(s) {
   const how = sayHow(s), busy = how === 'type' && s.state === 'working', label = t(SAY[how][0]);
   const hint = busy ? tt('它正在做事：这句话现在就打进它的终端，它做完手上这一步就读到，不用等这一轮结束。', 'It is at work: this goes into its terminal now, and it reads it once it is through with the step in hand, not at the end of its turn.') : t(SAY[how][1]);
-  return `${micBtn('rText')}<button class="btn" data-act="draft">${I.spark}${t('帮我起草')}</button><span class="sp"></span>
+  return `${micBtn('rText')}<button class="btn" data-act="draft">${I.spark}${t('帮我起草')}</button>${sayBeside()}<span class="sp"></span>
     ${how === 'menu' ? `<button class="btn dark" data-tab-go="term" ${webOk(s) ? '' : 'disabled'}>${I.enter}${label}</button>` : `<button class="btn primary" data-act="say" ${how === 'gone' ? 'disabled' : ''}>${how === 'type' ? I.enter : how === 'mail' ? I.mail : I.arrow}${label}</button>`}
     ${sayMail(s)}<div class="say-hint">${hint}</div>`;
 }

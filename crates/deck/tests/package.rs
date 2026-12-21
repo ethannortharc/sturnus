@@ -1893,6 +1893,53 @@ fn the_part_is_a_plugin_that_answers_its_routes_and_its_action_and_goes_with_the
             get(&format!("/api/pack?id={a}")).1["events"].as_array().unwrap().len(),
             n + 1
         );
+        // (from a folder that is in no repository, with none named: the project the asking session's work is on, as
+        // the desk has it (the person opens sessions in the folder that holds the repositories). A folder named that
+        // is in none is refused as before)
+        let above = book
+            .add("The version, from above", &s(&home), "claude", None, "wk-9", Some(NOW))
+            .unwrap();
+        book.say(
+            &above,
+            1,
+            "/none/wk-9.jsonl",
+            0,
+            &[
+                json!({"who": "user", "text": "bump the version", "at": NOW}),
+                json!({"who": "tool", "text": format!("Edit({}/VERSION)", s(&proj)), "at": NOW + 1.0}),
+            ],
+            0,
+            false,
+        )
+        .unwrap();
+        rec.index(false, None, true, true).unwrap();
+        assert_eq!(
+            hand(json!({"from": "wk-9", "cwd": s(&home), "doc": doc})),
+            "the package of proj is as it was: nothing in what you handed in is new"
+        );
+        assert!(
+            hand(json!({"from": "wk-9", "for": s(&home), "cwd": s(&home), "doc": doc}))
+                .starts_with("your package was not kept: "),
+        );
+        assert!(
+            hand(json!({"from": "wk-2", "cwd": s(&home), "doc": doc}))
+                .starts_with("your package was not kept: "),
+        );
+        // (a repository nobody has spoken in, so with no matter yet: its package is not the asker's other project's)
+        let fresh = format!("{}/fresh", s(&home));
+        std::fs::create_dir_all(format!("{fresh}/.git")).unwrap();
+        std::fs::write(format!("{fresh}/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        assert!(
+            hand(json!({"from": "wk-9", "cwd": fresh, "doc": doc}))
+                .starts_with("your package was not kept: "),
+        );
+        // (nor is that of a repository Sturnus counts as no project of the person's, in a hidden folder of the home)
+        let hidden = format!("{}/.tools/kit", s(&home));
+        std::fs::create_dir_all(format!("{hidden}/.git")).unwrap();
+        assert!(
+            hand(json!({"from": "wk-9", "cwd": hidden, "doc": doc}))
+                .starts_with("your package was not kept: "),
+        );
         assert_eq!(get("/api/packs").1["rows"].as_array().unwrap().len(), 2);
         // the overview and what the person says there, asked as the page asks: over the web, of the same part
         let (code, v) = get("/api/overview");

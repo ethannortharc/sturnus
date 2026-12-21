@@ -1,0 +1,168 @@
+// Draws the sessions of a workspace by project, and a session's project and its other agent's panel, with web/kept.js's
+// own functions, from what the deck answered, and prints the HTML each of them makes. For tests/kept.rs: the list
+// arranged by matter as the server's rows say (a line only where two or more of the list are on one), its folding and
+// its cut, the workspace page's list, the project beside a session's title and its menu, the panel's "goes on from",
+// the line with an undo after a placing; and no matter title or session title reaching the page as markup.
+//
+// stdin: {"web": the page's folder, "space": the workspace's id, "first": {"kept", "spaces", "sessions"}: the rows of
+//         /api/state as the deck made them (kept_view's list and workspaces, and the rows that run the sessions),
+//         "pinned": the same after two sessions were pinned, "archived": an archived session's row (kept_row),
+//         "ids": {a short name: a session's id}, "mids": {a short name: a matter's id}}
+// stdout: [[what was drawn, its HTML], …]
+//
+// The page's functions are taken out of app.js and kept.js by their first words, as the browser has them after those
+// scripts ran; the rest of what they name is given here, and a name they use that is not given is an error, so that
+// nothing is drawn by a stand-in without this file saying so.
+
+const fs = require('fs');
+const input = JSON.parse(fs.readFileSync(0, 'utf8'));
+const read = name => fs.readFileSync(input.web + '/' + name, 'utf8');
+const at = (src, begins) => {
+  const ls = src.split('\n'), i = ls.findIndex(l => l.startsWith(begins));
+  if (i < 0) throw new Error('not found in the page: ' + begins);
+  if (ls.findIndex((l, k) => k > i && l.startsWith(begins)) >= 0) throw new Error('found twice in the page: ' + begins);
+  return [ls, i];
+};
+const line = (src, begins) => { const [ls, i] = at(src, begins); return ls[i]; };
+// (a function of several lines: from its first line to the first line that is a closing brace alone)
+const block = (src, begins) => {
+  const [ls, i] = at(src, begins), j = ls.findIndex((l, k) => k > i && l === '}');
+  return ls.slice(i, j + 1).join('\n');
+};
+// (a statement of several lines: from its first line to the first that ends it)
+const stmt = (src, begins) => {
+  const [ls, i] = at(src, begins), j = ls.findIndex((l, k) => k >= i && /;(\s*\/\/.*)?$/.test(l));
+  return ls.slice(i, j + 1).join('\n');
+};
+const app = read('app.js'), kept = read('kept.js');
+const real = [
+  // (app.js: the small things the list is drawn with)
+  line(app, 'const FULL = '), line(app, 'const esc = '), block(app, 'function ago('), line(app, 'const folder = '),
+  line(app, 'function draw('), stmt(app, 'const I = {'), stmt(app, 'const MARK = {'), line(app, 'const AT_REST = '),
+  block(app, 'function mark('), block(app, 'function attention('), block(app, 'function standing('),
+  line(app, 'const stopLine = '), line(app, 'const asking = '), line(app, 'const wsOf = '), line(app, 'const tt = '),
+  line(app, 'const t = '), line(app, 'const big = '), line(app, 'const SIDE_RANK = '), line(app, 'const chev = '),
+  line(app, 'const taskOpen = '), block(app, 'function sayBeside('),
+  // (kept.js: what the person's choices are kept in, and the list, a session's head, foot and side, a workspace's page)
+  stmt(kept, 'const KV = '), line(kept, 'KV.shut = '), line(kept, 'KV.mshut = '), line(kept, 'const KNEED = '),
+  line(kept, 'const KGROUP = '), line(kept, 'const KSORT = '), line(kept, 'KV.sort = '), line(kept, 'KV.arr = '),
+  line(kept, 'Object.assign(KV, { sent:'), stmt(kept, 'const KI = {'), line(kept, 'KV.pages = '), block(kept, 'function kPage('),
+  line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '),
+  line(kept, 'const kStand = '), line(kept, 'const kHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '),
+  block(kept, 'function kLined('), block(kept, 'function kTogether('), block(kept, 'function kProjects('), block(kept, 'function kUndo('),
+  block(kept, 'async function kPlace('), line(kept, 'const kRank = '), line(kept, 'const kOrder = '), line(kept, 'const kAt = '),
+  stmt(kept, 'const kSorter = '), line(kept, 'const kInside = '), line(kept, 'const kScopes = '), line(kept, 'const kDo = '),
+  line(kept, 'const kStopLine = '), block(kept, 'function kRow('), block(kept, 'function kGroup('), block(kept, 'function kParts('),
+  line(kept, 'const kAbbr = '), line(kept, 'const kSideList = '), block(kept, 'function kSideHold('), block(kept, 'function kSidePut('),
+  block(kept, 'function kDrawSide('), block(kept, 'function kPast('), line(kept, 'const kModelName = '), line(kept, 'const kFast = '),
+  block(kept, 'function kPlaceMenu('), block(kept, 'function kDrawHead('), block(kept, 'function kDrawFoot('),
+  line(kept, 'const kSideTabs = '), block(kept, 'function kDrawInfo('), block(kept, 'function kGoLabel('),
+  block(kept, 'function kDrawSpace('), block(kept, 'function kLine('),
+].join('\n');
+
+// (where the page writes what it draws, and the line it puts up after a placing: the last of them is kept here)
+const node = () => ({ innerHTML: '', classList: { toggle() {} }, contains: () => false });
+const nodes = { '#ks': node(), '#kpHead': node(), '#kpFoot': node(), '#kpInfo': node(), '#spHead': node(), '#spBody': node() };
+const toasts = [];
+nodes['#toasts'] = { appendChild: el => toasts.push(el) };
+const out = [], calls = [];
+const given = {
+  window: {}, location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', S: null, route: { name: 'home' },
+  lastOk: Date.now(), sideOff: false, phone: () => false,
+  store: { get: (_k, d) => d, set() {} },
+  document: {
+    activeElement: null, visibilityState: 'visible', documentElement: { dataset: { theme: 'light' } },
+    createElement: () => {
+      const el = { className: '', innerHTML: '', style: {}, remove() { el.gone = true; } };
+      const button = { addEventListener: (_what, fn) => { el.undo = fn; } };
+      el.querySelector = sel => (sel === 'button' ? button : null);
+      return el;
+    },
+  },
+  $: sel => nodes[sel] || null,
+  // (the deck: every call written down, each answered as done)
+  api: async (what, body) => { calls.push([what, body]); return { ok: true }; },
+  load: async () => {}, toast() {}, render() {}, setTimeout: () => 0,
+  // (the parts of the page this test does not draw: the agents' accounts and limits)
+  kAgentsTop: () => null, kAgents: () => [], acctRing: () => '', acctName: () => '', acctChip: () => '', acctSig: () => null,
+  kAcct: () => null,
+  __in: input, __out: out, __calls: calls, __toasts: toasts, __nodes: nodes,
+};
+const world = new Proxy(given, {
+  // (a name given here is the test's; any other that is not the runtime's own is the page's, and must be given)
+  has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),
+  get: (t, k) => {
+    if (k === Symbol.unscopables) return undefined;
+    if (!(k in t)) throw new ReferenceError(`the page uses ${String(k)}, which this test does not give it`);
+    return t[k];
+  },
+  set: (t, k, v) => { t[k] = v; return true; },
+});
+
+const driver = `
+__done = (async () => {
+  const W = __in, N = __nodes, ids = W.ids, mids = W.mids;
+  const put = (what, html) => __out.push([LANG + ' · ' + what, String(html)]);
+  const fresh = () => { for (const k of Object.keys(sig)) delete sig[k]; };
+  const onto = x => { S = { ...x, launch: { claude: 'claude', codex: 'codex' }, projects: {}, workspaces: [], tasks: [], boards: {}, version: '0' }; fresh(); };
+  const side = what => { fresh(); kDrawSide(); put('side ' + what, N['#ks'].innerHTML); };
+  const one = id => S.kept.find(k => k.id === id);
+  for (const lang of ['zh', 'en']) {
+    LANG = lang;
+    onto(W.first);
+    // (the sidebar by workspace: as it opens, opened out, and with a project folded shut)
+    KV.view = 'space'; route = { name: 'home' };
+    side('space');
+    KV.open.add(W.space); side('space open');
+    KV.mshut.add(W.space + '|' + mids.app); side('space open app shut'); KV.open.delete(W.space);
+    route = { name: 'session', kept: ids.s4, tab: 'chat' }; side('space app shut at s4');
+    route = { name: 'home' }; side('space app shut');
+    KV.mshut.clear();
+    // (a folded project behind the cut: one of what "N more" brings up. And the latest of a project's sessions pinned,
+    // so not under its line: the line's + still goes on from it)
+    KV.mshut.add(W.space + '|' + mids.tools); side('space tools shut'); KV.mshut.clear();
+    S.kept = S.kept.map(k => k.id === ids.d ? { ...k, pinned: 1 } : k); side('space top pinned'); onto(W.first);
+    // (grouped another way, or as one list: by matter nowhere)
+    for (const v of ['state', 'kind', 'day', 'flat']) { KV.view = v; KV.open.add('~st:stopped'); side('view ' + v); }
+    KV.view = 'space'; KV.open.clear();
+    onto(W.pinned);
+    KV.open.add(W.space); side('pinned'); KV.open.clear();
+    onto(W.first);
+    // (the workspace's own page)
+    route = { name: 'space', key: W.space, tab: 'sessions' }; fresh(); kDrawSpace(); put('space page', N['#spBody'].innerHTML);
+    // (a session's head, with its menu of projects open and shut)
+    for (const [name, id] of Object.entries(ids)) {
+      const k = one(id) || (id === W.archived.id ? W.archived : null);
+      if (!k) throw new Error('no row for ' + name);
+      route = { name: 'session', kept: id, tab: 'chat' };
+      for (const open of [false, true]) { KV.place = open; fresh(); kDrawHead(k, kLive(k), 'chat'); put('head ' + (open ? 'menu ' : '') + name, N['#kpHead'].innerHTML); }
+      KV.place = false;
+    }
+    // (beside the words of a session: the way to another session that goes on from it)
+    KV.full[W.archived.id] = { kept: W.archived };
+    for (const name of ['w0', 's1', 'x']) { route = { name: 'session', kept: ids[name], tab: 'chat' }; put('beside ' + name, sayBeside()); }
+    // (the panel for another agent: of a session that runs, and of one that is stopped)
+    for (const name of ['w0', 's1']) {
+      const k = one(ids[name]);
+      route = { name: 'session', kept: k.id, tab: 'chat' };
+      kPage(k.id).hand = { kind: '', note: '', busy: false, beside: !!kLive(k) };
+      fresh(); kDrawFoot(k, kLive(k), 'chat'); put('foot ' + name, N['#kpFoot'].innerHTML);
+      kPage(k.id).hand = null;
+    }
+    // (the side panel of the session that goes on from another)
+    route = { name: 'session', kept: ids.d, tab: 'chat' }; fresh(); kDrawInfo(one(ids.d), null); put('info d', N['#kpInfo'].innerHTML);
+    // (a session placed by the person's word, the line that says so, and its way back)
+    for (const [name, to] of [['s2', mids.app], ['p', mids.lib]]) {
+      __calls.length = 0; __toasts.length = 0;
+      await kPlace(one(ids[name]), to);
+      const el = __toasts[__toasts.length - 1];
+      put('undo ' + name, el ? el.innerHTML : '');
+      if (el) { el.undo(); await new Promise(r => setImmediate(r)); }
+      put('calls ' + name, JSON.stringify(__calls));
+    }
+  }
+})();
+`;
+given.__text = "'use strict';\n" + real + '\n' + driver;
+with (world) { eval(__text); }
+given.__done.then(() => console.log(JSON.stringify(out)), e => { console.error(e && e.stack || e); process.exit(1); });

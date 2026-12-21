@@ -544,6 +544,18 @@ impl Keep {
     /// stands, the last of what was said, and the file with all of it (written now). In the agents' working
     /// language. Returns (note, file).
     pub fn handover(&self, kid: &str, words: &str) -> anyhow::Result<(String, String)> {
+        self.handover_how(kid, words, false)
+    }
+
+    /// `handover`; BESIDE: the note is for a new session that goes on beside this one (new after 0.52), which is
+    /// left as it is: it says so, whether this one is still open and by which name it can be asked, the project the
+    /// work is on, and how the record of that project is asked.
+    pub fn handover_how(
+        &self,
+        kid: &str,
+        words: &str,
+        beside: bool,
+    ) -> anyhow::Result<(String, String)> {
         let Some(k) = self.book.get(kid)?.filter(|k| !k.is_empty()) else {
             return Ok((String::new(), String::new()));
         };
@@ -707,7 +719,42 @@ impl Keep {
         let kind = text_at(&k, "kind");
         let was = full(if kind.is_empty() { "?" } else { kind });
         let (branch, nothing) = (text_at(&k, "branch"), String::new());
-        let mut out = vec![
+        // (the project the session's work is on, as the desk has it: said to a session that goes on beside it. Where
+        // its work is now: what it said since the record was last gone through counts)
+        let project = if beside {
+            self.matters
+                .get()
+                .and_then(|m| {
+                    let record = m.record();
+                    let _ = record.index_one(kid, None);
+                    record.of_sessions().ok()
+                })
+                .and_then(|of| of.get(kid).map(|m| py::text(py::get(m, "title"))))
+                .filter(|t| !t.is_empty())
+        } else {
+            None
+        };
+        let first = if beside {
+            let open = self.kept_live(kid).is_some();
+            let (zh, en) = match (open, name.is_empty()) {
+                (true, false) => (
+                    format!("它还开着，在 amail 上叫 {name}，有要问它的可以发消息"),
+                    format!(
+                        "it is still open, on amail as {name}: what you need to ask it, send it"
+                    ),
+                ),
+                (true, true) => ("它还开着".to_string(), "it is still open".to_string()),
+                (false, _) => ("它已经停了".to_string(), "it has stopped".to_string()),
+            };
+            w(
+                &format!(
+                    "你来接着做另一条会话在做的事。那条会话由 {was} 在做，{zh}；你是在同一个目录里新开的一条会话。下面是交接说明；要细节时读{record_zh}：{f}"
+                ),
+                &format!(
+                    "You go on with what another session was doing. That session was done by {was}; {en}. You are a new session in the same folder. Below is the handover; for detail, read the {record_en}: {f}"
+                ),
+            )
+        } else {
             w(
                 &format!(
                     "你来接手一条进行中的会话，之前由 {was} 在做。下面是交接说明；要细节时读{record_zh}：{f}"
@@ -715,10 +762,18 @@ impl Keep {
                 &format!(
                     "You are taking on a session under way, so far done by {was}. Below is the handover; for detail, read the {record_en}: {f}"
                 ),
-            ),
+            )
+        };
+        let (for_zh, for_en) = if beside {
+            ("那条会话在做的事", "What that session is for")
+        } else {
+            ("这条会话在做的事", "What this session is for")
+        };
+        let mut out = vec![
+            first,
             w(
                 &format!(
-                    "这条会话在做的事：{}",
+                    "{for_zh}：{}",
                     if title.is_empty() {
                         "（没有名字）"
                     } else {
@@ -726,7 +781,7 @@ impl Keep {
                     }
                 ),
                 &format!(
-                    "What this session is for: {}",
+                    "{for_en}: {}",
                     if title.is_empty() {
                         "(not named)"
                     } else {
@@ -750,6 +805,9 @@ impl Keep {
                 )
             }),
         ];
+        if let Some(p) = &project {
+            out.push(w(&format!("项目：{p}"), &format!("Project: {p}")));
+        }
         let or_dash = |t: &Obj, key: &str| {
             if has(t, key) {
                 py::py_str(at(t, key))
@@ -789,6 +847,12 @@ impl Keep {
                 &format!("The last of what was said (earlier words are in the {record_en}):"),
             ));
             out.extend(last);
+        }
+        if project.is_some() {
+            out.push(w(
+                "这个项目以前记下的事（做过什么、定过什么、踩过的坑）可以查：amail find --here 关键词",
+                "What was kept of this project before (what was done, settled, learned) can be looked up: amail find --here WORDS",
+            ));
         }
         let words = py::strip(words);
         let next = if words.is_empty() {

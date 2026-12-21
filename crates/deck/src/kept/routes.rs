@@ -81,6 +81,19 @@ impl Keep {
                 // (it is in front of the person: what it said up to now is read)
                 "seen" => self.book.set(&kid, &json!({"seen": true}))?,
                 "space" => self.book.set(&kid, &json!({"space": word(b, "space")}))?,
+                // (which matter the whole session belongs to, by the person's word; '': what counting says again)
+                "place" => {
+                    let placed = match self.matters.get() {
+                        Some(m) => m.record().place(&kid, &word(b, "to"), "said", None)?,
+                        None => false,
+                    };
+                    if !placed {
+                        return Ok(Some((
+                            false,
+                            Reply::Msg(tx("没有这个项目", "No such project").into()),
+                        )));
+                    }
+                }
                 // (out of where the page cannot reach it, into a terminal of the deck's own)
                 "take" => {
                     let group = word(b, "group");
@@ -298,7 +311,8 @@ impl Keep {
                 {
                     return msg(false, tx("选一个 agent", "Pick an agent"));
                 }
-                let (note, f) = self.handover(&kid, &word(b, "text"))?;
+                // (beside: for a new session that goes on beside this one, which stays as it is)
+                let (note, f) = self.handover_how(&kid, &word(b, "text"), has(b, "beside"))?;
                 // (held, so that the note sent back is said to be Sturnus's, as it was written or changed by the person:
                 // what it says of the tasks and of what agents said is no word of the person's)
                 crate::deck_said::offer(
@@ -678,6 +692,8 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
             ctx.provide(api::KEPT, Arc::new(keep.clone() as Arc<dyn Kept>))?;
             // (the phone's side, above this part: taken as it loads)
             api::late(ctx, api::PHONE, &keep.phone)?;
+            // (and the matters: the list says which matter each session's work is on)
+            api::late(ctx, api::MATTERS, &keep.matters)?;
 
             let k = keep.clone();
             part::route(

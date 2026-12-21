@@ -5473,3 +5473,200 @@ fn a_story_indexed_by_0_47_0_is_made_again() {
     assert!(text_of(&w).contains(new), "{}", text_of(&w));
     assert_eq!(sturnus_deck::know::index::MADE, "3");
 }
+
+// ---------- "this project" from a folder that holds many repositories (brief 59) ----------
+
+/// The person opens every session in the folder that holds the repositories, and each session works in one of them.
+/// "This project", asked by a session, is where that session works now: what it said since the record was last gone
+/// through is gone through first, for that one session. (The deck goes through the record by itself only every so
+/// often; a note filed or a package put by an older answer would be the project the session worked on before.)
+#[test]
+fn here_is_where_the_asking_session_works_now_though_the_record_was_not_gone_through_since() {
+    let w = world("here-now");
+    let hold = w.d.at("work");
+    let roamer =
+        w.d.book
+            .add(
+                "The readme, from above",
+                &hold,
+                "claude",
+                None,
+                "roamer",
+                Some(w.now - 600.0),
+            )
+            .unwrap();
+    w.d.book
+        .say(
+            &roamer,
+            1,
+            &w.d.at("none/roamer.jsonl"),
+            0,
+            &[
+                json!({"who": "user", "text": "fix the readme", "at": w.now - 500.0}),
+                json!({"who": "tool", "text": format!("Edit({}/README.md)", w.alpha_dir), "at": w.now - 499.0}),
+            ],
+            0,
+            false,
+        )
+        .unwrap();
+    // (never gone through, and asked: alpha is "here")
+    let v = w.ask("know-find", "roamer", &hold, &["--here"]);
+    assert_eq!(v["json"]["matter"]["id"], json!(w.alpha), "{v}");
+    assert_eq!(w.d.m.of_named("roamer").unwrap(), Some(w.alpha.clone()));
+    // (now it works on beta, and nothing reads the desk in between)
+    w.d.book
+        .say(
+            &roamer,
+            1,
+            &w.d.at("none/roamer.jsonl"),
+            2,
+            &[
+                json!({"who": "user", "text": "now the beta page", "at": w.now - 100.0}),
+                json!({"who": "tool", "text": format!("Edit({}/README.md)", w.beta_dir), "at": w.now - 99.0}),
+            ],
+            0,
+            false,
+        )
+        .unwrap();
+    let (code, out, j) = w.learn_as(
+        "roamer",
+        &hold,
+        &["zzbeta page: the build step runs before the tests"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(w.note(j["id"].as_str().unwrap()).matter, w.beta);
+    assert_eq!(w.d.m.of_named("roamer").unwrap(), Some(w.beta.clone()));
+}
+
+/// That folder is in no repository: "here" is then the project the asking session's work is on, as the desk has it,
+/// for `find --here` and for the project a learned note is written for. A folder that is in a repository says so
+/// itself, as before, whoever asks.
+#[test]
+fn here_from_a_folder_of_many_repositories_is_the_project_the_asking_session_works_on() {
+    let w = world("here-by-session");
+    let hold = w.d.at("work");
+    let roamer =
+        w.d.book
+            .add(
+                "The readme, from above",
+                &hold,
+                "claude",
+                None,
+                "roamer",
+                Some(w.now - 600.0),
+            )
+            .unwrap();
+    w.d.book
+        .say(
+            &roamer,
+            1,
+            &w.d.at("none/roamer.jsonl"),
+            0,
+            &[
+                json!({"who": "user", "text": "fix the readme", "at": w.now - 500.0}),
+                json!({"who": "tool", "text": format!("Edit({}/README.md)", w.alpha_dir), "at": w.now - 499.0}),
+            ],
+            0,
+            false,
+        )
+        .unwrap();
+    w.d.m.index(false, None, true, true).unwrap();
+    assert_eq!(w.d.m.of_named("roamer").unwrap(), Some(w.alpha.clone()));
+    assert_eq!(w.d.m.of_named("nobody").unwrap(), None);
+    // (a note learned from that folder is alpha's)
+    let (code, out, j) = w.learn_as(
+        "roamer",
+        &hold,
+        &["zzalpha readme is generated: change the template, not the file"],
+    );
+    assert_eq!(code, 0, "{out}");
+    let id = j["id"].as_str().unwrap().to_string();
+    assert_eq!(w.note(&id).matter, w.alpha);
+    // (and found by --here from there, by that session)
+    let v = w.ask("know-find", "roamer", &hold, &["--here", "zzalpha"]);
+    assert_eq!(v["code"], 0, "{v}");
+    let hits: Vec<&str> = v["json"]["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|h| h["id"].as_str())
+        .collect();
+    assert!(hits.contains(&id.as_str()), "{v}");
+    // (a session whose work is on no project, in the same folder: no "here", said so)
+    let v = w.ask("know-find", "tester", &hold, &["--here"]);
+    assert_eq!(v["code"], 1, "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("in no project Sturnus knows of, and this session's work is on none yet"),
+        "{v}"
+    );
+    let (code, out, j) = w.learn_as("tester", &hold, &["zzloose note of no project at all"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(w.note(j["id"].as_str().unwrap()).matter, "");
+    // (the folder's own repository comes first: asked from beta's folder, here is beta, whoever asks)
+    let (code, out, j) = w.learn_as(
+        "roamer",
+        &w.beta_dir.clone(),
+        &["zzbeta page needs the build step before the tests"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(w.note(j["id"].as_str().unwrap()).matter, w.beta);
+    // (a repository nobody has spoken in, so no project yet: what is written or asked there is no project's, and
+    // never the asking session's other one)
+    let gamma = w.d.at("work/gamma");
+    std::fs::create_dir_all(format!("{gamma}/.git")).unwrap();
+    std::fs::write(format!("{gamma}/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let (code, out, j) = w.learn_as(
+        "roamer",
+        &gamma,
+        &["zzgamma note of a repository of its own"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(w.note(j["id"].as_str().unwrap()).matter, "");
+    let v = w.ask("know-find", "roamer", &gamma, &["--here"]);
+    assert_eq!(v["code"], 1, "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap()
+            .contains("in no project Sturnus knows of, so --here has nothing to show"),
+        "{v}"
+    );
+    // (so is a repository Sturnus counts as no project of the person's, in a hidden folder of the home)
+    let delta = w.d.at(".tools/delta");
+    std::fs::create_dir_all(format!("{delta}/.git")).unwrap();
+    assert_eq!(w.d.m.roots.of(&delta), None);
+    let (code, out, j) = w.learn_as(
+        "roamer",
+        &delta,
+        &["zzdelta note of a repository elsewhere"],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(w.note(j["id"].as_str().unwrap()).matter, "");
+    // (of two sessions of one name, the one whose terminal is open; with none open, the one last active)
+    let later =
+        w.d.book
+            .add(
+                "Beta, later",
+                &w.beta_dir.clone(),
+                "claude",
+                None,
+                "roamer",
+                Some(w.now - 60.0),
+            )
+            .unwrap();
+    assert_eq!(w.d.m.of_named("roamer").unwrap(), Some(w.beta.clone()));
+    w.d.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO terms (kept, n, mux, grp, pane, sock, origin, pid, pid_at, began) VALUES (?, 1, '', '', '', '', '', 1, 1, ?)",
+                rusqlite::params![roamer, w.now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(w.d.m.of_named("roamer").unwrap(), Some(w.alpha.clone()));
+    assert_ne!(later, roamer);
+}

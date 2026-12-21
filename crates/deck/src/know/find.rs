@@ -582,19 +582,36 @@ impl Know {
 
     /// `amail find ARGS`, asked from the folder CWD: the answer `{code, text, json}`.
     pub fn find_answer(&self, args: &[String], cwd: &str) -> anyhow::Result<Value> {
+        self.find_answer_from(args, "", cwd)
+    }
+
+    /// `find_answer`, asked by the session FROM: where its folder is in no project, its own work's project is "here"
+    /// (`matter_here`).
+    pub fn find_answer_from(
+        &self,
+        args: &[String],
+        from: &str,
+        cwd: &str,
+    ) -> anyhow::Result<Value> {
         let q = match query_of(args) {
             Ok(q) => q,
             Err(why) => return Ok(said(2, &why)),
         };
         let now = self.now();
-        let mine = self.matter_of_folder(cwd);
+        let mine = self.matter_here(from, cwd);
         let (rows, titles) = self.titles();
         let rec = self.record();
         if q.here && mine.is_none() {
+            // (in a repository that is no project yet, the session's work elsewhere is beside the point)
+            let whose = if self.in_repository(cwd) {
+                ""
+            } else {
+                ", and this session's work is on none yet"
+            };
             return Ok(said(
                 1,
                 &format!(
-                    "{FRAME}\nThis folder is in no project Sturnus knows of, so --here has nothing to show (amail find WORDS looks in every project)."
+                    "{FRAME}\nThis folder is in no project Sturnus knows of{whose}, so --here has nothing to show (amail find WORDS looks in every project)."
                 ),
             ));
         }

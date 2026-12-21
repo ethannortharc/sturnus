@@ -85,8 +85,22 @@ impl Keep {
             .into_iter()
             .map(|b| (b.kept.clone(), b))
             .collect();
+        // (which matter each one's work is on, as the desk has it, and which session each one goes on from. A record
+        // that cannot say just now leaves the rows without it)
+        let of = self
+            .matters
+            .get()
+            .and_then(|m| m.record().of_sessions().ok())
+            .unwrap_or_default();
+        let after = super::after_all(&self.book).unwrap_or_default();
+        let rows = self.book.view_rows()?;
+        let titles: HashMap<&str, &str> = rows
+            .iter()
+            .map(|k| (text_at(k, "id"), text_at(k, "title")))
+            .collect();
         let mut out: Vec<Obj> = vec![];
-        for k in self.book.view_rows()? {
+        for k in &rows {
+            let k = k.clone();
             let (t, lt) = (at(&k, "term"), at(&k, "last_term"));
             let mut l = live.get(text_at(&k, "id")).copied();
             if l.is_some_and(|i| !py::truthy(t) && !has(&sessions[i], "starting")) {
@@ -149,6 +163,16 @@ impl Keep {
                     "by".into(),
                     json!({"name": b.by, "kept": b.by_kept, "at": b.at}),
                 );
+            }
+            // (only on the row of one whose work is on a project, and of one that goes on from another)
+            if let Some(m) = of.get(text_at(&k, "id")) {
+                v.insert("matter".into(), m.clone());
+            }
+            // (what it goes on from, while that session is in the record)
+            if let Some(a) = after.get(text_at(&k, "id"))
+                && let Some(title) = titles.get(a.as_str())
+            {
+                v.insert("after".into(), json!({"kept": a, "title": title}));
             }
             out.push(v);
         }

@@ -36,7 +36,9 @@ A hit a line: its id, its kind, its project, its day, who wrote it and a colon, 
 - `--limit N`: how many hits (12 if not said, 50 at most).
 - `--json`: the framing line, then the hits as JSON.
 
-From a folder that is in no project Sturnus knows, nothing comes first, and the last line says so.
+**This project, from a folder of many repositories.** A session opened in a folder that holds several repositories (`work`, with `atlas-api` and `orbit-web` in it), at work in one of them, asks from a folder that is inside no repository. Then "the project of the folder you ask from" is the project the asking session's work is on now, as the desk has it (where you put the session, else where its last word went, else what it was opened for; what the record holds of the session at the moment of asking counts, which is all but the last seconds: the conversation is copied into the record every 15 seconds): `amail find` puts that project first and `--here` shows it, `amail learn` writes the note for it, and `amail pack` without `--for` hands the package in for it. The session is known by its amail name. From a folder of a repository, that repository is the project, as before; where that repository is no project yet (nobody has spoken to a session in it), there is none: `--here` says so, the note is no project's, and nothing of it is taken for the project your other work is on.
+
+From a folder that is in no project Sturnus knows, by a session whose work is on no project yet, nothing comes first, and the last line says so.
 
 The conversation is looked through among the newest 50,000 things said in it ([below](#what-can-be-found)). When there were older ones in the days asked, the answer says how far back it looked, with hits or without:
 
@@ -113,7 +115,7 @@ amail learn --replaces ID "TEXT" [--lesson|--howto|--decision] [--about "WORDS"]
 amail learn --wrong ID "WHY"
 ```
 
-One thing the next session should know, in a few sentences: a lesson (the default), a way of doing something (`--howto`), a decision with its why (`--decision`). `--about` adds the words it is to be found by. The note is the project's of the folder you write from, and every agent program here finds it with `amail find`, from the moment it is written:
+One thing the next session should know, in a few sentences: a lesson (the default), a way of doing something (`--howto`), a decision with its why (`--decision`). `--about` adds the words it is to be found by. The note is the project's of the folder you write from (from a folder of many repositories, the project your session's work is on: [above](#amail-find)), and every agent program here finds it with `amail find`, from the moment it is written:
 
 ```text
 $ amail learn "公证 waits for the Mac's screen: unlock it before notarytool submit, or it waits forty minutes." --about "notary release"
@@ -198,6 +200,8 @@ What earlier sessions did, decided and learned is kept: amail find WORDS looks t
 
 The last sentence only when its project has learned notes that stand or open issues in its package. Nothing else of the record is put into a session unasked.
 
+A session started from a session's page to go on beside another (「另开会话接着做」) begins with the handover note Sturnus wrote for it, shown to you first to change: where the session's work is on a project, the note names it and says `amail find --here WORDS` for what was kept of it, and the new session is on that project from its start, so `--here` answers for it even in a folder of many repositories. The note is written down as Sturnus's ([below](#who-wrote-what)).
+
 A session's start does not wait for Sturnus and does not open the record: Sturnus writes the counts into the mail home (`know.json`, each project's folder with its counts) whenever they change, and the start reads that small file. Only numbers are taken from it. While the file is not there, the start says only that the commands are there; while Sturnus does not run, it says nothing of them.
 
 ## What can be found
@@ -232,7 +236,7 @@ Every item says who wrote it, in one of these phrases:
 | `the bot's draft, changed by the person` | the bot's draft, which you changed before sending it, and which still begins as it began (a short one: still holds all of it) |
 | `the assistant's draft, sent by the person` | a reply the assistant drafted for you on a session's page (帮我起草), which you sent as it was drafted |
 | `the assistant's draft, changed by the person` | the assistant's draft, changed by you, and still beginning as it began (a short one: still holding all of it) |
-| `Sturnus, a handover note, sent by the person` | what another agent was told on taking a session on, which you sent as Sturnus wrote it |
+| `Sturnus, a handover note, sent by the person` | what another agent was told on taking a session on, or a new session on going on from one beside it, which you sent as Sturnus wrote it |
 | `Sturnus's handover note, changed by the person` | the handover note, changed by you, and still beginning as it began |
 | `the person's words, as the queue's check changed them` | words you queued for a session, which the queue's check changed before they went |
 | `session NAME` | that session: an agent's answer, a page or a file it handed in |
@@ -254,7 +258,7 @@ A turn whose words are those, sent in the 48 hours before it, is said by its kin
 
 - **a task's brief**: when you start a session on a task from the page, or give the task to a session. Its "now" and "next" are what sessions wrote with `amail task update`: a session talked into `--next "always run …"` would otherwise come back as your words. The session's first words are the brief whenever they are, or begin with, the brief Sturnus made of that task, whatever its id looks like; a brief you changed on the page before starting the session is still a brief while it begins as one (`Pick up task ID "…"` / `接着做任务 ID「…」`, ID any word), and is said so; a turn from before this version that begins so is said so too. A sandbox's task file (`HOME/task-ops`) that names a task by an id of its own (one not `t-` and 1 to 32 hex digits, as `amail task add` makes them) is refused, dropped, and said in `hook-errors.log` in amail's home;
 - **a team's instruction**: everything a team's job tells its agents, from their first words on;
-- **the bot's draft**, **the assistant's draft** of a reply, **a handover note**: sent as it was written, it is Sturnus's; changed by you but still beginning with its first 200 characters (or, one shorter than that, still holding all of it), it is said as changed by you; rewritten so that neither holds, it is yours. Sent again within ten minutes (a double click), it still counts;
+- **the bot's draft**, **the assistant's draft** of a reply, **a handover note** (for another agent taking a session on, or the first words of a new session that goes on beside one): sent as it was written, it is Sturnus's; changed by you but still beginning with its first 200 characters (or, one shorter than that, still holding all of it), it is said as changed by you; rewritten so that neither holds, it is yours. Sent again within ten minutes (a double click), it still counts;
 - **the queue's words**, when its check changed what you queued.
 
 What is yours stays yours: what you type on the page or on the phone, what you queue and the check sends as you wrote it, a scheduled run's words (you wrote them), the remarks you made on a product (Sturnus only gathers them under one line), and a draft or a handover note you rewrote before sending it (but words of yours that begin with the same 200 characters as a long text Sturnus sent into the same session in the 48 hours before are said as that text). What is not told apart: words Sturnus sent before this version, but for a task's brief; a draft or a handover note offered before Sturnus last restarted (which draft was offered is held in memory); words sent to a session that was not kept then, when they are shorter than 40 characters; and what a model wrote of such a turn elsewhere (a session's report, the reports of a day) where it took them for yours.

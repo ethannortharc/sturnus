@@ -62,6 +62,18 @@ html:not(.phone) .asst-fab { display: none; }
 .ks-tile { flex: none; width: 18px; height: 18px; border-radius: 5px; background: var(--graphite); color: #fafaf9; display: grid; place-items: center; font-size: 10.5px; font-weight: 700; }
 .ks-tile.none { background: none; border: 1.5px dashed var(--faint); }
 .ks-tile.lg { width: 34px; height: 34px; border-radius: 10px; font-size: 16px; }
+/* (the sessions of one project, together in a workspace's list: a line with the project's name, its sessions under it along a thin rule) */
+.ks-ph { flex: none; display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 0 0 9px; border-radius: 8px; cursor: pointer; color: var(--muted); min-width: 0; }
+.ks-ph:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); color: var(--ink-2); }
+.ks-ph .ks-cv { margin-right: 0; }
+.ks-ph .nm { min-width: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ks-ph .c { flex: none; font-size: 11px; font-variant-numeric: tabular-nums; opacity: .8; }
+.ks-ph .n { margin-left: 4px; }
+.ks-ph .ks-ib { margin-left: auto; width: 24px; height: 24px; opacity: 0; }
+.ks-ph:hover .ks-ib, .ks-ph .ks-ib:focus-visible { opacity: 1; }
+.ks-ph .ks-ib svg { width: 13px; height: 13px; }
+.ks-g:not(.shut) > .ks-row.in { margin-left: 16px; position: relative; }
+.ks-row.in::before { content: ''; position: absolute; left: -8px; top: -1px; bottom: -1px; width: 1.5px; border-radius: 1px; background: color-mix(in srgb, var(--ink) 11%, transparent); }
 .ks-row { flex: none; display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 9px; border-radius: 9px; font-size: 13px; min-width: 0; }
 .ks-row .mark.xs { width: 20px; height: 20px; border-radius: 6px; }
 .ks-row .mark.xs svg { width: 13px; height: 13px; }
@@ -245,10 +257,14 @@ button.qa-opt:disabled { opacity: .55; cursor: default; }
 .kstop span { font-size: 12.5px; color: var(--ink-2); }
 .khand { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--ink) 14%, transparent); background: var(--panel); box-shadow: var(--shadow-1); }
 .khand .kn-ch b { font-size: 13px; font-weight: 650; margin-right: 4px; }
+.khand .khand-way { margin-left: auto; }
+.khand .khand-way button { height: 28px; padding: 0 11px; border: 0; border-radius: 8px; font-size: 12.3px; color: var(--muted); }
+.khand .khand-way button.on { border: 0; padding: 0 11px; background: var(--panel); color: var(--ink); box-shadow: var(--shadow-1); }
 .khand textarea { width: 100%; min-height: 150px; max-height: 300px; border: 1px solid var(--hair); border-radius: 10px; background: var(--panel-2); padding: 9px 11px; outline: 0; resize: vertical; font-size: 12.5px; line-height: 1.55; }
 .khand textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); }
-.khand .row { display: flex; align-items: center; gap: 8px; }
-.khand .row .hint { flex: 1; line-height: 1.5; }
+.khand .khand-late { margin: 0; font-size: 12.5px; line-height: 1.55; color: var(--ink-2); padding: 8px 12px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--warn) 38%, var(--hair)); background: color-mix(in srgb, var(--warn) 7%, var(--panel)); overflow-wrap: break-word; }
+.khand .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.khand .row .hint { flex: 1 1 340px; line-height: 1.5; }
 #knRecover .kstop { margin-bottom: 0; }
 .kp-info { flex: none; width: var(--kinfo-w, 324px); min-width: 0; border-left: 1px solid var(--hair); background: var(--panel-2); overflow-y: auto; padding: 14px 16px 22px; display: flex; flex-direction: column; gap: 20px; }
 .kp.no-info .kp-info { display: none; }
@@ -308,6 +324,12 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 .wk-row .w.where { max-width: 34%; overflow: hidden; text-overflow: ellipsis; }
 .wk-row .tag { flex: none; height: 24px; padding: 0 10px; border-radius: 12px; background: var(--sunk); color: var(--ink-2); font-size: 12px; font-weight: 600; line-height: 24px; }
 .wk-row.add { background: var(--panel-2); }
+/* (a workspace's sessions by project: the project's name over its sessions, which stand in from the edge) */
+.wk-ph { display: flex; align-items: baseline; gap: 9px; padding: 10px 14px 6px; border-top: 1px solid var(--hair-2); font-size: 12px; color: var(--muted); background: color-mix(in srgb, var(--ink) 2.5%, transparent); }
+.wk-ph:first-child { border-top: 0; }
+.wk-ph b { font-weight: 650; color: var(--ink-2); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wk-ph span { flex: none; }
+.wk-row.in { padding-left: 26px; }
 .wk-row.add .field { height: 32px; font-family: var(--font-mono); font-size: 12.5px; background: var(--panel); }
 .wk-row .btn { flex: none; }
 .wk-danger { display: flex; align-items: center; gap: 12px; margin-top: 26px; padding-top: 16px; border-top: 1px solid var(--hair); }
@@ -443,6 +465,19 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 .kh-model em.fast { color: var(--warn-ink); font-family: var(--font-ui); font-weight: 600; }
 .kh-model:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .kmodel-menu { left: 0; right: auto; top: calc(100% + 4px); width: 300px; }
+/* (the session's project in its head, and the menu that puts the session on another) */
+.kh-t { display: flex; align-items: center; gap: 9px; min-width: 0; }
+.kh-t h1 { flex: 0 1 auto; min-width: 0; }
+.kh-model.kh-proj { flex: none; max-width: 200px; }
+.kh-proj .nm { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.kh-l .sub .kh-where { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 640px) { .say-beside { display: none; } }
+.kh-proj.none { background: none; color: var(--muted); font-weight: 450; box-shadow: inset 0 0 0 1px var(--hair); }
+.kh-proj.none:hover, .kh-proj.none[aria-expanded="true"] { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.kplace-menu { left: 0; right: auto; top: calc(100% + 4px); width: 260px; max-height: min(360px, 60vh); overflow-y: auto; }
+.kplace-menu button .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.kplace-menu hr { width: 100%; border: 0; border-top: 1px solid var(--hair-2); margin: 5px 0; }
+.kplace-menu .hint { margin: 6px 9px; }
 /* the account a session runs on: a ring beside the model (the longer window outside, the shorter inside), its card, and the same in the side panel */
 .acct-ring { width: 16px; height: 16px; flex: none; }
 .acct-ring circle { fill: none; stroke-width: 2.1; stroke-linecap: round; }

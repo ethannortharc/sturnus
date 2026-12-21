@@ -476,6 +476,35 @@ fn where_a_git_file_left_behind_or_copied_claims_no_other_repository() {
 }
 
 #[test]
+fn where_a_folder_is_inside_a_repository_of_any_kind_or_inside_none() {
+    let _s = serial();
+    let h = Home::two();
+    let app = h.repo("app");
+    // (the person's own, as `of` says; the folder that holds them and the home are inside none, nor is no path)
+    assert!(h.roots.inside(&format!("{app}/src/deep")));
+    assert!(!h.roots.inside(&h.ws));
+    assert!(!h.roots.inside(&h.home));
+    assert!(!h.roots.inside(""));
+    assert!(!h.roots.inside("no/such/place"));
+    assert!(!h.roots.inside(&format!("{}/no/such/place", h.ws)));
+    // (one that is no project of the person's is a repository all the same: in a hidden folder of the home ...)
+    let hidden = format!("{}/.tools/kit", h.home);
+    std::fs::create_dir_all(format!("{hidden}/.git")).unwrap();
+    assert_eq!(h.roots.of(&format!("{hidden}/a.py")), None);
+    assert!(h.roots.inside(&format!("{hidden}/a.py")));
+    // (... and outside the home and the workspaces' folders)
+    let out = format!("{}-out/thing", h.home);
+    std::fs::create_dir_all(format!("{out}/.git")).unwrap();
+    assert_eq!(h.roots.of(&format!("{out}/src")), None);
+    assert!(h.roots.inside(&format!("{out}/src")));
+    assert!(!h.roots.inside(&format!("{}-out", h.home)));
+    // (a home that is a repository itself makes none of what is in it one)
+    std::fs::create_dir_all(format!("{}/.git", h.home)).unwrap();
+    assert!(!h.roots.inside(&h.ws));
+    assert!(!h.roots.inside(&format!("{}/Projects", h.home)));
+}
+
+#[test]
 fn where_a_repository_inside_another_s_tree_is_the_outer_one_s() {
     let _s = serial();
     let h = Home::two();
@@ -936,6 +965,215 @@ fn went_a_trial_s_words_lead_nowhere_and_a_dropped_session_leaves_nothing() {
     Book::drop(&h.book, &k).unwrap();
     h.index();
     assert_eq!(h.went(&k), Vec::<(String, String)>::new());
+}
+
+// ---------- a whole session placed (new after 0.52: brief 59) ----------
+
+#[test]
+fn placed_a_whole_session_goes_where_the_person_puts_it_and_back() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("the launch, in the app", None, 1000.0);
+    h.say(&k, "user", "look at the app", json!(10));
+    h.say(&k, "tool", &format!("Read({app}/a.py)"), json!(11));
+    h.say(&k, "user", "go on", json!(20));
+    h.say(&k, "user", "and the library", json!(30));
+    h.say(&k, "tool", &format!("Read({lib}/c.py)"), json!(31));
+    h.index();
+    assert_eq!(
+        h.went(&k),
+        went(&[("app", "steps"), ("app", "carry"), ("lib", "steps")])
+    );
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(h.mid("lib")));
+    let launch = h.m.add("the launch", None).unwrap().unwrap();
+    assert!(h.m.place(&k, &launch, "said", None).unwrap());
+    // (every word of it follows, the one that touched another repository too)
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("the launch", "placed"),
+            ("the launch", "placed"),
+            ("the launch", "placed")
+        ])
+    );
+    let of = h.m.of_sessions().unwrap();
+    assert_eq!(
+        of[&k],
+        json!({"id": launch, "title": "the launch", "kind": "hand", "put": true})
+    );
+    assert_eq!(h.m.gather(None, false).unwrap().of[&k], json!(launch));
+    // (a word they placed by itself stays where they put it, and the session stays where they put that)
+    assert!(h.m.r#move(&k, 1, 4, &h.mid("lib")).unwrap());
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("the launch", "placed"),
+            ("the launch", "placed"),
+            ("lib", "said")
+        ])
+    );
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(launch));
+    assert_eq!(h.m.of_kept(&k).unwrap(), launch);
+    // (what is said after it follows the session's place, and a going-through of everything changes nothing)
+    h.say(&k, "user", "now the notes", json!(40));
+    h.say(&k, "tool", &format!("Read({app}/notes.md)"), json!(41));
+    h.force();
+    assert_eq!(h.went(&k)[3], ("the launch".into(), "placed".into()));
+    assert!(h.m.r#move(&k, 1, 4, "").unwrap());
+    // (taken back: what counting says, again)
+    assert!(h.m.place(&k, "", "said", None).unwrap());
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("app", "steps"),
+            ("app", "carry"),
+            ("lib", "steps"),
+            ("app", "steps")
+        ])
+    );
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(h.mid("app")));
+    // (no such session, no such matter, no such way)
+    assert!(!h.m.place("k-none", &launch, "said", None).unwrap());
+    assert!(!h.m.place(&k, "m-none", "said", None).unwrap());
+    assert!(!h.m.place(&k, &launch, "judged", None).unwrap());
+    assert_eq!(h.went(&k)[0], ("app".into(), "steps".into()));
+}
+
+/// One session's new words gone through by themselves (`index_one`): what an answer acted on at once goes by ("this
+/// project" asked by a session, a session opened beside another), where the going-through of all would come later.
+#[test]
+fn placed_one_session_is_gone_through_by_itself_where_words_were_said_since() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("roams", None, 1000.0);
+    h.say(&k, "user", "look at the app", json!(10));
+    h.say(&k, "tool", &format!("Read({app}/a.py)"), json!(11));
+    let other = h.session("another", None, 1100.0);
+    h.say(&other, "user", "the library", json!(12));
+    h.say(&other, "tool", &format!("Read({lib}/c.py)"), json!(13));
+    // (never gone through: the list knows of neither. Then the one, and only the one)
+    assert!(h.m.of_sessions().unwrap().is_empty());
+    assert!(h.m.index_one(&k, None).unwrap());
+    let of = h.m.of_sessions().unwrap();
+    assert_eq!(of[&k]["id"], json!(h.mid("app")));
+    assert!(!of.contains_key(&other));
+    assert!(!h.m.index_one(&k, None).unwrap()); // (nothing said since)
+    // (it works elsewhere now: the list says what the record holds, until the session is gone through)
+    h.say(&k, "user", "and the library", json!(20));
+    h.say(&k, "tool", &format!("Edit({lib}/c.py)"), json!(21));
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(h.mid("app")));
+    assert!(h.m.index_one(&k, None).unwrap());
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(h.mid("lib")));
+    assert_eq!(h.went(&k), went(&[("app", "steps"), ("lib", "steps")]));
+    // (the going-through of all finds that one done, and does the other)
+    assert_eq!(h.m.index(false, None, true, true).unwrap(), 1);
+    assert_eq!(
+        h.m.of_sessions().unwrap()[&other]["id"],
+        json!(h.mid("lib"))
+    );
+    assert_eq!(h.went(&k), went(&[("app", "steps"), ("lib", "steps")]));
+    // (no such session; one nothing was said in)
+    assert!(!h.m.index_one("k-none", None).unwrap());
+    let quiet = h.session("quiet", None, 1200.0);
+    assert!(!h.m.index_one(&quiet, None).unwrap());
+}
+
+#[test]
+fn placed_a_session_opened_for_a_matter_stands_there_until_its_words_lead_elsewhere() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let a = h.session("the app, before", None, 1000.0);
+    h.say(&a, "user", "look at the app", json!(10));
+    h.say(&a, "tool", &format!("Read({app}/a.py)"), json!(11));
+    h.index();
+    // (opened in the folder that holds the repositories, which is none itself: nothing says what it is for)
+    let k = h.session("goes on with the app", None, 2000.0);
+    assert!(!h.m.of_sessions().unwrap().contains_key(&k));
+    assert!(h.m.place(&k, &h.mid("app"), "start", None).unwrap());
+    assert_eq!(
+        h.m.of_sessions().unwrap()[&k],
+        json!({"id": h.mid("app"), "title": "app", "kind": "repo"})
+    );
+    // (what a page shown or a file handed in by it goes to: the same, before it said a word)
+    assert_eq!(h.m.of_kept(&k).unwrap(), h.mid("app"));
+    assert_eq!(h.m.gather(None, false).unwrap().of[&k], json!(h.mid("app")));
+    h.say(
+        &k,
+        "user",
+        "read the notes and say how you go on",
+        json!(2010),
+    );
+    h.say(&k, "user", "go on", json!(2020));
+    h.index();
+    assert_eq!(h.went(&k), went(&[("app", "start"), ("app", "carry")]));
+    // (a word that works elsewhere goes there, as in any session)
+    h.say(&k, "user", "the library needs it too", json!(2030));
+    h.say(&k, "tool", &format!("Edit({lib}/c.py)"), json!(2031));
+    h.index();
+    assert_eq!(h.went(&k)[2], ("lib".into(), "steps".into()));
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(h.mid("lib")));
+    // (what it was opened for never stands in place of the person's word on the session)
+    let launch = h.m.add("the launch", None).unwrap().unwrap();
+    assert!(h.m.place(&k, &launch, "said", None).unwrap());
+    assert!(h.m.place(&k, &h.mid("app"), "start", None).unwrap());
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(launch));
+    assert_eq!(h.went(&k)[0], ("the launch".into(), "placed".into()));
+    // (the person's word taken back: what it was opened for stands again, and its words go where they led)
+    assert!(h.m.place(&k, "", "said", None).unwrap());
+    assert_eq!(
+        h.went(&k),
+        went(&[("app", "start"), ("app", "carry"), ("lib", "steps")])
+    );
+    assert_eq!(h.m.of_sessions().unwrap()[&k]["id"], json!(h.mid("lib")));
+}
+
+#[test]
+fn placed_the_list_says_what_the_desk_says_and_a_session_of_its_own_is_of_no_project() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let a = h.session("in the app", Some(&app), 1000.0);
+    h.say(&a, "user", "what is this project", json!(10));
+    let b = h.session("a purchase compared", Some(&h.home), 1000.0);
+    h.say(&b, "user", "which projector is better", json!(20));
+    let c = h.session("in the app, nothing said", Some(&app), 1500.0);
+    let d = h.session("the library", None, 1600.0);
+    h.say(&d, "user", "tidy the library", json!(30));
+    h.say(&d, "tool", &format!("Edit({lib}/util.py)"), json!(31));
+    h.index();
+    let (of, g) = (h.m.of_sessions().unwrap(), h.m.gather(None, false).unwrap());
+    // (every session of a project: the desk's own answer; the one that is its own matter: on the desk only)
+    for k in [&a, &c, &d] {
+        assert_eq!(of[k]["id"], g.of[k], "{k}");
+    }
+    assert_eq!(of[&a]["title"], "app");
+    assert_eq!(of[&d]["id"], json!(h.mid("lib")));
+    assert!(g.of.contains_key(&b) && !of.contains_key(&b));
+    // (and no project to put another session on, by the person's word or as what one is opened for)
+    let own = g.of[&b].as_str().unwrap().to_string();
+    assert_eq!(h.m.of_kept(&b).unwrap(), own);
+    assert!(!h.m.place(&a, &own, "said", None).unwrap());
+    assert!(!h.m.place(&c, &own, "start", None).unwrap());
+    assert_eq!(h.m.of_sessions().unwrap()[&a]["id"], json!(h.mid("app")));
+    // (a matter merged into another: the one it is in, for the list as for the desk)
+    assert!(
+        h.m.set(&h.mid("lib"), None, None, Some(&h.mid("app")), None)
+            .unwrap()
+    );
+    assert_eq!(h.m.of_sessions().unwrap()[&d]["id"], json!(h.mid("app")));
+    // (a session dropped from the record leaves no placing)
+    assert!(h.m.place(&c, &h.mid("lib"), "said", None).unwrap());
+    h.book.set(&c, &json!({"archived": now()})).unwrap();
+    Book::drop(&h.book, &c).unwrap();
+    h.index();
+    let left = h
+        .book
+        .read(|c_| sturnus_store::py::dicts(c_, "SELECT kept FROM placed", []))
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }
 
 // ---------- Desk ----------

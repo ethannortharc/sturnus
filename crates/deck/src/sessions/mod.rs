@@ -171,6 +171,11 @@ pub struct Hub {
     shown_projects: RwLock<Option<HashSet<String>>>,
     /// When the teams were last moved on.
     teams_at: Mutex<f64>,
+    /// When the record was last asked to go through what was said since; what the last going-through failed with
+    /// ('' when it went well), and what the page was last told of that.
+    record_at: Mutex<f64>,
+    record_err: Arc<Mutex<String>>,
+    record_said: Mutex<String>,
     /// When this deck started (`STARTED`).
     pub started: f64,
 }
@@ -223,6 +228,9 @@ impl Hub {
             own: Mutex::new(Own::default()),
             shown_projects: RwLock::new(None),
             teams_at: Mutex::new(0.0),
+            record_at: Mutex::new(0.0),
+            record_err: Arc::default(),
+            record_said: Mutex::default(),
             started: now(),
         }
     }
@@ -279,6 +287,9 @@ impl Hub {
                 false,
             );
         }
+        if seen {
+            self.record_tick(RECORD_EVERY);
+        }
         // (sessions whose usage limit has reset go on: on what this collect saw, every few seconds)
         if seen && let Err(e) = self.go_on_pass() {
             let e = crate::util::repr_of(&e);
@@ -291,6 +302,61 @@ impl Hub {
             );
         }
         2.0
+    }
+}
+
+/// Seconds between two times the loop has the record go through what was said since (new after 0.52: brief 59).
+const RECORD_EVERY: f64 = 15.0;
+
+impl Hub {
+    /// The record goes through what was said since, when that was last asked more than EVERY seconds ago: the
+    /// sessions' list says which project each session's work is on from it, and with the desk not open nothing else
+    /// goes through it. Off the loop, which does not wait for a long session; one going-through at a time, which the
+    /// record's own lock sees to; a session just gone through rests, as for the desk. One that failed is said on the
+    /// page by the next call, once for as long as it fails the same way.
+    pub fn record_tick(&self, every: f64) {
+        use api::Sessions;
+        use sturnus_base::tx;
+        let e = self.record_err.lock().unwrap().clone();
+        {
+            let mut said = self.record_said.lock().unwrap();
+            if *said != e {
+                if !e.is_empty() {
+                    self.note(
+                        tx(
+                            &format!("整理会话记录时出错：{e}"),
+                            &format!("Going through the record failed: {e}"),
+                        ),
+                        false,
+                    );
+                }
+                *said = e;
+            }
+        }
+        {
+            let mut at = self.record_at.lock().unwrap();
+            if now() - *at <= every {
+                return;
+            }
+            *at = now();
+        }
+        let Some(matters) = self.matters.get() else {
+            return;
+        };
+        let (record, err) = (matters.record(), self.record_err.clone());
+        let spawned = std::thread::Builder::new()
+            .name("record".into())
+            .spawn(move || {
+                let e = match record.index(false, None, false, false) {
+                    Ok(_) => String::new(),
+                    Err(e) => crate::util::repr_of(&e),
+                };
+                *err.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = e;
+            });
+        if let Err(e) = spawned {
+            *self.record_err.lock().unwrap() = e.to_string();
+        }
     }
 }
 

@@ -752,6 +752,152 @@ fn a_collect_shows_what_the_hooks_and_claude_code_s_own_list_say() {
     assert_eq!(m.hub.step(), 2.0);
 }
 
+/// The matters' part as far as the loop asks it: the record of matters, over the test's own record.
+struct Rec(Arc<sturnus_matters::Matters>);
+
+impl api::Matters for Rec {
+    fn matters_live(&self) -> Obj {
+        unimplemented!()
+    }
+    fn matters_tasks(&self) -> Arc<Vec<Value>> {
+        unimplemented!()
+    }
+    fn show_page(
+        &self,
+        _r: &Obj,
+        _ss: Option<&Obj>,
+        _now: Option<f64>,
+    ) -> anyhow::Result<Option<Obj>> {
+        unimplemented!()
+    }
+    fn record(&self) -> Arc<sturnus_matters::Matters> {
+        self.0.clone()
+    }
+    fn remembered_view(&self) -> anyhow::Result<Value> {
+        unimplemented!()
+    }
+    fn teams_tick(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn matters_tasks_anew(&self) {}
+}
+
+/// The loop has the record go through what was said since, off the loop (`Hub::record_tick`): the sessions' list
+/// says which project a session's work is on with nobody reading the desk. One going-through that fails is said on
+/// the page, once for as long as it fails the same way.
+#[test]
+fn the_loop_has_the_record_gone_through_with_the_desk_not_open() {
+    let w = world();
+    let m = made(&w);
+    // (the test's own folders counted as no temporary ones: a session in one is a trial, on no matter)
+    let was = sturnus_matters::temp_dirs();
+    sturnus_matters::set_temp(&[]);
+    let home = w.p("rec-home");
+    let app = format!("{home}/work/app");
+    std::fs::create_dir_all(format!("{app}/.git")).unwrap();
+    let book = Arc::new(Book::new(Some(&w.dir.join("rec-home/sessions.db"))).unwrap());
+    let roots = Arc::new(sturnus_matters::Roots::new(Some(&home), &[]));
+    let record =
+        Arc::new(sturnus_matters::Matters::new(book.clone(), Some(roots), None, None).unwrap());
+    let k = book
+        .add(
+            "The list",
+            &format!("{home}/work"),
+            "claude",
+            None,
+            "lister",
+            Some(1000.0),
+        )
+        .unwrap();
+    book.say(
+        &k,
+        1,
+        "/none/lister.jsonl",
+        0,
+        &[
+            json!({"who": "user", "text": "fix the list", "at": 1010.0}),
+            json!({"who": "tool", "text": format!("Edit({app}/list.py)"), "at": 1011.0}),
+        ],
+        0,
+        false,
+    )
+    .unwrap();
+    assert!(record.of_sessions().unwrap().is_empty());
+    m.hub
+        .matters
+        .set(Some(Arc::new(Rec(record.clone())) as Arc<dyn api::Matters>));
+    let until = |what: &str, done: &dyn Fn() -> bool| {
+        let t = std::time::Instant::now();
+        while !done() {
+            assert!(t.elapsed().as_secs() < 20, "waited 20 s for {what}");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    };
+    // (asked: it does not wait for the going-through, which is done a moment later; asked again within the time
+    // between two, nothing is started)
+    let t = std::time::Instant::now();
+    m.hub.record_tick(3600.0);
+    assert!(t.elapsed().as_secs_f64() < 5.0);
+    until("the session's project", &|| {
+        record.of_sessions().unwrap().contains_key(&k)
+    });
+    assert_eq!(
+        record.of_sessions().unwrap()[&k]["id"],
+        json!(sturnus_matters::Matters::mid("repo", &app))
+    );
+    book.say(
+        &k,
+        1,
+        "/none/lister.jsonl",
+        2,
+        &[json!({"who": "user", "text": "and again", "at": 1020.0})],
+        0,
+        false,
+    )
+    .unwrap();
+    m.hub.record_tick(3600.0);
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let went = |c: &rusqlite::Connection| {
+        sturnus_store::py::dicts(c, "SELECT n FROM went WHERE kept = ?", [k.as_str()])
+    };
+    assert_eq!(book.read(went).unwrap().len(), 1);
+    // (when it is time again: gone through)
+    until("the second word", &|| {
+        m.hub.record_tick(0.0);
+        book.read(went).unwrap().len() == 2
+    });
+    // (one that fails is said on the page by the next asking, and once)
+    let said = || -> usize {
+        m.hub.collect().unwrap();
+        m.hub.state()["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                let t = e["text"].as_str().unwrap_or("");
+                t.contains("Going through the record failed") || t.contains("整理会话记录时出错")
+            })
+            .count()
+    };
+    assert_eq!(said(), 0);
+    book.tx(|c| {
+        c.execute("DROP TABLE went_seen", [])?;
+        Ok(())
+    })
+    .unwrap();
+    until("the failure said", &|| {
+        m.hub.record_tick(0.0);
+        said() > 0
+    });
+    for _ in 0..5 {
+        m.hub.record_tick(0.0);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    assert_eq!(said(), 1);
+    let was: Vec<&str> = was.iter().map(String::as_str).collect();
+    sturnus_matters::set_temp(&was);
+}
+
 #[test]
 fn the_person_s_words_reach_a_session_in_no_pane_by_mail() {
     let w = world();

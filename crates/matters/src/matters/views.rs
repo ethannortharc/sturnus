@@ -12,6 +12,13 @@ use crate::py::{basename, clipv, eq, get, int, items, lower, num0, or, pylen, te
 use crate::words::Counter;
 use crate::{ACTIVE, STAGES, day_start, day_starts};
 
+/// (kept id -> matter by its last word, the sessions with words gone through, the sessions placed whole)
+pub(crate) type Of = (
+    Map<String, Value>,
+    HashSet<String>,
+    HashMap<String, (String, String)>,
+);
+
 /// Everything counted that the views are made of, in one reading (`gather`'s dict): the matters with their names and
 /// workspaces, each session's matter (that of its last word), and each matter's words (how many, the last one's time).
 #[derive(Debug, Clone)]
@@ -40,6 +47,123 @@ fn max_of(xs: impl IntoIterator<Item = Value>) -> Value {
 }
 
 impl Matters {
+    /// (inside one read) Where the last of each session's words went (kept id -> matter, through merges), which
+    /// sessions have words that were gone through, and the sessions placed whole.
+    pub(crate) fn _of_c(&self, c: &Connection, rows: &Rows) -> Result<Of> {
+        let mut of = Map::new();
+        // (one MAX and no other aggregate: SQLite then takes the other columns from the row that holds it)
+        for r in dicts(
+            c,
+            "SELECT kept, matter, MAX(seg * 1000000 + n) m FROM went WHERE matter != '' GROUP BY kept",
+            [],
+        )? {
+            of.insert(
+                text(&r["kept"]),
+                json!(self.real(rows, &text(&r["matter"]))),
+            );
+        }
+        let spoke: HashSet<String> = dicts(c, "SELECT DISTINCT kept FROM went", [])?
+            .iter()
+            .map(|r| text(&r["kept"]))
+            .collect();
+        Ok((of, spoke, super::placed_all(c)?))
+    }
+
+    /// (after that read: folders are asked of the file system) The rest of which matter a session's work is on. Where
+    /// the person put the whole session, it is that, whatever its last word says. A session nothing was said in yet:
+    /// what it was opened for, else the repository it was opened in, when that is a matter. Not one whose words lead
+    /// nowhere, a trial in a temporary folder: it works on no matter.
+    pub(crate) fn _of_rest(
+        &self,
+        rows: &Rows,
+        kept: &Map<String, Value>,
+        of: &mut Map<String, Value>,
+        spoke: &HashSet<String>,
+        whole: &HashMap<String, (String, String)>,
+    ) {
+        for (kid, k) in kept {
+            if let Some((m, how)) = whole.get(kid).filter(|(m, _)| rows.contains_key(m))
+                && (how == "said" || !spoke.contains(kid))
+            {
+                of.insert(kid.clone(), json!(self.real(rows, m)));
+                continue;
+            }
+            let folder = text(at(k, "folder"));
+            if !of.contains_key(kid)
+                && !spoke.contains(kid)
+                && !Self::temp(&folder)
+                && let Some(root) = self.roots.of(&folder)
+            {
+                let mid = Self::mid("repo", &root);
+                if rows.contains_key(&mid) {
+                    of.insert(kid.clone(), json!(self.real(rows, &mid)));
+                }
+            }
+        }
+    }
+
+    /// Which matter each session's work is on, for a list of the sessions: kept id -> `{id, title, kind}` (and `put`
+    /// where the person put the session there), only where that is a project (a repository, or a matter the person
+    /// made; a session's own matter is no project). What the desk's gathering says, read as the record stands:
+    /// nothing is gone through for it.
+    pub fn of_sessions(&self) -> Result<Map<String, Value>> {
+        let (rows, kept, mut of, spoke, whole) = self.book.read(|c| {
+            let rows = self.rows_c(c)?;
+            let kept: Map<String, Value> = dicts(c, "SELECT id, folder FROM kept", [])?
+                .into_iter()
+                .map(|r| (text(&r["id"]), Value::Object(r)))
+                .collect();
+            let (of, spoke, whole) = self._of_c(c, &rows)?;
+            Ok((rows, kept, of, spoke, whole))
+        })?;
+        self._of_rest(&rows, &kept, &mut of, &spoke, &whole);
+        let mut out = Map::new();
+        for (kid, mid) in of {
+            let Some(m) = mid.as_str().and_then(|m| rows.get(m)) else {
+                continue;
+            };
+            if at(m, "kind") == "talk" {
+                continue;
+            }
+            let title = if truthy(at(m, "title")) {
+                at(m, "title").clone()
+            } else {
+                json!(basename(&text(at(m, "key"))))
+            };
+            let mut row = json!({"id": at(m, "id"), "title": title, "kind": at(m, "kind")});
+            if whole.get(&kid).is_some_and(|(_, how)| how == "said") {
+                row["put"] = json!(true); // (the person's own word on the session: the page offers to take it back)
+            }
+            out.insert(kid, row);
+        }
+        Ok(out)
+    }
+
+    /// The matter the work of the session called NAME is on, as `of_sessions` has it (a project only): of the
+    /// sessions of that name, the one with a terminal open, else the one last active. None when no session is
+    /// called so, or its work is on no project. (A session in a folder that holds many repositories asks for "this
+    /// project" by it: `amail find --here`, `amail learn`, `amail pack`.) What was said in that session since the
+    /// record was last gone through is gone through first (`index_one`): the answer files a note and puts a package,
+    /// and must not be the project the session worked on before.
+    pub fn of_named(&self, name: &str) -> Result<Option<String>> {
+        if name.is_empty() {
+            return Ok(None);
+        }
+        let kid = self.book.read(|c| {
+            Ok(one(
+                c,
+                "SELECT k.id FROM kept k WHERE k.name = ? ORDER BY EXISTS (SELECT 1 FROM terms t WHERE t.kept = k.id AND t.ended IS NULL) DESC, k.at DESC LIMIT 1",
+                [name],
+            )?
+            .map(|r| text(&r["id"])))
+        })?;
+        let Some(kid) = kid else {
+            return Ok(None);
+        };
+        self.index_one(&kid, None)?;
+        Ok(self.of_sessions()?.get(&kid).map(|m| text(&m["id"])))
+    }
+
     /// Each matter's name: the person's, else its repository's folder, else its session's title.
     pub(crate) fn _titles(&self, c: &Connection, mut rows: Rows) -> Result<Rows> {
         let kept: Map<String, Value> = dicts(c, "SELECT id, title FROM kept", [])?
@@ -132,19 +256,14 @@ impl Matters {
         let now = super::or_now(now);
         self.index(false, Some(now), fresh, fresh)?;
         let spaces = self.book.spaces()?;
-        let (mut rows, kept, mut of, spoke, tally) = self.book.read(|c| {
+        let (mut rows, kept, mut of, spoke, whole, tally) = self.book.read(|c| {
             let rows = self._titles(c, self.rows_c(c)?)?;
             let kept: Map<String, Value> =
                 dicts(c, "SELECT id, title, space, folder, kind, name, made, at, archived, state FROM kept", [])?
                     .into_iter()
                     .map(|r| (text(&r["id"]), Value::Object(r)))
                     .collect();
-            let mut of = Map::new();
-            // (one MAX and no other aggregate: SQLite then takes the other columns from the row that holds it)
-            for r in dicts(c, "SELECT kept, matter, MAX(seg * 1000000 + n) m FROM went WHERE matter != '' GROUP BY kept", [])? {
-                of.insert(text(&r["kept"]), json!(self.real(&rows, &text(&r["matter"]))));
-            }
-            let spoke: HashSet<String> = dicts(c, "SELECT DISTINCT kept FROM went", [])?.iter().map(|r| text(&r["kept"])).collect();
+            let (of, spoke, whole) = self._of_c(c, &rows)?;
             let mut tally = Map::new();
             for r in dicts(c, "SELECT matter, COUNT(*) n, MAX(at) at, MIN(at) since FROM went WHERE matter != '' GROUP BY matter", [])? {
                 let (rat, rsince) = (crate::py::or(&r["at"], 0), crate::py::or(&r["since"], 0));
@@ -167,23 +286,9 @@ impl Matters {
                     t.insert("last".into(), r["text"].clone());
                 }
             }
-            Ok((rows, kept, of, spoke, tally))
+            Ok((rows, kept, of, spoke, whole, tally))
         })?;
-        for (kid, k) in &kept {
-            // (a session nothing was said in yet: the repository it was opened in, when that is a matter. Not one whose
-            // words lead nowhere, a trial in a temporary folder: it works on no matter)
-            let folder = text(at(k, "folder"));
-            if !of.contains_key(kid)
-                && !spoke.contains(kid)
-                && !Self::temp(&folder)
-                && let Some(root) = self.roots.of(&folder)
-            {
-                let mid = Self::mid("repo", &root);
-                if rows.contains_key(&mid) {
-                    of.insert(kid.clone(), json!(self.real(&rows, &mid)));
-                }
-            }
-        }
+        self._of_rest(&rows, &kept, &mut of, &spoke, &whole);
         let ids: Vec<String> = rows.keys().cloned().collect();
         for id in ids {
             let space = self._scope(&spaces, &rows[&id], &kept);
