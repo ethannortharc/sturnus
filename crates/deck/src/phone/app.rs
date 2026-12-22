@@ -14,7 +14,7 @@ use super::{PhoneSide, list_of, obj_of};
 use crate::api::Obj;
 use crate::config::defaults;
 use crate::sessions::{ME_NAME, at, has, over, text_at};
-use crate::util::{needs_person, say_how, tilde};
+use crate::util::{busy_back, needs_person, say_how, tilde};
 
 /// `(v or '')[:n]`: a text cut to N characters (a list to N items); '' for what is none.
 fn cut(v: &Value, n: usize) -> Value {
@@ -67,7 +67,7 @@ pub fn app_standing(s: &Obj) -> String {
     }
     if app_attention(s).is_some() {
         "waiting"
-    } else if at(s, "state") == "working" {
+    } else if at(s, "state") == "working" || busy_back(s) {
         "working"
     } else {
         "idle"

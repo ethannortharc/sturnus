@@ -725,12 +725,15 @@ impl Desk {
     /// How the session started so (B) stands now, in words: as the matters see it (LIVE: `matters_live`), starting for
     /// a while after it was started.
     fn standing_words(&self, b: &StartedBy, live: &Obj, now: f64) -> &'static str {
-        let st = live
-            .get(&b.kept)
+        let l = live.get(&b.kept);
+        let st = l
             .and_then(|l| l.get("st"))
             .and_then(Value::as_str)
             .unwrap_or("");
         match st {
+            "working" if l.is_some_and(|l| py::truthy(py::get(l, "back"))) => {
+                "idle: its turn has ended; something it started still runs in the background"
+            }
             "working" => "at work",
             "prompt" => "stopped at a prompt in its terminal, the person's to answer",
             "idle" | "unseen" => "idle: its turn has ended",

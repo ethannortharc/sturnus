@@ -16,7 +16,7 @@
 //   summary, 为什么值得看, the site and when, 看原文 (a new tab, noopener noreferrer). Each card: 赞, 踩, a score of 1 to
 //   5, behind one more press a line of why, and 不看这个来源; a press shows at once and is undone by pressing again.
 // - Along the top: which newsletter, the issues by date to step through, 现在生成, 调整; while an issue is made, its steps
-//   with their counts as they happen; a failed one says why and offers to try again.
+//   with their counts as they happen; one that failed is said, with why and 再试一次, only where that is of use (nwFailed).
 // - 调整: every field of the newsletter, a topic a line pulled open for its fields, beside each how it is rated;
 //   它学到的; the sites rated and those blocked; 发送 (signed in only: a service and the recipients for email and for SMS,
 //   when, the link back, a test of each), saved by its own button; 模型 (signed in only, the same for every newsletter:
@@ -138,7 +138,7 @@ function nwIssuesHtml(l) {
   const done = is.filter(i => i.state === 'done'), at = done.findIndex(i => i.id === cur);
   const older = at >= 0 ? done[at + 1] : null, newer = at > 0 ? done[at - 1] : null;
   const step = (i, label, cls) => (i ? `<a class="nw-step ${cls}" href="${nwTo(l.id, '/i/' + i.id)}" title="${esc(label)}">${cls === 'prev' ? '‹' : '›'}</a>` : `<span class="nw-step ${cls} off">${cls === 'prev' ? '‹' : '›'}</span>`);
-  const mark = { failed: tt('没做成', 'failed'), stopped: tt('停下了', 'stopped'), making: tt('在生成', 'being made') };
+  const mark = { making: tt('在生成', 'being made') };
   return `<nav class="nw-issues" aria-label="${esc(tt('往期', 'Issues'))}">${step(older, tt('前一期', 'The issue before'), 'prev')}<div class="nw-dates">${is.map(i => {
     const st = nwT(i.state), label = `${nwShortDay(i.until) || nwWhen(i.begun)}`;
     const inner = `<b>${esc(label)}</b><small>${st === 'done' ? esc(tt(`第 ${nwN(i.n) || 0} 期`, `No. ${nwN(i.n) || 0}`)) : esc(Object.prototype.hasOwnProperty.call(mark, st) ? mark[st] : '')}</small>`;
@@ -146,7 +146,15 @@ function nwIssuesHtml(l) {
   }).join('')}</div>${step(newer, tt('后一期', 'The issue after'), 'next')}</nav>`;
 }
 
-// (while an issue of this newsletter is made: its steps as they happen; in line; a run that failed or stopped)
+// (a run that failed is no issue, and nothing is said of it where the person can do nothing with it: the clock's own
+// miss of a morning, tried again half an hour later. Said: one they asked for by hand, for an hour; and the clock's when
+// there is no issue at all, or when it failed four times in a row, which is two days without an issue)
+const NW_MISSES = 4;
+function nwFailed(latest, shown) {
+  if (latest.state !== 'failed' || (nwN(latest.begun) || 0) <= (nwN(shown.begun) || 0)) return false;
+  return latest.by === 'hand' ? Date.now() / 1000 - (nwN(latest.ended) || nwN(latest.begun) || 0) < 3600 : !nwId(shown.id, 'i-') || (nwN(latest.misses) || 0) >= NW_MISSES;
+}
+// (while an issue of this newsletter is made: its steps as they happen; in line; a run that failed, where that is said)
 function nwRunHtml(l) {
   const j = NW.j || {}, run = nwO(j.run), latest = nwO(j.latest);
   if (run.letter === l.id) {
@@ -158,9 +166,8 @@ function nwRunHtml(l) {
   if (nwA(j.queue).includes(l.id)) return `<section class="nw-run quiet"><b>${tt('在排队：前面那一份做完就轮到它', 'In line: it is made once the one before is done')}</b><button type="button" class="dk-btn" data-nw-stop="${esc(l.id)}">${tt('不做了', 'Cancel')}</button></section>`;
   const note = nwT(j.note);
   if (note) return `<p class="nw-note">${esc(note)}</p>`;
-  const shownAt = nwN(nwO(j.issue).begun) || 0;
-  if ((latest.state === 'failed' || latest.state === 'stopped') && (nwN(latest.begun) || 0) > shownAt) {
-    return `<section class="nw-run bad"><b>${latest.state === 'failed' ? tt('上一次没做成', 'The last one failed') : tt('上一次停下了', 'The last one was stopped')}</b><span class="why">${esc(nwT(latest.why))}</span><button type="button" class="dk-btn" data-nw-make="${esc(l.id)}">${tt('再试一次', 'Try again')}</button></section>`;
+  if (nwFailed(latest, nwO(j.issue))) {
+    return `<section class="nw-run bad"><b>${tt('上一次没做成', 'The last one failed')}</b><span class="why">${esc(nwT(latest.why))}</span><button type="button" class="dk-btn" data-nw-make="${esc(l.id)}">${tt('再试一次', 'Try again')}</button></section>`;
   }
   return '';
 }
@@ -204,7 +211,9 @@ function nwIssueHtml() {
   let k = 1;
   const topic = g => `<section class="nw-topic"><h3 class="nw-topic-h">${nwLine(g.name || tt('其他', 'Other'))}</h3><div class="nw-cards">${g.list.map(x => `<div class="nw-slot">${nwCardHtml(x, false, k++)}</div>`).join('')}</div></section>`;
   const took = nwO(i.took), n = (v, zh, en) => (nwN(v) != null ? esc(tt(`${v} ${zh}`, `${v} ${en}`)) : '');
-  const foot = [n(took.searches, '次搜索', took.searches === 1 ? 'search' : 'searches'), n(took.calls, '次问模型', took.calls === 1 ? 'model call' : 'model calls'), nwN(took.searches_failed) > 0 ? `<span class="warn">${esc(tt(`${took.searches_failed} 次搜索没成功`, `${took.searches_failed} ${took.searches_failed === 1 ? 'search' : 'searches'} failed`))}${nwT(nwA(took.search_fault)[LANG === 'en' ? 1 : 0]) ? esc(tt('：', ': ') + nwT(nwA(took.search_fault)[LANG === 'en' ? 1 : 0])) : ''}</span>` : '', n(took.pages, '个网页', took.pages === 1 ? 'page fetched' : 'pages fetched'), n(took.pictures, '张图片', took.pictures === 1 ? 'picture' : 'pictures'), nwN(took.secs) != null ? esc(tt(`${Math.round(took.secs)} 秒`, `${Math.round(took.secs)} s`)) : '', nwN(took.ratings) != null ? esc(tt(`参考了 ${took.ratings} 个打分`, `made with ${took.ratings} ratings`)) : '', nwN(took.learned_at) > 0 ? esc(tt(`「它学到的」写于 ${agoT(took.learned_at)}`, `“what it learned” of ${agoT(took.learned_at)}`)) : ''].filter(Boolean);
+  // (a topic nothing came for is named: an issue of two topics with the cards of one leaves the person guessing)
+  const none = nwA(took.none_for).filter(x => typeof x === 'string');
+  const foot = [none.length ? `<span class="warn">${esc(tt(`没找到新内容：${none.join('、')}`, `Nothing new found: ${none.join(', ')}`))}</span>` : '', n(took.searches, '次搜索', took.searches === 1 ? 'search' : 'searches'), n(took.calls, '次问模型', took.calls === 1 ? 'model call' : 'model calls'), nwN(took.searches_failed) > 0 ? `<span class="warn">${esc(tt(`${took.searches_failed} 次搜索没成功`, `${took.searches_failed} ${took.searches_failed === 1 ? 'search' : 'searches'} failed`))}${nwT(nwA(took.search_fault)[LANG === 'en' ? 1 : 0]) ? esc(tt('：', ': ') + nwT(nwA(took.search_fault)[LANG === 'en' ? 1 : 0])) : ''}</span>` : '', n(took.pages, '个网页', took.pages === 1 ? 'page fetched' : 'pages fetched'), n(took.pictures, '张图片', took.pictures === 1 ? 'picture' : 'pictures'), nwN(took.secs) != null ? esc(tt(`${Math.round(took.secs)} 秒`, `${Math.round(took.secs)} s`)) : '', nwN(took.ratings) != null ? esc(tt(`参考了 ${took.ratings} 个打分`, `made with ${took.ratings} ratings`)) : '', nwN(took.learned_at) > 0 ? esc(tt(`「它学到的」写于 ${agoT(took.learned_at)}`, `“what it learned” of ${agoT(took.learned_at)}`)) : ''].filter(Boolean);
   return `<article class="nw-issue"><div class="nw-front${first ? '' : ' alone'}"><header class="nw-mast"><div class="nw-mast-l"><span class="nw-name">${nwLine(l.name)}</span><span class="nw-date">${esc(nwDay(i.until))}</span><span class="nw-no">${esc(tt(`第 ${nwN(i.n) || 0} 期`, `Issue ${nwN(i.n) || 0}`))}</span></div>
       <h2>${nwLine(i.title)}</h2>${nwT(i.lead) ? `<p class="nw-lead">${esc(nwT(i.lead))}</p>` : ''}</header>${first ? `<div class="nw-hero">${nwCardHtml(first, true, 0)}</div>` : ''}</div>
     ${groups.length ? `<div class="nw-topics">${groups.map(topic).join('')}</div>` : ''}

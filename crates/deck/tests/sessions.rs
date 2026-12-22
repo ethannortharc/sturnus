@@ -1870,6 +1870,23 @@ fn the_plugin_answers_the_page_and_goes_with_its_routes() {
             401
         );
 
+        // what runs in a session's background: nothing here, of a session that is; none of one that is not
+        let a = ask("GET", "/api/back?id=claude:C-1", &[], None);
+        let v = json_of(&a);
+        assert_eq!(
+            (a.status, &v["ok"], &v["ended"], v.get("job")),
+            (200, &json!(true), &json!([]), None)
+        );
+        let a = ask("GET", "/api/back?id=codex:T-1&job=p9", &[], None);
+        assert_eq!(
+            json_of(&a)["job"],
+            json!({"id": "p9", "cmd": "", "out": null})
+        );
+        assert_eq!(
+            ask("GET", "/api/back?id=claude:nope", &[], None).status,
+            404
+        );
+
         // a pane's screen and a terminal, of a session in no pane
         let a = ask("GET", "/api/screen?id=codex:T-1", &[], None);
         assert_eq!(
@@ -1995,6 +2012,370 @@ fn the_plugin_answers_the_page_and_goes_with_its_routes() {
             json!(true)
         );
     }));
+}
+
+/// What goes on in the background of a session (2026-12-22, the person's word: a session whose turn is over while
+/// commands and sub-agents it started go on is at work, not idle, and what they are stands beside its conversation):
+/// from Claude Code's own list, the processes and the conversation, to the state, amail's view, the route and the page.
+#[test]
+fn a_session_whose_commands_and_sub_agents_go_on_is_at_work_and_they_are_listed() {
+    let w = world();
+    let now = sturnus_base::now();
+    let me = i64::from(std::process::id());
+    let list = |name: &str, pid: i64, sid: &str, status: &str| {
+        put(
+            w.dir.join(format!("claude/{pid}.json")),
+            &json!({"pid": pid, "sessionId": sid, "name": name, "cwd": w.p("ws/demo"), "status": status, "kind": "interactive",
+                    "entrypoint": "cli", "updatedAt": (now - 60.0) * 1000.0, "statusUpdatedAt": (now - 90.0) * 1000.0}),
+        );
+    };
+    list("busy-behind", me, "C-bg", "shell");
+    // (the conversation: a build that goes on, a watch, one that failed, and two sub-agents)
+    let tasks = w.dir.join("home/run/tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    std::fs::write(
+        tasks.join("bbuild1.output"),
+        "compiling\n\u{1b}[32mhalf way\u{1b}[0m <b>there</b>\n",
+    )
+    .unwrap();
+    let out = tasks.join("bbuild1.output").to_string_lossy().into_owned();
+    let talk = std::cell::RefCell::new(String::new());
+    let said = |t: f64, mut v: Value| {
+        v["timestamp"] = json!(iso(t));
+        *talk.borrow_mut() += &format!("{v}\n");
+    };
+    let call = |id: &str, name: &str, cmd: &str, what: &str| {
+        json!({"type": "assistant", "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "id": id, "name": name, "input": {"command": cmd, "description": what}}]}})
+    };
+    let answer = |id: &str, result: Value| {
+        json!({"type": "user", "toolUseResult": result,
+               "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": "x"}]}})
+    };
+    said(
+        now - 700.0,
+        call("t1", "Bash", "make <all>", "Build <b>everything</b>"),
+    );
+    said(
+        now - 699.0,
+        answer(
+            "t1",
+            json!({"backgroundTaskId": "bbuild1", "backgroundOutputPath": out}),
+        ),
+    );
+    said(
+        now - 600.0,
+        call("t2", "Monitor", "tail -f log", "Errors in the log"),
+    );
+    said(
+        now - 599.0,
+        answer("t2", json!({"taskId": "mwatch1", "timeoutMs": 1})),
+    );
+    said(
+        now - 500.0,
+        call("t3", "Bash", "false", "The one that failed"),
+    );
+    said(
+        now - 499.0,
+        answer("t3", json!({"backgroundTaskId": "bfail01"})),
+    );
+    for (id, what) in [("a00000001", "Goes on"), ("a00000002", "Has ended")] {
+        said(
+            now - 400.0,
+            answer(
+                "t4",
+                json!({"isAsync": true, "status": "async_launched", "agentId": id, "description": what}),
+            ),
+        );
+    }
+    for (id, how, words) in [
+        ("bfail01", "failed", "failed with exit code 2"),
+        ("a00000002", "completed", "done"),
+    ] {
+        let note = format!(
+            "<task-notification>\n<task-id>{id}</task-id>\n<status>{how}</status>\n<summary>{words}</summary>\n</task-notification>"
+        );
+        said(
+            now - 300.0,
+            json!({"type": "queue-operation", "operation": "enqueue", "content": note}),
+        );
+    }
+    let folder = w.dir.join("home/.claude/projects/-demo");
+    std::fs::create_dir_all(folder.join("C-bg/subagents")).unwrap();
+    std::fs::write(folder.join("C-bg.jsonl"), talk.borrow().as_bytes()).unwrap();
+    for (id, what) in [("a00000001", "Goes on"), ("a00000002", "Has ended")] {
+        let f = folder.join(format!("C-bg/subagents/agent-{id}"));
+        put(
+            f.with_extension("meta.json"),
+            &json!({"agentType": "worker", "description": what}),
+        );
+        let first = json!({"type": "user", "timestamp": iso(now - 400.0), "message": {"role": "user", "content": "go"}});
+        std::fs::write(f.with_extension("jsonl"), format!("{first}\n")).unwrap();
+        // (quiet for five minutes: on a long command, or over)
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(300);
+        for x in ["meta.json", "jsonl"] {
+            std::fs::File::open(f.with_extension(x))
+                .unwrap()
+                .set_modified(t)
+                .unwrap();
+        }
+    }
+
+    let shell = |pid: i64, ago: f64, cmd: &str| {
+        let line =
+            format!("source /x/shell-snapshots/snapshot-zsh-1.sh && eval '{cmd}' < /dev/null");
+        let mut p = proc(pid, "zsh", &["/bin/zsh", "-c", &line]);
+        p.ppid = me;
+        p.start = now - ago;
+        p
+    };
+    let mut claude = proc(me, "claude", &["claude"]);
+    claude.start = now - 5000.0;
+    let (hub, table) = hub_over(
+        &w,
+        vec![
+            claude,
+            shell(801, 699.5, "make <all>"),
+            shell(802, 599.5, "tail -f log"),
+        ],
+    );
+    hub.collect().unwrap();
+    let s = row(&hub, "claude:C-bg");
+    assert_eq!(
+        (&s["state"], &s["busy_back"]),
+        (&json!("idle"), &json!(true)),
+        "{s:?}"
+    );
+    let jobs = s["jobs"].as_array().unwrap();
+    let brief: Vec<_> = jobs
+        .iter()
+        .map(|j| (&j["id"], &j["kind"], &j["what"], &j["cmd"]))
+        .collect();
+    assert_eq!(
+        brief,
+        [
+            (
+                &json!("mwatch1"),
+                &json!("watch"),
+                &json!("Errors in the log"),
+                &json!("tail -f log")
+            ),
+            (
+                &json!("bbuild1"),
+                &json!("command"),
+                &json!("Build <b>everything</b>"),
+                &json!("make <all>")
+            ),
+        ]
+    );
+    let subs: HashMap<&str, (&Value, bool)> = s["subs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| {
+            (
+                a["id"].as_str().unwrap(),
+                (&a["state"], a.get("back").is_some()),
+            )
+        })
+        .collect();
+    assert_eq!(subs["a00000001"], (&json!("quiet"), true));
+    assert_eq!(subs["a00000002"], (&json!("done"), false));
+    // (what `amail status` reads: at work, and that its line takes words)
+    let view = sturnus_base::get(w.dir.join("mail/deck.json")).unwrap();
+    let v = &view["sessions"]["busy-behind"];
+    assert_eq!(
+        (&v["state"], &v["back"]),
+        (&json!("working"), &json!(true)),
+        "{v}"
+    );
+    let first = hub.state();
+
+    // (only the sub-agent left, an hour without a word, and Claude Code's list says idle: no end of it was said)
+    table.0.lock().unwrap().retain(|p| p.pid == me);
+    list("busy-behind", me, "C-bg", "idle");
+    let hour = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    for x in ["meta.json", "jsonl"] {
+        std::fs::File::open(folder.join(format!("C-bg/subagents/agent-a00000001.{x}")))
+            .unwrap()
+            .set_modified(hour)
+            .unwrap();
+    }
+    hub.collect().unwrap();
+    let s = row(&hub, "claude:C-bg");
+    assert_eq!((&s["busy_back"], s.get("jobs")), (&json!(true), None));
+    // (also with more that ended since than are listed: those are cut, it is not)
+    let ended: Vec<_> = (0..25)
+        .map(|i| folder.join(format!("C-bg/subagents/agent-b000000{i:02}")))
+        .collect();
+    for f in &ended {
+        put(
+            f.with_extension("meta.json"),
+            &json!({"agentType": "worker", "description": "x", "finished": true}),
+        );
+        std::fs::write(f.with_extension("jsonl"), "").unwrap();
+    }
+    hub.collect().unwrap();
+    let s = row(&hub, "claude:C-bg");
+    let subs = s["subs"].as_array().unwrap();
+    assert_eq!(
+        (&s["busy_back"], subs.len(), &subs[0]["id"]),
+        (&json!(true), 20, &json!("a00000001"))
+    );
+    for f in &ended {
+        for x in ["meta.json", "jsonl"] {
+            std::fs::remove_file(f.with_extension(x)).unwrap();
+        }
+    }
+
+    // (all of it over: idle, with nothing listed)
+    let note = "<task-notification><task-id>bbuild1</task-id><status>completed</status><summary>ok</summary></task-notification><task-notification><task-id>mwatch1</task-id><status>completed</status></task-notification><task-notification><task-id>a00000001</task-id><status>completed</status></task-notification>";
+    said(
+        now - 1.0,
+        json!({"type": "queue-operation", "operation": "enqueue", "content": note}),
+    );
+    std::fs::write(folder.join("C-bg.jsonl"), talk.borrow().as_bytes()).unwrap();
+    hub.collect().unwrap();
+    let s = row(&hub, "claude:C-bg");
+    assert!(
+        s.get("busy_back").is_none() && s.get("jobs").is_none(),
+        "{s:?}"
+    );
+    let view = sturnus_base::get(w.dir.join("mail/deck.json")).unwrap();
+    let v = &view["sessions"]["busy-behind"];
+    assert_eq!((&v["state"], v.get("back")), (&json!("idle"), None));
+    let after = hub.state();
+
+    page_of_the_background(&first, &after);
+}
+
+/// The page over the two states: at work in the list, its head and under its conversation, its tab with what runs and
+/// what ended (`tests/back_page.js` draws it with the page's own functions); then idle.
+fn page_of_the_background(first: &Obj, after: &Obj) {
+    let input = json!({"web": format!("{}/../../web", env!("CARGO_MANIFEST_DIR")), "first": first, "after": after,
+        "back": {"ok": true, "now": 0, "written": {"bbuild1": sturnus_base::now() - 200.0}, "ended": [
+            {"id": "bfail01", "kind": "command", "what": "The one that failed", "cmd": "false", "start": 10.0, "end": 75.0, "how": "failed", "code": 2},
+            {"id": "a00000002", "kind": "agent", "what": "Has ended", "cmd": "", "start": 1.0, "end": 2.0, "how": "completed", "code": null}],
+            "job": {"id": "bbuild1", "cmd": "make <all>", "out": {"text": "half way <b>there</b>", "size": 20, "at": 1.0}}}});
+    let mut node = std::process::Command::new("node")
+        .arg(format!("{}/tests/back_page.js", env!("CARGO_MANIFEST_DIR")))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write;
+        let mut to = node.stdin.take().unwrap();
+        to.write_all(input.to_string().as_bytes()).unwrap();
+    }
+    let r = node.wait_with_output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+    let out: Vec<(String, String)> = serde_json::from_slice(&r.stdout).unwrap();
+    let drawn = |what: &str| {
+        out.iter()
+            .find(|(w, _)| w == what)
+            .map(|(_, h)| h.as_str())
+            .unwrap_or_else(|| panic!("{what} not drawn"))
+    };
+    let has = |what: &str, all: &[&str]| {
+        for x in all {
+            assert!(drawn(what).contains(x), "{what}: no {x}\n{}", drawn(what));
+        }
+    };
+    let not = |what: &str, all: &[&str]| {
+        for x in all {
+            assert!(!drawn(what).contains(x), "{what}: {x}\n{}", drawn(what));
+        }
+    };
+    for (what, html) in &out {
+        for raw in [
+            "<b>everything</b>",
+            "<b>there</b>",
+            "make <all>",
+            "undefined",
+            "NaN",
+            "[object",
+        ] {
+            assert!(!html.contains(raw), "{what}: {raw}\n{html}");
+        }
+    }
+    // (drawn again while something in it is being read with the keyboard)
+    for part in [".kb-o", ".kb-c", "summary"] {
+        assert_eq!(
+            drawn(&format!("en · keyboard {part}")),
+            format!("[\"{part}\"]")
+        );
+    }
+    // (at work wherever it is shown, though its own turn is over)
+    assert_eq!(drawn("zh · first standing"), r#"[["working","工作中"],3]"#);
+    has("zh · first row", &["st-working", "工作中"]);
+    has(
+        "zh · first head",
+        &["kchip working", "data-kback", "<b>3</b>"],
+    );
+    has(
+        "zh · first pill",
+        &["这一轮答完了，后台还在跑", "kspin", "Goes on", "等 3 项"],
+    );
+    // (the tab: what runs, counted on it, before what is over)
+    has(
+        "zh · first tab",
+        &[
+            "title=\"3 项在跑\">3</b>",
+            "data-tab=\"sub/a00000001\"",
+            "data-kb=\"bbuild1\"",
+            "持续监看",
+            "没有新输出",
+            "其他子 agent",
+        ],
+    );
+    let tab = drawn("zh · first tab");
+    assert!(tab.find("sub/a00000001").unwrap() < tab.find("其他子 agent").unwrap());
+    assert!(tab.find("sub/a00000002").unwrap() > tab.find("其他子 agent").unwrap());
+    not("zh · first tab", &["最近结束的命令"]); // (not read yet)
+    has(
+        "zh · first tab read",
+        &[
+            "最近结束的命令",
+            "出错，退出码 2",
+            "跑了 1 分 5 秒",
+            "上次输出在",
+        ],
+    );
+    not("zh · first tab read", &["data-kb=\"a00000002\""]); // (a sub-agent stands among the sub-agents)
+    has(
+        "zh · first tab open",
+        &[
+            "data-kb=\"bbuild1\" open",
+            "half way &lt;b&gt;there&lt;/b&gt;",
+        ],
+    );
+    has("zh · left on", &["空闲 · 后台在跑", "kbg still"]);
+    // (over: idle, nothing said of a background)
+    assert_eq!(drawn("zh · after standing"), r#"[["idle","空闲"],0]"#);
+    assert_eq!(drawn("zh · after pill"), "");
+    assert_eq!(drawn("zh · cut off"), r#"[["idle","空闲"],0,""]"#);
+    assert_eq!(drawn("zh · let go"), "[0,false]");
+    not("zh · after head", &["data-kback"]);
+    has(
+        "zh · after tab",
+        &[
+            "后台没有在跑的东西",
+            "其他子 agent<span class=\"n\">2</span>",
+        ],
+    );
+    has("zh · stopped", &["这条会话停着"]);
+    has(
+        "en · first tab open",
+        &[
+            "Running",
+            "Other sub-agents",
+            "Commands that ended lately",
+            "The end of its output",
+        ],
+    );
+    assert!(drawn("asked").contains("/api/back?id=claude%3AC-bg&job=bbuild1"));
 }
 
 /// Words Sturnus composed, said to a session through the sessions' `say` (a part's, saying what it composed; or the

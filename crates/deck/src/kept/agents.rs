@@ -404,7 +404,11 @@ impl Keep {
             .sessions
             .everyone()
             .iter()
-            .filter(|s| text_at(s, "kind") == kind && !over(s) && text_at(s, "state") == "working")
+            .filter(|s| {
+                text_at(s, "kind") == kind
+                    && !over(s)
+                    && (text_at(s, "state") == "working" || has(s, "jobs"))
+            })
             .count();
         if kind == "codex" && busy > 0 && !anyway {
             return Ok((

@@ -17,7 +17,7 @@ use sturnus_base::{py, py_slice, tx};
 use super::{list_of, obj_of};
 use crate::api::Obj;
 use crate::sessions::{at, has, over, text_at};
-use crate::util::{ASKS, at_menu, one_line};
+use crate::util::{ASKS, at_menu, busy_back, one_line};
 
 /// `PHONE_FIELD.get(tool, '')`: the one field of a tool's input a person judges its prompt by.
 pub fn phone_field(tool: &str) -> &'static str {
@@ -286,7 +286,10 @@ pub fn phone_summary(sessions: &[Value], items: &[Obj]) -> Obj {
         .filter_map(Value::as_object)
         .filter(|s| !(has(s, "hidden") || has(s, "unknown") || over(s)))
         .collect();
-    let working = live.iter().filter(|s| at(s, "state") == "working").count();
+    let working = live
+        .iter()
+        .filter(|s| at(s, "state") == "working" || busy_back(s))
+        .count();
     let n = items.iter().filter(|i| at(i, "level") == "urgent").count();
     let new = items.len() - n;
     let mut parts: Vec<String> = Vec::new();

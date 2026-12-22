@@ -175,9 +175,14 @@ struct Lasts {
     setups: Mutex<Vec<f64>>,
     setups_fail: Mutex<bool>,
     stopped: Mutex<Vec<(String, Option<String>, String)>>,
+    /// The session a command of which began since the deck's last look.
+    runs: Mutex<String>,
 }
 
 impl api::Kept for Lasts {
+    fn runs_now(&self, s: &Obj) -> bool {
+        s["id"] == **self.runs.lock().unwrap()
+    }
     fn kept_view(&self, _sessions: &mut [Obj]) -> anyhow::Result<(Vec<Obj>, Vec<Obj>)> {
         unimplemented!()
     }
@@ -758,8 +763,8 @@ fn a_pass_of_the_clock_runs_what_is_due_and_stops_what_it_started_and_left_at_re
         .unwrap();
     assert_eq!(m.lasts.rested.lock().unwrap().len(), 1);
     // the sessions the clock started (in the last three days) that rest long enough are stopped; not one pinned, at
-    // work, starting, spoken in by the person, looked at in its window by another row, quiet for too short a time, or
-    // one the clock did not start
+    // work, starting, spoken in by the person, looked at in its window by another row, quiet for too short a time, with
+    // something of its own still running, or one the clock did not start
     let rest = *plans::PLAN_REST;
     let now = t0 + 2.0 * every;
     let kid = |name: &str| m.book.add(name, &app, "claude", None, name, None).unwrap();
@@ -772,11 +777,12 @@ fn a_pass_of_the_clock_runs_what_is_due_and_stops_what_it_started_and_left_at_re
         "elsewhere",
         "short",
         "mine",
+        "builds",
     ]
     .iter()
     .map(|n| kid(n))
     .collect();
-    for k in &ks[..7] {
+    for k in ks[..7].iter().chain(&ks[8..]) {
         m.book
             .plan_ran(&due, Some(k), Some(now - 60.0), false)
             .unwrap();
@@ -837,7 +843,22 @@ fn a_pass_of_the_clock_runs_what_is_due_and_stops_what_it_started_and_left_at_re
         row(7, &ks[7], json!({})),
         row(8, "s-old", json!({"id": "claude:old"})),
         row(9, "", json!({})),
+        // (its turn is over, and what it started would end with it)
+        row(
+            8,
+            &ks[8],
+            json!({"busy_back": true, "jobs": [{"id": "b1"}]}),
+        ),
     ];
+    // (a command left on for more than a day is no work going on, and would end with it all the same; so would one
+    // that the deck's last look did not see yet)
+    m.rows.everyone.lock().unwrap()[10].shift_remove("busy_back");
+    *m.lasts.runs.lock().unwrap() = "claude:0".into();
+    m.plans.plan_pass(now).unwrap();
+    assert!(m.lasts.stopped.lock().unwrap().is_empty());
+    m.lasts.runs.lock().unwrap().clear();
+    m.rows.everyone.lock().unwrap()[10].remove("jobs");
+    m.rows.everyone.lock().unwrap()[10].insert("busy_back".into(), true.into());
     m.plans.plan_pass(now).unwrap();
     assert_eq!(
         *m.lasts.stopped.lock().unwrap(),

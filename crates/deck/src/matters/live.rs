@@ -15,7 +15,7 @@ use super::{Desk, data, dict, lock, r_obj, said, stripped, with};
 use crate::api::{Done, Obj};
 use crate::config::model_for;
 use crate::phone::{phone_question, phone_said};
-use crate::util::{needs_person, record_trouble};
+use crate::util::{busy_back, needs_person, record_trouble};
 use crate::web::Reply;
 
 impl Desk {
@@ -46,6 +46,8 @@ impl Desk {
                 Some(l) if needs_person(l) => "prompt",
                 Some(l) if py::at(l, "state") == "working" => "working",
                 _ if py::truthy(py::at(k, "unseen")) => "unseen",
+                // (its turn over and read, and what it started goes on)
+                Some(l) if busy_back(l) => "working",
                 Some(_) => "idle",
                 None => "stopped",
             };
@@ -89,17 +91,19 @@ impl Desk {
                 Some(l) => py::at(l, "id").clone(),
                 None => Value::Null,
             };
-            out.insert(
-                kid.clone(),
-                Value::Object(dict(&[
-                    ("st", json!(st)),
-                    ("line", line),
-                    ("at", at),
-                    ("ask", py::or(&ask, "")),
-                    ("replied", py::at(k, "replied").clone()),
-                    ("live", live),
-                ])),
-            );
+            let mut one = dict(&[
+                ("st", json!(st)),
+                ("line", line),
+                ("at", at),
+                ("ask", py::or(&ask, "")),
+                ("replied", py::at(k, "replied").clone()),
+                ("live", live),
+            ]);
+            // (`working` by what it started alone: its turn is over, and it takes words)
+            if st == "working" && l.is_some_and(busy_back) {
+                one.insert("back".into(), true.into());
+            }
+            out.insert(kid.clone(), Value::Object(one));
         }
         out
     }

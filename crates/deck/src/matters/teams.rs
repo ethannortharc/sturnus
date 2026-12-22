@@ -116,7 +116,9 @@ impl Desk {
         } else {
             "stopped".into()
         };
-        let st = if st == "unseen" { "idle".into() } else { st };
+        // (by its turn, whether its answer was read or not: what it left running does not take back that it has ended)
+        let ended = st == "unseen" || py::truthy(py::get(&l, "back"));
+        let st = if ended { "idle".into() } else { st };
         let paused = st == "idle"
             && py::get(&l, "live").as_str().is_some_and(|id| {
                 self.sessions.everyone().iter().any(|s| {

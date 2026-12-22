@@ -283,7 +283,7 @@ fn item_of(r: &rusqlite::Row<'_>) -> rusqlite::Result<Item> {
 pub fn issue_begin(book: &Book, i: &Issue) -> anyhow::Result<i64> {
     book.tx(|c| {
         let n: i64 = c.query_row(
-            "SELECT COALESCE(MAX(n), 0) + 1 FROM nw_issues WHERE letter = ?",
+            "SELECT COALESCE(MAX(n), 0) + 1 FROM nw_issues WHERE letter = ? AND state = 'done'",
             [&i.letter],
             |r| r.get(0),
         )?;
@@ -304,6 +304,26 @@ pub fn issue_begin(book: &Book, i: &Issue) -> anyhow::Result<i64> {
         )?;
         Ok(n)
     })
+}
+
+/// Every newsletter's made issues numbered from 1 in the order they were made, once in the life of a record: until
+/// 0.56.0 a run that failed took a number too, and the page, which shows none of those, went from 1 to 3. How many
+/// numbers were changed.
+pub fn renumber(book: &Book) -> anyhow::Result<usize> {
+    if meta(book, "renumbered")?.is_some() {
+        return Ok(0);
+    }
+    let n = book.tx(|c| {
+        Ok(c.execute(
+            "UPDATE nw_issues SET n = made.k
+             FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY letter ORDER BY begun, n) AS k
+                   FROM nw_issues WHERE state = 'done') AS made
+             WHERE nw_issues.id = made.id AND nw_issues.n != made.k",
+            [],
+        )?)
+    })?;
+    meta_set(book, "renumbered", &serde_json::json!(true))?;
+    Ok(n)
 }
 
 /// The steps of the issue ID as they stand now (kept so that a page asked anew, or a deck started anew, sees them).
@@ -363,8 +383,11 @@ pub fn issue_done(book: &Book, i: &Issue, items: &[Item], keys: &[String]) -> an
         for k in keys {
             seen.execute(params![i.letter, k, i.ended])?;
         }
+        // (its number is the one after the last that was made, also where another was made since this one began)
         c.execute(
-            "UPDATE nw_issues SET state = 'done', ended = ?, title = ?, lead = ?, why = '', took = ?, steps = ? WHERE id = ?",
+            "UPDATE nw_issues SET state = 'done', ended = ?, title = ?, lead = ?, why = '', took = ?, steps = ?,
+             n = (SELECT COALESCE(MAX(d.n), 0) + 1 FROM nw_issues d WHERE d.letter = nw_issues.letter AND d.state = 'done')
+             WHERE id = ?",
             params![i.ended, i.title, i.lead, i.took.to_string(), i.steps.to_string(), i.id],
         )?;
         Ok(())
@@ -390,6 +413,33 @@ pub fn issues(book: &Book, letter: &str, most: usize) -> anyhow::Result<Vec<Issu
         ))?;
         let rows = st.query_map(params![letter, most as i64], issue_of)?;
         Ok(rows.collect::<Result<_, _>>()?)
+    })
+}
+
+/// The issues of LETTER there is something to read of, and the one being made, the newest first, MOST at most.
+pub fn issues_made(book: &Book, letter: &str, most: usize) -> anyhow::Result<Vec<Issue>> {
+    book.read(|c| {
+        let mut st = c.prepare(&format!(
+            "SELECT {ISSUE_COLS} FROM nw_issues WHERE letter = ? AND state IN ('done', 'making')
+             ORDER BY begun DESC, n DESC LIMIT ?"
+        ))?;
+        let rows = st.query_map(params![letter, most as i64], issue_of)?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    })
+}
+
+/// The newest issue of LETTER that the clock made.
+pub fn last_by_clock(book: &Book, letter: &str) -> anyhow::Result<Option<Issue>> {
+    book.read(|c| {
+        Ok(c.query_row(
+            &format!(
+                "SELECT {ISSUE_COLS} FROM nw_issues WHERE letter = ? AND state = 'done' AND by = 'clock'
+                 ORDER BY begun DESC, n DESC LIMIT 1"
+            ),
+            [letter],
+            issue_of,
+        )
+        .optional()?)
     })
 }
 
@@ -450,6 +500,20 @@ pub fn seen(book: &Book, letter: &str) -> anyhow::Result<std::collections::HashS
 /// for as failed then (so that the one more try comes half an hour later). How many.
 pub fn interrupted(book: &Book, why: &(String, String), at: f64) -> anyhow::Result<usize> {
     book.tx(|c| {
+        // (its issue was made, and only that the slot is over was not written any more: not made again)
+        c.execute(
+            "UPDATE nw_slots SET how = 'done' WHERE how = 'queued' AND EXISTS
+             (SELECT 1 FROM nw_issues i WHERE i.letter = nw_slots.letter AND i.slot = nw_slots.slot
+              AND i.by = 'clock' AND i.state = 'done')",
+            [],
+        )?;
+        // (the same of one the person stopped)
+        c.execute(
+            "UPDATE nw_slots SET how = 'stopped' WHERE how = 'queued' AND 'stopped' =
+             (SELECT i.state FROM nw_issues i WHERE i.letter = nw_slots.letter AND i.slot = nw_slots.slot
+              AND i.by = 'clock' ORDER BY i.begun DESC LIMIT 1)",
+            [],
+        )?;
         c.execute(
             "UPDATE nw_slots SET how = 'failed', at = ? WHERE how = 'queued'",
             [at],

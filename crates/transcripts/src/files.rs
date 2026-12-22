@@ -166,8 +166,15 @@ pub fn sub_end(path: &str) -> &'static str {
 /// A Claude Code session's own sub-agents (its Agent tool: they have no process or hooks of their own), from the
 /// files Claude Code keeps beside its conversation: <session>/subagents/agent-<id>.meta.json (type, task, finished)
 /// and agent-<id>.jsonl (the sub-agent's conversation). Running ones first, then the last finished; at most 20.
+/// (`subagents_all`: all of them, for one who knows more of them than their files say; then `subs_shown`.)
 /// SUB_THREAD is amail's `codex_sub_thread` (for `transcript_of`).
 pub fn subagents_of(s: &Obj, sub_thread: &dyn Fn(&str, &str) -> bool) -> Vec<Obj> {
+    let mut out = subagents_all(s, sub_thread);
+    subs_shown(&mut out);
+    out
+}
+
+pub fn subagents_all(s: &Obj, sub_thread: &dyn Fn(&str, &str) -> bool) -> Vec<Obj> {
     let path = if at(s, "kind").as_str() == Some("claude") {
         transcript_of(s, sub_thread)
     } else {
@@ -265,6 +272,11 @@ pub fn subagents_of(s: &Obj, sub_thread: &dyn Fn(&str, &str) -> bool) -> Vec<Obj
         a.insert("model".into(), model.into());
         out.push(a);
     }
+    out
+}
+
+/// OUT in the order they are shown in, and no more of them than are.
+pub fn subs_shown(out: &mut Vec<Obj>) {
     let key = |a: &Obj| {
         (
             at(a, "state").as_str() == Some("done"),
@@ -277,7 +289,6 @@ pub fn subagents_of(s: &Obj, sub_thread: &dyn Fn(&str, &str) -> bool) -> Vec<Obj
             .unwrap_or(std::cmp::Ordering::Equal)
     });
     out.truncate(20);
-    out
 }
 
 fn str_of(v: &Value) -> String {

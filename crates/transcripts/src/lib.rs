@@ -12,6 +12,7 @@
 //! `sturnus_base::get`. A session, a process, a line of a conversation is a JSON object (`Obj`), as it is a dict in
 //! the Python.
 
+mod back;
 mod codex;
 mod convs;
 mod files;
@@ -22,6 +23,7 @@ mod py;
 mod read;
 mod stop;
 
+pub use back::{ENDED_KEPT, FURTHEST_BACK, Kind, Left, Run, left_running};
 pub use codex::{
     CODEX_NOT_TUI, CODEX_VALUED, CodexSub, codex_asked, codex_family, codex_fileless,
     codex_launch_thread, codex_meta, codex_run_elsewhere, codex_sub,
@@ -31,8 +33,8 @@ pub use convs::{
     first_ask, stamp, unsaid,
 };
 pub use files::{
-    agent_model, began_in, codex_others_file, first_time, sub_end, subagents_of, transcript_cwd,
-    transcript_of,
+    agent_model, began_in, codex_others_file, first_time, sub_end, subagents_all, subagents_of,
+    subs_shown, transcript_cwd, transcript_of,
 };
 pub use items::{
     CODEX_NOT_SAID, answers_of, items_of, kept_words, line_items, opening, pics_of, recent,
@@ -49,4 +51,5 @@ pub fn forget() {
     files::forget();
     codex::forget();
     read::forget();
+    back::forget();
 }

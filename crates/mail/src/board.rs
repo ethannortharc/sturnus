@@ -58,7 +58,7 @@ pub fn rows() -> std::io::Result<Obj> {
             continue;
         };
         // (Claude Code's own word: busy is work; a prompt waiting on the person, waiting; idle is idle, and so is shell:
-        // its turn is over and what goes on is only a command or a Monitor it left running in the background)
+        // its turn is over, it takes words, and a command or a Monitor it started goes on, which `bg` says)
         let st = match s.s("status") {
             Some("idle") | Some("shell") => "idle",
             Some("waiting") | Some("permission") => "waiting",
@@ -147,6 +147,9 @@ pub fn deck_status(d: &Obj, only: Option<&str>) -> Option<String> {
             ago_of(e.get("since")),
             ago_of(e.get("at"))
         );
+        if e.t("back") {
+            first += " · its own turn is over: what it started goes on in the background";
+        }
         if e.t("where") {
             first += &format!(" · {}", field(e, "where"));
         }
@@ -249,6 +252,9 @@ pub fn deck_status(d: &Obj, only: Option<&str>) -> Option<String> {
         if e.t("origin") {
             l += &format!("  [started from: {}]", field(e, "origin"));
         }
+        if e.t("back") {
+            l += "  [its turn is over; what it started goes on in the background]";
+        }
         l
     };
     let mut live: Vec<&Obj> = entries(&ss)
@@ -294,7 +300,16 @@ pub fn status_text(only: Option<&str>) -> std::io::Result<String> {
     }
     let b = rows()?;
     let mut es: Vec<&Obj> = entries(&b).collect();
+    // (its turn over, and a command it started going on: at work, as the deck says it)
+    let back = |e: &Obj| {
+        let stirred = [e.f("at"), e.f("since")]
+            .into_iter()
+            .flatten()
+            .fold(0.0, f64::max);
+        e.s("state") == Some("idle") && e.t("bg") && now() - stirred < 24.0 * 3600.0
+    };
     let rank = |e: &Obj| match e.s("state") {
+        _ if back(e) => 0,
         Some("working") => 0,
         Some("idle") => 1,
         _ => 2,
@@ -319,6 +334,7 @@ pub fn status_text(only: Option<&str>) -> std::io::Result<String> {
             .filter(|v| py::truthy(v))
             .map(py::py_str)
             .unwrap_or_else(|| "?".into());
+        let st = if back(e) { "working".into() } else { st };
         let since = e
             .get("since")
             .filter(|v| py::truthy(v))
@@ -330,10 +346,10 @@ pub fn status_text(only: Option<&str>) -> std::io::Result<String> {
             pad(&st, 7, false),
             pad(&ago_of(since), 6, true)
         );
-        if st == "working" && e.t("tool") {
+        if st == "working" && e.t("tool") && !back(e) {
             line += &format!("  in {} {}", field(e, "tool"), ago_of(e.get("tool_at")));
         } else if e.t("bg") {
-            line += "  (something it started still runs in the background)";
+            line += "  (its turn is over; something it started goes on in the background)";
         } else if e.t("at") {
             line += &format!("  last seen {} ago", ago_of(e.get("at")));
         }

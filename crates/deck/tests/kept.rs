@@ -2542,6 +2542,38 @@ fn a_session_s_agent_is_ended_with_what_it_started_and_no_other_process() {
     assert_eq!(*m.ended.lock().unwrap(), [600]);
 }
 
+/// T as a conversation's lines have it.
+fn iso(t: f64) -> String {
+    let secs = t.floor() as i64;
+    let (days, rem) = (secs.div_euclid(86400), secs.rem_euclid(86400));
+    // (days since 1970-01-01 as a date: Howard Hinnant's `civil_from_days`)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+/// A command that Claude Code's process AGENT has running: the shell its Bash tool runs it in.
+fn shell_of(agent: i64, pid: i64) -> P {
+    let line = "source /x/.claude/shell-snapshots/snapshot-zsh-1.sh && eval 'npm run dev'";
+    P {
+        comm: "zsh".into(),
+        args: ["/bin/zsh", "-c", line].map(String::from).to_vec(),
+        ..proc(pid, agent, 200.0)
+    }
+}
+
 /// Zellij whose clients look at pane 3 (and nothing else of it answers).
 fn watched(argv: &[String]) -> Ran {
     if argv.iter().any(|a| a == "list-clients") {
@@ -2621,11 +2653,21 @@ fn a_session_long_at_rest_has_its_terminal_closed_and_no_other() {
         json!({"starting": true}),
         json!({"parent_id": "claude:up"}),
         json!({"unknown": true}),
+        // (a server it left on, though it did not stir for a day; a sub-agent of it at work)
+        json!({"stale": true, "jobs": [{"id": "b1"}]}),
+        json!({"stale": true, "busy_back": true}),
     ] {
         let (m, _) = rested(nothing, over.clone(), week());
         assert!(m.keep.rest_pass(later()).unwrap().is_empty(), "{over}");
         assert!(m.ended.lock().unwrap().is_empty());
     }
+    // (nor one that has begun something since the deck last looked)
+    let (m, kid) = rested(nothing, json!({}), week());
+    m.table.0.lock().unwrap().push(shell_of(500, 501));
+    assert!(m.keep.rest_pass(later()).unwrap().is_empty());
+    assert!(m.ended.lock().unwrap().is_empty());
+    m.table.0.lock().unwrap().retain(|p| p.pid != 501);
+    assert_eq!(m.keep.rest_pass(later()).unwrap(), [kid]);
     let (m, kid) = rested(nothing, json!({}), week());
     m.book.set(&kid, &json!({"pinned": true})).unwrap();
     m.keep.kept_refresh().unwrap();
@@ -6768,7 +6810,25 @@ fn a_running_session_is_brought_over_in_its_pane_when_its_turn_is_over() {
     // each thing that is waited for, and said
     for (over, status, screen, why) in [
         (json!({"state": "working"}), "busy", empty, "等它这一轮做完"),
-        (json!({}), "shell", empty, "它有命令还在后台跑"),
+        (
+            json!({}),
+            "shell",
+            empty,
+            "它启动的命令或子 agent 还在后台跑",
+        ),
+        // (a sub-agent of its own at work, which Claude Code's list says nothing of; one left on for a day)
+        (
+            json!({"busy_back": true}),
+            "idle",
+            empty,
+            "它启动的命令或子 agent 还在后台跑",
+        ),
+        (
+            json!({"stale": true, "jobs": [{"id": "b1"}]}),
+            "idle",
+            empty,
+            "它启动的命令或子 agent 还在后台跑",
+        ),
         (
             json!({"state": "waiting", "prompting": true}),
             "permission",
@@ -6794,6 +6854,35 @@ fn a_running_session_is_brought_over_in_its_pane_when_its_turn_is_over() {
         assert_eq!(state(), ("wait".into(), why.into()), "{over} {status}");
         assert!(m.ended.lock().unwrap().is_empty());
     }
+    // (a command that began since the deck last looked, of which Claude Code's list says nothing yet)
+    look(json!({}), "idle", empty);
+    m.table.0.lock().unwrap().push(shell_of(pid, 77_001));
+    m.keep.moves_step().unwrap();
+    assert_eq!(state().1, "它启动的命令或子 agent 还在后台跑");
+    assert!(m.ended.lock().unwrap().is_empty());
+    m.table.0.lock().unwrap().retain(|p| p.pid != 77_001);
+    // (nor of a sub-agent begun since then, which has no process of its own)
+    let conv = w.dir.join("home/.claude/projects/-p/conv-1.jsonl");
+    let talk = std::fs::read_to_string(&conv).unwrap();
+    let subs = conv.with_extension("").join("subagents");
+    std::fs::create_dir_all(&subs).unwrap();
+    let now = iso(sturnus_base::now());
+    let launch = json!({"type": "user", "timestamp": now, "toolUseResult": {"isAsync": true, "agentId": "abc123"},
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "begun"}]}});
+    std::fs::write(&conv, format!("{talk}{launch}\n")).unwrap();
+    std::fs::write(
+        subs.join("agent-abc123.meta.json"),
+        r#"{"agentType": "worker", "description": "read"}"#,
+    )
+    .unwrap();
+    let first =
+        json!({"type": "user", "timestamp": now, "message": {"role": "user", "content": "read"}});
+    std::fs::write(subs.join("agent-abc123.jsonl"), format!("{first}\n")).unwrap();
+    m.keep.moves_step().unwrap();
+    assert_eq!(state().1, "它启动的命令或子 agent 还在后台跑");
+    assert!(m.ended.lock().unwrap().is_empty());
+    std::fs::remove_dir_all(&subs).unwrap();
+    std::fs::write(&conv, talk).unwrap();
     // at rest: ended, and gone on with in the pane it had, by its name, on the new model
     look(json!({}), "idle", empty);
     m.keep.moves_step().unwrap();

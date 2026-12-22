@@ -12,17 +12,17 @@ use regex::Regex;
 use serde_json::{Value, json};
 use sturnus_base::run::which;
 use sturnus_base::{now, paths, py, tx};
-use sturnus_terms::Loc;
+use sturnus_terms::{Command, Loc};
 use sturnus_transcripts::{
     CODEX_NOT_TUI, began_in, codex_asked, codex_family, codex_fileless, codex_launch_thread,
-    codex_meta, codex_run_elsewhere, first_time,
+    codex_meta, codex_run_elsewhere, first_time, left_running, subs_shown,
 };
 
 use super::world::{alike, came_up};
-use super::{Hub, ME_NAME, Own, Shown, at, has, over, pid_at, text_at, views};
+use super::{Hub, ME_NAME, Own, Shown, at, back, has, over, pid_at, text_at, views};
 use crate::api::{Born, Obj, Sessions};
 use crate::config::model_label;
-use crate::util::{codex_others_file, record_trouble, subagents_of, transcript_of};
+use crate::util::{codex_others_file, record_trouble, subagents_all, transcript_of};
 
 /// (a summary that says nothing is wanted of the person: "none", "n/a", 无需…)
 static NOTHING_WANTED: LazyLock<Regex> = LazyLock::new(|| {
@@ -278,24 +278,33 @@ impl Hub {
             }
             sessions.push(s);
         }
-        // (a Claude Code session whose turn is over and that left a command or a Monitor running: idle, and what it left)
-        let shells: Vec<i64> = sessions
+        // (the commands the agents have running; what each is, and whether its session waits for it, is told below:
+        // `back`. `bg`: a Claude Code session whose turn is over and that left a command or a Monitor running, and what)
+        let pids: Vec<i64> = sessions
             .iter()
-            .filter(|s| at(s, "cc_status") == "shell")
+            .filter(|s| at(s, "kind") == "claude" && !over(s))
             .filter_map(|s| pid_at(s, "pid"))
             .collect();
-        let left: HashMap<i64, Vec<String>> = t.bg_shells(&shells).into_iter().collect();
+        let codexes: Vec<i64> = ps
+            .iter()
+            .filter(|p| p.comm == "codex")
+            .map(|p| p.pid)
+            .collect();
+        let commands = t.commands_of(&pids, &codexes);
+        let under = |pid: Option<i64>| -> Vec<&Command> {
+            commands
+                .iter()
+                .filter(|c| Some(c.agent) == pid && c.thread.is_empty())
+                .collect()
+        };
         for s in sessions
             .iter_mut()
             .filter(|s| at(s, "cc_status") == "shell")
         {
-            let bg = pid_at(s, "pid")
-                .and_then(|p| left.get(&p))
-                .filter(|l| !l.is_empty())
-                .cloned();
-            let bg = bg.unwrap_or_else(|| {
-                vec![tx("后台还有在跑的", "something still runs in the background").into()]
-            });
+            let mut bg = back::short_commands(&under(pid_at(s, "pid")));
+            if bg.is_empty() {
+                bg.push(tx("后台还有在跑的", "something still runs in the background").into());
+            }
             set(s, "bg", bg);
         }
         // Codex windows: the TUI processes, each showing one thread (by its resume id, else by its folder)
@@ -689,17 +698,49 @@ impl Hub {
             }
         }
         let mut loose: Vec<usize> = Vec::new();
+        // (the sessions of which a sub-agent goes on in the background)
+        let mut agents: HashSet<String> = HashSet::new();
         for (i, s) in sessions.iter_mut().enumerate() {
             if !self.projects.attribute(s) {
                 loose.push(i);
             }
             if at(s, "kind") == "claude" && !over(s) {
-                let subs = subagents_of(s);
+                let mut subs = subagents_all(s);
+                let pid = pid_at(s, "pid");
+                let cmds = under(pid);
+                let from = pid.and_then(|p| born.get(&p).copied()).unwrap_or(0.0);
+                // (what its conversation says of its background, read only where something may be going on there: whether
+                // a sub-agent is over is the conversation's to say, not its file's)
+                if !cmds.is_empty() || at(s, "cc_status") == "shell" || !subs.is_empty() {
+                    let left = transcript_of(s)
+                        .filter(|p| !p.is_empty())
+                        .map(|p| left_running(&p))
+                        .unwrap_or_default();
+                    let over = text_at(s, "state") == "idle";
+                    let on = back::agents_on(&mut subs, &left, from, now, over);
+                    if on.is_some() {
+                        agents.insert(text_at(s, "id").to_string());
+                    }
+                    let jobs = back::claude_jobs(s, &cmds, &left, from, on);
+                    if !jobs.is_empty() {
+                        set(s, "jobs", jobs);
+                    }
+                }
+                subs_shown(&mut subs);
                 set(
                     s,
                     "subs",
                     Value::Array(subs.into_iter().map(Value::Object).collect()),
                 );
+            } else if at(s, "kind") == "codex" && !over(s) && has(s, "session") {
+                let cmds: Vec<&Command> = commands
+                    .iter()
+                    .filter(|c| c.thread == text_at(s, "session"))
+                    .collect();
+                let jobs = back::codex_jobs(s, &cmds);
+                if !jobs.is_empty() {
+                    set(s, "jobs", jobs);
+                }
             }
         }
         names_follow(own, &sessions)?;
@@ -911,6 +952,7 @@ impl Hub {
                     .scan_claude(text_at(s, "name"), &p)?;
             }
         }
+        back::busy_backs(&mut sessions, &agents);
         if let Some(spaces) = self.spaces.get() {
             let bound = spaces
                 .first_spaces()

@@ -26,7 +26,7 @@ use sturnus_terms::{Loc, Terms};
 use crate::api::{self, Ask, Done, Obj};
 use crate::part;
 use crate::sessions::{ME_NAME, at, has, over, text_at};
-use crate::util::{repr_of, standing};
+use crate::util::{repr_of, standing, turn_standing};
 use crate::web::{Asked, Reply, Web};
 
 // ---------- the prompts, character for character (taken from `sturnus` by a script) ----------
@@ -970,7 +970,8 @@ impl Minder {
             // (who has just stopped)
             let mut own = lock(&self.own);
             for (n, s) in &ss {
-                let st = standing(s.as_object().unwrap()).0;
+                // (by its turn: one that left something running has stopped)
+                let st = turn_standing(s.as_object().unwrap()).0;
                 if own.prev.get(n).is_some_and(|p| p == "working") && st != "working" {
                     own.stopped.insert(n.clone(), now);
                 }
@@ -1228,7 +1229,7 @@ impl Minder {
             }
             return Ok(());
         };
-        let (st, label) = standing(t);
+        let (st, label) = turn_standing(t);
         let asked = py::truthy(dget(w, "about")?);
         let about = if asked {
             format!(" (you asked it: {})", py::py_str(item(w, "about")?))

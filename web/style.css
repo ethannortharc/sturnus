@@ -557,7 +557,7 @@ a.attn-row { color: inherit; text-decoration: none; }
 .mark.xs .rg { inset: -4px; border-radius: 9.5px; padding: 2px; }
 .kid-list { display: flex; flex-direction: column; gap: 8px; }
 .kid-row { display: flex; align-items: center; gap: 10px; }
-.kid-row > div { flex: 1; min-width: 0; cursor: pointer; }
+.kid-row > div { flex: 1; min-width: 0; cursor: pointer; } .kid-row.job > div { cursor: default; }
 .kid-row b { font-size: 13px; } .kid-row p { margin: 1px 0 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .s-hero .sub a, .kv dd a { color: var(--accent); cursor: pointer; }
 
@@ -978,7 +978,7 @@ table.works .when { color: var(--muted); white-space: nowrap; font-variant-numer
 .kid.sub .sub-ic svg { width: 11px; height: 11px; }
 .kid.sub .sub-ic.working svg { animation: spin 6s linear infinite; }
 .mark.sub { background: var(--graphite); color: #fff; } .mark.sub.done { opacity: .55; }
-.mark.sub.working svg { animation: spin 6s linear infinite; }
+.mark.sub.working svg { animation: spin 6s linear infinite; } .kid-row.job .mark.sub svg { animation: none; }
 .sub-panel b { display: block; font-size: 15px; margin-bottom: 4px; }
 .sub-panel .btn { margin-top: 8px; }
 

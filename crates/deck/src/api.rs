@@ -244,6 +244,8 @@ pub const GET: &[Place] = &[
     at(60, "/api/phone/summary", PHONE, true, 8268),
     at(60, "/api/phone/inbox", PHONE, true, 8268),
     at(70, "/api/board", SESSIONS, false, 8274),
+    // (no branch of the Python's: what runs in a session's background, for the page's tab 「后台」)
+    at(75, "/api/back", SESSIONS, true, 8284),
     at(80, "/api/story", SUMMARIES, false, 8284),
     at(90, "/api/review", SUMMARIES, false, 8290),
     at(100, "/api/desk", MATTERS, false, 8300),
@@ -776,6 +778,12 @@ pub trait Kept: Send + Sync {
     /// real sessions, and what rests long enough is stopped with nobody asking). (6378) Whether it was ended. Called
     /// by `matters` (`team_stop`, 3887) and `plans` (`plan_loop`, 6636).
     fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool>;
+
+    /// Whether a command runs under the agent of the session S at this moment, whatever the deck's last look saw. Asked
+    /// right before a process is ended without the person's word.
+    fn runs_now(&self, _s: &Obj) -> bool {
+        false
+    }
 
     /// Whether the session KID runs the person's setup command now, before its agent (`kept::setup`): no agent is in
     /// its terminal yet, and it is at work all the same. Never while its agent runs. New with the setup command (not in

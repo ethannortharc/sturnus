@@ -19,8 +19,8 @@ use super::{CURSOR, Keep, rows_at, seg_file};
 use crate::api::{Done, Obj};
 use crate::prefs::{self, Pref};
 use crate::sessions::world::loc_of;
-use crate::sessions::{at, has, over, pid_at, text_at};
-use crate::util::{at_menu, tilde};
+use crate::sessions::{at, back, has, over, pid_at, text_at};
+use crate::util::{at_menu, busy_back, tilde};
 use crate::web::Reply;
 
 fn msg(ok: bool, text: impl Into<String>) -> anyhow::Result<Done> {
@@ -503,6 +503,21 @@ impl Keep {
         Ended::Told
     }
 
+    /// Whether a command runs under the agent of the session S, or a sub-agent of it goes on, at this moment, whatever the
+    /// deck's last look saw: it would end with it. Asked right before a process is ended without the person's word.
+    pub(crate) fn runs_now(&self, s: &Obj) -> bool {
+        let Some(pid) = own_pid(s) else {
+            return false;
+        };
+        let (claude, codex): (&[i64], &[i64]) = match text_at(s, "kind") {
+            "claude" => (&[pid], &[]),
+            _ => (&[], &[pid]),
+        };
+        let born = self.terms.a.proc(pid).map_or(0.0, |p| p.2);
+        !self.terms.commands_of(claude, codex).is_empty()
+            || (!claude.is_empty() && back::agent_goes_on(s, born))
+    }
+
     /// Sessions nobody has used for the days set (rest_days) have their terminals closed: an agent at rest still
     /// holds its memory and its pane. Only one at rest (idle, or waiting on the person for an answer in words) with
     /// no prompt open, that nobody is looking at, that is not pinned, whose process is the deck's to end and whose
@@ -540,6 +555,9 @@ impl Keep {
                 || !matches!(text_at(s, "state"), "idle" | "waiting")
                 || has(s, "prompting")
                 || at_menu(s)
+                // (something it started runs still, and would end with it)
+                || has(s, "jobs")
+                || busy_back(s)
                 || now - used < days * 86400.0
             {
                 continue;
@@ -557,6 +575,9 @@ impl Keep {
             // `except Exception: continue` leaves it)
             if has(s, "loc") && loc_of(s).is_none_or(|loc| self.terms.in_view(&loc)) {
                 continue;
+            }
+            if self.runs_now(s) {
+                continue; // (begun since the last look)
             }
             if self.stop(s, Some(kid), "rested")? {
                 out.push(kid.to_string());

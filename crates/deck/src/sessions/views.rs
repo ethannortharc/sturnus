@@ -13,7 +13,7 @@ use super::collect::{loc_value, obj};
 use super::world::{loc_of, post_at};
 use super::{Hub, ME_NAME, Own, at, has, order_rank, over, text_at};
 use crate::api::Obj;
-use crate::util::{standing, ws_name};
+use crate::util::{busy_back, standing, ws_name};
 
 /// `loc["session"].removeprefix("tmux:")`
 fn group_shown(session: &str) -> &str {
@@ -321,11 +321,11 @@ impl Hub {
                 continue;
             }
             let key = format!("{}:{}", loc.session, loc.pane);
-            let rank = (
-                order_rank(text_at(s, "state")),
-                has(s, "stale"),
-                -py::num0(at(s, "at")),
-            );
+            let state = match busy_back(s) {
+                true => "working",
+                false => text_at(s, "state"),
+            };
+            let rank = (order_rank(state), has(s, "stale"), -py::num0(at(s, "at")));
             match best.iter_mut().find(|(k, ..)| *k == key) {
                 Some(had) if rank < had.1 => (had.1, had.2) = (rank, s),
                 Some(_) => {}
@@ -338,6 +338,7 @@ impl Hub {
             let Some(loc) = loc_of(s) else { continue };
             let mark = match text_at(s, "state") {
                 "working" => "●",
+                _ if busy_back(s) => "●",
                 "waiting" => "◆",
                 _ => "○",
             };
@@ -398,17 +399,19 @@ impl Hub {
                     .map_or(Value::Null, Value::Object),
                 w => w.clone(),
             };
-            out.insert(
-                py::py_str(at(s, "name")),
-                json!({
+            let mut row = obj(json!({
                     "name": at(s, "name"), "kind": at(s, "kind"), "state": st, "label": label, "title": py::or(at(s, "title"), ""),
                     "summary": py::or(at(s, "summary"), ""), "needs_you": py::or(at(s, "needs_you"), ""),
                     "since": at(s, "since"), "at": at(s, "at"),
                     "where": place, "parent": if has(s, "parent_id") { at(s, "parent").clone() } else { Value::Null },
                     "origin": at(s, "origin"), "project": self.projects.channel(project.as_ref()),
                     "workspace": workspace, "branch": py::or(at(s, "branch"), ""),
-                }),
-            );
+            }));
+            // (at work only by what it started: who reads this may still write to it)
+            if busy_back(s) {
+                row.insert("back".into(), true.into());
+            }
+            out.insert(py::py_str(at(s, "name")), Value::Object(row));
         }
         let mut reps = Obj::new();
         if let Some(reports) = self.summaries.get().map(|x| x.reports()) {

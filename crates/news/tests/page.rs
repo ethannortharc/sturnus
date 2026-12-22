@@ -137,7 +137,7 @@ fn every_text_from_outside_is_drawn_as_text_in_every_view() {
         until: "2026-03-10".into(),
         title: format!("Today {MARK}"),
         lead: format!("Lead {MARK}"),
-        took: json!({"searches": 4, "calls": 2, "pages": 12, "pictures": 3, "secs": 41.5, "ratings": 7, "learned_at": w.now()}),
+        took: json!({"searches": 4, "calls": 2, "pages": 12, "pictures": 3, "secs": 41.5, "ratings": 7, "learned_at": w.now(), "none_for": [format!("Go {MARK}")]}),
         ..Issue::default()
     };
     store::issue_begin(&w.book, &i).unwrap();
@@ -352,6 +352,7 @@ reader.two@mail.example"},
         "nw-card big",
         "nw-pic drawn",
         "not checked",
+        "Nothing new found: Go &lt;xss a=&quot;1&quot;&gt;&amp;</span> · ",
         "4 searches · 2 model calls · 12 pages fetched · 3 pictures · 42 s · made with 7 ratings",
     ] {
         assert!(issue.contains(has), "{has} in {issue}");
@@ -529,6 +530,16 @@ reader.two@mail.example"},
             && failed.contains("Try again"),
         "{failed}"
     );
+    for (what, said) in [
+        ("failed long ago", false),
+        ("missed once", false),
+        ("missed four", true),
+        ("missed, no issue yet", true),
+        ("stopped", false),
+    ] {
+        let html = drawn(&format!("{what} · en"));
+        assert_eq!(html.contains("The last one failed"), said, "{what}: {html}");
+    }
     // ---------- opened at one of its addresses (a reload, a bookmark), the page stands there ----------
     let opened: Value = serde_json::from_str(&drawn("opened at")).unwrap();
     assert_eq!(
@@ -798,6 +809,44 @@ fn an_issue_the_record_holds_as_being_made_is_given_as_the_run() {
     // (said as failed when a plugin that is not a trial's begins: then no run)
     assert_eq!(n.note_interrupted().unwrap(), 1);
     assert_eq!(answer(&w, &n, "/api/news")["run"], Value::Null);
+}
+
+/// How many runs of the clock failed one after another: one made by hand is not among them, and one the person stopped
+/// ends the row as an issue that was made does.
+#[test]
+fn the_clock_s_failures_are_counted_since_it_last_did_as_told() {
+    let w = W::new();
+    let n = w.news();
+    let l = n
+        .letter_set(&letter_body("L", &[("Rust", "")], json!({})))
+        .unwrap()
+        .unwrap();
+    let mut k = 0;
+    let mut run = |by: &str, state: &str| {
+        k += 1;
+        let i = Issue {
+            id: format!("i-00000000{k:02}"),
+            letter: l.id.clone(),
+            by: by.into(),
+            begun: w.now() + f64::from(k),
+            ..Issue::default()
+        };
+        store::issue_begin(&w.book, &i).unwrap();
+        let why = ("没有".to_string(), "none".to_string());
+        store::issue_end(&w.book, &i.id, state, i.begun, &why, &json!({})).unwrap();
+        answer(&w, &n, "/api/news")["latest"]["misses"].clone()
+    };
+    let got = [
+        run("clock", "failed"),
+        run("clock", "failed"),
+        run("hand", "stopped"),
+        run("clock", "failed"),
+        run("clock", "stopped"),
+        run("clock", "failed"),
+        run("hand", "failed"),
+        run("clock", "failed"),
+    ];
+    assert_eq!(json!(got), json!([1, 2, 2, 3, 0, 1, 1, 2]));
 }
 
 /// The models there are to choose from are this machine's (a preview may be among them): only a browser signed in, which

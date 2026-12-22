@@ -517,6 +517,458 @@ fn claude_code_s_own_search_is_asked_four_topics_at_a_time() {
     assert!(r.sent.lock().unwrap().is_empty());
 }
 
+/// Several topics asked for together: one the search gave nothing for is asked for once more by itself, over the last
+/// week and in other words; one still without a find is named with the issue, which is made of the others.
+#[test]
+fn a_topic_without_a_find_is_looked_for_once_more() {
+    let r = rig();
+    let l = r.letter(
+        &[
+            ("First", "a"),
+            ("Second", "b"),
+            ("Third", "c"),
+            ("Fourth", "d"),
+        ],
+        json!({"source": "claude", "when": {"kind": "day", "at": "07:30"}}),
+    );
+    r.pages(&["c"], "");
+    let port = r.stand.port;
+    r.w.said.answer_by(move |q| {
+        let find = |n: usize, k: usize| json!({"n": n, "title": format!("Find {k}"), "url": format!("http://news.example:{port}/c/{k}"), "when": "2026-03-09", "what": "w"});
+        let again = q.search && q.prompt.contains("A first search found nothing for these");
+        Ok(if again && q.prompt.contains("1 | Second | b") {
+            json!({"finds": [find(1, 1)]}).to_string()
+        } else if again && q.prompt.contains("1 | Fourth | d") {
+            return Err("no answer".into());
+        } else if again {
+            json!({"finds": []}).to_string()
+        } else if q.search {
+            json!({"finds": [find(1, 0)]}).to_string()
+        } else {
+            writer_picks(&[1, 2])
+        })
+    });
+    r.n.make(&r.job(&l));
+    let i = &r.issues(&l)[0];
+    assert_eq!(i.state, "done", "{:?}", i.why);
+    let asked: Vec<String> =
+        r.w.said
+            .asked()
+            .into_iter()
+            .filter(|a| a.search)
+            .map(|a| a.prompt)
+            .collect();
+    assert_eq!(asked.len(), 4);
+    assert!(asked[0].contains("1 | First | a") && asked[0].contains("3 | Third | c"));
+    assert!(
+        asked[0].contains(&i.since) && !asked[0].contains("A first search found nothing"),
+        "{}",
+        asked[0]
+    );
+    // (each by itself)
+    for (k, one) in ["Second", "Third", "Fourth"].iter().enumerate() {
+        let of: Vec<&str> = ["First", "Second", "Third", "Fourth"]
+            .into_iter()
+            .filter(|t| asked[k + 1].contains(&format!("| {t} |")))
+            .collect();
+        assert_eq!(of, [*one], "{}", asked[k + 1]);
+    }
+    assert_eq!(
+        (i.since.as_str(), i.until.as_str()),
+        ("2026-03-09", "2026-03-10")
+    );
+    assert!(asked[1].contains("2026-03-04"), "a week back: {}", asked[1]);
+    let of: Vec<String> = store::items(&r.w.book, &i.id)
+        .unwrap()
+        .into_iter()
+        .map(|x| x.topic_name)
+        .collect();
+    assert_eq!(of, ["First", "Second"]);
+    // (the one whose second search failed is not said to have nothing new)
+    assert_eq!(i.took["none_for"], json!(["Third"]));
+    assert_eq!(
+        (&i.took["searches"], &i.took["searches_failed"]),
+        (&json!(4), &json!(1))
+    );
+}
+
+/// The same with a search service: a topic whose words brought nothing in these days is searched for over the week; one
+/// whose search failed is not asked for again.
+#[test]
+fn a_service_is_asked_over_the_week_for_a_topic_without_a_find() {
+    let mut r = rig();
+    let l = r.letter(&[("A", ""), ("B", ""), ("C", ""), ("D", "")], json!({}));
+    r.pages(&["aa", "bb"], "");
+    let (port, sent) = (r.stand.port, r.sent.clone());
+    r.n.send = Arc::new(move |b, _| {
+        sent.lock().unwrap().push(b.clone());
+        let q: Value = serde_json::from_slice(&b.body.as_ref().unwrap().1).unwrap();
+        let word = q["query"].as_str().unwrap();
+        if word == "cc" || (word == "dd" && q["fresh"] == "w") {
+            return Ok((500, b"down".to_vec()));
+        }
+        let results = if ["bb", "dd"].contains(&word) && q["fresh"] == "d" {
+            json!([])
+        } else {
+            json!([{"title": format!("{word} news"), "url": format!("http://news.example:{port}/{word}/0"), "text": "t"}])
+        };
+        Ok((200, json!({"results": results}).to_string().into_bytes()))
+    });
+    r.model(
+        json!([{"n": 1, "lines": ["aa"]}, {"n": 2, "lines": ["bb"]}, {"n": 3, "lines": ["cc"]}, {"n": 4, "lines": ["dd"]}]),
+        |_| writer_picks(&[1, 2]),
+    );
+    r.n.make(&r.job(&l));
+    let i = &r.issues(&l)[0];
+    assert_eq!(i.state, "done", "{:?}", i.why);
+    let asked: Vec<(String, String)> = r
+        .sent
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|b| {
+            let q: Value = serde_json::from_slice(&b.body.as_ref().unwrap().1).unwrap();
+            let t = |k: &str| q[k].as_str().unwrap_or("").to_string();
+            (t("query"), t("fresh"))
+        })
+        .collect();
+    let want = [
+        ("aa", "d"),
+        ("bb", "d"),
+        ("bb", "w"),
+        ("cc", "d"),
+        ("dd", "d"),
+        ("dd", "w"),
+    ];
+    assert_eq!(
+        asked
+            .iter()
+            .map(|(q, f)| (q.as_str(), f.as_str()))
+            .collect::<Vec<_>>(),
+        want
+    );
+    assert_eq!(store::items(&r.w.book, &i.id).unwrap().len(), 2);
+    // (one whose search failed, the first or the second, is not said to have nothing new: only why, once)
+    assert_eq!(i.took.get("none_for"), None, "{}", i.took);
+    assert!(i.took["search_fault"].is_array(), "{}", i.took);
+}
+
+/// A slot whose issue was made and whose end was not written, the deck having ended between the two, is over: the issue
+/// is not made a second time.
+#[test]
+fn an_issue_made_just_before_the_deck_ended_is_not_made_again() {
+    let r = rig();
+    let l = r.letter(&[("A", "")], json!({}));
+    let slot = |key: &str| store::slot(&r.w.book, &l.id, key).unwrap().unwrap().how;
+    let queued = |key: &str| {
+        let s = store::Slot {
+            at: r.w.now(),
+            tries: 1,
+            how: "queued".into(),
+        };
+        store::slot_put(&r.w.book, &l.id, key, &s).unwrap();
+    };
+    let mut i = store::Issue {
+        id: "i-0000000001".into(),
+        letter: l.id.clone(),
+        slot: "2026-03-10".into(),
+        by: "clock".into(),
+        begun: r.w.now(),
+        ..store::Issue::default()
+    };
+    i.n = store::issue_begin(&r.w.book, &i).unwrap();
+    store::issue_done(&r.w.book, &i, &[], &[]).unwrap();
+    // (and one the person stopped, the same)
+    let mut i = store::Issue {
+        id: "i-0000000002".into(),
+        slot: "2026-03-12".into(),
+        ..i
+    };
+    i.n = store::issue_begin(&r.w.book, &i).unwrap();
+    let w = ("停下".to_string(), "stopped".to_string());
+    store::issue_end(&r.w.book, &i.id, "stopped", r.w.now(), &w, &json!({})).unwrap();
+    for key in ["2026-03-10", "2026-03-11", "2026-03-12"] {
+        queued(key);
+    }
+    r.n.note_interrupted().unwrap();
+    assert_eq!(
+        ["2026-03-10", "2026-03-11", "2026-03-12"].map(slot),
+        ["done", "failed", "stopped"]
+    );
+}
+
+/// Two issues of one newsletter begun beside each other do not end with one number.
+#[test]
+fn an_issue_s_number_is_the_next_when_it_is_made() {
+    let r = rig();
+    let l = r.letter(&[("A", "")], json!({}));
+    let two = [1, 2].map(|k| {
+        let mut i = store::Issue {
+            id: format!("i-000000000{k}"),
+            letter: l.id.clone(),
+            by: "hand".into(),
+            begun: r.w.now() + f64::from(k),
+            ..store::Issue::default()
+        };
+        i.n = store::issue_begin(&r.w.book, &i).unwrap();
+        i
+    });
+    assert_eq!(two.each_ref().map(|i| i.n), [1, 1]);
+    for i in &two {
+        store::issue_done(&r.w.book, i, &[], &[]).unwrap();
+    }
+    let n: Vec<i64> = r.issues(&l).iter().map(|i| i.n).collect();
+    assert_eq!(n, [2, 1]);
+}
+
+/// A worker that found the line empty takes nothing from the one that begins right after it.
+#[test]
+fn a_worker_that_ends_leaves_the_next_one_alone() {
+    let r = rig();
+    let l = r.letter(&[("A", "")], json!({}));
+    // (a deck to try things on makes nothing: each job is over at once, a worker ends and another begins all the time)
+    let mut n = r.n.clone();
+    n.dry = true;
+    for k in 0..300 {
+        n.queue(r.job(&l)).unwrap();
+        // (the next one's worker, as it takes its job out of the line the moment it may: several of them, for one to
+        // come between the last two things the first does)
+        std::thread::scope(|s| {
+            for _ in 0..3 {
+                s.spawn(|| {
+                    let end = std::time::Instant::now() + Duration::from_secs(10);
+                    while std::time::Instant::now() < end {
+                        let Ok(mut live) = n.live.try_lock() else {
+                            continue;
+                        };
+                        if live.busy("next") {
+                            return;
+                        }
+                        if !live.working {
+                            live.working = true;
+                            let next = Job {
+                                letter: "next".into(),
+                                ..r.job(&l)
+                            };
+                            live.taken = Some((next, Arc::default()));
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        std::thread::sleep(Duration::from_micros(100));
+        let mut live = n.live.lock().unwrap();
+        assert!(live.working && live.busy("next"), "round {k}");
+        (live.working, live.taken) = (false, None);
+    }
+}
+
+/// An agent's answer that holds no list is a search that failed, not one that found nothing: no more is asked for its
+/// topics, and none of them is said to have nothing new.
+#[test]
+fn an_answer_with_no_list_is_a_search_that_failed() {
+    let r = rig();
+    let l = r.letter(
+        &[("First", "a"), ("Second", "b")],
+        json!({"source": "claude"}),
+    );
+    r.w.said
+        .answer_by(|_| Ok("I cannot search right now.".into()));
+    r.n.make(&r.job(&l));
+    let i = &r.issues(&l)[0];
+    assert_eq!(i.state, "failed");
+    assert!(
+        i.why.as_ref().unwrap().1.contains("could not be read"),
+        "{:?}",
+        i.why
+    );
+    assert_eq!(r.w.said.asked().len(), 1);
+    assert_eq!(
+        (&i.took["searches_failed"], i.took.get("none_for")),
+        (&json!(1), None)
+    );
+}
+
+/// From when a job is taken out of the line until its issue stands in the record, its newsletter is busy too.
+#[test]
+fn a_second_asking_while_the_first_begins_is_refused() {
+    let r = rig();
+    let l = r.letter(&[("A", "")], json!({}));
+    r.model(json!([{"n": 1, "lines": ["aa"]}]), |_| writer_picks(&[1]));
+    // (the record held: the run waits for it before it is one)
+    r.w.book
+        .tx(|_| {
+            r.n.queue(r.job(&l)).unwrap();
+            for _ in 0..500 {
+                if r.n.live.lock().unwrap().queue.is_empty() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(r.n.live.lock().unwrap().run.is_none());
+            assert!(r.n.queue(r.job(&l)).is_err());
+            // (and it can be stopped)
+            assert!(r.n.stop(&l.id));
+            Ok(())
+        })
+        .unwrap();
+    for _ in 0..1000 {
+        if !r.n.live.lock().unwrap().working {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let all = r.issues(&l);
+    assert_eq!((all.len(), all[0].state.as_str()), (1, "stopped"));
+    assert!(r.w.said.asked().is_empty(), "nothing is asked for it");
+    assert!(!r.n.live.lock().unwrap().busy(&l.id));
+}
+
+/// The person's stop of a run of the clock stands from that moment on: it is kept before the step under way has ended
+/// (a restart does not make the issue after all), and whatever that step comes to, also nothing or a failure, the run is
+/// stopped and not tried again. One that is being kept already is no longer to be stopped.
+#[test]
+fn a_stop_stands_whatever_the_step_under_way_comes_to() {
+    for last in [
+        Ok(json!({"finds": []}).to_string()),
+        Err("down".to_string()),
+    ] {
+        let r = rig();
+        let l = r.letter(&[("A", "")], json!({"source": "claude"}));
+        let (gate, seen) = (Arc::new(Mutex::new(())), Arc::new(Mutex::new(0)));
+        let (g, n, said) = (gate.clone(), seen.clone(), last.clone());
+        r.w.said.answer_by(move |_| {
+            let k = {
+                let mut n = n.lock().unwrap();
+                *n += 1;
+                *n
+            };
+            if k == 2 {
+                let _held = g.lock().unwrap();
+                return said.clone();
+            }
+            Ok(json!({"finds": []}).to_string())
+        });
+        let wait = |done: &dyn Fn() -> bool| {
+            for _ in 0..1000 {
+                if done() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            panic!("waited too long");
+        };
+        let slot = || {
+            let key = make::due(&l.when, r.w.now()).unwrap().0;
+            store::slot(&r.w.book, &l.id, &key).unwrap().unwrap().how
+        };
+        let held = gate.lock().unwrap();
+        r.n.pass_once().unwrap();
+        // (in the second search, of the week)
+        wait(&|| *seen.lock().unwrap() == 2);
+        assert_eq!(slot(), "queued");
+        assert!(r.n.stop(&l.id));
+        assert_eq!(slot(), "stopped", "kept at once");
+        drop(held);
+        wait(&|| !r.n.live.lock().unwrap().working);
+        assert_eq!(
+            (slot().as_str(), r.issues(&l)[0].state.as_str()),
+            ("stopped", "stopped"),
+            "{last:?}"
+        );
+        r.w.later(1801.0);
+        r.n.pass_once().unwrap();
+        wait(&|| !r.n.live.lock().unwrap().working);
+        assert_eq!((r.issues(&l).len(), *seen.lock().unwrap()), (1, 2));
+        // (its steps over, and it is being kept)
+        let job = Job {
+            by: "clock".into(),
+            slot: "2026-01-01".into(),
+            ..r.job(&l)
+        };
+        let mut live = r.n.live.lock().unwrap();
+        live.taken = Some((job, Arc::default()));
+        live.run = Some(make::Run {
+            letter: l.id.clone(),
+            issue: "i-0000000001".into(),
+            step: "pictures".into(),
+            counts: serde_json::Map::new(),
+            stop: Arc::default(),
+            since: 0.0,
+            settled: true,
+        });
+        drop(live);
+        assert!(!r.n.stop(&l.id));
+        assert!(
+            store::slot(&r.w.book, &l.id, "2026-01-01")
+                .unwrap()
+                .is_none()
+        );
+    }
+}
+
+/// A run that failed is no issue: it takes no number, and the numbers a record has from before are put right once.
+#[test]
+fn the_numbers_of_the_issues_have_no_gaps() {
+    let r = rig();
+    let l = r.letter(&[("A", "")], json!({}));
+    let begun = |k: u32, state: &str| {
+        let mut i = store::Issue {
+            id: format!("i-00000000{k:02}"),
+            letter: l.id.clone(),
+            by: "clock".into(),
+            begun: r.w.now() + f64::from(k),
+            ..store::Issue::default()
+        };
+        i.n = store::issue_begin(&r.w.book, &i).unwrap();
+        i.ended = i.begun + 0.5;
+        if state == "done" {
+            store::issue_done(&r.w.book, &i, &[], &[]).unwrap();
+        } else {
+            let w = ("没有".to_string(), "none".to_string());
+            store::issue_end(&r.w.book, &i.id, state, i.ended, &w, &json!({})).unwrap();
+        }
+        i.n
+    };
+    assert_eq!(
+        [
+            begun(1, "done"),
+            begun(2, "failed"),
+            begun(3, "done"),
+            begun(4, "stopped"),
+            begun(5, "failed"),
+            begun(6, "done")
+        ],
+        [1, 2, 2, 3, 3, 3]
+    );
+    // (as a record from before has them)
+    r.w.book
+        .tx(|c| {
+            Ok(c.execute(
+                "UPDATE nw_issues SET n = CAST(substr(id, 11) AS INTEGER)",
+                [],
+            )?)
+        })
+        .unwrap();
+    let numbers = || -> Vec<i64> {
+        r.issues(&l)
+            .iter()
+            .filter(|i| i.state == "done")
+            .map(|i| i.n)
+            .collect()
+    };
+    assert_eq!(numbers(), [6, 3, 1]);
+    assert_eq!(store::renumber(&r.w.book).unwrap(), 2);
+    assert_eq!(numbers(), [3, 2, 1]);
+    // (once in the life of a record, whatever its numbers are later)
+    r.w.book
+        .tx(|c| Ok(c.execute("UPDATE nw_issues SET n = n + 10 WHERE state = 'done'", [])?))
+        .unwrap();
+    assert_eq!(store::renumber(&r.w.book).unwrap(), 0);
+    assert_eq!(numbers(), [13, 12, 11]);
+}
+
 #[test]
 fn one_issue_at_a_time_and_a_run_can_be_stopped() {
     let r = rig();
@@ -694,6 +1146,7 @@ fn the_clock_makes_each_slot_once() {
     wait(&r.n);
     assert_eq!(r.issues(&daily).len(), 2);
     let wk = &r.issues(&weekly)[0];
+    assert_eq!(wk.state, "done", "two due at one time: {:?}", wk.why);
     assert_eq!(
         (wk.since.as_str(), wk.until.as_str()),
         ("2026-03-05", "2026-03-11")
@@ -701,7 +1154,8 @@ fn the_clock_makes_each_slot_once() {
     let dd = &r.issues(&daily)[0];
     assert_eq!(
         (dd.since.as_str(), dd.until.as_str()),
-        ("2026-03-11", "2026-03-11")
+        ("2026-03-10", "2026-03-11"),
+        "from the last issue's own day, which was not over when it was made"
     );
     // (Thursday: the search fails; tried once more half an hour later, and then left)
     r.w.set_now(at(2026, 3, 12, 9, 0));
@@ -871,7 +1325,8 @@ fn codex_s_own_search_is_asked_as_claude_code_s_is() {
             &l,
             &[(&l.topics[0], 4), (&l.topics[1], 4)],
             &i.since,
-            &i.until
+            &i.until,
+            false
         )
     );
     assert!(

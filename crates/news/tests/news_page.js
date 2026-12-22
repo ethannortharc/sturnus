@@ -141,8 +141,16 @@ for (const lang of ['zh', 'en']) {
   __out.push(['made · ' + lang, nwBodyHtml()]);
   NW.j = hostile(made(first), '', 0);
   __out.push(['hostile made · ' + lang, nwBodyHtml()]);
-  NW.j = made(first, { id: 'i-0000000010', n: 9, state: 'failed', why: M + ' the search failed', begun: first.now + 60, steps: {} });
-  __out.push(['failed · ' + lang, nwBodyHtml()]);
+  // (a run that failed: one asked for by hand is said for an hour; the clock's own, only where there is no issue at all
+  // or when it missed four in a row)
+  const real = Date.now() / 1000;
+  const miss = (more, j) => { NW.j = made(j || first, Object.assign({ id: 'i-0000000010', n: 9, state: 'failed', why: M + ' the search failed', begun: first.now + 60, ended: real - 30, by: 'clock', misses: 1, steps: {} }, more)); return nwBodyHtml(); };
+  __out.push(['failed · ' + lang, miss({ by: 'hand' })]);
+  __out.push(['failed long ago · ' + lang, miss({ by: 'hand', ended: real - 3700 })]);
+  __out.push(['missed once · ' + lang, miss({})]);
+  __out.push(['missed four · ' + lang, miss({ misses: 4 })]);
+  __out.push(['missed, no issue yet · ' + lang, miss({}, Object.assign({}, first, { issue: null, issues: [] }))]);
+  __out.push(['stopped · ' + lang, miss({ state: 'stopped', by: 'hand' })]);
 }
 // (模型 pulled open with each writer; 调整 where Codex is not on this machine: offered only where the newsletter has it)
 for (const lang of ['zh', 'en']) {

@@ -230,6 +230,10 @@ impl api::Kept for Keep {
         Keep::setups_pass(self, now)
     }
 
+    fn runs_now(&self, s: &Obj) -> bool {
+        Keep::runs_now(self, s)
+    }
+
     fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool> {
         Keep::stop(self, s, kid, why)
     }

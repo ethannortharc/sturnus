@@ -844,6 +844,28 @@ fn test_how_a_team_s_session_stands_is_what_the_agent_itself_said() {
     );
     // (its turn ended when it said so)
     assert_eq!(st(&kid), ("idle".into(), now));
+    // (whether that was read or not, and whatever it left running: the page says it is at work, its step is over)
+    for unseen in [true, false] {
+        d.running(
+            &kid,
+            "claude:1",
+            "idle",
+            json!({"unseen": unseen, "replied": now}),
+        );
+        let mut all: Vec<sturnus_deck::api::Obj> =
+            lock(&d.sessions.everyone).iter().cloned().collect();
+        for s in all.iter_mut().filter(|s| s["id"] == "claude:1") {
+            s.insert("busy_back".into(), true.into());
+        }
+        *lock(&d.sessions.everyone) = Arc::new(all);
+        assert_eq!(st(&kid), ("idle".into(), now), "unseen: {unseen}");
+        let said = d.d.matters_live()[&kid].clone();
+        let shown = if unseen { "unseen" } else { "working" };
+        assert_eq!(
+            (&said["st"], said.get("back").is_some()),
+            (&json!(shown), !unseen)
+        );
+    }
     // (its turn ended on a usage limit, and it goes on once that resets: paused, not over; once it will not, at rest)
     for (waits, standing) in [(true, "paused"), (false, "idle")] {
         let mut all: Vec<sturnus_deck::api::Obj> =

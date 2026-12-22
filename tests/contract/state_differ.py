@@ -957,6 +957,60 @@ def put_in_words(m, state, dj, keys):
     return out
 
 
+def going_on(m, s, d, other):
+    """New in 0.56.0: a session whose turn is over while something it started goes on is at work (`busy_back`), and what
+    runs is listed (`jobs`); a sub-agent is over once its session's process is not the one it ran under. The Python
+    knows neither. Its answer (S, D: its state and deck.json, of the machine M) is brought to that here by what it says
+    itself: idle and either a command left running (`bg`) or a run of its own at work. So the Rust deck is held to
+    exactly those rows and no others, wherever they are shown; of the commands it lists (OTHER: its state) only the
+    words are compared, the Python having no more of them (`bg`)."""
+    rows = [x for x in s.get('sessions') or [] if isinstance(x, dict)]
+    runs = {x.get('parent_id') for x in rows if (x.get('sub') or x.get('from')) and x.get('state') == 'working'}
+    on = [x for x in rows if x.get('state') == 'idle' and ((x.get('bg') and not x.get('stale')) or x['id'] in runs)]
+    ids = {x['id'] for x in on}
+    for x in on:
+        x['busy_back'] = True
+        v = ((d or {}).get('sessions') or {}).get(x.get('name'))
+        if v:
+            v.update(state='working', label='working', back=True)
+    for x in rows:
+        if x.get('bg'):
+            x['jobs'] = list(x['bg'])
+    for x in other.get('sessions') or []:
+        if isinstance(x, dict) and x.get('jobs'):
+            x['jobs'] = [' '.join((j.get('cmd') or j.get('what') or '').split())[:200] for j in x['jobs']]
+    began = {m.pids[role]: at for role, at in m.started.items()}
+    for x in rows:
+        for a in x.get('subs') or []:
+            if a.get('state') != 'done' and (a.get('at') or 0) < began.get(x.get('pid'), 0):
+                a.update(state='done', stopped=True)
+    app = s.get('app')
+    if isinstance(app, dict):
+        # (as the page has them: by how they stand, within that by when they began, and those that began at one moment
+        # as the state lists them)
+        rank, place = {'waiting': 0, 'working': 1, 'idle': 2}, {x['id']: i for i, x in enumerate(rows)}  # (`app_rank`)
+
+        def by(x):
+            return rank.get(x.get('standing'), 3), x.get('born') or 0, place.get(x.get('id'), len(place))
+        listed = app.get('sessions') or []
+        orderly = listed == sorted(listed, key=by)  # (else left as it is, and so different)
+        kept = {k['id'] for k in s.get('kept') or [] if k.get('live') in ids}
+        for x in app.get('sessions') or []:
+            if x.get('id') in ids:
+                x['standing'] = 'working'
+        for k in app.get('kept') or []:
+            if k.get('id') in kept:
+                k['standing'] = 'working'
+        if orderly:
+            app['sessions'] = sorted(listed, key=by)
+    summary = s.get('phone.summary')
+    if isinstance(summary, dict):
+        more = sum(1 for x in on if not (x.get('hidden') or x.get('unknown')))
+        n = summary['metrics'][1]['value']
+        summary['metrics'][1]['value'] = str(int(n) + more)
+        summary['headline'] = summary['headline'].replace(f'{n} 个会话在工作', f'{int(n) + more} 个会话在工作')
+
+
 def differences(a, b, path='', but=()):
     """Every place A and B differ, in order: (path, a's side, b's side). Lists of rows with ids are paired by id. BUT:
     keys of dicts passed over wherever they are (what a part not yet ported would have set)."""
@@ -1225,13 +1279,16 @@ def compare(a, t0, ma, mb, machines, failed):
             s_['launch'].pop('cursor', None)
         if isinstance(s_.get('app'), dict) and isinstance(s_['app'].get('kinds'), list):
             s_['app']['kinds'] = [x for x in s_['app']['kinds'] if x != 'cursor']
+    met = reached(ma, sa, da)
+    if ma.impl == 'python' and mb.impl != 'python':
+        going_on(ma, sa, da, sb)
     wa, wb = put_in_words(ma, sa, da, keys), put_in_words(mb, sb, db, keys)
     if a.show:
         print(json.dumps(wa, ensure_ascii=False, indent=1, sort_keys=True))
     # (what was reached: on the Python's answer)
     print(f'situations (on the Python deck\'s answer):')
     missed = 0
-    for what, ok, where in reached(ma, sa, da):
+    for what, ok, where in met:
         print(f'  {"reached" if ok else "NOT REACHED"}: {what}  [{where}]')
         missed += not ok
     print('compared:')

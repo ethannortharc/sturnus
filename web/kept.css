@@ -328,7 +328,13 @@ button.qa-opt:disabled { opacity: .55; cursor: default; }
 .kcmd button:hover { background: rgba(255, 255, 250, .12); color: #fff; }
 .kcmd button svg { width: 14px; height: 14px; }
 @media (max-width: 1240px) { .kp-info { width: var(--kinfo-w, 280px); } .kp-head .kchip { display: none; } }
-@media (max-width: 1040px) { .kp-info { display: none; } }
+@media (max-width: 1040px) {
+  .kp { position: relative; }
+  .kp-info { position: absolute; z-index: 12; top: var(--kover-top, 0); right: 0; bottom: 0; width: min(348px, 90%); box-shadow: var(--shadow-3); animation: kover .18s ease-out; }
+  .kp-edge { display: none; }
+}
+@keyframes kover { from { transform: translateX(18px); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .kp-info { animation: none; } }
 
 /* ---------- a workspace, and the list of every session ---------- */
 .wk-head { margin-bottom: 18px; }
@@ -392,6 +398,44 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 /* ---------- what a session changed ---------- */
 .kp-info .kside { align-self: stretch; display: flex; }
 .kp-info .kside button { flex: 1; }
+/* ---------- what runs in the background of a session: the tab's count, the way to it from the head, the list ---------- */
+.kp-info .kside button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; white-space: nowrap; }
+.kside .n, .kback b { flex: none; min-width: 16px; height: 16px; padding: 0 5px; border-radius: 8px; background: var(--ok-soft); color: var(--ok); font: 650 10.5px/16px var(--font-ui); text-align: center; font-variant-numeric: tabular-nums; }
+.kback { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 6px 0 9px; border-radius: 13px; border: 1px solid var(--hair); background: var(--panel); color: var(--ink-2); font-size: 12px; font-weight: 600; white-space: nowrap; }
+.kback:hover, .kback.on { color: var(--ink); border-color: color-mix(in srgb, var(--ink) 25%, transparent); }
+.kback svg { width: 14px; height: 14px; fill: none; stroke: var(--ok); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.kp-info h3 .n { font-weight: 550; color: var(--faint); font-variant-numeric: tabular-nums; }
+.kb-l { display: flex; flex-direction: column; border: 1px solid var(--hair); border-radius: 12px; background: var(--panel); box-shadow: var(--shadow-1); overflow: hidden; }
+.kb { border: 0; background: none; padding: 0; text-align: left; color: inherit; font: inherit; }
+.kb-l > * + * { border-top: 1px solid var(--hair-2); }
+button.kb, div.kb, .kb > summary { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; padding: 9px 10px; }
+.kb > summary { cursor: pointer; list-style: none; }
+.kb > summary::-webkit-details-marker { display: none; }
+button.kb:hover, .kb > summary:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent); }
+.kb > summary:focus-visible, button.kb:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.kb-i { flex: none; position: relative; display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: color-mix(in srgb, var(--ok) 11%, var(--panel)); color: var(--ok); }
+.kb-i::after { content: ''; position: absolute; right: -2px; bottom: -2px; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); border: 1.5px solid var(--panel); box-sizing: content-box; animation: beat 2.4s infinite; }
+.kb-i svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.kb.was .kb-i { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--muted); }
+.kb.was .kb-i::after { display: none; }
+.kb.was.failed .kb-i { background: var(--bad-soft); color: var(--bad); }
+.kb-w { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; border: 0; background: none; padding: 0; text-align: left; color: inherit; }
+.kb-w b { font-size: 12.8px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kb-w small { font-size: 11.5px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.kb-w small > span { white-space: nowrap; }
+.kb-w small > span:first-child { white-space: normal; }
+.kb.was .kb-w b { font-weight: 550; color: var(--ink-2); }
+button.kb-w:hover b { text-decoration: underline; }
+.kb .btn { flex: none; height: 28px; padding: 0 10px; font-size: 12px; }
+.kb .chev { flex: none; color: var(--faint); }
+.kb[open] > summary .chev { transform: rotate(90deg); }
+.kb-b { display: flex; flex-direction: column; gap: 5px; padding: 2px 10px 12px; }
+.kb-b label { font-size: 11px; color: var(--faint); margin-top: 3px; }
+.kb-b .hint { margin: 0; }
+.kb-b pre { margin: 0; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--hair-2); background: var(--panel-2); font: 11px/1.55 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; overflow-y: auto; }
+.kb-c { max-height: 132px; }
+.kb-o { max-height: 260px; }
+@media (prefers-reduced-motion: reduce) { .kb-i::after { animation: none; } }
 .ka { color: var(--ok); font-weight: 600; font-family: var(--font-mono); font-size: 11.5px; }
 .kd { color: var(--bad); font-weight: 600; font-family: var(--font-mono); font-size: 11.5px; }
 .kdf { border: 1px solid var(--hair); border-radius: 9px; background: var(--panel); overflow: hidden; }
@@ -461,10 +505,12 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 .kwork { align-self: flex-start; display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 10px; border-radius: 999px; background: color-mix(in srgb, var(--ok) 9%, var(--panel)); border: 1px solid color-mix(in srgb, var(--ok) 22%, var(--hair)); font-size: 12.5px; color: var(--ink-2); }
 .kwork b { font-weight: 650; color: var(--ink); }
 .kwork .tool { font-family: var(--font-mono); font-size: 11.5px; padding: 1px 6px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 7%, transparent); }
-/* (idle with something left running: grey, not the colour of work; a long command is cut, whole in its title) */
-.kwork.kbg { max-width: 100%; min-width: 0; flex-wrap: wrap; background: color-mix(in srgb, var(--ink) 4%, var(--panel)); border-color: var(--hair); color: var(--ink-3, var(--ink-2)); }
-.kwork.kbg b { font-weight: 600; color: var(--ink-2); }
-.kwork.kbg .tool { max-width: min(46ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (its turn is over and what it started goes on: at work still, and the way to the list of it; grey where that is only something left on for days) */
+.kwork.kbg { max-width: 100%; min-width: 0; flex-wrap: wrap; border-radius: 18px; font-family: inherit; text-align: left; cursor: pointer; }
+.kwork.kbg:hover { border-color: color-mix(in srgb, var(--ok) 45%, var(--hair)); }
+.kwork.kbg .tool { max-width: min(38ch, 100%); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.kwork.kbg.still { background: color-mix(in srgb, var(--ink) 4%, var(--panel)); border-color: var(--hair); }
+.kwork.kbg.still b { font-weight: 600; color: var(--ink-2); }
 .kspin { flex: none; display: inline-block; width: 13px; height: 13px; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--ok) 28%, transparent); border-top-color: var(--ok); animation: kspin .8s linear infinite; }
 .kspin.sm { width: 9px; height: 9px; border-width: 1.5px; border-color: color-mix(in srgb, currentColor 30%, transparent); border-top-color: currentColor; margin-right: 5px; vertical-align: -1px; }
 @keyframes kspin { to { transform: rotate(360deg); } }
@@ -613,9 +659,7 @@ a.wk-row:hover, .wk-row:hover { background: var(--panel-2); }
 .kp-info .kname .btn { height: 28px; padding: 0 10px; font-size: 12px; align-self: center; }
 .kp-info .tkp-pick { margin-top: 2px; align-items: center; gap: 6px; }
 .kp-info .tkp-pick .sel { flex: 1 1 auto; min-width: 0; }
-.kp-info .tkp-pick .btn, .kp-info .kid-row .btn { height: 28px; padding: 0 10px; font-size: 12px; align-self: center; }
-.kp-info .kid-row b { display: block; font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.kp-info .kid-row > div:hover b { text-decoration: underline; }
+.kp-info .tkp-pick .btn { height: 28px; padding: 0 10px; font-size: 12px; align-self: center; }
 .kp-info .lnk { align-self: flex-start; }
 /* the conversation: the words before what is shown, on asking */
 .kmore { display: flex; justify-content: center; min-height: 30px; align-items: center; }

@@ -21,7 +21,7 @@ use crate::api::{Done, Obj};
 use crate::prefs::{self, Pref};
 use crate::sessions::world::loc_of;
 use crate::sessions::{at, has, over, text_at};
-use crate::util::at_menu;
+use crate::util::{at_menu, busy_back};
 use crate::web::Reply;
 
 const PICKS: &str = "CREATE TABLE IF NOT EXISTS kept_pick (kept TEXT PRIMARY KEY, kind TEXT NOT NULL, model TEXT NOT NULL, effort TEXT NOT NULL, at REAL NOT NULL)";
@@ -339,8 +339,8 @@ pub(crate) fn why_words(why: &str) -> String {
         "starting" => tx("它刚启动，等它起来", "it has only just started").into(),
         "busy" => tx("等它这一轮做完", "waits until its turn is over").into(),
         "background" => tx(
-            "它有命令还在后台跑",
-            "a command of its runs in the background",
+            "它启动的命令或子 agent 还在后台跑",
+            "something it started still runs in the background",
         )
         .into(),
         "prompt" => tx(
@@ -900,6 +900,10 @@ impl Keep {
         if !rest && !now {
             return Err("busy");
         }
+        // (its turn is over, and what it started would end with it)
+        if !now && (has(s, "jobs") || busy_back(s)) {
+            return Err("background");
+        }
         let Some(loc) = loc_of(s) else {
             return Err("pane");
         };
@@ -916,6 +920,9 @@ impl Keep {
     /// conversation it was seen on. Err: why not (a word of `why_words`).
     fn at_rest(&self, s: &Obj, loc: &Loc, pid: i64, now: bool) -> Result<(), &'static str> {
         let id = text_at(s, "session");
+        if !now && self.runs_now(s) {
+            return Err("background");
+        }
         if text_at(s, "kind") == "claude" {
             let all = sturnus_mail::claude_sessions();
             let Some(c) = all.iter().find(|c| py::int_of(at(c, "pid")) == Some(pid)) else {

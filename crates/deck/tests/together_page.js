@@ -17,23 +17,7 @@
 const fs = require('fs');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const read = name => fs.readFileSync(input.web + '/' + name, 'utf8');
-const at = (src, begins) => {
-  const ls = src.split('\n'), i = ls.findIndex(l => l.startsWith(begins));
-  if (i < 0) throw new Error('not found in the page: ' + begins);
-  if (ls.findIndex((l, k) => k > i && l.startsWith(begins)) >= 0) throw new Error('found twice in the page: ' + begins);
-  return [ls, i];
-};
-const line = (src, begins) => { const [ls, i] = at(src, begins); return ls[i]; };
-// (a function of several lines: from its first line to the first line that is a closing brace alone)
-const block = (src, begins) => {
-  const [ls, i] = at(src, begins), j = ls.findIndex((l, k) => k > i && l === '}');
-  return ls.slice(i, j + 1).join('\n');
-};
-// (a statement of several lines: from its first line to the first that ends it)
-const stmt = (src, begins) => {
-  const [ls, i] = at(src, begins), j = ls.findIndex((l, k) => k >= i && /;(\s*\/\/.*)?$/.test(l));
-  return ls.slice(i, j + 1).join('\n');
-};
+const { line, block, stmt, worldOf } = require('./from_page.js');
 const app = read('app.js'), kept = read('kept.js');
 const real = [
   // (app.js: the small things the list is drawn with)
@@ -42,13 +26,13 @@ const real = [
   block(app, 'function mark('), block(app, 'function attention('), block(app, 'function standing('),
   line(app, 'const stopLine = '), line(app, 'const asking = '), line(app, 'const wsOf = '), line(app, 'const tt = '),
   line(app, 'const t = '), line(app, 'const big = '), line(app, 'const SIDE_RANK = '), line(app, 'const chev = '),
-  line(app, 'const taskOpen = '), block(app, 'function sayBeside('),
+  line(app, 'const kidsOf = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '), line(app, 'const taskOpen = '), block(app, 'function sayBeside('),
   // (kept.js: what the person's choices are kept in, and the list, a session's head, foot and side, a workspace's page)
   stmt(kept, 'const KV = '), line(kept, 'KV.shut = '), line(kept, 'KV.mshut = '), line(kept, 'KV.mopen = '), line(kept, 'KV.mold = '), line(kept, 'const KNEED = '),
   line(kept, 'const KGROUP = '), line(kept, 'const KSORT = '), line(kept, 'KV.sort = '), line(kept, 'KV.arr = '),
   line(kept, 'Object.assign(KV, { sent:'), stmt(kept, 'const KI = {'), line(kept, 'KV.pages = '), block(kept, 'function kPage('),
   line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '),
-  line(kept, 'const kStand = '), line(kept, 'const kLone = '), line(kept, 'const kHref = '), line(kept, 'const kNewHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '),
+  line(kept, 'const kStand = '), line(kept, 'const kNarrow = '), line(kept, 'const kInfoOn = '), line(kept, 'const kLone = '), line(kept, 'const kHref = '), line(kept, 'const kNewHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '),
   block(kept, 'function kLined('), block(kept, 'function kTogether('), block(kept, 'function kProjects('), block(kept, 'function kUndo('),
   block(kept, 'async function kPlace('), line(kept, 'const kAt = '), line(kept, 'const KQUIET = '), line(kept, 'const kBand = '), line(kept, 'const kHeld = '), line(kept, 'const kOrder = '),
   stmt(kept, 'const kSorter = '), line(kept, 'const kOld = '), line(kept, 'const kMShut = '), line(kept, 'const kTucked = '), line(kept, 'const kNewest = '), line(kept, 'const kInside = '), line(kept, 'const kScopes = '), line(kept, 'const kDo = '),
@@ -69,7 +53,7 @@ const toasts = [];
 nodes['#toasts'] = { appendChild: el => toasts.push(el) };
 const out = [], calls = [];
 const given = {
-  window: {}, location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', S: null, route: { name: 'home' },
+  window: {}, matchMedia: () => ({ matches: false }), location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', S: null, route: { name: 'home' },
   lastOk: Date.now(), sideOff: false, phone: () => false,
   store: { get: (_k, d) => d, set() {} },
   document: {
@@ -94,16 +78,7 @@ const given = {
   kAll: () => {},
   __in: input, __out: out, __calls: calls, __toasts: toasts, __nodes: nodes,
 };
-const world = new Proxy(given, {
-  // (a name given here is the test's; any other that is not the runtime's own is the page's, and must be given)
-  has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),
-  get: (t, k) => {
-    if (k === Symbol.unscopables) return undefined;
-    if (!(k in t)) throw new ReferenceError(`the page uses ${String(k)}, which this test does not give it`);
-    return t[k];
-  },
-  set: (t, k, v) => { t[k] = v; return true; },
-});
+const world = worldOf(given);
 
 const driver = `
 __done = (async () => {

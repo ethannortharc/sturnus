@@ -287,16 +287,25 @@ impl News {
         if let Some(l) = chosen {
             let all = store::issues(&self.book, &l.id, ISSUES_LISTED).unwrap_or_default();
             let want = a.req.query("issue").unwrap_or_default();
-            let shown = all
+            // (those there is something to read of, and the one being made: a run that failed or was stopped is none)
+            let made = store::issues_made(&self.book, &l.id, ISSUES_LISTED).unwrap_or_default();
+            let shown = made
                 .iter()
                 .find(|i| i.id == want)
-                .or_else(|| all.iter().find(|i| i.state == "done"));
+                .or_else(|| made.iter().find(|i| i.state == "done"));
             if let Some(i) = shown {
                 issue = self.issue_view(i, signed);
             }
             if let Some(i) = all.first() {
+                // (`misses`: the clock's runs that failed one after another, since the last issue that was made or the last of
+                // its runs the person stopped. The page says nothing of one that failed by the clock until they are several: `nwRunHtml`)
+                let misses = all
+                    .iter()
+                    .take_while(|i| i.state != "done" && !(i.state == "stopped" && i.by == "clock"))
+                    .filter(|i| i.state == "failed" && i.by == "clock")
+                    .count();
                 latest = json!({"id": i.id, "n": i.n, "state": i.state, "why": in_lang(&i.why), "begun": i.begun,
-                                "steps": i.steps});
+                                "ended": i.ended, "by": i.by, "misses": misses, "steps": i.steps});
                 // (one the record holds as being made, of no run of this deck's: shown as the record has it. A deck
                 // that ended leaves none such, being said as failed when the plugin begins, but in a deck run to try
                 // things on, which shows what it finds)
@@ -305,7 +314,7 @@ impl News {
                                       "counts": i.steps["counts"], "since": i.begun});
                 }
             }
-            issues = all
+            issues = made
                 .iter()
                 .map(|i| json!({"id": i.id, "n": i.n, "state": i.state, "begun": i.begun, "until": i.until, "title": i.title}))
                 .collect();
@@ -333,7 +342,16 @@ impl News {
                     json!({"letter": r.letter, "issue": r.issue, "step": r.step, "counts": r.counts, "since": r.since})
                 })
                 .unwrap_or(kept_run);
-            let queue: Vec<String> = live.queue.iter().map(|j| j.letter.clone()).collect();
+            // (one just taken out of the line, its issue not begun yet, is still said as waiting)
+            let taken = live
+                .taken
+                .iter()
+                .filter(|_| live.run.is_none())
+                .map(|t| &t.0.letter);
+            let queue: Vec<String> = taken
+                .chain(live.queue.iter().map(|j| &j.letter))
+                .cloned()
+                .collect();
             let note = chosen
                 .and_then(|l| live.notes.get(&l.id))
                 .map(|w| json!(tx(&w.0, &w.1)));

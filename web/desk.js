@@ -189,7 +189,7 @@ function dkLiveItems() {
   const work = new Set();
   for (const k of S.kept || []) {
     const s = k.live && !k.archived && ses.find(x => x.id === k.live);
-    if (!s || s.state !== 'working') continue;
+    if (!s || (s.state !== 'working' && !s.busy_back)) continue;
     work.add(k.id);
     out.push({ k: 'session', key: 's:' + k.id, label: tt('会话在干活', 'A session at work'), title: k.title || titleOf(s), line: s.summary || '', href: dkK(k.id), since: s.since || s.at, st: 'go' });
   }
@@ -733,7 +733,7 @@ function dkSesStep(kid, text, at) {
   const into = `<a class="dk-btn" href="${dkK(kid)}" data-dk-full>${tt('进入会话', 'Open the session')}</a>`;
   if (s && attention(s)) return { st: 'you', label: tt('会话停在一个提示上，等你回答', 'The session is stopped at a prompt: it waits on you'), text: s.needs_you || '', more: into };
   if (w && w.st === 'done') return { st: 'done', label: w.steps ? tt('做完了', 'Done') : tt('答了', 'Answered'), text: (s && s.summary) || '', more: `<a class="dk-btn" href="${dkHref(w.matter)}/w/${encodeURIComponent(`${w.kept}.${w.seg}.${w.n}`)}" data-dk-full>${tt('看这一轮', 'See the turn')}</a>${into}` };
-  if (s && s.state === 'working') return { st: 'go', label: tt('会话在干活', 'The session is at work'), text: s.summary || '', more: into, since: s.since || s.at };
+  if (s && (s.state === 'working' || s.busy_back)) return { st: 'go', label: tt('会话在干活', 'The session is at work'), text: s.summary || '', more: into, since: s.since || s.at };
   if (w && DWST[w.st]) return { st: DWST[w.st][2], label: tt(DWST[w.st][0], DWST[w.st][1]), text: (s && s.summary) || '', more: into };
   if (s) return { st: 'idle', label: tt('会话停着', 'The session is still'), text: s.summary || '', more: into };
   return { st: 'idle', label: k ? tt('会话没在跑', 'The session is not running') : tt('会话刚开，还没认出来', 'The session has just begun'), text: '', more: k ? into : '' };
@@ -1333,7 +1333,7 @@ const DKC = {
 // term, cmd, rows, looks}], bare: [row]}. A row: a session with how it stands, what it is, where, and where to go)
 function dkTerms() {
   const ses = (S.sessions || []).filter(x => !['gone', 'ended'].includes(x.state) && !x.sub), kinds = { claude: 'Claude Code', codex: 'Codex' };
-  const st = x => ({ working: 'go', waiting: 'you' }[x.state] || 'idle');
+  const st = x => ({ working: 'go', waiting: 'you' }[x.state] || (x.busy_back ? 'go' : 'idle'));
   const term = (g, pane) => `#/term/${encodeURIComponent(g)}${pane ? '/' + encodeURIComponent(pane) : ''}`;
   const row = x => { const k = (S.kept || []).find(y => y.live === x.id), loc = x.loc || null;
     return { id: x.id, title: (k && k.title) || titleOf(x), st: st(x), kind: kinds[x.kind] || x.kind || '', pane: loc ? String(loc.pane || '') : '', where: loc ? '' : originT(x.origin || '') || '',

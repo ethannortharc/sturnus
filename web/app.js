@@ -193,8 +193,8 @@ function standing(s) {
   if (s.state === 'gone') return ['gone', t('已离开')];
   if (s.state === 'ended') return ['ended', t('已结束')];
   if (attention(s)) return ['waiting', t('等你')];
-  if (s.state === 'working') return ['working', t('工作中')];
-  return ['idle', s.bg && s.bg.length ? t('空闲 · 后台在跑') : t('空闲')];  // (its turn is over; a command or a Monitor it left runs on: not work going on)
+  if (s.state === 'working' || s.busy_back) return ['working', t('工作中')];  // (busy_back: its turn is over, and what it started goes on)
+  return ['idle', (s.jobs || []).length ? t('空闲 · 后台在跑') : t('空闲')];  // (something it left runs on, and it did not stir for a day: a server left on, no work going on)
 }
 const titleOf = s => s.title || (s.summary ? s.summary.split(/[，。；,;：:]/)[0].slice(0, 18) : '') || (s.unknown ? t('还认不出在做什么') : s.name);
 // (why its turn ended on an error, and whether it goes on after a usage limit: one line the deck wrote in both
@@ -1196,7 +1196,7 @@ function applyWsColor() { const v = store.get('deck.wsColor', 'graphite'); docum
 const SKIN = { graphite: '暖灰', slate: '冷灰', frame: '深色外框' };
 function applySkin() { const v = store.get('deck.skin', 'graphite'); document.documentElement.dataset.skin = SKIN[v] ? v : 'graphite'; }
 const wsNeed = w => S.sessions.filter(s => s.workspace === w.key && attention(s)).length;
-const wsWorking = w => S.sessions.some(s => s.workspace === w.key && s.state === 'working');
+const wsWorking = w => S.sessions.some(s => s.workspace === w.key && (s.state === 'working' || s.busy_back));
 function railWs() {  // (the workspaces on the rail, in order)
   const sp = space(), seen = store.get('deck.wsSeen', []), ws = S.workspaces || [];
   return ws.filter(w => w.live || wsNeed(w) || (sp.t === 'ws' && sp.key === w.key) || seen.includes(w.key));
@@ -1256,7 +1256,7 @@ function drawRail() {
 }
 function drawSide() {
   const sp = space(), cur = route.name === 'session' ? S.sessions.find(x => x.id === route.id) : null, tops = roots(S.sessions);
-  draw('side', [sp, route, [...quietOpen], S.sessions.map(s => [s.id, s.title, s.state, s.status, s.needs_you && 1, (s.asks || []).length, asking(s), s.stale, s.kind, s.project, s.workspace, s.branch, s.born, (s.subs || []).map(a => [a.id, a.state, a.task])]), sideShow, Math.floor(Date.now() / 60000), (S.workspaces || []).map(w => [w.key, w.live, w.projects.length]),
+  draw('side', [sp, route, [...quietOpen], S.sessions.map(s => [s.id, s.title, s.state, s.busy_back, (s.jobs || []).length, s.status, s.needs_you && 1, (s.asks || []).length, asking(s), s.stale, s.busy_back, (s.jobs || []).length, s.kind, s.project, s.workspace, s.branch, s.born, (s.subs || []).map(a => [a.id, a.state, a.task])]), sideShow, Math.floor(Date.now() / 60000), (S.workspaces || []).map(w => [w.key, w.live, w.projects.length]),
     Object.values(S.boards || {}).map(b => [b.key, b.unread]), Object.entries(S.groups || {}).map(([g, z]) => [g, z.clients.length, z.agents]), (S.queue || []).map(i => i.status), railTab, [...quietOpen],
     Object.values(S.projects || {}).map(p => [p.key, p.facts && p.facts.at]), (S.workspaces || []).map(w => w.groups), route.name === 'tasks' && (S.tasks || []).map(x => [x.scope, x.shown])], () => {
     const head = (x, sub, extra = '') => `<div class="sp-head"><b>${t(x)}</b>${sub ? `<span>${t(sub)}</span>` : ''}${extra}</div>`;
@@ -1410,18 +1410,18 @@ function renderHome() {
   drawAttn('');
   drawTodoProjects((S.workspaces || []).flatMap(w => w.projects.filter(k => S.sessions.some(s => s.project === k))));
   const ws = S.workspaces || [], loose = roots(S.sessions).filter(s => !s.workspace && told(s));
-  draw('wscards', [ws.map(w => [w.key, w.live, w.at, w.projects.length, wsNeed(w)]), S.sessions.map(s => [s.id, s.state, s.status, s.workspace, s.unsaid]), Object.values(S.boards || {}).map(b => [b.key, b.unread]), tick()], () => {
+  draw('wscards', [ws.map(w => [w.key, w.live, w.at, w.projects.length, wsNeed(w)]), S.sessions.map(s => [s.id, s.state, s.busy_back, (s.jobs || []).length, s.status, s.workspace, s.unsaid]), Object.values(S.boards || {}).map(b => [b.key, b.unread]), tick()], () => {
     const on = ws.filter(w => w.live || wsNeed(w)), quiet = ws.length - on.length;
     $('#wsSub').textContent = t('{a} 个 · {b} 个有会话在动', { a: ws.length, b: on.length }) + (quiet ? t('，{n} 个安静', { n: quiet }) : '');
     $('#wsCards').innerHTML = `<div class="ws-grid">${on.map(wsCard).join('')}${quiet ? `<a class="ws-card more" href="#/workspaces"><b>${t('还有 {n} 个安静的工作区', { n: quiet })}</b><span>${t('在「所有工作区」里')}</span></a>` : ''}</div>`;
   });
-  draw('loose', [loose.map(s => [s.id, s.state, s.title, s.summary])], () => {
+  draw('loose', [loose.map(s => [s.id, s.state, s.busy_back, (s.jobs || []).length, s.title, s.summary])], () => {
     $('#looseSec').innerHTML = loose.length ? `<div class="h-title"><h2>${t('不在工作区里')}</h2><span class="sub">${t('目录不在任何工作区里的会话')}</span></div><div class="cards">${loose.map(card).join('')}</div>` : '';
   });
 }
 function renderWorkspaces() {
   const ws = S.workspaces || [];
-  draw('wscards', [ws.map(w => [w.key, w.live, w.at, w.projects.length, wsNeed(w)]), S.sessions.map(s => [s.id, s.state, s.status, s.workspace, s.stale]), Object.values(S.boards || {}).map(b => [b.key, b.unread]), tick()], () => {
+  draw('wscards', [ws.map(w => [w.key, w.live, w.at, w.projects.length, wsNeed(w)]), S.sessions.map(s => [s.id, s.state, s.busy_back, (s.jobs || []).length, s.status, s.workspace, s.stale]), Object.values(S.boards || {}).map(b => [b.key, b.unread]), tick()], () => {
     $('#wsCards').innerHTML = ws.length ? `<div class="ws-grid">${ws.map(wsCard).join('')}</div>` : `<div class="calm">${t('还没有工作区：会话在某个 git 仓库里干活后，它上面的文件夹就是一个工作区。')}</div>`;
   });
 }
@@ -1507,7 +1507,7 @@ function renderWs() {
     const loose = roots(S.sessions).filter(s => !s.workspace);
     $('#crumbs').innerHTML = `${I.chev}<b>${t('不在工作区里')}</b>`;
     draw('wshead', ['~'], () => { $('#wsHead').innerHTML = `<div class="t"><h2>${t('不在工作区里')}</h2><div class="sub"><span>${t('目录不在任何工作区里的会话')}</span></div></div>`; });
-    draw('wsbody', [loose.map(s => [s.id, s.state, s.title, s.summary, s.status])], () => { $('#wsBody').innerHTML = loose.length ? `<div class="cards">${loose.map(card).join('')}</div>` : `<div class="calm">${t('现在没有这样的会话。')}</div>`; });
+    draw('wsbody', [loose.map(s => [s.id, s.state, s.busy_back, (s.jobs || []).length, s.title, s.summary, s.status])], () => { $('#wsBody').innerHTML = loose.length ? `<div class="cards">${loose.map(card).join('')}</div>` : `<div class="calm">${t('现在没有这样的会话。')}</div>`; });
     return;
   }
   const w = wsOf(key);
@@ -1522,7 +1522,7 @@ function renderWs() {
         <a class="btn" href="#/b/${encodeURIComponent(w.key)}" title="${t('这个工作区里所有会话都收得到')}">${I.chat}${t('讨论区')}${b && b.unread ? ` · ${big(b.unread)}` : ''}</a><button class="btn" data-newp-ws="${esc(w.key)}">${I.plus}${t('新建会话')}</button></div>`;
   });
   const sig_ = [w.key, route.tab, w.projects, Object.values(S.projects || {}).filter(p => p.workspace === w.key).map(p => [p.key, p.facts && p.facts.at, p.at]),
-    mine.map(s => [s.id, s.state, s.status, s.title, s.summary, s.work, s.project, s.stale, s.needs_you, (s.asks || []).length, s.tool, subsOn(s).map(a => [a.id, a.state])]), Object.values(S.boards || {}).map(b => [b.key, b.unread, b.last && b.last.at]), (S.decisions || []).length, Object.keys(S.reports || {}).length, tick(), sig.worksAll, quietOpen.has('cards:' + w.key)];
+    mine.map(s => [s.id, s.state, s.busy_back, (s.jobs || []).length, s.status, s.title, s.summary, s.work, s.project, s.stale, s.needs_you, (s.asks || []).length, s.tool, subsOn(s).map(a => [a.id, a.state])]), Object.values(S.boards || {}).map(b => [b.key, b.unread, b.last && b.last.at]), (S.decisions || []).length, Object.keys(S.reports || {}).length, tick(), sig.worksAll, quietOpen.has('cards:' + w.key)];
   if (route.tab === 'projects') {
     draw('wsbody', sig_, () => { $('#wsBody').innerHTML = `<div class="h-title"><h2>${t('项目')}</h2><span class="sub">${t('{n} 个 · 有会话的在前', { n: w.projects.length })}</span></div>${projGrid(w.projects)}`; });
     return;
@@ -1587,15 +1587,27 @@ async function takeTodo(which) {
 
 // a Claude Code session's own sub-agents (its Agent tool): how one stands, in a few words
 const subsOn = s => (s.subs || []).filter(a => a.state !== 'done');
+// (at work: it writes, or nothing says that it ended, on a long command, say)
+const subOn = a => a.state === 'working' || (!!a.back && a.state !== 'done');
+// what goes on in the background of a session, by the deck's word: the commands and watches it left running, its
+// sub-agents at work, and the runs it started that have no window of their own
+function backOf(s) {
+  const up = s && !['gone', 'ended'].includes(s.state);
+  // (one that wrote a moment ago after its turn was over, and that the deck does not say goes on: cut off with the turn)
+  return up ? { jobs: s.jobs || [], subs: (s.subs || []).filter(a => subOn(a) && (a.back || s.state === 'working')), kids: kidsOf(s).filter(c => (c.sub || c.from) && standing(c)[0] === 'working') } : { jobs: [], subs: [], kids: [] };
+}
+const backN = s => { const b = backOf(s); return b.jobs.length + b.subs.length + b.kids.length; };
+const jobName = j => j.what || j.cmd || tt('一个命令', 'A command');
+const jobKind = j => (j.kind === 'watch' ? tt('持续监看', 'Watch') : tt('命令', 'Command'));
 function spanT(sec) { sec = Math.max(0, sec); return sec < 3600 ? t('{n} 分钟', { n: Math.max(1, Math.round(sec / 60)) }) : t('{n} 小时', { n: Math.floor(sec / 3600) }); }
 function subLabel(a) {
   if (a.state === 'done' && a.stopped) return tt(`中途停了 · ${ago(a.at)}`, `Stopped partway · ${ago(a.at)}`);
   if (a.state === 'done') return tt(`已完成 · 跑了 ${spanT(a.at - a.start)}`, `Finished · ran ${spanT(a.at - a.start)}`);
-  if (a.state === 'working') return tt(`运行中 · 已跑 ${spanT(Date.now() / 1000 - a.start)}`, `Running · for ${spanT(Date.now() / 1000 - a.start)}`);
+  if (subOn(a)) return tt(`运行中 · 已跑 ${spanT(Date.now() / 1000 - a.start)}`, `Running · for ${spanT(Date.now() / 1000 - a.start)}`) + (a.state === 'working' ? '' : tt(` · ${spanT(Date.now() / 1000 - a.at)}没有新输出`, ` · nothing new for ${spanT(Date.now() / 1000 - a.at)}`));
   return tt(`没有动静 · ${ago(a.at)}`, `Quiet · ${ago(a.at)}`);
 }
 const subWho = a => esc(a.type) + (a.model ? ' · ' + esc(a.model) : '');
-const subRow = (s, a) => `<div class="kid sub" data-go="${esc(s.id)}" data-tab="sub/${esc(a.id)}" title="${subWho(a)}"><span class="sub-ic ${a.state}">${I.spark}</span><b>${esc(a.task || a.type)}</b><span>${subLabel(a)}</span></div>`;
+const subRow = (s, a) => `<div class="kid sub" data-go="${esc(s.id)}" data-tab="sub/${esc(a.id)}" title="${subWho(a)}"><span class="sub-ic ${subOn(a) ? 'working' : a.state}">${I.spark}</span><b>${esc(a.task || a.type)}</b><span>${subLabel(a)}</span></div>`;
 function kidRows(s, all) {
   const kids = kidsOf(s), subs = subsOn(s);
   if (!kids.length && !subs.length) return '';
@@ -1871,7 +1883,7 @@ const taskListFor = (s, n) => (S.tasks || []).filter(x => taskOpen(x) && (x.scop
 function renderReports() {
   const reps = S.reports || {};
   const list = roots(S.sessions).filter(s => !s.stale && (reps[s.id] || (!['gone', 'ended'].includes(s.state) && !(s.unknown && !s.summary))));
-  draw('reports', [Object.entries(reps).map(([k, v]) => [k, v.at]), S.reporting, list.map(s => [s.id, s.title, s.state, s.status]), tick()], () => {
+  draw('reports', [Object.entries(reps).map(([k, v]) => [k, v.at]), S.reporting, list.map(s => [s.id, s.title, s.state, s.busy_back, (s.jobs || []).length, s.status]), tick()], () => {
     const by = new Map();
     for (const s of list) { const k = s.project || (s.workspace ? 'self:' + s.workspace : '~'); if (!by.has(k)) by.set(k, []); by.get(k).push(s); }
     const name = k => k.startsWith('self:') ? `${(wsOf(k.slice(5)) || {}).name || ''} · ${t('工作区本身')}` : k === '~' ? t('不在工作区里') : (projOf(k) || {}).name || k;
@@ -1916,7 +1928,7 @@ function drawOverview(s, k) {
   const decs = (S.decisions || []).filter(d => d.sid === s.id), st = storyOf(s);
   const typing = document.activeElement && ['rText', 'rName'].includes(document.activeElement.id);
   if (typing && sig.ov) return drawSay(s);
-  draw('ov', [s.id, s.summary, s.needs_you, s.waiting_for, a, asksSig(s), s.said, s.loc, s.cwd, s.home, s.session, decs.length, st && [st.at, st.left, st.busy, st.asked], (S.storying || []).includes(s.id), s.summary_at && Math.floor(s.summary_at / 30), tick(), kidsOf(s).map(c => [c.id, c.state, c.status, c.summary]), (s.subs || []).map(x => [x.id, x.state, x.at]),
+  draw('ov', [s.id, s.summary, s.needs_you, s.waiting_for, a, asksSig(s), s.said, s.loc, s.cwd, s.home, s.session, decs.length, st && [st.at, st.left, st.busy, st.asked], (S.storying || []).includes(s.id), s.summary_at && Math.floor(s.summary_at / 30), tick(), kidsOf(s).map(c => [c.id, c.state, c.busy_back, (c.jobs || []).length, c.status, c.summary]), (s.subs || []).map(x => [x.id, x.state, x.at, x.back]), (s.jobs || []).map(j => j.id), s.busy_back,
     s.project, s.workspace, s.attrib, s.work, s.branch, Object.keys(S.projects || {}).length, taskSig((S.tasks || []).filter(x => taskOpen(x) && (x.scope === (s.project || s.workspace) || x.sessions.some(l => l.name === s.name))))], () => {
     const keep = $('#rText') ? $('#rText').value : '';
     $('#tabBody').innerHTML = `<div class="s-body"><div class="s-grid"><div>
@@ -1924,8 +1936,10 @@ function drawOverview(s, k) {
         : `<div class="panel"><h4>${t('写给它')}</h4>${replyBox(s)}</div>`}
       <div class="panel"><h4>${t('现在在做')}<span class="r hint">${s.summary_at ? t('总结于 {t}前', { t: ago(s.summary_at) }) : ''}</span></h4><div class="now ${k === 'claude' ? 'serif' : k === 'codex' ? 'mono' : ''}">${esc(s.summary || t('还没有总结'))}</div></div>
       ${s.said ? `<div class="panel"><h4>${t('它最后说的话')}</h4><div class="said">${md(s.said)}</div></div>` : ''}
+      ${(s.jobs || []).length ? `<div class="panel"><h4>${tt('后台在跑的命令', 'Commands running in the background')}<span class="r hint">${t('{n} 个', { n: s.jobs.length })}</span></h4><div class="kid-list">${s.jobs.map(j => `
+        <div class="kid-row job"><span class="mark sm sub working">${I.term}</span><div><b>${esc(jobName(j))}</b><p>${jobKind(j)} · ${tt(`已跑 ${spanT(Date.now() / 1000 - j.start)}`, `for ${spanT(Date.now() / 1000 - j.start)}`)}</p></div></div>`).join('')}</div></div>` : ''}
       ${kidsOf(s).length || (s.subs || []).length ? `<div class="panel"><h4>${t('它启动的子 agent')}<span class="r hint">${t('{n} 个', { n: kidsOf(s).length + (s.subs || []).length })}</span></h4><div class="kid-list">${(s.subs || []).map(a => `
-        <div class="kid-row"><span class="mark sm sub ${a.state}">${I.spark}</span><div data-go="${esc(s.id)}" data-tab="sub/${esc(a.id)}"><b>${esc(a.task || a.type)}</b><p>${subWho(a)} · ${subLabel(a)}</p></div></div>`).join('')}${kidsOf(s).map(c => { const [st, label] = standing(c); return `
+        <div class="kid-row"><span class="mark sm sub ${subOn(a) ? 'working' : a.state}">${I.spark}</span><div data-go="${esc(s.id)}" data-tab="sub/${esc(a.id)}"><b>${esc(a.task || a.type)}</b><p>${subWho(a)} · ${subLabel(a)}</p></div></div>`).join('')}${kidsOf(s).map(c => { const [st, label] = standing(c); return `
         <div class="kid-row">${mark(c.kind, st, 'sm')}<div data-go="${esc(c.id)}"><b>${esc(titleOf(c))}</b><p>${esc(label)} ${ago(c.since)} · ${esc(c.name)}${c.summary ? ' · ' + esc(c.summary) : ''}</p></div>
           ${['gone', 'ended'].includes(c.state) ? '' : `<button class="btn" data-stop="${esc(c.id)}">${t('停止')}</button>`}</div>`; }).join('')}</div></div>` : ''}
     </div><div>
@@ -2051,7 +2065,7 @@ function renderProject() {
     if (!$('#boardBox')) { $('#tabBody').innerHTML = `<div class="s-body wide" id="boardBox"></div>`; BD.key = null; }
     drawBoard(p.key, $('#boardBox'));
   } else if (tab === 'sessions') {
-    draw('tab', ['psess', p.key, ss.map(x => [x.id, x.state, x.status, x.title, x.summary, x.stale, x.needs_you, (x.asks || []).length, x.tool]), tick()], () => {
+    draw('tab', ['psess', p.key, ss.map(x => [x.id, x.state, x.busy_back, (x.jobs || []).length, x.status, x.title, x.summary, x.stale, x.needs_you, (x.asks || []).length, x.tool]), tick()], () => {
       $('#tabBody').innerHTML = `<div class="s-body wide">${ss.length ? `<div class="cards">${ss.map(card).join('')}</div>` : `<div class="calm">${t('现在没有会话在这个项目上。')}</div>`}</div>`;
     });
   } else drawProjOverview(p, ss);
@@ -2062,7 +2076,7 @@ function drawProjOverview(p, ss) {
   const decs = [...pts.flatMap(x => x.decs || []), ...decsFor(new Set(ss.map(x => x.id)))].sort((a, c) => (c.at || 0) - (a.at || 0)).slice(0, 14);
   const lock = (S.locks || []).find(l => 'p-' + l.key === p.key);
   const refs = [...new Set(ss.flatMap(x => (((S.reports || {})[x.id] || {}).r || {}).refs || []))].slice(0, 10);
-  draw('tab', ['pov', p.key, f.at, ss.map(x => [x.id, x.state, x.status, x.title, x.work, x.stale, x.attrib]), b && [b.unread, b.last && b.last.at, b.topics.map(t => [t.id, t.closed])], taskSig(ptOpen.slice(0, 6)), ptOpen.length, decs.length, lock && [lock.holder, lock.branch], refs, tick(), [...quietOpen]], () => {
+  draw('tab', ['pov', p.key, f.at, ss.map(x => [x.id, x.state, x.busy_back, (x.jobs || []).length, x.status, x.title, x.work, x.stale, x.attrib]), b && [b.unread, b.last && b.last.at, b.topics.map(t => [t.id, t.closed])], taskSig(ptOpen.slice(0, 6)), ptOpen.length, decs.length, lock && [lock.holder, lock.branch], refs, tick(), [...quietOpen]], () => {
     const works = (f.works || []).map(w => ({ ...w, ss: ss.filter(x => x.work === w.path) }));
     const loose = ss.filter(x => !works.some(w => w.ss.includes(x)));
     const busy = works.filter(w => w.ss.length || w.main).sort((a, c) => c.ss.length - a.ss.length || a.main - c.main || c.at - a.at), idle = works.filter(w => !w.ss.length && !w.main);

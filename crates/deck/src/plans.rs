@@ -362,8 +362,12 @@ impl Plans {
                 && py::eq(at(&k, "live"), at(s, "id"))
                 && text_at(s, "state") == "idle"
                 && !has(s, "starting")
+                // (something it started goes on, and would end with it)
+                && !has(s, "jobs")
+                && !crate::util::busy_back(s)
                 && now - since > *PLAN_REST
                 && self.book.asks(text_at(&k, "id"))? <= 1
+                && !self.kept.runs_now(s)
             {
                 self.kept.stop(s, Some(text_at(&k, "id")), "stopped")?;
             }

@@ -381,6 +381,22 @@ pub const ZJ_COMMANDS: &[&str] = &[
 pub static NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?:[A-Za-z0-9][A-Za-z0-9_.-]{0,40})$").unwrap());
 
+/// Programs a sandbox puts between an agent and the shell it runs a command in.
+const SANDBOXES: &[&str] = &["bwrap", "sandbox-exec", "codex-linux-san"];
+
+/// A command an agent has running (`Terms::commands_of`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Command {
+    pub pid: i64,
+    /// The agent's process it runs under.
+    pub agent: i64,
+    pub start: f64,
+    /// As it was given, whole.
+    pub cmd: String,
+    /// The Codex thread it is of; '' under Claude Code, whose process has one session.
+    pub thread: String,
+}
+
 static BG_CMD: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\beval '((?:[^']|'\\'')*)'").unwrap());
 static LOCALE: LazyLock<Regex> = LazyLock::new(|| {
@@ -712,6 +728,112 @@ impl Terms {
             match out.iter_mut().find(|(k, _)| *k == p.1) {
                 Some((_, v)) => v.push(cmd),
                 None => out.push((p.1, vec![cmd])),
+            }
+        }
+        out
+    }
+
+    /// The commands agents have running: under each Claude Code process of CLAUDE the shells its Bash tool and its
+    /// Monitors run in (as `bg_shells`, the command whole), and under each Codex process of CODEX what its threads run.
+    /// Whether an agent waits for one or left it running is not to be seen here.
+    ///
+    /// Codex runs one program for several threads: a command is told to be a thread's by the `CODEX_THREAD_ID` Codex
+    /// gives it (not to the MCP servers it runs). macOS lets the environment of a program of its own (`/bin/zsh`) not be
+    /// read: there it is that of what the shell runs. One whose thread is not to be read is left out.
+    pub fn commands_of(&self, claude: &[i64], codex: &[i64]) -> Vec<Command> {
+        if claude.is_empty() && codex.is_empty() {
+            return vec![];
+        }
+        let table: Vec<(i64, (String, i64, f64))> = self
+            .a
+            .pids()
+            .into_iter()
+            .filter_map(|pid| Some((pid, self.a.proc(pid)?)))
+            .collect();
+        let mut kids: HashMap<i64, Vec<usize>> = HashMap::new();
+        for (i, (_, p)) in table.iter().enumerate() {
+            kids.entry(p.1).or_default().push(i);
+        }
+        let of = |pid: i64| kids.get(&pid).map(Vec::as_slice).unwrap_or(&[]);
+        let shell = |comm: &str| ["zsh", "bash", "sh"].contains(&comm);
+        // (what stands directly under an agent, a sandbox's program looked through)
+        let under = |agent: i64| -> Vec<usize> {
+            let (mut out, mut look) = (vec![], of(agent).to_vec());
+            for _ in 0..3 {
+                let (walls, own): (Vec<usize>, Vec<usize>) = look
+                    .into_iter()
+                    .partition(|&i| SANDBOXES.contains(&table[i].1.0.as_str()));
+                out.extend(own);
+                look = walls
+                    .iter()
+                    .flat_map(|&i| of(table[i].0))
+                    .copied()
+                    .collect();
+            }
+            out
+        };
+        let mut out = vec![];
+        for &agent in claude {
+            for i in under(agent) {
+                let (pid, (comm, _, start)) = &table[i];
+                if !shell(comm) {
+                    continue;
+                }
+                let args = self.a.proc_args(*pid).unwrap_or_default();
+                let line = args.join(" ");
+                if !line.contains("/shell-snapshots/") {
+                    continue;
+                }
+                out.push(Command {
+                    pid: *pid,
+                    agent,
+                    start: *start,
+                    cmd: match BG_CMD.captures(&line) {
+                        Some(m) => m[1].replace("'\\''", "'"),
+                        None => args.last().cloned().unwrap_or_default(),
+                    },
+                    thread: String::new(),
+                });
+            }
+        }
+        let thread = |pid: i64| {
+            self.environ(pid)
+                .remove("CODEX_THREAD_ID")
+                .filter(|t| !t.is_empty())
+        };
+        for &agent in codex {
+            for i in under(agent) {
+                let (pid, (comm, _, start)) = &table[i];
+                let mut told = thread(*pid);
+                let mut look = if shell(comm) { vec![*pid] } else { vec![] };
+                for _ in 0..3 {
+                    if told.is_some() {
+                        break;
+                    }
+                    look = look
+                        .iter()
+                        .flat_map(|&p| of(p))
+                        .map(|&i| table[i].0)
+                        .collect();
+                    told = look.iter().find_map(|&p| thread(p));
+                }
+                let Some(told) = told else { continue };
+                let args = self.a.proc_args(*pid).unwrap_or_default();
+                // (`zsh -lc COMMAND`; a shell gives a last command its own place, and then it is that program)
+                let given = shell(comm)
+                    && args
+                        .iter()
+                        .any(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'));
+                out.push(Command {
+                    pid: *pid,
+                    agent,
+                    start: *start,
+                    cmd: match args.last().filter(|_| given) {
+                        Some(c) => c.clone(),
+                        None => args.join(" "),
+                    },
+                    thread: told,
+                });
             }
         }
         out

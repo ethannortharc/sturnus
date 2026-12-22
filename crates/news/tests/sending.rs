@@ -711,6 +711,15 @@ fn an_issue_goes_out_by_the_clock_once_whatever_becomes_of_it() {
     sent(&n, &l);
     assert!(kept(&w, &old.id).is_empty());
     assert_eq!(posted(), 9);
+    // (several made by hand since the clock's do not hide it)
+    let c = issue(&w, &l, "clock", "i-0000000009");
+    for k in 10..16 {
+        w.later(1.0);
+        issue(&w, &l, "hand", &format!("i-00000000{k}"));
+    }
+    n.send_pass(w.now()).unwrap();
+    sent(&n, &l);
+    assert_eq!((kept(&w, &c.id).len(), posted()), (1, 10));
 }
 
 #[test]

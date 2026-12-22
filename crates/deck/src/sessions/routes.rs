@@ -1,5 +1,6 @@
 //! The sessions' routes (`Handler.do_GET`, 8237: `/api/term`, `/api/state`, `/api/screen`, `/api/board`), the
-//! terminal in the browser (`Handler.term`, 8198), and the part's plugin.
+//! terminal in the browser (`Handler.term`, 8198), what runs in a session's background (`/api/back`, new in 0.56.0), and
+//! the part's plugin.
 
 use std::io::{Cursor, Read};
 use std::rc::Rc;
@@ -12,12 +13,14 @@ use sturnus_base::{py, tx};
 use sturnus_kernel::{Inject, Plugin, plugin_fn};
 use sturnus_store::Book;
 use sturnus_terms::{Loc, Room, Terms, bridge};
+use sturnus_transcripts::{Left, left_running};
 
 use super::world::loc_of;
 use super::{Hub, ME_NAME, With, at};
 use crate::api::{self, Obj, Sessions};
 use crate::config::Config;
 use crate::part;
+use crate::util::transcript_of;
 use crate::web::{Answer, Asked, Reply, Web, gate};
 
 static TMUX_PANE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A%\d+\z").unwrap());
@@ -130,6 +133,23 @@ impl Hub {
             v["msg"] = tx("读不到它的窗格", "Its pane could not be read").into();
         }
         Answer::json(a.req, &v, 200)
+    }
+
+    /// (what runs in a session's background, beyond the state's: `back::answer`)
+    fn back(&self, a: &Asked) -> Answer {
+        let Some(s) = self.find(&a.req.query("id").unwrap_or_default()) else {
+            let msg = tx("没有这个会话", "No such session");
+            return Answer::json(a.req, &json!({"ok": false, "msg": msg}), 404);
+        };
+        let left = match at(&s, "kind") == "claude" {
+            true => transcript_of(&s)
+                .filter(|p| !p.is_empty())
+                .map(|p| left_running(&p))
+                .unwrap_or_default(),
+            false => Left::default(),
+        };
+        let job = a.req.query("job").unwrap_or_default();
+        Answer::json(a.req, &super::back::answer(&s, &left, &job), 200)
     }
 
     /// (a channel: its posts, discussions, who is on it)
@@ -357,6 +377,15 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                     Ok(v) => Answer::json(a.req, &v, 200),
                     Err(e) => failed(a, &e),
                 }),
+            )?;
+            let h = hub.clone();
+            part::route_exact(
+                ctx,
+                &web,
+                75,
+                "GET",
+                "/api/back",
+                Arc::new(move |a| h.back(a)),
             )?;
 
             for what in ACTS {

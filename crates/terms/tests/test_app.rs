@@ -10,6 +10,7 @@
 
 mod common;
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -486,6 +487,81 @@ fn test_what_was_left_running_is_named() {
         )]
     );
     assert_eq!(t.bg_shells(&[]), vec![]);
+}
+
+/// The commands agents run: whole, with their process and their start; Claude Code's own shells and no other, Codex's
+/// by the thread it names in their environment, or in that of what the shell runs; an MCP server is neither's.
+#[test]
+fn the_commands_of_agents_are_known_by_whose_they_are() {
+    let tmp = lock();
+    let d = fresh(&tmp, "commands");
+    let sh = "/bin/zsh -c source /u/.claude/shell-snapshots/snapshot-zsh-1-a.sh 2>/dev/null || true && eval {} < /dev/null && pwd -P >| /tmp/claude-1-cwd";
+    let words = |s: String| s.split_whitespace().map(String::from).collect::<Vec<_>>();
+    let long = format!("'echo {}'", "x".repeat(400));
+    let p = |pid, comm: &str, ppid, args: Vec<String>, thread: &str| P {
+        pid,
+        comm: comm.into(),
+        ppid,
+        args: Some(args),
+        start: 1000.0 + pid as f64,
+        env: match thread {
+            "" => HashMap::new(),
+            t => HashMap::from([("CODEX_THREAD_ID".to_string(), t.to_string())]),
+        },
+        ..P::default()
+    };
+    let procs = Fake::new(vec![
+        p(11, "zsh", 500, words(sh.replace("{}", &long)), ""),
+        // (in a sandbox: its program stands between)
+        p(12, "bwrap", 500, sv(&["bwrap", "--ro-bind"]), ""),
+        p(13, "bash", 12, words(sh.replace("{}", "'make'")), ""),
+        p(
+            14,
+            "node",
+            500,
+            sv(&["npm", "exec", "@playwright/mcp@latest"]),
+            "",
+        ),
+        p(15, "zsh", 11, words(sh.replace("{}", "'inner'")), ""), // (what a command itself runs)
+        // Codex, one program for two threads
+        p(
+            21,
+            "zsh",
+            600,
+            sv(&["/bin/zsh", "-lc", "npm run dev -- --port 5000"]),
+            "",
+        ),
+        p(22, "node", 21, sv(&["node", "npm"]), "t-one"),
+        p(23, "node", 600, sv(&["node", "server.js"]), "t-two"), // (the shell gave the command its place)
+        p(24, "node", 600, sv(&["node", "mcp.js"]), ""),
+        p(25, "zsh", 600, sv(&["/bin/zsh", "-lc", "sleep 5"]), ""), // (whose it is cannot be read)
+        p(26, "sleep", 25, sv(&["sleep", "5"]), ""),
+    ]);
+    let t = common::terms(&d, procs, &Runs::new(vec![], None));
+    let got: Vec<(i64, i64, f64, String, String)> = t
+        .commands_of(&[500], &[600])
+        .into_iter()
+        .map(|c| (c.pid, c.agent, c.start, c.cmd, c.thread))
+        .collect();
+    let want = |pid: i64, agent: i64, cmd: &str, thread: &str| {
+        (
+            pid,
+            agent,
+            1000.0 + pid as f64,
+            cmd.to_string(),
+            thread.to_string(),
+        )
+    };
+    assert_eq!(
+        got,
+        [
+            want(11, 500, &format!("echo {}", "x".repeat(400)), ""),
+            want(13, 500, "make", ""),
+            want(21, 600, "npm run dev -- --port 5000", "t-one"),
+            want(23, 600, "node server.js", "t-two"),
+        ]
+    );
+    assert_eq!(t.commands_of(&[], &[]), vec![]);
 }
 
 // ---------- ZellijTyped ----------

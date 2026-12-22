@@ -356,6 +356,8 @@ impl Bot {
                 "waiting for the person"
             } else if st == "working" {
                 "working"
+            } else if py::truthy(g(x, "busy_back")) {
+                "working (its own turn is over; what it started goes on in the background)"
             } else if py::truthy(g(x, "bg")) {
                 "idle, with something it left running"
             } else {

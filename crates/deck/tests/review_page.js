@@ -28,10 +28,12 @@ function page() {
     KSENT: { sending: ['', 'sending'], type: ['', 'typed'] }, FULL: { codex: 'Codex' }, KI: {},
     md: s => s, toast() {}, load() {}, render() {}, kGoLabel() {}, kInfoW() {},
     micBtn: () => '', I: { arrow: '' }, replyBox: s => 'reply box of ' + s.id, drawSay() {},
+    matchMedia: () => ({ matches: false }), kidsOf: () => [], standing: s => [s.state], subOn: () => false,
   });
   vm.runInContext([
     line(app, 'function draw('), 'KV.pages = new Map()', fn(kept, 'function kPage('),
     line(kept, 'const kLive ='), line(kept, 'const kAt ='), line(kept, 'const kNewest ='), between(kept, 'const kNorm =', 'async function kDrawChat('),
+    line(kept, 'const kNarrow ='), line(kept, 'const kInfoOn ='), fn(app, 'function backOf('), line(app, 'const backN ='), line(app, 'const jobName ='),
     line(kept, 'const kLone ='), fn(kept, 'async function kSay('), fn(kept, 'function kBuildKept('), fn(kept, 'function kDrawFoot('),
   ].join('\n'), view);
   return view;

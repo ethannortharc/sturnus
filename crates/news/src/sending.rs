@@ -889,10 +889,7 @@ impl News {
             if l.send.when != "clock" || l.send.kinds().is_empty() || self.sending_now(&l.id) {
                 continue;
             }
-            let Some(i) = store::issues(&self.book, &l.id, 5)?
-                .into_iter()
-                .find(|i| i.state == "done" && i.by == "clock")
-            else {
+            let Some(i) = store::last_by_clock(&self.book, &l.id)? else {
                 continue;
             };
             if i.ended < l.send.at || i.ended < now - CLOCK_WINDOW {

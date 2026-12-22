@@ -126,8 +126,23 @@ pub fn needs_person(s: &Obj) -> bool {
     s.get("state").is_some_and(|v| v == "waiting") || at_menu(s)
 }
 
-/// How a session stands, in a word and in words: as the page shows it.
+/// How a session stands, in a word and in words: as the page shows it. At work too while its turn is over and something
+/// it started goes on (`busy_back`: a command, a sub-agent, a run of its own; `sessions::back`).
 pub fn standing(s: &Obj) -> (&'static str, &'static str) {
+    match turn_standing(s) {
+        ("idle" | "quiet", _) if busy_back(s) => ("working", "working"),
+        st => st,
+    }
+}
+
+/// Its turn is over, and something it started goes on in the background.
+pub fn busy_back(s: &Obj) -> bool {
+    py::truthy(s.get("busy_back").unwrap_or(&Value::Null))
+}
+
+/// How a session stands by its own turn alone: what those go by who wait for it to stop (one that left a server running
+/// would keep them for ever), and who hand it words.
+pub fn turn_standing(s: &Obj) -> (&'static str, &'static str) {
     let state = s.get("state").and_then(Value::as_str).unwrap_or("");
     if state == "gone" {
         return ("gone", "exited");
@@ -143,6 +158,11 @@ pub fn standing(s: &Obj) -> (&'static str, &'static str) {
     }
     if state == "working" {
         ("working", "working")
+    } else if busy_back(s) {
+        (
+            "idle",
+            "idle, with something it started still running in the background",
+        )
     } else {
         ("idle", "idle")
     }
@@ -269,9 +289,9 @@ pub fn codex_others_file(s: &Obj) -> bool {
     sturnus_transcripts::codex_others_file(s, &sub_thread)
 }
 
-/// `subagents_of(s)`.
-pub fn subagents_of(s: &Obj) -> Vec<Obj> {
-    sturnus_transcripts::subagents_of(s, &sub_thread)
+/// `subagents_of(s)`, all of them.
+pub fn subagents_all(s: &Obj) -> Vec<Obj> {
+    sturnus_transcripts::subagents_all(s, &sub_thread)
 }
 
 // ---------- an error, as the Python's `except` clauses sort it ----------
@@ -459,6 +479,15 @@ mod tests {
             (true, true)
         );
         assert_eq!(standing(&idle), ("idle", "idle"));
+        // (its turn over and what it started going on: at work, and for those who wait for its turn, stopped)
+        let back = obj(json!({"state": "idle", "busy_back": true}));
+        assert_eq!(standing(&back), ("working", "working"));
+        assert_eq!(turn_standing(&back).0, "idle");
+        assert!(turn_standing(&back).1.contains("in the background"));
+        // (a prompt goes before it)
+        let mut asks = asking.clone();
+        asks.insert("busy_back".into(), true.into());
+        assert_eq!(standing(&asks).0, "waiting");
         assert_eq!(standing(&asking), ("waiting", "waits on the person"));
         assert_eq!(
             standing(&obj(json!({"state": "idle", "stale": true}))),
