@@ -31,14 +31,8 @@ pub fn window(
     transcript: Option<&str>,
     session: Option<&str>,
 ) -> Obj {
-    // (when its conversation was last written: its file's, or its write-ahead log's; none when neither is there)
-    let moved = transcript.and_then(|f| {
-        [f.to_string(), format!("{f}-wal")]
-            .iter()
-            .filter(|p| py::exists(p))
-            .filter_map(|p| py::getmtime(p).ok())
-            .reduce(f64::max)
-    });
+    // (when its conversation was last written: none when its file is not there)
+    let moved = transcript.and_then(|f| py::getmtime(f).ok());
     let now = now();
     let moved_v = moved.map_or(Value::Null, Value::from);
     let said = last_said(transcript, &moved_v);

@@ -188,6 +188,27 @@ fn without_new(step: &serde_json::Value, py: &serde_json::Value, rust: &mut serd
     }
 }
 
+/// Cursor, an agent this program knows no more after 0.54.0, taken out of what the Python says: its name in the words
+/// two prompts begin and end with, and its start command among the settings.
+fn without_cursor(v: &mut serde_json::Value) {
+    use serde_json::Value;
+    match v {
+        Value::String(s) if s.contains("ursor") => {
+            *s = s
+                .replace("（Claude Code、Codex、Cursor）", "（Claude Code、Codex）")
+                .replace("\"claude、codex 或 cursor\"", "\"claude 或 codex\"");
+        }
+        Value::Array(a) => a.iter_mut().for_each(without_cursor),
+        Value::Object(o) => {
+            if let Some(Value::Object(launch)) = o.get_mut("launch") {
+                launch.shift_remove("cursor");
+            }
+            o.values_mut().for_each(without_cursor);
+        }
+        _ => {}
+    }
+}
+
 /// What two sides gave, step by step: each step's result as the JSON the Python writes of it (`json.dumps`), levelled
 /// where a step says so (`level`).
 pub fn same(plan: &[serde_json::Value], py_side: &str, rust_side: &[serde_json::Value]) {
@@ -199,6 +220,7 @@ pub fn same(plan: &[serde_json::Value], py_side: &str, rust_side: &[serde_json::
         let _ = std::fs::write(Path::new(&dir).join("plan.json"), all(plan));
     }
     let mut py_side = sturnus_base::py::loads(py_side).unwrap();
+    without_cursor(&mut py_side);
     let py_side = py_side.as_array_mut().unwrap();
     assert_eq!(
         py_side.len(),

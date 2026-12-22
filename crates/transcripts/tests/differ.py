@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """The differential test of crates/transcripts: made-up conversation files of each agent (Claude Code with its
-sub-agents, a Codex thread family, a Cursor transcript and chat stores; half-written lines, pictures, tool calls, text
-that is no UTF-8, a file of megabytes), read through the Python (`sturnus` loaded as a module, its environment pointed
-at a temporary folder, as tests/test_app.py does) and through the Rust (the `probe` example), and the results compared
-as JSON: values, their types, the order of keys.
+sub-agents, a Codex thread family; half-written lines, pictures, tool calls, text that is no UTF-8, a file of
+megabytes), read through the Python (`sturnus` loaded as a module, its environment pointed at a temporary folder, as
+tests/test_app.py does) and through the Rust (the `probe` example), and the results compared as JSON: values, their
+types, the order of keys. (Cursor's files, which the Python reads too, are read by the Rust no more after 0.54: none
+is made here.)
 
     python3 crates/transcripts/tests/differ.py [--keep]
 
@@ -12,13 +13,11 @@ Every call is made under several time zones and in both languages. Exit status 0
 import base64
 import calendar
 import datetime
-import hashlib
 import importlib.machinery
 import importlib.util
 import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -43,20 +42,16 @@ def fixed(S):
     crates/transcripts/tests/fixed_in_0451.rs), the Python's function is replaced by one that does what the Rust does,
     and what calls it follows (first_ask and the lists of conversations call opening, subagents_of calls first_time,
     last_said calls transcript_items): the rest is compared as strictly as before."""
-    was_opening, was_items = S.opening, S.transcript_items
+    was_items = S.transcript_items
 
     def opening(path, budget=2500):
         # (fixed in 0.45.1: a line is what ends with '\n', and only a last one not ended is left out; the Python cut
         # with splitlines()[:-1])
-        if path.endswith('/store.db'):
-            return was_opening(path, budget)
         try:
             with open(path, 'rb') as f:
                 lines = f.read(600000).decode('utf-8', 'replace').split('\n')[:-1]
         except OSError:
             return []
-        if '/.cursor/projects/' in path:
-            lines = S.cursor_lines(lines)
         out, n = [], 0
         for who, t in S.items_of(lines):
             if who != '用户' or t.lstrip().startswith('<'):
@@ -94,6 +89,11 @@ def fixed(S):
     src = inspect.getsource(S.line_items)
     assert src.count('[:4000]') == 4, 'the Python\'s line_items is not the one this levels'
     exec(compile(src.replace('[:4000]', ''), S.__file__, 'exec'), S.__dict__)
+    # (put right after 0.54.0, held by whole_words.rs: the first request is found however long it is; the Python looked
+    # for it within 400 characters, and one longer was none)
+    src = inspect.getsource(S.first_ask)
+    assert src.count('opening(path, 400)') == 1, 'the Python\'s first_ask is not the one this levels'
+    exec(compile(src.replace('opening(path, 400)', 'opening(path, 1000)'), S.__file__, 'exec'), S.__dict__)
 
 
 def python_side():
@@ -131,13 +131,6 @@ def python_side():
         if f == 'codex_launch_thread':
             r = S.codex_launch_thread(a['start'], a['cwd'])
             return list(r) if r else None
-        if f == 'cursor_chat':
-            was = S.A.proc_files
-            S.A.proc_files = lambda pid: a['files']
-            try:
-                return S.cursor_chat(a['pid'])
-            finally:
-                S.A.proc_files = was
         if f == 'pics_out':
             line, spots = S.pics_out(a['line'].encode('latin1'), a['base'])
             return [L1(line), [[o, l, L1(d)] for o, l, d in spots]]
@@ -357,20 +350,13 @@ def build(tmp):
         write(f'{tmp}/{name}/.codex/session_index.jsonl', data)
         write(f'{tmp}/{name}/.codex/sessions/2026/07/04/rollout-2026-07-04T10-00-00-x.jsonl', lines(
             J({'type': 'session_meta', 'payload': {'id': 'a', 'cwd': work, 'source': 'cli'}}), ri(msg('user', it('the healthy one')), 1)))
-    # Cursor: a transcript file its hooks name, and chat stores
-    CID = 'cccccccc-1111-4222-8333-444444444444'
-    f['cursor'] = write(f'{home}/.cursor/projects/p/agent-transcripts/{CID}/{CID}.jsonl', lines(
-        J({'role': 'user', 'message': {'content': [{'type': 'text', 'text': '<user_info>OS</user_info>\n<user_query>\n  make it blue \n</user_query>'}]}}),
-        J({'role': 'assistant', 'message': {'content': [{'type': 'text', 'text': 'Done.'}, {'type': 'tool-call', 'toolName': 'edit', 'args': {'path': '/w/a.css'}}]}}),
+    # lines that name the role themselves, their words beside it or inside a message
+    f['roles'] = write(f'{tmp}/roles.jsonl', lines(
+        J({'role': 'user', 'content': 'make it blue'}),
+        J({'role': 'assistant', 'content': [{'type': 'text', 'text': 'Done.'}, {'type': 'tool_use', 'name': 'edit', 'input': {'path': '/w/a.css'}}]}),
         J({'type': 'turn_ended'}),
-        J({'role': 'user', 'message': {'content': 'no query here'}}),
+        J({'role': 'user', 'message': {'content': 'words inside'}}),
     ))
-    f['store'] = store(f'{home}/.cursor/chats/h/c1/store.db', [{'role': 'user', 'content': '<user_query>hello there</user_query>'},
-                                                              {'role': 'assistant', 'content': [{'type': 'text', 'text': 'Hi.'}, {'type': 'tool-call', 'toolName': 'read', 'args': {'path': '/x'}}]},
-                                                              b'not json', 'missing', ('text', '{"role": "user"}')])
-    f['store_bad_json'] = store(f'{tmp}/s2/store.db', [{'role': 'user', 'content': 'x'}, b'{broken'])
-    f['store_no_meta'] = store(f'{tmp}/s3/store.db', [], meta=None)
-    f['store_blob_meta'] = store(f'{tmp}/s4/store.db', [{'role': 'user', 'content': 'x'}], meta='blob')
     # a file of megabytes: lines long and short, blank, the deck's own bookkeeping, one far longer than a line is kept
     rows, n = [], 0
     while n < 2_600_000:
@@ -403,36 +389,6 @@ def build(tmp):
     return home, work, f
 
 
-def store(path, msgs, meta='text'):
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    db = sqlite3.connect(path)
-    db.execute('CREATE TABLE meta (key TEXT, value)')
-    db.execute('CREATE TABLE blobs (id TEXT, data)')
-    ids = []
-    for m in msgs:
-        if m == 'missing':
-            ids.append(hashlib.sha256(b'missing').digest())
-            continue
-        if isinstance(m, tuple):  # (a message kept as text, not bytes)
-            raw = m[1]
-            key = hashlib.sha256(raw.encode()).digest()
-        else:
-            raw = m if isinstance(m, bytes) else json.dumps(m).encode()
-            key = hashlib.sha256(raw).digest()
-        db.execute('INSERT INTO blobs VALUES (?, ?)', (key.hex(), raw))
-        ids.append(key)
-    root = b''.join(b'\x0a\x20' + k + b'\x12\x02xy' for k in ids) + b'\x0a\x20\x01\x02'
-    rid = hashlib.sha256(root).hexdigest()
-    db.execute('INSERT INTO blobs VALUES (?, ?)', (rid, root))
-    if meta == 'text':
-        db.execute("INSERT INTO meta VALUES ('0', ?)", (' '.join(f'{b:02x}' for b in json.dumps({'latestRootBlobId': rid}).encode()),))
-    elif meta == 'blob':
-        db.execute("INSERT INTO meta VALUES ('0', ?)", (json.dumps({'latestRootBlobId': rid}).encode().hex().encode(),))
-    db.commit()
-    db.close()
-    return path
-
-
 # ---------- the calls ----------
 
 def calls(tmp, home, work, f, zone):
@@ -462,11 +418,10 @@ def calls(tmp, home, work, f, zone):
         add('conv_title', path=p)
         add('claude_head', path=p)
         add('claude_run', path=p)
-        for kind in ('claude', 'codex', 'cursor'):
+        for kind in ('claude', 'codex', 'another'):
             add('conv_meta', path=p, kind=kind)
         add('last_said', path=p, at=1)
         add('last_said', path=p, at=1)
-        add('cursor_messages', path=p)
     add('transcript_cwd', path=None)
     add('last_said', path=None, at=1)
     for size, furthest, longest in ((400_000, 40_000_000, 300_000), (1000, 40_000_000, 300_000), (2_000_000, 40_000_000, 300_000), (10 ** 9, 40_000_000, 300_000),
@@ -475,7 +430,7 @@ def calls(tmp, home, work, f, zone):
             add('tail_lines', path=p, size=size, furthest=furthest, longest=longest)
     # every line of every file, as a line and as the record reads it
     for p in files:
-        if not p or not os.path.isfile(p) or p.endswith('.db'):
+        if not p or not os.path.isfile(p):
             continue
         with open(p, 'rb') as h:
             data = h.read()
@@ -484,7 +439,6 @@ def calls(tmp, home, work, f, zone):
                 add('said_of', data=L1(data[:data.rfind(b'\n')]), path=p, at=1000, keep=kept)
         text = data.decode('utf-8', 'replace')
         add('items_of', lines=text.splitlines()[:400])
-        add('cursor_lines', lines=text.splitlines()[:400])
         for line in text.split('\n')[:400]:
             try:
                 d = json.loads(line)
@@ -492,7 +446,6 @@ def calls(tmp, home, work, f, zone):
                 continue
             add('line_items', d=d)
             if isinstance(d, dict):
-                add('cursor_message', d=d)
                 for k in ('content', 'message', 'payload'):
                     for c in (d.get(k), (d.get(k) or {}).get('content') if isinstance(d.get(k), dict) else None):
                         add('text_of', content=c)
@@ -516,7 +469,7 @@ def calls(tmp, home, work, f, zone):
               '<send_user_message_question_reply>nope</send_user_message_question_reply>', 'plain', '\x1c<send_user_message_question_reply>[{"answer": "x"}]</send_user_message_question_reply>\x1f'):
         add('answers_of', t=t)
     for c in ('words', None, {'type': 'text'}, [{'type': 'text', 'text': ''}, {'type': 'output_text', 'text': 'a'}, 'str', {'type': 'tool_use', 'name': None, 'toolName': None, 'input': []},
-                                                      {'type': 'tool-call', 'name': '', 'toolName': 'T', 'args': {'description': {'k': ['v', 1e20, 1e-7, 0.5, -0.0]}}},
+                                                      {'type': 'tool_use', 'name': '', 'input': {'description': {'k': ['v', 1e20, 1e-7, 0.5, -0.0]}}},
                                                       {'type': 'tool_use', 'name': 'N', 'input': {'command': '', 'file_path': 0, 'path': 12345678901234567890, 'description': 'd' * 200}}]):
         add('text_of', content=c)
     for v in ('x', 1, 1.0, 1e16, 1.5e-5, 123456789.125, True, None, [1, 'a\'b', 'c"d', 'e\'f"g', '\t\n\x01\x7f\x85\xa0​ '], {'k': {'n': [None]}}, '一\U0001F600'):
@@ -552,12 +505,10 @@ def calls(tmp, home, work, f, zone):
     for local, cwd in (((2026, 7, 4, 9, 59, 50), work), ((2026, 7, 4, 10, 0, 3), work), ((2026, 7, 4, 9, 57, 59), work), ((2026, 7, 4, 10, 0, 25), work),
                        ((2026, 7, 4, 9, 59, 50), '/elsewhere'), ((2026, 7, 4, 10, 0, 25), None), ((2026, 7, 3, 23, 59, 58), work)):
         add('codex_launch_thread', start=datetime.datetime(*local, tzinfo=tz).timestamp() + 0.25, cwd=cwd)
-    add('cursor_chat', pid=7, files=['/x/a', f'{home}/.cursor/chats/h/c1/store.db', '/y/.cursor/chats/z/store.db'])
-    add('cursor_chat', pid=7, files=['/x/store.db'])
     # the sessions' files found, and what they hold
     sessions = [{'kind': 'claude', 'session': A}, {'kind': 'claude', 'session': A, 'transcript': f['claude']}, {'kind': 'claude', 'session': 'nobody'},
                 {'kind': 'codex', 'session': R}, {'kind': 'codex', 'session': R, 'transcript': f['codex_sub']}, {'kind': 'codex', 'session': R, 'transcript': f'{tmp}/later-{R}.jsonl'},
-                {'kind': 'codex', 'session': R, 'transcript': f['codex']}, {'kind': 'cursor', 'session': 'cccccccc-1111-4222-8333-444444444444'}, {'kind': 'pi', 'session': 'x'},
+                {'kind': 'codex', 'session': R, 'transcript': f['codex']}, {'kind': 'pi', 'session': 'x'},
                 {'kind': 'claude'}, {'kind': 'claude', 'session': ''}, {'kind': 'claude', 'session': 'bbbbbbbb-*'}, {'kind': 'claude', 'session': 'bbbbbbbb-0000-4000-8000-00000000000[2-3]'},
                 {'kind': 'codex', 'session': '11111111-2222-7333-8444-00000000000?'}]
     for s in sessions:

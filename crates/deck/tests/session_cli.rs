@@ -327,7 +327,7 @@ fn world(tag: &str) -> W {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(dir.join("mail"), std::fs::Permissions::from_mode(0o700)).unwrap();
     }
-    // (the agents this machine has: claude and codex, not cursor; and tmux, which the settings choose)
+    // (the agents this machine has: claude and codex; and tmux, which the settings choose)
     for prog in ["claude", "codex", "tmux"] {
         stand_in(&dir.join("bin").join(prog));
     }
@@ -367,13 +367,12 @@ fn world(tag: &str) -> W {
         "ZELLIJ_SESSION_NAME",
         "ZELLIJ_PANE_ID",
         "CODEX_THREAD_ID",
-        "CURSOR_CONVERSATION_ID",
-        "CURSOR_AGENT_CHAT_ID",
     ] {
         env.unset(k);
     }
     held_in(&dir);
-    // (the person's launch words: each agent with a word of the person's own after it)
+    // (the person's launch words: each agent with a word of the person's own after it; Cursor's, kept by an earlier
+    // version, are for no agent any more)
     std::fs::write(
         dir.join("conf/config.json"),
         json!({"terminal": "tmux-window", "tailnet": false,
@@ -1756,8 +1755,19 @@ fn every_refusal_says_why_and_starts_nothing() {
         &w.alpha_dir,
         &["--agent", "cursor", "x"],
         1,
-        "cursor is not on this machine: its program (cursor-agent) is not found; the agents this machine has: claude, codex",
+        "\"cursor\" is not an agent the deck starts here (claude or codex, as the person's settings have them); the agents this machine has: claude, codex",
     );
+    let away = w.p("bin/codex-away");
+    std::fs::rename(w.p("bin/codex"), &away).unwrap();
+    none(
+        &w,
+        "alpha-1",
+        &w.alpha_dir,
+        &["--agent", "codex", "x"],
+        1,
+        "codex is not on this machine: its program (codex) is not found; the agents this machine has: claude",
+    );
+    std::fs::rename(&away, w.p("bin/codex")).unwrap();
     // a folder outside the repository: in none, in one with no matter, through a link that leads out of it
     let plain = w.p("home/plain");
     std::fs::create_dir_all(&plain).unwrap();
@@ -3088,8 +3098,8 @@ fn what_amail_pass_asks_is_read_from_its_words() {
         "codex"
     );
     assert_eq!(
-        p(&["--agent=cursor", "beta", "Fix it"]).unwrap()["agent"],
-        "cursor"
+        p(&["--agent=claude", "beta", "Fix it"]).unwrap()["agent"],
+        "claude"
     );
     // (words that begin with - go after --)
     assert_eq!(
@@ -3396,9 +3406,10 @@ fn with_none_open_a_session_is_started_in_the_project_s_folder() {
     let (code, text) = code_text(&w.pass("alpha-1", &["--agent", "codex", "beta", "Fix it"]));
     assert_eq!(code, 0, "{text}");
     assert_eq!(w.runs()[..2], ["codex", "--yolo"]);
-    let (code, text) = code_text(&w.pass("alpha-1", &["--agent", "cursor", "beta", "Fix it"]));
+    std::fs::remove_file(w.p("bin/codex")).unwrap();
+    let (code, text) = code_text(&w.pass("alpha-1", &["--agent", "codex", "beta", "Fix it"]));
     assert_eq!(code, 1, "{text}");
-    assert!(text.starts_with("cursor is not on this machine"), "{text}");
+    assert!(text.starts_with("codex is not on this machine"), "{text}");
 }
 
 /// Every refusal says why and starts nothing: the asker's own project, a project that is not there or that two are

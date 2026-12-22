@@ -8,9 +8,8 @@ use std::sync::{LazyLock, Mutex};
 use regex::bytes::Regex;
 use serde_json::Value;
 
-use crate::cursor::{cursor_lines, cursor_messages};
 use crate::items::transcript_items;
-use crate::py::{self, blank, dumps, eq, head, lock};
+use crate::py::{self, blank, eq, head, lock};
 
 /// (path -> (the conversation's time when read, what its agent said last))
 type Said = HashMap<String, (Value, Option<String>)>;
@@ -39,20 +38,9 @@ pub fn last_said(path: Option<&str>, at: &Value) -> Option<String> {
     said
 }
 
-/// A conversation's last lines, about SIZE bytes of them (Cursor's: its chat's messages, as JSON lines).
+/// A conversation's last lines, about SIZE bytes of them.
 pub fn lines_of(path: &str, size: usize) -> Vec<String> {
-    if path.ends_with("/store.db") {
-        return cursor_messages(path)
-            .into_iter()
-            .map(|d| dumps(&Value::Object(d)))
-            .collect();
-    }
-    let lines = tail_lines(path, size, FURTHEST, LONGEST);
-    if path.contains("/.cursor/projects/") {
-        cursor_lines(&lines)
-    } else {
-        lines
-    }
+    tail_lines(path, size, FURTHEST, LONGEST)
 }
 
 /// A picture inside a line: Claude Code's {"type":"image","source":{…,"data":"<base64>"}} and Codex's

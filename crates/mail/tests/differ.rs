@@ -1,5 +1,5 @@
 //! The Python `amail` and this one on the same steps: hooks of whole turns of Claude Code, Codex (with a sub-agent's
-//! thread) and Cursor; mail (send, inbox, wake, wait, ask); channels and a discussion; tasks; the push lock; a page
+//! thread) and another Codex session; mail (send, inbox, wake, wait, ask); channels and a discussion; tasks; the push lock; a page
 //! shown; sturnus's view; a rename; the status line. Each alone, and the two taking turns on one home: what they
 //! print and what they leave must be the same (tests/contract/amail_differ.py says how it is compared).
 

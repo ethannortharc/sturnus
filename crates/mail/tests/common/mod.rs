@@ -1,5 +1,5 @@
 //! What the tests that start amail share: a home of their own, and stand-ins for the agents, Zellij and tmux first on
-//! PATH, so that nothing real is reached.
+//! PATH, so that nothing real is reached (Cursor's too, which the Python of the cross tests can start).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

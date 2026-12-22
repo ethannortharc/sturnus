@@ -1,4 +1,4 @@
-amail - mail and a status board for the Claude Code, Codex and Cursor sessions on this machine.
+amail - mail and a status board for the Claude Code and Codex sessions on this machine.
 
   amail send TO TEXT... [--fyi|--question|--block|--wake]
                               mail TO (a name, "user" for the person, or "all": sturnus passes it on to the sessions
@@ -7,8 +7,7 @@ amail - mail and a status board for the Claude Code, Codex and Cursor sessions o
                               act on now) also mid-work, and wakes TO when idle. The reply says when TO gets it
                               The same text again or a burst is not sent; two sessions mailing on are held for the person
   amail wake NAME             your notes still unread by NAME are for it to act on now: it is woken for them when idle
-  amail ask NAME TEXT...      a question; you are told when NAME next stops, unless it answers first. An idle Cursor
-                              session answers at once from a copy of its chat (its own chat is not touched)
+  amail ask NAME TEXT...      a question; you are told when NAME next stops, unless it answers first
   amail wait NAME [--until TEXT]   be told (mail, and woken when idle) when NAME stops, or once TEXT holds by its
                               progress (sturnus judges); returns at once
   amail wait [--timeout S]    wait here for mail: exit 0 with it, or 2 after S seconds (default 900)
@@ -55,16 +54,16 @@ amail - mail and a status board for the Claude Code, Codex and Cursor sessions o
   amail lock [REPO] [--branch B] [--note T] / unlock [REPO] [--force] / locks
                               a push lock on REPO's branch (default main) that the git pre-push hook honours
   amail whoami / amail rename NEW     my name on the board (a Codex window's default is codex-<end of its id>)
-  amail install / uninstall   hooks into (out of) Claude Code, Codex and Cursor; Claude Code's status line command,
+  amail install / uninstall   hooks into (out of) Claude Code and Codex; Claude Code's status line command,
                               when it has one, is run through `amail statusline` (uninstall puts it back as it was)
   amail statusline [COMMAND]  (run by Claude Code's status line) notes the account's 5-hour and 7-day limits, which
                               Claude Code gives to nothing else, then runs COMMAND as the status line it was; with no
                               COMMAND it is a status line of its own: the model and the limits
   amail install-git REPO / uninstall-git REPO     the pre-push hook of the push lock
-  amail hook claude|codex|cursor   (run by those hooks; the event on stdin)
+  amail hook claude|codex     (run by those hooks; the event on stdin)
   amail selftest
 
-Who I am: --as NAME, else $AMAIL_NAME, else the session this runs in (a Claude session's own name, codex-..., cursor-...).
-Mail lives in $AMAIL_HOME (default /tmp/amail-<uid>: writable from Codex's and Cursor's sandboxes).
+Who I am: --as NAME, else $AMAIL_NAME, else the session this runs in (a Claude session's own name, codex-...).
+Mail lives in $AMAIL_HOME (default /tmp/amail-<uid>: writable from Codex's sandbox).
 Mail is between two; a channel is a project's (or a workspace's) room: what is posted there reaches every session on it at
 its next turn, calls (@NAME) and discussions it takes part in also mid-work.

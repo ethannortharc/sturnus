@@ -6,7 +6,7 @@ use std::io::{Read, Seek, SeekFrom};
 
 use serde_json::{Value, json};
 use sturnus_base::{py, py_slice};
-use sturnus_transcripts::{cursor_message, cursor_messages, stamp, text_of};
+use sturnus_transcripts::{stamp, text_of};
 
 use crate::api::Obj;
 
@@ -76,9 +76,8 @@ pub fn talk_of(d: &Obj) -> Option<(Who, String, Option<i64>)> {
             }
             (role(py::get(q, "role")), text_of(py::get(q, "content")).0)
         } else if matches!(get(d, "role").as_str(), Some("user" | "assistant")) {
-            // (Cursor)
-            let d = cursor_message(d);
-            (role(get(&d, "role")), text_of(get(&d, "content")).0)
+            // (a line that says its role itself, as another agent's may)
+            (role(get(d, "role")), text_of(get(d, "content")).0)
         } else {
             return None;
         };
@@ -148,16 +147,6 @@ impl Cuts {
     /// The pieces of a conversation file. Err: the file could not be opened (the Python's `open` raises; only its
     /// size is asked with a `try`).
     pub fn of(&mut self, path: &str) -> std::io::Result<Vec<Seg>> {
-        if path.ends_with("/store.db") {
-            // (a Cursor chat store: small, read whole)
-            let mut segs = Vec::new();
-            for d in cursor_messages(path) {
-                if let Some(x) = talk_of(&d) {
-                    cut_into(&mut segs, x);
-                }
-            }
-            return Ok(segs);
-        }
         let Ok(size) = std::fs::metadata(path).map(|m| m.len()) else {
             return Ok(Vec::new());
         };

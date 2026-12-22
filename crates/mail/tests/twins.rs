@@ -104,11 +104,9 @@ fn a_session_called_what_a_live_one_is_called_keeps_an_entry_of_its_own() {
     unsafe {
         for (k, _) in std::env::vars_os() {
             let k = k.to_string_lossy().into_owned();
-            if [
-                "ZELLIJ", "TMUX", "AMAIL_", "CODEX_", "CURSOR_", "CLAUDE_", "STURNUS_",
-            ]
-            .iter()
-            .any(|x| k.starts_with(x))
+            if ["ZELLIJ", "TMUX", "AMAIL_", "CODEX_", "CLAUDE_", "STURNUS_"]
+                .iter()
+                .any(|x| k.starts_with(x))
             {
                 std::env::remove_var(&k);
             }

@@ -93,9 +93,17 @@ pub struct Keep {
     recovered: Mutex<Option<String>>,
 }
 
+/// An agent an earlier version followed and started. The record still has its sessions, to be read and to be handed to
+/// another agent; none is started, or gone on with, as it.
+pub(crate) const CURSOR: &str = "cursor";
+
 /// `seg['path'] if seg['path'] and os.path.exists(seg['path']) else transcript_of({'kind': …, 'session': seg['conv']})`:
-/// the file of one of a session's conversations, where it is now.
+/// the file of one of a session's conversations, where it is now. None for one of Cursor's, whose files are not read
+/// any more: what the record copied of it while they were is what there is, and is neither read again nor replaced.
 pub(crate) fn seg_file(seg: &Obj) -> Option<String> {
+    if text_at(seg, "kind") == CURSOR {
+        return None;
+    }
     let path = text_at(seg, "path");
     if has(seg, "path") && sturnus_base::py::exists(path) {
         return Some(path.to_string());
@@ -104,6 +112,28 @@ pub(crate) fn seg_file(seg: &Obj) -> Option<String> {
     s.insert("kind".into(), at(seg, "kind").clone());
     s.insert("session".into(), at(seg, "conv").clone());
     transcript_of(&s).filter(|p| !p.is_empty())
+}
+
+/// Whether the place the file of one of a session's conversations is kept in cannot be looked into just now (it is not
+/// there at all, or may not be read): that the file is not found says nothing of it then.
+pub(crate) fn seg_away(seg: &Obj) -> bool {
+    let shut = |d: &std::path::Path, gone: bool| {
+        std::fs::read_dir(d).is_err_and(|e| gone || e.kind() != std::io::ErrorKind::NotFound)
+    };
+    let claude = text_at(seg, "kind") == "claude";
+    // (Claude Code's are at PLACE/FOLDER/ID.jsonl; the folder is made with the first conversation written there)
+    let folder = std::path::Path::new(text_at(seg, "path")).parent();
+    match folder.and_then(|f| Some((f, f.parent()?))) {
+        Some((folder, place)) if claude => shut(place, true) || shut(folder, false),
+        _ => {
+            let place = if claude {
+                ".claude/projects"
+            } else {
+                ".codex/sessions"
+            };
+            shut(&sturnus_base::paths::user(place), true)
+        }
+    }
 }
 
 /// A list of dicts in a row of the record (`k['segs']`, `k['terms']`, `sp['places']`).

@@ -335,14 +335,15 @@ impl Keep {
         }
     }
 
-    /// `/api/agents?kind=KIND&cwd=CWD`: what a new session of KIND at the folder CWD (as the person wrote it) will run on when the form says nothing:
+    /// `/api/agents?kind=KIND&cwd=CWD&matter=ID`: what a new session of KIND at the folder CWD (as the person wrote it),
+    /// opened for the project MATTER where one is given, will run on when the form says nothing:
     /// `{model, effort, by: {model, effort}, project}`. By the very words it would be started with (`new_words`), and
     /// where they say nothing the agent's own settings. `by`: `set` (a preference), `launch` (the start command in the
     /// settings), `own` (the agent's), '' (its own default). `project`: the one whose preference it is, '' for none.
     /// (Asked for as it is read, and no action: the form asks it by itself, and what is used is counted by actions.)
-    pub fn given_new(&self, kind: &str, cwd: &str) -> Value {
+    pub fn given_new(&self, kind: &str, cwd: &str, matter: &str) -> Value {
         let (cwd, cfg) = (new_folder(cwd), self.cfg.all());
-        let ids = self.project_ids("", &cwd);
+        let ids = self.project_ids(matter, &cwd);
         let pref = prefs::holds(&cfg, ids.iter().map(String::as_str), kind);
         let words = prefs::read(&new_words(&cfg, kind, "", &pref), kind);
         let (claude, codex) = own_files();

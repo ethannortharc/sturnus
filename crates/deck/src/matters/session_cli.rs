@@ -16,8 +16,8 @@
 //!   words for the agent, as the settings keep them, and a worktree made by the page's own function (`worktree_add`):
 //!   nothing of the asker's is on the agent's command line but its first words, one word of it that begins with the
 //!   deck's line (`[amail] …`), so that none of it is read as an option. No model, effort or permission mode is the
-//!   asker's to name. An agent is one the form offers (`claude`, `codex`, `cursor`, as the settings' launch words have
-//!   them) whose program is found on this machine.
+//!   asker's to name. An agent is one the form offers (`claude`, `codex`, as the settings' launch words have them)
+//!   whose program is found on this machine.
 //! - **Where.** On the asker's own repository, the one of the folder the deck knows its session to be in
 //!   (`asker_matter`: its record's folder, else the one its program reports; never where its words went): in the folder
 //!   the asker stands in (`here`: the two read the same tree), which must lie in that repository, taken as it really is
@@ -114,7 +114,7 @@ pub const SHOW_BYTES: usize = 600_000;
 pub const ANSWER_LINE_MOST: usize = 8 << 20;
 pub const ANSWER_READ: usize = 16 << 20;
 /// The agents a session can be started with, as the person's form offers them.
-pub const AGENTS: [&str; 3] = ["claude", "codex", "cursor"];
+pub const AGENTS: [&str; 2] = ["claude", "codex"];
 /// Seconds a session just started counts as starting: its terminal may not be seen yet.
 const STARTING: f64 = 120.0;
 /// Seconds the deck looks out for a session to stop again (its start could not be written down) before it lets go.
@@ -129,7 +129,7 @@ pub const USAGE: &str = "usage: amail session start --agent NAME [--here | --wor
        amail session list
        amail session show NAME [--from N]
        amail session stop NAME
-One more session, of an agent this machine has (claude, codex or cursor), on your own repository: another agent,
+One more session, of an agent this machine has (claude or codex), on your own repository: another agent,
 often another vendor's, to review your work and answer you. You ask as the session amail runs in (--as names no
 other). It is started as the person starts one, with the person's own launch words for that agent (nothing of yours on
 its command line but its first words), in the folder you are in (--here, the default: it reads the tree you work on;
@@ -151,7 +151,7 @@ pub const HELP_MORE: &str = "
 
 Another session (one more agent on this repository, often another vendor's, to review your work and answer you):
   amail session start --agent NAME [--here | --worktree [NAME]] [--name NAME] \"WORDS\"
-                              one more session of the agent NAME (claude, codex, cursor) in your folder (--here) or
+                              one more session of the agent NAME (claude, codex) in your folder (--here) or
                               a new worktree, started with the person's own launch words and told you asked and how
                               to answer you, then your words (12,000 bytes at most with that); you are told when it
                               has worked on it and stopped. Obeys the person's switches; 6 a day from a session, 20
@@ -300,7 +300,7 @@ pub fn start_args(a: &[String]) -> Result<Value, String> {
         }
     }
     let Some(agent) = agent else {
-        return Err("--agent NAME is needed: claude, codex or cursor".into());
+        return Err("--agent NAME is needed: claude or codex".into());
     };
     let words = words.join(" ");
     if words.trim().is_empty() {
@@ -912,7 +912,7 @@ impl Desk {
                 return Ok(said(
                     1,
                     format!(
-                        "\"{}\" is not an agent the deck starts here (claude, codex or cursor, as the person's settings have them); the agents this machine has: {here_words}",
+                        "\"{}\" is not an agent the deck starts here (claude or codex, as the person's settings have them); the agents this machine has: {here_words}",
                         clip(&agent, 40)
                     ),
                 ));
@@ -1207,10 +1207,10 @@ impl Desk {
         }
         let full = self.book.get(&kid)?.unwrap_or_default();
         let folder = py::text(py::at(&full, "folder"));
-        let full_name = match agent.as_str() {
-            "claude" => "Claude Code",
-            "codex" => "Codex",
-            _ => "Cursor",
+        let full_name = if agent == "codex" {
+            "Codex"
+        } else {
+            "Claude Code"
         };
         let place_said = if place == "worktree" {
             format!(
@@ -1313,40 +1313,32 @@ impl Desk {
         let Some(k) = self.book.get(kid)? else {
             return Ok(LastAnswer::None);
         };
-        let Some(path) = crate::kept::rows_at(&k, "segs")
-            .last()
-            .and_then(crate::kept::seg_file)
-        else {
-            return Ok(LastAnswer::None);
-        };
-        let cursor_chat = path.ends_with("/store.db");
-        let lines = if cursor_chat {
-            sturnus_transcripts::lines_of(&path, ANSWER_READ)
-        } else {
-            let lines = sturnus_transcripts::tail_lines(
-                &path,
+        let seg = crate::kept::rows_at(&k, "segs").last();
+        let path = seg.and_then(crate::kept::seg_file);
+        let items: Vec<Obj> = match &path {
+            Some(path) => sturnus_transcripts::tail_lines(
+                path,
                 ANSWER_READ,
                 sturnus_transcripts::FURTHEST,
                 ANSWER_LINE_MOST,
-            );
-            if path.contains("/.cursor/projects/") {
-                sturnus_transcripts::cursor_lines(&lines)
-            } else {
-                lines
-            }
-        };
-        let items: Vec<Obj> = lines
+            )
             .iter()
             .filter_map(|l| sturnus_transcripts::loads(l))
             .flat_map(|d| sturnus_transcripts::line_items(&d))
-            .collect();
+            .collect(),
+            // (one of Cursor's, whose files are not read any more: as the record copied it)
+            None if seg.is_some_and(|s| py::at(s, "kind") == crate::kept::CURSOR) => {
+                self.book.said(kid, 200, false)?
+            }
+            None => return Ok(LastAnswer::None),
+        };
         let run = items
             .iter()
             .rev()
             .take_while(|i| py::at(i, "who") == "assistant")
             .count();
-        if (run > 0 && run == items.len())
-            || (!cursor_chat && last_line_longer(&path, ANSWER_LINE_MOST))
+        if let Some(path) = path
+            && (run > 0 && run == items.len() || last_line_longer(&path, ANSWER_LINE_MOST))
         {
             return Ok(LastAnswer::TooLong(path));
         }

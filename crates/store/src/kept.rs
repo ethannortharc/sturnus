@@ -38,7 +38,9 @@ pub static QUIET: LazyLock<f64> = LazyLock::new(|| {
         .and_then(|v| strip(&v).parse().ok())
         .unwrap_or(20.0)
 });
-pub const AGENTS: [&str; 3] = ["claude", "codex", "cursor"];
+/// The agents a session can be started with, or gone on with. (An earlier version had Cursor too: its sessions stay in
+/// the record as any other's, and new ones are not taken in.)
+pub const AGENTS: [&str; 2] = ["claude", "codex"];
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS spaces (id TEXT PRIMARY KEY, name TEXT NOT NULL, grp TEXT NOT NULL DEFAULT '', made REAL NOT NULL,
     at REAL NOT NULL, archived REAL);
@@ -958,6 +960,16 @@ impl Book {
 
     /// A session deleted for good: only an archived one (the conversations' own files are the agents', and stay).
     pub fn drop(&self, kid: &str) -> Result<()> {
+        self.drop_how(kid, true)
+    }
+
+    /// `drop`, of one that seems to have been no session at all: its conversations are not marked, so that one with
+    /// words in it after all (its file could not be read just then, or was away) becomes a session again.
+    pub fn let_go(&self, kid: &str) -> Result<()> {
+        self.drop_how(kid, false)
+    }
+
+    fn drop_how(&self, kid: &str, mark: bool) -> Result<()> {
         self.tx(|c| {
             let Some(k) = one(c, "SELECT archived FROM kept WHERE id = ?", [kid])? else {
                 return Err(no(["session"]));
@@ -965,10 +977,11 @@ impl Book {
             if !truthy(at(&k, "archived")) {
                 return Err(no(["archive"]));
             }
-            for r in dicts(c, "SELECT kind, conv FROM segs WHERE kept = ?", [kid])? {
+            let convs = dicts(c, "SELECT kind, conv FROM segs WHERE kept = ?", [kid])?;
+            for r in convs.iter().filter(|_| mark) {
                 c.execute(
                     "INSERT OR REPLACE INTO dropped (kind, conv, at) VALUES (?, ?, ?)",
-                    params![Arg(at(&r, "kind")), Arg(at(&r, "conv")), time()],
+                    params![Arg(at(r, "kind")), Arg(at(r, "conv")), time()],
                 )?;
             }
             let words: &[&str] = if self.fts { &["words"] } else { &[] };

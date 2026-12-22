@@ -236,19 +236,6 @@ impl Usage {
             .unwrap_or_default()
     }
 
-    /// Whether the record has Cursor sessions (whose tokens their store does not say).
-    fn has_cursor(&self) -> bool {
-        self.book
-            .read(|c| {
-                let Ok(mut st) = c.prepare("SELECT 1 FROM segs WHERE kind = 'cursor' LIMIT 1")
-                else {
-                    return Ok(false);
-                };
-                Ok(st.exists([])?)
-            })
-            .unwrap_or(false)
-    }
-
     /// The figures of the last DAYS days (0: all that is kept), of the project of the folder HERE only when one is
     /// named. Reading writes nothing.
     pub fn spend_report(&self, days: i64, here: Option<&str>) -> anyhow::Result<Value> {
@@ -486,7 +473,8 @@ impl Usage {
             "models": models_out,
             "unpriced": unpriced_out,
             "unpriced_rest": unpriced_rest,
-            "cursor": self.has_cursor(),
+            // (Cursor is followed no more. The iPhone app up to 0.7.0 reads the page only where this is said)
+            "cursor": false,
             "read": {"behind": st.behind, "bytes": st.bytes, "of": st.of, "at": st.at},
         }))
     }
@@ -628,11 +616,6 @@ pub fn text_of(r: &Value, by: &str) -> String {
             "No price for: {}{more} (their tokens are counted; their cost is not known, and never taken as $0).",
             unpriced.join(", ")
         ));
-    }
-    if r["cursor"].as_bool() == Some(true) {
-        foot.push(
-            "Cursor's sessions are not counted: its chat store says nothing of tokens.".into(),
-        );
     }
     let mut out = Fitted {
         lines: Vec::new(),

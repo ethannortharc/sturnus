@@ -14,7 +14,7 @@ failure of its own, counts as DIFFERENT. A run takes about a minute.
 
 A machine is a home of its own (tests/contract/harness.py's Home: settings, cache, mailbox, record, Claude Code's list
 of sessions, HOME, a tmux server of its own under TMUX_TMPDIR) and processes of the test's own: stand-ins under the
-names the deck looks for (claude, codex, cursor-agent), a small C program built here that sleeps until it is ended by
+names the deck looks for (claude, codex), a small C program built here that sleeps until it is ended by
 its pid. Each is started in a pane of that tmux server, or apart from any (under launchd, as a run put in the
 background is). The deck takes for its own only the processes whose environment names its mailbox, so the machine's
 processes are its windows and nothing else on this machine is. What an agent says, it says through its stand-in: the
@@ -70,10 +70,9 @@ def apart():
 # ---------- the stand-in: a process under an agent's name that starts nothing ----------
 
 STANDIN_C = r'''
-/* A stand-in for an agent's process: the name it is run by is its command name (claude, codex, cursor-agent). It
+/* A stand-in for an agent's process: the name it is run by is its command name (claude, codex). It
    starts nothing real and waits until it is ended. STANDIN_DETACH: it leaves its starter at once (says its pid on
-   stdout and goes on under launchd, as a run put in the background does). STANDIN_OPEN: a file it holds open (Cursor
-   holds its chat's store). STANDIN_CTL: a FIFO it reads lines from, each a shell command it runs as a child of its
+   stdout and goes on under launchd, as a run put in the background does). STANDIN_CTL: a FIFO it reads lines from, each a shell command it runs as a child of its
    own, as an agent runs its hooks and its commands: waited for, or, after a leading '&', left running beside it (its
    pid noted in STANDIN_CTL.pids, its stdin a pipe that ends when this process does). Whatever happens to the test,
    it ends by itself after STANDIN_LIFE seconds (15 minutes). */
@@ -98,9 +97,6 @@ int main(void) {
         int dn = open("/dev/null", O_RDWR);
         if (dn >= 0) { dup2(dn, 0); dup2(dn, 1); dup2(dn, 2); if (dn > 2) close(dn); }
     }
-    const char *hold = getenv("STANDIN_OPEN");
-    if (hold && *hold) { int h = open(hold, O_RDONLY); if (h >= 0) fcntl(h, F_SETFD, FD_CLOEXEC); }
-    unsetenv("STANDIN_OPEN");
     char ctl[4096] = "", pids[4200];
     if (getenv("STANDIN_CTL")) snprintf(ctl, sizeof ctl, "%s", getenv("STANDIN_CTL"));
     unsetenv("STANDIN_CTL");
@@ -134,7 +130,7 @@ int main(void) {
     for (;;) pause();
 }
 '''
-NAMES = ('claude', 'codex', 'cursor-agent', 'hookrun')  # (hookrun: no agent's name, so the deck passes it over)
+NAMES = ('claude', 'codex', 'hookrun')  # (hookrun: no agent's name, so the deck passes it over)
 
 
 def build_standins(d):
@@ -157,10 +153,6 @@ def sid(n):
 def tid(n):
     """A Codex thread's id: its last six name it."""
     return f'019ae000-1111-7222-8333-aaaaaa{n:06d}'
-
-
-def cid(n):
-    return f'{n:02d}cccccc-0000-4000-8000-000000000000'
 
 
 def iso(t):
@@ -273,7 +265,7 @@ class Machine:
         """A stand-in in a pane of its own in tmux session GROUP (made when new). Its orders are named for each pane,
         empty when it takes none: what new-session is given is the session's, and every later window would have it."""
         e = []
-        for k, v in {'STANDIN_CTL': self.fifo(role) if ctl else '', 'STANDIN_OPEN': '', **(env or {})}.items():
+        for k, v in {'STANDIN_CTL': self.fifo(role) if ctl else '', **(env or {})}.items():
             e += ['-e', f'{k}={v}']
         how = ['new-window', '-t', f'={group}:'] if group in self.groups else ['new-session', '-d', '-s', group, '-x', '160', '-y', '48']
         out = self.tm(*how, '-n', role, '-c', cwd, *e, '-P', '-F', '#{pane_id} #{pane_pid}', '--', f'{self.bins}/{prog}', *args)
@@ -491,8 +483,8 @@ def attach_client(m, group):
 # ---------- the made-up machine ----------
 
 def build(m):
-    """Every situation of the brief, on machine M. The roles: C* Claude Code sessions, X* Codex windows, U* Cursor
-    windows, K* runs one session started, APP the Codex desktop app's own service."""
+    """Every situation of the brief, on machine M. The roles: C* Claude Code sessions, X* Codex windows, K* runs
+    one session started, APP the Codex desktop app's own service."""
     R, H, W = m.R, m.H, m.W
     now0 = time.time()
     m.config(workspaces=[f'{H}/play'])
@@ -537,13 +529,7 @@ def build(m):
     m.pane('C10', 'misc', 'claude', [], one)
     m.pane('C12', 'misc', 'claude', [], one)
     m.pane('C13', 'misc', 'claude', [], W)
-    chat = cid(3)
-    store = cursor_store(m, chat)
-    m.pane('U1', 'misc', 'cursor-agent', [], f'{W}/notes', ctl=False)
-    m.pane('U3', 'misc', 'cursor-agent', [], two, ctl=False, env={'STANDIN_OPEN': store})
     m.pane('WEB', 'deck-web-1', 'hookrun', [], H, ctl=False)  # (the browser's own tmux session: no group of its own)
-    m.detached('U2', 'cursor-agent', [], one)
-    m.detached('U4', 'cursor-agent', ['worker'], one, ctl=False)  # (Cursor's worker: the editor's, no window)
     m.detached('C6', 'claude', [], beta)
     m.detached('C8', 'claude', [], alpha)
     m.detached('C9', 'claude', ['-p', '--model', 'haiku'], f'{R}/cache/sum-1')  # (the deck's own model run)
@@ -696,16 +682,8 @@ def build(m):
     codex('K6', 16, f'{H}/scratch', 'SessionStart', 'UserPromptSubmit', 'PreToolUse')
     claude('K2', 21, alpha, 'SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PermissionRequest')
 
-    # (Cursor: a window known by its pane (its hooks name no process), one by its process)
-    tmux_env = f'{m.sock},{m.tmux_pid},0'
-    m.detached('HOOKS-U1', 'hookrun', [], H, env={'TMUX': tmux_env, 'TMUX_PANE': m.panes['U1']})
-    for ev in ('sessionStart', 'beforeSubmitPrompt', 'stop'):
-        cursor_hook(m, 'HOOKS-U1', 1, f'{W}/notes', ev)
-    for ev in ('sessionStart', 'beforeSubmitPrompt', 'preToolUse'):
-        cursor_hook(m, 'U2', 2, one, ev)
-
     # (the processes of what has ended: gone, as they would be)
-    for role in ('C6', 'C8', 'C9', 'X3', 'K3', 'K4', 'HOOKS-U1'):
+    for role in ('C6', 'C8', 'C9', 'X3', 'K3', 'K4'):
         m.stop_one(role)
 
     # (times in the past, in the files amail and Claude Code keep)
@@ -757,35 +735,6 @@ def build(m):
         {'id': 'b5b5b5b5b5b5', 'sid': cid_(11), 'name': 'c11-shell', 'what': 'pick a name', 'quote': 'What should it be called?', 'at': now - 900,
          'done': now - 120, 'by': 'user'}]))
     m.write(f'{R}/cache/decisions.json', json.dumps([{'sid': cid_(1), 'name': 'c1-busy', 'what': 'ship on Friday', 'by': 'user', 'why': 'the release train', 'at': now - 900}]))
-
-
-def cursor_store(m, chat):
-    """A Cursor chat's store as Cursor keeps it: a meta row naming the latest root blob (hex JSON), the root listing the
-    messages' blobs by 32-byte ids, each message a JSON blob."""
-    d = f'{m.H}/.cursor/chats/ws-1/{chat}'
-    os.makedirs(d)
-    path = f'{d}/store.db'
-    ids = {k: bytes([k]) * 32 for k in (0x11, 0x22, 0x33)}
-    with sqlite3.connect(path) as c:
-        c.execute('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)')
-        c.execute('CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)')
-        c.execute('INSERT INTO blobs VALUES (?, ?)', (ids[0x11].hex(), json.dumps({'role': 'user', 'content': '<user_query>\nlist the folder\n</user_query>'}).encode()))
-        c.execute('INSERT INTO blobs VALUES (?, ?)', (ids[0x22].hex(), json.dumps({'role': 'assistant', 'content': 'Listed the folder: two files.'}).encode()))
-        c.execute('INSERT INTO blobs VALUES (?, ?)', (ids[0x33].hex(), b'\x0a\x20' + ids[0x11] + b'\x0a\x20' + ids[0x22]))
-        c.execute("INSERT INTO meta VALUES ('0', ?)", (json.dumps({'agentId': chat, 'latestRootBlobId': ids[0x33].hex(), 'name': 'listing'}).encode().hex(),))
-    c.close()
-    t = time.time() - 600
-    os.utime(path, (t, t))
-    return path
-
-
-def cursor_hook(m, role, n, cwd, ev):
-    p = {'conversation_id': cid(n), 'cwd': cwd, 'workspace_roots': [cwd]}
-    if ev == 'beforeSubmitPrompt':
-        p['prompt'] = 'go'
-    elif ev == 'preToolUse':
-        p.update(tool_name='Shell', tool_input={'command': 'ls'})
-    m.hook(role, 'cursor', ev, **p)
 
 
 def break_stale(m):
@@ -1070,7 +1019,7 @@ def reached(m, state, dj):
           'exited': '\u5df2\u7ecf\u9000\u51fa', 'quiet': '4 \u5c0f\u65f6\u6ca1\u52a8\u9759', 'guard': '\u5b88\u62a4\u68c0\u67e5',
           'woken': '\uff08\u8bd5\u7528\uff0c\u6ca1\u6709\u771f\u7684\u53eb\u9192\uff09c12-quiet'}
     codex = lambda n: next((s for s in ss if s.get('session') == tid(n) and not s.get('unknown')), None)
-    window = lambda role: next((s for s in ss if s['id'] == f'{"codex" if role[0] == "X" else "cursor"}-window:{pid[role]}'), None)
+    window = lambda role: next((s for s in ss if s['id'] == f'codex-window:{pid[role]}'), None)
     g = lambda s, k: (s or {}).get(k)
     sub_states = sorted(a.get('state') + ('/stopped' if a.get('stopped') else '') for a in g(by.get('c1-busy'), 'subs') or [])
     boards = state.get('boards') or {}
@@ -1126,11 +1075,6 @@ def reached(m, state, dj):
          and g(codex(8), 'sub') == ZH['guard'], 'sessions'),
         ('codex: a thread with no file (a short-lived thread: hidden)', codex(6) is None and g(dk.get(f'codex-{tid(6)[-6:]}'), 'title') == ZH['fileless'], 'sessions, deck.json'),
         ('codex: a thread another program runs while a window looks at it (looks)', g(g(codex(7), 'looks'), 'pid') == pid['X7'], 'sessions'),
-        ('cursor: a window matched to its hooks by pane', g(by.get(f'cursor-{cid(1)[:6]}'), 'window_pid') == pid['U1'] and g(by.get(f'cursor-{cid(1)[:6]}'), 'pid') is None, 'sessions'),
-        ('cursor: a window matched to its hooks by pid', g(by.get(f'cursor-{cid(2)[:6]}'), 'window_pid') == pid['U2'] and g(by.get(f'cursor-{cid(2)[:6]}'), 'loc') is None, 'sessions'),
-        ('cursor: a window the hooks never saw (its chat by the store it holds open)', g(window('U3'), 'session') == cid(3)
-         and g(window('U3'), 'said') == 'Listed the folder: two files.', 'sessions'),
-        ("cursor: the editor's worker is no window", not any(s.get('pid') == pid['U4'] or s.get('window_pid') == pid['U4'] for s in ss), 'sessions'),
         ('runs: started by another session (parent, parent_id, from)', g(k1, 'parent') == 'c1-busy' and bool(g(k1, 'parent_id')) and bool(g(k1, 'from')), 'sessions'),
         ('runs: one ended ten minutes ago, still shown with its starter', g(codex(13), 'parent') == 'c1-busy' and g(codex(13), 'state') == 'ended', 'sessions'),
         ('runs: one ended forty minutes ago, hidden', codex(14) is None and g(dk.get(f'codex-{tid(14)[-6:]}'), 'state') == 'ended', 'sessions, deck.json'),
@@ -1273,6 +1217,14 @@ def compare(a, t0, ma, mb, machines, failed):
             if isinstance(row, dict) and isinstance(row.get('silent'), dict) and row['silent'].get('why') == 'elsewhere' \
                     and row['silent'].get('home') in usual:
                 row['silent'] = {'why': 'hooks'}
+        # (Cursor, which the Rust deck knows no more after 0.54.0: the Python names it among the agents of the machine,
+        # the commands that start one and the kinds the phone may start, whatever runs there)
+        if isinstance(s_.get('agents'), list):
+            s_['agents'] = [x for x in s_['agents'] if x.get('kind') != 'cursor']
+        if isinstance(s_.get('launch'), dict):
+            s_['launch'].pop('cursor', None)
+        if isinstance(s_.get('app'), dict) and isinstance(s_['app'].get('kinds'), list):
+            s_['app']['kinds'] = [x for x in s_['app']['kinds'] if x != 'cursor']
     wa, wb = put_in_words(ma, sa, da, keys), put_in_words(mb, sb, db, keys)
     if a.show:
         print(json.dumps(wa, ensure_ascii=False, indent=1, sort_keys=True))

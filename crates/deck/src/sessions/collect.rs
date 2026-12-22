@@ -1,7 +1,7 @@
 //! The collect: every session there is, as the page shows it. (`Deck.collect`, 3435, and `began`, 3425.)
 //!
 //! It follows the Python statement by statement, comments and all: what the hooks said (amail's board), Claude Code's
-//! own registry, the Codex and Cursor windows found among the processes, what this page started and has not seen come
+//! own registry, the Codex windows found among the processes, what this page started and has not seen come
 //! up yet, where each works (the projects), who started whom, what the summaries say, and at the end the state.
 
 use std::cell::OnceCell;
@@ -15,7 +15,7 @@ use sturnus_base::{now, paths, py, tx};
 use sturnus_terms::Loc;
 use sturnus_transcripts::{
     CODEX_NOT_TUI, began_in, codex_asked, codex_family, codex_fileless, codex_launch_thread,
-    codex_meta, codex_run_elsewhere, cursor_chat, first_time,
+    codex_meta, codex_run_elsewhere, first_time,
 };
 
 use super::world::{alike, came_up};
@@ -250,9 +250,9 @@ impl Hub {
             let waits = text_at(&s, "state") == "waiting";
             set(&mut s, "prompting", waits); // (at a permission or choice prompt: typed text would answer it)
             // (the folder it was opened in: Claude Code's own record while it runs, else where its conversation began,
-            // else the one amail saw first — Cursor's, its workspace; its hooks report the folder each command runs in)
+            // else the one amail saw first; its hooks report the folder each command runs in)
             let mut home = listed.map_or(Value::Null, |c| at(c, "cwd").clone());
-            if !py::truthy(&home) && kind != "cursor" {
+            if !py::truthy(&home) {
                 home = began_in(&transcript_of(&s).unwrap_or_default())
                     .map_or(Value::Null, Value::from);
             }
@@ -563,61 +563,6 @@ impl Hub {
         }
         for (i, s) in cx.into_iter().zip(codex) {
             sessions[i] = s;
-        }
-        // Cursor windows: the CLI runs as node (its comm "MainThread"), one per pane; matched to its hooks' session by pane
-        let mut seen_panes: HashSet<String> = HashSet::new();
-        for p in &ps {
-            let a = &p.args;
-            if a.is_empty()
-                || !(a[0].ends_with("/agent") || a[0].ends_with("cursor-agent"))
-                || a.iter()
-                    .any(|x| x == "-p" || x == "--print" || x == "worker")
-            {
-                continue; // (a worker: the editor's, not a session)
-            }
-            if !self.here.reports_here(p.pid, p.start) {
-                continue; // (a window of another instance's)
-            }
-            let loc = t.place_of(p.pid);
-            let key = loc.as_ref().map_or_else(
-                || format!("pid {}", p.pid),
-                |l| format!("pane {}\0{}", l.session, l.pane),
-            );
-            if !seen_panes.insert(key) {
-                continue;
-            }
-            let lv = loc_value(loc.as_ref());
-            let hit = sessions.iter_mut().find(|s| {
-                at(s, "kind") == "cursor"
-                    && ((loc.is_some() && py::eq(at(s, "loc"), &lv))
-                        || pid_at(s, "pid") == Some(p.pid))
-                    && !over(s)
-            });
-            if let Some(hit) = hit {
-                // (its hooks may not know its process: a run it starts names it as parent)
-                set(hit, "window_pid", p.pid);
-            } else {
-                if t.under_agent(p.pid) {
-                    // (a session's own shell ran it: `cursor-agent --version`, a script of its. No window of the
-                    // person's; one that is a session of its own has hooks, and its entry says who started it)
-                    continue;
-                }
-                let chat =
-                    cursor_chat(p.pid, &sturnus_base::procs::proc_files).filter(|c| !c.is_empty());
-                let session = chat.as_deref().map(|c| {
-                    let parts: Vec<&str> = c.split('/').collect();
-                    parts[parts.len().saturating_sub(2)].to_string()
-                });
-                sessions.push(views::window(
-                    "cursor",
-                    p.pid,
-                    loc.as_ref(),
-                    p.start,
-                    t.cwd_of(p.pid).as_deref(),
-                    chat.as_deref(),
-                    session.as_deref(),
-                ));
-            }
         }
         // (why a turn ended on an error: the board's word, or a Codex thread's file's: `go_on`)
         self.go_on_mark(own, &mut sessions, &raw);

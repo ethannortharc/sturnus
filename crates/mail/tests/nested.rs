@@ -63,8 +63,40 @@ fn others(name: &str) -> Vec<Obj> {
         .collect()
 }
 
+/// A process of Claude Code's name that does nothing (this test's own binary, copied under that name): alive until it
+/// is dropped. The board asks the system, not the stand-in for the chain, whether who holds a name is an agent's.
+struct Session(std::process::Child);
+
+const STANDS_IN: &str = "A_TEST_S_SESSION";
+
+impl Session {
+    fn new(dir: &std::path::Path) -> Session {
+        std::fs::create_dir(dir).unwrap();
+        let f = dir.join("claude");
+        std::fs::copy(std::env::current_exe().unwrap(), &f).unwrap();
+        let c = std::process::Command::new(f)
+            .env(STANDS_IN, "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn();
+        Session(c.unwrap())
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 #[test]
 fn a_run_a_session_starts_keeps_an_entry_of_its_own() {
+    if std::env::var_os(STANDS_IN).is_some() {
+        // (the copy: until who started it ends)
+        let _ = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let p = |x: &str| dir.path().join(x);
     for d in ["home", "sessions", "work/.git/objects", "work/.git/refs"] {
@@ -76,11 +108,9 @@ fn a_run_a_session_starts_keeps_an_entry_of_its_own() {
     unsafe {
         for (k, _) in std::env::vars_os() {
             let k = k.to_string_lossy().into_owned();
-            if [
-                "ZELLIJ", "TMUX", "AMAIL_", "CODEX_", "CURSOR_", "CLAUDE_", "STURNUS_",
-            ]
-            .iter()
-            .any(|x| k.starts_with(x))
+            if ["ZELLIJ", "TMUX", "AMAIL_", "CODEX_", "CLAUDE_", "STURNUS_"]
+                .iter()
+                .any(|x| k.starts_with(x))
             {
                 std::env::remove_var(&k);
             }
@@ -100,8 +130,8 @@ fn a_run_a_session_starts_keeps_an_entry_of_its_own() {
         std::env::set_var("ZELLIJ_SESSION_NAME", "running");
         std::env::set_var("ZELLIJ_PANE_ID", "1");
     }
-    // (the session's own process is this test's: one that is alive, as the board's entry is asked)
-    let me = i64::from(std::process::id());
+    let session = Session::new(&p("bin"));
+    let me = i64::from(session.0.id());
     let pane = json!({"session": "running", "pane": "1"});
 
     // The session itself: its hook runs under its own process, with nothing of an agent's above that.
@@ -182,8 +212,7 @@ fn a_run_a_session_starts_keeps_an_entry_of_its_own() {
         Some(vec![(41, "sh".into()), (700, "claude".into())]),
         Some(Box::new(move |pid| {
             if pid == me {
-                // (the session's process, an agent's by its line)
-                args(&["/made-up/bin/agent", "--resume", "c-main"])
+                args(&["claude", "--resume", "c-main", "--name", "lead"])
             } else if pid == 700 {
                 args(&["claude", "--print", "and the tests"])
             } else {
@@ -220,8 +249,7 @@ fn a_run_a_session_starts_keeps_an_entry_of_its_own() {
         ]),
         Some(Box::new(move |pid| {
             if pid == me {
-                // (the session's process, an agent's by its line: who holds an entry is asked of the system)
-                args(&["/made-up/bin/agent", "--resume", "c-main"])
+                args(&["claude", "--resume", "c-main", "--name", "lead"])
             } else if pid == 750 {
                 args(&["claude"])
             } else {
@@ -289,7 +317,7 @@ fn a_run_a_session_starts_keeps_an_entry_of_its_own() {
         Some(vec![(71, "sh".into()), (800, "claude".into())]),
         Some(Box::new(move |pid| {
             if pid == me {
-                args(&["/made-up/bin/agent"])
+                args(&["claude"])
             } else if pid == 800 {
                 args(&["claude", "--resume", "c-again"])
             } else {

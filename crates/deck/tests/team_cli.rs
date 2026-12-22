@@ -101,13 +101,7 @@ fn world(tag: &str) -> W {
         // (the test's folder lies inside the program's own checkout: git looks no further up than the test's folder,
         // so that a folder of it in no repository of the test's is in none, and no command reaches the checkout)
         .set("GIT_CEILING_DIRECTORIES", d.at(""));
-    for k in [
-        "AMAIL_NAME",
-        "CODEX_THREAD_ID",
-        "CURSOR_CONVERSATION_ID",
-        "CURSOR_AGENT_CHAT_ID",
-        "STURNUS_APP",
-    ] {
+    for k in ["AMAIL_NAME", "CODEX_THREAD_ID", "STURNUS_APP"] {
         env.unset(k);
     }
     held_in(&dir);

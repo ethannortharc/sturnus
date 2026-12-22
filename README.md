@@ -1,7 +1,7 @@
 <div align="center">
   <img src="web/icon.svg" width="64" alt="">
   <h1>Sturnus</h1>
-  <p><strong>Manage Claude Code, Codex, and Cursor in one local dashboard.</strong></p>
+  <p><strong>Manage Claude Code and Codex in one local dashboard.</strong></p>
   <p>See which agents need you, trace a request to the code, and pick up a session where you left off.</p>
   <p><a href="#desk">Desk</a> · <a href="#sessions">Sessions</a> · <a href="#quick-start">Quick start</a> · <a href="docs/desk.md">Visual guide</a> · <a href="https://github.com/ethannortharc/sturnus/releases/latest">Download</a></p>
 </div>

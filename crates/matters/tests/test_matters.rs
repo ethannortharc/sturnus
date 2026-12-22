@@ -880,7 +880,7 @@ fn went_a_word_with_no_time_of_its_own_takes_that_of_the_word_before() {
     let _s = serial();
     let h = Home::two();
     let (app, now) = (h.repo("app"), now());
-    let k = h.session("a cursor session", Some(&app), 1000.0);
+    let k = h.session("a session", Some(&app), 1000.0);
     h.say(&k, "user", "with a time", json!(now - 100.0));
     h.say(&k, "user", "with none", Value::Null);
     h.say(&k, "user", "same second, first", json!(now - 50.0));

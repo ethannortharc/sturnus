@@ -1,6 +1,6 @@
-//! The agents' conversation files read: what Claude Code, Codex and Cursor write of their conversations (JSON lines;
-//! Cursor's chat: a `store.db`), as the deck reads them. A port of the transcript functions of `sturnus` (the Python,
-//! lines 251 to 1070 and 1234 to 1292), names unchanged.
+//! The agents' conversation files read: what Claude Code and Codex write of their conversations (JSON lines), as the
+//! deck reads them. A port of the transcript functions of `sturnus` (the Python, lines 251 to 1070 and 1234 to 1292),
+//! names unchanged.
 //!
 //! These read files other programs are writing at that moment, and files of any size: the Python's limits (bytes
 //! read, lines kept, longest line), its tolerance (a half-written last line, a line that is no JSON, a file that
@@ -14,7 +14,6 @@
 
 mod codex;
 mod convs;
-mod cursor;
 mod files;
 mod items;
 mod model;
@@ -29,9 +28,8 @@ pub use codex::{
 };
 pub use convs::{
     CLAUDE_OWN, TITLE_LINES, claude_convs, claude_head, claude_run, codex_convs, conv_title,
-    first_ask, stamp,
+    first_ask, stamp, unsaid,
 };
-pub use cursor::{cursor_chat, cursor_lines, cursor_message, cursor_messages};
 pub use files::{
     agent_model, began_in, codex_others_file, first_time, sub_end, subagents_of, transcript_cwd,
     transcript_of,

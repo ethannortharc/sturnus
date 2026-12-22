@@ -9,7 +9,6 @@ question (the default when TEXT
 act on now) also mid-work,
 amail wake NAME your notes
 amail ask NAME TEXT... a
-session answers at once from
 amail wait NAME [--until TEXT]
 progress (sturnus judges); returns at
 amail wait [--timeout S] wait
@@ -61,7 +60,7 @@ amail statusline [COMMAND] (run by
 Claude Code gives to nothing
 COMMAND it is a status
 amail install-git REPO / uninstall-git
-amail hook claude|codex|cursor (run by
+amail hook claude|codex (run by
 amail selftest
 Who I am: --as NAME,
 Mail lives in $AMAIL_HOME (default

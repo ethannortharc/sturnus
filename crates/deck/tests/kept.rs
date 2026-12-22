@@ -861,13 +861,117 @@ fn test_records_made_of_such_threads_are_taken_out_and_no_other() {
         ["late", "named", "open", "own", "pinned", "said"]
     );
     assert_eq!(m.rows.notes().len(), 1);
-    m.book
-        .learn(&[conv("brief", ""), conv("spawned", &spawned)], None)
-        .unwrap(); // (taken out for good: not learned from disk again)
+    m.book.learn(&[conv("spawned", &spawned)], None).unwrap(); // (taken out for good: not learned from disk again)
     assert_eq!(m.book.all().unwrap().len(), 6);
 }
 
 /// class OwnSessions
+/// A window of Claude Code's opened by hand is not in the list, nor counted in its workspace, until something is said in
+/// it: its session is in the record from the moment it starts. One that asks something, is at work, was started from the
+/// page, or was named, pinned or placed by the person is there to be seen.
+#[test]
+fn a_window_with_nothing_said_in_it_is_not_listed_until_something_is() {
+    let w = world();
+    let (d, m) = (w.folder("d"), made(&w, vec![], nothing));
+    let space = m
+        .book
+        .space_add("work", std::slice::from_ref(&d), None, "", None)
+        .unwrap();
+    let file = format!("{d}/c1.jsonl");
+    let row = |state: &str| {
+        session(
+            json!({"session": "c1", "pid": 500, "pid_at": 70, "transcript": file, "home": d, "cwd": d, "state": state}),
+        )
+    };
+    let kid = m
+        .book
+        .bind(&rows(&[row("idle")]), Some(121.0), 0.0, None)
+        .unwrap()["claude:abc"]
+        .clone();
+    // (whether it is in the list, how many its workspace is said to have, and whether its own row is still known)
+    let seen = |over: Value| {
+        let mut s = row("idle");
+        s.insert("kept".into(), kid.clone().into());
+        s.extend(obj(over));
+        let mut rows = [s];
+        let (kept, spaces) = m.keep.kept_view(&mut rows).unwrap();
+        let sp = spaces
+            .iter()
+            .find(|x| x["id"] == json!(space))
+            .unwrap()
+            .clone();
+        assert!(m.keep.kept_row(&kid).is_some(), "its page still opens");
+        assert_eq!(sp["n"], sp["live"]);
+        let listed = kept.iter().any(|k| k["id"] == json!(kid));
+        // (said on the row that runs it, too, which a phone's page lists)
+        assert_eq!(rows[0].contains_key("unsaid"), !listed);
+        assert_eq!(sp["n"], json!(u8::from(listed)));
+        listed
+    };
+    assert!(!seen(json!({})), "its file is not written yet");
+    let write = |lines: &[Value]| {
+        let all: String = lines.iter().map(|l| l.to_string() + "\n").collect();
+        std::fs::write(&file, all).unwrap();
+    };
+    let user = |text: &str| json!({"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": text}});
+    let model = [
+        user("<command-name>/model</command-name>\n<command-args></command-args>"),
+        user("<local-command-stdout>Set model to Opus</local-command-stdout>"),
+    ];
+    write(&model);
+    assert!(!seen(json!({})), "only the model was changed in it");
+    assert!(
+        seen(json!({"state": "waiting"})),
+        "it asks something: the person has to see it"
+    );
+    assert!(seen(json!({"state": "working"})), "at work");
+    assert!(seen(json!({"starting": true})), "just being opened");
+    for (set, unset) in [
+        (json!({"title": "mine"}), json!({"title": ""})),
+        (json!({"pinned": true}), json!({"pinned": false})),
+    ] {
+        m.book.set(&kid, &set).unwrap();
+        assert!(seen(json!({})), "{set}: the person's word on it");
+        m.book.set(&kid, &unset).unwrap();
+    }
+    let how = |to: &str| {
+        m.book
+            .tx(|c| {
+                Ok(
+                    c.execute("UPDATE segs SET how = ?1 WHERE kept = ?2", [to, &kid])
+                        .map(|_| ())?,
+                )
+            })
+            .unwrap();
+    };
+    how("new");
+    assert!(seen(json!({})), "started from the page");
+    how("found");
+    assert!(!seen(json!({})));
+    write(&[model[0].clone(), model[1].clone(), user("mend the lamp")]);
+    assert!(seen(json!({})), "something was said in it");
+    // (a line that cannot be read says nothing either way: it is shown; so is a file that lost what it held)
+    for held in ["{\"type\": \"user\", \"mess", ""] {
+        std::fs::write(&file, held).unwrap();
+        assert!(seen(json!({})), "{held:?}");
+    }
+    // (a second conversation, begun by /clear, with nothing in it: as the first was. That one's file gone since: it
+    // held something)
+    write(&model);
+    let next = format!("{d}/c2.jsonl");
+    std::fs::copy(&file, &next).unwrap();
+    sql(
+        &m.book,
+        &format!(
+            "INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES ('{kid}', 2, 'claude', 'c2', '{next}', 122, 'clear')"
+        ),
+    );
+    assert!(!seen(json!({})));
+    std::fs::remove_file(&file).unwrap();
+    assert!(seen(json!({})), "the first conversation's file is gone");
+    assert_eq!(m.keep.subs_out().unwrap(), 0);
+}
+
 #[test]
 fn test_records_made_of_such_runs_are_taken_out_and_no_other() {
     let w = world();
@@ -927,14 +1031,16 @@ fn test_records_made_of_such_runs_are_taken_out_and_no_other() {
         .collect();
     m.book.learn(&learned, None).unwrap();
     // (a window opened and shut with nothing said: Claude Code named its conversation's file and never wrote it. And
-    // four that look like it but are not: one a summary gave a title, one that left a line of what it said, one
-    // with words copied here, one the person started from the page: their files have gone since, or are to come)
+    // five that look like it but are not: one a summary gave a title, one that left a line of what it said, one
+    // with words copied here, one the person started from the page, one that replied: their files have gone since, or
+    // are to come)
     let silent: Vec<Value> = [
         "silent",
         "silent-titled",
         "silent-noted",
         "silent-said",
         "silent-started",
+        "silent-replied",
     ]
     .iter()
     .map(|n| {
@@ -981,6 +1087,10 @@ fn test_records_made_of_such_runs_are_taken_out_and_no_other() {
         "UPDATE segs SET how = 'new' WHERE kept = ?",
         &ids["silent-started"],
     );
+    sql(
+        "UPDATE kept SET replied = 250 WHERE id = ?",
+        &ids["silent-replied"],
+    );
     m.book
         .set(&ids["named"], &json!({"title": "the one I called so"}))
         .unwrap(); // (the person's word on it: kept)
@@ -1019,11 +1129,31 @@ fn test_records_made_of_such_runs_are_taken_out_and_no_other() {
         "INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES (?, 2, 'claude', 'c-bare2-again', '', 2, 'clear')",
         &ids["bare2"],
     );
-    assert_eq!(m.keep.subs_out().unwrap(), 5);
+    // (a window in which only the model was changed: Claude Code writes the file for that alone. And one in which
+    // something was said after it)
+    let model = [
+        json!({"type": "file-history-snapshot", "messageId": "m", "snapshot": {}}),
+        json!({"type": "user", "isMeta": true, "entrypoint": "cli", "message": {"role": "user", "content": "<local-command-caveat>Caveat: the messages below were generated by the user while running local commands.</local-command-caveat>"}}),
+        json!({"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": "<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>"}}),
+        json!({"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": "<local-command-stdout>Set model to Opus</local-command-stdout>"}}),
+    ]
+    .map(|l| l.to_string() + "\n")
+    .concat();
+    let told = json!({"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": "mend the lamp"}}).to_string() + "\n";
+    std::fs::write(format!("{d}/model-only.jsonl"), &model).unwrap();
+    std::fs::write(format!("{d}/model-said.jsonl"), model + &told).unwrap();
+    m.book
+        .learn(
+            &["model-only", "model-said"].map(|n| conv(n, &format!("{d}/{n}.jsonl"))),
+            None,
+        )
+        .unwrap();
+    assert_eq!(m.keep.subs_out().unwrap(), 6);
     assert_eq!(m.keep.subs_out().unwrap(), 0);
     assert_eq!(
         names(&m.book, "work-"),
         [
+            "model-said",
             "named",
             "open",
             "own",
@@ -1034,6 +1164,7 @@ fn test_records_made_of_such_runs_are_taken_out_and_no_other() {
             "run-taken-up",
             "said",
             "silent-noted",
+            "silent-replied",
             "silent-said",
             "silent-started",
             "silent-titled",
@@ -1041,18 +1172,9 @@ fn test_records_made_of_such_runs_are_taken_out_and_no_other() {
         ]
     );
     assert_eq!(m.rows.notes().len(), 1);
-    // (taken out for good: not learned from disk again)
-    m.book
-        .learn(
-            &[
-                conv("bare", ""),
-                conv("run", &files["run"]),
-                conv("silent", &format!("{d}/never-written-silent.jsonl")),
-            ],
-            None,
-        )
-        .unwrap();
-    assert_eq!(m.book.all().unwrap().len(), 14);
+    // (a run is taken out for good: not learned from disk again)
+    m.book.learn(&[conv("run", &files["run"])], None).unwrap();
+    assert_eq!(m.book.all().unwrap().len(), 16);
 }
 
 // ----- class Talk -----
@@ -1698,10 +1820,6 @@ fn what_a_terminal_runs_for_an_agent() {
         argv(json!({}), "codex", "t1", "n1", ""),
         ["codex", "resume", "t1"]
     );
-    assert_eq!(
-        argv(json!({}), "cursor", "u1", "", "x"),
-        ["cursor-agent", "--resume", "u1", "x"]
-    );
     // the command as set; one set to nothing is the usual one
     let set = json!({"launch": {"claude": ["claude", "--model", "opus"], "codex": []}});
     assert_eq!(
@@ -1709,6 +1827,113 @@ fn what_a_terminal_runs_for_an_agent() {
         ["claude", "--model", "opus"]
     );
     assert_eq!(argv(set.clone(), "codex", "", "", ""), ["codex"]);
+}
+
+/// A session of Cursor's that an earlier version kept: read from the record's own copy, put away and deleted as any
+/// other, handed to another agent, and not gone on with as Cursor's.
+#[test]
+fn a_session_kept_of_cursor_s_is_read_and_handed_over_and_not_gone_on_with() {
+    let w = world();
+    let (proj, m) = (w.folder("home/proj"), made(&w, vec![], tmux_opens));
+    let kid = stopped(&w, &m, &proj, "conv-1", "Fix the list", "fixer");
+    m.keep.keep_talk(Some(&kid), 8 << 20).unwrap();
+    sql(&m.book, "UPDATE kept SET kind = 'cursor'");
+    sql(&m.book, "UPDATE segs SET kind = 'cursor'");
+    // (its own file is there still, longer than when it was copied; the copy is one of the last part of it, by an
+    // older reading: both are reasons to read it again)
+    let file = w.p("home/.claude/projects/-p/conv-1.jsonl");
+    let more = said_line("user", "never copied", "2026-11-28T11:00:00.000Z");
+    let had = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, had + &more + "\n").unwrap();
+    sql(&m.book, "UPDATE reads SET clipped = 1, v = v - 1");
+    m.keep.keep_again(8 << 20).unwrap();
+    m.keep.keep_talk(None, 8 << 20).unwrap();
+    m.keep.kept_refresh().unwrap();
+
+    // listed, its page opened, what was said read and found
+    let (mut none, get) = (vec![], |m: &Made| m.keep.kept_row(&kid).unwrap());
+    let (listed, _) = m.keep.kept_view(&mut none).unwrap();
+    let row = listed.iter().find(|k| k["id"] == json!(kid)).unwrap();
+    assert_eq!(
+        (&row["kind"], &row["title"]),
+        (&json!("cursor"), &json!("Fix the list"))
+    );
+    let page = m.keep.kept_page(&kid).unwrap().unwrap();
+    assert_eq!(page["kept"]["segs"][0]["kind"], json!("cursor"));
+    let (items, left) = m.keep.kept_said(&kid, 200).unwrap();
+    assert_eq!((texts(&items), left), (vec!["hello"], false));
+    assert_eq!(items[0]["kind"], json!("cursor"));
+    let (items, ..) = m.keep.history_page(&kid, None).unwrap();
+    assert_eq!(texts(&items), ["hello"]);
+    let hits = m.keep.search("hello").unwrap();
+    assert_eq!((hits.len(), &hits[0]["kept"]), (1, &json!(kid)));
+    assert!(m.keep.search("never copied").unwrap().is_empty());
+
+    // on as Cursor's: refused, whether it is named or not, in the person's language, and no terminal opened
+    let over = "Sturnus 不再支持 Cursor；可以换 Claude Code 或 Codex 接着做";
+    let en = "Sturnus no longer supports Cursor; Claude Code or Codex can go on from here";
+    for kind in ["", "cursor"] {
+        let on = || {
+            act(
+                &m,
+                "resume",
+                json!({"id": kid, "text": "go on", "kind": kind}),
+            )
+        };
+        assert_eq!(on(), (false, over.into()), "{kind:?}");
+        let said = sturnus_base::with_lang(Some(sturnus_base::Lang::En), on);
+        assert_eq!(said, (false, en.into()), "{kind:?}");
+    }
+    assert_eq!(
+        act(&m, "new", json!({"kind": "cursor", "cwd": proj})),
+        (false, "选一个 agent，或终端".into())
+    );
+    assert_eq!(
+        act(&m, "handover", json!({"id": kid, "kind": "cursor"})),
+        (false, "选一个 agent".into())
+    );
+    let new = |x: &String| x == "new-session" || x == "new-window";
+    assert!(!m.ran.lock().unwrap().iter().any(|a| a.iter().any(new)));
+    assert!(m.rows.launched.lock().unwrap().is_empty());
+    // (nor is it offered with those a restart ended)
+    let mut ended = get(&m);
+    ended.insert(
+        "ended".into(),
+        json!({"why": "restart", "at": sturnus_base::now()}),
+    );
+    ended.insert("live".into(), Value::Null);
+    assert!(m.keep.recover_view(&[ended.clone()]).is_empty());
+    ended.insert("kind".into(), json!("codex"));
+    assert_eq!(m.keep.recover_view(&[ended]), std::slice::from_ref(&kid));
+
+    // to another agent, with what was said: from the start
+    for (kind, argv0) in [("codex", "codex"), ("claude", "claude")] {
+        let (ok, r) = answer(m.keep.act(
+            "handover",
+            &obj(json!({"id": kid, "kind": kind, "beside": true})),
+        ));
+        assert!(ok, "{r}");
+        let record = std::fs::read_to_string(r["file"].as_str().unwrap()).unwrap();
+        assert!(record.contains("hello") && !record.contains("never copied"));
+        m.rows.launched.lock().unwrap().clear();
+        let (ok, r) = answer(
+            m.keep
+                .launch(&kid, "read the handover", "tmux:work", kind, false),
+        );
+        assert!(ok, "{r}");
+        let asked = opened(&m.ran);
+        let argv = &asked[asked.iter().position(|x| x == "--").unwrap() + 1..];
+        assert_eq!(argv[0], argv0);
+        assert_eq!(argv.last().unwrap(), "read the handover");
+        assert!(!argv.iter().any(|x| x == "--resume" || x == "conv-1"));
+    }
+
+    // put away, and deleted
+    assert!(act(&m, "kept", json!({"id": kid, "do": "archive"})).0);
+    assert!(get(&m)["archived"].as_f64().is_some());
+    assert!(act(&m, "kept", json!({"id": kid, "do": "delete"})).0);
+    assert!(m.book.get(&kid).unwrap().is_none());
+    assert!(Path::new(&file).exists());
 }
 
 #[test]
@@ -4023,7 +4248,7 @@ fn the_record_s_views_and_what_is_said_and_opened_as_the_python_s_do() {
             json!({"kind": "codex", "group": " tmux:work ", "cwd": format!(" {lib} "), "name": "pike-1", "title": "  The pike   in the pond  ", "space": "<S1>"}),
         ),
         record("<K6>"),
-        new(json!({"kind": "cursor", "group": "work", "mux": "tmux", "cwd": lib})),
+        new(json!({"kind": "codex", "group": "work", "mux": "tmux", "cwd": lib})),
         json!({"do": "scope", "scope": ["proj:lib", "Lib"]}),
         new(
             json!({"kind": "claude", "group": "tmux:work", "cwd": lib, "task_title": "Weigh the trout"}),
@@ -5022,7 +5247,7 @@ fn another_agent_goes_on_beside_a_session_with_a_note_of_where_it_stands() {
     let note = note_of(json!({"id": a, "kind": "codex", "beside": true}));
     assert!(
         note.starts_with(
-            "你来接着做另一条会话在做的事。那条会话由 Claude Code 在做，它已经停了；你是在同一个目录里新开的一条会话。下面是交接说明；要细节时读完整记录："
+            "你来接着做另一条会话在做的事。那条会话由 Claude Code 在做，它已经停了；你是为接着做它新开的一条会话。下面是交接说明；要细节时读完整记录："
         ),
         "{note}"
     );
@@ -5047,8 +5272,9 @@ fn another_agent_goes_on_beside_a_session_with_a_note_of_where_it_stands() {
     );
     assert!(m.ran.lock().unwrap().is_empty());
 
-    // (started with the note: a session of its own in the other's folder and workspace, called as the other is for
-    // now, on the other's project from the start, tied to it, its first words written down as Sturnus's)
+    // (started with the note: a session of its own in the other's workspace, called as the other is for now, on the
+    // other's project from the start, tied to it, its first words written down as Sturnus's. The other was opened in
+    // the folder that holds the repositories: this one starts in the project's own)
     let (ok, r) = answer(m.keep.act(
         "new",
         &obj(json!({"kind": "codex", "after": a, "prompt": note, "group": "tmux:work"})),
@@ -5058,14 +5284,14 @@ fn another_agent_goes_on_beside_a_session_with_a_note_of_where_it_stands() {
     assert_ne!(new, a);
     let asked = opened(&m.ran);
     let at_c = asked.iter().position(|x| x == "-c").unwrap();
-    assert_eq!(asked[at_c + 1], ws);
+    assert_eq!(asked[at_c + 1], app);
     assert!(asked.contains(&format!("STURNUS_SESSION={new}")));
     assert_eq!(asked.last().unwrap(), &note);
     let k = m.book.get(&new).unwrap().unwrap();
     assert_eq!(
         (&k["folder"], &k["space"], &k["title"], &k["kind"]),
         (
-            &json!(ws),
+            &json!(app),
             &json!(space),
             &json!("Fix the list"),
             &json!("codex")
@@ -5122,6 +5348,134 @@ fn another_agent_goes_on_beside_a_session_with_a_note_of_where_it_stands() {
     let for_lib = m.keep.kept_row(r["kept"].as_str().unwrap()).unwrap();
     assert_eq!(for_lib["matter"]["id"], json!(mid(&lib)));
     assert!(!for_lib.contains_key("after"));
+
+    // (a project there is none of: said, and nothing opened)
+    let ran = m.ran.lock().unwrap().len();
+    let (ok, r) = answer(m.keep.act(
+        "new",
+        &obj(
+            json!({"kind": "claude", "cwd": ws, "matter": "m-none", "group": "tmux:work", "name": "n3"}),
+        ),
+    ));
+    assert_eq!((ok, &r), (false, &json!("没有这个项目")));
+    assert_eq!(m.ran.lock().unwrap().len(), ran);
+
+    // (what the form says it will run on is what is set for the project it is for, whatever its folder)
+    for (project, model) in [(&app, "sonnet"), (&lib, "opus")] {
+        let set = json!({"do": "set", "kind": "claude", "project": mid(project), "model": model});
+        assert!(answer(m.keep.act("agents", &obj(set))).0);
+    }
+    let model = |of: &str| m.keep.given_new("claude", &lib, of)["model"].clone();
+    assert_eq!(
+        [model(""), model(&mid(&app))],
+        [json!("opus"), json!("sonnet")]
+    );
+}
+
+/// The folder of a session that goes on from another, when none is given: that of the project the other works on by
+/// what it said last, though the list was made before that.
+#[test]
+fn one_that_goes_on_from_another_starts_where_its_work_is_now() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (ws, app, lib, _, record) = garden(&w, &m);
+    let a = stopped(&w, &m, &ws, "conv-a", "Fix the list", "fixer");
+    told(
+        &m,
+        &a,
+        100.0,
+        "fix the list",
+        &format!("Read({app}/list.py)"),
+    );
+    record.index(false, None, true, true).unwrap();
+    m.keep.kept_refresh().unwrap();
+    let of = |kid: &str| record.of_sessions().unwrap()[kid]["title"].clone();
+    assert_eq!(of(&a), json!("app"));
+    // (the note says which project it is about: the form that asks for it stands at one)
+    let about = || {
+        let ask = json!({"id": a, "kind": "codex", "beside": true, "text": ""});
+        let (ok, h) = answer(m.keep.act("handover", &obj(ask)));
+        assert!(ok, "{h}");
+        h["project"].clone()
+    };
+    let mid = |r: &str| json!(sturnus_matters::Matters::mid("repo", r));
+    assert_eq!(about(), mid(&app));
+    told(
+        &m,
+        &a,
+        200.0,
+        "now the library",
+        &format!("Edit({lib}/util.py)"),
+    );
+    let (ok, r) = answer(m.keep.act(
+        "new",
+        &obj(json!({"kind": "codex", "after": a, "group": "tmux:work", "prompt": "go on"})),
+    ));
+    assert!(ok, "{r}");
+    assert_eq!(of(r["kept"].as_str().unwrap()), json!("lib"));
+    let argv = opened(&m.ran);
+    assert_eq!(argv[argv.iter().position(|x| x == "-c").unwrap() + 1], lib);
+    assert_eq!(about(), mid(&lib));
+}
+
+/// What the ten-minute pass takes out for having nothing said in it comes back when it is found to hold words: its folder
+/// could not be read just then. One that went on after another conversation is not taken out at all, and the offer after a
+/// restart leaves such a window where it is.
+#[test]
+fn a_session_taken_out_as_empty_by_mistake_is_listed_again() {
+    let w = world();
+    let m = made(&w, vec![], nothing);
+    let d = w.folder("home/work");
+    let files = w.p("home/.claude/projects/-p");
+    let [away, two] = ["away", "two"].map(|n| stopped(&w, &m, &d, n, "", n));
+    let words = json!({"type": "user", "entrypoint": "cli", "cwd": d, "sessionId": "away", "timestamp": "2026-11-28T10:00:00.000Z", "message": {"role": "user", "content": "mend the lamp"}});
+    let file = format!("{files}/away.jsonl");
+    std::fs::write(&file, format!("{words}\n")).unwrap();
+    // (written an hour ago: one of the last ten minutes is taken to be running, and left to its window)
+    std::fs::File::options()
+        .write(true)
+        .open(&file)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+        .unwrap();
+    sql(
+        &m.book,
+        &format!(
+            "INSERT INTO segs (kept, n, kind, conv, path, began, how) VALUES ('{two}', 2, 'claude', 'two-next', '{files}/two-next.jsonl', 122, 'clear')"
+        ),
+    );
+    let there = |kid: &str| m.book.get(kid).unwrap().is_some();
+    assert_eq!(m.keep.subs_out().unwrap(), 0);
+    std::fs::rename(&files, w.p("elsewhere")).unwrap();
+    assert_eq!(m.keep.subs_out().unwrap(), 1);
+    assert_eq!((there(&away), there(&two)), (false, true));
+    std::fs::rename(w.p("elsewhere"), &files).unwrap();
+    m.keep.index_pass();
+    let convs: Vec<Value> = m
+        .book
+        .all()
+        .unwrap()
+        .iter()
+        .map(|k| k["seg"]["conv"].clone())
+        .collect();
+    assert!(convs.contains(&json!("away")), "{convs:?}");
+
+    let empty = stopped(&w, &m, &d, "empty", "", "empty");
+    std::fs::write(format!("{files}/empty.jsonl"), "{\"type\":\"mode\"}\n").unwrap();
+    for kid in [&empty, &two] {
+        open_terminal(&m.book, kid, "Terminal");
+        m.book
+            .close(kid, "restart", Some(sturnus_deck::util::boot_time() - 60.0))
+            .unwrap();
+    }
+    m.keep.kept_view(&mut []).unwrap();
+    let all: Vec<Obj> = [&empty, &two]
+        .iter()
+        .map(|k| m.keep.kept_row(k).unwrap())
+        .collect();
+    assert_eq!(all[0]["unsaid"], true);
+    assert_eq!(m.keep.recover_view(&all), [two]);
 }
 
 #[test]
@@ -5139,7 +5493,7 @@ fn the_note_for_a_session_beside_one_that_is_open_says_how_to_ask_it() {
     let (note, _file) = m.keep.handover_how(&kid, "then ship it", true).unwrap();
     assert!(
         note.starts_with(&format!(
-            "你来接着做另一条会话在做的事。那条会话由 Claude Code 在做，它还开着，在 amail 上叫 {name}，有要问它的可以发消息；你是在同一个目录里新开的一条会话。"
+            "你来接着做另一条会话在做的事。那条会话由 Claude Code 在做，它还开着，在 amail 上叫 {name}，有要问它的可以发消息；你是为接着做它新开的一条会话。"
         )),
         "{note}"
     );
@@ -5326,7 +5680,7 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
     repo(&web);
     repo(&tools);
     let mid = |r: &str| sturnus_matters::Matters::mid("repo", r);
-    let t0 = 1_700_000_000.0;
+    let t0 = sturnus_base::now() - 86_400.0; // (yesterday: at rest, and not for days)
     // (in the folder of the repositories, as the person works, or in one of them; the latest first:)
     let s1 = stopped_at(&w, &m, &app, "c-s1", t0 + 9000.0, "fix the list", ""); // app, by its folder
     let s2 = stopped_at(
@@ -5561,7 +5915,10 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
             side.contains(&format!("data-kmshut=\"{space}|{}\"", mid(&app))),
             "{side}"
         );
-        assert!(side.contains(&format!("data-kbeside=\"{d}\"")), "{side}");
+        assert!(
+            side.contains(&format!("href=\"#/new/{}\" data-kfrom=\"{d}\"", mid(&app))),
+            "{side}"
+        );
         let hover = |html: &str, id: &str| -> String {
             let i = html
                 .find(&format!("href=\"#/k/{id}\" title=\""))
@@ -5630,7 +5987,10 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
             [format!("row {d}"), format!("line {MT_TEXT} 4")],
             "{lang}"
         );
-        assert!(top.contains(&format!("data-kbeside=\"{d}\"")), "{top}");
+        assert!(
+            top.contains(&format!("href=\"#/new/{}\" data-kfrom=\"{d}\"", mid(&app))),
+            "{top}"
+        );
         assert!(
             shut.contains("<span class=\"ks-ps\"><span class=\"n hot\"")
                 && shut.contains(">1</span><span class=\"c\">5</span></span>"),
@@ -5665,6 +6025,79 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
                 "{lang} {v}"
             );
         }
+        // (sessions that did nothing for days: those of a project at work stand behind one line at its end, take no
+        // place in the list and are brought out by a click; a project of none but such is its line alone, until it
+        // is opened)
+        let days = d_("side days");
+        let (at_work, rest) = (
+            [line.clone(), format!("in {w0}"), format!("in {d}")],
+            [
+                format!("row {s2}"),
+                format!("row {s3}"),
+                format!("row {s6}"),
+                "line tools 2".to_string(),
+            ],
+        );
+        assert_eq!(
+            side_shown(&days),
+            [&at_work[..], &rest[..]].concat(),
+            "{lang}"
+        );
+        let older = |html: &str, words: &str| {
+            assert_eq!(html.matches("data-kmold=").count(), 1, "{html}");
+            assert!(html.contains(words), "{words}: {html}");
+        };
+        older(
+            &days,
+            if lang == "zh" {
+                "更早的 3 条"
+            } else {
+                "3 older"
+            },
+        );
+        assert!(!days.contains("data-kopen="), "{days}");
+        let out = d_("side days brought out");
+        let olds = [&s1, &s4, &p].map(|k| format!("in {k}"));
+        assert_eq!(
+            side_shown(&out),
+            [
+                &at_work[..],
+                &olds[..],
+                &rest[..],
+                &[format!("in {t1}"), format!("in {t2}")]
+            ]
+            .concat(),
+            "{lang}"
+        );
+        older(
+            &out,
+            if lang == "zh" {
+                "收起更早的"
+            } else {
+                "Fold the older ones"
+            },
+        );
+        // (the one in front of the person stays in sight; and an opening made while a project rested is forgotten
+        // once it is at work: its older ones are behind the line as ever)
+        let here = d_("side days at s4");
+        assert_eq!(
+            side_shown(&here),
+            [&at_work[..], &[format!("in {s4}")], &rest[..]].concat(),
+            "{lang}"
+        );
+        older(
+            &here,
+            if lang == "zh" {
+                "更早的 2 条"
+            } else {
+                "2 older"
+            },
+        );
+        assert_eq!(
+            side_shown(&d_("side days opened before")),
+            side_shown(&days)
+        );
+
         let pinned_side = side_shown(&d_("side pinned"));
         assert_eq!(
             pinned_side[..2],
@@ -5922,7 +6355,7 @@ fn the_form_says_what_a_session_begun_there_is_given() {
     };
     // (what the form says, and the words a session started from it has)
     let check = |cwd: &str, says: Value, words: &str| {
-        let said = m.keep.given_new("claude", cwd);
+        let said = m.keep.given_new("claude", cwd, "");
         let of = |k: &str| json!([said[k], said["by"][k]]);
         assert_eq!(
             json!([of("model"), of("effort"), said["project"]]),
@@ -7145,4 +7578,107 @@ fn the_page_of_the_agents_shows_what_the_deck_says() {
     }
     let r = node.wait_with_output().unwrap();
     assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+}
+
+/// The way back is there for every session with words in it: one that began with a long request, or with a question under
+/// pasted command output, is listed again as one with a short request is. And while the place Claude Code keeps its
+/// conversations in is away as a whole, none is taken out for a file that is not found.
+#[test]
+fn a_long_first_request_and_one_under_pasted_output_come_back_too() {
+    let w = world();
+    let m = made(&w, vec![], nothing);
+    let d = w.folder("home/work");
+    let files = w.folder("home/.claude/projects/-p");
+    let long = "Please go through these edits before the release. ".repeat(12);
+    let pasted =
+        "<local-command-stdout>Set model to Opus</local-command-stdout>\nWhy did this change?";
+    for (i, (id, text)) in [
+        ("short", "Go through the switch"),
+        ("long", &long),
+        ("pasted", pasted),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = format!("{files}/{id}.jsonl");
+        let live = session(
+            json!({"id": format!("claude:{id}"), "session": id, "pid": 510 + i, "pid_at": 70, "transcript": file, "home": d, "cwd": d}),
+        );
+        let kid = m.book.bind(&rows(&[live]), Some(121.0), 0.0, None).unwrap()
+            [&format!("claude:{id}")]
+            .clone();
+        m.book.close(&kid, "stopped", Some(122.0)).unwrap();
+        let row = json!({"type": "user", "entrypoint": "cli", "cwd": d, "sessionId": id, "timestamp": "2026-11-28T10:00:00.000Z", "message": {"role": "user", "content": text}});
+        std::fs::write(&file, format!("{row}\n")).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3600))
+            .unwrap();
+    }
+    let (root, away) = (w.p("home/.claude/projects"), w.p("away"));
+    // (all of it away: they stay, and are in sight)
+    std::fs::rename(&root, &away).unwrap();
+    assert_eq!(m.keep.subs_out().unwrap(), 0);
+    assert_eq!(m.keep.kept_view(&mut []).unwrap().0.len(), 3);
+    std::fs::rename(&away, &root).unwrap();
+    // (only their folder: not to be told from windows in which nothing was said. Taken out, and listed again)
+    std::fs::rename(&files, &away).unwrap();
+    assert_eq!(m.keep.subs_out().unwrap(), 3);
+    std::fs::rename(&away, &files).unwrap();
+    m.keep.index_pass();
+    let mut back: Vec<(Value, Value)> = (m.book.all().unwrap().iter())
+        .map(|k| (k["seg"]["conv"].clone(), k["title"].clone()))
+        .collect();
+    back.sort_by_key(|(c, _)| c.to_string());
+    let titles: Vec<&str> = back.iter().map(|(_, t)| t.as_str().unwrap()).collect();
+    assert_eq!(titles.len(), 3, "{back:?}");
+    assert!(
+        titles[0].starts_with("Please go through these edits"),
+        "{back:?}"
+    );
+    assert_eq!(
+        titles[1..],
+        ["Why did this change?", "Go through the switch"]
+    );
+}
+
+/// A note shown on a session's own page is for the project that session was on then: the new one opens there, though the
+/// session has gone over to another project since.
+#[test]
+fn a_note_that_was_shown_opens_the_project_it_is_about() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (ws, app, lib, _, record) = garden(&w, &m);
+    let a = stopped(&w, &m, &ws, "source", "Fix the list", "fixer");
+    told(
+        &m,
+        &a,
+        100.0,
+        "fix the list",
+        &format!("Read({app}/list.py)"),
+    );
+    record.index(false, None, true, true).unwrap();
+    let ask = json!({"id": a, "kind": "codex", "beside": true});
+    let (ok, h) = answer(m.keep.act("handover", &obj(ask)));
+    assert!(ok, "{h}");
+    told(
+        &m,
+        &a,
+        200.0,
+        "now the library",
+        &format!("Edit({lib}/util.py)"),
+    );
+    // (what the page sends: the note as shown, and the project it was said to be about)
+    let go = json!({"kind": "codex", "after": a, "prompt": h["note"], "matter": h["project"], "group": "tmux:work"});
+    let (ok, r) = answer(m.keep.act("new", &obj(go)));
+    assert!(ok, "{r}");
+    let argv = opened(&m.ran);
+    assert_eq!(argv[argv.iter().position(|x| x == "-c").unwrap() + 1], app);
+    record.index(false, None, true, true).unwrap();
+    let of = record.of_sessions().unwrap();
+    assert_eq!(of[r["kept"].as_str().unwrap()]["title"], json!("app"));
+    assert_eq!(of[&a]["title"], json!("lib"));
 }

@@ -50,7 +50,7 @@ fn what_the_python_wrote_is_written_again_in_this_program_s_way() {
         home.join(".cursor/hooks.json"),
     );
     // (as the Python's install left the three files: its hooks, the person's own beside them, their status line run
-    // through amail's)
+    // through amail's. Cursor's is one this program no longer writes)
     let group = |c: String| json!({"hooks": [{"type": "command", "command": c, "timeout": 10}]});
     let mut hooks = serde_json::Map::new();
     for ev in [
@@ -123,25 +123,17 @@ fn what_the_python_wrote_is_written_again_in_this_program_s_way() {
         (&after["model"], &after["statusLine"]["padding"]),
         (&json!("opus"), &json!(0))
     );
-    // (Codex and Cursor: theirs written again too, the events the Python had not known added in this program's way)
+    // (Codex: its hooks written again too, the events the Python had not known added in this program's way; Cursor:
+    // amail's taken out, the person's own left)
     let got = commands_of(&codex);
     assert_eq!(got.len(), 7, "{got:#?}");
     assert!(
         got.iter().all(|c| *c == format!("{me} hook codex")),
         "{got:#?}"
     );
-    let got = commands_of(&cursor);
     assert_eq!(
-        got.iter()
-            .filter(|c| **c == format!("{me} hook cursor"))
-            .count(),
-        8,
-        "{got:#?}"
-    );
-    assert_eq!(got.iter().filter(|c| *c == "python3 mine.py").count(), 1);
-    assert!(
-        !got.iter().any(|c| c.starts_with("/usr/bin/python3 ")),
-        "{got:#?}"
+        read(&cursor),
+        json!({"version": 1, "hooks": {"stop": [{"command": "python3 mine.py"}]}})
     );
 
     // (a second install changes nothing)

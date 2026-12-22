@@ -25,14 +25,13 @@ _printed = []
 
 
 def home(impl=None):
-    """A home for installing: the harness's, a stand-in for cargo besides its own, and the folders of two agents (so
-    their hooks are written; no Codex: its service is never started)."""
+    """A home for installing: the harness's, a stand-in for cargo besides its own, and Claude Code's folder (so
+    its hooks are written; no Codex: its service is never started)."""
     h = Home(impl=impl)
     with open(f'{h.dir}/bin/cargo', 'w') as f:
         f.write(f'#!/bin/sh\n# a stand-in: a contract test builds nothing\necho "cargo $*" >> "{h.dir}/asked.log"\nexit 1\n')
     os.chmod(f'{h.dir}/bin/cargo', 0o755)
-    for d in ('.claude', '.cursor'):
-        os.makedirs(f'{h.dir}/home/{d}')
+    os.makedirs(f'{h.dir}/home/.claude')
     return h
 
 
@@ -98,7 +97,7 @@ def held(h):
     cur = f'{share}/current'
     cfg = json.load(open(f'{h.dir}/conf/config.json'))
     hooks = {}
-    for f in ('.claude/settings.json', '.cursor/hooks.json', '.codex/hooks.json'):
+    for f in ('.claude/settings.json', '.codex/hooks.json'):
         p = f'{h.dir}/home/{f}'
         hooks[f] = os.path.exists(p) and 'amail' in open(p).read() and ' hook ' in open(p).read()
     return {
@@ -112,10 +111,14 @@ def held(h):
     }
 
 
+# (a line the Python says of Cursor, which the Rust supports no more after 0.54.0)
+PY_CURSOR = 'Cursor: not here\n'
+
+
 def installed_words(v):
     return (f'sturnus {v} installed (no service)\n'
             'Claude Code: ~/.claude/settings.json (no status line set, so its 5-hour and 7-day limits are not read: set statusLine, or use `amail statusline` as one)\n'
-            'Codex: not here\nCursor: ~/.cursor/hooks.json\n')
+            'Codex: not here\n' + (PY_CURSOR if IMPL == 'python' else ''))
 
 
 class InstallAsAProgram(unittest.TestCase):
@@ -144,7 +147,7 @@ class InstallAsAProgram(unittest.TestCase):
                                           '    ReadCliPipes\n    WriteToStdin\n    StartWebServer\n}\n')
         # (the settings there were the harness's: host and port kept, where it came from added)
         self.assertEqual(first['settings'], {'source': installed_from(h), 'host': '127.0.0.1', 'port': str(h.port)})
-        self.assertEqual(first['hooks'], {'.claude/settings.json': True, '.cursor/hooks.json': True, '.codex/hooks.json': False})
+        self.assertEqual(first['hooks'], {'.claude/settings.json': True, '.codex/hooks.json': False})
         # (again, over the first: the same)
         r = run(h, 'install', '--no-service')
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, installed_words(v), ''), r.stderr[-1500:])
@@ -213,7 +216,9 @@ class TheTwoPrograms(unittest.TestCase):
                 said = r.stdout.replace(v, '<v>').replace(h.dir, '<home>')
                 self.assertEqual(held(h)['settings']['source'], installed_from(h), impl)
                 got[impl] = (r.returncode, said, r.stderr, {**held(h), 'settings': {**held(h)['settings'], 'port': 'the home\'s', 'source': 'its own'}})
-            self.assertEqual(got['python'], got['rust'])
+            code, said, *rest = got['python']
+            self.assertTrue(said.endswith(PY_CURSOR), said)
+            self.assertEqual((code, said[:-len(PY_CURSOR)], *rest), got['rust'])
             # (by decision the version's folder differs: the program and amail beside it, and no script)
             share = lambda impl: f'{homes[impl].dir}/home/.local/share/sturnus/current'
             self.assertEqual(sorted(os.listdir(share('rust'))), ['LICENSE', 'README.md', 'VERSION', 'amail', 'sturnus', 'teams', 'web', 'zellij-jump.wasm'])

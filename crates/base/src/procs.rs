@@ -203,54 +203,42 @@ pub fn is_agent(pid: i64, comm: &str) -> bool {
 }
 
 /// Whether a command name and line are an agent's: Claude Code's and Codex's by their name (Codex's shared service
-/// aside), Cursor's by its line (it runs as node; the editor's worker aside).
+/// aside).
 pub fn agent_line(comm: &str, args: &[String]) -> bool {
-    ((comm == "claude" || comm == "codex") && !args.iter().any(|x| x.contains("app-server")))
-        || (!args.is_empty()
-            && (args[0].ends_with("/agent") || args[0].ends_with("cursor-agent"))
-            && !args.iter().any(|x| x == "worker"))
+    starts_things(comm) && !args.iter().any(|x| x.contains("app-server"))
 }
 
-/// Whether a command name and line are of a process whose children an agent started: an agent's (`agent_line`),
-/// and also Codex's shared service (the commands its threads run are its children) and Cursor's worker. Claude Code
-/// and Codex by their name alone: a line that cannot be read is theirs all the same.
-pub fn starter_line(comm: &str, args: &[String]) -> bool {
-    comm == "claude"
-        || comm == "codex"
-        || args
-            .first()
-            .is_some_and(|a| a.ends_with("/agent") || a.ends_with("cursor-agent"))
+/// Whether a command name is of a process whose children an agent started: an agent's (`agent_line`), and also
+/// Codex's shared service (the commands its threads run are its children). By the name alone: one whose line cannot
+/// be read is an agent's all the same.
+pub fn starts_things(comm: &str) -> bool {
+    comm == "claude" || comm == "codex"
 }
 
 /// Whether the agent whose process is PID runs under another agent: a process above it is one an agent starts
-/// things from (`starter_line`). Such a run was started by that agent (`claude -p` from a session's shell or from a
-/// command of a Codex thread, `codex exec` for a review, a script that calls one, a `cursor-agent --version`), and
-/// what its environment names it inherited from it: the mailbox name (`AMAIL_NAME`), the pane, the deck's marks
-/// (`STURNUS_NEW`, `STURNUS_SESSION`) are the starter's, never its own. (Until 0.49.0 such a run went by its
-/// starter's name and wrote into its entry on the board, and one seen as a window took the mark the deck had issued
-/// for its starter: a session at work in Claude Code was shown as stopped, then continued as a Cursor session.)
+/// things from (`starts_things`). Such a run was started by that agent (`claude -p` from a session's shell or from a
+/// command of a Codex thread, `codex exec` for a review, a script that calls one), and what its environment names it
+/// inherited from it: the mailbox name (`AMAIL_NAME`), the pane, the deck's marks (`STURNUS_NEW`, `STURNUS_SESSION`)
+/// are the starter's, never its own. (Until 0.49.0 such a run went by its starter's name and wrote into its entry on
+/// the board, and one seen as a window took the mark the deck had issued for its starter: a session at work in Claude
+/// Code was shown as stopped.)
 pub fn under_agent(pid: i64) -> bool {
-    under_in(&ancestors(Some(pid)), pid, &proc_args)
+    under_in(&ancestors(Some(pid)), pid)
 }
 
-/// `under_agent` over a chain of processes (nearest first, PID itself among them or not) and what gives a process's
-/// command line. What stands right above Claude Code or Codex under the very same command name is its own launcher
-/// and no other agent: a script called `claude` that sets things up and runs it (on Linux a script's command name is
-/// its own name), Codex's service under its keeper. An agent started from another's command has a shell between.
-pub fn under_in(
-    chain: &[(i64, String)],
-    pid: i64,
-    args: &dyn Fn(i64) -> Option<Vec<String>>,
-) -> bool {
+/// `under_agent` over a chain of processes (nearest first, PID itself among them or not). What stands right above
+/// Claude Code or Codex under the very same command name is its own launcher and no other agent: a script called
+/// `claude` that sets things up and runs it (on Linux a script's command name is its own name), Codex's service under
+/// its keeper. An agent started from another's command has a shell between.
+pub fn under_in(chain: &[(i64, String)], pid: i64) -> bool {
     let own = chain.iter().find(|(p, _)| *p == pid).map(|x| x.1.as_str());
     let mut rest = above(chain, pid);
-    if let Some(own) = own.filter(|c| matches!(*c, "claude" | "codex")) {
+    if let Some(own) = own.filter(|c| starts_things(c)) {
         while rest.first().is_some_and(|(_, c)| c == own) {
             rest = &rest[1..];
         }
     }
-    rest.iter()
-        .any(|(p, comm)| starter_line(comm, &args(*p).unwrap_or_default()))
+    rest.iter().any(|(_, comm)| starts_things(comm))
 }
 
 /// Of a chain of processes, nearest first, what is above PID (a chain that does not hold it is all above it: a
@@ -264,25 +252,12 @@ pub fn above(chain: &[(i64, String)], pid: i64) -> &[(i64, String)] {
 
 /// The agent this process runs under: the nearest ancestor of its kind (None for a kind that is not an agent's).
 pub fn agent_pid(kind: &str) -> Option<i64> {
-    let up = ancestors(None);
-    if kind == "cursor" {
-        // (its CLI runs as node, its command name "MainThread" on Linux: known by its command line)
-        let hit = up
-            .iter()
-            .find(|(pid, name)| name != "claude" && name != "codex" && is_agent(*pid, name))
-            .map(|x| x.0);
-        if hit.is_some() {
-            return hit;
-        }
+    if !starts_things(kind) {
+        return None; // (an agent's command name is its kind)
     }
-    let want: &[&str] = match kind {
-        "claude" => &["claude"],
-        "codex" => &["codex"],
-        "cursor" => &["cursor-agent", "agent", "node"],
-        _ => return None,
-    };
-    up.iter()
-        .find(|(_, name)| want.contains(&name.as_str()))
+    ancestors(None)
+        .into_iter()
+        .find(|(_, name)| name == kind)
         .map(|x| x.0)
 }
 
@@ -328,13 +303,13 @@ pub fn codex_shared() -> bool {
 /// The words on a command line that make a run one with no window of its own.
 pub fn headless_words(kind: &str) -> Option<&'static [&'static str]> {
     match kind {
-        "claude" | "cursor" => Some(&["-p", "--print"]),
+        "claude" => Some(&["-p", "--print"]),
         "codex" => Some(&["exec", "e", "review"]),
         _ => None,
     }
 }
 
-/// A run with no window of its own (claude -p, codex exec, cursor-agent -p): another session or a script started
+/// A run with no window of its own (claude -p, codex exec): another session or a script started
 /// it, and the pane in its environment is that one's.
 pub fn headless(kind: &str, pid: Option<i64>) -> bool {
     pid.filter(|&p| p != 0)
@@ -719,24 +694,13 @@ mod linux {
 mod tests {
     use super::*;
 
-    /// A process as a test says it: its number, its command name, its command line.
+    /// A process as a test says it: its number, its command name, its command line (which says what it is to who
+    /// reads the test: only the names are asked about).
     type Said<'a> = (i64, &'a str, &'a [&'a str]);
-    /// A chain of processes, nearest first, and each one's command line.
-    type Chain = (Vec<(i64, String)>, HashMap<i64, Vec<String>>);
-
-    /// A chain of processes, nearest first, each with its command line.
-    fn chain(of: &[Said]) -> Chain {
-        (
-            of.iter().map(|(p, c, _)| (*p, c.to_string())).collect(),
-            of.iter()
-                .map(|(p, _, a)| (*p, a.iter().map(|x| x.to_string()).collect()))
-                .collect(),
-        )
-    }
 
     #[test]
     fn what_an_agent_starts_is_under_it_and_what_only_launches_an_agent_is_no_other_agent() {
-        let cases: [(&str, &[Said], bool); 9] = [
+        let cases: [(&str, &[Said], bool); 8] = [
             (
                 "a run from a session's shell",
                 &[
@@ -796,15 +760,6 @@ mod tests {
                 true,
             ),
             (
-                "Cursor's CLI from a session's shell",
-                &[
-                    (9, "MainThread", &["/made-up/.local/bin/agent", "--version"]),
-                    (8, "bash", &["bash"]),
-                    (7, "claude", &["claude"]),
-                ],
-                true,
-            ),
-            (
                 "a session whose starter's line cannot be read",
                 &[
                     (9, "claude", &["claude", "-p"]),
@@ -814,9 +769,9 @@ mod tests {
                 true,
             ),
             (
-                "Cursor's CLI in a pane, under its own shell",
+                "Codex in a pane, under its own shell",
                 &[
-                    (9, "MainThread", &["/made-up/.local/bin/agent"]),
+                    (9, "codex", &["codex"]),
                     (8, "zsh", &["-zsh"]),
                     (1, "tmux", &["tmux"]),
                 ],
@@ -824,20 +779,22 @@ mod tests {
             ),
         ];
         for (what, of, under) in cases {
-            let (c, lines) = chain(of);
-            let args = |p: i64| lines.get(&p).cloned().filter(|a| !a.is_empty());
-            assert_eq!(under_in(&c, 9, &args), under, "{what}");
+            let c: Vec<(i64, String)> = of.iter().map(|(p, c, _)| (*p, c.to_string())).collect();
+            assert_eq!(under_in(&c, 9), under, "{what}");
             // (asked with a chain that begins above it, as a test's stand-in gives it: nothing of its own to skip)
             if of[1].1 != of[0].1 {
-                assert_eq!(under_in(&c[1..], 9, &args), under, "{what}, from above");
+                assert_eq!(under_in(&c[1..], 9), under, "{what}, from above");
             }
         }
         // (a window and what starts things: Codex's service is no window, and its threads' commands are its children)
         let line = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let service = line(&["codex", "app-server", "--listen", "unix://"]);
-        assert!(!agent_line("codex", &service) && starter_line("codex", &service));
-        assert!(agent_line("codex", &line(&["codex"])) && starter_line("claude", &[]));
-        assert!(!starter_line("zsh", &line(&["zsh", "-c", "claude -p x"])));
+        assert!(!agent_line("codex", &service) && starts_things("codex"));
+        assert!(agent_line("codex", &line(&["codex"])) && starts_things("claude"));
+        assert!(!starts_things("zsh") && !starts_things("cursor-agent"));
+        // (Cursor's CLI, which runs as node and was known by its line: an agent of Sturnus's no more)
+        let cursor = line(&["/made-up/.local/bin/cursor-agent"]);
+        assert!(!agent_line("MainThread", &cursor) && !agent_line("cursor-agent", &cursor));
     }
 
     #[test]

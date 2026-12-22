@@ -453,7 +453,7 @@ fn hooks_said() -> Value {
         &[&format!("<root>/{}", share("current/amail")), "install"],
         json!([[
             0,
-            "Claude Code: ~/.claude/settings.json (no status line set)\nCodex: not here\nCursor: ~/.cursor/hooks.json\n",
+            "Claude Code: ~/.claude/settings.json (no status line set)\nCodex: not here\n",
             ""
         ]]),
     )
@@ -652,7 +652,7 @@ fn uninstalls() -> Vec<Value> {
     let un = |purge: bool, ws: bool| json!({"do": "uninstall", "purge": purge, "with_service": ws});
     let amail = said(
         &[&format!("<root>/{}", share("current/amail")), "uninstall"],
-        json!([[0, "Claude Code hooks removed\nCursor hooks removed\n", ""]]),
+        json!([[0, "Claude Code hooks removed\nCodex hooks removed\n", ""]]),
     );
     let serving = said(
         &["<root>/no-such/tailscale", "serve", "status", "--json"],

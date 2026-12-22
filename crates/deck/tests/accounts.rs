@@ -725,7 +725,6 @@ fn test_what_claude_code_cost_is_added_up_by_sign_in_and_the_agents_here_are_lis
                 json!({"kind": "claude", "name": "Claude Code", "here": true, "version": "2.1.330"})
             ),
             obj(json!({"kind": "codex", "name": "Codex", "here": false, "version": ""})),
-            obj(json!({"kind": "cursor", "name": "Cursor", "here": false, "version": ""})),
             obj(json!({"kind": "pi", "name": "pi", "here": true, "version": "0.9.2"})),
         ]
     );
@@ -761,7 +760,6 @@ fn the_versions_are_asked_of_the_programs_every_half_hour_and_off_the_caller_s_t
         vec![
             json!(["claude", true, "2.1.330"]),
             json!(["codex", true, "0.169.1"]),
-            json!(["cursor", true, ""]),
             json!(["pi", true, "0.9.2"])
         ]
     );
@@ -830,7 +828,7 @@ fn the_model_a_session_runs_on_is_read_when_its_file_has_grown_and_kept_in_the_r
     assert_eq!(d.meta_of(&k2, None, at + 8.0), newer);
     // (a kind that says no model, a file not there: what was kept)
     let k3 = obj(
-        json!({"id": kid, "meta": "{\"model\": \"m\"}", "seg": {"kind": "cursor", "path": conv.to_string_lossy()}}),
+        json!({"id": kid, "meta": "{\"model\": \"m\"}", "seg": {"kind": "pi", "path": conv.to_string_lossy()}}),
     );
     assert_eq!(d.meta_of(&k3, Some(&l), at + 9.0), json!({"model": "m"}));
     let k4 = obj(
@@ -1183,7 +1181,7 @@ fn the_part_is_a_plugin_on_the_record_and_goes_with_it() {
         let fiber = root.plugin(&plugin(), Value::Null).unwrap();
         fiber.settled().await.unwrap();
         let accts = root.get::<Arc<dyn api::Accounts>>(api::ACCOUNTS).unwrap();
-        assert_eq!(accts.agents_view().len(), 4);
+        assert_eq!(accts.agents_view().len(), 3);
         accts.acct_confs_put("claude:x", "/x/conf");
         drop(accts);
         fiber.dispose().await;
@@ -1636,7 +1634,7 @@ fn plan(r: &Path, now: f64) -> Vec<Value> {
     // fixed in 0.45.1: a note that is JSON and no dict ("[1]") is passed over, where the Python raises and shows no
     // cost: not compared (a_note_of_costs_that_is_no_dict_is_passed_over_and_the_others_are_added_up)
     plan.push(json!({"do": "claude_costs", "now": now + 4000.0}));
-    // (the agents' versions, from the stand-ins)
+    // (the agents' versions, from the stand-ins; one, `cursor-agent`, that says none)
     for name in ["claude", "codex", "cursor-agent", "pi", "no-such-agent"] {
         plan.push(json!({"do": "tool_version", "name": name}));
     }
@@ -1679,7 +1677,7 @@ fn plan(r: &Path, now: f64) -> Vec<Value> {
             now + 30.0,
         ),
         (
-            row("", "cursor", json!(p("conv-c.jsonl"))),
+            row("", "pi", json!(p("conv-c.jsonl"))),
             l.clone(),
             now + 40.0,
         ),
@@ -1828,5 +1826,14 @@ fn the_same_account_files_read_by_the_python_and_by_this() {
         Arc::new(|name: &str| sturnus_base::run::which(name)),
     );
     costs_forget();
-    same(&plan, &py_side, &rust);
+    // (the Python lists Cursor among the agents, which this does no more after 0.54.0: that one row is taken out of its answer)
+    let mut py_side = py::loads(&py_side).unwrap();
+    for (step, got) in plan.iter().zip(py_side.as_array_mut().unwrap()) {
+        if step["do"] == "agents_view" {
+            got.as_array_mut()
+                .unwrap()
+                .retain(|a| a["kind"] != "cursor");
+        }
+    }
+    same(&plan, &py::dumps(&py_side, true), &rust);
 }

@@ -34,7 +34,7 @@ AMAIL = os.path.join(os.path.dirname(os.path.dirname(HERE)), 'reference', 'amail
 CLAUDE_SID = 'aaaaaaaa-1111-2222-3333-444444444444'
 CODEX_ROOT = 'aaaa1111-2222-7333-8444-555555555555'
 CODEX_CHILD = 'aaaa1111-2222-7333-8444-666666666666'
-CURSOR_CONV = 'cccccccc-0000-4000-8000-000000000000'
+CODEX_OTHER = 'aaaa1111-2222-7333-8444-777777cccccc'  # (a second session of Codex's)
 
 
 def hook(kind, event, **p):
@@ -52,7 +52,7 @@ def steps():
     claude = lambda ev, **p: hook('claude', ev, session_id=CLAUDE_SID, cwd='{REPO}', transcript_path='{TR}/claude.jsonl', **p)
     codex = lambda ev, **p: hook('codex', ev, session_id=CODEX_ROOT, transcript_path=f'{{TR}}/rollout-2026-01-01T00-00-00-{CODEX_ROOT}.jsonl', **p)
     sub = lambda ev, **p: hook('codex', ev, session_id=CODEX_ROOT, transcript_path=f'{{TR}}/rollout-2026-01-01T00-00-01-{CODEX_CHILD}.jsonl', **p)
-    cursor = lambda ev, **p: hook('cursor', ev, conversation_id=CURSOR_CONV, **p)
+    other = lambda ev, **p: hook('codex', ev, session_id=CODEX_OTHER, **p)
     return [
         # who I am, and the words of help
         # (`amail help` is an index since brief 50, which the Python has not: the Rust is asked for everything, `help all`,
@@ -91,23 +91,22 @@ def steps():
         codex('PostToolUse', tool_name='apply_patch', tool_use_id='call-3'),
         sub('SessionEnd'),
         codex('Stop', last_assistant_message='Merged abc123.'),
-        # a Cursor session's turn
-        cursor('sessionStart', workspace_roots=['{REPO2}']),
-        cmd('--as', 'lead', 'send', 'cursor-cccccc', 'hi there'),
-        cursor('beforeSubmitPrompt', prompt='go'),
-        cursor('preToolUse', tool_name='Shell', tool_input={'command': 'ls'}),
-        cursor('postToolUse', tool_name='Shell', tool_input={'command': 'ls'}),
-        cursor('afterAgentResponse', text='Listed the folder.'),
-        cursor('stop'),
-        {'argv': ['hook', 'cursor'], 'stdin': 'not json'},
+        # another Codex session's turn, in another project
+        other('SessionStart', cwd='{REPO2}'),
+        cmd('--as', 'lead', 'send', 'codex-cccccc', 'hi there'),
+        other('UserPromptSubmit', prompt='go'),
+        other('PreToolUse', tool_name='Bash', tool_input={'command': 'ls'}),
+        other('PostToolUse', tool_name='Bash', tool_input={'command': 'ls'}),
+        other('Stop', last_assistant_message='Listed the folder.'),
+        {'argv': ['hook', 'codex'], 'stdin': 'not json'},
         {'argv': ['hook', 'codex'], 'stdin': ''},
-        {**cursor('stop'), 'env': {'AMAIL_SKIP': '1'}},
+        {**other('Stop'), 'env': {'AMAIL_SKIP': '1'}},
         # mail: send, read, wake, wait, ask
         cmd('--as', 'lead', 'send', 'nobody-yet', 'hello'),
         cmd('--as', 'lead', 'send', 'codex-555555', 'a note', '--fyi'),
         cmd('--as', 'lead', 'send', 'codex-555555', 'another note'),
         cmd('--as', 'lead', 'wake', 'codex-555555'), cmd('--as', 'lead', 'wake', 'codex-555555'),
-        cmd('--as', 'lead', 'send', 'cursor-cccccc', 'stop that', '--block'),
+        cmd('--as', 'lead', 'send', 'codex-cccccc', 'stop that', '--block'),
         cmd('--as', 'lead', 'send', 'all', 'hold main'),
         cmd('--as', 'lead', 'send', 'user', 'a word for the person'),
         cmd('--as', 'codex-555555', 'inbox', '--peek'), cmd('--as', 'codex-555555', 'inbox'), cmd('--as', 'codex-555555', 'inbox'),
@@ -115,9 +114,7 @@ def steps():
         cmd('--as', 'lead', 'wait', 'codex-555555', '--until', 'it merged'), cmd('--as', 'lead', 'wait', 'ghost'),
         cmd('--as', 'lead', 'wait', '--timeout', '0'),
         cmd('--as', 'lead', 'ask', 'claude-main', 'what is left?'),
-        cmd('--as', 'lead', 'ask', 'cursor-cccccc', 'status?'),
-        {'chat': True},
-        cmd('--as', 'lead', 'ask', 'cursor-cccccc', 'what did you list?'),
+        cmd('--as', 'lead', 'ask', 'codex-cccccc', 'what did you list?'),
         cmd('--as', 'lead', 'ask', 'codex-555555', 'can you rebase?', env={'STANDIN_FAIL': '1'}),
         cmd('--as', 'lead', 'send', 'codex-555555', 'one for the queue'),
         cmd('--as', 'lead', 'ask', 'codex-555555', 'and now?'),
@@ -126,13 +123,13 @@ def steps():
         # channels: a project's room, a discussion, calls
         cmd('--as', 'lead', 'post', 'heads up @codex-555555, @ghost and @dataclass: main moves', cwd='{REPO}'),
         codex('UserPromptSubmit', cwd='{REPO}'),
-        cmd('--as', 'lead', 'topic', 'Tabs or spaces', '--invite', 'codex-555555,cursor-cccccc', '--max', '3', 'Argue', 'it.', cwd='{REPO}',
+        cmd('--as', 'lead', 'topic', 'Tabs or spaces', '--invite', 'codex-555555,codex-cccccc', '--max', '3', 'Argue', 'it.', cwd='{REPO}',
             catch=('TOPIC', r'discussion ([0-9a-f]{6})')),
         cmd('--as', 'lead', 'topics'), cmd('--as', 'codex-555555', 'topics', '--all'),
-        cursor('stop'),
-        cmd('--as', 'codex-555555', 'post', '--topic', '{TOPIC}', 'tabs, @cursor-cccccc'),
+        other('Stop'),
+        cmd('--as', 'codex-555555', 'post', '--topic', '{TOPIC}', 'tabs, @codex-cccccc'),
         codex('Stop'),
-        cmd('--as', 'cursor-cccccc', 'post', '--topic', '{TOPIC}', 'spaces'),
+        cmd('--as', 'codex-cccccc', 'post', '--topic', '{TOPIC}', 'spaces'),
         cmd('--as', 'lead', 'post', '--topic', '{TOPIC}', 'too late'),
         cmd('--as', 'lead', 'read', '--topic', '{TOPIC}'),
         cmd('--as', 'lead', 'topics', '--all'),
@@ -145,7 +142,7 @@ def steps():
         cmd('--as', 'newbie', 'read', cwd='{REPO2}'),
         cmd('--as', 'lead', 'post', '--to', 'repo2', 'in the other one'),
         cmd('--as', 'lead', 'post'),
-        cursor('postToolUse', tool_name='Shell'),
+        other('PostToolUse', tool_name='Bash'),
         claude('UserPromptSubmit', prompt='next'),
         # tasks
         cmd('--as', 'lead', 'task', 'add', 'Ship', 'the', 'release', '--now', 'building', '--next', 'tag it', cwd='{REPO}',
@@ -186,9 +183,9 @@ def steps():
             'old': {'name': 'old', 'state': 'quiet'}},
             'reports': {'codex-555555': {'at': 'NOW', 'goal': 'ship', 'done': ['built'], 'decisions': [{'by': 'user', 'what': 'sqlite'}],
                                          'now': 'tagging', 'next': ['push'], 'refs': ['PR 7']}}}},
-        cmd('status'), cmd('status', 'codex-555555'), cmd('status', 'cursor-cccccc'),
+        cmd('status'), cmd('status', 'codex-555555'), cmd('status', 'codex-cccccc'),
         cmd('--as', 'lead', 'send', 'all', 'routed by sturnus'),
-        cmd('--as', 'lead', 'send', 'cursor-cccccc', 'wake up?'),
+        cmd('--as', 'lead', 'send', 'codex-cccccc', 'wake up?'),
         cmd('--as', 'lead', 'wait', 'kid'),
         cmd('--as', 'lead', 'ask', 'claude-main', 'are you there?'),
         cmd('--as', 'lead', 'show', 'http://127.0.0.1:3000/', cwd='{REPO}'),
@@ -210,10 +207,10 @@ def steps():
         cmd('--as', 'codex-555555', 'topics', '--all'),
         {'deck': None},
         # a session renamed, and its end
-        cmd('--as', 'cursor-cccccc', 'rename', 'cursor-renamed'), cmd('--as', 'cursor-renamed', 'rename', 'codex-555555'),
-        cmd('--as', 'cursor-renamed', 'rename', 'bad name'), cmd('--as', 'nobody', 'rename', 'somebody'),
-        cmd('--as', 'cursor-renamed', 'inbox'),
-        cursor('sessionEnd'), codex('SessionEnd'), claude('SessionEnd', reason='exit'),
+        cmd('--as', 'codex-cccccc', 'rename', 'codex-renamed'), cmd('--as', 'codex-renamed', 'rename', 'codex-555555'),
+        cmd('--as', 'codex-renamed', 'rename', 'bad name'), cmd('--as', 'nobody', 'rename', 'somebody'),
+        cmd('--as', 'codex-renamed', 'inbox'),
+        other('SessionEnd'), codex('SessionEnd'), claude('SessionEnd', reason='exit'),
         cmd('status'),
         # installing: the hooks in (twice: once), the person's status line run through amail's, all of it out again
         cmd('install'), cmd('install'), cmd('uninstall'), cmd('uninstall'), cmd('install'),
@@ -272,7 +269,6 @@ def make_root(root):
         git('init', '-q', cwd=os.path.join(root, r))
     # (the person's own settings: a status line and a hook of their own, which installing leaves as they are)
     os.makedirs(os.path.join(root, 'home', '.claude'))
-    os.makedirs(os.path.join(root, 'home', '.cursor'))
     os.makedirs(os.path.join(root, 'home', '.codex'))
     with open(os.path.join(root, 'home', '.codex', 'config.toml'), 'w') as f:
         f.write('model = "made-up"\n\n[hooks.state."other:1"]\ntrusted_hash = "h-other"\n')
@@ -324,17 +320,6 @@ def run(impls, root, standin):
     """Run every step, each by the implementation its turn names (IMPLS: a list of commands, used in turn)."""
     caught, out = {}, []
     for i, st in enumerate(steps()):
-        if 'chat' in st:
-            # (a Cursor chat as Cursor keeps it: a store whose meta key '0' holds the agent's id, as hex JSON)
-            d = os.path.join(root, 'home', '.cursor', 'chats', 'ws-1', CURSOR_CONV)
-            os.makedirs(d)
-            with sqlite3.connect(os.path.join(d, 'store.db')) as c:
-                c.execute('CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)')
-                c.execute("INSERT INTO meta VALUES ('0', ?)", (json.dumps({'agentId': CURSOR_CONV, 'name': 'listing'}).encode().hex(),))
-            with open(os.path.join(d, 'notes.txt'), 'w') as f:
-                f.write('kept as it is\n')
-            out.append(None)
-            continue
         if 'deck' in st:
             f = os.path.join(root, 'mail', 'deck.json')
             if st['deck'] is None:
@@ -363,6 +348,8 @@ def run(impls, root, standin):
             m = re.search(st['catch'][1], stdout)
             if m:
                 caught[st['catch'][0]] = m.group(1)
+        if len(prog) > 1:
+            stdout = without_cursor(stdout)
         out.append({'argv': argv, 'code': r.returncode, 'stdout': stdout, 'stderr': stderr})
     return out
 
@@ -559,6 +546,26 @@ ADDED_KNOW_INTRO = re.compile(r' What earlier sessions did, decided and learned 
                               r'note for the next session\.(?: This project has [0-9a-z ]+: amail find --here\.)?', re.S)
 
 
+# Cursor is no agent of the Rust's any more (after 0.54.0): the Python's `amail` still names it in its help and in what
+# an install says (no home here has a ~/.cursor, so it is that one line). These words are taken out of the Python's
+# answers, and of nothing the Rust says; crates/mail/tests/cursor_gone.rs holds what the Rust still does about Cursor.
+PY_CURSOR = (
+    ('for the Claude Code, Codex and Cursor sessions on this machine.', 'for the Claude Code and Codex sessions on this machine.'),
+    ('. An idle Cursor\n' + ' ' * 30 + 'session answers at once from a copy of its chat (its own chat is not touched)', ''),
+    ('Claude Code, Codex and Cursor; Claude Code\'s status line', 'Claude Code and Codex; Claude Code\'s status line'),
+    ('  amail hook claude|codex|cursor   (run by', '  amail hook claude|codex     (run by'),
+    ("own name, codex-..., cursor-...).", "own name, codex-...)."),
+    ("writable from Codex's and Cursor's sandboxes).", "writable from Codex's sandbox)."),
+    ('Cursor: not here\n', ''),
+)
+
+
+def without_cursor(text):
+    for a, b in PY_CURSOR:
+        text = text.replace(a, b)
+    return text
+
+
 def without_added(text):
     """The help without the entries of commands the Python does not have; what a hook prints with the start's
     paragraph put in the same words and without the sentences the Python does not say."""
@@ -640,8 +647,6 @@ def main():
     for n in ('claude', 'codex', 'pi', 'cursor-agent', 'zellij', 'tmux'):
         with open(os.path.join(standin, n), 'w') as f:
             f.write('#!/bin/sh\n')
-            if n == 'cursor-agent':  # (a copy of a chat asked: it says what it was asked, where, and how)
-                f.write('echo "a stand-in cursor-agent, in $(pwd), AMAIL_SKIP=$AMAIL_SKIP, asked: $*"; exit 0\n')
             if n == 'codex':  # (a thread queued into: it says so, unless told to fail; its app-server: a made-up one)
                 f.write('[ "$1" = queue ] && [ -z "$STANDIN_FAIL" ] && { echo "queued"; exit 0; }\n')
                 f.write(f'[ "$1" = app-server ] && exec /usr/bin/python3 -I {os.path.join(standin, "app_server.py")}\n')

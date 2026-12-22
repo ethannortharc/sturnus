@@ -118,3 +118,52 @@ fn a_long_message_is_read_to_its_end() {
     // the person's words as the record keeps them, and as what Sturnus sends is written down by
     assert_eq!(kept_words(&format!("  {ask}\n")), ask);
 }
+
+/// A conversation's first request names it, however long it is: the Python looked for it within 400 characters, found
+/// none in a longer one, and the conversation was not listed. Put right after 0.54.0.
+#[test]
+fn the_first_request_is_found_however_long_it_is() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("c.jsonl");
+    let path = f.to_str().unwrap();
+    for (n, end) in [(10, ""), (500, ""), (5000, " and then stop")] {
+        let ask = "word ".repeat(n) + end;
+        let row = json!({"type": "user", "message": {"role": "user", "content": ask}});
+        fs::write(&f, lines(&[row])).unwrap();
+        let want: String = ask.trim().chars().take(60).collect();
+        assert_eq!(first_ask(path), want, "{n} words");
+    }
+}
+
+/// Claude Code writes what a command answered in a line of its own. Where words follow it in the same message the
+/// person pasted it: the message is theirs, all of it, and is called after their words.
+#[test]
+fn words_under_pasted_command_output_are_the_persons() {
+    let out = "<local-command-stdout>Set model to Opus</local-command-stdout>";
+    let err = "<local-command-stderr>no such folder</local-command-stderr>";
+    let tmp = tempfile::tempdir().unwrap();
+    let f = tmp.path().join("c.jsonl");
+    let path = f.to_str().unwrap();
+    let read = |text: &str| {
+        let row = json!({"type": "user", "message": {"role": "user", "content": text}});
+        fs::write(&f, lines(&[row])).unwrap();
+        (words(&transcript_items(path, 120)), first_ask(path))
+    };
+    for pasted in [
+        format!("{out}\nWhy did it change?"),
+        format!("{out}\n{err}\n\nWhy did it change?"),
+    ] {
+        assert_eq!(
+            read(&pasted),
+            (vec![said("user", &pasted)], "Why did it change?".to_owned())
+        );
+    }
+    // (its own: the output alone, both kinds of it, or with another of its marks after it)
+    for own in [
+        out.to_owned(),
+        format!("{out}\n{err}\n"),
+        format!("{out}\n<system-reminder>be brief</system-reminder>"),
+    ] {
+        assert_eq!(read(&own), (vec![], String::new()), "{own}");
+    }
+}

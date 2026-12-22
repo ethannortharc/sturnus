@@ -12,7 +12,7 @@ const store = {
   get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : JSON.parse(v) } catch { return d } },
   set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} },
 };
-const FULL = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+const FULL = { claude: 'Claude Code', codex: 'Codex' };  // (a session of another agent, Cursor's that an earlier version kept, goes by its kind's word and a plain mark)
 let S = null, loaded = null, lastOk = 0, firstTalk = true, route = { name: 'home' };
 let railTab = store.get('deck.rail', 'talk'), sessTab = 'overview';
 const seenTalk = new Set(), openMsgs = new Set();
@@ -160,7 +160,6 @@ const I = {
 const MARK = {  // (each agent's mark, drawn here: evocative of each, not the makers' artwork)
   claude: '<path d="M17 8.1a6.5 6.5 0 1 0 0 7.8" stroke-width="2.7"/>',
   codex: '<path d="m6.5 8 4 4-4 4M12.5 16.5h5" stroke-width="2.2"/>',
-  cursor: '<path d="M12 4.5 18.5 8.25v7.5L12 19.5l-6.5-3.75v-7.5zM5.5 8.25 12 12l6.5-3.75M12 12v7.5" stroke-width="1.7"/>',
   shell: '<rect x="3.5" y="5" width="17" height="14" rx="2.5" stroke-width="1.8"/><path d="m7.5 10 2.5 2-2.5 2M12.5 15h4" stroke-width="1.8"/>',
   user: '<circle cx="12" cy="9" r="3.5" stroke-width="2"/><path d="M5.5 19c1.2-3.3 3.6-5 6.5-5s5.3 1.7 6.5 5" stroke-width="2"/>',
 };
@@ -208,6 +207,7 @@ const projOf = k => (S.projects || {})[k] || null;
 const wsOf = k => (S.workspaces || []).find(w => w.key === k) || null;
 const boardOf = k => (S.boards || {})[k] || null;
 const live = s => !s.stale && !['gone', 'ended'].includes(s.state);
+const told = s => live(s) && !s.unsaid;  // (not a window in which nothing was said: no list or count has it)
 
 // ---------- language: the menus and navigation in Chinese or English (the Chinese is the key) ----------
 const EN = { "插件": "Add-ons", "程序和插件": "Program & plugins", "任务": "Tasks", "任务：每个项目在推进的事": "Tasks: what each project is working through", "每个项目在推进的事": "What each project is working through", "总览": "Overview", "总览：所有工作区": "Overview: all workspaces", "讨论：所有讨论区": "Channels: all of them", "消息：会话之间的信": "Messages: mail between sessions", "报告：每个会话的简报": "Reports: a brief per session", "排队：等会话空了再发": "Queue: sent once a session is free", "所有工作区（还有 {n} 个安静的）": "All workspaces ({n} more, quiet)", "所有工作区": "All workspaces", "不在工作区里的会话": "Sessions in no workspace", "不在工作区里": "In no workspace", "（再点一下：收起或展开旁边那栏）": " (click again: fold or unfold the column)", "目录不在任何工作区里的会话": "sessions whose folder is in no workspace", "仪表盘": "Dashboard", "项目": "Projects", "工作项": "Work items", "讨论区": "Channel", "终端": "Terminal", "讨论": "Channels", "每个工作区、每个项目一个讨论区": "one per workspace and per project", "{name} 工作区": "{name} workspace", "消息": "Messages", "会话之间的信，和写给你的": "mail between sessions, and to you", "会话之间": "Between sessions", "与你有关": "To and from you", "报告": "Reports", "每个会话的简报": "a brief per session", "排队": "Queue", "等会话空了再发的事": "things to send once a session is free", "可以发了": "Ready to send", "排着": "Waiting", "已发出": "Sent", "不用发了": "Dropped", "{n} 个 · 有会话的在前": "{n} · busy ones first", "筛选工作区": "Filter workspaces", "有会话": "With sessions", "安静": "Quiet", "{n} 个会话": "{n} sessions", "没有这个名字的工作区": "No workspace by that name", "{a} 个工作区 · {b} 个会话": "{a} workspaces · {b} sessions", "等你": "Needs you", "工作中": "Working", "空闲": "Idle", "空闲 · 后台在跑": "Idle · running in the background", "卡住": "Blocked", "待验收": "To review", "已离开": "Gone", "已结束": "Ended", "一天以上没动静 {n} 个": "{n} quiet for a day", "现在没有会话": "No sessions now", "工作区顶层": "workspace top", "概览": "Overview", "对话": "Conversation", "在终端里打开": "Open in terminal", "进入": "Enter", "让连着这个组的终端切到它": "Switch the attached terminal to it", "会话": "Sessions", "{n} 条新": "{n} new", "在这里新建会话": "New session here", "收起旁边那栏（⌘B）": "Fold the column (⌘B)", "展开旁边那栏（⌘B）": "Unfold the column (⌘B)", "设置": "Settings", "助手与模型": "Assistant & models", "语音输入": "Voice input", "显示": "Display", "访问": "Access", "关于": "About", "这台机器上的显示偏好。": "Display preferences on this machine.", "主题": "Theme", "跟随系统，或固定浅色、深色。": "Follow the system, or always light or dark.", "跟随系统": "System", "浅色": "Light", "深色": "Dark", "工作区图标": "Workspace marks", "最左边那条栏里工作区的颜色。": "The color of workspaces on the rail.", "石墨": "Graphite", "暗彩": "Muted colors", "石墨加色条": "Graphite with a stripe", "页面配色": "Page colors", "外框和中间页面的颜色，浅色、深色主题都适用。": "The colors of the frame and of the page inside it, in light and dark.", "暖灰": "Warm grey", "冷灰": "Cool grey", "深色外框": "Dark frame", "窗格标题": "Pane titles", "用「状态 · 会话名 · 在做的事」做每个 agent 窗格的标题，在 Zellij 或 tmux 里一眼认出是哪个（tmux 要开 pane-border-status 才看得到）。": "Title each agent pane \"state · name · what it does\", to tell them apart in Zellij or tmux (tmux shows them with pane-border-status).", "语言": "Language", "菜单和导航用的语言；页面内容暂时还是中文。": "The language of menus and navigation; page content is in Chinese for now.", "agent 的工作语言": "Agents’ working language", "总结、简报、助手的回答、帮你起草的话用哪种语言写。已经写好的，等它们下次更新时换过来。": "The language summaries, reports, the assistant’s answers and drafts are written in. Ones already written change at their next update.", "搜索工作区、项目、会话": "Search…", "新建会话": "New session", "新建会话（N）": "New session (N)", "实时": "Live", "连接中断，重试中": "Disconnected, retrying", "与本机 sturnus 服务的连接": "Connection to Sturnus on this machine", "主题：跟随系统": "Theme: system", "主题：浅色": "Theme: light", "主题：深色": "Theme: dark", "助手：问各个会话的事（⌘/Ctrl+J）": "Assistant: ask about the sessions (⌘/Ctrl+J)", "工作区、项目、会话的名字，任务，目录……": "Names of workspaces, projects, sessions; tasks; folders…", "选择": "select", "打开": "open", "进终端": "terminal", "关闭": "close", "没有匹配的工作区、项目或会话": "No matching workspace, project or session", "工作区 · {p}": "Workspace · {p}", "项目 · {w}": "Project · {w}", "总结模型出错，去设置里看看": "The summary model failed: see Settings", "总结：{m}": "Summaries: {m}", " · 正在更新": " · updating", "刷新于 {t}": "Refreshed {t}", "刚刚": "just now", "{t}前": "{t} ago", "{n} 分钟": "{n} min", "{n} 小时": "{n} h", "{n} 天": "{n} d", "工作区与全局入口": "Workspaces and global places", "Sturnus 总览": "Sturnus overview", "搜索会话": "Search" };
@@ -463,7 +463,7 @@ Object.assign(EN, {
 "叫：": "Call:",
 "发起": "Started",
 "题目，比如：辩论——留言板要不要按话题分": "Topic, for example: debate — should the channel be split by topic",
-"请谁来（Claude、Codex、Cursor 都可以，不在这个项目上的也行）": "Who to invite (Claude, Codex or Cursor; ones not on this project are fine)",
+"请谁来（Claude、Codex 都可以，不在这个项目上的也行）": "Who to invite (Claude or Codex; ones not on this project are fine)",
 "现在没有在跑的会话": "No running sessions now",
 "开场：要讨论什么、各自的角色（比如谁是正方、谁是反方）、要得出什么": "Opening: what to discuss, each one’s role (for example who argues for, who against), what to conclude",
 "最多": "At most",
@@ -514,7 +514,6 @@ Object.assign(EN, {
 "开什么": "What to start",
 "对话与长任务": "Chat and long tasks",
 "终端里的编码": "Coding in the terminal",
-"编辑器风格的 agent": "Editor-style agent",
 "组里的一个 shell": "A shell in the group",
 "有终端连着": "terminal attached",
 "后台": "background",
@@ -552,7 +551,7 @@ Object.assign(EN, {
 "给每个会话起任务名、写进展、判断要不要你处理、记下决定（用小而快的模型就好）": "Names each session’s task, writes its progress, judges whether it needs you, notes decisions (a small, fast model is enough)",
 "最近一次总结出错：{m}": "The last summary failed: {m}",
 "页面用的语言。": "The language of the page.",
-"这台机器上所有 Claude Code、Codex、Cursor 会话的入口和状态。": "The way in to every Claude Code, Codex and Cursor session on this machine, and how each stands.",
+"这台机器上所有 Claude Code、Codex 会话的入口和状态。": "The way in to every Claude Code and Codex session on this machine, and how each stands.",
 "版本": "Version",
 "地址": "Address",
 "运行自": "Running since",
@@ -859,7 +858,7 @@ function renderPhoneHome() {
         return `<a class="ph-ws" href="${w ? `#/w/${encodeURIComponent(k)}` : '#/workspaces'}"><span class="wsdot" style="--t:${w ? wsColor(w) : '#888'}">${esc((w ? w.name : '·').slice(0, 1).toUpperCase())}</span>${esc(w ? w.name : t('不在工作区里'))}</a>${ss.map(s => { const [st, label] = standing(s);
           return `<a class="ph-row" href="#/s/${encodeURIComponent(s.id)}"><i class="dot ${st}"></i><span class="ph-t"><b>${esc(titleOf(s))}</b><span class="${st}">${esc(s.name)} · ${label}</span></span>${I.chev}</a>`; }).join('')}`; }).join('')}</div>` : `<div class="calm">${t('现在没有会话在工作。')}</div>`}`;
   });
-  const idle = roots(S.sessions).filter(s => live(s) && standing(s)[0] === 'idle').sort((a, b) => (b.at || 0) - (a.at || 0));
+  const idle = roots(S.sessions).filter(s => told(s) && standing(s)[0] === 'idle').sort((a, b) => (b.at || 0) - (a.at || 0));
   const open = (S.tasks || []).filter(x => taskOpen(x)).length, ws = S.workspaces || [], idleOpen = quietOpen.has('ph-idle');
   draw('phmore', [idle.map(s => [s.id, s.title, s.at && Math.floor(s.at / 60), stopLine(s)]), open, ws.length, idleOpen, LANG], () => {
     $('#phMore').innerHTML = `<div class="ph-list">
@@ -884,7 +883,7 @@ function renderPhoneSession() {
   draw('phhead', [s.id, st, label, s.title, s.summary, sessTab, s.workspace, s.project, LANG, stopLine(s)], () => {
     $('#phHead').innerHTML = `<div class="ph-hrow"><a class="ph-back" href="${w ? `#/w/${encodeURIComponent(w.key)}` : '#/'}">${I.back}${esc(w ? w.name : t('总览'))}</a><span class="sp"></span>
         <button class="ph-more" type="button" data-phmore aria-label="${t('更多')}"><svg viewBox="0 0 20 20"><circle cx="4.5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15.5" cy="10" r="1.6"/></svg></button></div>
-      <div class="ph-id ${k}">${mark(k, st, 'lg')}<div class="ph-t"><h1>${esc(titleOf(s))}</h1><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''} · <b class="${st}">${label}</b></span>${stopLine(s) ? `<span class="stop-line">${esc(stopLine(s))}</span>` : ''}</div></div>
+      <div class="ph-id ${k}">${mark(s.kind, st, 'lg')}<div class="ph-t"><h1>${esc(titleOf(s))}</h1><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''} · <b class="${st}">${label}</b></span>${stopLine(s) ? `<span class="stop-line">${esc(stopLine(s))}</span>` : ''}</div></div>
       <nav class="ph-tabs">${[['overview', '概要'], ['chat', '对话'], ['report', '报告'], ['term', '终端']].map(([x, l]) => `<button data-tab-go="${x}" class="${sessTab === x ? 'on' : ''}">${t(l)}</button>`).join('')}</nav>`;
   });
   const full = sessTab === 'term' && phoneFull === s.id;
@@ -1232,7 +1231,7 @@ function dragSide(e) {
 }
 function drawRail() {
   const sp = space(), ws = S.workspaces || [], on = railWs(), rest = ws.length - on.length;
-  const loose = roots(S.sessions).filter(s => !s.workspace && live(s)).length;
+  const loose = roots(S.sessions).filter(s => !s.workspace && told(s)).length;
   const need = S.sessions.filter(attention).length + (S.inbox || []).length + (S.lock_issues || []).length;
   const boards = Object.values(S.boards || {}), bNew = boards.reduce((n, b) => n + (b.unread || 0), 0), bCalls = boards.reduce((n, b) => n + (b.calls || 0), 0);
   const today = (S.talk || []).filter(m => isToday(m.at)).length, q = S.queue || [], qReady = q.filter(i => i.status === 'ready').length;
@@ -1262,7 +1261,7 @@ function drawSide() {
     Object.values(S.projects || {}).map(p => [p.key, p.facts && p.facts.at]), (S.workspaces || []).map(w => w.groups), route.name === 'tasks' && (S.tasks || []).map(x => [x.scope, x.shown])], () => {
     const head = (x, sub, extra = '') => `<div class="sp-head"><b>${t(x)}</b>${sub ? `<span>${t(sub)}</span>` : ''}${extra}</div>`;
     const item = (href, on, icon, label, n, hot) => `<a class="nav-item${on ? ' on' : ''}" href="${href}">${icon}${t(label)}${n ? `<span class="n${hot ? ' hot' : ''}">${big(n)}</span>` : ''}</a>`;
-    const row = (s, pre) => { const [st, label] = standing(s), p = projOf(s.project); return `<div class="side-s${cur && cur.id === s.id ? ' on' : ''}${s.stale ? ' quiet' : ''}" data-go="${esc(s.id)}" title="${esc(s.name)} · ${tt('双击进终端', 'double-click: terminal')}">${webOk(s) ? `<button class="side-term" data-go="${esc(s.id)}" data-tab="term" title="${tt('进它的终端（T）', 'Its terminal (T)')}">${I.term}</button>` : ''}${mark(FULL[s.kind] ? s.kind : 'codex', st, 'sm')}<b>${esc(titleOf(s))}</b><span><em class="${st}">${label}</em> · ${pre ? esc(pre) + ' · ' : ''}${p ? esc(p.name) + (s.branch && s.work !== p.path ? ' · ' + esc(s.branch) : '') : s.workspace ? t('工作区顶层') : esc(s.name)}</span></div>`; };
+    const row = (s, pre) => { const [st, label] = standing(s), p = projOf(s.project); return `<div class="side-s${cur && cur.id === s.id ? ' on' : ''}${s.stale ? ' quiet' : ''}" data-go="${esc(s.id)}" title="${esc(s.name)} · ${tt('双击进终端', 'double-click: terminal')}">${webOk(s) ? `<button class="side-term" data-go="${esc(s.id)}" data-tab="term" title="${tt('进它的终端（T）', 'Its terminal (T)')}">${I.term}</button>` : ''}${mark(s.kind, st, 'sm')}<b>${esc(titleOf(s))}</b><span><em class="${st}">${label}</em> · ${pre ? esc(pre) + ' · ' : ''}${p ? esc(p.name) + (s.branch && s.work !== p.path ? ' · ' + esc(s.branch) : '') : s.workspace ? t('工作区顶层') : esc(s.name)}</span></div>`; };
     const subLines = s => {  // (a session's own sub-agents under its row: running ones, the finished folded)
       const subs = s.subs || [], on = subs.filter(a => a.state !== 'done'), done = subs.filter(a => a.state === 'done'), k = 'subs:' + s.id, open = quietOpen.has(k);
       if (!subs.length) return '';
@@ -1401,7 +1400,7 @@ function drawTodoProjects(keys) {
 
 // ---------- all workspaces ----------
 function wsCard(w) {
-  const mine = roots(S.sessions).filter(s => s.workspace === w.key && live(s)), c = k => mine.filter(s => standing(s)[0] === k).length + (k === 'working' ? mine.filter(s => standing(s)[0] === 'asking').length : 0), need = wsNeed(w), b = boardOf(w.key);
+  const mine = roots(S.sessions).filter(s => s.workspace === w.key && told(s)), c = k => mine.filter(s => standing(s)[0] === k).length + (k === 'working' ? mine.filter(s => standing(s)[0] === 'asking').length : 0), need = wsNeed(w), b = boardOf(w.key);
   const works = workRows(w).length;
   return `<a class="ws-card${w.live ? '' : ' quiet'}" href="#/w/${encodeURIComponent(w.key)}"><div class="top"><span class="wsdot lg" style="--t:${wsColor(w)}">${esc(w.name.slice(0, 1).toUpperCase())}</span><div><b>${esc(w.name)}</b><span class="path">${esc(home(w.path))}</span></div>${need ? `<span class="n hot">${need}</span>` : ''}</div>
     <div class="stats">${w.live ? [['waiting', '等你', c('waiting') + c('asking') + c('blocked') + c('review')], ['working', '工作中', c('working')], ['idle', '空闲', c('idle')]].filter(x => x[2]).map(([k, l, v]) => `<span class="chip"><span class="dot ${k}"></span><b>${v}</b>${t(l)}</span>`).join('') : `<span class="chip">${w.at ? t('{t}前动过', { t: ago(w.at) }) : t('安静')}</span>`}
@@ -1410,8 +1409,8 @@ function wsCard(w) {
 function renderHome() {
   drawAttn('');
   drawTodoProjects((S.workspaces || []).flatMap(w => w.projects.filter(k => S.sessions.some(s => s.project === k))));
-  const ws = S.workspaces || [], loose = roots(S.sessions).filter(s => !s.workspace && live(s));
-  draw('wscards', [ws.map(w => [w.key, w.live, w.at, w.projects.length, wsNeed(w)]), S.sessions.map(s => [s.id, s.state, s.status, s.workspace]), Object.values(S.boards || {}).map(b => [b.key, b.unread]), tick()], () => {
+  const ws = S.workspaces || [], loose = roots(S.sessions).filter(s => !s.workspace && told(s));
+  draw('wscards', [ws.map(w => [w.key, w.live, w.at, w.projects.length, wsNeed(w)]), S.sessions.map(s => [s.id, s.state, s.status, s.workspace, s.unsaid]), Object.values(S.boards || {}).map(b => [b.key, b.unread]), tick()], () => {
     const on = ws.filter(w => w.live || wsNeed(w)), quiet = ws.length - on.length;
     $('#wsSub').textContent = t('{a} 个 · {b} 个有会话在动', { a: ws.length, b: on.length }) + (quiet ? t('，{n} 个安静', { n: quiet }) : '');
     $('#wsCards').innerHTML = `<div class="ws-grid">${on.map(wsCard).join('')}${quiet ? `<a class="ws-card more" href="#/workspaces"><b>${t('还有 {n} 个安静的工作区', { n: quiet })}</b><span>${t('在「所有工作区」里')}</span></a>` : ''}</div>`;
@@ -1456,7 +1455,7 @@ function worksTable(rows) {
   }).join('')}</tbody></table></div>`;
 }
 function projGrid(keys) {
-  return `<div class="pgrid">${keys.map(k => { const p = projOf(k), f = p.facts || {}, n = roots(S.sessions).filter(s => s.project === k && live(s)).length, b = boardOf(k);
+  return `<div class="pgrid">${keys.map(k => { const p = projOf(k), f = p.facts || {}, n = roots(S.sessions).filter(s => s.project === k && told(s)).length, b = boardOf(k);
     return `<a class="pcard${n ? '' : ' quiet'}" href="#/p/${encodeURIComponent(k)}"><b>${esc(p.name)}</b><span>${n ? `<em>● ${t('{n} 个会话', { n })}</em> · ` : ''}${p.git ? esc(f.tag || f.main || '') : t('文件夹')}${p.at ? ` · ${t('{t}前', { t: ago(p.at) })}` : ''}</span>${b && b.unread ? `<i class="bdot" title="${t('讨论区有新消息')}"></i>` : ''}</a>`; }).join('')}</div>`;
 }
 function wsFeed(w) {
@@ -1489,7 +1488,7 @@ function dgRow(r) {
     <div class="t"><div class="top"><b>${esc(r.thing)}</b>${ps.length ? `<span class="where">${esc(ps.join(' · '))}${brs.length ? ` · ${I.branch}${esc(brs.join(', '))}` : ''}</span>` : ''}<time${busy ? ' class="on"' : ''}>${busy ? t('进行中') : agoT(r.at)}</time></div>
       ${r.now ? `<p>${esc(r.now)}</p>` : ''}
       <div class="who">${r.ss.map(s => { const [st, label] = standing(s);
-        return `<span class="dg-s" data-go="${esc(s.id)}" title="${esc(titleOf(s) + (s.summary ? ' — ' + s.summary : ''))}">${mark(FULL[s.kind] ? s.kind : 'codex', st, 'xs')}<b>${esc(s.name)}</b><em class="${st}">${label}${['working', 'asking'].includes(st) ? '' : ' · ' + agoT(s.at)}</em>${webOk(s) ? `<button data-go="${esc(s.id)}" data-tab="term" title="${t('进入它的终端')}">${I.term}</button>` : ''}</span>`; }).join('')}</div></div></div>`;
+        return `<span class="dg-s" data-go="${esc(s.id)}" title="${esc(titleOf(s) + (s.summary ? ' — ' + s.summary : ''))}">${mark(s.kind, st, 'xs')}<b>${esc(s.name)}</b><em class="${st}">${label}${['working', 'asking'].includes(st) ? '' : ' · ' + agoT(s.at)}</em>${webOk(s) ? `<button data-go="${esc(s.id)}" data-tab="term" title="${t('进入它的终端')}">${I.term}</button>` : ''}</span>`; }).join('')}</div></div></div>`;
 }
 function drawDigest(w) {
   if (!document.hidden) draw('dgwant', [w.key, Math.floor(Date.now() / 60000)], () => fetch('/api/digest?ws=' + encodeURIComponent(w.key), { cache: 'no-store' }).catch(() => {}));  // (kept up to date while it is in view)
@@ -1513,7 +1512,7 @@ function renderWs() {
   }
   const w = wsOf(key);
   if (!w) { draw('wshead', ['none', key], () => { $('#wsHead').innerHTML = `<div class="t"><h2>${t('没有这个工作区')}</h2></div>`; $('#wsBody').innerHTML = `<a class="btn" href="#/">${I.back}${t('回到总览')}</a>`; }); return; }
-  const mine = roots(S.sessions).filter(s => s.workspace === w.key), on = mine.filter(live), c = k => on.filter(s => standing(s)[0] === k).length + (k === 'working' ? on.filter(s => standing(s)[0] === 'asking').length : 0), b = boardOf(w.key);
+  const mine = roots(S.sessions).filter(s => s.workspace === w.key && !s.unsaid), on = mine.filter(live), c = k => on.filter(s => standing(s)[0] === k).length + (k === 'working' ? on.filter(s => standing(s)[0] === 'asking').length : 0), b = boardOf(w.key);
   $('#crumbs').innerHTML = `${I.chev}<a href="#/w/${encodeURIComponent(w.key)}">${esc(w.name)}</a>${I.chev}<b>${t(route.tab === 'projects' ? '项目' : route.tab === 'works' ? '工作项' : '仪表盘')}</b>`;
   draw('wshead', [w.key, w.name, w.path, w.projects.length, c('working'), c('waiting') + c('asking') + c('blocked'), c('review'), c('idle'), b && b.unread], () => {
     $('#wsHead').innerHTML = `<span class="wsdot xl" style="--t:${wsColor(w)}">${esc(w.name.slice(0, 1).toUpperCase())}</span><div class="t"><h2>${esc(w.name)}<em>${t('{name} 工作区', { name: '' }).trim()}</em></h2>
@@ -1572,7 +1571,7 @@ async function todoAsk() {
   const to = j.to && S.sessions.find(x => x.id === j.to.id);
   $('#tRec').innerHTML = `<div class="rec"><h4>${t('助手的建议')}</h4>
     ${to ? `<div class="rec-opt"><div><b>${t('交给「{n}」', { n: esc(j.to.title || j.to.name) })}</b><span>${esc(j.to.name)} · ${esc(standing(to)[1])}</span><p>${esc(j.why)}</p></div><button class="btn" data-trec="queue" title="${t('排队：等它空了，助手再看一遍还要不要做')}">${t('排队')}</button><button class="btn primary" data-trec="say">${sayHow(to) === 'queue' ? t('它这一轮做完就发') : t('发给它')}</button></div>` : ''}
-    ${j.new ? `<div class="rec-opt"><div><b>${t('新开一个 {k} 会话', { k: FULL[j.new.kind] })}</b><span>${esc(home(j.new.cwd))}${j.new.group ? ' · ' + esc(groupName(j.new.group)) : ''}${j.new.name ? ' · ' + esc(j.new.name) : ''}</span><p>${esc(j.new.why)}</p></div><button class="btn${to ? '' : ' primary'}" data-trec="new">${t('新开并交给它')}</button></div>` : ''}
+    ${j.new ? `<div class="rec-opt"><div><b>${t('新开一个 {k} 会话', { k: esc(FULL[j.new.kind] || j.new.kind) })}</b><span>${esc(home(j.new.cwd))}${j.new.group ? ' · ' + esc(groupName(j.new.group)) : ''}${j.new.name ? ' · ' + esc(j.new.name) : ''}</span><p>${esc(j.new.why)}</p></div><button class="btn${to ? '' : ' primary'}" data-trec="new">${t('新开并交给它')}</button></div>` : ''}
     ${!to && !j.new ? `<p class="hint">${esc(j.why || t('没找到合适的会话'))}</p>` : ''}</div>`;
 }
 const todoTask = (s, text, on) => { const scope = s && (s.project || s.workspace); if (scope) api('task', { do: 'add', scope, title: text, ...(on ? { sid: s.id } : {}) }).then(load).catch(() => {}); };  // (what the person hands out stays on the list)
@@ -1606,7 +1605,7 @@ function kidRows(s, all) {
 }
 function srow(s) {  // (a session in one line: where there are too many for cards)
   const [st, label] = standing(s), p = projOf(s.project);
-  return `<div class="srow" data-go="${esc(s.id)}">${mark(FULL[s.kind] ? s.kind : 'codex', st, 'xs')}<b>${esc(titleOf(s))}</b><em class="${st}">${label}</em><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''}</span><p>${stopLine(s) ? esc(stopLine(s)) + ' · ' : ''}${esc(s.summary || '')}</p></div>`;
+  return `<div class="srow" data-go="${esc(s.id)}">${mark(s.kind, st, 'xs')}<b>${esc(titleOf(s))}</b><em class="${st}">${label}</em><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''}</span><p>${stopLine(s) ? esc(stopLine(s)) + ' · ' : ''}${esc(s.summary || '')}</p></div>`;
 }
 function card(s) {
   const [st, label] = standing(s), a = attention(s);
@@ -1616,7 +1615,7 @@ function card(s) {
   const desc = s.summary || s.said || '';
   const br = s.branch && s.work && (projOf(s.project) || {}).path !== s.work;  // (its own worktree's branch, in place of the decision count)
   return `<article class="card ${k} ${st}" data-go="${esc(s.id)}" data-name="${esc(s.name)}">
-    <div class="mk-col">${mark(k, st)}</div>
+    <div class="mk-col">${mark(s.kind, st)}</div>
     <div class="ttl"><b>${esc(titleOf(s))}</b></div>
     <div class="desc${desc ? '' : ' none'}">${esc(desc || (s.silent ? silentText(s) : s.unknown ? t('这个窗口开得比 amail 早，它下次干活就能认出来') : t('还没有总结')))}</div>
     ${stopLine(s) && live(s) ? `<div class="stop-line">${esc(stopLine(s))}</div>` : ''}
@@ -1666,7 +1665,7 @@ function repCard(s, rep, lean) {
   const busy = (S.reporting || []).includes(s.id);
   const list = (h, xs) => xs && xs.length ? `<h5>${t(h)}</h5><ul>${xs.map(x => `<li>${mdInline(x)}</li>`).join('')}</ul>` : '';
   return `<article class="rep">
-    <header>${mark(k, st, 'sm')}<div class="h"><b data-go="${esc(s.id)}" data-tab="report">${esc(titleOf(s))}</b><span>${esc(s.name)}${rep && rep.at ? ` · ${t('{t}前更新', { t: ago(rep.at) })}` : ''}</span></div>
+    <header>${mark(s.kind, st, 'sm')}<div class="h"><b data-go="${esc(s.id)}" data-tab="report">${esc(titleOf(s))}</b><span>${esc(s.name)}${rep && rep.at ? ` · ${t('{t}前更新', { t: ago(rep.at) })}` : ''}</span></div>
       <button class="btn" data-report="${esc(s.id)}" ${busy ? 'disabled' : ''}>${busy ? t('正在写…') : r ? t('更新') : t('写报告')}</button></header>
     ${r ? `${r.goal ? `<p class="goal">${mdInline(r.goal)}</p>` : ''}
       ${list('做成了', r.done)}
@@ -1898,7 +1897,7 @@ function renderSession() {
       + (p && s.work && s.work !== p.path && s.branch ? `${I.chev}<span>${I.branch}${esc(s.branch)}</span>` : '') + `${I.chev}<b>${esc(titleOf(s))}</b>`; }
   draw('hero', [s.id, s.name, st, s.title, s.summary, s.loc, s.cwd, s.project, s.branch, sessTab, tick(), stopLine(s)], () => {
     $('#hero').innerHTML = `<div class="s-hero ${k}">
-      <div class="row">${mark(k, st, 'lg')}<div style="min-width:0"><h1>${esc(titleOf(s))}</h1>
+      <div class="row">${mark(s.kind, st, 'lg')}<div style="min-width:0"><h1>${esc(titleOf(s))}</h1>
         <div class="sub"><span class="nm">${esc(s.name)}</span>${projOf(s.project) ? `<a class="pj-link" href="#/p/${encodeURIComponent(s.project)}">${I.folder}${esc(projOf(s.project).name)}${s.branch && s.work !== projOf(s.project).path ? ` / ${esc(s.branch)}` : ''}</a>` : ''}${parentOf(s) ? `<span>${t('由 {n} 启动', { n: `<a data-go="${esc(parentOf(s).id)}">${esc(parentOf(s).name)}</a>` })}</span>` : s.origin && !s.loc ? `<span>${esc(originT(s.origin))}</span>` : ''}<span>${FULL[s.kind] || esc(s.kind)}</span><span>${label} · ${ago(s.since)}</span>${stopLine(s) ? `<span class="stop-line">${esc(stopLine(s))}</span>` : ''}${s.loc ? `<span>${esc(groupName(s.loc.session))} › ${t('窗格 {n}', { n: esc(s.loc.pane) })}</span>` : ''}<span title="${esc(s.cwd || '')}">${esc(home(s.cwd))}</span></div></div>
       </div>
       <nav class="tabs">${[['overview', '概览'], ['report', '报告'], ['chat', '对话'], ['term', '终端'], ['msgs', '消息']].map(([x, l]) => `<button data-tab-go="${x}" class="${sessTab === x ? 'on' : ''}">${t(l)}</button>`).join('')}
@@ -2182,7 +2181,7 @@ function drawTopicForm() {
   const cands = S.sessions.filter(x => live(x) && !x.unknown).sort((a, c) => (c.project === key) - (a.project === key) || ORDER(a) - ORDER(c));
   el.innerHTML = `<div class="b-form"><h4>${t('发起讨论')}</h4>
     <input class="field" id="tfTitle" placeholder="${t('题目，比如：辩论——留言板要不要按话题分')}">
-    <div class="b-sub">${t('请谁来（Claude、Codex、Cursor 都可以，不在这个项目上的也行）')}</div>
+    <div class="b-sub">${t('请谁来（Claude、Codex 都可以，不在这个项目上的也行）')}</div>
     <div class="b-pick">${cands.map(x => `<label class="pk"><input type="checkbox" value="${esc(x.name)}">${mark(x.kind, standing(x)[0], 'xs')}<b>${esc(x.name)}</b><span>${esc(titleOf(x))}${x.project && x.project !== key ? ' · ' + esc((projOf(x.project) || {}).name || '') : ''}</span></label>`).join('') || `<span class="hint">${t('现在没有在跑的会话')}</span>`}</div>
     <textarea class="area" id="tfText" rows="3" placeholder="${t('开场：要讨论什么、各自的角色（比如谁是正方、谁是反方）、要得出什么')}"></textarea>
     <div class="row"><span class="hint">${t('最多')}</span><input class="field num" id="tfMax" type="number" min="2" max="200" value="24"><span class="hint">${t('条后自动结束 · 请来的会话马上会被叫来')}</span><span class="sp"></span><button type="button" class="btn" data-bform>${t('取消')}</button><button type="button" class="btn primary" data-tfgo>${t('发起')}</button></div></div>`;
@@ -2379,7 +2378,7 @@ async function recommend() {
   REC = { ...j, text };
   $('#qRec').innerHTML = `<div class="rec"><h4>${t('助手的建议')}</h4>
     ${j.to ? `<div class="rec-opt"><div><b>${t('交给「{n}」', { n: esc(j.to.title || j.to.name) })}</b><span>${esc(j.to.name)} · ${esc(groupName(j.to.group || '~none'))}</span><p>${esc(j.why)}</p></div><button class="btn primary" data-rec="to">${t('交给它')}</button></div>` : ''}
-    ${j.new ? `<div class="rec-opt"><div><b>${t('新开一个 {k} 会话', { k: FULL[j.new.kind] })}</b><span>${esc(groupName(j.new.group))} · ${esc(home(j.new.cwd))}${j.new.name ? ' · ' + esc(j.new.name) : ''}</span><p>${esc(j.new.why)}</p></div><button class="btn${j.to ? '' : ' primary'}" data-rec="new">${t('新建并交给它')}</button></div>` : ''}
+    ${j.new ? `<div class="rec-opt"><div><b>${t('新开一个 {k} 会话', { k: esc(FULL[j.new.kind] || j.new.kind) })}</b><span>${esc(groupName(j.new.group))} · ${esc(home(j.new.cwd))}${j.new.name ? ' · ' + esc(j.new.name) : ''}</span><p>${esc(j.new.why)}</p></div><button class="btn${j.to ? '' : ' primary'}" data-rec="new">${t('新建并交给它')}</button></div>` : ''}
     ${!j.to && !j.new ? `<p class="hint">${esc(j.why || t('没找到合适的会话'))}</p>` : ''}</div>`;
 }
 async function takeRec(which) {
@@ -2461,13 +2460,14 @@ function closeOverlays() { for (const id of ['#palette', '#settings', '#newSess'
 
 // ---------- new session ----------
 let NS = null;
+const NS_KINDS = ['claude', 'codex', 'shell'], nsKind = k => (NS_KINDS.includes(k) ? k : 'claude');  // (the one last used may be one there is no more)
 function openNew(group, opts = {}) {
   closeOverlays();
   const groups = Object.keys(S.groups || {});
   const withClient = groups.filter(g => S.groups[g].clients.length);
   let g = group || store.get('deck.newGroup', '');
   if (!groups.includes(g)) g = withClient[0] || groups[0] || '+';
-  NS = { kind: store.get('deck.newKind', 'claude'), group: g, newGroup: '', mux: store.get('deck.newMux', 'zellij'), cwd: opts.cwd || store.get('deck.newCwd', '~/projects'), name: '', prompt: opts.prompt || '', task: opts.task || null, jump: store.get('deck.newJump', true) };
+  NS = { kind: nsKind(store.get('deck.newKind', 'claude')), group: g, newGroup: '', mux: store.get('deck.newMux', 'zellij'), cwd: opts.cwd || store.get('deck.newCwd', '~/projects'), name: '', prompt: opts.prompt || '', task: opts.task || null, jump: store.get('deck.newJump', true) };
   $('#newSess').hidden = false;
   drawNew();
   setTimeout(() => $('#nsCwd') && $('#nsCwd').focus(), 60);
@@ -2483,8 +2483,8 @@ function drawNew() {
   const groups = Object.keys(S.groups || {}), isNew = NS.group === '+';
   const muxes = S.muxes || ['zellij'];
   $('#newBody').innerHTML = `<h3>${t('新建会话')}</h3><p class="lead">${t('在一个组（Zellij 或 tmux 会话）里开一个新标签页或窗口，把 agent 跑起来。之后在这里和在终端里都能管理它。')}</p>
-    <div class="f-row"><label>${t('开什么')}</label><div class="choice">${['claude', 'codex', 'cursor', 'shell'].map(k => `
-      <button type="button" class="${NS.kind === k ? 'on' : ''}" data-kind="${k}">${mark(k, '', 'sm')}<div><b>${k === 'shell' ? t('终端') : FULL[k]}</b><span>${t({ claude: '对话与长任务', codex: '终端里的编码', cursor: '编辑器风格的 agent', shell: '组里的一个 shell' }[k])}</span></div></button>`).join('')}</div></div>
+    <div class="f-row"><label>${t('开什么')}</label><div class="choice">${NS_KINDS.map(k => `
+      <button type="button" class="${NS.kind === k ? 'on' : ''}" data-kind="${k}">${mark(k, '', 'sm')}<div><b>${k === 'shell' ? t('终端') : FULL[k]}</b><span>${t({ claude: '对话与长任务', codex: '终端里的编码', shell: '组里的一个 shell' }[k])}</span></div></button>`).join('')}</div></div>
     <div class="f-row top"><label>${t('组')}</label><div class="choice groups">${groups.map(n => `
       <button type="button" class="${NS.group === n ? 'on' : ''}" data-group="${esc(n)}"><b>${esc(groupName(n))}${muxTag(n)}</b><span>${t('{n} 个会话', { n: S.groups[n].agents })} · ${S.groups[n].clients.length ? t('有终端连着') : t('后台')}</span></button>`).join('')}
       <button type="button" class="newg ${isNew ? 'on' : ''}" data-group="+"><b>+ ${t('新组')}</b><span>${t('新建一个 {m} 会话', { m: muxes.length > 1 ? t('Zellij 或 tmux') : muxes[0] === 'tmux' ? 'tmux' : 'Zellij' })}</span></button></div></div>
@@ -2639,7 +2639,7 @@ function drawSettings() {
     voice: voicePane(),
     addons: addonsPane(),
     access: `<h3>${t('访问')}</h3><div id="accessBody"></div>`,
-    about: `<h3>Sturnus</h3><p class="lead">${t('这台机器上所有 Claude Code、Codex、Cursor 会话的入口和状态。')}</p>
+    about: `<h3>Sturnus</h3><p class="lead">${t('这台机器上所有 Claude Code、Codex 会话的入口和状态。')}</p>
       <dl class="kv"><dt>${t('版本')}</dt><dd>${esc(S.version)}</dd><dt>${t('地址')}</dt><dd>http://${esc(a.listen || '')}</dd><dt>${t('运行自')}</dt><dd>${a.started ? new Date(a.started * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'zh-CN') : ''}</dd>
         <dt>${t('程序')}</dt><dd>${esc(home(a.app))}</dd><dt>${t('源码')}</dt><dd>${esc(home(a.source || ''))}</dd><dt>${t('设置')}</dt><dd>${esc(home(a.config))}</dd></dl>
       <h4 style="margin-top:20px">${t('命令行')}</h4><div class="code">sturnus status | upgrade | uninstall [--purge]

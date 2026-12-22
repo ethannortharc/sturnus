@@ -44,14 +44,14 @@ const real = [
   line(app, 'const t = '), line(app, 'const big = '), line(app, 'const SIDE_RANK = '), line(app, 'const chev = '),
   line(app, 'const taskOpen = '), block(app, 'function sayBeside('),
   // (kept.js: what the person's choices are kept in, and the list, a session's head, foot and side, a workspace's page)
-  stmt(kept, 'const KV = '), line(kept, 'KV.shut = '), line(kept, 'KV.mshut = '), line(kept, 'const KNEED = '),
+  stmt(kept, 'const KV = '), line(kept, 'KV.shut = '), line(kept, 'KV.mshut = '), line(kept, 'KV.mopen = '), line(kept, 'KV.mold = '), line(kept, 'const KNEED = '),
   line(kept, 'const KGROUP = '), line(kept, 'const KSORT = '), line(kept, 'KV.sort = '), line(kept, 'KV.arr = '),
   line(kept, 'Object.assign(KV, { sent:'), stmt(kept, 'const KI = {'), line(kept, 'KV.pages = '), block(kept, 'function kPage('),
   line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '),
-  line(kept, 'const kStand = '), line(kept, 'const kHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '),
+  line(kept, 'const kStand = '), line(kept, 'const kLone = '), line(kept, 'const kHref = '), line(kept, 'const kNewHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '),
   block(kept, 'function kLined('), block(kept, 'function kTogether('), block(kept, 'function kProjects('), block(kept, 'function kUndo('),
-  block(kept, 'async function kPlace('), line(kept, 'const kRank = '), line(kept, 'const kOrder = '), line(kept, 'const kAt = '),
-  stmt(kept, 'const kSorter = '), line(kept, 'const kInside = '), line(kept, 'const kScopes = '), line(kept, 'const kDo = '),
+  block(kept, 'async function kPlace('), line(kept, 'const kAt = '), line(kept, 'const KQUIET = '), line(kept, 'const kBand = '), line(kept, 'const kHeld = '), line(kept, 'const kOrder = '),
+  stmt(kept, 'const kSorter = '), line(kept, 'const kOld = '), line(kept, 'const kMShut = '), line(kept, 'const kTucked = '), line(kept, 'const kNewest = '), line(kept, 'const kInside = '), line(kept, 'const kScopes = '), line(kept, 'const kDo = '),
   line(kept, 'const kStopLine = '), block(kept, 'function kRow('), block(kept, 'function kGroup('), line(kept, 'const kGoHref = '),
   block(kept, 'function kGoWays('), line(kept, 'const kGoSay = '), line(kept, 'const kGoHtml = '), block(kept, 'function kParts('),
   line(kept, 'const kAbbr = '), line(kept, 'const kSideList = '), block(kept, 'function kSideHold('), block(kept, 'function kSidePut('),
@@ -133,6 +133,14 @@ __done = (async () => {
     // (grouped another way, or as one list: by matter nowhere)
     for (const v of ['state', 'kind', 'day', 'flat']) { KV.view = v; KV.open.add('~st:stopped'); side('view ' + v); }
     KV.view = 'space'; KV.open.clear();
+    // (most of the project's sessions, and all of another's, did nothing for nine days: behind a line, and folded)
+    const days = [ids.s1, ids.s4, ids.p, ids.t1, ids.t2];
+    const old = () => { onto(W.first); S.kept = S.kept.map(k => (days.includes(k.id) ? { ...k, at: k.at - 9 * 86400 } : k)); };
+    old(); side('days');
+    KV.mold.add(W.space + '|' + mids.app); KV.mopen.add(W.space + '|' + mids.tools); side('days brought out');
+    KV.mold.clear(); route = { name: 'session', kept: ids.s4, tab: 'chat' }; KV.mopen.clear(); side('days at s4');
+    route = { name: 'home' }; KV.mopen.add(W.space + '|' + mids.app); side('days opened before');
+    KV.mopen.clear();
     onto(W.pinned);
     KV.open.add(W.space); side('pinned'); KV.open.clear();
     onto(W.first);

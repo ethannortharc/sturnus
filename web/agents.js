@@ -10,7 +10,7 @@
 'use strict';
 
 const AG = { j: null, at: 0, busy: false, gen: 0, given: null, scope: '', words: null, target: {}, pick: new Map(), rest: false, more: false, want: {}, saving: Promise.resolve() };
-const AGK = ['claude', 'codex', 'cursor'];
+const AGK = ['claude', 'codex'];
 const AG_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const agE = encodeURIComponent;
 const agHref = id => `#/agents${id ? '/' + agE(id) : ''}`;
@@ -18,16 +18,21 @@ const agHref = id => `#/agents${id ? '/' + agE(id) : ''}`;
 // ---------- reading ----------
 // (an answer asked for before the person changed something says what was: it is not shown, and the page asks again)
 async function agAsk(force) {
-  if (AG.busy || (!force && (document.hidden || Date.now() - AG.at < 8000))) return;
-  AG.busy = true;
-  const gen = AG.gen;
+  if (AG.busy) return AG.run;  // (one under way: its end is waited for)
+  if (!force && (document.hidden || Date.now() - AG.at < 8000)) return;
+  let done;
+  AG.run = new Promise(r => { done = r; });
+  AG.busy = AG.bad = true;  // (bad: the last asking brought no answer)
+  const gen = AG.gen, stop = new AbortController(), late = setTimeout(() => stop.abort(), 20000);
   try {
-    const r = await fetch('/api/agents', { cache: 'no-store', headers: { 'X-Lang': LANG } });
+    const r = await fetch('/api/agents', { cache: 'no-store', headers: { 'X-Lang': LANG }, signal: stop.signal });
     if (r.status === 401) location.reload();
     const j = r.ok ? await r.json() : null;
-    if (j && j.ok && gen === AG.gen) AG.j = j;
+    if (j && j.ok && gen === AG.gen) { AG.j = j; AG.bad = false; }
   } catch {}
+  clearTimeout(late);
   AG.busy = false; AG.at = gen === AG.gen ? Date.now() : 0;
+  done();
   if (S) render();
 }
 async function agDo(what, body) {
@@ -122,7 +127,7 @@ function agSelects(kind, p, names, attr) {
   const models = agModels(kind), m = agModels(kind).find(x => x.id === (p.model || names.of)), eff = (m && m.efforts && m.efforts.length ? m.efforts : AG_EFFORTS).map(x => [x, x]);
   const model = models.length ? `<select class="ag-sel" ${attr}="${kind}:model" aria-label="${esc(FULL[kind] + ' · ' + tt('模型', 'model'))}">${agModelOpts(kind, p.model || '', names.model)}</select>`
     : `<input class="field ag-sel" ${attr}="${kind}:model" value="${esc(p.model || '')}" maxlength="80" spellcheck="false" autocomplete="off" placeholder="${esc(names.model)}" aria-label="${esc(FULL[kind] + ' · ' + tt('模型', 'model'))}">`;
-  return model + (kind === 'cursor' ? `<span class="ag-none">${tt('没有单独的强度', 'no effort of its own')}</span>` : `<select class="ag-sel eff" ${attr}="${kind}:effort" aria-label="${esc(FULL[kind] + ' · ' + tt('思考强度', 'effort'))}">${agOpts(eff, p.effort || '', names.effort)}</select>`);
+  return `${model}<select class="ag-sel eff" ${attr}="${kind}:effort" aria-label="${esc(FULL[kind] + ' · ' + tt('思考强度', 'effort'))}">${agOpts(eff, p.effort || '', names.effort)}</select>`;
 }
 
 // ---------- the agents' programs: their version, and an update from here ----------
@@ -239,7 +244,7 @@ function kModelMenu(k, s, md) {
   return `<div class="ks-menu kmodel-menu" role="menu" aria-label="${tt('模型、思考强度、速度', 'Model, effort, speed')}">
     ${list.length ? `<div class="ks-mh">${tt('模型', 'Model')}</div>${main.map(m => { const up = m.alias && fam === m.id ? agNewer(md.model) : null; return opt('model', m.id, up && !m.now_name ? `${m.name} ${up.join('.')}` : agName(k.kind, m.id), m.alias ? fam === m.id && !up : md.model === m.id); }).join('')}
       ${rest.length ? `<details class="kmodel-old"><summary>${tt('别的版本', 'Other versions')}</summary>${rest.map(m => opt('model', m.id, m.name, md.model === m.id)).join('')}</details>` : ''}` : ''}
-    ${k.kind === 'cursor' ? '' : `<div class="ks-mh">${tt('思考强度', 'Effort')}</div><div class="kmodel-row">${eff.map(v => opt('effort', v, v, md.effort === v)).join('')}</div>`}
+    <div class="ks-mh">${tt('思考强度', 'Effort')}</div><div class="kmodel-row">${eff.map(v => opt('effort', v, v, md.effort === v)).join('')}</div>
     ${k.kind === 'claude' ? `<div class="ks-mh">${tt('速度', 'Speed')}</div>${opt('fast', 'off', tt('标准', 'Standard'), !fast, typed)}${opt('fast', 'on', tt('快速（不在订阅额度里，按用量另外计费）', 'Fast (outside the plan: billed from usage credits)'), fast, typed)}` : ''}
     <p class="kmodel-note">${esc(say)}</p><a class="ks-mlink" href="${agHref()}">${tt('一次换多条，或改新会话的默认', 'Change several, or what new sessions use')}</a></div>`;
 }
@@ -256,23 +261,23 @@ const agTyped = (k, s) => !!s && !s.starting && k.kind === 'claude' && !((AG.j |
 // ---------- the form for a new session ----------
 // (what this one is given: what is set for its project, else everywhere, said in the first choice; another picked here
 // is for this one session)
-function agNewHtml(kind, cwd) {
+function agNewHtml(kind, cwd, matter = '') {
   agAsk();
   if (!AG.j || !AGK.includes(kind)) return '';
-  const g = agGiven(kind, String(cwd || '')), by = (g || {}).by || {}, use = KN.use && KN.use.kind === kind ? KN.use : {};
+  const g = agGiven(kind, String(cwd || ''), matter), by = (g || {}).by || {}, use = KN.use && KN.use.kind === kind ? KN.use : {};
   const first = x => { const v = (g || {})[x] || '', n = x === 'model' && v ? agFull(kind, v) : v;
     return !g ? tt('默认', 'Default') : { set: tt(`按你设的：${n}`, `As you set it: ${n}`), launch: tt(`启动命令里写的：${n}`, `In the start command: ${n}`), own: tt(`它自己的设置：${n}`, `Its own setting: ${n}`) }[by[x]] || tt('它自己的默认', 'Its own default'); };
   return `<span class="l">${tt('模型', 'Model')}</span><div class="kn-ch ag-use">${agSelects(kind, use, { model: first('model'), effort: first('effort'), of: (g || {}).model }, 'data-ag-use')}<a class="lnk" href="${agHref((g || {}).project || '')}">${tt('改默认', 'Change the default')}</a></div>`;
 }
-// (what a session of KIND begun at CWD would run on: the deck says it, by the words it would start it with. Asked again
+// (what a session of KIND begun at CWD, for the project MATTER, would run on: the deck says it, by the words it would start it with. Asked again
 // once the folder's name rests, the preferences changed or some seconds passed; null until it has answered)
-function agGiven(kind, cwd) {
-  const of = `${AG.gen}\n${kind}\n${cwd}`, had = AG.given || {};
+function agGiven(kind, cwd, matter) {
+  const of = `${AG.gen}\n${kind}\n${cwd}\n${matter}`, had = AG.given || {};
   if (had.of !== of || Date.now() - had.at > 8000) {
     const same = had.of === of, g = AG.given = { of, at: Date.now(), j: same ? had.j : null };
     clearTimeout(AG.givenT);
     AG.givenT = setTimeout(async () => {
-      const j = await fetch(`/api/agents?kind=${agE(kind)}&cwd=${agE(cwd)}`, { cache: 'no-store', headers: { 'X-Lang': LANG } }).then(r => r.json()).catch(() => null);
+      const j = await fetch(`/api/agents?kind=${agE(kind)}&cwd=${agE(cwd)}${matter ? `&matter=${agE(matter)}` : ''}`, { cache: 'no-store', headers: { 'X-Lang': LANG } }).then(r => r.json()).catch(() => null);
       if (AG.given === g && j && j.ok) { g.j = j; render(); }
     }, same ? 0 : 200);
   }

@@ -1,5 +1,6 @@
-//! Installing: amail's hooks into (out of) Claude Code, Codex and Cursor; Claude Code's status line run through
-//! `amail statusline`; the pre-push hook of the push lock.
+//! Installing: amail's hooks into (out of) Claude Code and Codex; Claude Code's status line run through
+//! `amail statusline`; the pre-push hook of the push lock. Cursor is no agent of Sturnus's any more: what an earlier
+//! version put into its hooks is taken out, by an install as by an uninstall.
 //!
 //! The commands written name the stable path (~/.local/bin/amail) and nothing in front of it: this program is run as
 //! it is, where the Python's commands put its interpreter first. A command the Python wrote is written again in this
@@ -101,11 +102,7 @@ pub fn install() -> anyhow::Result<String> {
     let mut done = Vec::new();
     // (a tool not on this machine gets no hooks)
     let has = |d: &str| user(d).is_dir();
-    for f in [
-        ".claude/settings.json",
-        ".codex/hooks.json",
-        ".cursor/hooks.json",
-    ] {
+    for f in [".claude/settings.json", ".codex/hooks.json"] {
         let f = user(f);
         if f.exists() && get(&f).is_none() {
             // (never write over a file we cannot read)
@@ -143,13 +140,79 @@ pub fn install() -> anyhow::Result<String> {
     } else {
         done.push("Codex: not here".into());
     }
-    if has(".cursor") {
-        install_cursor()?;
-        done.push("Cursor: ~/.cursor/hooks.json".into());
-    } else {
-        done.push("Cursor: not here".into());
+    // (said only when there was something of amail's there; what goes wrong with it holds up no install)
+    match cursor_out() {
+        Ok(false) => {}
+        Ok(true) => done.push(
+            "Cursor: no longer supported; amail's hooks taken out of ~/.cursor/hooks.json".into(),
+        ),
+        Err(e) => done.push(format!(
+            "Cursor: no longer supported; amail's hooks could not be taken out of ~/.cursor/hooks.json ({e})"
+        )),
     }
     Ok(done.join("\n"))
+}
+
+/// Whether a hook's command is one amail put there.
+fn mine(c: &str) -> bool {
+    c.contains("amail") && c.contains(" hook ")
+}
+
+/// Whether a hook's command is the one amail put into Cursor's: `…/amail hook cursor`, with a Python before it or not.
+/// (By all of it: a command of the person's own that names amail, and a hook, or that has this one's words behind its
+/// own, is theirs.)
+fn ran_for_cursor(c: &str) -> bool {
+    let c = c.trim();
+    let python = |w: &str| {
+        w.rsplit('/')
+            .next()
+            .is_some_and(|w| w.starts_with("python"))
+    };
+    let words: Vec<&str> = c.split_whitespace().collect();
+    let run = match words[..] {
+        [run, "hook", "cursor"] => run,
+        [py, run, "hook", "cursor"] if python(py) => run,
+        // (a home folder with a space in its name)
+        _ => return c == cmd("cursor"),
+    };
+    run == "amail" || run.ends_with("/amail")
+}
+
+/// The hooks an earlier version put into Cursor's `hooks.json` taken out: whether there were any. The rest of the file
+/// is left as it is, and nothing is written, no copy of it either, where there was nothing of amail's.
+fn cursor_out() -> anyhow::Result<bool> {
+    let f = user(".cursor/hooks.json");
+    let Some(Value::Object(mut s)) = get(&f) else {
+        return Ok(false);
+    };
+    let Some(hooks) = s.get_mut("hooks").and_then(Value::as_object_mut) else {
+        return Ok(false);
+    };
+    let mut took = false;
+    let evs: Vec<String> = hooks.keys().cloned().collect();
+    for ev in evs {
+        let Some(groups) = hooks.get_mut(&ev).and_then(Value::as_array_mut) else {
+            continue;
+        };
+        let before = groups.len();
+        groups.retain(|g| !ran_for_cursor(&command_of(g)));
+        if groups.len() == before {
+            continue;
+        }
+        took = true;
+        if groups.is_empty() {
+            hooks.shift_remove(&ev);
+        }
+    }
+    if took {
+        // (a link to a file kept elsewhere stays one: that file is written)
+        put(
+            &std::fs::canonicalize(&f).unwrap_or(f),
+            &Value::Object(s),
+            Some(2),
+        )?;
+    }
+    Ok(took)
 }
 
 /// Claude Code's hooks and status line into its settings F (read as S), for the Claude Code here
@@ -359,39 +422,6 @@ pub fn install_codex() -> anyhow::Result<()> {
     Ok(())
 }
 
-pub fn install_cursor() -> anyhow::Result<()> {
-    let f = user(".cursor/hooks.json");
-    let mut s = crate::obj_or_empty(get(&f).as_ref())?;
-    backup(&f)?;
-    setdefault(&mut s, "version", json!(1));
-    let Some(hooks) = setdefault(&mut s, "hooks", json!({})).as_object_mut() else {
-        anyhow::bail!("hooks is not a dict")
-    };
-    for ev in [
-        "sessionStart",
-        "beforeSubmitPrompt",
-        "preToolUse",
-        "postToolUse",
-        "postToolUseFailure",
-        "afterAgentResponse",
-        "stop",
-        "sessionEnd",
-    ] {
-        let Some(groups) = setdefault(hooks, ev, json!([])).as_array_mut() else {
-            anyhow::bail!("{ev} is not a list")
-        };
-        groups.iter_mut().for_each(rewritten);
-        if !groups
-            .iter()
-            .any(|g| command_of(g).contains("hook cursor") && command_of(g).contains("amail"))
-        {
-            groups.push(json!({"command": cmd("cursor"), "timeout": 10}));
-        }
-    }
-    put(&f, &Value::Object(s), Some(2))?;
-    Ok(())
-}
-
 /// A talk with `codex app-server`: the lines sent, then each line it answers handed to ON until ON says what to say
 /// (Some) or nothing more comes.
 fn app_server(
@@ -548,10 +578,10 @@ pub fn codex_hook_keys() -> Vec<(String, Value, Value)> {
     keys
 }
 
-/// Take amail's hooks out of Claude Code, Codex and Cursor (and Codex's trust of them); nothing else is touched.
+/// Take amail's hooks out of Claude Code and Codex (and Codex's trust of them), and those an earlier version put into
+/// Cursor; nothing else is touched.
 pub fn uninstall() -> anyhow::Result<String> {
     let mut done = Vec::new();
-    let mine = |c: &str| c.contains("amail") && c.contains(" hook ");
     let f = user(".claude/settings.json");
     if let Some(Value::Object(mut s)) = get(&f).filter(py::truthy)
         && (s.t("hooks") || statusline_of(&s) == "on")
@@ -620,22 +650,7 @@ pub fn uninstall() -> anyhow::Result<String> {
             keys.len()
         ));
     }
-    let f = user(".cursor/hooks.json");
-    if let Some(Value::Object(mut s)) = get(&f).filter(py::truthy)
-        && s.t("hooks")
-    {
-        if let Some(hooks) = s.get_mut("hooks").and_then(Value::as_object_mut) {
-            let evs: Vec<String> = hooks.keys().cloned().collect();
-            for ev in evs {
-                if let Some(groups) = hooks.get_mut(&ev).and_then(Value::as_array_mut) {
-                    groups.retain(|g| !mine(&command_of(g)));
-                    if groups.is_empty() {
-                        hooks.shift_remove(&ev);
-                    }
-                }
-            }
-        }
-        put(&f, &Value::Object(s), Some(2))?;
+    if cursor_out()? {
         done.push("Cursor hooks removed".to_string());
     }
     Ok(if done.is_empty() {

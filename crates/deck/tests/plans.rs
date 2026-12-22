@@ -420,6 +420,11 @@ fn what_runs_by_the_clock_is_added_switched_run_and_deleted() {
         act(&m, with(json!({"kind": 5}))),
         (false, json!("选一个 agent，和什么时候做"))
     );
+    // (nor is Cursor, which there is no more)
+    assert_eq!(
+        act(&m, with(json!({"kind": "cursor"}))),
+        (false, json!("选一个 agent，和什么时候做"))
+    );
     assert!(m.book.plans().unwrap().is_empty() && m.rows.st("plans").is_null());
     let (ok, got) = act(&m, good.clone());
     let pid = got["id"].as_str().unwrap().to_string();
@@ -1327,7 +1332,7 @@ fn what_runs_by_the_clock_as_the_python_s_does() {
         add(
             json!({"title": "  Nightly \u{7}tidy\n of notes ", "prompt": format!("  {}  ", "x".repeat(8100)), "kind": "claude", "folder": "~/lib/", "every": weekdays, "space": ""}),
         ),
-        add(json!({"title": "Hourly", "every": "hours 12", "space": null, "kind": "cursor"})),
+        add(json!({"title": "Hourly", "every": "hours 12", "space": null, "kind": "claude"})),
         // (fixed in 0.45.1: an empty folder is refused, no longer the deck's own working folder; held by
         // `a_plan_with_no_folder_is_refused`)
         add(json!({"title": "Here"})),

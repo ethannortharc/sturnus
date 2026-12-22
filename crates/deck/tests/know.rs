@@ -108,13 +108,7 @@ fn world(tag: &str) -> W {
         .set("AMAIL_HOME", d.at("mail"))
         .set("CLAUDE_CONFIG_DIR", d.at("home/.claude"))
         .set("CODEX_HOME", d.at("home/.codex"));
-    for k in [
-        "AMAIL_NAME",
-        "CODEX_THREAD_ID",
-        "CURSOR_CONVERSATION_ID",
-        "CURSOR_AGENT_CHAT_ID",
-        "STURNUS_APP",
-    ] {
+    for k in ["AMAIL_NAME", "CODEX_THREAD_ID", "STURNUS_APP"] {
         env.unset(k);
     }
     held_in(&dir);

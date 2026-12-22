@@ -24,13 +24,12 @@ use crate::api;
 use crate::config::Config;
 use crate::util::{git, ws_name};
 
-/// How much a tool call that worked on a file says of where a session works. (Claude Code's tools, and Cursor's)
-pub const TOUCH: [(&str, i64); 8] = [
+/// How much a tool call that worked on a file says of where a session works. (Claude Code's tools)
+pub const TOUCH: [(&str, i64); 7] = [
     ("Edit", 3),
     ("Write", 3),
     ("MultiEdit", 3),
     ("NotebookEdit", 3),
-    ("StrReplace", 3),
     ("Read", 1),
     ("Grep", 1),
     ("Glob", 1),
@@ -669,7 +668,7 @@ impl Projects {
         let Some(path) = sturnus_transcripts::transcript_of(s, &sub_thread) else {
             return Obj::new();
         };
-        if path.is_empty() || path.ends_with("/store.db") {
+        if path.is_empty() {
             return Obj::new();
         }
         let Ok(size) = std::fs::metadata(&path).map(|m| m.len()) else {
@@ -746,15 +745,13 @@ impl Projects {
                     };
                     let name = x.get("name").and_then(Value::as_str).unwrap_or("");
                     if let Some((_, w)) = TOUCH.iter().find(|(t, _)| *t == name) {
-                        let p = ["file_path", "notebook_path", "path", "target_directory"]
+                        let p = ["file_path", "notebook_path", "path"]
                             .iter()
                             .map(|k| at(i, k))
                             .find(|v| truthy(v))
                             .unwrap_or(&Value::Null);
                         add(p, *w);
-                    } else if name == "Bash" || name == "Shell" {
-                        // (Claude Code, Cursor)
-                        add(at(i, "working_directory"), 2);
+                    } else if name == "Bash" {
                         for (a, b) in cd_findall(&py::text(at(i, "command"))) {
                             add(&json!(if a.is_empty() { b } else { a }), 2);
                         }

@@ -58,7 +58,7 @@ not done where it came up: PROJECT is its name as the person's desk shows it, or
 (the person's own words where you have them, and what you know that the other session needs; 12,000 bytes at most
 with the line that goes before them; WORDS that begin with - go after --).
 It goes to the session open on that project (mail from you, for it to act on now), or, where none is open, a new
-session is started in that project's folder for it (your agent's kind, or --agent claude, codex or cursor; as the
+session is started in that project's folder for it (your agent's kind, or --agent claude or codex; as the
 person starts one; the same switches and limits as amail session start). You are told which. Then tell the person
 that you passed it on and to whom, and go on with your own project's work.
 With no words: the person's projects and the sessions open on each.
@@ -120,7 +120,7 @@ pub fn pass_args(a: &[String]) -> Result<Value, String> {
             agent = a
                 .get(i)
                 .cloned()
-                .ok_or("--agent names an agent: claude, codex or cursor")?;
+                .ok_or("--agent names an agent: claude or codex")?;
         } else if let Some(v) = x.strip_prefix("--agent=") {
             agent = v.to_string();
         } else if x.starts_with("--") {

@@ -81,11 +81,9 @@
  {"name": "procs: the processes of interest",
   "procs": [
    {"pid": 1, "comm": "claude", "ppid": 0, "start": 1.5, "args": ["claude", "--resume"]},
-   {"pid": 2, "comm": "node", "ppid": 1, "start": 2},
+   {"pid": 2, "comm": "claude", "ppid": 1, "start": 2},
    {"pid": 3, "comm": "bash", "ppid": 1, "start": 3, "args": ["bash"]},
-   {"pid": 4, "comm": "MainThread", "ppid": 1, "start": 4, "args": ["python3", "x"]},
-   {"pid": 5, "comm": "cursor-agent", "ppid": 1, "start": 5, "args": ["cursor-agent"]},
-   {"pid": 6, "comm": "agent", "ppid": 1, "start": 6, "args": []},
+   {"pid": 6, "comm": "codex", "ppid": 1, "start": 6, "args": []},
    {"pid": 7, "comm": "codex", "ppid": 1, "start": 7, "args": ["codex", "resume", "T-1"]},
    {"pid": 8, "comm": "zellij", "ppid": 1, "start": 8, "args": ["zellij", "--server", "/s/g"]}
   ],

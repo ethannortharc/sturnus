@@ -99,7 +99,7 @@ impl Keep {
             if left <= 0 {
                 break;
             }
-            let Some(path) = seg_file(&seg).filter(|p| !p.ends_with("/store.db")) else {
+            let Some(path) = seg_file(&seg) else {
                 continue;
             };
             if let Some(off) = offsets
@@ -193,7 +193,7 @@ impl Keep {
         room: i64,
         since: Option<i64>,
     ) -> anyhow::Result<bool> {
-        let Some(path) = seg_file(seg).filter(|p| !p.ends_with("/store.db")) else {
+        let Some(path) = seg_file(seg) else {
             return Ok(false);
         };
         let n = py::num0(at(seg, "n")) as i64;
@@ -565,7 +565,6 @@ impl Keep {
         let full = |kind: &str| match kind {
             "claude" => "Claude Code".to_string(),
             "codex" => "Codex".to_string(),
-            "cursor" => "Cursor".to_string(),
             other => other.to_string(),
         };
         self.expand_clipped(kid, &self.book.clipped_paths(kid, false)?)?;
@@ -748,10 +747,10 @@ impl Keep {
             };
             w(
                 &format!(
-                    "你来接着做另一条会话在做的事。那条会话由 {was} 在做，{zh}；你是在同一个目录里新开的一条会话。下面是交接说明；要细节时读{record_zh}：{f}"
+                    "你来接着做另一条会话在做的事。那条会话由 {was} 在做，{zh}；你是为接着做它新开的一条会话。下面是交接说明；要细节时读{record_zh}：{f}"
                 ),
                 &format!(
-                    "You go on with what another session was doing. That session was done by {was}; {en}. You are a new session in the same folder. Below is the handover; for detail, read the {record_en}: {f}"
+                    "You go on with what another session was doing. That session was done by {was}; {en}. You are a new session, begun to go on from it. Below is the handover; for detail, read the {record_en}: {f}"
                 ),
             )
         } else {

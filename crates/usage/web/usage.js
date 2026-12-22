@@ -312,7 +312,6 @@ function spHtml() {
   const foot = [
     unpriced.length ? tt(`没有价格的模型（只算了 token，费用不知道，不按 $0 算）：${unpriced.join('、')}${uRest > 0 ? `，还有 ${uRest} 个` : ''}`, `No price for (tokens counted; their cost is not known, never taken as $0): ${unpriced.join(', ')}${uRest > 0 ? `, and ${uRest} more` : ''}`) : '',
     marked ? tt('* 其中有一部分是没有价格的模型，没算进这个数。', '* Part of it is of models with no price, and is not in this figure.') : '',
-    j.cursor ? tt('Cursor 的会话没算在内：它的聊天记录里没有 token 数。', 'Cursor’s sessions are not counted: its chat store says nothing of tokens.') : '',
     tt('从 agent 自己的对话文件里读 token 数和模型，不读说了什么；只在这台机器上，不发到任何地方。', 'Read from the agents’ own conversation files: tokens and models, never what was said; on this machine only, sent nowhere.'),
   ].filter(Boolean);
   const box = (zh, en, body) => `<div class="sp-box"><h4>${tt(zh, en)}</h4>${body}</div>`;

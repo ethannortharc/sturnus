@@ -298,7 +298,14 @@ fn both(c: &Case) -> Vec<String> {
         }
     };
     let (po, ro) = (p["out"].as_str().unwrap(), String::from_utf8(o).unwrap());
-    same("stdout", named(po, &py, now), named(&ro, &rs, now));
+    // (Cursor is no agent of the Rust's any more: its name taken out of the first line of the Python's help, the one
+    // place where what this program prints names it)
+    let (with, without) = (
+        "sturnus - one page for the Claude Code, Codex and Cursor sessions",
+        "sturnus - one page for the Claude Code and Codex sessions",
+    );
+    let said = named(&po.replace(with, without), &py, now);
+    same("stdout", said, named(&ro, &rs, now));
     same(
         "stderr",
         named(p["err"].as_str().unwrap(), &py, now),

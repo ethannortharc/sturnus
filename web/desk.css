@@ -215,6 +215,7 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-pend .to { flex: none; display: flex; flex-direction: column; font-size: 13px; color: var(--dk-go-ink); max-width: 320px; }
 .dk-pend .to small { font-size: 11px; line-height: 15px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dk-pend .n { flex: none; min-width: 78px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--dk-go-ink); }
+.dk-brief > .dk-bown > .dk-new { flex: none; align-self: flex-start; }
 .dk-btn.key { background: var(--dk-key); color: var(--dk-on-key) !important; border-color: transparent; font-weight: 600; }
 .dk-ans { padding: 16px 20px; }
 .dk-ans.up { flex: none; max-height: 46vh; overflow: auto; box-shadow: var(--dk-bar-shade); }

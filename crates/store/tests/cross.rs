@@ -67,7 +67,7 @@ def make(b):
                                                           loc={'mux': 'tmux', 'session': 'tmux:g', 'pane': '%3', 'sock': '/s'})], now=1310)
     b.learn([{'kind': 'claude', 'conv': 'old1', 'path': '/t/old1.jsonl', 'folder': '/r/sturnus/web', 'began': 10, 'at': 50, 'title': 'An old one', 'note': 'left\nhere'},
              {'kind': 'codex', 'conv': 'old2', 'path': '/t/old2.jsonl', 'folder': '/elsewhere', 'began': 20, 'at': 60},
-             {'kind': 'cursor', 'conv': 'old3', 'folder': '/r/other', 'at': 70},
+             {'kind': 'codex', 'conv': 'old3', 'folder': '/r/other', 'at': 70},
              {'kind': 'claude', 'conv': 'now', 'folder': '/r/sturnus', 'at': 4900}], now=5000)
     pics = [{'p': '/t/图.jsonl', 'o': 120, 'l': 4000, 'h': 'ab12cd34ef', 't': 'png', 'w': 640, 'ht': 480, 'k': 1},
             {'p': '/t/c1.jsonl', 'o': 9, 'l': 3, 'h': '00ff00ff00', 't': 'jpeg', 'w': 1.5, 'ht': None}]
@@ -101,7 +101,7 @@ def make(b):
     b.plan_ran(p, k2, now=T(2026, 11, 16, 13, 0), due=False)
     p2 = b.plan_add('Every six', 'go', 'claude', '/r/y', 'hours 6', now=T(2026, 11, 16, 8, 0))
     b.plan_set(p2, live=False, now=T(2026, 11, 16, 9, 0))
-    b.plan_add('Weekdays', 'w', 'cursor', '/r/z', 'weekdays 18:30', now=T(2026, 11, 20, 19, 0))
+    b.plan_add('Weekdays', 'w', 'codex', '/r/z', 'weekdays 18:30', now=T(2026, 11, 20, 19, 0))
     b.review_put('day', '2026-11-16', made=1500, whole=1, basis='b', head='一天', body='正文', look='x', looked=1600, junk='ignored')
     b.review_put('week', '2026-W47', made=1600)
     b.review_put('day', '2026-11-16', head='改过')
@@ -329,7 +329,7 @@ fn make(b: &Book) {
         &[
             json!({"kind": "claude", "conv": "old1", "path": "/t/old1.jsonl", "folder": "/r/sturnus/web", "began": 10, "at": 50, "title": "An old one", "note": "left\nhere"}),
             json!({"kind": "codex", "conv": "old2", "path": "/t/old2.jsonl", "folder": "/elsewhere", "began": 20, "at": 60}),
-            json!({"kind": "cursor", "conv": "old3", "folder": "/r/other", "at": 70}),
+            json!({"kind": "codex", "conv": "old3", "folder": "/r/other", "at": 70}),
             json!({"kind": "claude", "conv": "now", "folder": "/r/sturnus", "at": 4900}),
         ],
         Some(5000.0),
@@ -471,7 +471,7 @@ fn make(b: &Book) {
     b.plan_add(
         "Weekdays",
         "w",
-        "cursor",
+        "codex",
         "/r/z",
         "weekdays 18:30",
         None,

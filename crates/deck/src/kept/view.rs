@@ -9,9 +9,9 @@ use serde_json::{Value, json};
 use sturnus_base::{now, py, py_slice, tx};
 use sturnus_store::No;
 use sturnus_terms::{attach_words, loc_of};
-use sturnus_transcripts::{claude_convs, claude_run, codex_convs, codex_meta, codex_sub};
+use sturnus_transcripts::{claude_convs, claude_run, codex_convs, codex_meta, codex_sub, unsaid};
 
-use super::{Keep, rows_at, seg_file};
+use super::{CURSOR, Keep, rows_at, seg_away, seg_file};
 use crate::api::{Done, Obj};
 use crate::sessions::{at, has, over, text_at};
 use crate::util::{boot_time, needs_person, tilde};
@@ -29,6 +29,11 @@ pub(crate) fn obj(v: Value) -> Obj {
         Value::Object(o) => o,
         _ => Obj::new(),
     }
+}
+
+/// Whether the row K of the page's list is in it: not put away, and something was said in it.
+pub(crate) fn listed(k: &Obj) -> bool {
+    !has(k, "archived") && !has(k, "unsaid")
 }
 
 /// Why something asked of the record cannot be, in the person's language. ARGS: the refusal's, its code first.
@@ -63,7 +68,8 @@ pub fn kept_words(args: &[String]) -> String {
 impl Keep {
     /// The sessions that last as the page lists them, each with the row that runs it now: the pinned and the running
     /// ones, and the latest 120 of the rest (all of them, the archived too, are at /api/kept). And the workspaces,
-    /// each with its folders, how many sessions it has, and the group most of its running ones are in.
+    /// each with its folders, how many sessions it has, and the group most of its running ones are in. A window with
+    /// nothing said in it yet (`nothing_said`) is in neither, until something is.
     pub fn kept_view(&self, sessions: &mut [Obj]) -> anyhow::Result<(Vec<Obj>, Vec<Obj>)> {
         let now = now();
         // (a session that lasts -> which of the rows runs it)
@@ -123,6 +129,21 @@ impl Keep {
             v.insert("unseen".into(), unseen.into());
             if let Some(i) = l {
                 sessions[i].insert("unseen".into(), unseen.into());
+            }
+            // (one at work, at a prompt, just started, or to go on with another model, is there to be seen)
+            let rests = l
+                .map(|i| &sessions[i])
+                .is_none_or(|l| text_at(l, "state") == "idle" && !busy && !has(l, "starting"));
+            let unsaid =
+                rests && !moving.contains_key(text_at(&k, "id")) && self.nothing_said(&k)?;
+            if unsaid {
+                v.insert("unsaid".into(), true.into());
+            }
+            // (on the row that runs it too: a phone's page lists those)
+            if let Some(i) = l
+                && (unsaid || has(&sessions[i], "unsaid"))
+            {
+                sessions[i].insert("unsaid".into(), unsaid.into());
             }
             let l = l.map(|i| &sessions[i]);
             let kind = text_at(&k, "kind");
@@ -191,7 +212,7 @@ impl Keep {
             out.push(v);
         }
         let mut members: HashMap<&str, Vec<&Obj>> = HashMap::new();
-        for row in out.iter().filter(|k| !has(k, "archived")) {
+        for row in out.iter().filter(|k| listed(k)) {
             if let Some(space) = at(row, "space").as_str() {
                 members.entry(space).or_default().push(row);
             }
@@ -234,7 +255,7 @@ impl Keep {
             })));
         }
         let front = |k: &&Obj| has(k, "pinned") || has(k, "live");
-        let shown: Vec<&Obj> = out.iter().filter(|k| !has(k, "archived")).collect();
+        let shown: Vec<&Obj> = out.iter().filter(|k| listed(k)).collect();
         let list = shown
             .iter()
             .filter(|k| front(k))
@@ -249,6 +270,35 @@ impl Keep {
         Ok((list, spaces))
     }
 
+    /// Whether nothing was ever said in the session K (a row of the record): a window of Claude Code's the person
+    /// opened by hand, in which they typed nothing but commands it answers alone, if anything. Claude Code names its
+    /// conversation as it starts, so the record has a session for it from that moment. One the person started from the
+    /// page, named, pinned or put in a workspace is theirs to see from the start; one whose file has gone since left
+    /// its title, a line of what it did, or its words here.
+    fn nothing_said(&self, k: &Obj) -> anyhow::Result<bool> {
+        if text_at(k, "kind") != "claude"
+            || ["title", "note", "replied", "pinned", "spaced", "archived"]
+                .iter()
+                .any(|w| has(k, w))
+        {
+            return Ok(false);
+        }
+        let kid = text_at(k, "id");
+        let Some(full) = self.book.get(kid)? else {
+            return Ok(false);
+        };
+        let segs: Vec<&Obj> = rows_at(&full, "segs").collect();
+        // (the files last: what was copied here says it without them. The only conversation's not there: not written
+        // yet; one of several not there held something, for the session to have gone on after it)
+        Ok(!segs.is_empty()
+            && self.book.said_n(kid)?.0 == 0
+            && segs.iter().all(|x| {
+                text_at(x, "kind") == "claude"
+                    && matches!(text_at(x, "how"), "found" | "clear")
+                    && seg_file(x).map_or_else(|| segs.len() == 1 && !seg_away(x), |f| unsaid(&f))
+            }))
+    }
+
     /// The page's list, now: after the person's word, not at the next collect.
     pub fn kept_refresh(&self) -> anyhow::Result<()> {
         let everyone = self.sessions.everyone();
@@ -260,9 +310,11 @@ impl Keep {
         let (kept, spaces) = self.kept_view(&mut sessions)?;
         // (`l['unseen'] = …` on the rows themselves, as the Python's view sets it)
         for (was, is) in everyone.iter().zip(&sessions) {
-            if at(was, "unseen") != at(is, "unseen") {
-                self.sessions
-                    .everyone_update(text_at(is, "id"), obj(json!({"unseen": at(is, "unseen")})));
+            for f in ["unseen", "unsaid"] {
+                if at(was, f) != at(is, f) {
+                    self.sessions
+                        .everyone_update(text_at(is, "id"), obj(json!({f: at(is, f)})));
+                }
             }
         }
         self.sessions
@@ -309,7 +361,8 @@ impl Keep {
         Ok(Some(obj(json!({"ok": true, "kept": k}))))
     }
 
-    /// The sessions the last restart of the machine ended, not gone on with since: offered once, to go on together.
+    /// The sessions the last restart of the machine ended, not gone on with since: offered once, to go on together
+    /// (not one of Cursor's, which does not go on as one, nor a window in which nothing was said).
     pub fn recover_view(&self, kept: &[Obj]) -> Vec<String> {
         let boot = boot_time();
         if self
@@ -324,7 +377,9 @@ impl Keep {
         kept.iter()
             .filter(|k| {
                 let ended = at(k, "ended");
-                !has(k, "archived")
+                text_at(k, "kind") != CURSOR
+                    && !has(k, "archived")
+                    && !has(k, "unsaid")
                     && !has(k, "live")
                     && ended.get("why").and_then(Value::as_str) == Some("restart")
                     && py::num0(ended.get("at").unwrap_or(&Value::Null)) > boot - 14.0 * 86400.0
@@ -414,7 +469,8 @@ impl Keep {
     /// A window opened and shut with nothing said in it: Claude Code names its conversation's file as it starts and
     /// writes it at the first word, so such a one has a file named and none on disk. It is told from a conversation
     /// whose file has gone since by having left nothing at all: no title (the person's or a summary's), no line of
-    /// what it did or said, nothing copied here.
+    /// what it did or said, nothing copied here. A window whose file holds nothing said is one too (`nothing_said`):
+    /// `/model` typed in it is enough for the file to be written.
     /// Only one that is not running and not pinned. Returns how many.
     pub fn subs_out(&self) -> anyhow::Result<usize> {
         let own_entry = |e: &str| sturnus_mail::own_entry(Some(&Value::String(e.into())));
@@ -447,21 +503,27 @@ impl Keep {
             } else {
                 !word && files.iter().all(|f| claude_run(f, &own_entry))
             };
-            // (it left no title and no line: nothing was said in it)
-            let silent = !has(&k, "title") && !has(&k, "note");
-            let bare = !files.iter().any(|f| !f.is_empty())
+            // (it left no title and no line, and went on after no other conversation: nothing was said in it)
+            let silent = !has(&k, "title") && !has(&k, "note") && segs.len() == 1;
+            let bare = !has(&k, "replied")
+                && !files.iter().any(|f| !f.is_empty())
+                && !segs.iter().any(seg_away)
                 && (silent || !segs.iter().any(|x| has(x, "path")))
                 && segs
                     .iter()
                     .all(|x| matches!(text_at(x, "how"), "found" | "clear"))
                 && !word
                 && self.book.said_n(kid)?.0 == 0;
-            if subs || bare {
-                // (`with contextlib.suppress(K.No)`: a refusal of the record's leaves that one as it is)
-                let gone = self
-                    .book
-                    .set(kid, &json!({"archived": true}))
-                    .and_then(|()| sturnus_store::Book::drop(&self.book, kid));
+            if subs || bare || self.nothing_said(&k)? {
+                // (`with contextlib.suppress(K.No)`: a refusal of the record's leaves that one as it is. One taken out
+                // for having nothing said in it is not marked: found to hold words later, it is listed again)
+                let gone =
+                    self.book
+                        .set(kid, &json!({"archived": true}))
+                        .and_then(|()| match subs {
+                            true => sturnus_store::Book::drop(&self.book, kid),
+                            false => self.book.let_go(kid),
+                        });
                 match gone {
                     Ok(()) => n += 1,
                     Err(e) if e.downcast_ref::<No>().is_some() => {}

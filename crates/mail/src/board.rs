@@ -102,10 +102,8 @@ pub fn rows() -> std::io::Result<Obj> {
                 && !live.contains(&name_str(e.get("name")))
                 && !ended
                 && !child)
-            || (e.s("kind") == Some("cursor")
-                && e.t("pid")
-                && !crate::alive_of(e.get("pid"))
-                && !ended);
+            // (one an earlier version kept of a Cursor session: no hook writes in it any more)
+            || (e.s("kind") == Some("cursor") && !ended);
         if gone {
             e.insert("state".into(), json!("gone"));
         }

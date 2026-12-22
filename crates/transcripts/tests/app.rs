@@ -406,7 +406,7 @@ mod models {
             (
                 conv_meta(&format!("{d}/empty.jsonl"), "claude"),
                 conv_meta(&format!("{d}/none.jsonl"), "codex"),
-                conv_meta(&cc, "cursor")
+                conv_meta(&cc, "another")
             ),
             (Obj::new(), Obj::new(), Obj::new())
         );

@@ -2,14 +2,14 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::sync::LazyLock;
 
 use regex::bytes::Regex;
 use serde_json::Value;
 
 use crate::codex::codex_meta;
-use crate::items::opening;
+use crate::items::{line_items, opening};
 use crate::py::{
     self, Obj, at, basename, float_repr, getmtime, glob, head, isdir, loads, loads_bytes, py_str,
     readline, squash, strptime, timegm, truthy, under_home,
@@ -74,7 +74,9 @@ pub fn conv_title(path: &str) -> String {
 
 /// The person's first words in a conversation, as one short line: what it is called when nothing names it.
 pub fn first_ask(path: &str) -> String {
-    opening(path, 400)
+    // (room for the first ask however long it is: `opening` leaves out one that goes over the budget, and a conversation
+    // with no first words is not listed)
+    opening(path, 1000)
         .first()
         .map(|l| head(&squash(l.strip_prefix("用户: ").unwrap_or(l)), 60).to_owned())
         .unwrap_or_default()
@@ -146,6 +148,87 @@ pub fn claude_run(f: &str, own_entry: &dyn Fn(&str) -> bool) -> bool {
     ENTRYPOINT
         .captures_iter(&tail)
         .all(|e| !own_entry(&String::from_utf8_lossy(&e[1])))
+}
+
+/// Whether a Claude Code conversation's file holds nothing said: only what a window writes of itself and commands it
+/// answers alone (`/model`, `/effort`). Only what is known to be so counts: a picture, a pasted file, a command of the
+/// person's own or a skill (the agent answers those), words that wait their turn, anything not known here is something
+/// said. Nor is a file said to be empty that cannot be read, has a line that cannot be, has none at all (Claude Code
+/// makes none such: it lost what it held) or is a large one.
+pub fn unsaid(path: &str) -> bool {
+    const MOST: u64 = 2_000_000;
+    if !fs::metadata(path).is_ok_and(|m| m.is_file() && m.len() <= MOST) {
+        return false;
+    }
+    let Ok(f) = File::open(path) else {
+        return false;
+    };
+    // (any line at all; a command typed that the window has not answered yet)
+    let (mut any, mut asked) = (false, false);
+    for raw in BufReader::new(f).split(b'\n') {
+        let Ok(raw) = raw else {
+            return false;
+        };
+        if raw.trim_ascii().is_empty() {
+            continue;
+        }
+        let Some(v @ Value::Object(_)) = loads_bytes(&raw) else {
+            return false;
+        };
+        if !line_items(&v).is_empty() || !window_s_own(&v, &mut asked) {
+            return false;
+        }
+        any = true;
+    }
+    any && !asked
+}
+
+/// Whether the line V is one a window writes of itself, for `unsaid`. ASKED: whether a command stands unanswered.
+fn window_s_own(v: &Value, asked: &mut bool) -> bool {
+    static COMMAND: LazyLock<regex::Regex> = LazyLock::new(|| {
+        let tag = "<(?:command-name|command-message|command-args)>[^<]*</(?:command-name|command-message|command-args)>";
+        regex::Regex::new(&format!(r"^(?:\s*{tag})+\s*$")).unwrap()
+    });
+    let content = &v["message"]["content"];
+    match v["type"].as_str() {
+        Some("user") => {}
+        // (words typed or sent while it was busy: they wait in the queue)
+        Some("queue-operation") => return !truthy(&v["content"]),
+        // (what the hooks of a window put in as it begins; any other goes with something said, as a file does)
+        Some("attachment") => {
+            return v["attachment"]["type"]
+                .as_str()
+                .is_some_and(|x| x.starts_with("hook_"));
+        }
+        // (the name given to it with /rename: the person's word on it)
+        Some("assistant" | "custom-title") => return false,
+        _ => return v.get("message").is_none(),
+    }
+    let mut one = |text: &str| {
+        let text = text.trim();
+        if COMMAND.is_match(text) && text.contains("<command-name>") {
+            // (one already stands unanswered: the agent's to answer. A new conversation begins with its /clear)
+            let was = std::mem::replace(asked, !text.contains("<command-name>/clear</"));
+            return !was;
+        }
+        // (one block and nothing after it: pasted with a question under it, it is the person's)
+        let whole = |tag: &str| {
+            let (from, to) = (format!("<{tag}>"), format!("</{tag}>"));
+            text.starts_with(&from) && text.find(&to) == text.len().checked_sub(to.len())
+        };
+        if whole("local-command-stdout") || whole("local-command-stderr") {
+            *asked = false;
+            return true;
+        }
+        text.is_empty() || whole("local-command-caveat")
+    };
+    match content {
+        Value::String(text) => one(text),
+        Value::Array(blocks) => blocks
+            .iter()
+            .all(|b| b["type"] == "text" && b["text"].as_str().is_some_and(&mut one)),
+        _ => false,
+    }
 }
 
 /// Claude Code's conversations on disk that no session has yet and a person could take up again: entered at a
@@ -297,4 +380,109 @@ pub fn codex_convs(known: &HashSet<(String, String)>) -> anyhow::Result<Vec<Obj>
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Only what a window writes of itself is nothing: whatever else is in the file, known here or not, was said.
+    #[test]
+    fn a_conversation_is_empty_only_when_every_line_is_known_to_say_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("c.jsonl");
+        let holds = |rows: &[Value]| {
+            let all: String = rows.iter().map(|r| r.to_string() + "\n").collect();
+            std::fs::write(&file, all).unwrap();
+            unsaid(file.to_str().unwrap())
+        };
+        let user = |content: Value| json!({"type": "user", "entrypoint": "cli", "message": {"role": "user", "content": content}});
+        let command = |name: &str, args: &str| {
+            user(json!(format!(
+                "<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n<command-args>{args}</command-args>"
+            )))
+        };
+        let out = || {
+            user(json!(
+                "<local-command-stdout>Set model to Opus</local-command-stdout>"
+            ))
+        };
+        let own = [
+            json!({"type": "mode", "mode": "normal"}),
+            json!({"type": "last-prompt", "sessionId": "c"}),
+            json!({"type": "attachment", "attachment": {"type": "hook_success", "content": "ready"}}),
+            json!({"type": "queue-operation", "operation": "dequeue"}),
+            user(json!(
+                "<local-command-caveat>Caveat: made by commands</local-command-caveat>"
+            )),
+            command("model", "opus"),
+            out(),
+            command("clear", ""),
+        ];
+        assert!(holds(&own) && !holds(&[]));
+        for (what, row) in [
+            ("words", user(json!("mend the lamp"))),
+            (
+                "words of many parts",
+                user(json!([{"type": "text", "text": "mend"}])),
+            ),
+            (
+                "a picture",
+                user(json!([{"type": "image", "source": {"type": "base64", "data": ""}}])),
+            ),
+            ("a file", user(json!([{"type": "document", "source": {}}]))),
+            (
+                "a part of a later version's",
+                user(json!([{"type": "voice"}])),
+            ),
+            ("no content", json!({"type": "user"})),
+            ("a command of the person's own", command("tidy", "the shed")),
+            ("a shell line", user(json!("<bash-input>ls</bash-input>"))),
+            (
+                "words that wait",
+                json!({"type": "queue-operation", "operation": "enqueue", "content": "next, the door"}),
+            ),
+            (
+                "words taken from the queue",
+                json!({"type": "attachment", "attachment": {"type": "queued_command", "prompt": "the door"}}),
+            ),
+            (
+                "an answer",
+                json!({"type": "assistant", "message": {"role": "assistant", "content": []}}),
+            ),
+            (
+                "a message in a line of another type",
+                json!({"type": "later", "message": {"role": "user", "content": "x"}}),
+            ),
+            ("an answer with no message", json!({"type": "assistant"})),
+            (
+                "a file that goes with words",
+                json!({"type": "attachment", "attachment": {"type": "file", "filename": "a.txt"}}),
+            ),
+            (
+                "a name given to it",
+                json!({"type": "custom-title", "customTitle": "Next release"}),
+            ),
+            (
+                "a question under what a command answered",
+                user(json!(
+                    "<local-command-stdout>Set model to Opus</local-command-stdout>\nWhy did it change?"
+                )),
+            ),
+            ("no object", json!([1])),
+        ] {
+            let mut rows = own.to_vec();
+            rows.push(row);
+            assert!(!holds(&rows), "{what}");
+        }
+        // (the agent's to answer, though the window answers the next one)
+        assert!(!holds(&[command("tidy", ""), command("model", ""), out()]));
+        // (half written, not there, no file)
+        std::fs::write(&file, "{\"type\": \"mode\"}\n{\"type\": \"us").unwrap();
+        assert!(!unsaid(file.to_str().unwrap()));
+        assert!(!unsaid(dir.path().join("none").to_str().unwrap()));
+        assert!(!unsaid(dir.path().to_str().unwrap()));
+    }
 }

@@ -6,13 +6,15 @@ import re
 import sys
 import unittest
 
-from .harness import REFERENCE, Deck, Home
+from .harness import IMPL, REFERENCE, Deck, Home
 
 
 def doc():
-    """The Python program's own description: what `help` prints."""
+    """The Python program's own description: what `help` prints (the Rust's without Cursor, which it supports no more
+    after 0.54.0: named once, in the first line)."""
     with open(os.path.join(REFERENCE, 'sturnus'), encoding='utf-8') as f:
-        return ast.get_docstring(ast.parse(f.read()), clean=False)
+        said = ast.get_docstring(ast.parse(f.read()), clean=False)
+    return said if IMPL == 'python' else said.replace('Claude Code, Codex and Cursor sessions', 'Claude Code and Codex sessions', 1)
 
 
 class AtATerminal(unittest.TestCase):

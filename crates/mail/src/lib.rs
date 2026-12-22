@@ -1,4 +1,4 @@
-//! amail: mail and a status board for the Claude Code, Codex and Cursor sessions on this machine, a port of the Python
+//! amail: mail and a status board for the Claude Code and Codex sessions on this machine, a port of the Python
 //! program `amail` (at the top of the repository), which stays its specification.
 //!
 //! Mail is between two; a channel is a project's (or a workspace's) room: what is posted there reaches every session
@@ -107,15 +107,10 @@ pub fn usual_home() -> PathBuf {
     sturnus_base::paths::usual_mail_home()
 }
 
-/// The mailbox (`AMAIL_HOME`, else `/tmp/amail-<uid>`: writable from Codex's and Cursor's sandboxes; where that is
-/// another user's, a folder apart under the person's own: `paths::mail_home`).
+/// The mailbox (`AMAIL_HOME`, else `/tmp/amail-<uid>`: writable from Codex's sandbox; where that is another
+/// user's, a folder apart under the person's own: `paths::mail_home`).
 pub fn home() -> PathBuf {
     sturnus_base::paths::mail_home()
-}
-
-/// Cursor's chats.
-pub fn cursor_chats() -> PathBuf {
-    sturnus_base::paths::user(".cursor/chats")
 }
 
 /// The stable path hooks and the git hook name: an upgrade moves the program, and Codex trusts a hook by its command.

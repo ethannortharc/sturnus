@@ -212,7 +212,8 @@ pub fn other_addresses() -> Vec<IpAddr> {
             _ => continue,
         };
         let link = matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xffc0) == 0xfe80);
-        if ip.is_loopback() || ip.is_unspecified() || link || out.contains(&ip) {
+        if ip.is_loopback() || ip.is_unspecified() || link || in_a_tailnet(&ip) || out.contains(&ip)
+        {
             continue;
         }
         out.push(ip);
@@ -477,7 +478,7 @@ impl Apps {
         }
         // ---------- where it listens ----------
         if app.runs() && app.port > 0 && run.time_for("where it listens").is_some() {
-            listens(&mut run.said, app.port);
+            listens(&mut run.said, app.port, &other_addresses());
         }
         let Run { said, .. } = run;
         let [ok, failed, notes] = said.counts;
@@ -791,18 +792,30 @@ impl Run<'_> {
     }
 }
 
-/// Whether PORT takes a connection on another address of this machine than its loopback: an app listens on
-/// `127.0.0.1` alone.
-fn listens(said: &mut Said, port: u16) {
+/// Whether IP is an address in a tailnet (Tailscale's ranges, IPv4 and IPv6).
+fn in_a_tailnet(ip: &IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let [a, b, ..] = v4.octets();
+            a == 100 && (b & 0xc0) == 64
+        }
+        IpAddr::V6(v6) => v6.segments()[..3] == [0xfd7a, 0x115c, 0xa1e0],
+    }
+}
+
+/// Whether PORT takes a connection on another address of this machine than its loopback (OTHERS, as `other_addresses`): an app listens on
+/// `127.0.0.1` alone. Not tried on an address in a tailnet: the deck has Tailscale answer there on the app's own port
+/// and hand on to the loopback, which is not the app listening. One that listens on every address answers on the others.
+fn listens(said: &mut Said, port: u16, others: &[IpAddr]) {
     let what = "where it listens";
-    let others = other_addresses();
-    if others.is_empty() {
+    // (a program that listens on every address may do so for IPv4 alone: with none of those to try, nothing is known)
+    if !others.iter().any(IpAddr::is_ipv4) {
         return said.note(
             what,
-            "where it listens: could not be tried: this machine has no other address than its loopback".into(),
+            "where it listens: could not be tried: this machine has no IPv4 address but its loopback's and its tailnet's".into(),
         );
     }
-    for ip in &others {
+    for ip in others {
         let at = SocketAddr::new(*ip, port);
         if TcpStream::connect_timeout(&at, LISTEN_WAIT).is_ok() {
             return said.failed(
@@ -864,9 +877,37 @@ mod tests {
     }
 
     #[test]
+    fn an_address_in_a_tailnet_is_known() {
+        for (ip, is) in [
+            ("100.64.0.1", true),
+            ("100.127.255.254", true),
+            ("fd7a:115c:a1e0::7", true),
+            ("100.63.255.255", false),
+            ("100.128.0.1", false),
+            ("192.168.1.7", false),
+            ("10.0.0.4", false),
+            ("fd7a:115c:a1e1::7", false),
+        ] {
+            assert_eq!(in_a_tailnet(&ip.parse().unwrap()), is, "{ip}");
+        }
+    }
+
+    #[test]
+    fn where_it_listens_is_not_known_with_no_ipv4_address_to_try() {
+        for others in [vec![], vec!["2001:db8::4".parse().unwrap()]] {
+            let mut said = Said::default();
+            listens(&mut said, 1, &others);
+            assert_eq!(said.counts, [0, 0, 1], "{others:?}");
+        }
+    }
+
+    #[test]
     fn other_addresses_are_not_the_loopback() {
         let all = other_addresses();
         assert!(all.len() <= ADDRESSES_MOST);
-        assert!(all.iter().all(|a| !a.is_loopback() && !a.is_unspecified()));
+        assert!(
+            all.iter()
+                .all(|a| !a.is_loopback() && !a.is_unspecified() && !in_a_tailnet(a))
+        );
     }
 }

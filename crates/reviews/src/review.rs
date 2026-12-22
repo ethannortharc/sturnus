@@ -1614,7 +1614,6 @@ impl Reviews {
             let kind = match at(k, "kind").as_str() {
                 Some("claude") => "Claude Code".to_string(),
                 Some("codex") => "Codex".to_string(),
-                Some("cursor") => "Cursor".to_string(),
                 _ => py_str(&or(at(k, "kind"), "?")),
             };
             ss.push(Session {

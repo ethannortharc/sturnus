@@ -204,7 +204,6 @@ fn hostile_spend(w: &W) -> Value {
     r["models"][0]["model"] = json!(MARKUP);
     r["models"][0]["agent"] = json!(MARKUP);
     r["unpriced"] = json!([MARKUP, 3]);
-    r["cursor"] = json!(true);
     r["prices"]["sources"] = json!([
         "javascript:alert(1)",
         MARKUP,
@@ -456,7 +455,6 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
         spend.contains("还在读对话文件：已读 1.2 GB / 共 4.5 GB"),
         "{spend}"
     );
-    assert!(spend.contains("Cursor 的会话没算在内"), "{spend}");
     assert!(
         spend.contains("还有 3 个"),
         "ten sessions, more by a click: {spend}"

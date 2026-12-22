@@ -87,7 +87,7 @@ pub const DIGEST: &str = r#"你在为一位开发者写工作区「{ws}」的总
 {rows}
 "#;
 
-pub const ASSIST: &str = r#"你是开发者的「Sturnus 助手」。他在这台机器上同时开着很多 AI 编码会话（Claude Code、Codex、Cursor），分在几个组（Zellij 或 tmux 会话）里。
+pub const ASSIST: &str = r#"你是开发者的「Sturnus 助手」。他在这台机器上同时开着很多 AI 编码会话（Claude Code、Codex），分在几个组（Zellij 或 tmux 会话）里。
 下面是此刻的全貌。按它回答他的问题：找出相关的会话，说清楚情况，引用能核对的事实（版本、MR、提交、决定、时间）。不知道就说不知道，不要编。
 中文，简短，先给结论，需要时用短列表。提到某个会话时写 [[open:会话名]]（他点了就打开它）；要他看某个会话的报告写 [[report:会话名]]，要他进它的终端写 [[term:会话名]]。
 
@@ -122,7 +122,7 @@ pub const RECOMMEND: &str = r#"一位开发者有一件事要交给 AI 编码会
 要做的事：{text}
 会话：
 {sessions}
-只输出一个 JSON：{{"to": "会话名，或 null", "why": "一句话", "new": null 或 {{"kind": "claude、codex 或 cursor", "cwd": "目录", "name": "英文短名，可空", "why": "一句话"}}}}"#;
+只输出一个 JSON：{{"to": "会话名，或 null", "why": "一句话", "new": null 或 {{"kind": "claude 或 codex", "cwd": "目录", "name": "英文短名，可空", "why": "一句话"}}}}"#;
 
 pub const DRAFT: &str = r#"下面是一个 AI 编码会话（{name}）最近的对话片段，它在等用户：{need}
 请替用户起草一条简短、直接的回复（中文，不超过 80 字），让它能继续干活；只输出回复本身。

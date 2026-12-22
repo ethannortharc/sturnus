@@ -15,7 +15,7 @@ use super::git::{repo_of, worktree_add_carried, worktree_gone};
 use super::moves::{pick_put, picked};
 use super::setup;
 use super::view::obj;
-use super::{Keep, rows_at, seg_file};
+use super::{CURSOR, Keep, rows_at, seg_file};
 use crate::api::{Done, Obj};
 use crate::prefs::{self, Pref};
 use crate::sessions::world::loc_of;
@@ -55,6 +55,14 @@ pub(crate) fn not_ended() -> &'static str {
     tx(
         "（试用）这里不会真的结束进程",
         "(trial) no process is really ended here",
+    )
+}
+
+/// Why a session of Cursor's does not go on as one.
+pub(super) fn cursor_over() -> &'static str {
+    tx(
+        "Sturnus 不再支持 Cursor；可以换 Claude Code 或 Codex 接着做",
+        "Sturnus no longer supports Cursor; Claude Code or Codex can go on from here",
     )
 }
 
@@ -284,6 +292,9 @@ pub fn launch_session(
         return Ok(Err(tx("找不到这条会话", "Session not found").into()));
     };
     let agent = |x: &str| sturnus_store::AGENTS.contains(&x);
+    if kind == CURSOR || !agent(kind) && text_at(&k, "kind") == CURSOR {
+        return Ok(Err(cursor_over().into()));
+    }
     let was = if agent(text_at(&k, "kind")) {
         text_at(&k, "kind")
     } else {
@@ -756,6 +767,34 @@ impl Keep {
         std::iter::once(mid.clone()).chain(merged).collect()
     }
 
+    /// The project the work of the session KID is on now, '' for none: what it said since the record was last gone
+    /// through counts (the list's row may be from before that).
+    pub(super) fn project_now(&self, kid: &str) -> String {
+        let Some(m) = self.matters.get() else {
+            return String::new();
+        };
+        let record = m.record();
+        if let Err(e) = record.index_one(kid, None) {
+            self.sessions
+                .note(&format!("placed: {}", crate::util::repr_of(&e)), false);
+        }
+        (record.of_sessions().ok())
+            .and_then(|of| of.get(kid).map(|x| py::text(py::get(x, "id"))))
+            .unwrap_or_default()
+    }
+
+    /// The folder of the project MID (of the one it was made one with): its repository's, when there is one there.
+    fn project_folder(&self, mid: &str) -> Option<String> {
+        if mid.is_empty() {
+            return None;
+        }
+        let rec = self.matters.get()?.record();
+        let rows = rec.rows().ok()?;
+        let row = rows.get(&rec.real(&rows, mid))?;
+        let key = py::text(py::get(row, "key"));
+        (py::get(row, "kind") == "repo" && py::isdir(&key)).then_some(key)
+    }
+
     /// The model and the effort set for a new session of KIND on the project MID (else the one CWD is in).
     pub(super) fn holds(&self, mid: &str, cwd: &str, kind: &str) -> Pref {
         let ids = self.project_ids(mid, cwd);
@@ -804,6 +843,16 @@ impl Keep {
                     .into_iter()
                     .find(|f| !f.is_empty() && py::isdir(f))
                     .unwrap_or(text_at(k, "folder"));
+                // (opened in a folder that is in no repository, as one that holds many is, it worked on a project all
+                // the same: the new one starts in the project's own folder)
+                let mid = match stripped(&b, "matter") {
+                    m if m.is_empty() => self.project_now(&after),
+                    m => m,
+                };
+                let at_ = self
+                    .project_folder(&mid)
+                    .filter(|_| self.project_ids("", at_).is_empty())
+                    .unwrap_or_else(|| at_.to_string());
                 b.insert("cwd".into(), at_.into());
             }
             if !has(&b, "space") && has(k, "space") {
@@ -816,7 +865,7 @@ impl Keep {
             stripped(&b, "prompt"),
         );
         let mut cwd = new_folder(&stripped(&b, "cwd"));
-        if !matches!(kind.as_str(), "claude" | "codex" | "cursor" | "shell") {
+        if !matches!(kind.as_str(), "claude" | "codex" | "shell") {
             return msg(
                 false,
                 tx("选一个 agent，或终端", "Pick an agent, or a terminal"),
@@ -877,6 +926,18 @@ impl Keep {
         } else {
             None
         };
+        // (a project named that is none: said before anything is opened)
+        let matter = stripped(&b, "matter");
+        if !matter.is_empty()
+            && let Some(m) = self.matters.get()
+        {
+            let rec = m.record();
+            let rows = rec.rows()?;
+            let row = rows.get(&rec.real(&rows, &matter));
+            if row.is_none_or(|r| py::get(r, "kind") == "talk") {
+                return msg(false, tx("没有这个项目", "No such project"));
+            }
+        }
         let spaces = self.book.spaces()?;
         let mut space = py::py_str(&py::or(at(&b, "space"), ""));
         if !space.is_empty() && !spaces.iter().any(|x| at(x, "id").as_str() == Some(&space)) {
@@ -911,8 +972,7 @@ impl Keep {
             }
             let mut mid = stripped(&b, "matter");
             if mid.is_empty() && from.is_some() {
-                let row = self.kept_row(&after).unwrap_or_default();
-                mid = py::text(py::get(at(&row, "matter"), "id"));
+                mid = self.project_now(&after);
             }
             Pref::of_json(&Value::Object(b.clone())).or(&self.holds(&mid, &cwd, &kind))
         };
@@ -1177,16 +1237,7 @@ impl Keep {
         let Some(m) = self.matters.get() else { return };
         let record = m.record();
         if mid.is_empty() && from {
-            // (where that session's work is now: what it said since the record was last gone through counts)
-            if let Err(e) = record.index_one(after, None) {
-                self.sessions
-                    .note(&format!("placed: {}", crate::util::repr_of(&e)), false);
-            }
-            mid = record
-                .of_sessions()
-                .ok()
-                .and_then(|of| of.get(after).map(|x| py::text(py::get(x, "id"))))
-                .unwrap_or_default();
+            mid = self.project_now(after);
         }
         if !mid.is_empty()
             && let Err(e) = record.place(kid, &mid, "start", Some(sent_at))
@@ -1251,10 +1302,10 @@ impl Keep {
             let (marker, tab) = (marker.to_string(), tab.to_string());
             std::thread::spawn(move || jump_when_up(&terms, &*sessions, &marker, &tab));
         }
-        let full = match kind {
-            "claude" => "Claude Code",
-            "codex" => "Codex",
-            _ => "Cursor",
+        let full = if kind == "codex" {
+            "Codex"
+        } else {
+            "Claude Code"
         };
         let at_home = cwd.replace(&py::expanduser("~"), "~");
         let mut words = tx(

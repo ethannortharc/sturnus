@@ -324,10 +324,8 @@ pub fn held_by_another(e: &Obj, agent: Option<i64>) -> bool {
         return false;
     };
     let last = e.f("at").unwrap_or(0.0);
-    sturnus_base::procs::starter_line(
-        &comm,
-        &sturnus_base::procs::proc_args(p).unwrap_or_default(),
-    ) && !(start > 0.0 && last > 0.0 && start > last + HELD_SLACK)
+    sturnus_base::procs::starts_things(&comm)
+        && !(start > 0.0 && last > 0.0 && start > last + HELD_SLACK)
 }
 
 /// Whether NAME, which this process's environment gives it (`AMAIL_NAME`), is the name of the agent whose process is
@@ -356,8 +354,7 @@ pub fn name_ours(agent: Option<i64>, name: &str) -> std::io::Result<bool> {
     Ok(!held_by_another(&e, agent))
 }
 
-/// Who I am: --as NAME, else $AMAIL_NAME, else the session this runs in (a Claude session's own name, codex-...,
-/// cursor-...).
+/// Who I am: --as NAME, else $AMAIL_NAME, else the session this runs in (a Claude session's own name, codex-...).
 pub fn whoami(argv_as: Option<&str>) -> std::io::Result<Option<String>> {
     if let Some(a) = argv_as.filter(|a| !a.is_empty()) {
         return Ok(Some(a.to_string()));
@@ -374,11 +371,6 @@ pub fn whoami(argv_as: Option<&str>) -> std::io::Result<Option<String>> {
             name_of_session("codex", &t)?.unwrap_or_else(|| default_name("codex", &t)),
         ));
     }
-    if let Some(c) = env("CURSOR_CONVERSATION_ID").or_else(|| env("CURSOR_AGENT_CHAT_ID")) {
-        return Ok(Some(
-            name_of_session("cursor", &c)?.unwrap_or_else(|| default_name("cursor", &c)),
-        ));
-    }
     let mut by_pid = std::collections::HashMap::new();
     for s in claude_sessions() {
         by_pid.insert(
@@ -386,21 +378,9 @@ pub fn whoami(argv_as: Option<&str>) -> std::io::Result<Option<String>> {
             name_str(s.get("name")),
         );
     }
-    let up = sturnus_base::procs::ancestors(None);
-    for (pid, _) in &up {
+    for (pid, _) in &sturnus_base::procs::ancestors(None) {
         if let Some(n) = by_pid.get(&pid.to_string()) {
             return Ok(Some(n.clone()));
-        }
-    }
-    for e in entries(&board()?) {
-        // (a Cursor shell: its agent's pid, as its hook saw it)
-        if e.s("kind") == Some("cursor")
-            && e.t("pid")
-            && up
-                .iter()
-                .any(|(p, _)| py::eq(&Value::from(*p), e.get("pid").unwrap_or(&Value::Null)))
-        {
-            return Ok(Some(name_str(e.get("name"))));
         }
     }
     Ok(None)
@@ -419,7 +399,7 @@ mod tests {
     #[test]
     fn names_and_entries() {
         assert_eq!(default_name("codex", "019a-abcdef123456"), "codex-123456");
-        assert_eq!(default_name("cursor", "abcdef12-0000"), "cursor-abcdef");
+        assert_eq!(default_name("claude", "abcdef12-0000"), "claude-abcdef");
         assert_eq!(default_name("codex", "abc"), "codex-abc");
         assert!(
             own_entry(None)

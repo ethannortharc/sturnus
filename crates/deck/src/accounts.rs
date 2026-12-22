@@ -22,10 +22,9 @@ use sturnus_store::Book;
 use crate::api;
 
 /// The agents this deck follows: (the kind, what it is called, its program).
-pub const AGENTS: [(&str, &str, &str); 4] = [
+pub const AGENTS: [(&str, &str, &str); 3] = [
     ("claude", "Claude Code", "claude"),
     ("codex", "Codex", "codex"),
-    ("cursor", "Cursor", "cursor-agent"),
     ("pi", "pi", "pi"),
 ];
 

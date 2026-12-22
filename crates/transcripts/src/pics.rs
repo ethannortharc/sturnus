@@ -5,7 +5,6 @@ use serde_json::Value;
 use sha1::{Digest, Sha1};
 
 use crate::convs::stamp;
-use crate::cursor::cursor_lines;
 use crate::items::line_items;
 use crate::py::{self, Obj, a2b_base64, blank, loads, truthy};
 use crate::read::{NOT_TALK, PIC_DATA, PIC_MOST};
@@ -144,13 +143,6 @@ pub fn said_of(data: &[u8], path: &str, at: i64, keep: Option<&Keep>) -> Vec<Obj
         if l.len() <= 300_000 {
             rows.push((String::from_utf8_lossy(&l).into_owned(), spots));
         }
-    }
-    if path.contains("/.cursor/projects/") {
-        let lines: Vec<String> = rows.into_iter().map(|(l, _)| l).collect();
-        rows = cursor_lines(&lines)
-            .into_iter()
-            .map(|l| (l, vec![]))
-            .collect();
     }
     let mut items = vec![];
     for (l, spots) in rows {

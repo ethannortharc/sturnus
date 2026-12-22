@@ -83,7 +83,7 @@ def make(db):
     w2 = b.space_add('Orchard', ['/r/orchard'], at=1001)
     k1 = b.add('发布 0.9', '/r/garden/app', 'claude', w1, at=1100)
     k2 = b.add('', '/r/else/deep/x', 'codex', at=1101)
-    k3 = b.add('Tidy the notes', '/r/orchard/notes/', 'cursor', w2, at=1102)
+    k3 = b.add('Tidy the notes', '/r/orchard/notes/', 'codex', w2, at=1102)
     k4 = b.add('', '/r/garden/pi', 'pi', at=1103)
     k5 = b.add('Gone 不在', '/', 'claude', at=1104)
     n = {}

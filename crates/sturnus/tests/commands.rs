@@ -993,7 +993,7 @@ fn a_session_s_start_says_when_to_reach_for_what() {
         .unwrap()
         .to_string();
     let paragraph = format!(
-        "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code, Codex and Cursor sessions on this machine; \
+        "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code and Codex sessions on this machine; \
          mail to you shows up here. Send: amail --as {me} send <name|all|user> \"text\" (user is the person; a note \
          waits for the reader's next turn, a question or --wake reaches it now). Who is doing what: amail status. \
          Those waiting on you are told when you stop; no DONE notes needed. A web page the person should see is not \

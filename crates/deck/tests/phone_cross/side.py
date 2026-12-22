@@ -26,6 +26,7 @@ S = load('sturnus', os.environ['STURNUS_PY'])
 home = sys.argv[2]
 assert os.path.expanduser('~') == home, 'the home folder is the test\'s own'
 S.VERSION = '0.0.0-test'  # (the version the tests' part is made with)
+S.DEFAULTS['launch'].pop('cursor')  # (an agent the Rust knows no more after 0.54.0; taken out here, since `rev` is a digest of the whole view)
 tailnet = [None]
 S.tailnet_self = lambda: (tailnet[0], None)
 now = [None, {}]

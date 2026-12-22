@@ -20,7 +20,7 @@ pub fn defaults() -> Value {
         // (a session idle this many days has its terminal closed; it goes on in a new one when taken up again. 0: never)
         "rest_days": 7,
         // (what a new session runs; add your own flags here)
-        "launch": {"claude": ["claude"], "codex": ["codex"], "cursor": ["cursor-agent"]},
+        "launch": {"claude": ["claude"], "codex": ["codex"]},
         "summarizer": {"cmd": ["claude", "-p", "--model", "haiku", "--no-session-persistence", "--strict-mcp-config",
                                "--setting-sources", "project", "--disable-slash-commands", "--tools="],
                        // or {"url": "https://.../v1", "model": "...", "key_env": "MY_KEY"} (OpenAI-compatible)
@@ -33,7 +33,8 @@ pub fn defaults() -> Value {
 }
 
 /// The settings as they hold now: the usual ones with the file's laid over them (a part that is a table in both is
-/// merged a key at a time, one level deep). A file that is not there or no JSON changes nothing.
+/// merged a key at a time, one level deep). A file that is not there or no JSON changes nothing. What an earlier
+/// version kept there for Cursor (how it is started, the agent of a new session) is passed over, and stays in the file.
 pub fn config() -> Value {
     config_at(&paths::conf())
 }
@@ -49,6 +50,12 @@ pub fn config_at(file: &Path) -> Value {
                     c.insert(k, v);
                 }
             }
+        }
+        if let Some(Value::Object(launch)) = c.get_mut("launch") {
+            launch.shift_remove("cursor");
+        }
+        if c.get("new_kind").and_then(Value::as_str) == Some("cursor") {
+            c.shift_remove("new_kind");
         }
     }
     c
@@ -410,7 +417,7 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(
             &file,
-            r#"{"port": 7801, "review": {"on": false}, "launch": {"claude": ["x"]}, "mine": 1}"#,
+            r#"{"port": 7801, "review": {"on": false}, "launch": {"claude": ["x"]}, "mine": 1, "new_kind": "codex"}"#,
         )
         .unwrap();
         let c = config_at(&file);
@@ -418,12 +425,36 @@ mod tests {
             (&c["port"], &c["review"], &c["mine"]),
             (&json!(7801), &json!({"on": false, "look": true}), &json!(1))
         );
-        assert_eq!(
-            c["launch"],
-            json!({"claude": ["x"], "codex": ["codex"], "cursor": ["cursor-agent"]})
-        );
+        assert_eq!(c["launch"], json!({"claude": ["x"], "codex": ["codex"]}));
+        assert_eq!(c["new_kind"], "codex");
         std::fs::write(&file, "{not json").unwrap();
         assert_eq!(config_at(&file), defaults());
+    }
+
+    /// What an earlier version kept for Cursor: nothing holds of it, and a save leaves it where it is.
+    #[test]
+    fn what_is_set_for_cursor_is_passed_over_and_stays_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let was = json!({"launch": {"cursor": ["cursor-agent", "--x"], "codex": ["codex", "-m", "a"]}, "new_kind": "cursor",
+                         "prefs": {"all": {"cursor": {"model": "z"}}}});
+        std::fs::write(&file, was.to_string()).unwrap();
+        let cfg = Config::load_at(&file);
+        assert_eq!(
+            cfg.get("launch"),
+            json!({"claude": ["claude"], "codex": ["codex", "-m", "a"]})
+        );
+        assert_eq!(cfg.get("new_kind"), Value::Null);
+        cfg.part_saved("prefs", |p| {
+            p.insert("projects".into(), json!({}));
+        })
+        .unwrap();
+        cfg.set(json!({"port": 7802}).as_object().unwrap().clone())
+            .unwrap();
+        let mut want = was;
+        want["port"] = json!(7802);
+        want["prefs"]["projects"] = json!({});
+        assert_eq!(sturnus_base::get(&file).unwrap(), want);
     }
 
     #[test]

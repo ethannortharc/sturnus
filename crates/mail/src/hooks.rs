@@ -1,4 +1,4 @@
-//! The agents' hooks (`amail hook claude|codex|cursor`): an event on stdin, JSON or nothing on stdout. They keep each
+//! The agents' hooks (`amail hook claude|codex`): an event on stdin, JSON or nothing on stdout. They keep each
 //! session's entry on the board (state, tool, prompt, last words, pane), hand over its mail and its channels' posts,
 //! and leave a line for Sturnus's add-ons. They run on every tool call of every session: nothing is done that is not
 //! needed, no process is started, and whatever goes wrong, the agent is never stood in the way of.
@@ -10,16 +10,15 @@ use std::path::Path;
 /// Each tool's hook event → what it means here.
 pub fn event_of(name: &str) -> Option<&'static str> {
     Some(match name {
-        "SessionStart" | "sessionStart" => "start",
-        "UserPromptSubmit" | "beforeSubmitPrompt" => "prompt",
-        "PreToolUse" | "preToolUse" => "pre",
-        "PostToolUse" | "postToolUse" | "PostToolUseFailure" | "postToolUseFailure" => "post",
-        "afterAgentResponse" => "said",
+        "SessionStart" => "start",
+        "UserPromptSubmit" => "prompt",
+        "PreToolUse" => "pre",
+        "PostToolUse" | "PostToolUseFailure" => "post",
         "PermissionRequest" | "Notification" => "ask",
-        "Stop" | "stop" => "stop",
+        "Stop" => "stop",
         // (Claude Code's in the place of Stop, when the turn ended on an API error: `stops`)
         "StopFailure" => "failed",
-        "SessionEnd" | "sessionEnd" => "end",
+        "SessionEnd" => "end",
         _ => return None,
     })
 }
@@ -46,20 +45,6 @@ fn text_of(p: &Obj, k: &str) -> anyhow::Result<String> {
     }
 }
 
-/// `(x or [None])[0]`: the first of a list (or of a string), else None.
-fn first_of(v: Option<&Value>) -> anyhow::Result<Value> {
-    Ok(match v {
-        Some(Value::Array(a)) if !a.is_empty() => a[0].clone(),
-        Some(Value::String(s)) if !s.is_empty() => {
-            json!(s.chars().next().unwrap_or_default().to_string())
-        }
-        Some(x) if py::truthy(x) => {
-            anyhow::bail!("'{}' object is not subscriptable", crate::type_name(x))
-        }
-        _ => Value::Null,
-    })
-}
-
 /// `a or b` of values.
 fn or(a: Value, b: impl FnOnce() -> anyhow::Result<Value>) -> anyhow::Result<Value> {
     if py::truthy(&a) { Ok(a) } else { b() }
@@ -77,10 +62,10 @@ pub fn hook_with(kind: &str, input: &str) -> Option<String> {
         _ => Obj::new(),
     };
     if std::env::var("AMAIL_SKIP").is_ok_and(|v| !v.is_empty()) {
-        return None; // (amail's own side runs: a Cursor chat's copy answering a question)
+        return None; // (Sturnus's own runs of an agent: a model asked, a version read)
     }
     if kind == "claude" && p.contains_key("cursor_version") {
-        return None; // (Cursor runs Claude Code's hooks too; its own amail hook speaks for it)
+        return None; // (Cursor runs Claude Code's hooks too: its window is no session of Claude Code's)
     }
     let ev = p.s("hook_event_name").and_then(event_of);
     let own = match kind {
@@ -122,22 +107,23 @@ pub fn hook_with(kind: &str, input: &str) -> Option<String> {
     };
     match out {
         Some(o) if py::truthy(&o) => Some(pyjson::dumps(&o, pyjson::ASCII)),
-        _ if kind == "cursor" => Some(if ev == Some("prompt") {
-            "{\"continue\": true}".into()
-        } else {
-            "{}".into()
-        }),
         _ => None,
     }
 }
 
 /// `amail hook KIND`: the event read from stdin, the answer printed.
 pub fn hook(kind: &str) {
-    use std::io::Read;
-    let mut b = Vec::new();
-    let _ = std::io::stdin().read_to_end(&mut b);
-    if let Some(out) = hook_with(kind, &String::from_utf8_lossy(&b)) {
-        use std::io::Write;
+    use std::io::{Read, Write};
+    let out = if kind == "cursor" {
+        // (Cursor is no agent of Sturnus's any more. A machine that had an earlier version may still have this in
+        // Cursor's hooks.json: the answer for "nothing to say", nothing read and nothing kept)
+        Some("{}".to_string())
+    } else {
+        let mut b = Vec::new();
+        let _ = std::io::stdin().read_to_end(&mut b);
+        hook_with(kind, &String::from_utf8_lossy(&b))
+    };
+    if let Some(out) = out {
         let _ = writeln!(std::io::stdout(), "{out}");
     }
 }
@@ -425,8 +411,8 @@ pub fn codex_sub_thread(session: &str, transcript: &str) -> anyhow::Result<bool>
             .is_some_and(|s| s.contains_key("subagent")))
 }
 
-/// What the agent said last: from the event, else the transcript's last assistant text (Claude Code / Codex / Cursor
-/// jsonl), from its tail.
+/// What the agent said last: from the event, else the transcript's last assistant text (Claude Code / Codex jsonl),
+/// from its tail.
 pub fn last_said(p: &Obj) -> anyhow::Result<Option<Value>> {
     let t = or(
         p.get("last_assistant_message")
@@ -464,13 +450,7 @@ pub fn last_said(p: &Obj) -> anyhow::Result<Option<Value>> {
             (_, Some(Value::Object(m))) => m.clone(),
             _ => d.clone(),
         };
-        // (Cursor's transcript keeps the role outside its message)
-        let role = if m.contains_key("role") {
-            m.get("role")
-        } else {
-            d.get("role")
-        };
-        if role.and_then(Value::as_str) != Some("assistant") {
+        if m.s("role") != Some("assistant") {
             continue;
         }
         let texts: Vec<Value> = match m.get("content") {
@@ -529,21 +509,15 @@ fn more_intro(me: &str, cwd: Option<&str>) -> String {
 
 /// The mailbox's paragraph a session is told as it begins: what it is and the verbs most sessions use; the rest is
 /// said by `amail help TOPIC`, when asked.
-const INTRO: &str = "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code, Codex and Cursor sessions on this machine; mail to you shows up here. Send: amail --as {me} send <name|all|user> \"text\" (user is the person; a note waits for the reader's next turn, a question or --wake reaches it now). Who is doing what: amail status. Those waiting on you are told when you stop; no DONE notes needed. A web page the person should see is not opened in a browser: amail show URL puts it on their desk; a file made for them to read is handed in with amail file PATH. Each of these and what follows is said in full by amail help TOPIC, when you need it.";
+const INTRO: &str = "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code and Codex sessions on this machine; mail to you shows up here. Send: amail --as {me} send <name|all|user> \"text\" (user is the person; a note waits for the reader's next turn, a question or --wake reaches it now). Who is doing what: amail status. Those waiting on you are told when you stop; no DONE notes needed. A web page the person should see is not opened in a browser: amail show URL puts it on their desk; a file made for them to read is handed in with amail file PATH. Each of these and what follows is said in full by amail help TOPIC, when you need it.";
 
-/// One event of a session (KIND: claude, codex, cursor; EV: what it means here): its entry on the board kept, and what
+/// One event of a session (KIND: claude, codex; EV: what it means here): its entry on the board kept, and what
 /// it is to be handed (its mail, its channels' posts, at its start a word of welcome), in the shape its agent reads.
 pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<Value>> {
     let Some(ev) = ev else { return Ok(None) };
-    let mut session = or(p.get("session_id").cloned().unwrap_or(Value::Null), || {
+    let session = or(p.get("session_id").cloned().unwrap_or(Value::Null), || {
         Ok(p.get("conversation_id").cloned().unwrap_or(Value::Null))
     })?;
-    if kind == "cursor" {
-        session = or(
-            p.get("conversation_id").cloned().unwrap_or(Value::Null),
-            || Ok(session.clone()),
-        )?;
-    }
     if !py::truthy(&session) {
         return Ok(None);
     }
@@ -610,25 +584,17 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
         return on_sub_event(&f, e, ev, p, now);
     }
     if !e.t("home") {
-        // (the folder it was opened in: Cursor's workspace, else the folder of its first event)
-        let fresh = e.is_empty();
-        let home = or(first_of(p.get("workspace_roots"))?, || {
-            Ok(if fresh {
-                p.get("cwd").cloned().unwrap_or(Value::Null)
-            } else {
-                Value::Null
-            })
-        })?;
-        e.insert("home".into(), home);
+        // (the folder it was opened in: that of its first event)
+        let first = e.is_empty();
+        let home = p.get("cwd").filter(|_| first).cloned();
+        e.insert("home".into(), home.unwrap_or(Value::Null));
     }
     e.insert("name".into(), json!(me));
     e.insert("kind".into(), json!(kind));
     e.insert("session".into(), json!(session));
     e.insert("at".into(), json!(now));
     let cwd = or(p.get("cwd").cloned().unwrap_or(Value::Null), || {
-        or(first_of(p.get("workspace_roots"))?, || {
-            Ok(e.get("cwd").cloned().unwrap_or(Value::Null))
-        })
+        Ok(e.get("cwd").cloned().unwrap_or(Value::Null))
     })?;
     e.insert("cwd".into(), cwd);
     // (the person spoke to it: at its start, and at a prompt that is not amail's or the deck's handing mail over (they
@@ -655,7 +621,7 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     // reply, a word to a session in no pane, `amail send` as the person): the person spoke to it too. Looked at, by
     // two `lstat`s, only where mail is handed over, and taken as the person's word there, at a stop or after a tool
     // as well)
-    let hands = matches!(ev, "start" | "post" | "stop") || (ev == "prompt" && kind != "cursor");
+    let hands = matches!(ev, "start" | "prompt" | "post" | "stop");
     // (and, kept apart, when the person last spoke to this session itself: typed here, or mailed it by its name. A
     // letter to everyone is not that (`guard::person_said_to`, which lifts what such a letter must not lift). An
     // entry from before this was kept starts from what it has)
@@ -681,12 +647,10 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     if let Some(t) = mailed {
         e.insert("person_at".into(), json!(t));
     }
-    // (a turn the person began that has not ended yet: Cursor's prompt can be handed nothing, its first tool's end can)
-    let persons_turn = persons || e.f("person_at").unwrap_or(0.0) > e.f("turn_end").unwrap_or(0.0);
     if persons {
         e.insert("person_at".into(), json!(now));
     }
-    if !matches!(kind, "claude" | "codex" | "cursor") {
+    if !matches!(kind, "claude" | "codex") {
         anyhow::bail!("KeyError: {}", py::repr_str(kind));
     }
     let pid = match agent {
@@ -821,7 +785,7 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
         // (a turn of its own has ended: what it said is there to read, as its hook tells it and no model guesses)
         e.insert("turn_end".into(), json!(now));
     }
-    if matches!(ev, "stop" | "said")
+    if ev == "stop"
         && let Some(s) = last_said(p)?
     {
         let Value::String(s) = s else {
@@ -848,19 +812,16 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
         // session: it is told its own name, as before)
         return Ok(None);
     }
-    if matches!(ev, "pre" | "said" | "end" | "ask") {
+    if matches!(ev, "pre" | "end" | "ask") {
         return Ok(None); // (never answer a permission request: that is the person's)
     }
     let cwd = cwd.filter(py::truthy).map(|c| py::py_str(&c));
     if matches!(ev, "start" | "prompt") {
         crate::join_mine(&me, cwd.as_deref())?;
     }
-    if ev == "prompt" && kind == "cursor" {
-        return Ok(None); // (Cursor cannot add context here: its mail comes after a tool, or when it stops)
-    }
-    // (a channel's posts at a turn's start — Cursor's, after a tool; calls and discussions also mid-work, and at a stop;
-    // read before the mail is taken: whatever goes wrong with them, the mail is still handed over)
-    let urgent = !(matches!(ev, "start" | "prompt") || (kind == "cursor" && ev == "post"));
+    // (a channel's posts at a turn's start; calls and discussions also mid-work, and at a stop; read before the mail
+    // is taken: whatever goes wrong with them, the mail is still handed over)
+    let urgent = !matches!(ev, "start" | "prompt");
     let items = match crate::news(&me, urgent, true, None) {
         Ok(i) => i,
         Err(x) => {
@@ -868,10 +829,7 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
             Vec::new()
         }
     };
-    let held = if persons
-        || mailed.is_some()
-        || (kind == "cursor" && persons_turn && matches!(ev, "post" | "stop"))
-    {
+    let held = if persons || mailed.is_some() {
         crate::Held::Hand
     } else {
         crate::Held::Leave
@@ -905,14 +863,7 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
         if mails.is_empty() && items.is_empty() {
             return Ok(None);
         }
-        return Ok(Some(if kind == "cursor" {
-            json!({"followup_message": text})
-        } else {
-            json!({"decision": "block", "reason": text})
-        }));
-    }
-    if kind == "cursor" {
-        return Ok(Some(json!({"additional_context": text})));
+        return Ok(Some(json!({"decision": "block", "reason": text})));
     }
     let name = p.get("hook_event_name").cloned().unwrap_or(Value::Null);
     Ok(Some(

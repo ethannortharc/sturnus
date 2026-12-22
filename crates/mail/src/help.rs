@@ -370,8 +370,8 @@ mod tests {
         );
         let setup = own_text("setup");
         assert!(
-            setup.contains("  amail hook claude|codex|cursor")
-                && setup.ends_with("\n\nMail lives in $AMAIL_HOME (default /tmp/amail-<uid>: writable from Codex's and Cursor's sandboxes)."),
+            setup.contains("  amail hook claude|codex ")
+                && setup.ends_with("\n\nMail lives in $AMAIL_HOME (default /tmp/amail-<uid>: writable from Codex's sandbox)."),
             "{setup}"
         );
         assert!(own_text("locks").contains("  amail install-git REPO"));

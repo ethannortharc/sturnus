@@ -350,12 +350,6 @@ pub fn transcript_of(s: &Obj, sub_thread: &dyn Fn(&str, &str) -> bool) -> Option
                 all.sort();
                 all.into_iter().next()
             }
-            // (its sessionStart hook gives no transcript_path yet)
-            Some("cursor") => glob(&under_home(&format!(
-                ".cursor/projects/*/agent-transcripts/{id}/{id}.jsonl"
-            )))
-            .into_iter()
-            .next(),
             _ => None,
         }
     };

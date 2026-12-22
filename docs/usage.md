@@ -76,7 +76,7 @@ amail usage spend --by session       # every session (or --by project, --by mode
 amail usage spend --json             # the same as data
 ```
 
-Its first line says that what follows is data, not instructions. Its answer always comes, whatever was read: what does not fit in an answer (60,000 bytes) is left out, and it says so (in the text, a line *… N more not shown*; with `--json`, `cut`: how many of each list were left out). `GET /api/usage?spend=1&days=N` gives the same as data, to whoever is signed in: `{days, prices: {as_of, sources, own}, total, projects, sessions, models, unpriced, unpriced_rest, cursor, read: {behind, bytes, of, at}}`.
+Its first line says that what follows is data, not instructions. Its answer always comes, whatever was read: what does not fit in an answer (60,000 bytes) is left out, and it says so (in the text, a line *… N more not shown*; with `--json`, `cut`: how many of each list were left out). `GET /api/usage?spend=1&days=N` gives the same as data, to whoever is signed in: `{days, prices: {as_of, sources, own}, total, projects, sessions, models, unpriced, unpriced_rest, read: {behind, bytes, of, at}}`.
 
 ### What the dollars are
 
@@ -103,7 +103,6 @@ A row whose `match` is one of Sturnus's replaces it; another is added. `in`, `ou
 
 - **Claude Code**: its conversation files under `~/.claude/projects/`, under the folder `CLAUDE_CONFIG_DIR` names, and under the folders you list (below); a session's sub-agents' files beside it. Of each answer: its usage figures, its model, its time, its session's id and its folder. An answer written as several lines is counted once, by its id, also when a conversation gone on with carries it into another file.
 - **Codex**: its threads under `~/.codex/sessions/` (or `CODEX_HOME`), and under the folders you list: the running total of tokens each thread writes, counted by how much it grew, with the model of the turn before it; a sub-agent's thread counts in the session that started it.
-- **Cursor**: not counted. Its chat store says nothing of tokens; the block says so when you have Cursor sessions.
 - **Never** a word of what was said, asked, or done: of a line only the figures above are taken, and the rest of it is passed over unread into memory.
 - **Never** another folder: not one that a session's path in Sturnus's record names, nor one that a note of amail's status line names. Each folder read must be a folder of yours (of the user Sturnus runs as).
 

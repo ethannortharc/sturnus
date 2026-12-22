@@ -887,10 +887,6 @@ fn the_route_gives_the_figures_and_amail_usage_spend_says_them_plainly() {
                 "INSERT INTO segs (kept, n, kind, conv, began) VALUES ('k-1', 0, 'claude', ?, 0)",
                 [S1],
             )?;
-            c.execute(
-                "INSERT INTO segs (kept, n, kind, conv, began) VALUES ('k-2', 0, 'cursor', 'c1', 0)",
-                [],
-            )?;
             Ok(())
         })
         .unwrap();
@@ -927,12 +923,13 @@ fn the_route_gives_the_figures_and_amail_usage_spend_says_them_plainly() {
         }
         assert_eq!(r["prices"]["as_of"], json!("2026-12-11"));
         assert_eq!(r["read"]["behind"], json!(false));
+        // (nothing of Cursor's, and said so: the iPhone app up to 0.7.0 cannot read the answer without it)
+        assert_eq!(r["cursor"], json!(false));
         assert_eq!(
             r["sessions"][0]["name"],
             json!(format!("{MARKUP} line two"))
         );
         assert_eq!(r["sessions"][0]["kept"], json!("k-1"));
-        assert_eq!(r["cursor"], json!(true));
         // (without spend: the lists as they were)
         assert!(w.get("/api/usage?days=7").1.get("most").is_some());
         // (a session asks: the command waits while the plugin's loop answers)
@@ -945,11 +942,6 @@ fn the_route_gives_the_figures_and_amail_usage_spend_says_them_plainly() {
         assert!(out.0.contains("The last 7 days ("), "{}", out.0);
         assert!(out.0.contains("By project"), "{}", out.0);
         assert!(out.0.contains("made-up/proj-one"), "{}", out.0);
-        assert!(
-            out.0.contains("Cursor's sessions are not counted"),
-            "{}",
-            out.0
-        );
         assert!(
             !out.0.contains("line two\n") && !out.0.contains("\nline two"),
             "{}",

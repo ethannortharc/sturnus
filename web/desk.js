@@ -1332,7 +1332,7 @@ const DKC = {
 // (the backends as they are now, from what the page is told of sessions and groups: {groups: [{g, name, mux, clients,
 // term, cmd, rows, looks}], bare: [row]}. A row: a session with how it stands, what it is, where, and where to go)
 function dkTerms() {
-  const ses = (S.sessions || []).filter(x => !['gone', 'ended'].includes(x.state) && !x.sub), kinds = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' };
+  const ses = (S.sessions || []).filter(x => !['gone', 'ended'].includes(x.state) && !x.sub), kinds = { claude: 'Claude Code', codex: 'Codex' };
   const st = x => ({ working: 'go', waiting: 'you' }[x.state] || 'idle');
   const term = (g, pane) => `#/term/${encodeURIComponent(g)}${pane ? '/' + encodeURIComponent(pane) : ''}`;
   const row = x => { const k = (S.kept || []).find(y => y.live === x.id), loc = x.loc || null;
@@ -1554,12 +1554,16 @@ function dkNextOf(v) {
       : go ? [tt('正在做', 'Being worked on'), go.line || go.title, 'go', dkK(go.kept)] : fr ? [tt('做完了，还没看', 'Done, not read'), fr.line || fr.title, 'done', dkK(fr.kept)]
         : v.open[0] ? [tt('还开着', 'Still open'), v.open[0].next || v.open[0].now || v.open[0].title, 'idle', `${dkHref(v.id)}/p/${encodeURIComponent(v.open[0].id)}`] : null;
 }
+// (a session on the matter, started from its own page: the new-session page with the project picked. A matter that is no
+// project, only what one session was about, is gone on with there)
+const dkNewOn = v => (v.folder ? `<a class="dk-btn key dk-new" href="#/new/${encodeURIComponent(v.id)}">${I.plus}${tt('开新会话', 'New session')}</a>` : '');
 function dkBriefHtml(v) {
   const n = s => v.parts.filter(p => p.stage === s).length, bar = DSTAGES.map(s => [s, n(s)]).filter(x => x[1]);
   const nxt = dkNextOf(v);
   const you = v.settled.filter(d => d.by === 'you').length;
   return `<div class="dk-bown"><div class="dk-bh"><h1>${esc(v.title)}</h1>${dkChip(v.st, tt(...DST[v.st]))}</div>
     <div class="dk-sub">${v.folder ? `<code title="${esc(v.folder)}">${esc(v.folder.replace(/^\/(Users|home)\/[^/]+/, '~'))}</code>` : tt('没有仓库：一条会话里谈的事', 'No repository: what a session was about')}</div>
+    ${dkNewOn(v)}
     ${bar.length ? `<div class="dk-bbar">${dkBar(bar, v.ships)}<div class="lg">${bar.map(([s, k]) => `<span><i class="dk-dot sg-${s === 'done' && !v.ships ? 'out' : s}"></i>${dkStageName(s, v.ships)} ${k}</span>`).join('')}</div></div>` : ''}
     <div class="dk-nums"><div><b>${v.settled.length}</b><span>${tt('已定', 'Settled')}</span><small>${tt(`你定的 ${you}`, `${you} by you`)}</small></div><div><b>${v.open.length}</b><span>${tt('开着', 'Open')}</span></div><div><b>${v.words}</b><span>${tt('你说过', 'Words of yours')}</span></div></div>
     ${nxt ? `<a class="dk-next st-${nxt[2]}" href="${nxt[3]}"><b>${nxt[0]}</b><span>${esc(nxt[1])}</span></a>` : ''}
@@ -1586,8 +1590,8 @@ function dkDrawMatter() {
   if (v.id !== route.id) return location.replace(location.hash.replace(encodeURIComponent(route.id), encodeURIComponent(v.id)));  // (merged into another: its address)
   if (route.tab === 'board') {
     const near = ((DK.d || {}).cards || []).filter(x => x.id === v.id || (x.active && (x.space || '') === (v.space || '')));  // (the matters beside it: its workspace's)
-    draw('dk-bdh', [v.title, v.st, LANG, near.map(x => [x.id, x.title, x.st])], () => {
-      $('#dkBdH').innerHTML = `<h1>${esc(v.title)}</h1>${dkChip(v.st, tt(...DST[v.st]))}<a class="dk-btn" href="${dkHref(v.id)}">${DI.tree}${tt('展开成树', 'As a tree')}</a><span class="sp"></span>
+    draw('dk-bdh', [v.title, v.st, v.folder, LANG, near.map(x => [x.id, x.title, x.st])], () => {
+      $('#dkBdH').innerHTML = `<h1>${esc(v.title)}</h1>${dkChip(v.st, tt(...DST[v.st]))}<a class="dk-btn" href="${dkHref(v.id)}">${DI.tree}${tt('展开成树', 'As a tree')}</a>${dkNewOn(v)}<span class="sp"></span>
         <nav class="dk-switch" aria-label="${tt('换一件事', 'Another matter')}">${near.map(x => `<a href="${dkHref(x.id)}/board" class="${x.id === v.id ? 'on' : ''}">${dkDot(x.st)}${esc(x.title)}</a>`).join('')}</nav>`;
     });
     draw('dk-bdc', [v.parts, v.ships, LANG], () => {  // (each column, and the row of them, stays where the person scrolled it)

@@ -45,7 +45,7 @@ impl Home {
         }
         for (k, _) in std::env::vars_os() {
             let k = k.to_string_lossy().into_owned();
-            if ["ZELLIJ", "TMUX", "CODEX_", "CURSOR_", "CLAUDE_"]
+            if ["ZELLIJ", "TMUX", "CODEX_", "CLAUDE_"]
                 .iter()
                 .any(|x| k.starts_with(x))
                 || ["AMAIL_NAME", "AMAIL_DEBUG", "AMAIL_SKIP"].contains(&k.as_str())
@@ -674,41 +674,6 @@ fn a_start_hands_held_mail_over_and_so_does_the_inbox() {
         text.starts_with("[amail] 1 new message for you (codex-cccccc):")
             && text.contains(" went between you and codex-dddddd with no word from the person; it waited for the person's word, or for you to ask for your mail]: third"),
         "{text}"
-    );
-}
-
-#[test]
-fn cursor_is_handed_held_mail_at_its_first_tool_in_a_turn_the_person_began() {
-    let _h = Home::new();
-    let conv = "eeeeeeee-0000-4000-8000-000000000000";
-    let me = "cursor-eeeeee";
-    let cursor = |event: &str, more: Value| {
-        let mut p = more.as_object().cloned().unwrap_or_default();
-        p.insert("conversation_id".into(), json!(conv));
-        p.insert("hook_event_name".into(), json!(event));
-        on_event("cursor", sturnus_mail::event_of(event), &p).unwrap()
-    };
-    let t = now();
-    let one = Limits {
-        fast: (1, 300.0),
-        ..Limits::default()
-    };
-    cursor("stop", json!({}));
-    send_guarded("ga", me, "first", None, false, t, &one).unwrap();
-    take(me, false, false, None, Held::Leave).unwrap();
-    assert!(held(&send_guarded("ga", me, "held", None, false, t + 1.0, &one).unwrap()).is_some());
-    // (a turn the deck began: not handed over)
-    cursor("beforeSubmitPrompt", json!({"prompt": "[amail] 有新消息"}));
-    assert_eq!(cursor("postToolUse", json!({})), None);
-    assert_eq!(cursor("stop", json!({})), None);
-    // (the person's: at its first tool's end)
-    cursor("beforeSubmitPrompt", json!({"prompt": "go"}));
-    let got = cursor("postToolUse", json!({})).unwrap();
-    assert!(
-        got["additional_context"]
-            .as_str()
-            .is_some_and(|c| c.contains("[held: 1 message went between you and ga")),
-        "{got}"
     );
 }
 

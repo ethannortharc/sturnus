@@ -668,17 +668,7 @@ impl Terms {
         let mut out = Vec::new();
         for pid in self.a.pids() {
             let Some(p) = self.a.proc(pid) else { continue };
-            if ![
-                "claude",
-                "codex",
-                "zellij",
-                "cursor-agent",
-                "agent",
-                "node",
-                "MainThread",
-            ]
-            .contains(&p.0.as_str())
-            {
+            if !["claude", "codex", "zellij"].contains(&p.0.as_str()) {
                 continue;
             }
             if let Some(args) = self.a.proc_args(pid) {
@@ -773,11 +763,10 @@ impl Terms {
     }
 
     /// Whether the agent whose process is PID runs under another agent: a process above it is one an agent starts
-    /// things from, by its command name and line (`sturnus_base::procs::under_in`, asked of this part's processes).
+    /// things from, by its command name (`sturnus_base::procs::under_in`, asked of this part's processes).
     /// What such a run's environment names (the pane, the deck's marks for a session it started) is its starter's.
     pub fn under_agent(&self, pid: i64) -> bool {
-        let up = self.a.ancestors(Some(pid));
-        sturnus_base::procs::under_in(&up, pid, &|p| self.a.proc_args(p))
+        sturnus_base::procs::under_in(&self.a.ancestors(Some(pid)), pid)
     }
 
     pub fn cwd_of(&self, pid: i64) -> Option<String> {

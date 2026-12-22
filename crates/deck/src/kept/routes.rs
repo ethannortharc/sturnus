@@ -312,7 +312,8 @@ impl Keep {
                     return msg(false, tx("选一个 agent", "Pick an agent"));
                 }
                 // (beside: for a new session that goes on beside this one, which stays as it is)
-                let (note, f) = self.handover_how(&kid, &word(b, "text"), has(b, "beside"))?;
+                let beside = has(b, "beside");
+                let (note, f) = self.handover_how(&kid, &word(b, "text"), beside)?;
                 // (held, so that the note sent back is said to be Sturnus's, as it was written or changed by the person:
                 // what it says of the tasks and of what agents said is no word of the person's)
                 crate::deck_said::offer(
@@ -321,7 +322,12 @@ impl Keep {
                     &note,
                     sturnus_base::now(),
                 );
-                data(true, json!({"note": note, "file": f}))
+                let mut out = json!({"note": note, "file": f});
+                // (the project the note is about: the form that asks for it stands at one)
+                if beside {
+                    out["project"] = self.project_now(&kid).into();
+                }
+                data(true, out)
             }
             // (the sessions a restart ended: all of them on again, or the offer put away)
             "recover" => self.recover(b),
@@ -491,7 +497,12 @@ impl Keep {
     fn kept_route(&self, a: &Asked) -> Answer {
         let kid = a.req.query("id").unwrap_or_default();
         if kid.is_empty() {
-            let all: Vec<Value> = self.kept_now().values().cloned().collect();
+            let all: Vec<Value> = self
+                .kept_now()
+                .values()
+                .filter(|k| !py::truthy(py::get(k, "unsaid")))
+                .cloned()
+                .collect();
             return Answer::json(a.req, &json!({"ok": true, "kept": all}), 200);
         }
         match self.kept_page(&kid) {
@@ -747,7 +758,10 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
             let k = keep.clone();
             let page = move |a: &Asked| {
                 let v = match a.req.query("kind") {
-                    Some(kind) => k.given_new(&kind, &a.req.query("cwd").unwrap_or_default()),
+                    Some(kind) => {
+                        let of = |x: &str| a.req.query(x).unwrap_or_default();
+                        k.given_new(&kind, &of("cwd"), &of("matter"))
+                    }
                     None => k.agents_page(),
                 };
                 Answer::json(a.req, &v, 200)

@@ -733,8 +733,8 @@ fn step<T>(c: &Connection, f: impl FnOnce(&Connection) -> anyhow::Result<T>) -> 
     }
 }
 
-/// Make one change, in the store; from a sandbox that cannot write there (Codex's, Cursor's), through a file in HOME
-/// that sturnus applies. The id is known either way.
+/// Make one change, in the store; from a sandbox that cannot write there (Codex's), through a file in HOME that
+/// sturnus applies. The id is known either way.
 pub fn task_do(op: Value) -> anyhow::Result<Option<String>> {
     let mut op = match op {
         Value::Object(o) => o,

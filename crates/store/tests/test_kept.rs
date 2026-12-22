@@ -415,7 +415,7 @@ mod binding {
         );
     }
 
-    /// New after 0.49.0 (seen on a machine: a session at work in Claude Code was continued as a Cursor session). A
+    /// New after 0.49.0 (seen on a machine: a session at work in Claude Code was continued as another agent's). A
     /// session started again to go on with the conversation it has is known by that conversation, and the mark the
     /// deck issued for the start stayed unclaimed: the next process seen with it took the session, a run the session
     /// itself started (it inherits the mark), and gave the session its own kind. The mark is that process's from the
@@ -440,18 +440,16 @@ mod binding {
         );
         // (what it starts inherits both words: seen as a window of another agent, with no conversation yet, and then
         // with one)
-        let stray = json!({"id": "cursor-window:700", "kind": "cursor", "session": null, "name": "Cursor · work:3", "state": "idle",
+        let stray = json!({"id": "codex-window:700", "kind": "codex", "session": null, "name": "Codex · work:3", "state": "idle",
             "at": 400, "since": 400, "cwd": "/r/sturnus", "loc": {"mux": "zellij", "session": "work", "pane": "3"}, "pid": 700,
             "pid_at": 400, "want": kid, "mark": "m1", "unknown": true});
-        assert!(
-            !bind(&b, &[again.clone(), stray.clone()], 410.0).contains_key("cursor-window:700")
-        );
+        assert!(!bind(&b, &[again.clone(), stray.clone()], 410.0).contains_key("codex-window:700"));
         // (and in a pass that does not see the session itself)
-        assert!(!bind(&b, std::slice::from_ref(&stray), 420.0).contains_key("cursor-window:700"));
+        assert!(!bind(&b, std::slice::from_ref(&stray), 420.0).contains_key("codex-window:700"));
         let mut talking = stray.clone();
         talking["session"] = json!("chat-9");
         let got = bind(&b, std::slice::from_ref(&talking), 430.0);
-        assert_ne!(got["cursor-window:700"], kid);
+        assert_ne!(got["codex-window:700"], kid);
         let k = get(&b, &kid);
         assert_eq!(k["kind"], "claude");
         same(

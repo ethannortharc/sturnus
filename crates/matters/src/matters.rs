@@ -414,7 +414,7 @@ impl Matters {
             let line = crate::py::int(crate::py::at(r, "seg")) * 1_000_000
                 + crate::py::int(crate::py::at(r, "n"));
             if crate::py::at(r, "who") == "user" {
-                when = crate::py::or(crate::py::at(r, "at"), when); // (a word with no time of its own, as Cursor's have: that of the word before it)
+                when = crate::py::or(crate::py::at(r, "at"), when); // (a word with no time of its own: that of the word before it)
                 let mut hits = Counter::default();
                 // (what amail typed there is another session's words, or the deck's, not the person's)
                 let theirs = rt.trim_start().starts_with("[amail]");

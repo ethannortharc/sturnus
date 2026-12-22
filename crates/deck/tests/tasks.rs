@@ -998,7 +998,7 @@ fn plan(w: &World, base: f64) -> Vec<Value> {
          "title": "Notes", "tool": "AskUserQuestion", "tool_at": 5, "tool_end": 9},
         {"id": "claude:s3", "name": "old-3", "kind": "claude", "state": "gone", "title": "x"},
         {"id": "claude:s4", "name": "hid-4", "kind": "claude", "state": "waiting", "hidden": true},
-        {"id": "cursor:s5", "name": "cur-5", "kind": "cursor", "state": "idle", "stale": true, "workspace": wkey},
+        {"id": "codex:s5", "name": "cur-5", "kind": "codex", "state": "idle", "stale": true, "workspace": wkey},
         {"id": "claude:s6", "name": "ask-6", "kind": "claude", "state": "working", "tool": "AskUserQuestion", "tool_at": 9, "tool_end": 5},
     ]);
     let mut p = vec![
@@ -1040,7 +1040,7 @@ fn plan(w: &World, base: f64) -> Vec<Value> {
         seed(json!({"do": "add", "who": "person", "id": "t-seed05", "scope": app, "scope_name": "app", "title": "Some day", "at": h(8.0)})),
         seed(json!({"do": "set", "who": "person", "id": "t-seed05", "status": "backlog", "at": h(8.5)})),
         seed(json!({"do": "add", "who": "summary", "id": "t-seed06", "scope": wkey, "scope_name": "ws", "title": "Workspace chores", "at": h(9.0)})),
-        link("t-seed06", "cur-5", "cursor:s5", h(9.5)),
+        link("t-seed06", "cur-5", "codex:s5", h(9.5)),
         seed(json!({"do": "add", "who": "summary", "id": "t-seed07", "scope": app, "scope_name": "app", "title": "Waited long", "at": h(-200.0)})),
         seed(json!({"do": "set", "who": "summary", "id": "t-seed07", "status": "waiting", "at": h(-200.0)})),
         seed(json!({"do": "add", "who": "summary", "id": "t-seed08", "scope": app, "scope_name": "app", "title": "Ended recently", "at": h(10.0)})),

@@ -56,18 +56,9 @@ impl Reports {
             .cloned()
     }
 
-    /// When a conversation file last changed, its write-ahead log counted (SQLite's: a Cursor chat): 0 when there is
-    /// neither. (The Python's `max(…, default=0)`: a time, or the int 0.)
+    /// When a conversation file last changed: 0 when it is not there. (The Python's: a time, or the int 0.)
     pub fn moved(path: &str) -> Value {
-        let times: Vec<f64> = [path.to_string(), format!("{path}-wal")]
-            .iter()
-            .filter(|p| py::exists(p))
-            .filter_map(|p| py::getmtime(p).ok())
-            .collect();
-        match times.into_iter().reduce(f64::max) {
-            Some(t) => json!(t),
-            None => json!(0),
-        }
+        py::getmtime(path).map_or(json!(0), |t| json!(t))
     }
 
     pub fn due(&self, s: &Obj) -> bool {

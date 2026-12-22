@@ -298,7 +298,7 @@ fn plan() -> Vec<Value> {
         set(json!({"state": {"sessions": [
             {"name": "claude-k1", "kind": "claude", "state": "working", "home": game, "title": "Building   the game", "summary": "s"},
             {"name": "codex-2", "kind": "codex", "state": "idle", "cwd": "$ROOT/home/code/inhome", "summary": "a summary only", "bg": true},
-            {"name": "cursor-3", "kind": "cursor", "state": "waiting", "cwd": "/somewhere/else"},
+            {"name": "codex-3", "kind": "codex", "state": "waiting", "cwd": "/somewhere/else"},
             {"name": "gone-4", "kind": "claude", "state": "gone"},
             {"name": "ended-5", "kind": "claude", "state": "ended"},
             {"name": "idle-6", "kind": "pi", "state": "idle", "title": "x".repeat(200)},

@@ -472,8 +472,7 @@ fn test_a_shared_service_that_reports_to_another_mailbox_is_noticed() {
 fn with_the_usual_mailbox_another_user_s_a_window_that_names_none_is_still_this_deck_s() {
     // Where the usual mailbox is not a folder of this user's (here a link, as another user could leave one), every
     // program comes to the mailbox apart from it, the deck too. A window that names no mailbox was still held to
-    // report to the usual one: with the deck's own mail apart, no Codex and no Cursor window was listed or typed
-    // into.
+    // report to the usual one: with the deck's own mail apart, no Codex window was listed or typed into.
     let w = world();
     let usual = PathBuf::from(w.p("usual"));
     std::os::unix::fs::symlink(w.p("somebody-s"), &usual).unwrap();
@@ -550,8 +549,8 @@ fn a_window_says_where_it_is_and_is_busy_while_its_conversation_is_written() {
         (&s["state"], &s["unknown"], &s["session"]),
         (&json!("working"), &json!(true), &json!("T-9"))
     );
-    let bare = window("cursor", 8, None, 10.0, None, None, None);
-    assert_eq!(bare["name"], "Cursor · pid 8");
+    let bare = window("codex", 8, None, 10.0, None, None, None);
+    assert_eq!(bare["name"], "Codex · pid 8");
     assert_eq!(
         (&bare["state"], &bare["since"], &bare["transcript"]),
         (&json!("idle"), &json!(10.0), &Value::Null)
@@ -2241,11 +2240,9 @@ fn a_codex_thread_whose_entry_names_a_pane_is_a_thread_still_where_the_shared_se
 }
 
 #[test]
-fn what_a_session_s_own_shell_runs_is_no_window_of_another_agent() {
-    // Cursor's CLI is known by its command line, and any process with that line in a pane was a window of Cursor's:
-    // `cursor-agent --version` from a Claude Code session's shell too, for the second or two it ran. It carries what
-    // its starter's terminal was given (the pane, the deck's marks), and was taken for the session it was started
-    // by, which became a Cursor session from then on. What runs under another agent is no window of the person's.
+fn cursor_s_cli_is_no_session_wherever_it_runs() {
+    // Cursor is no agent of the deck's any more: its CLI, which runs as node and was known by its command line, is no
+    // session, neither one run from a session's own shell nor one in a pane of its own.
     let w = world();
     let me = i64::from(std::process::id());
     lead_entry(&w, json!({}));
@@ -2260,8 +2257,7 @@ fn what_a_session_s_own_shell_runs_is_no_window_of_another_agent() {
         &["/made-up/.local/bin/agent", "--version"],
     );
     run.ppid = me;
-    // (one the person opened in a pane of its own)
-    let apart = proc(802, "MainThread", &["/made-up/.local/bin/agent"]);
+    let apart = proc(802, "MainThread", &["/made-up/.local/bin/cursor-agent"]);
     let (hub, _) = hub_over(
         &w,
         vec![
@@ -2272,9 +2268,7 @@ fn what_a_session_s_own_shell_runs_is_no_window_of_another_agent() {
     );
     hub.collect().unwrap();
     let ids: Vec<String> = hub.everyone().iter().map(|s| py_s(&s["id"])).collect();
-    assert!(!ids.contains(&"cursor-window:801".to_string()), "{ids:?}");
-    assert!(ids.contains(&"cursor-window:802".to_string()), "{ids:?}");
-    assert!(ids.contains(&"claude:C-9".to_string()), "{ids:?}");
+    assert_eq!(ids, ["claude:C-9"]);
 }
 
 // ---------- put right after 0.49.0: a session called what a live one is called was that session to the deck ----------

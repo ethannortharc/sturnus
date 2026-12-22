@@ -82,7 +82,7 @@ Read a [daily briefing](operations.md#briefings) based on conversations and task
   <img src="media/v0.50.0/cost-light.webp" alt="Two atlas-api sessions account for $70.22 of the $126.02 estimated total in this sample.">
 </picture>
 
-[Cost estimates](usage.md#what-the-agents-work-costs) use Claude Code and Codex token counts at API list prices. Cursor sessions are excluded. Your bill may differ.
+[Cost estimates](usage.md#what-the-agents-work-costs) use Claude Code and Codex token counts at API list prices. Your bill may differ.
 
 ## Publish
 

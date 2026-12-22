@@ -3,8 +3,8 @@
 //! command line of a new session; everywhere's also written into the agents' own settings, for a session opened by
 //! hand in a terminal. A session gone on with keeps its own model: a preference is for what is new.
 //!
-//! In the settings: `prefs: {all: {claude: {model, effort}, codex: {…}, cursor: {…}, words}, projects: {ID: {the
-//! same, folders}}}`, ID a matter's.
+//! In the settings: `prefs: {all: {claude: {model, effort}, codex: {…}, words}, projects: {ID: {the same,
+//! folders}}}`, ID a matter's. (What an earlier version kept for Cursor there is neither used nor shown, and stays.)
 
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -16,7 +16,7 @@ use sturnus_base::{py, py_len};
 use crate::config::Config;
 
 /// The kinds of agent a preference can be for.
-pub const KINDS: [&str; 3] = ["claude", "codex", "cursor"];
+pub const KINDS: [&str; 2] = ["claude", "codex"];
 /// Characters of the words of one scope, at most.
 pub const WORDS_MOST: usize = 2_000;
 
@@ -130,7 +130,11 @@ pub fn shown(cfg: &Value, projects: &[Vec<String>]) -> Value {
             of.insert(id.clone(), one.into());
         }
     }
-    json!({"all": scope(cfg, None), "projects": of})
+    let mut all = scope(cfg, None).clone();
+    if let Some(all) = all.as_object_mut() {
+        all.shift_remove("cursor");
+    }
+    json!({"all": all, "projects": of})
 }
 
 /// Set what a scope says for KIND: everywhere (no PROJECT), or a project by the ids it goes by, its own first. (What the
@@ -805,12 +809,6 @@ mod tests {
                 p("d", ""),
                 "codex -c model_provider=x -m d",
             ),
-            (
-                "cursor",
-                "cursor-agent --model a",
-                p("b", "high"),
-                "cursor-agent --model b",
-            ),
             ("shell", "zsh -l", p("b", "high"), "zsh -l"),
         ] {
             assert_eq!(line(kind, words, &pref), want, "{words}");
@@ -842,7 +840,6 @@ mod tests {
                 p("a", "low"),
             ),
             ("codex", "codex -cmodel='b' -c model_provider=x", p("b", "")),
-            ("cursor", "cursor-agent --model a", p("a", "")),
         ] {
             let argv: Vec<String> = words.split(' ').map(String::from).collect();
             assert_eq!(read(&argv, kind), want, "{words}");
@@ -858,8 +855,9 @@ mod tests {
 
     #[test]
     fn projects_made_one_are_shown_as_one() {
-        let cfg = json!({"prefs": {"all": {"claude": {"model": "opus"}}, "projects": {
-            "m1": {"claude": {"effort": "max"}},
+        // (with what an earlier version kept for Cursor, which is not shown)
+        let cfg = json!({"prefs": {"all": {"claude": {"model": "opus"}, "cursor": {"model": "z"}}, "projects": {
+            "m1": {"claude": {"effort": "max"}, "cursor": {"model": "z"}},
             "m2": {"claude": {"model": "fable", "effort": "low"}, "words": "theirs", "folders": ["/w"]},
             "m3": {"words": "alone"},
         }}});

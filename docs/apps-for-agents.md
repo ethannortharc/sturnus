@@ -370,7 +370,7 @@ Tries the running app against the contract, one request after another, and print
 | each tool's kind | its annotations | `readOnlyHint` true, or `readOnlyHint` false with `destructiveHint` true or false; else a note: it is held as *cannot be undone* |
 | a header that differs | `Mcp-Method: tools/call` over a body that says `tools/list` | 400 with the error -32020 |
 | a method it does not have | `sturnus/no-such-method` | 404 with the error -32601 |
-| where it listens | only for an app Sturnus runs: a connection to its port on each other address of this machine (up to 8, 300 ms each) | none taken (no other address: a note that it could not be tried) |
+| where it listens | only for an app Sturnus runs: a connection to its port on each other address of this machine (up to 8, 300 ms each) | none taken (no other IPv4 address: a note that it could not be tried); an address in a tailnet is not tried |
 
 - **It calls no tool**, and is not kept among the calls. It holds what a call is held to: the session's name, an app elsewhere that you have not opened (refused, and nothing sent), one of the app's four call slots while it runs, one of the session's sixty calls a minute. An app with a tools' address and no key is refused.
 - Its requests go to the app's tools' address (an app nobody said a path of: `/mcp`) and to its page, nowhere else, by the same rules as Sturnus's calls (`http` only to this machine, no redirect, no proxy). Each has 5 seconds, the whole check 30; what was not reached by then is said as not tried.

@@ -890,7 +890,7 @@ impl Hub {
             }
             let kind = at(n, "kind")
                 .as_str()
-                .filter(|k| matches!(*k, "claude" | "codex" | "cursor"))
+                .filter(|k| matches!(*k, "claude" | "codex"))
                 .unwrap_or("claude");
             let name = if sturnus_terms::NAME.is_match(&py::text(at(n, "name"))) {
                 at(n, "name").clone()

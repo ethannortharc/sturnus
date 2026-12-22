@@ -61,7 +61,7 @@ def make(db, base):
     tm = lambda sock, grp, pane, **k: {'mux': 'tmux', 'grp': f'tmux:{grp}', 'pane': pane, 'sock': socks[sock], **k}
     add('wide', '发布 0.9 版本：把手机上的配对和新的报告页一起做完', '/r/garden/app', 'claude', w1, at=T(2026, 12, 1, 10), state='working',
         term=[tm('a', 'garden', '%1')])
-    add('long', 'Tidy the notes and write the README for the orchard project, all of it', '/r/long/notes', 'cursor', w2,
+    add('long', 'Tidy the notes and write the README for the orchard project, all of it', '/r/long/notes', 'codex', w2,
         at=T(2026, 12, 1, 9), state='waiting', term=[tm('a', 'long', '%9')])
     add('named', '', '/r/else', 'codex', name='quiet-one', at=T(2026, 12, 1, 8), state='idle',
         term=[{'mux': 'zellij', 'grp': 'garden', 'pane': '3'}])
@@ -75,7 +75,8 @@ def make(db, base):
     add('lost', 'tmux missing sock', '/r/garden/w', 'claude', at=T(2026, 11, 30, 6), state='working', term=[tm('c', 'gone', '%4')])
     add('same', '一模一样', '/r/same', 'claude', at=T(2026, 11, 29, 9))
     add('same2', '一模一样 too', '/r/same2', 'claude', at=T(2026, 11, 29, 9))  # (the same time as the one before)
-    add('notes', 'More notes', '/r/notes', 'pi', at=T(2026, 11, 28, 9), state='stopped',
+    # (a session of Cursor's, no agent of the Rust's any more: one an earlier version kept is listed as any other)
+    add('notes', 'More notes', '/r/notes', 'cursor', at=T(2026, 11, 28, 9), state='stopped',
         term=[tm('b', 'st-n', '%7', ended=T(2026, 11, 28, 10))])
     add('kept', 'Archived but running', '/r/kept', 'claude', at=T(2026, 12, 2, 9), state='working', term=[tm('b', 'st-k', '%3')],
         archived=T(2026, 12, 2, 10))
@@ -83,7 +84,7 @@ def make(db, base):
     add('edge2', 'é' * 34, '/r/edge2', 'claude', at=T(2026, 11, 27, 8))
     add('odd', 'An odd state', '/r/odd', 'claude', at=T(2026, 11, 27, 7), state='starting', term=[tm('b', 'st-o', '%8')])  # (its pane is gone: shown stopped; were it there, the Python would stop at its state)
     for i in range(30):
-        add(f'f{i}', f'filler {i} 填充', f'/r/fill/{i}', ['claude', 'codex', 'cursor'][i % 3], w2 if i % 2 else None,
+        add(f'f{i}', f'filler {i} 填充', f'/r/fill/{i}', ['claude', 'codex', 'pi'][i % 3], w2 if i % 2 else None,
             at=T(2026, 10, 1) + i * 3600)
     n = {}
 

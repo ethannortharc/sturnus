@@ -141,29 +141,6 @@ fn call(c: &Value) -> Value {
                 .collect();
             opt(codex_asked(&args))
         }
-        "cursor_chat" => {
-            let files: Vec<String> = a["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| s(x).to_owned())
-                .collect();
-            opt(cursor_chat(a["pid"].as_i64().unwrap(), &|_| files.clone()))
-        }
-        "cursor_message" => Value::Object(cursor_message(&obj(&a["d"]))),
-        "cursor_lines" => {
-            let lines: Vec<String> = a["lines"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|x| s(x).to_owned())
-                .collect();
-            cursor_lines(&lines).into()
-        }
-        "cursor_messages" => cursor_messages(s(&a["path"]))
-            .into_iter()
-            .map(Value::Object)
-            .collect(),
         "last_said" => opt(last_said(a["path"].as_str(), &a["at"])),
         "lines_of" => lines_of(s(&a["path"]), a["size"].as_u64().unwrap() as usize).into(),
         "tail_lines" => tail_lines(

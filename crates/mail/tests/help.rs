@@ -128,7 +128,7 @@ fn a_session_alone_is_told_the_short_paragraph_and_the_mailbox_s_triggers() {
         .unwrap();
     assert!(
         ctx.starts_with(&format!(
-            "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code, Codex and Cursor sessions on this \
+            "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code and Codex sessions on this \
              machine; mail to you shows up here. Send: amail --as {me} send <name|all|user> \"text\" (user is the \
              person; a note waits for the reader's next turn, a question or --wake reaches it now). Who is doing \
              what: amail status. Those waiting on you are told when you stop; no DONE notes needed. A web page the \

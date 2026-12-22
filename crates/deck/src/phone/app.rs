@@ -313,7 +313,7 @@ pub fn app_lasting(st: &Obj, rows: &[Obj]) -> Obj {
         _ => vec![],
     }
     .into_iter()
-    .filter(|k| matches!(k.as_str(), Some("claude" | "codex" | "cursor")))
+    .filter(|k| matches!(k.as_str(), Some("claude" | "codex")))
     .collect();
     obj(json!({
         "kept": out,

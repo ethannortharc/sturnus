@@ -1930,7 +1930,7 @@ fn test_sessions_that_last_come_with_how_they_stand_and_the_workspaces_they_are_
         (&v["recover"], &v["kinds"], &v["terminal"]),
         (
             &json!(["k2"]),
-            &json!(["claude", "codex", "cursor"]),
+            &json!(["claude", "codex"]),
             &json!("zellij-tab")
         )
     );
@@ -2706,7 +2706,7 @@ fn cross_state(tag: &str, kids: &[String]) -> Value {
              "runs": [{"kept": "a"}, {"at": 1}, {}, {}, {}, {}, {"kept": "z", "at": 9}]},
         ],
         "recover": ["k2"],
-        "launch": {"claude": ["claude"], "pi": ["pi"], "codex": ["codex"], "cursor": ["cursor-agent"]},
+        "launch": {"claude": ["claude"], "pi": ["pi"], "codex": ["codex"]},
         "terminal": {"way": "zellij-tab"},
         "accounts": {"a1": {"kind": "claude", "who": "someone@example.invalid"}},
         "reports": {"claude:perm": {"at": 9, "r": {"goal": "Ship it"}}, "codex:c2": {"at": 8, "r": {"goal": "Old"}},

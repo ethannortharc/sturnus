@@ -659,7 +659,7 @@ pub trait Spaces: Send + Sync {
     fn new_spaces(&self, sessions: &[Obj], now: f64) -> anyhow::Result<()>;
 
     /// Each row is told the session it is (`kept`); a run another session started is its starter's. A process is one
-    /// session's while it shows one conversation at a time: Claude Code's and Cursor's own, a Codex window (the Codex
+    /// session's while it shows one conversation at a time: Claude Code's own, a Codex window (the Codex
     /// daemon its hooks run in is every thread's, so it names none; a window those hooks have not named is known by its
     /// own process, so one this page started is its session's whatever the hooks say). (5051) Sets `proc`, `pid_at`,
     /// `acct`, `want`, `mark`, `kept` and, while a summary has none, `title` on the sessions.

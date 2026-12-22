@@ -40,17 +40,7 @@ const LOOK: f64 = 0.2;
 fn brings_up(name: &str) -> bool {
     matches!(
         name,
-        "env"
-            | "node"
-            | "bun"
-            | "MainThread"
-            | "claude"
-            | "codex"
-            | "cursor-agent"
-            | "agent"
-            | "pi"
-            | "sturnus"
-            | "amail"
+        "env" | "node" | "bun" | "MainThread" | "claude" | "codex" | "pi" | "sturnus" | "amail"
     )
 }
 

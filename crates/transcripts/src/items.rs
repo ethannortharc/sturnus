@@ -8,7 +8,6 @@ use regex::Regex;
 use serde_json::Value;
 use sturnus_base::{py_len, tx};
 
-use crate::cursor::cursor_lines;
 use crate::py::{
     self, NULL, Obj, S, at, get, head, loads, lstrip, or_ref, py_str, squash, str_or, strip, tail,
     truthy,
@@ -33,17 +32,15 @@ pub fn text_of(content: &Value) -> (String, Vec<String>) {
             if let Some(t) = at(x, "text").as_str() {
                 texts.push(t.to_owned());
             }
-        } else if matches!(typ, Some("tool_use" | "tool-call")) {
-            // (Claude Code, Cursor)
-            let i = or_ref(or_ref(at(x, "input"), at(x, "args")), &NULL);
-            let i = i.as_object().cloned().unwrap_or_default();
+        } else if typ == Some("tool_use") {
+            let i = at(x, "input").as_object().cloned().unwrap_or_default();
             let what = str_or(&[
                 at(&i, "command"),
                 at(&i, "file_path"),
                 at(&i, "path"),
                 at(&i, "description"),
             ]);
-            let name = py_str(or_ref(at(x, "name"), at(x, "toolName")));
+            let name = py_str(or_ref(at(x, "name"), &NULL));
             tools.push(format!("{name}({})", head(&what, 120)));
         }
     }
@@ -139,6 +136,23 @@ static HARNESS: LazyLock<Regex> = LazyLock::new(|| {
     ))
     .unwrap()
 });
+
+/// (what a command answered in the window, as Claude Code writes it down)
+static OUTPUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(&format!(
+        r"(?s)^[{S}]*(?:<local-command-stdout>.*?</local-command-stdout>|<local-command-stderr>.*?</local-command-stderr>)[{S}]*"
+    ))
+    .unwrap()
+});
+/// T without the output of commands it begins with. Claude Code writes such output down by itself, in a line of its
+/// own: where words follow it, the person pasted it, and all of T is theirs.
+fn after_output(t: &str) -> &str {
+    let mut t = t;
+    while let Some(m) = OUTPUT.find(t) {
+        t = &t[m.end()..];
+    }
+    t
+}
 
 /// What the person answered to an agent's questions, as Codex keeps it (a list of {question, answer} between two
 /// marks): each answer under what was asked. None when T is not that.
@@ -292,7 +306,9 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
         } else {
             std::borrow::Cow::Borrowed(said.as_str())
         };
-        if user && HARNESS.is_match(&t) {
+        let under = after_output(&t);
+        let pasted = under.len() < t.len() && !under.is_empty() && !HARNESS.is_match(under);
+        if user && HARNESS.is_match(&t) && !pasted {
             // (the harness speaking, not the person: one line)
             if let Some(note) = SUMMARY.captures(&t) {
                 out.push(item("tool".into(), &notice(&note[1]), at, vec![]));
@@ -479,7 +495,7 @@ pub fn items_of(lines: &[String]) -> Vec<(String, String)> {
                 ));
             }
         } else if let Some(role @ ("user" | "assistant")) = at(d, "role").as_str() {
-            // (Cursor and others)
+            // (a file that names the role on the line itself)
             let (t, _) = text_of(or_ref(at(d, "content"), at(d, "message")));
             if !strip(&t).is_empty() {
                 items.push(said(role, &t));
@@ -528,32 +544,24 @@ pub fn recent(path: &str, budget: usize) -> Vec<String> {
 
 /// How a conversation began: the person's first asks, within BUDGET characters (the Python's default: 2500).
 pub fn opening(path: &str, budget: usize) -> Vec<String> {
-    let lines: Vec<String> = if path.ends_with("/store.db") {
-        lines_of(path, 400_000)
-    } else {
-        let mut buf = vec![];
-        let read = File::open(path).and_then(|f| f.take(600_000).read_to_end(&mut buf));
-        if read.is_err() {
-            return vec![];
-        }
-        let text = String::from_utf8_lossy(&buf);
-        // (a line is what ends with '\n': the piece after the last one is a line not ended yet, which may be cut
-        // short, or nothing. Fixed in 0.45.1: the Python cut with `splitlines()[:-1]`, which dropped the last line
-        // when it was whole too, and broke lines at U+2028, U+2029 and U+0085, which JSON allows raw in a string)
-        let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
-        lines.pop();
-        if path.contains("/.cursor/projects/") {
-            cursor_lines(&lines)
-        } else {
-            lines
-        }
-    };
+    let mut buf = vec![];
+    let read = File::open(path).and_then(|f| f.take(600_000).read_to_end(&mut buf));
+    if read.is_err() {
+        return vec![];
+    }
+    let text = String::from_utf8_lossy(&buf);
+    // (a line is what ends with '\n': the piece after the last one is a line not ended yet, which may be cut
+    // short, or nothing. Fixed in 0.45.1: the Python cut with `splitlines()[:-1]`, which dropped the last line
+    // when it was whole too, and broke lines at U+2028, U+2029 and U+0085, which JSON allows raw in a string)
+    let mut lines: Vec<String> = text.split('\n').map(str::to_owned).collect();
+    lines.pop();
     let (mut out, mut n) = (vec![], 0);
     for (who, t) in items_of(&lines) {
-        if who != "用户" || lstrip(&t).starts_with('<') {
+        let t = after_output(&t);
+        if who != "用户" || lstrip(t).starts_with('<') {
             continue;
         }
-        let line = format!("用户: {}", head(&t, 900));
+        let line = format!("用户: {}", head(t, 900));
         if n + py_len(&line) > budget || out.len() == 6 {
             break;
         }

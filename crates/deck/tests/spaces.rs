@@ -1070,7 +1070,7 @@ fn each_row_is_told_its_process_its_account_and_its_session() {
         row(
             json!({"id": "codex:T-2", "kind": "codex", "session": "T-2", "pid": 900, "name": "codex-2", "loc": null}),
         ),
-        // (a Cursor: no account of its own here)
+        // (one of Cursor's, no agent any more: left as it is)
         row(
             json!({"id": "cursor:c1", "kind": "cursor", "session": "cu-1", "pid": 73, "name": "cursor-1"}),
         ),
@@ -1105,8 +1105,7 @@ fn each_row_is_told_its_process_its_account_and_its_session() {
     assert_eq!(fields(2), json!([72, 0, "claude:home", null, null]));
     assert_eq!(fields(3), json!([4242, 1200.75, "codex", null, null]));
     assert_eq!(fields(4), json!([null, 0, "codex", null, null]));
-    assert_eq!(fields(5), json!([73, 0, null, null, null]));
-    for i in 6..9 {
+    for i in 5..9 {
         assert_eq!(fields(i), json!([null, null, null, null, null]), "{i}");
     }
     // (the sign-ins in other folders, told to the accounts)
@@ -1122,13 +1121,13 @@ fn each_row_is_told_its_process_its_account_and_its_session() {
     );
     let kept: Vec<Value> = rows.iter().map(|s| s["kept"].clone()).collect();
     assert!(
-        kept[1..6]
+        kept[1..5]
             .iter()
             .all(|k| k.as_str().is_some_and(|k| k.starts_with("s-") && k != kid))
     );
     assert_eq!(
-        (&kept[6], &kept[7], &kept[8]),
-        (&json!("s-card"), &json!(kid), &Value::Null)
+        (&kept[5], &kept[6], &kept[7], &kept[8]),
+        (&Value::Null, &json!("s-card"), &json!(kid), &Value::Null)
     );
     assert_eq!(rows[1]["title"], "");
     // (what a process was started for is read once: its environment changed since is not read again)
@@ -1970,7 +1969,7 @@ fn the_workspaces_and_the_rows_bound_as_the_python_s_are() {
             row(json!({"id": "codex:T-1", "kind": "codex", "session": "T-1", "pid": 900, "window_pid": 4242, "name": "codex-1", "home": r("home/src/workspace/lib"), "cwd": r("home/src/workspace/lib")})),
             row(json!({"id": "codex:T-2", "kind": "codex", "session": "T-2", "pid": 900, "name": "codex-2", "loc": null})),
             row(json!({"id": "codex:w", "kind": "codex", "session": "", "pid": 4243, "unknown": true, "name": "codex-w", "loc": {"mux": "zellij", "session": "work", "pane": "8"}})),
-            row(json!({"id": "cursor:c", "kind": "cursor", "session": "cu-1", "pid": 73, "name": "cursor-1", "loc": {"mux": "tmux", "session": "tmux-x", "pane": "%3", "sock": r("tm/none")}})),
+            row(json!({"id": "codex:c", "kind": "codex", "session": "cu-1", "pid": 73, "name": "codex-3", "loc": {"mux": "tmux", "session": "tmux-x", "pane": "%3", "sock": r("tm/none")}})),
             row(json!({"id": "new:m9", "starting": true, "kept": "s-card", "pid": 74})),
             row(json!({"id": "claude:sub", "session": "c-sub", "pid": 75, "parent_id": "claude:one", "name": "sub"})),
             row(json!({"id": "claude:sub2", "session": "c-sub2", "parent_id": "claude:nobody", "name": "sub2"})),

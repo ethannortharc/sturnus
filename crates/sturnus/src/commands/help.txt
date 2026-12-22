@@ -1,4 +1,4 @@
-sturnus - one page for the Claude Code, Codex and Cursor sessions on this machine: what each is doing, where it
+sturnus - one page for the Claude Code and Codex sessions on this machine: what each is doing, where it
 is (its Zellij session and pane), what they say to each other. Jump to one, write to one, give it one name everywhere.
 
   sturnus install [--from DIR]     install DIR's version (default: this one): the app, amail and its hooks, the Zellij

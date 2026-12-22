@@ -546,36 +546,17 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
         ev("codex", "Stop", json!({}))?.is_none()
             && entry("codex-456789")?.s("state") == Some("idle")
     );
-    ev(
-        "cursor",
-        "sessionStart",
-        json!({"conversation_id": "abcdef12-0000"}),
-    )?;
-    send("lead", "cursor-abcdef", "hi", None, false)?;
-    check!(
-        ev(
-            "cursor",
-            "beforeSubmitPrompt",
-            json!({"conversation_id": "abcdef12-0000"})
-        )?
-        .is_none()
-    );
-    let follow = ev(
-        "cursor",
-        "stop",
-        json!({"conversation_id": "abcdef12-0000"}),
-    )?
-    .unwrap_or_default();
-    check!(
-        follow["followup_message"]
-            .as_str()
-            .unwrap_or("")
-            .contains("hi")
-    );
+    // (a second session of Codex's, which the discussion further down is with)
+    let other = json!({"session_id": "0000-12-abcdef"});
+    ev("codex", "SessionStart", other.clone())?;
+    check!(ev("codex", "UserPromptSubmit", other.clone())?.is_none());
+    send("lead", "codex-abcdef", "hi", None, false)?;
+    let follow = ev("codex", "Stop", other.clone())?.unwrap_or_default();
+    check!(follow["reason"].as_str().unwrap_or("").contains("hi"));
     let all: HashSet<String> = send("lead", "all", "hold main", None, false)?
         .into_iter()
         .collect();
-    check!(all.contains("codex-456789") && all.contains("cursor-abcdef"));
+    check!(all.contains("codex-456789") && all.contains("codex-abcdef"));
     check!(
         take("codex-456789", true, false, None, Held::Leave)?.len() == 1
             && take("codex-456789", false, false, None, Held::Leave)?.len() == 1
@@ -855,7 +836,7 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
                 .unwrap_or_default()
                 .t("auto")
     ); // (joined by its folder)
-    join("cursor-abcdef", &key, None, false)?;
+    join("codex-abcdef", &key, None, false)?;
     post("lead", &key, "heads up: main moves", None, None)?;
     check!(news("codex-456789", true, true, None)?.is_empty()); // (a plain post waits for a turn's start)
     let seen = news("codex-456789", false, false, None)?; // (handed over by another way, a wake: marked by its id, and not handed over again)
@@ -931,24 +912,19 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
         &key,
         "Debate: tabs or spaces",
         "Argue it.",
-        &["cursor-abcdef".into()],
+        &["codex-abcdef".into()],
         Some(4),
     )?;
     let tid = t.str_or("id", "");
-    let stop = ev(
-        "cursor",
-        "stop",
-        json!({"conversation_id": "abcdef12-0000"}),
-    )?
-    .unwrap_or_default();
-    let stop = stop["followup_message"].as_str().unwrap_or("");
+    let stop = ev("codex", "Stop", other)?.unwrap_or_default();
+    let stop = stop["reason"].as_str().unwrap_or("");
     check!(stop.contains("Argue it.") && stop.contains(&format!("post --topic {tid}"))); // (invited: called in at once)
-    post("cursor-abcdef", &key, "tabs", Some(&tid), None)?;
+    post("codex-abcdef", &key, "tabs", Some(&tid), None)?;
     check!(texts(&news("codex-456789", false, true, None)?) == ["Argue it."]); // (the opening reaches all; the replies only those in it)
     check!(texts(&news("lead", true, true, None)?) == ["tabs"]);
     check!(ev("codex", "Stop", json!({}))?.is_none()); // (not in the discussion: its stop is its own)
     post("lead", &key, "spaces", Some(&tid), None)?;
-    post("cursor-abcdef", &key, "tabs!", Some(&tid), None)?;
+    post("codex-abcdef", &key, "tabs!", Some(&tid), None)?;
     check!(topic_get(&key, &tid).is_some_and(|t| t.t("closed"))); // (4 posts: closed)
     check!(
         post("lead", &key, "more", Some(&tid), None).is_err_and(|e| is_value_error(&e)),

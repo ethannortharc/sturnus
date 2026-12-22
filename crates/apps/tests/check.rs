@@ -679,12 +679,12 @@ fn an_app_that_listens_on_every_address_is_said_to() {
     let got = lines(&v);
     let others = check::other_addresses();
     let last = got.last().unwrap();
-    if others.is_empty() {
+    if !others.iter().any(std::net::IpAddr::is_ipv4) {
         assert_eq!(
             last,
             &(
                 "note".to_string(),
-                "where it listens: could not be tried: this machine has no other address than its loopback".to_string()
+                "where it listens: could not be tried: this machine has no IPv4 address but its loopback's and its tailnet's".to_string()
             ),
             "{got:#?}"
         );

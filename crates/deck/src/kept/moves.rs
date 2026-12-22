@@ -14,9 +14,9 @@ use sturnus_base::{now, paths, py, tx};
 use sturnus_store::Book;
 use sturnus_terms::{Line, Loc, Stands, input_line};
 
-use super::launch::{Ended, How, how_kept, not_ended, own_pid};
+use super::launch::{Ended, How, cursor_over, how_kept, not_ended, own_pid};
 use super::view::obj;
-use super::{Keep, rows_at, seg_file};
+use super::{CURSOR, Keep, rows_at, seg_file};
 use crate::api::{Done, Obj};
 use crate::prefs::{self, Pref};
 use crate::sessions::world::loc_of;
@@ -517,6 +517,9 @@ impl Keep {
     /// Why the session K cannot be brought over at all, in words; None when it can.
     fn cannot(&self, k: &Obj, s: Option<&Obj>) -> anyhow::Result<Option<&'static str>> {
         let kind = text_at(k, "kind");
+        if kind == CURSOR {
+            return Ok(Some(cursor_over()));
+        }
         if !matches!(kind, "claude" | "codex") {
             return Ok(Some(tx(
                 "这种 agent 还不能从这里换",

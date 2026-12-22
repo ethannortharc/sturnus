@@ -47,7 +47,7 @@ impl Home {
         }
         for (k, _) in std::env::vars_os() {
             let k = k.to_string_lossy().into_owned();
-            if ["ZELLIJ", "TMUX", "CODEX_", "CURSOR_", "CLAUDE_"]
+            if ["ZELLIJ", "TMUX", "CODEX_", "CLAUDE_"]
                 .iter()
                 .any(|x| k.starts_with(x))
                 || ["AMAIL_NAME", "AMAIL_DEBUG", "AMAIL_SKIP"].contains(&k.as_str())

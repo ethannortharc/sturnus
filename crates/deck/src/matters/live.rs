@@ -225,7 +225,8 @@ impl Desk {
                 }),
             ));
         }
-        // (a stopped one goes on where it worked: one whose folder is gone, a worktree merged and cleared, cannot)
+        // (a stopped one goes on where it worked: one whose folder is gone, a worktree merged and cleared, cannot; nor
+        // can one of Cursor's)
         let there = |kid: &Value| {
             let k = kid
                 .as_str()
@@ -235,7 +236,7 @@ impl Desk {
                 py::or_ref(py::at(&k, "wt"), py::at(&k, "folder")),
                 &Value::Null,
             );
-            py::isdir(&py::text(folder))
+            py::at(&k, "kind") != crate::kept::CURSOR && py::isdir(&py::text(folder))
         };
         let last = ss
             .iter()

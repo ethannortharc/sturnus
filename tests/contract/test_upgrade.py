@@ -62,8 +62,7 @@ class FromThePythonVersion(unittest.TestCase):
         with open(f'{h.dir}/bin/cargo', 'w') as f:
             f.write(f'#!/bin/sh\n# a stand-in: a contract test builds nothing\necho "cargo $*" >> "{h.dir}/asked.log"\nexit 1\n')
         os.chmod(f'{h.dir}/bin/cargo', 0o755)
-        for d in ('.claude', '.cursor'):  # (no Codex: installing its hooks would ask its own service)
-            os.makedirs(f'{self.home}/{d}')
+        os.makedirs(f'{self.home}/.claude')  # (no Codex: installing its hooks would ask its own service)
         with open(self.settings, 'w') as f:
             json.dump({'model': 'opus', 'statusLine': {'type': 'command', 'command': MINE, 'padding': 0}}, f)
         h.git_project()
