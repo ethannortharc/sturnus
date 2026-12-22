@@ -808,6 +808,20 @@ impl api::Accounts for Accounts {
     fn acct_confs_put(&self, acct: &str, conf: &str) {
         self.st().acct_confs.insert(acct.into(), json!(conf));
     }
+
+    fn program(&self, kind: &str) -> Option<String> {
+        let (_, _, exe) = AGENTS.iter().find(|(k, ..)| *k == kind)?;
+        (self.which)(exe).filter(|e| !e.is_empty())
+    }
+
+    fn installed_now(&self, kind: &str) -> String {
+        let Some((_, _, exe)) = AGENTS.iter().find(|(k, ..)| *k == kind) else {
+            return String::new();
+        };
+        let got = tool_version_with(&*self.which, exe);
+        self.st().latest.insert(kind.into(), json!(got));
+        got
+    }
 }
 
 /// The part as a plugin: on the record (`store`), provided as `accounts`. It has no route, action or loop of its own.

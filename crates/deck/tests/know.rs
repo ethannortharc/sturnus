@@ -5477,9 +5477,10 @@ fn a_story_indexed_by_0_47_0_is_made_again() {
 // ---------- "this project" from a folder that holds many repositories (brief 59) ----------
 
 /// The person opens every session in the folder that holds the repositories, and each session works in one of them.
-/// "This project", asked by a session, is where that session works now: what it said since the record was last gone
-/// through is gone through first, for that one session. (The deck goes through the record by itself only every so
-/// often; a note filed or a package put by an older answer would be the project the session worked on before.)
+/// "This project", asked by a session, is the project that session's work is on now: what it did since the record
+/// was last gone through is gone through first, for that one session. (The deck goes through the record by itself
+/// only every so often; a note filed or a package put by an older answer would be the project the session worked on
+/// before.) One session is one project's (brief 60): it is on another only once more of its work is there.
 #[test]
 fn here_is_where_the_asking_session_works_now_though_the_record_was_not_gone_through_since() {
     let w = world("here-now");
@@ -5513,7 +5514,7 @@ fn here_is_where_the_asking_session_works_now_though_the_record_was_not_gone_thr
     let v = w.ask("know-find", "roamer", &hold, &["--here"]);
     assert_eq!(v["json"]["matter"]["id"], json!(w.alpha), "{v}");
     assert_eq!(w.d.m.of_named("roamer").unwrap(), Some(w.alpha.clone()));
-    // (now it works on beta, and nothing reads the desk in between)
+    // (now more of its work is on beta than on alpha, and nothing reads the desk in between)
     w.d.book
         .say(
             &roamer,
@@ -5523,6 +5524,7 @@ fn here_is_where_the_asking_session_works_now_though_the_record_was_not_gone_thr
             &[
                 json!({"who": "user", "text": "now the beta page", "at": w.now - 100.0}),
                 json!({"who": "tool", "text": format!("Edit({}/README.md)", w.beta_dir), "at": w.now - 99.0}),
+                json!({"who": "tool", "text": format!("Edit({}/page.md)", w.beta_dir), "at": w.now - 98.0}),
             ],
             0,
             false,

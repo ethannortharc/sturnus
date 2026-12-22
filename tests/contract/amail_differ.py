@@ -482,7 +482,8 @@ def left(root):
                 elif text != json.dumps(v, ensure_ascii=ascii_):
                     form.append(r)
                 if r.startswith('board/') and isinstance(v, dict):
-                    v.pop(PERSON_AT, None)
+                    for k in PERSON_AT:
+                        v.pop(k, None)
                 files.append((r, 'JSON', json.dumps(names.value(v), sort_keys=True, ensure_ascii=False)))
             elif f.endswith('.log'):
                 with open(p) as o:
@@ -524,13 +525,14 @@ ADDED = ('  amail pack ', '  amail file ')
 CLOSED = '.closed'
 # The guards against mail that runs on between sessions (crates/mail/src/guard.rs, docs/design/briefs/51-mail-guards.md;
 # the Python has none): the Rust keeps each sender's mails and posts of the last day in the mailbox (`guard/`), notes on
-# a session's board entry when the person last spoke to it (`person_at`, which the Python keeps as it keeps any field it
-# does not know), and has a line of help on them under `amail send` and one under `amail inbox` (`ADDED_LINES`). None
-# of them is compared: the folder and the field are left out, the lines taken out of the help as printed. No step here
+# a session's board entry when the person last spoke to it (`person_at`; and `said_at`, when they spoke to it itself and
+# not to everyone, brief 60; both of which the Python keeps as it keeps any field it does not know), and has a line of
+# help on them under `amail send` and one under `amail inbox` (`ADDED_LINES`). None of them is compared: the folder
+# and the fields are left out, the lines taken out of the help as printed. No step here
 # comes near a guard's numbers, so what is sent and handed over is compared as before; crates/mail/tests/guard.rs
 # holds the guards.
 GUARD = 'guard'
-PERSON_AT = 'person_at'
+PERSON_AT = ('person_at', 'said_at')
 ADDED_LINES = (' ' * 30 + 'The same text again or a burst is not sent; two sessions mailing on are held for the person\n',
                ' ' * 30 + 'held mail too, which otherwise waits until the person speaks to you or to its sender\n')
 HELP_HEAD = 'amail - mail and a status board'

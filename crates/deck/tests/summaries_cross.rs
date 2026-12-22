@@ -1046,7 +1046,8 @@ fn the_assistant_the_settings_and_the_actions_are_the_python_s() {
             json!({"do": "act", "what": "voice", "body": {"provider": "openai", "model": "gpt-4o-mini-transcribe", "url": "ftp://x"}}),
             json!({"do": "act", "what": "voice", "body": {"provider": "soniox", "model": "  stt-x ", "lang": "fr", "on": 1, "key": "sonkey-0123456789", "url": " "}}),
             json!({"do": "act", "what": "voice", "body": {"provider": "elevenlabs", "model": "scribe_v1", "lang": "en", "key": "set"}}),
-            json!({"do": "state"}),
+            // (since 0.54: a model saved is in the state at once, as the voice's settings are)
+            json!({"do": "state", "new": ["/r/models"]}),
             json!({"do": "voice_view"}),
             files.clone(),
             // (the test in settings: found under /v1, said where; a model the server lacks, the ones it has)

@@ -313,17 +313,19 @@ impl Know {
         self.matters.record()
     }
 
-    /// The matter a folder is in: the matter of the repository it is in, as `amail pack` finds it (the one it was
-    /// merged into, in the end). None when the folder is in no repository, or its repository has no matter.
+    /// The matter a folder is in: the matter of the project it is in (its repository, or its folder kept without git:
+    /// `Roots::project`), as `amail pack` finds it (the one it was merged into, in the end). None when the folder is
+    /// in no project, or its project has no matter.
     pub fn matter_of_folder(&self, folder: &str) -> Option<String> {
         let rec = self.record();
-        let root = rec.roots.of(folder).filter(|r| !r.is_empty())?;
+        let root = rec.roots.project(folder).filter(|r| !r.is_empty())?;
         let rows = rec.rows().ok()?;
         let mid = rec.real(&rows, &Matters::mid("repo", &root));
         rows.contains_key(&mid).then_some(mid)
     }
 
-    /// Whether FOLDER is inside a repository at all: one that has a matter, one that has none yet, and one Sturnus
+    /// Whether FOLDER is inside a project or a repository at all: one that has a matter, one that has none yet, a
+    /// project's folder kept without git (right inside a workspace's folder), and a repository Sturnus
     /// never counts as a project of the person's (in a hidden folder of the home, in a temporary folder, outside the
     /// home and the workspaces' folders). The home folder itself is not taken for one, as nowhere else.
     pub fn in_repository(&self, folder: &str) -> bool {

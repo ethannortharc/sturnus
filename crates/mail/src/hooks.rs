@@ -656,6 +656,22 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     // two `lstat`s, only where mail is handed over, and taken as the person's word there, at a stop or after a tool
     // as well)
     let hands = matches!(ev, "start" | "post" | "stop") || (ev == "prompt" && kind != "cursor");
+    // (and, kept apart, when the person last spoke to this session itself: typed here, or mailed it by its name. A
+    // letter to everyone is not that (`guard::person_said_to`, which lifts what such a letter must not lift). An
+    // entry from before this was kept starts from what it has)
+    let said_before = e
+        .f("said_at")
+        .or_else(|| e.f("person_at"))
+        .filter(|t| t.is_finite())
+        .unwrap_or(0.0);
+    let said_at = if persons {
+        now
+    } else if hands {
+        said_before.max(crate::guard::person_mailed_it(&me))
+    } else {
+        said_before
+    };
+    e.insert("said_at".into(), json!(said_at));
     let mailed = if hands {
         Some(crate::guard::person_mailed(&me))
             .filter(|t| *t > e.f("person_at").filter(|t| t.is_finite()).unwrap_or(0.0))

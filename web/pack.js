@@ -1013,4 +1013,4 @@ function pkCrumb() {
   return `${(v && ((v.pack && v.pack.about.title) || v.matter.title)) || (c && c.title) || tt('一件事', 'A matter')} · ${tt('档案', 'The package')}`;
 }
 // (opened at one of these pages: the scripts before this one read the address as they know it, so it is read again)
-if (/^#\/m\/[^/]+\/pack(\/|$)/.test(location.hash)) { route = parseRoute(); build(); render(); }
+if (/^#\/m\/[^/]+\/pack(\/|$)/.test(location.hash)) { for (const k in sig) delete sig[k]; route = parseRoute(); build(); render(); }

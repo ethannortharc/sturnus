@@ -28,8 +28,8 @@ use crate::util::{record_trouble, tilde, transcript_of};
 use crate::web::{Answer, Asked, Reply, Web};
 
 /// The actions this part answers.
-pub const ACTS: [&str; 8] = [
-    "dirs", "kept", "resume", "handover", "recover", "terminal", "new", "type",
+pub const ACTS: [&str; 10] = [
+    "dirs", "kept", "resume", "handover", "recover", "terminal", "new", "agents", "move", "type",
 ];
 
 /// A sub-agent's id (`SUB`).
@@ -446,6 +446,10 @@ impl Keep {
                 )
             }
             "new" => self.new_session(b),
+            // (what the agents are given for new work, and their programs)
+            "agents" => self.agents_act(b),
+            // (sessions brought over to another model)
+            "move" => self.move_act(b),
             "type" => {
                 let s = Some(at(b, "id"))
                     .filter(|id| py::truthy(id))
@@ -467,6 +471,12 @@ impl Keep {
                             ),
                         );
                     }
+                }
+                // (a command, which the person's own unsent words would be sent with)
+                if has(b, "clear")
+                    && let Some(why) = s.as_ref().and_then(|s| self.not_clear(s))
+                {
+                    return Ok((false, Reply::Msg(why)));
                 }
                 let text = py::py_str(&py::or(at(b, "text"), ""));
                 let (ok, words) =
@@ -734,6 +744,16 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
             };
             part::route(ctx, &web, 180, "GET", "/api/transcript", Arc::new(answer))?;
 
+            let k = keep.clone();
+            let page = move |a: &Asked| {
+                let v = match a.req.query("kind") {
+                    Some(kind) => k.given_new(&kind, &a.req.query("cwd").unwrap_or_default()),
+                    None => k.agents_page(),
+                };
+                Answer::json(a.req, &v, 200)
+            };
+            part::route_exact(ctx, &web, 185, "GET", "/api/agents", Arc::new(page))?;
+
             for what in ACTS {
                 let k = keep.clone();
                 let act =
@@ -750,6 +770,9 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                     12.0
                 }
             })?;
+            // (new after 0.53: sessions brought over to another model, one at a time)
+            let k = keep.clone();
+            part::looping(ctx, "moves", move || k.moves_pass())?;
             let (k, begun) = (keep.clone(), AtomicBool::new(false));
             part::looping(ctx, "index", move || {
                 if begun.swap(true, Ordering::Relaxed) {

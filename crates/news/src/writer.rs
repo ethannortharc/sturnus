@@ -3,7 +3,7 @@
 //! The writer is the plugin's setting `plugins.news.writer`, the same for every newsletter:
 //!
 //! - nothing (or `{}`): the deck's briefing model (the kind of work `report`), as the settings give it;
-//! - `{"source": "claude", "model": "haiku" | "sonnet" | "opus"}`: Claude Code, with no tools and none of the person's
+//! - `{"source": "claude", "model": "sonnet"}` (a family's newest, or one version by its own name): Claude Code, with no tools and none of the person's
 //!   settings;
 //! - `{"source": "codex", "model": "" | NAME}`: Codex, which the model layer runs confined (a sandbox under which it
 //!   reads nothing of the person's, writes nothing and reaches no network); '' for Codex's own default model;
@@ -21,10 +21,10 @@
 
 use serde_json::{Map, Value, json};
 use sturnus_deck::api::Ask;
+use sturnus_deck::catalog::claude_word;
 use sturnus_publish::secrets::Secrets;
 
 use super::letter::{MODEL_NAME_MOST, a_model_name};
-use super::make::SEARCH_MODELS;
 use super::{News, Why, why};
 
 /// The secret a writer at an address is asked with.
@@ -137,7 +137,7 @@ impl Writer {
         let source = text("source").unwrap_or("");
         let model = text("model").unwrap_or("");
         match source {
-            "claude" if SEARCH_MODELS.contains(&model) => Writer::Claude {
+            "claude" if claude_word(model) => Writer::Claude {
                 model: model.into(),
             },
             "codex" if model.is_empty() || a_model_name(model) => Writer::Codex {
@@ -299,11 +299,11 @@ impl News {
         let (source, model) = (text("source"), text("model"));
         let new = match source.as_str() {
             "" | "deck" => Writer::Deck,
-            "claude" if SEARCH_MODELS.contains(&model.as_str()) => Writer::Claude { model },
+            "claude" if claude_word(&model) => Writer::Claude { model },
             "claude" => {
                 return Ok(Err(why(
-                    "Claude Code 的模型是 haiku、sonnet 或 opus",
-                    "Claude Code's model is haiku, sonnet or opus",
+                    "这不像 Claude Code 的模型：opus、sonnet 这类，或 claude- 开头的一个版本",
+                    "That is no model of Claude Code's: one such as opus or sonnet, or a version that begins with claude-",
                 )));
             }
             "codex" if model.is_empty() || a_model_name(&model) => Writer::Codex { model },

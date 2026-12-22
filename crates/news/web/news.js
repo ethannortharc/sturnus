@@ -356,20 +356,33 @@ const nwHostOf = u => nwT(u).replace(/^https?:\/\//, '').split('/')[0];
 // (the form as typed, made from what the deck answered when it is pulled open)
 function nwModelsFormOf(sv) {
   if (NW.mform) return NW.mform;
-  const wr = nwO(sv.writer), src = nwT(wr.source), ms = nwA(sv.models).filter(m => typeof m === 'string');
+  const wr = nwO(sv.writer), src = nwT(wr.source);
   NW.mform = {
     source: wr.unread !== true && ['claude', 'codex', 'api'].includes(src) ? src : 'deck',
-    claude: src === 'claude' && ms.includes(nwT(wr.model)) ? nwT(wr.model) : 'sonnet', codex: src === 'codex' ? nwT(wr.model) : '',
+    claude: src === 'claude' && nwT(wr.model) ? nwT(wr.model) : 'sonnet', codex: src === 'codex' ? nwT(wr.model) : '',
     url: src === 'api' ? nwT(wr.url) : '', model: src === 'api' ? nwT(wr.model) : '',
-    search: ms.includes(nwT(sv.search_model)) ? nwT(sv.search_model) : 'sonnet', xsearch: nwT(sv.codex_model),
+    search: nwT(sv.search_model) || 'sonnet', xsearch: nwT(sv.codex_model),
   };
   return NW.mform;
+}
+// (Claude Code's models as the deck offers them: the newest of a family says so and which that is now, and each version
+// by its own name. One set earlier that the list has no more stays as it is. Where the newest wants a newer Claude Code
+// than the one here, or that is not known, from which on it is that is said: an older one takes the name for an older one)
+function nwClaudes(sv, v) {
+  const ids = nwA(sv.models).filter(m => typeof m === 'string');
+  return v && !ids.includes(v) ? [v, ...ids] : ids;
+}
+function nwClaudeName(sv, id) {
+  const all = nwO(sv.names), m = Object.prototype.hasOwnProperty.call(all, id) ? nwO(all[id]) : {}, name = nwT(m.name), now = nwT(m.now_name).replace(name, '').trim();
+  if (!name) return id;
+  const needs = nwT(m.needs), here = nwT(nwO(nwA(S.agents).find(a => nwO(a).kind === 'claude')).version), sure = !needs || (here && !verNewer(needs, here));
+  return m.alias !== true ? name : now && !sure ? tt(`${name} 最新版（Claude Code ${needs} 起是 ${now}）`, `newest ${name} (${now} from Claude Code ${needs} on)`) : now ? tt(`${name} 最新版（${now}）`, `newest ${name} (${now})`) : tt(`${name} 最新版`, `newest ${name}`);
 }
 // (who writes, in a few words)
 function nwWriterWords(sv) {
   const wr = nwO(sv.writer), src = nwT(wr.source), m = nwT(wr.model);
   if (wr.unread === true) return tt('设成了这个版本读不懂的：重新选一个', 'set to one this version does not read: choose again');
-  if (src === 'claude') return `Claude Code · ${m}`;
+  if (src === 'claude') return `Claude Code · ${nwClaudeName(sv, m)}`;
   if (src === 'codex') return `Codex · ${m || tt('它自己默认的模型', 'its own default model')}`;
   if (src === 'api') return `${m} · ${nwHostOf(wr.url)}`;
   return tt(`简报模型（${nwT(sv.briefing)}）`, `The briefing model (${nwT(sv.briefing)})`);
@@ -377,22 +390,22 @@ function nwWriterWords(sv) {
 function nwModelsHtml() {
   const sv = nwO(NW.j && NW.j.services);
   if (!nwSigned()) return `<section class="nw-sec nw-models"><h3>${tt('模型', 'Models')}</h3><p class="nw-hint">${tt('谁来写、自带的搜索用哪个模型，在这台机器上登录了的浏览器里设置。', 'Who writes, and the models the agents’ own searches run on, are set in a browser signed in on this machine.')}</p></section>`;
-  const wr = nwO(sv.writer), codexHere = sv.codex === true, xs = nwT(sv.codex_model), ms = nwA(sv.models).filter(m => typeof m === 'string');
+  const wr = nwO(sv.writer), codexHere = sv.codex === true, xs = nwT(sv.codex_model);
   const showCodex = codexHere || !!xs || nwT(wr.source) === 'codex';
   const head = `<h3>${tt('模型', 'Models')}<small>${tt('所有资讯共用', 'for every newsletter')}</small></h3>`;
   if (!NW.mopen) {
     const row = (k, v) => `<div><dt>${esc(k)}</dt><dd>${esc(dkSee(v))}</dd></div>`;
-    return `<section class="nw-sec nw-models">${head}<dl class="nw-mlist">${row(tt('谁来写', 'Who writes'), nwWriterWords(sv))}${row(tt('Claude Code 自带的搜索', 'Claude Code’s own search'), nwT(sv.search_model))}${showCodex ? row(tt('Codex 自带的搜索', 'Codex’s own search'), xs || tt('它自己默认的模型', 'its own default model')) : ''}</dl>
+    return `<section class="nw-sec nw-models">${head}<dl class="nw-mlist">${row(tt('谁来写', 'Who writes'), nwWriterWords(sv))}${row(tt('Claude Code 自带的搜索', 'Claude Code’s own search'), nwClaudeName(sv, nwT(sv.search_model)))}${showCodex ? row(tt('Codex 自带的搜索', 'Codex’s own search'), xs || tt('它自己默认的模型', 'its own default model')) : ''}</dl>
       ${wr.unread === true ? `<p class="nw-fault">${tt('写的模型设成了这个版本读不懂的，或者是 pi：生成前会停下。', 'The writer is set to one this version does not read, or to pi: issues stop before they begin.')}</p>` : ''}
       ${nwT(wr.source) === 'codex' ? `<p class="nw-hint">${nwCodexNote()}</p>` : ''}
       <div class="nw-row"><button type="button" class="dk-btn" data-nw-mopen>${tt('改', 'Change')}</button></div></section>`;
   }
-  const f = nwModelsFormOf(sv), opt = (list, v) => list.map(m => `<option value="${esc(m)}"${m === v ? ' selected' : ''}>${esc(m)}</option>`).join('');
+  const f = nwModelsFormOf(sv), opt = v => nwClaudes(sv, v).map(m => `<option value="${esc(m)}"${m === v ? ' selected' : ''}>${esc(nwClaudeName(sv, m))}</option>`).join('');
   const own = { placeholder: tt('空着就用它自己默认的', 'empty: its own default'), attrs: 'maxlength="80" autocomplete="off" spellcheck="false"' };
   const saved = nwT(wr.source) === 'api', keySet = sv.writer_key_set === true;
   const fields = {
     deck: `<p class="nw-hint">${esc(tt(`用 设置 → 助手与模型 里给简报选的模型：${nwT(sv.briefing)}。它得是碰不到这台机器的模型（Claude Code、Codex 或一个 API 地址的模型，不能是 pi）。`, `The briefing model chosen under Settings → Assistant & models: ${nwT(sv.briefing)}. It must be one that can do nothing on this machine (Claude Code, Codex or a model at an address; not pi).`))}</p>`,
-    claude: `<label class="nw-f short"><span>${tt('Claude Code 的模型', 'Claude Code’s model')}</span><select data-nw-mf="claude">${opt(ms, f.claude)}</select></label><p class="nw-hint">${tt('不带任何工具、不带你的设置运行；用你的 Claude 额度。', 'Run with no tools and none of your settings; it uses your Claude allowance.')}</p>`,
+    claude: `<label class="nw-f short"><span>${tt('Claude Code 的模型', 'Claude Code’s model')}</span><select data-nw-mf="claude">${opt(f.claude)}</select></label><p class="nw-hint">${tt('不带任何工具、不带你的设置运行；用你的 Claude 额度。', 'Run with no tools and none of your settings; it uses your Claude allowance.')}</p>`,
     codex: `<label class="nw-f"><span>${tt('Codex 的模型', 'Codex’s model')}</span><input data-nw-mf="codex" ${own.attrs} value="${esc(f.codex)}" placeholder="${esc(own.placeholder)}"></label><p class="nw-hint">${nwCodexNote()}</p>${codexHere ? '' : `<p class="nw-fault">${tt('这台机器上没找到 codex：选它，生成时会失败。', 'codex is not found on this machine: with it chosen, an issue fails.')}</p>`}`,
     api: `<div class="nw-grid"><label class="nw-f wide"><span>${tt('地址', 'Address')}</span><input data-nw-mf="url" maxlength="300" autocomplete="off" spellcheck="false" value="${esc(f.url)}" placeholder="https://…"></label>
         <label class="nw-f"><span>${tt('模型', 'Model')}</span><input data-nw-mf="model" ${own.attrs} value="${esc(f.model)}" placeholder="vendor/model"></label></div>
@@ -403,7 +416,7 @@ function nwModelsHtml() {
   return `<section class="nw-sec nw-models">${head}<form class="nw-mform" data-nw-mform>
     <div class="nw-when"><span class="nw-lab">${tt('谁来写', 'Who writes')}</span><span class="seg">${NW_WRITERS.filter(([v]) => v !== 'codex' || codexHere || f.source === 'codex' || nwT(wr.source) === 'codex').map(([v, zh, en]) => `<button type="button" data-nw-msrc="${v}" class="${f.source === v ? 'on' : ''}">${tt(zh, en)}</button>`).join('')}</span></div>
     ${fields[Object.prototype.hasOwnProperty.call(fields, f.source) ? f.source : 'deck']}
-    <div class="nw-grid"><label class="nw-f"><span>${tt('Claude Code 自带的搜索用', 'Claude Code’s own search runs on')}</span><select data-nw-mf="search">${opt(ms, f.search)}</select></label>
+    <div class="nw-grid"><label class="nw-f"><span>${tt('Claude Code 自带的搜索用', 'Claude Code’s own search runs on')}</span><select data-nw-mf="search">${opt(f.search)}</select></label>
       ${showCodex ? `<label class="nw-f"><span>${tt('Codex 自带的搜索用', 'Codex’s own search runs on')}</span><input data-nw-mf="xsearch" ${own.attrs} value="${esc(f.xsearch)}" placeholder="${esc(own.placeholder)}"></label>` : ''}</div>
     <div class="nw-row"><button type="submit" class="dk-btn key">${tt('保存模型', 'Save the models')}</button><button type="button" class="dk-btn" data-nw-mclose>${tt('不改了', 'Leave it')}</button></div></form></section>`;
 }

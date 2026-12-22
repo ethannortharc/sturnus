@@ -1168,7 +1168,7 @@ impl MatterFiles {
             let cwd = Some(clean(r.get("cwd"), 4096))
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| clean(s.get("cwd"), 4096));
-            mid = match rec.roots.of(&cwd) {
+            mid = match rec.roots.project(&cwd) {
                 Some(root) if !root.is_empty() => rec.real(&rows, &Matters::mid("repo", &root)),
                 _ => String::new(),
             };

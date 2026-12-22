@@ -148,6 +148,8 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("topic_new", "开一个讨论", "Discussion started"),
     ("topic_close", "结束一个讨论", "Discussion closed"),
     ("jump", "在终端里切过去", "Switched to in the terminal"),
+    ("agents", "agent 用什么", "What agents use"),
+    ("move", "给会话换模型", "Sessions' model"),
     ("wake", "叫醒会话", "Session woken"),
     ("rename", "改会话名字", "Session renamed"),
     ("dirs", "选文件夹", "Folders browsed"),
@@ -217,6 +219,16 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
         "Taken into a terminal of Sturnus",
     ),
     ("kept/title", "改会话标题", "Session retitled"),
+    ("agents/set", "设 agent 用的模型", "Agent's model set"),
+    (
+        "agents/update",
+        "更新 agent 程序",
+        "Agent's program updated",
+    ),
+    ("agents/words", "写给 agent 的话", "Words for agents"),
+    ("move/drop", "不换模型了", "Change of model dropped"),
+    ("move/now", "马上换模型", "Model changed now"),
+    ("move/start", "给会话换模型", "Session's model changed"),
     ("know/aside", "搁置一条学到的", "Learned note set aside"),
     ("know/back", "恢复一条学到的", "Learned note put back"),
     ("know/free", "放开一条学到的", "Learned note let go"),
@@ -393,6 +405,7 @@ pub const AMAIL: &[(&str, &[&str])] = &[
     ),
     ("team", &["start", "list", "show", "stop"]),
     ("session", &["start", "list", "show", "stop"]),
+    ("pass", &[]),
     ("find", &[]),
     ("open", &[]),
     ("learn", &[]),
@@ -409,7 +422,7 @@ pub const AMAIL: &[(&str, &[&str])] = &[
         "help",
         &[
             "all", "mail", "channels", "tasks", "show", "pack", "locks", "setup", "teams",
-            "sessions", "record", "app", "publish", "usage",
+            "sessions", "pass", "record", "app", "publish", "usage",
         ],
     ),
     ("install", &[]),
@@ -597,6 +610,11 @@ mod tests {
             Some("session/start")
         );
         assert_eq!(a(&["session", "codex-1"]).as_deref(), Some("session"));
+        // (the project and the words passed on are no part of what is counted)
+        assert_eq!(
+            a(&["pass", "a-project", "what is asked"]).as_deref(),
+            Some("pass")
+        );
         assert_eq!(a(&["task", "12"]).as_deref(), Some("task"));
         assert_eq!(a(&["task", "add", "a title"]).as_deref(), Some("task/add"));
         assert_eq!(

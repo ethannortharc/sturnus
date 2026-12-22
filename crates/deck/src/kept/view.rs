@@ -93,6 +93,8 @@ impl Keep {
             .and_then(|m| m.record().of_sessions().ok())
             .unwrap_or_default();
         let after = super::after_all(&self.book).unwrap_or_default();
+        let moving = self.moving();
+        let picks = self.picks();
         let rows = self.book.view_rows()?;
         let titles: HashMap<&str, &str> = rows
             .iter()
@@ -173,6 +175,18 @@ impl Keep {
                 && let Some(title) = titles.get(a.as_str())
             {
                 v.insert("after".into(), json!({"kept": a, "title": title}));
+            }
+            // (only on the row of one being brought over to another model, or that was a moment ago)
+            if let Some(m) = moving.get(text_at(&k, "id")) {
+                v.insert("moving".into(), m.clone());
+            }
+            // (only on the row of one given another model or effort that it has not answered with yet)
+            if let Some((kind, p, at_)) = picks.get(text_at(&k, "id"))
+                && kind == text_at(&k, "kind")
+                && !p.is_empty()
+                && py::num0(at(&k, "replied")) <= *at_
+            {
+                v.insert("next".into(), json!({"model": p.model, "effort": p.effort}));
             }
             out.push(v);
         }

@@ -32,7 +32,7 @@ const given = {
   // (what the page listens for is kept, so that the test can press where a person would)
   document: { addEventListener(on, fn) { (given.__on[on] = given.__on[on] || []).push(fn); }, hidden: true, activeElement: null },
   location: { hash: '' },
-  S: {}, DK: { d: { cards: [] }, m: {} }, DKP: [], DKC: {}, LANG: 'zh',
+  S: {}, KV: { go: '', place: false }, DK: { d: { cards: [] }, m: {} }, DKP: [], DKC: {}, LANG: 'zh',
   DI: { x: '<svg class="i-x"></svg>', again: '<svg class="i-again"></svg>' },   // (the desk's drawn signs: two are used)
   route: { name: 'pack', id: '', tab: 'over', sel: '' },
   tt: (zh, en) => (given.LANG === 'en' ? en : zh),

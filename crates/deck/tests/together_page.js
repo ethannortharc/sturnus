@@ -52,17 +52,19 @@ const real = [
   block(kept, 'function kLined('), block(kept, 'function kTogether('), block(kept, 'function kProjects('), block(kept, 'function kUndo('),
   block(kept, 'async function kPlace('), line(kept, 'const kRank = '), line(kept, 'const kOrder = '), line(kept, 'const kAt = '),
   stmt(kept, 'const kSorter = '), line(kept, 'const kInside = '), line(kept, 'const kScopes = '), line(kept, 'const kDo = '),
-  line(kept, 'const kStopLine = '), block(kept, 'function kRow('), block(kept, 'function kGroup('), block(kept, 'function kParts('),
+  line(kept, 'const kStopLine = '), block(kept, 'function kRow('), block(kept, 'function kGroup('), line(kept, 'const kGoHref = '),
+  block(kept, 'function kGoWays('), line(kept, 'const kGoSay = '), line(kept, 'const kGoHtml = '), block(kept, 'function kParts('),
   line(kept, 'const kAbbr = '), line(kept, 'const kSideList = '), block(kept, 'function kSideHold('), block(kept, 'function kSidePut('),
   block(kept, 'function kDrawSide('), block(kept, 'function kPast('), line(kept, 'const kModelName = '), line(kept, 'const kFast = '),
   block(kept, 'function kPlaceMenu('), block(kept, 'function kDrawHead('), block(kept, 'function kDrawFoot('),
   line(kept, 'const kSideTabs = '), block(kept, 'function kDrawInfo('), block(kept, 'function kGoLabel('),
-  block(kept, 'function kDrawSpace('), block(kept, 'function kLine('),
+  block(kept, 'function kDrawSpace('), block(kept, 'function kLine('), block(kept, 'function kDrawAll('),
 ].join('\n');
 
 // (where the page writes what it draws, and the line it puts up after a placing: the last of them is kept here)
 const node = () => ({ innerHTML: '', classList: { toggle() {} }, contains: () => false });
-const nodes = { '#ks': node(), '#kpHead': node(), '#kpFoot': node(), '#kpInfo': node(), '#spHead': node(), '#spBody': node() };
+const nodes = { '#ks': node(), '#kpHead': node(), '#kpFoot': node(), '#kpInfo': node(), '#spHead': node(), '#spBody': node(),
+  '#allSub': node(), '#allShow': node(), '#allList': node() };
 const toasts = [];
 nodes['#toasts'] = { appendChild: el => toasts.push(el) };
 const out = [], calls = [];
@@ -86,6 +88,10 @@ const given = {
   // (the parts of the page this test does not draw: the agents' accounts and limits)
   kAgentsTop: () => null, kAgents: () => [], acctRing: () => '', acctName: () => '', acctChip: () => '', acctSig: () => null,
   kAcct: () => null,
+  // (what the overview has read of each project, and what agents.js says in a session's head: neither read here)
+  OV: { j: null }, ovLoad() {}, AG: { j: null }, agHeadLine: () => '', agModels: () => [], agTyped: () => true,
+  // (the page of every session reads the list again from the deck: here it draws the rows it has)
+  kAll: () => {},
   __in: input, __out: out, __calls: calls, __toasts: toasts, __nodes: nodes,
 };
 const world = new Proxy(given, {
@@ -118,6 +124,8 @@ __done = (async () => {
     route = { name: 'session', kept: ids.s4, tab: 'chat' }; side('space app shut at s4');
     route = { name: 'home' }; side('space app shut');
     KV.mshut.clear();
+    // (a project's pages, brought out under its line)
+    KV.go = W.space + '|' + mids.app; side('space app pages'); KV.go = '';
     // (a folded project behind the cut: one of what "N more" brings up. And the latest of a project's sessions pinned,
     // so not under its line: the line's + still goes on from it)
     KV.mshut.add(W.space + '|' + mids.tools); side('space tools shut'); KV.mshut.clear();
@@ -130,6 +138,9 @@ __done = (async () => {
     onto(W.first);
     // (the workspace's own page)
     route = { name: 'space', key: W.space, tab: 'sessions' }; fresh(); kDrawSpace(); put('space page', N['#spBody'].innerHTML);
+    KV.go = 'page|' + mids.app; fresh(); kDrawSpace(); put('space page pages', N['#spBody'].innerHTML); KV.go = '';
+    // (the page of every session: each row says its project, in one list with no project's line over any)
+    route = { name: 'all' }; fresh(); kDrawAll(); put('all page', N['#allList'].innerHTML);
     // (a session's head, with its menu of projects open and shut)
     for (const [name, id] of Object.entries(ids)) {
       const k = one(id) || (id === W.archived.id ? W.archived : null);

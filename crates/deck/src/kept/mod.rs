@@ -7,9 +7,11 @@
 //! with them the processes and how a program is run), and how a process is told to end.
 
 mod after;
+mod agents;
 mod by;
 mod git;
 mod launch;
+mod moves;
 mod routes;
 pub mod setup;
 mod talk;
@@ -28,12 +30,13 @@ use crate::sessions::{at, has, text_at};
 use crate::util::transcript_of;
 
 pub use after::{after_all, after_put};
+pub use agents::update;
 pub use by::{StartedBy, by_all, by_of, by_put, by_stopped};
 pub use git::{
     Merged, changes, git_status, main_branch, repo_of, worktree_add, worktree_add_carried,
     worktree_done, worktree_gone,
 };
-pub use launch::{Launched, Started, agent_argv, how_kept, launch_session, with_more};
+pub use launch::{How, Launched, Started, agent_argv, how_kept, launch_session, with_more};
 pub use routes::{ACTS, Parts, plugin};
 pub use view::kept_words;
 
@@ -84,6 +87,8 @@ pub struct Keep {
     /// Only one large reread in memory at a time.
     rebuilding: Mutex<()>,
     launching: crate::util::InFlight,
+    /// The agents' programs being updated from the page, or updated last: by kind.
+    updates: Arc<Mutex<HashMap<String, agents::Update>>>,
     /// `self.recovered`: the restart whose sessions were offered and answered for (`book.meta('recover')`).
     recovered: Mutex<Option<String>>,
 }
@@ -130,6 +135,7 @@ impl Keep {
             copies: Mutex::new(HashMap::new()),
             rebuilding: Mutex::new(()),
             launching: Default::default(),
+            updates: Default::default(),
             recovered: Mutex::new(recovered),
         }
     }

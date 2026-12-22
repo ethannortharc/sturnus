@@ -262,7 +262,7 @@ impl Desk {
     /// The job of the team the session KID is an agent of (one of its pieces', or its lead): `Some("")` when it is
     /// known to be a team's but not of which (what a team told it, written down; one this deck started for a team
     /// since it began). None when it is no team's.
-    fn team_of_kept(&self, kid: &str) -> anyhow::Result<Option<String>> {
+    pub(super) fn team_of_kept(&self, kid: &str) -> anyhow::Result<Option<String>> {
         if lock(&self.team_began).contains_key(kid) {
             return Ok(Some(String::new()));
         }
@@ -312,14 +312,23 @@ impl Desk {
         if kid.is_empty() {
             return Ok(None);
         }
-        if let Some(b) = by_of(&self.book, &kid)? {
+        // (one started for work passed to its project, that the person has since taken up, is the person's session of
+        // that project as any other: it is not held as the one that answers its asker)
+        if let Some(b) =
+            by_of(&self.book, &kid)?.filter(|b| !(b.place == "pass" && self.person_took_up(b)))
+        {
             let more = if team {
                 "it or the person can put a team on the matter"
             } else {
                 "it or the person can start more"
             };
+            let through = if b.place == "pass" {
+                "amail pass"
+            } else {
+                "amail session start"
+            };
             return Ok(Some(format!(
-                "you were started by the session {0} (amail session start): a session started by a session starts {none}. Give {0} your answer (amail send {0} \"...\"); {more}",
+                "you were started by the session {0} ({through}): a session started by a session starts {none}. Give {0} your answer (amail send {0} \"...\"); {more}",
                 b.by
             )));
         }

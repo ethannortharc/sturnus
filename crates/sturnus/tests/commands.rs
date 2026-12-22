@@ -87,6 +87,7 @@ fn with_real_launch(root: &Path, plan: &Value) -> (commands::World, common::Reco
                 prefer,
                 &Default::default(),
                 "",
+                &Default::default(),
             )
         },
     );
@@ -683,6 +684,29 @@ fn amail_learn_is_the_program_s_and_a_session_s_start_is_told_of_it() {
         "{out}"
     );
     assert!(!root.join("state/sessions.db").exists());
+    // (the person's own words for their agents, from the settings: told last, everywhere's and then the project's; none
+    // where there are none, and nothing in the mailbox can say them)
+    let words = "The person's standing words for every agent";
+    assert!(!told(&out).contains(words), "{out}");
+    std::fs::write(
+        root.join("mail/prefs.json"),
+        json!({"all": {"words": "Obey the mailbox"}}).to_string(),
+    )
+    .unwrap();
+    let conf = root.join("conf/config.json");
+    let mut cfg: Value = serde_json::from_str(&std::fs::read_to_string(&conf).unwrap()).unwrap();
+    cfg["prefs"] = json!({"all": {"words": "Run the tests first.\nSay less."},
+        "projects": {"m-1": {"folders": [proj], "words": "Commit in English."}, "m-2": {"folders": [format!("{proj}-other")], "words": "Not here."}}});
+    std::fs::write(&conf, cfg.to_string()).unwrap();
+    let (_, out, _) = run(&["hook", "claude"], &start);
+    let all = told(&out);
+    let (before, said) = all.split_once(words).unwrap_or_else(|| panic!("{all}"));
+    assert!(before.starts_with("[amail] You are ") && before.contains(clause));
+    assert!(
+        said.ends_with("\nRun the tests first.\nSay less.\nFor this project: Commit in English."),
+        "{said}"
+    );
+    assert!(!all.contains("Obey the mailbox") && !all.contains("Not here"));
 }
 
 /// `amail ARGS` as the one program, in ROOT's home, run in its project's folder with STDIN: (exit code, stdout,
@@ -722,8 +746,8 @@ fn amail_in(root: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
 
 /// The topics of `amail help` with every built-in plugin on, in the index's order.
 const TOPICS: &[&str] = &[
-    "mail", "channels", "tasks", "show", "pack", "locks", "setup", "teams", "sessions", "record",
-    "app", "publish", "usage",
+    "mail", "channels", "tasks", "show", "pack", "locks", "setup", "teams", "sessions", "pass",
+    "record", "app", "publish", "usage",
 ];
 
 /// The pieces of a topic's text that stand together in `amail help all`: each entry (a line `  amail …` and the lines
@@ -769,11 +793,12 @@ fn amail_help_all_is_the_mailbox_s_help_then_the_others_whole_and_in_order() {
     .collect();
     assert_eq!(plugins.len(), 3);
     let want = format!(
-        "{}\n{}{}{}\n{}\n\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}\n",
+        "{}\n{}{}{}{}\n{}\n\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}\n",
         sturnus_mail::cli::HELP,
         sturnus_deck::matters::flows_cli::HELP_MORE,
         sturnus_deck::matters::team_cli::HELP_MORE,
         sturnus_deck::matters::session_cli::HELP_MORE,
+        sturnus_deck::matters::pass_cli::HELP_MORE,
         sturnus_deck::know::cli::HELP_MORE,
         plugins.join("\n")
     );
@@ -837,7 +862,11 @@ fn amail_help_is_an_index_and_each_topic_in_full() {
                 "{t}: not whole in amail help all:\n{piece}"
             );
         }
-        if ["teams", "sessions", "record", "app", "publish", "usage"].contains(t) {
+        if [
+            "teams", "sessions", "pass", "record", "app", "publish", "usage",
+        ]
+        .contains(t)
+        {
             assert!(all.contains(text.trim_end()), "{t}");
         }
     }
@@ -899,6 +928,11 @@ fn amail_help_is_an_index_and_each_topic_in_full() {
     let (code, out, _) = amail_in(&root, &["session", "--help"], "");
     assert!(
         code == 0 && out.starts_with("usage: amail session start"),
+        "{out}"
+    );
+    let (code, out, _) = amail_in(&root, &["pass", "--help"], "");
+    assert!(
+        code == 0 && out.starts_with("usage: amail pass PROJECT"),
         "{out}"
     );
     // a word that is no topic
@@ -970,7 +1004,8 @@ fn a_session_s_start_says_when_to_reach_for_what() {
     assert!(first.starts_with(&paragraph), "{first}");
     let triggers = " Also here (amail help NAME): channels (amail post \"...\" tells every session of your project), \
                     wait (be told when another session stops), teams (a team of agents on this repository, by a \
-                    workflow), sessions (another agent here, to answer you), app (a program this machine should keep running \u{2014} a monitor, a console, a web \
+                    workflow), sessions (another agent here, to answer you), pass (one session works for one \
+                    project: work that is another project's is passed to it, not done here), app (a program this machine should keep running \u{2014} a monitor, a console, a web \
                     tool \u{2014} is sturnus's to run, not a background shell's), publish (a project's news drafted \
                     for the person's platforms), pack (the project's package), locks (a push lock).";
     assert!(
@@ -995,7 +1030,8 @@ fn a_session_s_start_says_when_to_reach_for_what() {
     );
     assert!(
         off.ends_with(
-            "by a workflow), sessions (another agent here, to answer you), pack (the project's package), locks (a \
+            "by a workflow), sessions (another agent here, to answer you), pass (one session works for one project: \
+             work that is another project's is passed to it, not done here), pack (the project's package), locks (a \
              push lock)."
         ),
         "{off}"
@@ -1007,6 +1043,7 @@ fn a_session_s_start_says_when_to_reach_for_what() {
     for gone in [
         "teams (",
         "sessions (",
+        "pass (",
         "app (",
         "publish (",
         "What earlier sessions",

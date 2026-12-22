@@ -186,7 +186,7 @@ impl Usage {
         folder: &str,
     ) -> Project {
         if let (Some(rec), Some(rows)) = (rec, rows)
-            && let Some(root) = rec.roots.of(folder).filter(|r| !r.is_empty())
+            && let Some(root) = rec.roots.project(folder).filter(|r| !r.is_empty())
         {
             let mid = rec.real(rows, &sturnus_matters::Matters::mid("repo", &root));
             if let Some(r) = rows.get(&mid) {

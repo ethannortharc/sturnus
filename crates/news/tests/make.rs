@@ -996,8 +996,8 @@ fn the_plugin_s_own_writer_is_asked_each_prompt_with_text_from_the_web() {
     // (Claude Code of the plugin's own, Codex's, then the briefing model again)
     for (set, m) in [
         (
-            json!({"source": "claude", "model": "opus"}),
-            Some(json!({"source": "claude", "model": "opus"})),
+            json!({"source": "claude", "model": "claude-opus-5-5"}),
+            Some(json!({"source": "claude", "model": "claude-opus-5-5"})),
         ),
         (
             json!({"source": "codex", "model": ""}),
@@ -1081,7 +1081,7 @@ fn a_writer_at_an_address_keeps_its_key_to_its_host() {
     // (refused, and nothing changed)
     for (bad, says) in [
         (json!({"source": "pi"}), "Who writes"),
-        (json!({"source": "claude", "model": "huge"}), "haiku"),
+        (json!({"source": "claude", "model": "huge"}), "claude-"),
         (json!({"source": "codex", "model": "a b"}), "model's name"),
         (
             json!({"source": "api", "url": "https://models.example/v1"}),

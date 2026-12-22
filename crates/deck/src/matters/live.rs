@@ -419,7 +419,7 @@ impl Desk {
             let cwd = Some(text(py::at(r, "cwd"), 4096))
                 .filter(|c| !c.is_empty())
                 .unwrap_or_else(|| text(py::at(&s, "cwd"), 4096));
-            mid = match m.roots.of(&cwd) {
+            mid = match m.roots.project(&cwd) {
                 Some(root) if !root.is_empty() => m.real(&rows, &Matters::mid("repo", &root)),
                 _ => String::new(),
             };

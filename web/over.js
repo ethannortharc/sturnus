@@ -47,7 +47,7 @@ async function ovLoad(force) {
   try { const r = await pkRead('/api/overview'); if (r.status === 401) location.reload(); else if (r.j && r.j.ok && gen === OV.gen) OV.j = r.j; } catch {}
   OV.busy = false; OV.at = Date.now();
   if (OV.again || gen !== OV.gen) return ovLoad(true);
-  if (route.name === 'over') render();
+  if (route.name === 'over' || KV.go || KV.place) render();  // (a project's pages, brought out elsewhere, say how much each holds)
 }
 async function ovLoadFiles(id) {
   const f = OV.files[id] || (OV.files[id] = {});
@@ -415,4 +415,4 @@ window.render = function () {
   if (S && route.name === 'over') ovDraw();
 };
 // (opened at this page: the scripts before this one read the address as they know it, so it is read again)
-if (/^#\/(over|packs)$/.test(location.hash)) { route = parseRoute(); build(); render(); }
+if (/^#\/(over|packs)$/.test(location.hash)) { for (const k in sig) delete sig[k]; route = parseRoute(); build(); render(); }

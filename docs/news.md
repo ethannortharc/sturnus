@@ -29,7 +29,7 @@ A topic with no search words of its own gets the deck's: one call of the writer 
 
 ### Claude Code's own search
 
-The searching model is Claude Code, run with the web search and nothing else (no files, no commands, no page fetched by an address), in a folder whose path says nothing of you, with none of your settings: as the weekly briefing's look outside runs. Its model is the plugin's setting (`plugins.news.search_model`: `haiku`, `sonnet` or `opus`; `sonnet` to begin with), under **Adjust → Models**. It is given up to four topics a call (their names, your lines of what you want, the days covered, how many finds each), five minutes a call, and asked for links it saw in its search results only. It needs no key, and spends your Claude allowance.
+The searching model is Claude Code, run with the web search and nothing else (no files, no commands, no page fetched by an address), in a folder whose path says nothing of you, with none of your settings: as the weekly briefing's look outside runs. Its model is the plugin's setting (`plugins.news.search_model`: a family's newest, such as `opus`, or one version, such as `claude-opus-5-5`; `sonnet` to begin with), under **Adjust → Models**. It is given up to four topics a call (their names, your lines of what you want, the days covered, how many finds each), five minutes a call, and asked for links it saw in its search results only. It needs no key, and spends your Claude allowance.
 
 ### Codex's own search
 
@@ -84,7 +84,7 @@ Every model the plugin asks with text from the web (the search words, the issue 
 | Who writes | What it is |
 |---|---|
 | The briefing model (to begin with) | The model chosen for briefings under Settings → Assistant & models: Claude Code's, Codex's (confined, below) or one at an API address. pi is refused: its command line keeps tools that read this machine's files. |
-| Claude Code | `haiku`, `sonnet` or `opus`, run with no tools and none of your settings (`--tools=`, `--setting-sources ''`), in a folder that is no project. It spends your Claude allowance. |
+| Claude Code | one of its models (a family's newest, such as `opus`, or one version, such as `claude-opus-5-5`), run with no tools and none of your settings (`--tools=`, `--setting-sources ''`), in a folder that is no project. It spends your Claude allowance. |
 | Codex | Run confined (below): a model's name, or empty for Codex's own default. Offered where `codex` is on the deck's `PATH`. Each call takes 10,000 to 60,000 tokens more than its prompt. |
 | An API address | A chat completion (`ADDRESS/chat/completions`): the address, the model's name and a key of the plugin's own. The button **OpenRouter** fills `https://openrouter.ai/api/v1`; the model's name is typed as OpenRouter writes it (`vendor/model`). |
 

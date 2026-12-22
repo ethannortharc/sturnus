@@ -597,4 +597,4 @@ window.dkCrumb = function () {
   return `${(v && v.title) || (c && c.title) || tt('一件事', 'A matter')} · ${tt('页面和文件', 'Pages and files')}`;
 };
 // (opened at this page: the scripts before this one read the address as they know it, so it is read again)
-if (/^#\/m\/[^/]+\/files(\/|$)/.test(location.hash)) { route = parseRoute(); build(); render(); }
+if (/^#\/m\/[^/]+\/files(\/|$)/.test(location.hash)) { for (const k in sig) delete sig[k]; route = parseRoute(); build(); render(); }

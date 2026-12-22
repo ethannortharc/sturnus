@@ -158,6 +158,28 @@ impl Config {
         Ok(())
     }
 
+    /// A setting that is a table (KEY) changed, only once saved (as `set_saved`): CHANGE is given it as it stands,
+    /// under the lock the settings are written under.
+    pub fn part_saved(
+        &self,
+        key: &str,
+        change: impl FnOnce(&mut Map<String, Value>),
+    ) -> std::io::Result<()> {
+        let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
+        let mut mine = match value.get(key) {
+            Some(Value::Object(p)) => p.clone(),
+            _ => Map::new(),
+        };
+        change(&mut mine);
+        let mut patch = Map::new();
+        patch.insert(key.into(), Value::Object(mine));
+        save_config_at(&self.file, &patch)?;
+        if let Some(c) = value.as_object_mut() {
+            c.extend(patch);
+        }
+        Ok(())
+    }
+
     /// Set some of them for the running deck, and save those (`self.cfg[k] = v; save_config({k: v})`).
     pub fn set(&self, patch: Map<String, Value>) -> std::io::Result<()> {
         {

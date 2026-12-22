@@ -488,19 +488,25 @@ pub fn person_at(name: &str) -> f64 {
     noted.max(person_mailed(name))
 }
 
-/// When the person last spoke to NAME itself (0 when never): what its hook noted (`person_at` in its entry on the
-/// board: words typed there) and their mail to it by its name. Not their mail to all, which `person_at` takes too: a
-/// letter to everyone is no word to this session.
+/// When the person last spoke to NAME itself (0 when never): what its hook noted (`said_at` in its entry on the
+/// board: words typed there, and their mail to it by its name) and their mail to it by its name since. Not their
+/// mail to all, which `person_at` takes too (the hook writes it into `person_at`): a letter to everyone is no word to
+/// this session. An entry from before `said_at` was kept answers by `person_at`, until its hook next runs.
 pub fn person_said_to(name: &str) -> f64 {
     let noted = if file_name_ok(name) {
         crate::get_obj(&at(&["board", &format!("{name}.json")]))
-            .and_then(|e| e.f("person_at"))
+            .and_then(|e| e.f("said_at").or_else(|| e.f("person_at")))
             .filter(|t| t.is_finite())
             .unwrap_or(0.0)
     } else {
         0.0
     };
-    noted.max(time_of(&person_file(name)))
+    noted.max(person_mailed_it(name))
+}
+
+/// When the person last mailed NAME by its name (0 when never): not their mail to all.
+pub fn person_mailed_it(name: &str) -> f64 {
+    time_of(&person_file(name))
 }
 
 /// The file that says when the person last mailed NAME (`all`: everyone), by its time: `guard/person/<key>` (nothing

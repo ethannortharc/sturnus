@@ -814,6 +814,29 @@ fn refused_before_anything_is_sent_and_an_app_that_is_down_ends_3() {
     assert!(page.srv.seen()[0].header("authorization").is_none());
 }
 
+/// A session whose name is of another script, as mail gives one, checks an app as any other does; one whose name is
+/// no name is refused before anything is sent, and told the rule. (By 0.53.0 a name that was not ASCII was refused.)
+#[test]
+fn a_session_named_in_any_script_checks_an_app() {
+    let w = W::new();
+    let f = fake(Faults::default());
+    at_fake(&w, &f, "看板", vec![tool("status", "reads")]);
+    let over = "评".repeat(65);
+    for who in ["评测 台", "评测：台", "评测\u{200d}台", "😀", over.as_str()] {
+        let v = check_of(&w.a, who, "看板");
+        assert_eq!(code(&v), 2, "{who:?}: {v}");
+        let msg = v["msg"].as_str().unwrap();
+        assert!(
+            msg.contains("session's name") && msg.contains("of any script"),
+            "{msg}"
+        );
+    }
+    assert!(f.srv.seen().is_empty());
+    let v = check_of(&w.a, "评测台", "看板");
+    assert_eq!(code(&v), 0, "{v}");
+    assert!(!f.srv.seen().is_empty());
+}
+
 // ---------- the limits ----------
 
 #[test]

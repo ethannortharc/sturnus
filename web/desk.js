@@ -2838,7 +2838,7 @@ document.addEventListener('keydown', e => {
 document.addEventListener('visibilitychange', () => { if (!document.hidden && dkOn()) { dkLoad(true); render(); } });
 // (opened with no page named: the desk, unless the person would rather begin inside)
 if ((location.hash === '' || location.hash === '#') && store.get('deck.first', 'desk') === 'desk') location.replace('#/desk');
-else { route = parseRoute(); build(); render(); }
+else { for (const k in sig) delete sig[k]; route = parseRoute(); build(); render(); }  // (the deck may have answered before this script was read: what was drawn then went with the frame)
 setInterval(() => { if (dkOn() && !document.hidden && S) render(); }, 4000);
 
 // (the team's form: sent by its button or Enter in a one-line field; what is typed is kept as it is typed)

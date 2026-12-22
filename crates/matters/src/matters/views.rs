@@ -20,7 +20,8 @@ pub(crate) type Of = (
 );
 
 /// Everything counted that the views are made of, in one reading (`gather`'s dict): the matters with their names and
-/// workspaces, each session's matter (that of its last word), and each matter's words (how many, the last one's time).
+/// workspaces, each session's matter (the project its steps touched most), and each matter's words (how many, the
+/// last one's time).
 #[derive(Debug, Clone)]
 pub struct Gathered {
     pub rows: Rows,
@@ -47,8 +48,13 @@ fn max_of(xs: impl IntoIterator<Item = Value>) -> Value {
 }
 
 impl Matters {
-    /// (inside one read) Where the last of each session's words went (kept id -> matter, through merges), which
-    /// sessions have words that were gone through, and the sessions placed whole.
+    /// (inside one read) The one matter each session is on (kept id -> matter, through merges). One session is one
+    /// project's: the project its steps touched most in all (`went_sum`: a file changed counts three, a path in the
+    /// person's own words three, any other step one), of two touched as much the one it came to first. A file of
+    /// another project looked at, or another project named, does not move it; it moves only once more of its work is
+    /// on another than on the one it had. A session whose steps touched no project (nothing but talk, or not gone
+    /// through by these rules yet): where the last of its words went, as before. With that: which sessions have
+    /// words that were gone through, and the sessions placed whole.
     pub(crate) fn _of_c(&self, c: &Connection, rows: &Rows) -> Result<Of> {
         let mut of = Map::new();
         // (one MAX and no other aggregate: SQLite then takes the other columns from the row that holds it)
@@ -62,6 +68,20 @@ impl Matters {
                 json!(self.real(rows, &text(&r["matter"]))),
             );
         }
+        // (kept -> what its steps touched: each project, its weight in all, the first line that touched it)
+        let mut by: HashMap<String, Vec<(String, i64, i64)>> = HashMap::new();
+        for r in dicts(c, "SELECT kept, matter, hits, first FROM went_sum", [])? {
+            by.entry(text(&r["kept"])).or_default().push((
+                text(&r["matter"]),
+                int(&r["hits"]),
+                int(&r["first"]),
+            ));
+        }
+        for (kid, sums) in by {
+            if let Some(m) = self.most(rows, sums.into_iter()) {
+                of.insert(kid, json!(m));
+            }
+        }
         let spoke: HashSet<String> = dicts(c, "SELECT DISTINCT kept FROM went", [])?
             .iter()
             .map(|r| text(&r["kept"]))
@@ -70,7 +90,7 @@ impl Matters {
     }
 
     /// (after that read: folders are asked of the file system) The rest of which matter a session's work is on. Where
-    /// the person put the whole session, it is that, whatever its last word says. A session nothing was said in yet:
+    /// the person put the whole session, it is that, whatever its words say. A session nothing was said in yet:
     /// what it was opened for, else the repository it was opened in, when that is a matter. Not one whose words lead
     /// nowhere, a trial in a temporary folder: it works on no matter.
     pub(crate) fn _of_rest(
@@ -92,7 +112,7 @@ impl Matters {
             if !of.contains_key(kid)
                 && !spoke.contains(kid)
                 && !Self::temp(&folder)
-                && let Some(root) = self.roots.of(&folder)
+                && let Some(root) = self.roots.project(&folder)
             {
                 let mid = Self::mid("repo", &root);
                 if rows.contains_key(&mid) {
@@ -250,7 +270,7 @@ impl Matters {
     }
 
     /// Everything counted that the views are made of, in one reading: the matters with their names and workspaces,
-    /// each session's matter (that of its last word), and each matter's words (how many, the last one's time).
+    /// each session's matter (the project its steps touched most), and each matter's words (how many, the last one's time).
     /// FRESH: with everything said up to now gone through first, whatever that takes.
     pub fn gather(&self, now: Option<f64>, fresh: bool) -> Result<Gathered> {
         let now = super::or_now(now);

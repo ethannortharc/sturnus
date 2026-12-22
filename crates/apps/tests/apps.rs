@@ -1386,6 +1386,173 @@ fn a_session_removes_what_it_added_and_nothing_else() {
     assert!(!w.a.live.lock().unwrap().contains_key(&a.id));
 }
 
+/// What the deck's log says on this thread while F runs: each line's level and words.
+fn logged(f: impl FnOnce()) -> Vec<(tracing::Level, String)> {
+    use std::sync::{Arc, Mutex};
+    use tracing::span::{Attributes, Id, Record};
+    type Lines = Arc<Mutex<Vec<(tracing::Level, String)>>>;
+    struct Log(Lines);
+    struct Words<'a>(&'a mut String);
+    impl tracing::field::Visit for Words<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+            if field.name() == "message" {
+                *self.0 = format!("{value:?}");
+            }
+        }
+    }
+    impl tracing::Subscriber for Log {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &Attributes<'_>) -> Id {
+            Id::from_u64(1)
+        }
+        fn record(&self, _: &Id, _: &Record<'_>) {}
+        fn record_follows_from(&self, _: &Id, _: &Id) {}
+        fn event(&self, e: &tracing::Event<'_>) {
+            let mut words = String::new();
+            e.record(&mut Words(&mut words));
+            self.0.lock().unwrap().push((*e.metadata().level(), words));
+        }
+        fn enter(&self, _: &Id) {}
+        fn exit(&self, _: &Id) {}
+    }
+    let lines: Lines = Arc::default();
+    tracing::subscriber::with_default(Log(lines.clone()), f);
+    lines.lock().unwrap().clone()
+}
+
+/// A session whose name is of another script, as mail gives one, hands in, is answered, is the one told of an app's
+/// alerts, and changes only what it added; one whose name is no name has nothing done and nobody written to, and the
+/// deck's log says so in one line that holds nothing of what was handed in but its word. (By 0.53.0 a name that was
+/// not ASCII was dropped without a word.)
+#[test]
+fn a_session_named_in_any_script_hands_in_and_is_answered() {
+    let w = W::new();
+    let folder = w.code("看板");
+    w.hand(
+        "1.json",
+        json!({"do": "add", "from": "评测台", "cwd": folder, "name": "看板", "port": 0,
+        "run": "exec sleep 300", "tell": "模型-看板_2"}),
+    );
+    w.a.pass();
+    let a = store::named(&w.a.book, "看板").unwrap().unwrap();
+    assert_eq!(
+        (a.by.as_str(), a.tell.as_str(), a.folder.as_str()),
+        ("评测台", "模型-看板_2", folder.as_str())
+    );
+    assert!(
+        w.mails_to("评测台")[0].starts_with("app “看板” is added"),
+        "{:?}",
+        w.mails.lock().unwrap()
+    );
+    assert!(
+        w.notes.lock().unwrap()[0]
+            .0
+            .starts_with("The session 评测台 added the app “看板”"),
+        "{:?}",
+        w.notes.lock().unwrap()
+    );
+    // (another such session is told why it may not change it; its adder stops it; an alert wakes the one it names)
+    w.hand(
+        "2.json",
+        json!({"do": "add", "from": "模型-看板_2", "name": "看板", "build": "true"}),
+    );
+    w.hand(
+        "3.json",
+        json!({"do": "stop", "from": "评测台", "name": "看板"}),
+    );
+    w.hand(
+        "4.json",
+        json!({"do": "tell", "from": "app", "name": "看板", "level": "alert", "text": "看板 does not answer"}),
+    );
+    w.a.pass();
+    let other = w.mails_to("模型-看板_2");
+    assert!(
+        other[0].contains("was not added") && other[0].contains("not added by this session"),
+        "{other:?}"
+    );
+    assert_eq!(w.app(&a.id).build, "");
+    assert_eq!(
+        w.mails_to("评测台")[1],
+        "app “看板”: stop asked of the deck"
+    );
+    let woken: Vec<_> = w
+        .mails
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| m.2)
+        .cloned()
+        .collect();
+    assert!(
+        woken.len() == 1
+            && woken[0].0 == "模型-看板_2"
+            && woken[0].1.contains("看板 does not answer"),
+        "{woken:?}"
+    );
+    // (its adder removes it, and is told on the thread that does it)
+    w.hand(
+        "5.json",
+        json!({"do": "remove", "from": "评测台", "name": "看板"}),
+    );
+    w.until("it is removed and its adder told", || {
+        w.mails_to("评测台").len() == 3
+    });
+    assert!(
+        w.mails_to("评测台")[2].starts_with("app “看板” is removed"),
+        "{:?}",
+        w.mails_to("评测台")
+    );
+    assert!(store::get(&w.a.book, &a.id).unwrap().is_none());
+    // (the person names such a session on the page too; a name with a blank in it is refused, saying the rule)
+    let b = w.add(json!({"name": "second", "url": "http://192.0.2.1/", "tell": "评测台"}));
+    assert_eq!(b.tell, "评测台");
+    let (ok, said) = w.act(json!({"do": "set", "id": b.id, "tell": "评测 台"}));
+    let said = said["msg"].as_str().unwrap_or("").to_string();
+    assert!(
+        !ok && said.contains("by its name") && said.contains("of any script"),
+        "{said}"
+    );
+    assert_eq!(w.app(&b.id).tell, "评测台");
+
+    // (a sender that gives no session's name: nothing done, nobody written to, one line in the log)
+    let mails = w.mails.lock().unwrap().len();
+    for from in [
+        json!("评测 台"),
+        json!("评测：台"),
+        json!("评测\u{200d}台"),
+        json!("😀"),
+        json!("x".repeat(65)),
+        json!(""),
+        json!(7),
+        Value::Null,
+    ] {
+        let r = json!({"do": "add", "from": from, "cwd": folder, "name": "秘密-NAME",
+            "run": "echo SECRET-RUN"});
+        let lines = logged(|| w.a.hand_in(r.as_object().unwrap()));
+        assert_eq!(lines.len(), 1, "{from}: {lines:?}");
+        let (level, line) = &lines[0];
+        assert_eq!(*level, tracing::Level::WARN, "{line}");
+        assert!(
+            line.contains("hand-in (add)") && line.contains("no session's name"),
+            "{line}"
+        );
+        for theirs in ["秘密", "NAME", "SECRET", "评测", "😀", "xx", "7"] {
+            assert!(!line.contains(theirs), "{from}: {line}");
+        }
+    }
+    // (a `do` word that is not a plain word is not written to the log either)
+    let r = json!({"do": "add\nINJECTED", "from": "评测 台", "name": "x"});
+    let lines = logged(|| w.a.hand_in(r.as_object().unwrap()));
+    assert!(
+        lines.len() == 1 && lines[0].1.contains("hand-in (?)") && !lines[0].1.contains("INJECTED"),
+        "{lines:?}"
+    );
+    assert!(store::named(&w.a.book, "秘密-NAME").unwrap().is_none());
+    assert_eq!(w.mails.lock().unwrap().len(), mails);
+}
+
 #[test]
 fn hand_ins_are_read_with_care_and_gone_once_looked_at() {
     let w = W::new();

@@ -121,6 +121,14 @@ impl Env {
         let book = Arc::new(Book::new(Some(Path::new(db))).unwrap());
         let roots = Arc::new(Roots::new(Some(&self.home), &[]));
         let m = Matters::new(book.clone(), Some(roots.clone()), None, None).unwrap();
+        // (the Python's record says nothing of the rules it was gone through by, and this program would go through
+        // every session of such a record once more (new after 0.53: brief 60). Here the two are compared on a record
+        // both take for gone through: test_matters.rs has the going-through again.)
+        book.meta(
+            sturnus_matters::TRACED_KEY,
+            Some(sturnus_matters::TRACED_BY),
+        )
+        .unwrap();
         (book, roots, m)
     }
 }

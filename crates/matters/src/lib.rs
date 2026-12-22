@@ -43,7 +43,10 @@ pub mod words;
 
 use std::sync::{LazyLock, RwLock};
 
-pub use matters::{ASK_FROM, Gathered, Matters, Pages, Rows, Stand, TooLong, Unread};
+pub use matters::{
+    ASK_FROM, Gathered, MERGES_KEY, Matters, Pages, Rows, Stand, TRACED_BY, TRACED_KEY, TooLong,
+    Unread,
+};
 pub use prompts::{ANSWER, JUDGE, SCHEMA, TEAM_HINT, WORK};
 pub use remembered::{MEM_NAME, Remembered, plain_file, tools_used};
 pub use repo::{REF, Repo, git};

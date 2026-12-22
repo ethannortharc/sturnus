@@ -169,4 +169,26 @@ $ amail session stop codex-4f2a91
 stopped: codex-4f2a91 (started by the session build-3). Its conversation is kept; the person can go on with it
 ```
 
+## Work for another project, passed on
+
+One session works for one project. When you bring up, in a session, something that is another project's work, the session does not do it there: it passes it to that project and goes on with its own.
+
+```
+amail pass PROJECT [--agent NAME] "WORDS"
+amail pass
+```
+
+- **Which project.** One of your projects, by its name as the desk shows it or by its folder (a repository, a thing kept in a folder of its own without git, or a matter you made). A name two projects have is not guessed at: the answer lists them by folder. The asking session's own project is refused: that work is done where it is. `amail pass` with no words lists your projects (40 at most) and the sessions open on each.
+- **To the session open on it**: one with a terminal open that is yours (not archived, not one a session started to answer it with `amail session start`, not a team's agent), the one last active of several; a session once started for passed work is the project's own and takes what is passed next. It gets mail from the asking session, to act on now (as `amail send NAME --wake`, through the mailbox's guards), with a first line that says what this is: work for its project, passed on by a session that works for another.
+- **With none open, a new session is started in the project's folder**, as `amail session start` starts one: your own launch words for the agent (the asking session's kind, or `--agent claude`, `codex` or `cursor`), a first line of the deck's (who passed this on and from which project, that the words below are a session's and not yours, how to answer), then the words set in by two spaces. Its row says 「由会话 NAME 启动」 (Started by session NAME). A project with no folder gets none: the answer says so.
+- **The same bounds as `amail session start`**, and counted together with it: who asks is found out by the deck; your switches hold (packages off, the project held, a day's count used up); 6 starts a day from one session and 20 from all; 2 sessions started so running at once on a project and 4 in all; 12,000 bytes of words at most; a deck run to try things on starts nothing.
+- **No chains.** A session that a session started (to answer it, or for passed work), an agent of a team, a run another session started: none of them passes anything on, by mail or by a start. A session started for passed work is an ordinary session of its project once you have taken it up (spoken to it itself, by typing there or by mail to its name, or gone on with it; a letter to everyone does not count); from then on it may pass work on in its turn. The asking session is told by mail when the new one has worked on the words and stopped; `amail session show` reads the sessions of its own repository only, so not this one.
+- **The asking session then tells you** that it passed the work on and to whom. A new session is told the rule at its start, in the sentence of what `amail` offers; `amail help pass` says the rest.
+- Not for a look at another project's files, or a small change you asked the session to make there itself: for work that is that project's own.
+
+```
+$ amail pass shop-web "The person asked: the login page still says 2025 in its footer. Change it to the current year and say when it is done."
+passed to web-2, the session open on shop-web (idle): mail from you, for it to act on now. It is told to tell you when it is done. Tell the person that you passed this on to web-2, and go on with your own project's work
+```
+
 © 2026 Ethan H.B. Zhou

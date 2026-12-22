@@ -967,11 +967,12 @@ impl Apps {
             json!({"code": 2, "msg": n.en, "zh": n.zh, "app": app.name, "tool": kept.tool})
         };
         let Some(from) = from else {
+            let (zh, en) = super::routes::session_rule();
             return refuse(
                 &mut kept,
                 no(
-                    "问的一方没有说出会话的名字",
-                    "who asks did not give a session's name (one word)",
+                    format!("问的一方没有说出会话的名字（{zh}）"),
+                    format!("who asks did not give a session's name ({en})"),
                 ),
                 true,
             );

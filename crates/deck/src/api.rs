@@ -264,6 +264,8 @@ pub const GET: &[Place] = &[
     at(160, "/api/search", KEPT, false, 8396),
     at(170, "/api/pic?", KEPT, false, 8399),
     at(180, "/api/transcript", KEPT, false, 8420),
+    // (no branch of the Python's: the page of the agents, and what each kind is given for new work)
+    at(185, "/api/agents", KEPT, true, 8444),
     // (no branch of the Python's: after its chain, at the line where what no branch took goes to the page's files)
     at(190, "/api/pack", PACKAGE, true, 8444),
     at(190, "/api/packs", PACKAGE, true, 8444),
@@ -322,6 +324,8 @@ pub const ACTIONS: &[(&str, &str, u32)] = &[
     ("plan", PLANS, 4695),
     ("terminal", KEPT, 4697),
     ("new", KEPT, 4713),
+    ("agents", KEPT, 4713),
+    ("move", KEPT, 4713),
     ("queue", QUEUE, 4715),
     ("type", KEPT, 4717),
     ("review", SUMMARIES, 4723),
@@ -690,6 +694,16 @@ pub trait Accounts: Send + Sync {
     /// A Claude Code sign-in kept in another folder than the usual one: its account's key, and that folder
     /// (`self.acct_confs[acct] = conf`, `bind` 5069; 3421). Read by `accounts_view`.
     fn acct_confs_put(&self, acct: &str, conf: &str);
+
+    /// The program of an agent of KIND on this machine, where it is (new after 0.53). Called by `kept`.
+    fn program(&self, _kind: &str) -> Option<String> {
+        None
+    }
+
+    /// Its version asked now, and kept as the one installed (new after 0.53: after an update). Called by `kept`.
+    fn installed_now(&self, _kind: &str) -> String {
+        String::new()
+    }
 }
 
 /// `kept`: sessions that last. Takes over `kept_view`, `kept_refresh`, `kept_live`, `kept_page`, `keep_talk`,
@@ -1343,7 +1357,7 @@ mod tests {
     #[test]
     fn every_action_has_one_part_and_the_routes_keep_the_chain_s_order() {
         let whats: HashSet<_> = ACTIONS.iter().map(|(w, _, _)| *w).collect();
-        assert_eq!((ACTIONS.len(), whats.len()), (45, 45));
+        assert_eq!((ACTIONS.len(), whats.len()), (47, 47));
         assert!(
             ACTIONS.windows(2).all(|w| w[0].2 <= w[1].2),
             "the actions go as act's chain does"

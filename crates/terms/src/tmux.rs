@@ -327,6 +327,41 @@ impl Tmux<'_> {
         };
         Ok((true, made, self.place(&sock, pane)))
     }
+
+    /// The pane at LOC, whose program has ended, given ARGV to run at CWD (`Terms::begin_in`, which says what it
+    /// returns), and set back to close with its program as it did. tmux refuses it while a program runs there: that is
+    /// left to it, and never forced (`-k`).
+    pub(crate) fn anew(
+        &self,
+        loc: &Loc,
+        cwd: &str,
+        env: &[String],
+        argv: &[String],
+    ) -> Result<Option<Loc>, String> {
+        let cwd = word(&literal(cwd));
+        let mut args = vec!["respawn-pane".to_string(), "-c".into(), cwd];
+        for kv in std::iter::once("COLORTERM=truecolor").chain(env.iter().map(String::as_str)) {
+            args.extend(["-e".to_string(), word(kv)]);
+        }
+        args.extend(["-t".to_string(), loc.pane.clone(), "--".into()]);
+        args.extend(argv.iter().map(|a| word(a)));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        // (it learns a moment later than others that a program is gone)
+        let mut r = self.tm(loc.sock(), &args, 10, None);
+        for _ in 0..10 {
+            if r.returncode == 0 || !r.stderr.contains("still active") {
+                break;
+            }
+            crate::sleep(0.2);
+            r = self.tm(loc.sock(), &args, 10, None);
+        }
+        self.0.hold(loc, false);
+        match r.returncode {
+            0 => Ok(Some(loc.clone())),
+            _ if r.stderr.contains("timed out after") => Ok(None),
+            _ => Err(cut(r.said(), 200)),
+        }
+    }
 }
 
 /// `os.makedirs(d, mode=0o700, exist_ok=True)`: the folders on the way made as usual, the last one with mode 700.

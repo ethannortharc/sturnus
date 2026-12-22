@@ -349,7 +349,13 @@ impl Apps {
             );
         };
         let Some(from) = super::routes::a_session(&q.from).filter(|f| !f.is_empty()) else {
-            return refused(2, "who asks did not give a session's name (one word)");
+            return refused(
+                2,
+                format!(
+                    "who asks did not give a session's name ({})",
+                    super::routes::session_rule().1
+                ),
+            );
         };
         // ---------- the limits, as a call's (the check counts as one) ----------
         let now = self.now();

@@ -8,14 +8,16 @@ use std::time::Duration;
 use serde_json::{Value, json};
 use sturnus_base::{now, paths, py, tx};
 use sturnus_store::Book;
-use sturnus_terms::{Loc, NAME, Terms};
+use sturnus_terms::{Loc, NAME, Stands, Terms};
 use sturnus_transcripts::began_in;
 
 use super::git::{repo_of, worktree_add_carried, worktree_gone};
+use super::moves::{pick_put, picked};
 use super::setup;
 use super::view::obj;
 use super::{Keep, rows_at, seg_file};
 use crate::api::{Done, Obj};
+use crate::prefs::{self, Pref};
 use crate::sessions::world::loc_of;
 use crate::sessions::{at, has, over, pid_at, text_at};
 use crate::util::{at_menu, tilde};
@@ -44,7 +46,7 @@ fn bare(group: &str) -> &str {
 
 /// The process the deck may end for a session: its window's, else its own unless it is a Codex thread
 /// (`s.get('window_pid') or (s.get('pid') if s['kind'] != 'codex' else None)`).
-fn own_pid(s: &Obj) -> Option<i64> {
+pub(super) fn own_pid(s: &Obj) -> Option<i64> {
     pid_at(s, "window_pid").or_else(|| pid_at(s, "pid").filter(|_| text_at(s, "kind") != "codex"))
 }
 
@@ -88,6 +90,18 @@ pub fn agent_argv(cfg: &Value, kind: &str, conv: &str, name: &str, prompt: &str)
         argv.push(prompt.into());
     }
     argv
+}
+
+/// The folder a new session is opened in, from what the person wrote: `~` is their home, a link is where it leads.
+pub(super) fn new_folder(written: &str) -> String {
+    let w = py::strip(written);
+    py::realpath(&py::expanduser(if w.is_empty() { "~" } else { w }))
+}
+
+/// The command line of a new agent of KIND, called NAME, that runs on PREF: the start command of the settings, with
+/// what PREF says in the place of its own word.
+pub(super) fn new_words(cfg: &Value, kind: &str, name: &str, pref: &Pref) -> Vec<String> {
+    prefs::given(agent_argv(cfg, kind, "", name, ""), kind, pref)
 }
 
 /// The options a session may be started with beyond its agent's own words (`matters::how_words` makes them, each
@@ -203,6 +217,29 @@ pub struct Started<'a> {
     pub setup: &'a str,
 }
 
+/// What came of telling a session's process to end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// It was not told: it is not the deck's to end.
+    Not,
+    /// It had ended already, by itself or by the person.
+    Gone,
+    Told,
+}
+
+/// How `launch_session` starts an agent, beside what the session itself says.
+#[derive(Default)]
+pub struct How {
+    /// The model and the effort a conversation that begins anew is given (None: what is set for everywhere). One gone
+    /// on with keeps its own, but for what the session was to change to (`moves::picked`).
+    pub fresh: Option<Pref>,
+    /// The pane its agent just ended in, and what stood under it: it goes on there where that can be.
+    pub into: Option<(Loc, Stands)>,
+    /// The one of its conversations it goes on with, and with no other nor anew (None: its last, or anew where that is
+    /// gone). Only said by what brings a session over (`moves`), which alone may start one that is under way there.
+    pub conv: Option<String>,
+}
+
 /// What `launch_session` opened.
 pub struct Launched {
     pub msg: String,
@@ -241,6 +278,7 @@ pub fn launch_session(
     prefer: &str,
     taken: &HashSet<String>,
     kind: &str,
+    how: &How,
 ) -> anyhow::Result<Result<Launched, String>> {
     let Some(k) = book.get(kid)?.filter(|k| !k.is_empty()) else {
         return Ok(Err(tx("找不到这条会话", "Session not found").into()));
@@ -253,6 +291,7 @@ pub fn launch_session(
     };
     let kind = if agent(kind) { kind } else { was };
     let mut seg = rows_at(&k, "segs")
+        .filter(|s| how.conv.as_deref().is_none_or(|c| c == text_at(s, "conv")))
         .last()
         .filter(|s| text_at(s, "kind") == kind && kind == was);
     let path = seg.and_then(seg_file);
@@ -279,11 +318,20 @@ pub fn launch_session(
     // (what it runs: its agent's command, on with its conversation, and the words it was started with beyond that,
     // a workflow's, when it was; then what it is told)
     let conv = seg.map_or("", |s| text_at(s, "conv"));
+    if how.conv.as_deref().is_some_and(|c| c != conv) {
+        return Ok(Err(super::moves::why_words("noconv")));
+    }
     let more = match how_kept(book, kid, kind)? {
         Ok(more) => more,
         Err(why) => return Ok(Err(why)),
     };
-    let mut argv = match with_more(agent_argv(cfg, kind, conv, name, ""), &more) {
+    let mut pref = picked(book, &k, kind)?;
+    if conv.is_empty() {
+        let fresh = how.fresh.clone();
+        pref = pref.or(&fresh.unwrap_or_else(|| prefs::holds(cfg, [], kind)));
+    }
+    let words = prefs::given(agent_argv(cfg, kind, conv, name, ""), kind, &pref);
+    let mut argv = match with_more(words, &more) {
         Ok(argv) => argv,
         Err(why) => return Ok(Err(why)),
     };
@@ -320,10 +368,41 @@ pub fn launch_session(
         format!("{kind}·{}", if base.is_empty() { "~" } else { &base })
     };
     // (the first process seen with this mark is the session's; what that one starts is not)
+    let began = now();
     book.start(&marker, kid, None)?;
-    let (ok, made, loc) = way.start(terms, &g, &tab, &cwd, &env, &argv, &marker)?;
+    // (in the pane it had; where that is not to be, in one of its own as any other)
+    let there = how.into.as_ref().and_then(|(loc, on)| {
+        terms
+            .begin_in(loc, *on, &tab, &cwd, &env, &argv, &marker)
+            .ok()
+    });
+    let stayed = there.is_some();
+    let (ok, made, loc) = match there {
+        Some(loc) => (true, String::new(), loc),
+        None => way.start(terms, &g, &tab, &cwd, &env, &argv, &marker)?,
+    };
     if !ok {
         return Ok(Err(made));
+    }
+    if conv.is_empty() && !pref.is_empty() {
+        pick_put(book, kid, kind, &pref, began)?;
+    }
+    if stayed {
+        let grp = loc.as_ref().map_or(String::new(), |l| l.session.clone());
+        return Ok(Ok(Launched {
+            msg: tx(
+                &format!("「{tab}」在原来的窗格里接着开了"),
+                &format!("“{tab}” goes on in the pane it had"),
+            )
+            .to_string(),
+            marker,
+            loc,
+            group: grp,
+            kind: kind.into(),
+            cwd,
+            tab,
+            kept: kid.into(),
+        }));
     }
     let words = tx(
         &format!(
@@ -362,8 +441,19 @@ impl Keep {
     /// things on ends nothing: the sessions it shows may not be its own (one given a copy of the real mailbox lists
     /// the real sessions, and what rests long enough is stopped with nobody asking).
     pub fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool> {
-        let Some(pid) = own_pid(s) else {
+        if self.end(s) == Ended::Not {
             return Ok(false);
+        }
+        if let Some(kid) = kid.filter(|k| !k.is_empty()) {
+            self.book.close(kid, why, None)?;
+        }
+        Ok(true)
+    }
+
+    /// The process of `stop` and what it started told to end; what the record says of the session is left as it is.
+    pub(super) fn end(&self, s: &Obj) -> Ended {
+        let Some(pid) = own_pid(s) else {
+            return Ended::Not;
         };
         if paths::dry() {
             let name = py::py_str(at(s, "name"));
@@ -374,34 +464,32 @@ impl Keep {
                 ),
                 true,
             );
-            return Ok(false);
+            return Ended::Not;
         }
         let a = &self.terms.a;
         let born = a.proc(pid).map_or(0.0, |p| p.2);
-        if born != 0.0 && has(s, "pid_at") && (born - py::num0(at(s, "pid_at"))).abs() > 2.0 {
-            return Ok(false); // (that number is another process's by now: not this session's to end)
+        if born == 0.0 {
+            return Ended::Gone;
         }
-        if born != 0.0 {
-            // (all of them found before the first is told to end: one that ends at once leaves what it started
-            // with no process above it to be known by)
-            let under: Vec<i64> = a
-                .pids()
-                .into_iter()
-                .filter(|p| {
-                    a.ancestors(Some(*p))
-                        .iter()
-                        .skip(1)
-                        .any(|(up, _)| *up == pid)
-                })
-                .collect();
-            for p in std::iter::once(pid).chain(under) {
-                (self.kill)(p);
-            }
+        if has(s, "pid_at") && (born - py::num0(at(s, "pid_at"))).abs() > 2.0 {
+            return Ended::Not; // (that number is another process's by now: not this session's to end)
         }
-        if let Some(kid) = kid.filter(|k| !k.is_empty()) {
-            self.book.close(kid, why, None)?;
+        // (all of them found before the first is told to end: one that ends at once leaves what it started with no
+        // process above it to be known by)
+        let under: Vec<i64> = a
+            .pids()
+            .into_iter()
+            .filter(|p| {
+                a.ancestors(Some(*p))
+                    .iter()
+                    .skip(1)
+                    .any(|(up, _)| *up == pid)
+            })
+            .collect();
+        for p in std::iter::once(pid).chain(under) {
+            (self.kill)(p);
         }
-        Ok(true)
+        Ended::Told
     }
 
     /// Sessions nobody has used for the days set (rest_days) have their terminals closed: an agent at rest still
@@ -549,34 +637,75 @@ impl Keep {
         kind: &str,
         force: bool,
     ) -> anyhow::Result<Done> {
+        Ok(
+            match self.launch_how(kid, prompt, group, kind, force, &How::default())? {
+                Ok(r) => (
+                    true,
+                    Reply::Data(obj(json!({"msg": r.msg, "kept": kid, "marker": r.marker}))),
+                ),
+                Err(why) => (false, Reply::Msg(why)),
+            },
+        )
+    }
+
+    /// `launch`, as HOW says. Ok: what was opened; Err: why not, in words.
+    pub(super) fn launch_how(
+        &self,
+        kid: &str,
+        prompt: &str,
+        group: &str,
+        kind: &str,
+        force: bool,
+        how: &How,
+    ) -> anyhow::Result<Result<Launched, String>> {
         let launch = self.launching.reserve(kid);
+        // (begun already, by this deck or by the one before it, and not seen yet: one conversation, one agent)
+        if how.conv.is_none() && self.under_way(kid)? {
+            return Ok(Err(tx(
+                "它正在换模型，等它接着开起来",
+                "It is being changed to another model: wait until it is up",
+            )
+            .into()));
+        }
         if launch.is_none()
             || (!force && self.kept_live(kid).is_some())
             || self.sessions.launched_kept(kid)
             || !self.preparing(kid).is_empty()
         {
-            return msg(
-                false,
-                tx(
-                    "这条会话已经在跑了：进它现在的终端",
-                    "This session is already running: go to its terminal",
-                ),
-            );
+            return Ok(Err(tx(
+                "这条会话已经在跑了：进它现在的终端",
+                "This session is already running: go to its terminal",
+            )
+            .into()));
         }
         let state = self.sessions.state();
         let space = self
             .kept_row(kid)
             .map_or(Value::Null, |k| at(&k, "space").clone());
         let sp = rows_at(&state, "spaces").find(|x| *at(x, "id") == space);
-        // (a name still held by a row on its way out is left to it: the mailbox knows one session by a name at a time)
+        // (a name still held by a row on its way out is left to it: the mailbox knows one session by a name at a time.
+        // This one's own row, seen to have ended, holds none: it goes on by the name it had)
         let taken: HashSet<String> = self
             .sessions
             .everyone()
             .iter()
-            .filter(|s| !over(s))
+            .filter(|s| !(over(s) || how.into.is_some() && text_at(s, "kept") == kid))
             .map(|s| py::py_str(at(s, "name")))
             .collect();
         let prefer = sp.map_or("", |sp| text_at(sp, "group"));
+        let row = self.kept_row(kid).unwrap_or_default();
+        let known = if kind.is_empty() {
+            text_at(&row, "kind")
+        } else {
+            kind
+        };
+        let on = py::text(py::get(at(&row, "matter"), "id"));
+        let fresh = self.holds(&on, text_at(&row, "folder"), known);
+        let how = How {
+            fresh: Some(how.fresh.clone().unwrap_or(fresh)),
+            into: how.into.clone(),
+            conv: how.conv.clone(),
+        };
         let r = match launch_session(
             &self.terms,
             &self.book,
@@ -587,9 +716,10 @@ impl Keep {
             prefer,
             &taken,
             kind,
+            &how,
         )? {
             Ok(r) => r,
-            Err(why) => return msg(false, why),
+            Err(why) => return Ok(Err(why)),
         };
         self.sessions.launched_put(
             &r.marker,
@@ -597,10 +727,39 @@ impl Keep {
         );
         self.book.set(kid, &json!({"archived": false}))?;
         self.sessions.note(&r.msg, true);
-        Ok((
-            true,
-            Reply::Data(obj(json!({"msg": r.msg, "kept": kid, "marker": r.marker}))),
-        ))
+        Ok(Ok(r))
+    }
+
+    /// The ids of the project a session is on, its own first and then those merged into it: the matter MID, else the
+    /// one the folder CWD is in.
+    pub(super) fn project_ids(&self, mid: &str, cwd: &str) -> Vec<String> {
+        let Some(m) = self.matters.get() else {
+            return vec![];
+        };
+        let rec = m.record();
+        let Ok(rows) = rec.rows() else {
+            return vec![];
+        };
+        let mid = if mid.is_empty() {
+            match rec.roots.project(cwd).filter(|r| !r.is_empty()) {
+                Some(root) => sturnus_matters::Matters::mid("repo", &root),
+                None => return vec![],
+            }
+        } else {
+            mid.to_string()
+        };
+        let mid = rec.real(&rows, &mid);
+        let merged = rows
+            .keys()
+            .filter(|id| **id != mid && rec.real(&rows, id) == mid)
+            .cloned();
+        std::iter::once(mid.clone()).chain(merged).collect()
+    }
+
+    /// The model and the effort set for a new session of KIND on the project MID (else the one CWD is in).
+    pub(super) fn holds(&self, mid: &str, cwd: &str, kind: &str) -> Pref {
+        let ids = self.project_ids(mid, cwd);
+        prefs::holds(&self.cfg.all(), ids.iter().map(String::as_str), kind)
     }
 
     /// A new agent in a terminal of its own at a folder, as a session that lasts: in the workspace named, else the
@@ -656,8 +815,7 @@ impl Keep {
             stripped(&b, "name"),
             stripped(&b, "prompt"),
         );
-        let asked = stripped(&b, "cwd");
-        let mut cwd = py::realpath(&py::expanduser(if has(&b, "cwd") { &asked } else { "~" }));
+        let mut cwd = new_folder(&stripped(&b, "cwd"));
         if !matches!(kind.as_str(), "claude" | "codex" | "cursor" | "shell") {
             return msg(
                 false,
@@ -732,10 +890,34 @@ impl Keep {
                 .unwrap_or_else(|| "/bin/bash".into());
             vec![sh, "-l".into()]
         } else {
-            agent_argv(&cfg, &kind, "", &name, "")
+            vec![]
+        };
+        // (the model and the effort: the form's word, else the project's, else everywhere's; a workflow's stands over
+        // them, `with_more`. The project is the one it is opened for, or the one of the session it goes on from, or
+        // that of its folder, which is the repository still and no worktree)
+        let pref = if shell {
+            Pref::default()
+        } else {
+            for w in ["model", "effort"] {
+                if !prefs::word_ok(w, &stripped(&b, w)) {
+                    return msg(
+                        false,
+                        tx(
+                            "这不像一个模型或强度的名字",
+                            "That is no name of a model or an effort",
+                        ),
+                    );
+                }
+            }
+            let mut mid = stripped(&b, "matter");
+            if mid.is_empty() && from.is_some() {
+                let row = self.kept_row(&after).unwrap_or_default();
+                mid = py::text(py::get(at(&row, "matter"), "id"));
+            }
+            Pref::of_json(&Value::Object(b.clone())).or(&self.holds(&mid, &cwd, &kind))
         };
         if !shell {
-            argv = match with_more(argv, more) {
+            argv = match with_more(new_words(&cfg, &kind, &name, &pref), more) {
                 Ok(argv) => argv,
                 Err(why) => return msg(false, why),
             };
@@ -922,6 +1104,13 @@ impl Keep {
                 sturnus_base::carry::made_new(&cwd); // (a team's: the next session started there is still the first)
             }
             return msg(false, made);
+        }
+        if let Some(kid) = kid.as_ref().filter(|_| !pref.is_empty()) {
+            // (gone on with later, it keeps the effort it was given: a conversation of Claude Code's does not)
+            if let Err(e) = pick_put(&self.book, kid, &kind, &pref, sent_at) {
+                self.sessions
+                    .note(&format!("kept_pick: {}", crate::util::repr_of(&e)), false);
+            }
         }
         if has(&b, "task") && !shell && is_brief(&prompt, &brief) {
             // (a task's brief, as the deck wrote it or the page brought it back, the person's changes and all: what

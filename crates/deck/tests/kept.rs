@@ -12,6 +12,7 @@ mod p13;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
@@ -546,6 +547,15 @@ struct Made {
 
 /// The part over a record at FILE, a table of processes and a `run()` that starts nothing and answers as RUN says.
 fn made_at(file: &Path, table: Vec<P>, run: fn(&[String]) -> Ran) -> Made {
+    made_with(file, table, run, |_| Arc::new(NoAccounts))
+}
+
+fn made_with(
+    file: &Path,
+    table: Vec<P>,
+    run: fn(&[String]) -> Ran,
+    accounts: fn(Arc<Book>) -> Arc<dyn api::Accounts>,
+) -> Made {
     let table = Arc::new(Table(Mutex::new(table)));
     let ran: Asked = Arc::default();
     let asked = ran.clone();
@@ -580,7 +590,7 @@ fn made_at(file: &Path, table: Vec<P>, run: fn(&[String]) -> Ran) -> Made {
         terms,
         book: book.clone(),
         sessions: rows.clone(),
-        accounts: Arc::new(NoAccounts),
+        accounts: accounts(book.clone()),
         summaries: Arc::new(Summed(told.clone())),
         tasks: jobs.clone(),
         // (told to end, a process of the table is gone from it)
@@ -5622,7 +5632,8 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
         );
         assert!(top.contains(&format!("data-kbeside=\"{d}\"")), "{top}");
         assert!(
-            shut.contains("<span class=\"c\">5</span><span class=\"n hot\""),
+            shut.contains("<span class=\"ks-ps\"><span class=\"n hot\"")
+                && shut.contains(">1</span><span class=\"c\">5</span></span>"),
             "{shut}"
         );
         assert!(!open_html.contains("class=\"n hot\""), "{open_html}");
@@ -5686,20 +5697,40 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
                 format!("{k} sessions")
             }
         };
-        assert!(
-            page.contains(&format!(
-                "<div class=\"wk-ph\"><b>{MT_TEXT}</b><span>{}</span></div>",
-                n(5)
-            )),
-            "{page}"
-        );
-        assert!(
-            page.contains(&format!(
-                "<div class=\"wk-ph\"><b>tools</b><span>{}</span></div>",
-                n(2)
-            )),
-            "{page}"
-        );
+        for (on, name, k) in [(&app, MT_TEXT, 5), (&tools, "tools", 2)] {
+            let id = mid(on);
+            let head = format!(
+                "<div class=\"wk-ph\"><a href=\"#/m/{id}\"><b>{name}</b></a><span>{}</span><button type=\"button\" class=\"ks-ib\" data-kgo=\"page|{id}\" aria-expanded=\"false\"",
+                n(k)
+            );
+            assert!(page.contains(&head), "{page}");
+        }
+        // (a project's pages, brought out where it is named: under its line in the sidebar and on the workspace's
+        // page, and on top of the menu in a session's head, for a session alone on its project too)
+        for (what, on) in [
+            ("side space app pages", &app),
+            ("space page pages", &app),
+            ("head menu s4", &app),
+            ("head menu s2", &lib),
+        ] {
+            let (html, id) = (d_(what), mid(on));
+            assert_eq!(html.matches("<nav class=\"ks-go\"").count(), 1, "{html}");
+            for to in [
+                format!("#/m/{id}"),
+                format!("#/m/{id}/board"),
+                format!("#/m/{id}/pack"),
+                format!("#/m/{id}/pack/life/~issues"),
+                format!("#/m/{id}/files"),
+                format!("#/m/{id}/product"),
+                format!("#/m/{id}/team"),
+                format!("#/sync/{id}"),
+                format!("#/agents/{id}"),
+            ] {
+                assert!(html.contains(&format!("<a href=\"{to}\">")), "{what}: {to}");
+            }
+        }
+        assert!(!page.contains("ks-go") && !side.contains("ks-go"));
+        assert!(!d_("head menu s3").contains("ks-go"));
         assert_eq!(page.matches("class=\"wk-ph\"").count(), 2, "{page}");
         assert_eq!(
             page.matches("<div class=\"wk-row in\">").count(),
@@ -5726,6 +5757,31 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
             .map(|k| page.find(&format!("href=\"#/k/{k}\"")).unwrap())
             .collect();
         assert!(order.windows(2).all(|x| x[0] < x[1]), "{page}");
+
+        // (the page of every session: one list, with no project's line and no row set in under one; each row says
+        // its project before its folder where the two differ. By 0.53.0 only the first row of the list did: the
+        // others were drawn as rows under a project's line)
+        let all = d_("all page");
+        assert_eq!(all.matches("class=\"wk-ph\"").count(), 0, "{all}");
+        assert_eq!(all.matches("<div class=\"wk-row in\">").count(), 0, "{all}");
+        assert_eq!(all.matches("<div class=\"wk-row\">").count(), 10, "{all}");
+        assert_eq!(
+            all.matches(&format!(" · {MT_TEXT} · <span class=\"mono\">"))
+                .count(),
+            5,
+            "{all}"
+        );
+        assert_eq!(
+            all.matches(" · tools · <span class=\"mono\">garden</span>")
+                .count(),
+            1,
+            "{all}"
+        );
+        assert!(
+            all.contains(" · lib · <span class=\"mono\">garden</span>"),
+            "{all}"
+        );
+        assert!(!all.contains("web · "), "{all}");
 
         // (the project beside a session's title: its name, or that it is on none; none on an archived one)
         let chip = |html: &str| -> Option<String> {
@@ -5834,4 +5890,1259 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
             json!([["kept", {"id": p, "do": "place", "to": mid(&lib)}], ["kept", {"id": p, "do": "place", "to": mid(&app)}]])
         );
     }
+}
+
+// ---------- what agents are given for new work, and sessions brought over (brief 61) ----------
+
+/// What the form for a new session says it will run on is what it is started with, wherever that comes from: set for
+/// everything, for its project, for one made one with it; written in the start command; the agent's own.
+#[test]
+fn the_form_says_what_a_session_begun_there_is_given() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    std::fs::create_dir_all(w.p("home/.claude")).unwrap();
+    std::fs::write(w.p("home/.claude/settings.json"), "{\"model\": \"haiku\"}").unwrap();
+    let agents = |b: Value| {
+        let (ok, r) = answer(m.keep.act("agents", &obj(b)));
+        assert!(ok, "{r}");
+        r
+    };
+    let set = |project: &str, model: &str, effort: &str| {
+        agents(
+            json!({"do": "set", "kind": "claude", "project": project, "model": model, "effort": effort}),
+        );
+    };
+    // (what the form says, and the words a session started from it has)
+    let check = |cwd: &str, says: Value, words: &str| {
+        let said = m.keep.given_new("claude", cwd);
+        let of = |k: &str| json!([said[k], said["by"][k]]);
+        assert_eq!(
+            json!([of("model"), of("effort"), said["project"]]),
+            says,
+            "{cwd}"
+        );
+        let new = json!({"kind": "claude", "cwd": cwd, "group": "tmux:work", "prompt": "go"});
+        let (ok, r) = answer(m.keep.new_session(&obj(new)));
+        assert!(ok, "{r}");
+        assert_eq!(runs(&m).join(" "), words, "{cwd}");
+    };
+    let start = |words: &[&str]| {
+        m.cfg
+            .set(obj(json!({"launch": {"claude": words}})))
+            .unwrap()
+    };
+    check(&app, json!([["haiku", "own"], ["", ""], ""]), "claude go");
+    start(&["claude", "--model", "sonnet", "--effort=low"]);
+    check(
+        &app,
+        json!([["sonnet", "launch"], ["low", "launch"], ""]),
+        "claude --model sonnet --effort=low go",
+    );
+    set(&mid(&app), "", "max");
+    check(
+        &app,
+        json!([["sonnet", "launch"], ["max", "set"], mid(&app)]),
+        "claude --model sonnet --effort max go",
+    );
+    start(&["claude"]);
+    set("", "fable", "high");
+    check(
+        "~/garden/app",
+        json!([["fable", "set"], ["max", "set"], mid(&app)]),
+        "claude --model fable --effort max go",
+    );
+    check(
+        &lib,
+        json!([["fable", "set"], ["high", "set"], ""]),
+        "claude --model fable --effort high go",
+    );
+    // (one made one with another: what was set for either holds in the folders of both, and the page shows it as the
+    // one's; set anew for that one it is said once)
+    set(&mid(&lib), "opus", "");
+    agents(json!({"do": "words", "project": mid(&lib), "text": "Of the library"}));
+    assert!(
+        record
+            .set(&mid(&lib), None, None, Some(&mid(&app)), None)
+            .unwrap()
+    );
+    let both = "claude --model opus --effort max go";
+    check(
+        &app,
+        json!([["opus", "set"], ["max", "set"], mid(&app)]),
+        both,
+    );
+    check(
+        &lib,
+        json!([["opus", "set"], ["max", "set"], mid(&app)]),
+        both,
+    );
+    let shown = || m.keep.agents_page()["prefs"]["projects"].clone();
+    let claude = json!({"model": "opus", "effort": "max"});
+    assert_eq!(
+        shown(),
+        json!({mid(&app): {"claude": claude, "words": "Of the library"}})
+    );
+    set(&mid(&app), "", "max");
+    agents(json!({"do": "words", "project": mid(&app), "text": ""}));
+    assert_eq!(
+        shown(),
+        json!({mid(&app): {"claude": {"model": "", "effort": "max"}}})
+    );
+    check(
+        &lib,
+        json!([["fable", "set"], ["max", "set"], mid(&app)]),
+        "claude --model fable --effort max go",
+    );
+    let told = sturnus_deck::prefs::words_for(&Config::load().all(), &[&lib]);
+    assert_eq!(told, Default::default());
+}
+
+#[test]
+fn a_new_session_is_given_what_was_set_and_goes_on_with_its_effort() {
+    let w = world();
+    let (proj, m) = (w.folder("home/proj"), made(&w, vec![], tmux_opens));
+    let set = |b: Value| act(&m, "agents", b);
+    assert!(set(json!({"do": "set", "kind": "claude", "model": "opus", "effort": "max"})).0);
+    assert!(set(json!({"do": "set", "kind": "codex", "model": "gpt-6.3-astra", "effort": ""})).0);
+    // (saved: a deck started anew has it)
+    assert_eq!(
+        Config::load().all()["prefs"]["all"]["claude"],
+        json!({"model": "opus", "effort": "max"})
+    );
+    for no in [
+        json!({"do": "set", "kind": "claude", "model": "--resume x"}),
+        json!({"do": "set", "kind": "pi", "model": "x"}),
+        json!({"do": "set", "kind": "claude", "model": "opus", "project": "m-none"}),
+        json!({"do": "words", "text": "x".repeat(2001)}),
+    ] {
+        assert!(!set(no.clone()).0, "{no}");
+    }
+    let new = |b: Value| {
+        let (ok, r) = answer(m.keep.new_session(&obj(b)));
+        assert!(ok, "{r}");
+        (
+            r["kept"].as_str().unwrap_or("").to_string(),
+            runs(&m).join(" "),
+        )
+    };
+    let form = |more: Value| {
+        let mut b = json!({"kind": "claude", "cwd": proj, "group": "tmux:work", "prompt": "go"});
+        b.as_object_mut().unwrap().extend(obj(more));
+        b
+    };
+    assert_eq!(
+        new(form(json!({}))).1,
+        "claude --model opus --effort max go"
+    );
+    // (the form's word stands before what was set, each by itself)
+    assert_eq!(
+        new(form(json!({"model": "fable"}))).1,
+        "claude --model fable --effort max go"
+    );
+    assert_eq!(
+        new(form(json!({"kind": "codex"}))).1,
+        "codex -m gpt-6.3-astra go"
+    );
+    assert!(!answer(m.keep.new_session(&obj(form(json!({"model": "-x"}))))).0);
+    // a session gone on with keeps its own model, and Claude Code's effort is given it again
+    let kid = stopped(&w, &m, &proj, "conv-1", "Fix the list", "fixer");
+    m.keep.kept_refresh().unwrap();
+    let go = |kid: &str| {
+        m.rows.launched.lock().unwrap().clear();
+        let (ok, r) = answer(m.keep.launch(kid, "", "tmux:work", "", false));
+        assert!(ok, "{r}");
+        runs(&m).join(" ")
+    };
+    assert_eq!(
+        go(&kid),
+        "claude --resume conv-1 --name fixer",
+        "as it was before there were preferences"
+    );
+    // it is to change: the new model until it has answered once, then its effort only, the last it had
+    let (ok, said) = act(
+        &m,
+        "move",
+        json!({"do": "start", "ids": [kid], "model": "sonnet", "effort": "high"}),
+    );
+    assert_eq!((ok, said.as_str()), (true, "1 条没在跑，下次继续时用新的"));
+    let want = "claude --resume conv-1 --name fixer --model sonnet --effort high";
+    assert_eq!(go(&kid), want);
+    assert_eq!(
+        go(&kid),
+        want,
+        "nothing was said since: its conversation still names the old model"
+    );
+    let later = sturnus_base::now() + 5.0;
+    let answered = |meta: Value| {
+        m.book
+            .tx(|c| {
+                Ok(c.execute(
+                    "UPDATE kept SET replied = ?, meta = ? WHERE id = ?",
+                    rusqlite::params![later, meta.to_string(), kid],
+                )?)
+            })
+            .unwrap();
+    };
+    answered(json!({"model": "claude-sonnet-5-6"}));
+    assert_eq!(
+        go(&kid),
+        "claude --resume conv-1 --name fixer --effort high"
+    );
+    answered(json!({"model": "claude-sonnet-5-6", "effort": "low"}));
+    assert_eq!(go(&kid), "claude --resume conv-1 --name fixer --effort low");
+    // (the model alone changed: the effort its conversation ran with goes with it; nothing changed at all, as for a
+    // newer program, takes nothing away of what it was given and has not answered with yet)
+    m.book
+        .tx(|c| {
+            let before = sturnus_base::now();
+            Ok(c.execute(
+                "UPDATE kept SET replied = ? WHERE id = ?",
+                rusqlite::params![before, kid],
+            )?)
+        })
+        .unwrap();
+    for (b, want) in [
+        (
+            json!({"do": "start", "ids": [kid], "model": "opus"}),
+            "claude --resume conv-1 --name fixer --model opus --effort low",
+        ),
+        (
+            json!({"do": "start", "ids": [kid]}),
+            "claude --resume conv-1 --name fixer --model opus --effort low",
+        ),
+    ] {
+        assert!(act(&m, "move", b.clone()).0, "{b}");
+        assert_eq!(go(&kid), want, "{b}");
+    }
+    // another agent takes it on: its own preference
+    m.rows.launched.lock().unwrap().clear();
+    assert!(
+        m.keep
+            .launch(&kid, "read", "tmux:work", "codex", false)
+            .unwrap()
+            .0
+    );
+    assert_eq!(runs(&m).join(" "), "codex -m gpt-6.3-astra read");
+}
+
+/// What the Zellij of the next test shows in its panes, and the last pane it was asked to open.
+static SHOWN: Mutex<String> = Mutex::new(String::new());
+static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What happens while it reads a screen, once, after LOOKS other readings of it; whether the panes cannot be listed;
+/// and whether a program runs yet in the one the agent was in (3).
+static MEANWHILE: Mutex<Option<Box<dyn FnOnce() + Send>>> = Mutex::new(None);
+static LOOKS: AtomicUsize = AtomicUsize::new(0);
+static UNLISTED: AtomicBool = AtomicBool::new(false);
+static TAKEN: AtomicBool = AtomicBool::new(false);
+/// What it says when it is asked for a pane (None: the number of the new one), and whether the new one is listed with
+/// the command it was given.
+static NEW_PANE: Mutex<Option<Ran>> = Mutex::new(None);
+static NO_COMMAND: AtomicBool = AtomicBool::new(false);
+
+fn zellij_shows(argv: &[String]) -> Ran {
+    match argv.get(4).map(String::as_str) {
+        Some("dump-screen") => {
+            if LOOKS.load(Ordering::SeqCst) > 0 {
+                LOOKS.fetch_sub(1, Ordering::SeqCst);
+            } else if let Some(f) = MEANWHILE.lock().unwrap().take() {
+                f();
+            }
+            Ran::new(0, SHOWN.lock().unwrap().as_str(), "")
+        }
+        // (a key's delivery is not always known: it is not pressed again for that)
+        Some("write") => Ran::new(124, "", "timed out"),
+        // (from when it was asked for one)
+        Some("list-panes")
+            if UNLISTED.load(Ordering::SeqCst) && !OPENED.lock().unwrap().is_empty() =>
+        {
+            Ran::new(1, "", "timed out")
+        }
+        Some("new-pane") => {
+            *OPENED.lock().unwrap() = argv.to_vec();
+            let said = NEW_PANE.lock().unwrap().clone();
+            said.unwrap_or(Ran::new(0, "terminal_9\n", ""))
+        }
+        Some("list-panes") => {
+            let cmd = OPENED.lock().unwrap().join(" ");
+            let mut all = vec![
+                json!({"id": 3, "is_plugin": false, "exited": !TAKEN.load(Ordering::SeqCst),
+                "terminal_command": "claude"}),
+            ];
+            if !cmd.is_empty() {
+                let bare = NO_COMMAND.load(Ordering::SeqCst);
+                all.push(json!({"id": 9, "is_plugin": false, "exited": false,
+                    "terminal_command": (!bare).then_some(cmd)}));
+            }
+            Ran::new(0, &json!(all).to_string(), "")
+        }
+        _ => Ran::new(0, "", ""),
+    }
+}
+
+/// What stands on the screen of an agent at rest.
+const AT_REST: &str = "answer\n────\n❯\u{a0}\n────\n  footer";
+
+/// A Claude Code session that runs in a pane of Zellij, to be brought over to another model.
+struct Over<'a> {
+    w: &'a World,
+    m: Made,
+    kid: String,
+    proj: String,
+    /// (its process is this test's own number, for Claude Code's list is held against the machine's processes; it is
+    /// ended in the made-up table only)
+    pid: i64,
+    agent: P,
+    _in_use: InUse,
+}
+
+impl<'a> Over<'a> {
+    fn new(w: &'a World) -> Over<'a> {
+        let _in_use = InUse::new();
+        let proj = w.folder("home/proj");
+        let pid = i64::from(std::process::id());
+        let mut agent = proc(pid, 900, 100.0);
+        agent.env = HashMap::from([
+            ("ZELLIJ_PANE_ID".to_string(), "3".to_string()),
+            ("ZELLIJ_SESSION_NAME".to_string(), "work".to_string()),
+        ]);
+        let mut server = proc(900, 1, 50.0);
+        server.comm = "zellij".into();
+        server.args = vec!["zellij".into(), "--server".into(), w.p("zj/0.44.3/work")];
+        let m = made(w, vec![agent.clone(), server], zellij_shows);
+        let kid = stopped(w, &m, &proj, "conv-1", "Fix the list", "fixer");
+        OPENED.lock().unwrap().clear();
+        Over {
+            w,
+            m,
+            kid,
+            proj,
+            pid,
+            agent,
+            _in_use,
+        }
+    }
+
+    /// The deck looks: its row of the session, what Claude Code's list says of it, what its pane shows.
+    fn look(&self, over: Value, status: &str, screen: &str) {
+        let (w, m, proj) = (self.w, &self.m, &self.proj);
+        let line = json!({"pid": self.pid, "sessionId": "conv-1", "status": status, "name": "fixer", "cwd": proj,
+            "startedAt": sturnus_base::now() * 1000.0});
+        std::fs::create_dir_all(w.p("claude")).unwrap();
+        std::fs::write(w.p("claude/1.json"), line.to_string()).unwrap();
+        *SHOWN.lock().unwrap() = screen.to_string();
+        let mut r = session(json!({
+            "id": "claude:conv-1", "name": "fixer", "session": "conv-1", "kept": self.kid, "pid": self.pid, "pid_at": 100.0,
+            "transcript": w.p("home/.claude/projects/-p/conv-1.jsonl"), "home": proj, "cwd": proj,
+        }));
+        r.extend(obj(over));
+        m.book.bind(&rows_of(&r), None, 0.0, None).unwrap();
+        m.rows.set(vec![r]);
+        m.keep.kept_refresh().unwrap();
+    }
+
+    /// Where it stands: the stage, and why, in words.
+    fn state(&self) -> (String, String) {
+        let row = self.m.keep.kept_row(&self.kid).unwrap();
+        let x = row.get("moving").cloned().unwrap_or_default();
+        (
+            x["stage"].as_str().unwrap_or("").to_string(),
+            x["why"].as_str().unwrap_or("").to_string(),
+        )
+    }
+
+    fn start(&self) -> (bool, String) {
+        let b = json!({"do": "start", "ids": [self.kid], "model": "opus"});
+        act(&self.m, "move", b)
+    }
+
+    /// One look of the deck's at what is under way: the keys it pressed, as Zellij was given them.
+    fn step(&self) -> Vec<String> {
+        let before = self.m.ran.lock().unwrap().len();
+        self.m.keep.moves_step().unwrap();
+        self.m.ran.lock().unwrap()[before..]
+            .iter()
+            .filter(|a| a.iter().any(|x| x == "write"))
+            .map(|a| a.join(" "))
+            .collect()
+    }
+
+    /// An agent, PID, that began just now in the pane PANE.
+    fn runs(&self, pid: i64, pane: &str) {
+        let mut p = proc(pid, 900, sturnus_base::now());
+        p.args = ["claude", "--resume", "conv-1"].map(String::from).to_vec();
+        p.env = HashMap::from([
+            ("STURNUS_NEW".to_string(), "x".to_string()),
+            ("STURNUS_SESSION".to_string(), self.kid.clone()),
+            ("ZELLIJ_PANE_ID".to_string(), pane.to_string()),
+            ("ZELLIJ_SESSION_NAME".to_string(), "work".to_string()),
+        ]);
+        self.gone(pid);
+        self.m.table.0.lock().unwrap().push(p);
+    }
+
+    fn gone(&self, pid: i64) {
+        self.m.table.0.lock().unwrap().retain(|p| p.pid != pid);
+    }
+
+    /// It is under way since AGO, at STAGE: ended from the pane 3, where it stood ON, on with its conversation.
+    fn under_way(&self, stage: &str, on: &str, ago: f64) {
+        let loc = json!({"mux": "zellij", "session": "work", "pane": "3"});
+        let under = json!({"pid": self.pid, "born": 100.0, "on": on, "conv": "conv-1"});
+        let (kid, at) = (&self.kid, sturnus_base::now() - ago);
+        self.sql(&format!(
+            "INSERT OR REPLACE INTO moves (kept, at, now, stage, why, since, loc, under, was)
+             VALUES ('{kid}', 1.0, 0, '{stage}', '', {at}, '{loc}', '{under}', '')"
+        ));
+    }
+
+    /// The person's word on it, as the page they see sends it.
+    fn word(&self, what: &str) -> (bool, String) {
+        let row = self.m.keep.kept_row(&self.kid).unwrap();
+        let asked = row
+            .get("moving")
+            .map_or(Value::Null, |x| x["asked"].clone());
+        act(
+            &self.m,
+            "move",
+            json!({"do": what, "id": self.kid, "asked": asked}),
+        )
+    }
+
+    fn sql(&self, set: &str) {
+        self.m.book.tx(|c| Ok(c.execute(set, [])?)).unwrap();
+        self.m.keep.kept_refresh().unwrap();
+    }
+}
+
+#[test]
+fn a_running_session_is_brought_over_in_its_pane_when_its_turn_is_over() {
+    let w = world();
+    let x = Over::new(&w);
+    let (m, kid, pid, agent) = (&x.m, x.kid.clone(), x.pid, x.agent.clone());
+    let look = |over: Value, status: &str, screen: &str| x.look(over, status, screen);
+    let state = || x.state();
+    let empty = AT_REST;
+    look(json!({"state": "working"}), "busy", empty);
+    assert_eq!(x.start(), (true, "1 条开始换".into()));
+    // each thing that is waited for, and said
+    for (over, status, screen, why) in [
+        (json!({"state": "working"}), "busy", empty, "等它这一轮做完"),
+        (json!({}), "shell", empty, "它有命令还在后台跑"),
+        (
+            json!({"state": "waiting", "prompting": true}),
+            "permission",
+            empty,
+            "它停在一个提示上，等你回答",
+        ),
+        (json!({}), "permission", empty, "它停在一个提示上，等你回答"),
+        (
+            json!({}),
+            "idle",
+            "────\n❯\u{a0}half a sent\n────",
+            "输入框里有没发出的字，先发出或删掉",
+        ),
+        (
+            json!({}),
+            "idle",
+            "Pick a theme",
+            "看不到它的输入框（可能开着菜单）",
+        ),
+    ] {
+        look(over.clone(), status, screen);
+        m.keep.moves_step().unwrap();
+        assert_eq!(state(), ("wait".into(), why.into()), "{over} {status}");
+        assert!(m.ended.lock().unwrap().is_empty());
+    }
+    // at rest: ended, and gone on with in the pane it had, by its name, on the new model
+    look(json!({}), "idle", empty);
+    m.keep.moves_step().unwrap();
+    assert_eq!(*m.ended.lock().unwrap(), [pid]);
+    let argv = OPENED.lock().unwrap().clone();
+    assert_eq!(
+        argv[..5],
+        ["zellij", "--session", "work", "action", "new-pane"]
+    );
+    assert!(
+        argv.contains(&"--close-replaced-pane".to_string()),
+        "{argv:?}"
+    );
+    assert!(argv.contains(&"AMAIL_NAME=fixer".to_string()), "{argv:?}");
+    let from = argv.iter().position(|x| x == "claude").unwrap();
+    assert_eq!(
+        argv[from..].join(" "),
+        "claude --resume conv-1 --name fixer --model opus"
+    );
+    assert_eq!(state().0, "starting");
+    // it asks how to go on: with all of it
+    m.rows.set(vec![]);
+    let asks = "────\n Resume this conversation?\n\n ❯ 1. Resume: keep working in the saved conversation\n   2. Start a new conversation\n\n Enter to confirm";
+    *SHOWN.lock().unwrap() = asks.into();
+    assert!(x.step().is_empty(), "no agent runs there yet");
+    x.runs(950, "9");
+    assert_eq!(
+        x.step(),
+        ["zellij --session work action write --pane-id 9 -- 13"]
+    );
+    assert_eq!(state().0, "starting");
+    // up
+    look(
+        json!({"pid": 950, "pid_at": sturnus_base::now(), "loc": {"mux": "zellij", "session": "work", "pane": "9"}}),
+        "idle",
+        empty,
+    );
+    m.keep.moves_step().unwrap();
+    assert_eq!(state(), ("up".into(), String::new()));
+    // (a page that is behind offers "now" for it yet: it has work of its own again, and is left at it)
+    let late = x.word("now");
+    assert_eq!((late.0, state().0), (false, "up".into()));
+    // (until it answers its row says what it was given: what it answered with last is still the old model)
+    let given = || m.keep.kept_row(&kid).unwrap().get("next").cloned();
+    assert_eq!(given(), Some(json!({"model": "opus", "effort": ""})));
+    let replied = |at: f64| {
+        let set = "UPDATE kept SET replied = ? WHERE id = ?";
+        m.book
+            .tx(|c| Ok(c.execute(set, rusqlite::params![at, kid])?))
+            .unwrap();
+        m.keep.kept_refresh().unwrap();
+    };
+    replied(sturnus_base::now() + 1.0);
+    assert_eq!(given(), None);
+    replied(0.0);
+    assert!(
+        m.rows
+            .notes()
+            .contains(&"「Fix the list」已经换好，接着原来的对话".to_string()),
+        "{:?}",
+        m.rows.notes()
+    );
+    // told to change now: its turn is not waited for, an unsent draft still is
+    m.table.0.lock().unwrap().push(agent);
+    look(
+        json!({"state": "working"}),
+        "busy",
+        "────\n❯\u{a0}half\n────",
+    );
+    act(
+        m,
+        "move",
+        json!({"do": "start", "ids": [kid], "model": "fable", "now": true}),
+    );
+    m.keep.moves_step().unwrap();
+    assert_eq!(state().1, "输入框里有没发出的字，先发出或删掉");
+    // and left as it is after all
+    assert!(x.word("drop").0);
+    // (on the one it was brought over to and has not answered with yet)
+    let was = json!({"model": "opus", "effort": ""});
+    assert_eq!(
+        (state(), given()),
+        ((String::new(), String::new()), Some(was))
+    );
+    assert_eq!(m.ended.lock().unwrap().len(), 1);
+}
+
+/// What is under way when the deck is started anew, when the person starts the agent again by hand meanwhile, and what
+/// the agent asks as it comes up.
+#[test]
+fn a_session_under_way_is_ended_once_answered_once_and_not_lost() {
+    let w = world();
+    let x = Over::new(&w);
+    let m = &x.m;
+    x.look(json!({}), "idle", AT_REST);
+    x.start();
+    // the person started it again in its pane since the deck last looked: what would be ended is not what was looked at
+    x.look(json!({"pid": 777, "pid_at": 90.0}), "idle", AT_REST);
+    x.step();
+    assert_eq!(x.state(), ("wait".into(), "它刚启动，等它起来".into()));
+    assert!(m.ended.lock().unwrap().is_empty() && OPENED.lock().unwrap().is_empty());
+
+    // under way it is not begun a second time, and goes on under a deck started anew: in the pane it had, over what
+    // stood there; one that runs after all, or whose pane has another agent in it, is looked at anew
+    x.under_way("ending", "alone", 1.0);
+    assert_eq!(x.start(), (false, "1 条换不了".into()));
+    assert_eq!(x.state(), ("ending".into(), String::new()));
+    m.rows.set(vec![]);
+    x.under_way("ending", "alone", 30.0);
+    x.step();
+    assert_eq!(x.state().0, "wait", "its process is there yet");
+    x.gone(x.pid);
+    assert!(OPENED.lock().unwrap().is_empty());
+    // (its pane has something else in it by now, an agent or any program: that is left alone, and it goes on in a tab
+    // of its own)
+    let tabs = || {
+        let ran = m.ran.lock().unwrap();
+        let word = |a: &&Vec<String>| a.get(4).is_some_and(|w| w == "new-tab");
+        ran.iter().filter(word).count()
+    };
+    for (n, agent) in [true, false].into_iter().enumerate() {
+        m.rows.launched.lock().unwrap().clear();
+        if agent {
+            x.runs(951, "3");
+            let mut ps = m.table.0.lock().unwrap();
+            let theirs = ps.iter_mut().find(|p| p.pid == 951).unwrap();
+            theirs.args = vec!["claude".into()];
+        }
+        TAKEN.store(!agent, Ordering::SeqCst);
+        x.under_way("ending", "alone", 30.0);
+        x.step();
+        x.gone(951);
+        TAKEN.store(false, Ordering::SeqCst);
+        assert_eq!((x.state().0, tabs()), ("starting".into(), n + 1), "{agent}");
+        assert!(OPENED.lock().unwrap().is_empty(), "{agent}");
+    }
+    for (on, how) in [
+        ("alone", "--close-replaced-pane"),
+        ("shell", "--close-on-exit"),
+    ] {
+        m.rows.launched.lock().unwrap().clear();
+        OPENED.lock().unwrap().clear();
+        x.under_way("ending", on, 1.0);
+        x.step();
+        assert!(OPENED.lock().unwrap().is_empty(), "it is given its time");
+        x.under_way("ending", on, 30.0);
+        x.step();
+        assert!(OPENED.lock().unwrap().contains(&how.to_string()), "{on}");
+        assert_eq!(x.state().0, "starting");
+    }
+    // (begun, and the deck ended before it saw where: it is not begun again)
+    OPENED.lock().unwrap().clear();
+    x.under_way("starting", "alone", 30.0);
+    x.step();
+    assert!(OPENED.lock().unwrap().is_empty());
+    // (its conversation is no longer on disk: it is not begun anew without it)
+    let file = w.p("home/.claude/projects/-p/conv-1.jsonl");
+    std::fs::rename(&file, w.p("aside")).unwrap();
+    x.under_way("ending", "alone", 30.0);
+    x.step();
+    std::fs::rename(w.p("aside"), &file).unwrap();
+    assert!(OPENED.lock().unwrap().is_empty());
+    assert_eq!(x.state().0, "failed");
+    m.table.0.lock().unwrap().push(x.agent.clone());
+    x.look(json!({}), "idle", AT_REST);
+    x.under_way("ending", "alone", 30.0);
+    x.step();
+    assert_eq!(x.state().0, "wait");
+
+    // it asks how to go on, with the summary marked: the mark is brought to all of the conversation, then Enter, once,
+    // though the question is still on the screen; and what stays unanswered is the person's
+    let asks = |a: &str, b: &str| {
+        format!(
+            "────\n Resume this conversation?\n\n{a}. Resume from summary (recommended)\n{b}. Resume full session as-is\n"
+        )
+    };
+    m.rows.set(vec![]);
+    x.under_way("starting", "", 1.0);
+    x.runs(951, "3");
+    let shows = |screen: String| *SHOWN.lock().unwrap() = screen;
+    shows(asks(" ❯ 1", "   2"));
+    let key = |k: &str| {
+        vec![format!(
+            "zellij --session work action write --pane-id 3 -- {k}"
+        )]
+    };
+    assert_eq!(x.step(), key("27 91 66"));
+    shows(asks("   1", " ❯ 2"));
+    assert_eq!(x.step(), key("13"));
+    assert_eq!((x.step(), x.step()), (vec![], vec![]));
+    // (nor by a deck started anew: what was pressed is kept)
+    let agents = m.table.0.lock().unwrap().clone();
+    let anew = made(&w, agents, zellij_shows);
+    anew.keep.kept_refresh().unwrap();
+    anew.keep.moves_step().unwrap();
+    let ran = anew.ran.lock().unwrap().clone();
+    assert!(!ran.iter().flatten().any(|a| a == "write"), "{ran:?}");
+    x.sql("UPDATE moves SET since = since - 200");
+    assert!(x.step().is_empty());
+    assert_eq!(
+        x.state(),
+        (
+            "failed".into(),
+            "Claude Code 在问怎么接着做，去它的终端选一下".into()
+        )
+    );
+    // (a mark that does not move is not followed for ever)
+    x.under_way("starting", "", 1.0);
+    shows(asks(" ❯ 1", "   2"));
+    let look = |_| {
+        let n = x.step().len();
+        assert!(x.step().is_empty(), "each is given its time");
+        x.sql("UPDATE moves SET under = json_set(under, '$.pressed', 1.0)");
+        n
+    };
+    let pressed: usize = (0..20).map(look).sum();
+    assert_eq!(pressed, 6);
+
+    // another agent's screen that shows this question asks nothing
+    x.sql("UPDATE segs SET kind = 'codex'");
+    x.sql("UPDATE kept SET kind = 'codex'");
+    assert_eq!(m.keep.kept_row(&x.kid).unwrap()["kind"], "codex");
+    x.under_way("starting", "", 1.0);
+    shows(asks("   1", " ❯ 2"));
+    assert!(x.step().is_empty());
+    x.under_way("starting", "", 200.0);
+    assert!(x.step().is_empty());
+    assert_eq!(
+        x.state(),
+        ("failed".into(), "两分钟了还没起来，去它的终端看看".into())
+    );
+
+    // a deck to try things on, given a copy of the record, presses nothing and starts nothing
+    x.sql("UPDATE segs SET kind = 'claude'");
+    x.sql("UPDATE kept SET kind = 'claude'");
+    OPENED.lock().unwrap().clear();
+    // SAFETY: the test holds the file's lock, and no thread of it reads the environment meanwhile.
+    unsafe { std::env::set_var("STURNUS_DRY", "1") };
+    for stage in ["ending", "starting"] {
+        x.under_way(stage, "alone", 30.0);
+        assert!(x.step().is_empty() && OPENED.lock().unwrap().is_empty());
+        assert_eq!(x.state().0, "failed", "{stage}");
+    }
+
+    // one that waits and is deleted meanwhile waits no longer
+    let waits = || {
+        let all = |c: &rusqlite::Connection| {
+            Ok(c.query_row("SELECT COUNT(*) FROM moves", [], |r| r.get::<_, i64>(0))?)
+        };
+        m.book.read(all).unwrap()
+    };
+    x.under_way("wait", "busy", 1.0);
+    x.step();
+    assert_eq!(waits(), 1);
+    x.sql(&format!("DELETE FROM kept WHERE id = '{}'", x.kid));
+    x.step();
+    assert_eq!(waits(), 0);
+}
+
+/// Which conversation is gone on with, what the person does while the deck looks, and what is not to be lost.
+#[test]
+fn only_the_conversation_it_is_on_is_gone_on_with_and_what_the_person_did_last_counts() {
+    let w = world();
+    let x = Over::new(&w);
+    let m = &x.m;
+    let ended = || m.ended.lock().unwrap().len();
+    let opened = || OPENED.lock().unwrap().clone();
+    // words of the person's below an empty line, or under a mark they typed, are waited for as any
+    for draft in [
+        "answer\n──────\n❯ \n\n  not sent yet\n──────\n  footer",
+        "answer\n──────\n❯ as you wrote:\n  > \n──────\n  footer",
+    ] {
+        x.look(json!({}), "idle", draft);
+        x.start();
+        x.step();
+        assert_eq!(x.state().1, "输入框里有没发出的字，先发出或删掉");
+        // (nor are they sent with a command of the deck's)
+        let sent = act(
+            m,
+            "type",
+            json!({"id": "claude:conv-1", "text": "/model opus", "enter": true, "clear": true}),
+        );
+        assert_eq!(sent, (false, "输入框里有没发出的字，先发出或删掉".into()));
+    }
+    // a conversation the record does not have yet is waited for
+    // (put into the record alone: the deck's next look would write the live one in again)
+    let named = |conv: &str| {
+        let set = format!("UPDATE segs SET conv = '{conv}'");
+        m.book.tx(|c| Ok(c.execute(&set, [])?)).unwrap();
+    };
+    x.look(json!({}), "idle", AT_REST);
+    x.start();
+    named("conv-0");
+    x.step();
+    assert_eq!(
+        x.state(),
+        ("wait".into(), "它刚换了一条对话，等记下来".into())
+    );
+    m.rows.set(vec![]);
+    x.sql("DELETE FROM segs WHERE conv = 'conv-1'");
+    named("conv-1");
+    // taken back while its screen is read: the row is not written again, and nothing is ended
+    x.look(json!({}), "idle", AT_REST);
+    x.start();
+    let (keep, kid) = (m.keep.clone(), x.kid.clone());
+    let asked = m.keep.kept_row(&kid).unwrap()["moving"]["asked"].clone();
+    *MEANWHILE.lock().unwrap() = Some(Box::new(move || {
+        let back = obj(json!({"do": "drop", "id": kid, "asked": asked}));
+        assert!(keep.act("move", &back).unwrap().0);
+    }));
+    x.step();
+    assert!(MEANWHILE.lock().unwrap().is_none());
+    assert_eq!((x.state().0, ended()), (String::new(), 0));
+    // begun, and Zellij does not say where: begun once
+    x.start();
+    UNLISTED.store(true, Ordering::SeqCst);
+    x.step();
+    UNLISTED.store(false, Ordering::SeqCst);
+    let ran = m.ran.lock().unwrap().clone();
+    let begun = ran
+        .iter()
+        .flatten()
+        .filter(|a| ["new-pane", "new-tab"].contains(&a.as_str()))
+        .count();
+    assert_eq!((x.state().0, ended(), begun), ("starting".into(), 1, 1));
+    // another conversation than its own comes up: that is not it
+    x.runs(950, "9");
+    let at = sturnus_base::now();
+    let mark = |a: &String| a.strip_prefix("STURNUS_NEW=").map(String::from);
+    let mark = opened().iter().find_map(mark).unwrap();
+    let loc = json!({"mux": "zellij", "session": "work", "pane": "9"});
+    x.look(
+        json!({"id": "claude:conv-9", "session": "conv-9", "transcript": "", "mark": mark, "want": x.kid, "pid": 950, "pid_at": at, "loc": loc}),
+        "idle",
+        AT_REST,
+    );
+    x.step();
+    assert_eq!(x.state().0, "starting");
+    x.sql("UPDATE moves SET since = since - 200");
+    x.step();
+    assert_eq!(
+        x.state(),
+        (
+            "failed".into(),
+            "它起来了，但接的不是原来那条对话，去它的终端看看".into()
+        )
+    );
+}
+
+/// What changes while the deck looks for the last time, after its first look found it at rest: nothing is ended, and
+/// what is waited for is said.
+#[test]
+fn a_session_is_looked_at_once_more_right_before_it_is_ended() {
+    let w = world();
+    let x = Over::new(&w);
+    let says = |k: &'static str, v: &'static str| -> Box<dyn FnOnce() + Send> {
+        let f = w.p("claude/1.json");
+        Box::new(move || {
+            let mut e: Value = serde_json::from_slice(&std::fs::read(&f).unwrap()).unwrap();
+            e[k] = json!(v);
+            std::fs::write(&f, e.to_string()).unwrap();
+        })
+    };
+    let types: Box<dyn FnOnce() + Send> =
+        Box::new(|| *SHOWN.lock().unwrap() = AT_REST.replace("❯\u{a0}", "❯\u{a0}one more"));
+    for (change, why) in [
+        (says("sessionId", "conv-2"), "它刚换了一条对话，等记下来"),
+        (says("status", "busy"), "等它这一轮做完"),
+        (says("status", "permission"), "它停在一个提示上，等你回答"),
+        (types, "输入框里有没发出的字，先发出或删掉"),
+    ] {
+        x.look(json!({}), "idle", AT_REST);
+        assert!(x.start().0);
+        LOOKS.store(1, Ordering::SeqCst);
+        *MEANWHILE.lock().unwrap() = Some(change);
+        x.step();
+        assert!(MEANWHILE.lock().unwrap().is_none(), "{why}");
+        assert_eq!(x.state(), ("wait".into(), why.into()));
+        assert!(x.m.ended.lock().unwrap().is_empty() && OPENED.lock().unwrap().is_empty());
+        assert!(x.word("drop").0);
+    }
+    // (nothing changed: it is)
+    x.look(json!({}), "idle", AT_REST);
+    x.start();
+    x.step();
+    assert_eq!(x.m.ended.lock().unwrap().len(), 1);
+}
+
+/// A click on a page that is behind is of the asking that page shows, and of no other.
+#[test]
+fn a_late_click_reaches_no_other_asking() {
+    let w = world();
+    let x = Over::new(&w);
+    let m = &x.m;
+    x.look(json!({"state": "working"}), "busy", AT_REST);
+    let asked = || m.keep.kept_row(&x.kid).unwrap()["moving"]["asked"].clone();
+    x.start();
+    let first = asked();
+    assert!(x.word("drop").0);
+    x.start();
+    assert_ne!(asked(), first);
+    for b in [
+        json!({"do": "now", "id": x.kid, "asked": first}),
+        json!({"do": "drop", "id": x.kid, "asked": first}),
+        json!({"do": "now", "id": x.kid}),
+    ] {
+        assert!(!act(m, "move", b.clone()).0, "{b}");
+        let row = m.keep.kept_row(&x.kid).unwrap();
+        assert_eq!(row["moving"]["now"], json!(false), "{b}");
+    }
+    assert!(x.word("now").0);
+    assert_eq!(
+        m.keep.kept_row(&x.kid).unwrap()["moving"]["now"],
+        json!(true)
+    );
+}
+
+/// Whatever Zellij answers when it is asked for the pane, one conversation is not given two agents.
+#[test]
+fn one_conversation_is_begun_once_whatever_is_answered() {
+    let asked = |m: &Made| {
+        let ran = m.ran.lock().unwrap();
+        let of = |word: &str| {
+            let is = |a: &&Vec<String>| a.get(4).is_some_and(|w| w == word);
+            ran.iter().filter(is).count()
+        };
+        (of("new-pane"), of("new-tab"))
+    };
+    let late = Ran::new(1, "", "Command '['zellij']' timed out after 10 seconds");
+    for (said, bare) in [
+        (Some(late.clone()), false),
+        (Some(late), true),
+        (None, true),
+    ] {
+        let w = world();
+        let x = Over::new(&w);
+        let m = &x.m;
+        x.look(json!({}), "idle", AT_REST);
+        *NEW_PANE.lock().unwrap() = said;
+        NO_COMMAND.store(bare, Ordering::SeqCst);
+        assert!(x.start().0);
+        x.step();
+        *NEW_PANE.lock().unwrap() = None;
+        NO_COMMAND.store(false, Ordering::SeqCst);
+        assert_eq!(x.state(), ("starting".into(), String::new()));
+        assert_eq!(asked(m), (1, 0));
+        // (nor by the person's 继续 meanwhile, on a page that is behind or under a deck started anew)
+        m.rows.set(vec![]);
+        m.rows.launched.lock().unwrap().clear();
+        m.keep.kept_refresh().unwrap();
+        let again = answer(m.keep.launch(&x.kid, "", "", "", false));
+        assert_eq!(again, (false, json!("它正在换模型，等它接着开起来")));
+        assert_eq!(asked(m), (1, 0));
+    }
+    // (the person went on with it by hand while the deck was started anew, and its list does not have it yet)
+    let w = world();
+    let x = Over::new(&w);
+    let mut hand = proc(960, 1, sturnus_base::now());
+    hand.args = ["claude", "--resume", "conv-1"].map(String::from).to_vec();
+    x.look(json!({"state": "working"}), "busy", AT_REST);
+    assert!(x.start().0);
+    x.m.rows.set(vec![]);
+    x.gone(x.pid);
+    x.m.table.0.lock().unwrap().push(hand);
+    x.under_way("ending", "alone", 30.0);
+    x.step();
+    assert_eq!((x.state().0, asked(&x.m)), ("wait".into(), (0, 0)));
+}
+
+/// Of two askings the second counts: the same model means the one it is on, not one it was given before; and taken
+/// back, what it was still to change to from the one before holds again.
+#[test]
+fn what_it_was_given_before_comes_back_only_when_the_new_asking_is_taken_back() {
+    let w = world();
+    let x = Over::new(&w);
+    let given = || x.m.keep.kept_row(&x.kid).unwrap().get("next").cloned();
+    let ask = |model: &str| {
+        let b = json!({"do": "start", "ids": [x.kid], "model": model});
+        assert!(act(&x.m, "move", b).0, "{model}");
+    };
+    // (brought over to haiku, and not answered since)
+    x.look(json!({"state": "working"}), "busy", AT_REST);
+    ask("haiku");
+    x.sql("UPDATE moves SET stage = 'up'");
+    let haiku = Some(json!({"model": "haiku", "effort": ""}));
+    ask("opus");
+    ask("fable");
+    assert!(x.word("drop").0);
+    assert_eq!(given(), haiku);
+    // (answered since: it is on haiku by its conversation. The same model asked for revives nothing)
+    x.sql("UPDATE kept SET replied = 4000000000");
+    ask("");
+    x.sql("UPDATE kept SET replied = 0");
+    assert_eq!(given(), None);
+    x.look(json!({}), "idle", AT_REST);
+    x.step();
+    let argv = OPENED.lock().unwrap().join(" ");
+    assert!(
+        argv.ends_with("claude --resume conv-1 --name fixer"),
+        "{argv}"
+    );
+}
+
+/// The person went back to an earlier of its conversations: that one is gone on with, not the record's last.
+#[test]
+fn an_earlier_conversation_the_person_went_back_to_is_the_one_gone_on_with() {
+    let w = world();
+    let x = Over::new(&w);
+    let last = w.p("home/.claude/projects/-p/conv-2.jsonl");
+    let line = json!({"type": "user", "sessionId": "conv-2", "cwd": x.proj});
+    std::fs::write(&last, line.to_string()).unwrap();
+    x.m.book
+        .tx(|c| {
+            Book::_seg(
+                c,
+                &x.kid,
+                "claude",
+                "conv-2",
+                &last,
+                1_800_000_000.0,
+                "clear",
+            )
+        })
+        .unwrap();
+    x.look(json!({}), "idle", AT_REST);
+    assert!(x.start().0);
+    x.step();
+    assert_eq!(x.state().0, "starting");
+    let argv = OPENED.lock().unwrap().join(" ");
+    assert!(argv.contains(" --resume conv-1 "), "{argv}");
+}
+
+#[test]
+fn an_agent_is_brought_up_to_date_by_its_own_command() {
+    let w = world();
+    let exe = w.p("agent");
+    let script =
+        "#!/bin/sh\necho \"asked: $*\"\nprintf '\\033[32mdone\\033[0m\\n'\nexit \"${EXIT:-0}\"\n";
+    std::fs::write(&exe, script).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(kept::update(&exe), (true, "asked: update\ndone".into()));
+    std::fs::write(&exe, script.replace("${EXIT:-0}", "3")).unwrap();
+    assert!(!kept::update(&exe).0);
+    let (ok, said) = kept::update(&w.p("none"));
+    assert!(!ok && !said.is_empty(), "{said}");
+    // (what it leaves running holds its output: its end is not waited for)
+    std::fs::write(&exe, "#!/bin/sh\necho \"on\"\nsleep 20 &\n").unwrap();
+    let from = std::time::Instant::now();
+    assert_eq!(kept::update(&exe), (true, "on".into()));
+    assert!(from.elapsed().as_secs() < 10, "{:?}", from.elapsed());
+    // (a deck to try things on updates nothing)
+    let m = made(&w, vec![], nothing);
+    assert_eq!(
+        act(&m, "agents", json!({"do": "update", "kind": "claude"})),
+        (false, "（试用）这里不会真的更新".into())
+    );
+    let page = m.keep.agents_page();
+    assert_eq!((&page["ok"], &page["old"]), (&json!(true), &json!([])));
+}
+
+/// The page of the agents (`web/agents.js`, run in node as the browser runs it) given what the deck answers: what is
+/// set, which sessions are ticked, what each choice sends (tests/agents_page.js says each).
+#[test]
+fn the_page_of_the_agents_shows_what_the_deck_says() {
+    let node = match std::process::Command::new("node")
+        .args(["-e", "process.stdout.write(process.execPath)"])
+        .output()
+    {
+        Ok(o) if o.status.success() => String::from_utf8(o.stdout).unwrap(),
+        _ => {
+            eprintln!("no node here: the page is not drawn");
+            return;
+        }
+    };
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let codex = w.folder("home/.codex");
+    let models = json!({"models": [{"slug": "gpt-6.3-astra", "display_name": "GPT-6.3-Astra", "visibility": "list", "priority": 1,
+        "supported_reasoning_levels": [{"effort": "medium"}, {"effort": "high"}]}]});
+    std::fs::write(format!("{codex}/models_cache.json"), models.to_string()).unwrap();
+    // (Claude Code's own list of its models: one for each account, the newest read; what is no model is left out)
+    let lists = w.folder("home/.claude/cache/model-catalog");
+    let list = |at: f64, opus: &str| {
+        let one = |id: &str, name: &str| json!({"id": id, "name": name, "runtime": {"effort_levels": ["low", "high", "max"]}});
+        let mut models = vec![
+            one("claude-opus-5-6", "Opus 5.6"),
+            one("claude-fable-5-2", "Fable 5.2"),
+            one("claude-opus-5-5", "Opus 5.5"),
+            one("claude-sonnet-4-6", "Sonnet 4.6"),
+            one("--bad", "Bad"),
+            json!(7),
+        ];
+        for late in [1, 2] {
+            models[late]["min_claude_code_version"] = json!("9.1.0");
+        }
+        models[3]["disabled"] = json!(true);
+        json!({"fetchedAt": at, "catalog": {"config": {"models": models,
+            "provider_alias_targets": {"opus": {"default": opus}, "fable": {"default": "claude-fable-5-2"}, "haiku": {"default": "claude-gone"}}}}})
+        .to_string()
+    };
+    std::fs::write(format!("{lists}/a-cc.json"), list(1.0, "claude-opus-5-5")).unwrap();
+    std::fs::write(format!("{lists}/b-cc.json"), list(2.0, "claude-opus-5-6")).unwrap();
+    std::fs::write(format!("{lists}/c-cc.json"), "{ not json").unwrap();
+    std::fs::write(
+        format!("{lists}/b-cc.badges.json"),
+        list(3.0, "claude-opus-5-5"),
+    )
+    .unwrap();
+    // (every agent is there, by the deck's own reading of them; none is asked for its version)
+    let m = made_with(
+        &w.dir.join("state/sessions.db"),
+        vec![],
+        tmux_opens,
+        |book| {
+            Arc::new(sturnus_deck::accounts::Accounts::with(
+                book,
+                "",
+                Arc::new(|name: &str| Some(format!("/none/{name}"))),
+                Arc::new(|_job| {}),
+            ))
+        },
+    );
+    let (_ws, app, other, _space, record) = garden(&w, &m);
+    let mid = sturnus_matters::Matters::mid("repo", &app);
+    let now = sturnus_base::now();
+    let at = |ago: f64| now - ago;
+    let of = |conv: &str, ago: f64| stopped_at(&w, &m, &app, conv, at(ago), "fix the list", "");
+    let (older, already, inside, rested) = (
+        of("c-older", 1400.0),
+        of("c-already", 1500.0),
+        of("c-inside", 1600.0),
+        of("c-rested", 1700.0),
+    );
+    record.index(false, None, true, true).unwrap();
+    assert!(record.set(&mid, Some(MT), None, None, None).unwrap());
+    for (k, model, effort) in [
+        (&older, "claude-opus-5-5", "max"),
+        (&already, "claude-opus-5-6", "max"),
+        (&inside, "claude-opus-5-5", "max"),
+        (&rested, "claude-opus-5-5", "max"),
+    ] {
+        let title = json!({"id": k, "do": "title", "title": ST});
+        assert!(act(&m, "kept", title).0);
+        let meta = json!({"model": model, "effort": effort});
+        m.book.set(k, &json!({"meta": meta})).unwrap();
+    }
+    for b in [
+        json!({"do": "set", "kind": "claude", "model": "opus", "effort": "max"}),
+        json!({"do": "set", "kind": "claude", "model": "fable", "project": mid}),
+        json!({"do": "words", "text": "Say <b>so</b>"}),
+    ] {
+        let (ok, said) = act(&m, "agents", b.clone());
+        assert!(ok, "{b}: {said}");
+    }
+    // (three that run: two in tmux, one that a session started inside another)
+    let mut live: Vec<Obj> = vec![];
+    for (i, (k, conv)) in [
+        (&older, "c-older"),
+        (&already, "c-already"),
+        (&inside, "c-inside"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut row = session(json!({
+            "id": format!("claude:{conv}"), "name": conv, "session": conv, "pid": 500 + i, "pid_at": 70, "home": app, "cwd": app,
+            "transcript": w.p(&format!("home/.claude/projects/-p/{conv}.jsonl")), "at": now - 60.0,
+        }));
+        if k == &inside {
+            row.insert("loc".into(), Value::Null);
+        }
+        m.book.bind(&rows_of(&row), None, 0.0, None).unwrap();
+        row.insert("kept".into(), json!(k));
+        live.push(row);
+    }
+    m.rows.set(live.clone());
+    m.keep.kept_refresh().unwrap();
+    let (kept, spaces) = m.keep.kept_view(&mut live).unwrap();
+    let mut kept = rows(&kept);
+    for k in &mut kept {
+        let name = [
+            (&older, "older"),
+            (&already, "already"),
+            (&inside, "inside"),
+            (&rested, "rested"),
+        ]
+        .iter()
+        .find(|(id, _)| k["id"] == json!(id))
+        .unwrap()
+        .1;
+        k["name"] = json!(name);
+    }
+    // (a project put away from the desk is one still, one made one with another is that one, a session's own matter is
+    // none; one without a folder has no session its words would reach)
+    let lib = record.add("Same thing", None).unwrap().unwrap();
+    let hand = json!(record.add("By hand", None).unwrap().unwrap());
+    assert!(record.set(&mid, None, Some(true), None, None).unwrap());
+    assert!(record.set(&lib, None, None, Some(&mid), None).unwrap());
+    let words = |of: &Value, text: &str| {
+        act(
+            &m,
+            "agents",
+            json!({"do": "words", "text": text, "project": of}),
+        )
+    };
+    let (ok, said) = words(&hand, "Say so");
+    assert!(!ok && said.contains("没有自己的文件夹"), "{said}");
+    assert!(words(&hand, "").0);
+    // (a folder of its own made one with another: a session started in it is given that one's choice)
+    let one = stopped_at(&w, &m, &other, "c-other", at(1800.0), "the library", "");
+    told(
+        &m,
+        &one,
+        200.0,
+        "update the library",
+        &format!("Edit({other}/util.py)"),
+    );
+    record.index(false, None, true, true).unwrap();
+    let theirs = sturnus_matters::Matters::mid("repo", &other);
+    assert!(record.set(&theirs, None, None, Some(&mid), None).unwrap());
+    let mut page = m.keep.agents_page();
+    assert!(page["cannot"][&inside].is_string(), "{page}");
+    assert_eq!(page["into"][&lib], json!(mid));
+    let its = |id: &Value| {
+        let all = page["projects"].as_array().unwrap();
+        let mut its = all.iter().find(|p| p["id"] == *id).unwrap()["paths"].clone();
+        its.as_array_mut().unwrap().sort_by_key(Value::to_string);
+        its
+    };
+    let mut both = [&app, &other];
+    both.sort();
+    assert_eq!((its(&json!(mid)), its(&hand)), (json!(both), json!([])));
+    let models = page["agents"][0]["models"].as_array().unwrap();
+    let names: Vec<&str> = models.iter().map(|m| m["id"].as_str().unwrap()).collect();
+    assert_eq!(
+        names.join(" "),
+        "fable opus sonnet haiku claude-opus-5-6 claude-fable-5-2 claude-opus-5-5 claude-sonnet-4-6"
+    );
+    assert_eq!(
+        models[1],
+        json!({"id": "opus", "name": "Opus", "alias": true, "now": "claude-opus-5-6", "now_name": "Opus 5.6", "efforts": ["low", "high", "max"]})
+    );
+    assert_eq!(models[3].get("now"), None);
+    assert_eq!(
+        (&models[6]["needs"], &models[7]["gone"]),
+        (&json!("9.1.0"), &json!(true))
+    );
+    let of: Vec<(&Value, &Value)> = page["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| (&p["id"], &p["path"]))
+        .collect();
+    assert!(of.contains(&(&json!(mid), &json!(app))), "{of:?}");
+    assert!(of.contains(&(&hand, &json!(""))), "{of:?}");
+    let rows_now = record.rows().unwrap();
+    assert!(
+        of.iter()
+            .all(|(id, _)| rows_now[id.as_str().unwrap()]["kind"] != "talk")
+    );
+    page["agents"][0]["version"] = json!("9.1.0"); // (which is not asked here)
+    let input = json!({"web": format!("{}/../../web", env!("CARGO_MANIFEST_DIR")), "page": page, "kept": kept, "spaces": rows(&spaces),
+        "sessions": rows(&live), "project": mid, "merged": lib, "byhand": hand, "folder": app, "other": other, "raw": [MT, ST, "Say <b>", "<i>why", "alert(1)>", "alert(2)>"]});
+    let mut node = std::process::Command::new(&node)
+        .arg(format!(
+            "{}/tests/agents_page.js",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("node");
+    {
+        use std::io::Write;
+        node.stdin
+            .take()
+            .unwrap()
+            .write_all(input.to_string().as_bytes())
+            .unwrap();
+    }
+    let r = node.wait_with_output().unwrap();
+    assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
 }

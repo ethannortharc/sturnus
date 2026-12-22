@@ -1539,7 +1539,7 @@ function renderWs() {
   { const open = taskListFor(w.key, 500), first = open.slice(0, 6);
     draw('wstasks', [w.key, taskSig(first), open.length, tick()], () => {
       $('#wsTasksSub').textContent = open.length ? tt(`${open.length} 件 · 会话结束了也还在`, `${open.length} · they outlast the sessions`) : '';
-      $('#wsTasks').innerHTML = first.length ? `<div class="task-list">${first.map(taskRow).join('')}</div>` : `<div class="calm">${tt('还没有任务。会话在做的事会自动记到这里。', 'No tasks yet. What sessions work on is noted here on its own.')}</div>`;
+      $('#wsTasks').innerHTML = first.length ? `<div class="task-list">${(several => first.map(x => taskRow(x, several)).join(''))(new Set(first.map(taskScopeName)).size > 1)}</div>` : `<div class="calm">${tt('还没有任务。会话在做的事会自动记到这里。', 'No tasks yet. What sessions work on is noted here on its own.')}</div>`;
     }); }
   drawAttn(w.key);
   drawTodoProjects(w.projects);
@@ -2540,8 +2540,25 @@ async function submitNew() {
 
 // ---------- settings ----------
 let pane = 'models';
-const MODEL_HINTS = { claude: ['haiku', 'sonnet', 'opus'], codex: ['', 'gpt-5.1-codex-mini', 'gpt-5.1-codex'], pi: [''], api: [] };
-function openSettings() { closeOverlays(); VE = null; $('#settings').hidden = false; drawSettings(); }
+const MODEL_HINTS = { claude: ['haiku', 'sonnet', 'opus'], codex: [''], pi: [''], api: [] };
+function openSettings() {
+  closeOverlays(); VE = null; $('#settings').hidden = false; drawSettings();
+  // (the agents' own lists of their models, read anew: a version may have come out since)
+  agAsk(true).then(() => { const f = document.activeElement; if (!$('#settings').hidden && pane === 'models' && !Object.keys(MB).length && !mEdits().length && !(f && $('#settingsBody').contains(f))) drawSettings(); });
+}
+// (what is typed or chosen in the models' blocks and not saved: [role, field, value]; and the settings drawn anew after
+// ROLE was saved, with that of the others as it stands, and the cursor where it was)
+const mField = (role, f) => document.querySelector(`#settingsBody .mblock[data-role="${role}"] [data-f="${f}"]`);
+const mEdits = () => [...document.querySelectorAll('#settingsBody .mblock[data-role] [data-f]')].filter(f => f.value !== (f.tagName === 'SELECT' ? ([...f.options].find(o => o.defaultSelected) || f.options[0] || {}).value : f.defaultValue)).map(f => [f.closest('.mblock').dataset.role, f.dataset.f, f.value]);
+function mRedraw(role) {
+  const edits = mEdits().filter(x => x[0] !== role), on = document.activeElement, at = on && on.dataset && on.dataset.f && on.closest('.mblock');
+  drawSettings();
+  for (const [r, f, v] of edits) { const x = mField(r, f); if (x) x.value = v; }
+  const x = at && at.dataset.role !== role && mField(at.dataset.role, on.dataset.f);
+  if (x) x.focus();
+}
+// (the model a role runs on, in words: one that follows the newest version says so, and which that is now)
+const mnow = m => (['claude', 'codex'].includes(m.source) && m.model && AG.j ? `${agFull(m.source, m.model)} · ${FULL[m.source]}` : mlabel(m.label));
 // (how the reports of days, weeks, months and years are made: by themselves or only when opened; whether a week's also
 // looks outside; and what that looks for — a list the person can change, kept as a draft here until it is saved)
 let RF = null;
@@ -2561,10 +2578,13 @@ function rfRead() {  // (the list as it stands in its fields now)
 document.addEventListener('input', e => { if (e.target.closest && e.target.closest('[data-rf]') && document.querySelector('[data-rf-save]')) document.querySelector('[data-rf-save]').disabled = false; });
 function modelBlock(role, title, what) {
   const m = (S.models || {})[role] || { source: 'claude' };
-  const src = (MB[role] && MB[role].source) || m.source;
-  return `<div class="mblock" data-role="${role}"><h4>${title}</h4><div class="what">${what} · ${t('现在：{m}', { m: esc(mlabel(m.label)) })}</div>
+  const src = (MB[role] && MB[role].source) || m.source, v = src === m.source ? m.model : (MODEL_HINTS[src] || [''])[0], list = ['claude', 'codex'].includes(src) ? agModels(src) : [];
+  const own = src === 'codex' && (agOf('codex') || {}).own, field = !list.length || (MB[role] || {}).typed
+    ? `<input class="field" data-f="model" value="${esc(v)}" placeholder="${src === 'codex' || src === 'pi' ? t('留空用它自己的默认模型') : t('模型名')}">`
+    : `<select class="field" data-f="model" data-mpick>${agModelOpts(src, v || '', src === 'codex' ? tt(`Codex 自己的默认${own && own.model ? '：' + agName('codex', own.model) : ''}`, `Codex’s own default${own && own.model ? ': ' + agName('codex', own.model) : ''}`) : v ? null : tt('它自己的默认', 'Its own default'))}<option value="+">${tt('自己填一个名字…', 'Type a name…')}</option></select>`;
+  return `<div class="mblock" data-role="${role}"><h4>${title}</h4><div class="what">${what}</div><div class="what now">${tt('现在用的：', 'It runs on ')}<b>${esc(mnow(m))}</b></div>
     <div class="f-row"><label>${t('运行在')}</label><div class="seg">${[['claude', 'Claude Code'], ['codex', 'Codex'], ['pi', 'pi'], ['api', 'API']].filter(([k]) => !m.sources || m.sources.includes(k)).map(([k, l]) => `<button type="button" data-src="${k}" class="${src === k ? 'on' : ''}">${l}</button>`).join('')}</div></div>
-    <div class="f-row"><label>${t('模型')}</label><input class="field" data-f="model" list="ml-${role}" value="${esc(src === m.source ? m.model : (MODEL_HINTS[src] || [''])[0])}" placeholder="${src === 'codex' || src === 'pi' ? t('留空用它自己的默认模型') : t('模型名')}"><datalist id="ml-${role}">${(MODEL_HINTS[src] || []).filter(Boolean).map(x => `<option value="${x}">`).join('')}</datalist></div>
+    <div class="f-row"><label>${t('模型')}</label>${field}</div>
     ${src === 'api' ? `<div class="f-row"><label>${t('接口地址')}</label><input class="field" data-f="url" value="${esc(m.url || '')}" placeholder="https://api.example.com/v1"></div>
       <div class="f-row"><label>API Key</label><input class="field" data-f="key" type="password" value="${esc(m.key || '')}" placeholder="${t('只存在本机（权限 600）')}"></div>` : ''}
     <div class="f-row"><label></label><div class="inline"><button class="btn" data-mact="test">${t('测试')}</button><button class="btn primary" data-mact="save">${t('保存并使用')}</button></div></div>
@@ -2599,7 +2619,7 @@ function drawSettings() {
   const a = S.about || {}, th = store.get('deck.theme', 'auto');
   $('#settingsBody').innerHTML = {
     models: `<h3>${t('助手与模型')}</h3>
-      <div class="opt"><div><h4>${t('agent 的工作语言')}</h4><p>${t('总结、简报、助手的回答、帮你起草的话用哪种语言写。已经写好的，等它们下次更新时换过来。')}</p></div><div class="seg">${[['zh', '中文'], ['en', 'English']].map(([k, l]) => `<button data-work-lang="${k}" class="${(S.work_lang || 'zh') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><p class="lead">${t('可以用本机装的任何 agent 运行时（Claude Code、Codex、pi，用它们自己的登录），也可以接一个 API。保存后马上生效。')}</p>
+      <div class="opt"><div><h4>${t('agent 的工作语言')}</h4><p>${t('总结、简报、助手的回答、帮你起草的话用哪种语言写。已经写好的，等它们下次更新时换过来。')}</p></div><div class="seg">${[['zh', '中文'], ['en', 'English']].map(([k, l]) => `<button data-work-lang="${k}" class="${(S.work_lang || 'zh') === k ? 'on' : ''}">${l}</button>`).join('')}</div></div><p class="lead">${t('可以用本机装的任何 agent 运行时（Claude Code、Codex、pi，用它们自己的登录），也可以接一个 API。保存后马上生效。')}${LANG === 'en' ? ' ' : ''}${tt('选「最新版」，出了新版会自动换过去，括号里写着现在是哪个；要一直用同一个，就选一个固定的版本。', 'One that is “newest” moves on by itself when a version comes out, and the brackets say which it is now; to stay on one, choose a version.')}</p>
       ${modelBlock('bot', 'bot', tt('读你在桌面上说的话：先用 Sturnus 的工具查（所有事情和它们各是什么、网页和在跑的服务、会话、记录、你定下的规则），再决定打开什么、发给谁、怎么答。它只拿到 Sturnus 的工具，自带的终端、文件和网络工具都关掉，所以只能选能关掉的 agent', 'Reads what you say at the desk: it first looks things up with Sturnus’s tools (every matter and what it is, pages and running servers, sessions, the record, what you settled), then decides what to open, where words go, how to answer. It gets Sturnus’s tools alone, its own terminal, file and web tools off, so only agents whose tools can be taken away are offered'))}
       ${modelBlock('assist', t('助手 agent'), t('替你看排队的事还要不要做、发给谁；帮你起草回复'))}
       ${modelBlock('summary', t('总结模型'), t('给每个会话起任务名、写进展、判断要不要你处理、记下决定（用小而快的模型就好）'))}
@@ -2769,6 +2789,15 @@ async function drawPair() {
   const watch = setInterval(async () => { if (!$('#pairBox') || Date.now() > until) return clearInterval(watch);
     const n = ((await api('access', {}).catch(() => ({}))).devices || []).length; if (n > was.length) { clearInterval(watch); clearInterval(tm); drawAccess(); } }, 2000);
 }
+document.addEventListener('change', e => {  // (a model whose name is not in the list: written by hand)
+  const el = e.target, b = el.closest && el.closest('.mblock');
+  if (!b || !('mpick' in (el.dataset || {})) || el.value !== '+') return;
+  const role = b.dataset.role;
+  MB[role] = { source: (MB[role] && MB[role].source) || (S.models[role] || {}).source, typed: true };
+  mRedraw(role);  // (what is written in another role's fields and not saved stays)
+  const f = document.querySelector(`.mblock[data-role="${role}"] [data-f="model"]`);
+  if (f) { f.focus(); f.select(); }
+});
 function readModel(role) {
   const b = document.querySelector(`.mblock[data-role="${role}"]`);
   const v = f => { const e = b.querySelector(`[data-f="${f}"]`); return e ? e.value.trim() : undefined; };
@@ -2967,13 +2996,18 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-rf-del]'))) { rfRead(); RF.splice(+el.dataset.rfDel, 1); drawSettings(); return; }
   if (q('[data-rf-usual]')) { RF = null; await post('review', { set: { flows: null } }); await load(); drawSettings(); return; }
   if (q('[data-rf-save]')) { rfRead(); const j = await post('review', { set: { flows: RF } }); if (j.ok) RF = null; if (j.msg) toast(j.msg, j.ok); await load(); drawSettings(); return; }
-  if ((el = q('[data-src]'))) { const role = el.closest('.mblock').dataset.role; MB[role] = { source: el.dataset.src }; drawSettings(); return; }
+  if ((el = q('[data-src]'))) { const role = el.closest('.mblock').dataset.role; MB[role] = { source: el.dataset.src }; mRedraw(role); return; }
   if ((el = q('[data-mact]'))) {
     const role = el.closest('.mblock').dataset.role, body = readModel(role), res = $('#res-' + role);
     res.className = 'result'; res.textContent = el.dataset.mact === 'test' ? t('测试中……') : t('保存中……');
     const j = await api(el.dataset.mact === 'test' ? 'models_test' : 'models', body).catch(e => ({ ok: false, msg: e.message }));
     res.className = 'result ' + (j.ok ? 'ok' : 'bad'); res.textContent = j.msg;
-    if (j.ok && el.dataset.mact === 'save') { delete MB[role]; await load(); drawSettings(); $('#res-' + role).className = 'result ok'; $('#res-' + role).textContent = j.msg; }
+    if (j.ok && el.dataset.mact === 'save') {
+      delete MB[role]; await load();
+      if ($('#settings').hidden || pane !== 'models') return;
+      const m = S.models[role] || {}, seen = m.source === body.source && (m.model || '') === (body.model || '');  // (not read back, as when the service is away: which it is now is not said)
+      mRedraw(role); $('#res-' + role).className = 'result ok'; $('#res-' + role).textContent = seen ? tt(`已保存，现在用 ${mnow(m)}`, `Saved: it runs on ${mnow(m)} now`) : tt('已保存', 'Saved');
+    }
     return;
   }
 });

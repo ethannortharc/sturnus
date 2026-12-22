@@ -497,6 +497,54 @@ fn held_mail_waits_for_a_turn_the_person_starts() {
     assert!(send(a, b, "fresh", now()).said.is_none());
 }
 
+/// When the person spoke to a session itself is kept apart from when they spoke to everyone. The session's own hook
+/// writes a letter to all into its entry as the person's word (`person_at`, which the guards go by); what lifts a
+/// limit for one session must not take that (`person_said_to`: a session started for passed work may pass work on
+/// once the person took it up). Words typed there and mail to its name are words to it.
+#[test]
+fn a_letter_to_everyone_is_no_word_to_one_session() {
+    let h = Home::new();
+    let b = "codex-bbbbbd";
+    // (started by the deck at a session's word: not the person's start)
+    guard::deck_starts(b, now());
+    hook("sess-bbbbbd", "SessionStart", json!({"source": "startup"}));
+    assert_eq!((person_at(b), guard::person_said_to(b)), (0.0, 0.0));
+    // (the person writes to everyone: its hook takes that as the person's word, after a tool and at a stop)
+    guard::person_spoke("all", now() + 1.0);
+    assert_eq!(guard::person_said_to(b), 0.0);
+    for event in ["PostToolUse", "Stop", "PostToolUse"] {
+        hook("sess-bbbbbd", event, json!({}));
+        assert!(person_at(b) > 0.0, "{event}");
+        assert_eq!(guard::person_said_to(b), 0.0, "{event}");
+    }
+    // (the deck's own line is not the person)
+    hook(
+        "sess-bbbbbd",
+        "UserPromptSubmit",
+        json!({"prompt": format!("{} 1 new message for you", guard::MARK)}),
+    );
+    assert_eq!(guard::person_said_to(b), 0.0);
+    // (words typed there are)
+    let before = now();
+    hook(
+        "sess-bbbbbd",
+        "UserPromptSubmit",
+        json!({"prompt": "go on"}),
+    );
+    let typed = guard::person_said_to(b);
+    assert!(typed >= before - 0.001 && typed <= now() + 0.001, "{typed}");
+    // (and mail to its name: at once, and through its hook)
+    let t = now() + 2.0;
+    guard::person_spoke(b, t);
+    assert!((guard::person_said_to(b) - t).abs() < 0.001);
+    hook("sess-bbbbbd", "PostToolUse", json!({}));
+    assert!((guard::person_said_to(b) - t).abs() < 0.001);
+    // (an entry kept by a hook from before the two were told apart answers by what it has, until its hook runs)
+    let old = "codex-bbbbbe";
+    h.spoke(old, 77.0);
+    assert_eq!(guard::person_said_to(old), 77.0);
+}
+
 /// A session the deck started at another session's word (`amail session start`): neither its start nor its first
 /// words (the deck's line, which begins with amail's mark, then the asking session's words) are the person speaking to
 /// it. Mail held between it and the session that asked stays held through both, and is handed over at the person's

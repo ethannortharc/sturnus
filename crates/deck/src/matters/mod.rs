@@ -12,6 +12,7 @@ mod act;
 pub mod asker;
 pub mod flows_cli;
 mod live;
+pub mod pass_cli;
 mod routes;
 mod secretary;
 pub mod session_cli;

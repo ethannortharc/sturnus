@@ -88,6 +88,14 @@ fn every_text_from_outside_is_drawn_as_text_in_every_view() {
     // ---------- nothing yet ----------
     let empty = answer(&w, &n, "/api/news");
     assert_eq!(empty["letters"], json!([]));
+    // (Claude Code's own list of its models, made up: one wants a newer program than the page is told of, one does not)
+    let lists = w.dir.join("home/.claude/cache/model-catalog");
+    std::fs::create_dir_all(&lists).unwrap();
+    let one = |id: &str, name: &str, needs: &str| json!({"id": id, "name": name, "min_claude_code_version": needs});
+    let list = json!({"fetchedAt": 1, "catalog": {"config": {
+        "models": [one("claude-opus-5-6", "Opus 5.6", "9.1.0"), one("claude-haiku-5-5", "Haiku 5.5", "2.1.300")],
+        "provider_alias_targets": {"opus": {"default": "claude-opus-5-6"}, "haiku": {"default": "claude-haiku-5-5"}}}}});
+    std::fs::write(lists.join("a-cc.json"), list.to_string()).unwrap();
     // ---------- a newsletter, an issue, ratings, services: markup wherever text came from outside ----------
     let l = n
         .letter_set(&letter_body(
@@ -568,7 +576,7 @@ reader.two@mail.example"},
     for has in [
         "Models<small>for every newsletter</small>",
         "<dt>Who writes</dt><dd>vendor/m-1 · models.example</dd>",
-        "<dt>Claude Code’s own search</dt><dd>sonnet</dd>",
+        "<dt>Claude Code’s own search</dt><dd>newest Sonnet</dd>",
         "<dt>Codex’s own search</dt><dd>its own default model</dd>",
         "data-nw-mopen",
         // (Codex's own search offered: Codex is on this machine)
@@ -614,7 +622,9 @@ reader.two@mail.example"},
     let claude = drawn("models open · claude · en");
     assert!(
         claude.contains("data-nw-mf=\"claude\"")
-            && claude.contains("<option value=\"opus\">opus</option>")
+            && claude.contains(">newest Opus (5.6 from Claude Code 9.1.0 on)</option>")
+            && claude.contains("<option value=\"haiku\">newest Haiku (5.5)</option>")
+            && claude.contains(">newest Sonnet</option>")
             && !claude.contains("data-nw-mf=\"url\""),
         "{claude}"
     );
@@ -788,4 +798,23 @@ fn an_issue_the_record_holds_as_being_made_is_given_as_the_run() {
     // (said as failed when a plugin that is not a trial's begins: then no run)
     assert_eq!(n.note_interrupted().unwrap(), 1);
     assert_eq!(answer(&w, &n, "/api/news")["run"], Value::Null);
+}
+
+/// The models there are to choose from are this machine's (a preview may be among them): only a browser signed in, which
+/// alone chooses, is given them.
+#[test]
+fn only_who_chooses_a_model_is_given_the_list_of_them() {
+    let w = W::new();
+    let n = w.news();
+    let of = |signed: bool| answer_as(&w, &n, "/api/news", signed)["services"].clone();
+    assert!(
+        of(true)["models"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("opus"))
+    );
+    assert_eq!(
+        (&of(false)["models"], &of(false)["names"]),
+        (&json!([]), &json!({}))
+    );
 }

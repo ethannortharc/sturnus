@@ -97,6 +97,19 @@ pub fn proc(pid: i64) -> Option<(String, i64, f64)> {
     }
 }
 
+/// Whether a process is in the front of its terminal: what is typed there goes to it (one put aside with Ctrl+Z still
+/// runs, and a shell reads the keys). None: it has no terminal, or that cannot be read.
+pub fn in_front(pid: i64) -> Option<bool> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::in_front(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        linux::in_front(Path::new("/proc"), pid)
+    }
+}
+
 /// A process's command line, or None when it cannot be read.
 pub fn proc_args(pid: i64) -> Option<Vec<String>> {
     if let Some(f) = faked()
@@ -433,6 +446,15 @@ mod mac {
         Some((name, u32_at(&b, 16) as i64, sec as f64 + usec as f64 / 1e6))
     }
 
+    pub fn in_front(pid: i64) -> Option<bool> {
+        let p = pid32(pid)?;
+        let mut b = [0u8; 136]; // (struct proc_bsdinfo: pbi_pgid at 100, e_tpgid at 112)
+        // SAFETY: the call writes at most the size it is given into a buffer that big.
+        let n = unsafe { libc::proc_pidinfo(p, 3, 0, b.as_mut_ptr() as *mut c_void, 136) };
+        let (own, front) = (u32_at(&b, 100), u32_at(&b, 112));
+        (n == 136 && front != 0 && front != u32::MAX).then_some(own == front)
+    }
+
     fn argmax() -> usize {
         static ARGMAX: OnceLock<usize> = OnceLock::new();
         *ARGMAX.get_or_init(|| {
@@ -614,6 +636,14 @@ mod linux {
         let ppid: i64 = r.get(1)?.parse().ok()?;
         let start: i64 = r.get(19)?.parse().ok()?;
         Some((name, ppid, boot + start as f64 / tick as f64))
+    }
+
+    pub fn in_front(root: &Path, pid: i64) -> Option<bool> {
+        let s = std::fs::read_to_string(root.join(pid.to_string()).join("stat")).ok()?;
+        // (after the name: state, parent, process group, session, terminal, the group in that terminal's front)
+        let r: Vec<&str> = s.get(s.rfind(')')? + 2..)?.split_whitespace().collect();
+        let front: i64 = r.get(5)?.parse().ok()?;
+        (front > 0).then_some(r.get(2)?.parse() == Ok(front))
     }
 
     pub fn proc_args(root: &Path, pid: i64) -> Option<Vec<String>> {

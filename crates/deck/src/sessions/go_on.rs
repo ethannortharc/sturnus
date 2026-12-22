@@ -1006,7 +1006,7 @@ impl Hub {
         let mid = self
             .matters
             .get()
-            .and_then(|m| m.record().roots.of(&folder))
+            .and_then(|m| m.record().roots.project(&folder))
             .filter(|r| !r.is_empty())
             .map(|root| sturnus_matters::Matters::mid("repo", &root))
             .unwrap_or_default();

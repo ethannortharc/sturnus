@@ -305,7 +305,7 @@ impl Hub {
         m.insert("source".into(), json!(src));
         m.insert(
             "model".into(),
-            json!(py_slice(py::strip(&py::text(at(b, "model"))), 0, 80)),
+            json!(py_slice(py::strip(&py::text(at(b, "model"))), 0, 120)),
         );
         if src == "api" {
             let url = py::strip(&py::text(at(b, "url"))).to_string();
@@ -1146,6 +1146,7 @@ impl Hub {
             .map(|(_, zh, en)| (*zh, *en))
             .unwrap_or(("", ""));
         let label = model_label(&self.cfg.all(), &role);
+        self.publish_models(); // (the page reads it back at once)
         msg(
             true,
             tx(
@@ -1310,6 +1311,13 @@ impl Hub {
                 ),
             ),
         )
+    }
+
+    /// The models as they stand now, in what the page reads next.
+    fn publish_models(&self) {
+        let mut keys = Obj::new();
+        keys.insert("models".into(), Value::Object(self.models_view()));
+        self.sessions.state_put(keys);
     }
 
     /// `self.state['voice'] = self.voice_view()`

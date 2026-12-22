@@ -38,6 +38,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde_json::{Map, Value, json};
 use sturnus_deck::api::Ask;
+use sturnus_deck::catalog::claude_word;
 
 use super::fetch::{self, Facts, Fail};
 use super::letter::{self, CODEX, Letter, Topic, When};
@@ -64,7 +65,6 @@ pub const CLAUDE_TOPICS: usize = 4;
 pub const CLAUDE_WAIT: f64 = 300.0;
 pub const MODEL_WAIT: f64 = 180.0;
 /// The models Claude Code's own search may run on, and the one to begin with.
-pub const SEARCH_MODELS: [&str; 3] = ["haiku", "sonnet", "opus"];
 pub const SEARCH_MODEL: &str = "sonnet";
 /// Characters of what the writer gives: the issue's title and lead, an item's title, summary and why.
 pub const ISSUE_TITLE_MOST: usize = 120;
@@ -725,12 +725,13 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl News {
-    /// The model Claude Code's own search runs on (`plugins.news.search_model`: `haiku`, `sonnet` or `opus`).
+    /// The model Claude Code's own search runs on (`plugins.news.search_model`: a family's newest, such as `sonnet`, or
+    /// one version by its own name).
     pub fn search_model(&self) -> String {
         let s = self.settings();
         s.get("search_model")
             .and_then(Value::as_str)
-            .filter(|m| SEARCH_MODELS.contains(m))
+            .filter(|m| claude_word(m))
             .unwrap_or(SEARCH_MODEL)
             .to_string()
     }

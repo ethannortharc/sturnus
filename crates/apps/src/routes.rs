@@ -18,6 +18,7 @@ use super::{
     is_id, name_key, new_id,
 };
 use sturnus_deck::api::{self, Done, Obj};
+use sturnus_deck::know::learn;
 use sturnus_deck::part;
 use sturnus_deck::web::{Answer, Asked, Reply, Web};
 
@@ -72,14 +73,33 @@ pub(crate) fn adders_only(app: &App, by: &str, zh: &str, en: &str) -> Result<(),
     ))
 }
 
-/// A session's name as mail takes it: one word of letters, digits, `_`, `.` and `-`.
+/// A session's name as mail takes it, without the blanks around it: one word of letters and digits (of any script),
+/// `_`, `.` and `-`, 1 to `learn::NAME_MOST` characters, by the one rule of the deck's parts (`learn::a_name`).
+/// Some("") for a blank one (no session: the person's, where a name is asked for), None for what is no name.
 pub(crate) fn a_session(name: &str) -> Option<String> {
     let name = name.trim();
-    (name.len() <= 64
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
-    .then(|| name.to_string())
+    (name.is_empty() || learn::a_name(name)).then(|| name.to_string())
+}
+
+/// What a session's name is (`a_session`), as a refusal says it: (in Chinese, in English).
+pub(crate) fn session_rule() -> (String, String) {
+    let most = learn::NAME_MOST;
+    (
+        format!("一个词，由任何文字的字母、数字和 _ . - 组成，最多 {most} 个字"),
+        format!(
+            "one word of letters and digits (of any script), _, . and -, {most} characters at most"
+        ),
+    )
+}
+
+/// Whether mail from the deck may go to TO: a session's name as it is (`a_session`), not the person's word or
+/// everyone's, and not of dots alone. (A mailbox is a folder by its name, and `.` or `..`, which the rule of a name
+/// lets by, would be the folder it is in or the one above.)
+fn a_mailbox(to: &str) -> bool {
+    a_session(to).is_some_and(|n| !n.is_empty() && n == to)
+        && to != "user"
+        && to != "all"
+        && !to.chars().all(|c| c == '.')
 }
 
 /// A folder as it is kept: `~` put out, no slash at its end.
@@ -407,9 +427,10 @@ impl Apps {
         }
         if let Some(t) = given("tell") {
             a.tell = a_session(t).ok_or_else(|| {
+                let (zh, en) = session_rule();
                 no(
-                    "要告诉的会话写它的名字（一个词）",
-                    "The session to tell is given by its name (one word)",
+                    format!("要告诉的会话写它的名字：{zh}"),
+                    format!("The session to tell is given by its name: {en}"),
                 )
             })?;
         }
@@ -1298,10 +1319,22 @@ impl Apps {
     /// One hand-in: done, and its sender told what came of it where there is something to tell.
     pub fn hand_in(&self, r: &Obj) {
         let word = |k: &str| r.get(k).and_then(Value::as_str).unwrap_or("");
+        let what = word("do");
         let Some(from) = a_session(word("from")).filter(|f| !f.is_empty()) else {
+            // (nobody to answer: mail goes to no name that is not a session's. The deck's log says so, with the
+            // `do` word alone of what was handed in, and that only when it is a plain short word)
+            let shown = if (1..=16).contains(&what.len())
+                && what.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+            {
+                what
+            } else {
+                "?"
+            };
+            tracing::warn!(
+                "apps: a hand-in ({shown}) was not carried out: who sent it gave no session's name"
+            );
             return;
         };
-        let what = word("do");
         let back = |text: String| (self.send)(&from, &text, false);
         if what == "add" {
             let mut f = r.clone();
@@ -1915,11 +1948,10 @@ impl Parts {
 }
 
 /// Mail from the deck to a session there is, and to no other name (the name is a hand-in's own word, and a mailbox
-/// is a folder by that name).
+/// is a folder by that name: `a_mailbox`).
 fn mail(to: &str, text: &str, question: bool) {
-    let there = to != "user"
-        && to != "all"
-        && sturnus_mail::everyone().is_ok_and(|all| all.iter().any(|n| n == to));
+    let there =
+        a_mailbox(to) && sturnus_mail::everyone().is_ok_and(|all| all.iter().any(|n| n == to));
     if there {
         let kind = if question { "question" } else { "fyi" };
         if let Err(e) = sturnus_mail::send("sturnus", to, text, Some(kind), false) {
@@ -2035,4 +2067,120 @@ pub fn plugin_made(parts: Parts, made: impl Fn(&Apps) + 'static) -> Rc<dyn Plugi
             Ok(())
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A session's name is mail's: of any script, as the deck's other parts take one (`learn::a_name`), counted in
+    /// characters; a blank one is none.
+    #[test]
+    fn a_session_s_name_is_one_word_of_any_script() {
+        let wide = "评".repeat(learn::NAME_MOST);
+        assert_eq!(wide.len(), 3 * learn::NAME_MOST);
+        for ok in [
+            "claude-a",
+            "sess_1.2",
+            "评测台",
+            "模型-看板_2",
+            "claude-评测.v2",
+            "Ünïcode",
+            "абв-1",
+            wide.as_str(),
+        ] {
+            assert_eq!(a_session(ok).as_deref(), Some(ok), "{ok:?}");
+            assert_eq!(
+                a_session(&format!("  {ok}\n")).as_deref(),
+                Some(ok),
+                "{ok:?}"
+            );
+        }
+        for blank in ["", "  ", "\t\n"] {
+            assert_eq!(a_session(blank).as_deref(), Some(""), "{blank:?}");
+        }
+        let over = "评".repeat(learn::NAME_MOST + 1);
+        for bad in [
+            over.as_str(),
+            "评测 台",
+            "a b",
+            "a/b",
+            "评测/..",
+            "../x",
+            "评测：台",
+            "a:b",
+            "评测\u{200d}台",
+            "a\u{200b}b",
+            "评测\u{3000}台",
+            "a\u{a0}b",
+            "\u{202e}abc",
+            "a\tb",
+            "评测😀",
+            "😀",
+            "a\\b",
+            "a\"b",
+            "a<b",
+            "a@b",
+        ] {
+            assert_eq!(a_session(bad), None, "{bad:?}");
+        }
+        // (one rule with the deck's: the same answer for every name here, and for those of dots alone)
+        for n in [
+            "claude-a",
+            "评测台",
+            "模型-看板_2",
+            wide.as_str(),
+            over.as_str(),
+            "评测 台",
+            "评测：台",
+            "评测😀",
+            "a/b",
+            ".",
+            "..",
+            "...",
+        ] {
+            assert_eq!(
+                a_session(n).is_some_and(|s| !s.is_empty()),
+                learn::a_name(n),
+                "{n:?}"
+            );
+        }
+    }
+
+    /// Mail goes only to a name that can be a mailbox's folder: a session's as it is, and none of dots alone.
+    #[test]
+    fn mail_goes_to_a_session_s_name_and_to_no_other_folder() {
+        for ok in ["claude-a", "评测台", "模型-看板_2", "a.b", ".hidden-ish"] {
+            assert!(a_mailbox(ok), "{ok:?}");
+        }
+        for bad in [
+            "",
+            " ",
+            ".",
+            "..",
+            "...",
+            "user",
+            "all",
+            " 评测台",
+            "评测台\n",
+            "a/b",
+            "../x",
+            "评测 台",
+            "评测：台",
+        ] {
+            assert!(!a_mailbox(bad), "{bad:?}");
+        }
+    }
+
+    /// What a refusal says of the rule says no ASCII and the deck's number.
+    #[test]
+    fn the_rule_said_is_the_rule_kept() {
+        let (zh, en) = session_rule();
+        let most = learn::NAME_MOST.to_string();
+        assert!(zh.contains(&most) && en.contains(&most), "{zh} / {en}");
+        assert!(
+            en.contains("of any script") && zh.contains("任何文字"),
+            "{zh} / {en}"
+        );
+    }
 }

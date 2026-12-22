@@ -1457,7 +1457,7 @@ impl Around for Real {
 
     fn matter_of_folder(&self, folder: &str) -> Option<Matter> {
         let rec = self.matters.record();
-        let root = rec.roots.of(folder).filter(|r| !r.is_empty())?;
+        let root = rec.roots.project(folder).filter(|r| !r.is_empty())?;
         let mid = sturnus_matters::Matters::mid("repo", &root);
         let rows = rec.rows().ok()?;
         let real = rec.real(&rows, &mid);

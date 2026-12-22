@@ -380,3 +380,13 @@ test('a stalled poll times out and releases a queued refresh', async () => {
   assert.equal(v.S.turn, 2);
   assert.equal(calls, 2);
 });
+
+// (the deck's first answer may be here before the last script is read: what was drawn then goes with the frame that a
+// later script builds again, and is drawn anew only if what `draw` remembers of it is let go of first)
+test('a page a later script builds again is drawn anew', () => {
+  for (const name of ['app.js', 'kept.js', 'desk.js', 'pack.js', 'over.js', 'files.js']) {
+    const at = source(name).split('\n').filter(l => /route = parseRoute\(\);.*build\(\); render\(\);/.test(l));
+    assert.ok(at.length, name);
+    for (const l of at) assert.match(l, /delete sig\[k\];/, name + ': ' + l.trim().slice(0, 160));
+  }
+});

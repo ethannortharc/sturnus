@@ -48,7 +48,8 @@ const given = {
   // (the page was opened at one of the plugin's addresses, which the page's own scripts read as the first page)
   location: { hash: '#/news/new' },
   store: { get: (k, d) => d, set() {} },
-  S: { sessions: [] }, DKP: [], LANG: 'zh', pane: '',
+  S: { sessions: [], agents: [{ kind: 'claude', version: '2.1.354' }] }, DKP: [],
+  verNewer: (a, b) => a.localeCompare(b, 'en', { numeric: true }) > 0, LANG: 'zh', pane: '',
   route: { name: 'home' },
   tt: (zh, en) => (given.LANG === 'en' ? en : zh),
   t: (zh, more) => (more ? zh.replace(/\{(\w+)\}/g, (_, k) => more[k]) : zh),

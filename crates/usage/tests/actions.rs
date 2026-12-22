@@ -30,8 +30,15 @@ use sturnus_deck::api;
 use sturnus_deck::web::table::a_counted_word;
 use sturnus_usage::names;
 
-const SCRIPTS: [&str; 7] = [
-    "app.js", "desk.js", "kept.js", "files.js", "over.js", "pack.js", "plug.js",
+const SCRIPTS: [&str; 8] = [
+    "app.js",
+    "agents.js",
+    "desk.js",
+    "kept.js",
+    "files.js",
+    "over.js",
+    "pack.js",
+    "plug.js",
 ];
 
 /// The page's functions that send an action, and the action each sends to (None: the call's first argument).
@@ -46,6 +53,7 @@ const SENDERS: &[(&str, Option<&str>)] = &[
     ("pkSend", Some("pack")),
     ("ovAct", Some("pack")),
     ("dkNoteDo", Some("know")),
+    ("agDo", None),
 ];
 
 fn script(name: &str) -> String {

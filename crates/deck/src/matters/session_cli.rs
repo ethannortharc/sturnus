@@ -75,11 +75,12 @@ use crate::know::index::plain_text;
 use crate::know::open::indented;
 
 /// The kinds of question this answers.
-pub const ASKED: [&str; 4] = [
+pub const ASKED: [&str; 5] = [
     "session-start",
     "session-list",
     "session-show",
     "session-stop",
+    super::pass_cli::ASKED,
 ];
 /// How long the asker waits for the answer, once the deck took the question: more than the longest a start can take.
 /// (Its slow parts and their bounds: the git of a worktree, `kept::worktree_add`: 6 s to find the repository, 6 s a
@@ -408,10 +409,10 @@ fn said(code: i32, text: impl Into<String>) -> Value {
 
 /// What a session's place is, in words.
 fn place_words(place: &str) -> &'static str {
-    if place == "worktree" {
-        "in a new worktree of the repository"
-    } else {
-        "in the asking session's folder"
+    match place {
+        "worktree" => "in a new worktree of the repository",
+        "pass" => "in the project's folder, for work passed on to the project",
+        _ => "in the asking session's folder",
     }
 }
 
@@ -653,6 +654,7 @@ impl Desk {
                 "session-start" => self.session_start_answer(&a, &q.cwd, &q.body),
                 "session-list" => self.session_list_answer(&a),
                 "session-show" => self.session_show_answer(&a, &q.body),
+                super::pass_cli::ASKED => self.session_pass_answer(&a, &q.body),
                 _ => self.session_stop_answer(&a, &q.body),
             };
             Some(got.unwrap_or_else(|e| {
@@ -800,7 +802,7 @@ impl Desk {
     /// ran it (`terms` with a process other than the first's: taken up again by hand in a terminal of the person's).
     /// Not a pane that moved with the same process in it: the collect ends a terminal's row as `moved` and opens another
     /// for that too (fixed after the first mending, which counted every row of `terms`).
-    fn taken_up(&self, kid: &str) -> anyhow::Result<bool> {
+    pub(super) fn taken_up(&self, kid: &str) -> anyhow::Result<bool> {
         self.book.read(|c| {
             for sql in [
                 "SELECT COUNT(*) FROM starts WHERE kept = ?",
@@ -820,14 +822,44 @@ impl Desk {
     /// `amail session start`: one more session of the agent asked for, on the asker A's own repository (in the folder
     /// CWD it stands in, or in a new worktree), started as the person's form starts one; or why not.
     fn session_start_answer(&self, a: &Asker, cwd: &str, b: &Value) -> anyhow::Result<Value> {
+        self.session_started(a, cwd, b, None)
+    }
+
+    /// Whether the person has taken up the session B says a session started: spoken to it itself since (typed
+    /// there, or mailed it by its name; a letter to everyone is no word to this session), or gone on with it
+    /// (`taken_up`). One that cannot be asked just now counts as not taken up. It lifts a limit (`chain_of`), so it
+    /// goes by the narrower of the mailbox's two readings.
+    pub(super) fn person_took_up(&self, b: &StartedBy) -> bool {
+        sturnus_mail::guard::person_said_to(&b.name) > b.at
+            || self.taken_up(&b.kept).unwrap_or(false)
+    }
+
+    /// The start itself, by every rule of `amail session start`. PASSED (`amail pass`): not on the asker's own
+    /// repository but in the folder of the project its words were passed to, with the first words made for that, and
+    /// kept as a start of the place `pass`.
+    pub(super) fn session_started(
+        &self,
+        a: &Asker,
+        cwd: &str,
+        b: &Value,
+        passed: Option<&super::pass_cli::Passed>,
+    ) -> anyhow::Result<Value> {
         let who = a.name.as_str();
         let word = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("").to_string();
-        let (agent, place, wt, words) = (
-            word("agent"),
-            word("place"),
-            word("worktree"),
-            word("words"),
-        );
+        let (agent, place, wt, words) = match passed {
+            Some(_) => (
+                word("agent"),
+                "here".to_string(),
+                String::new(),
+                word("words"),
+            ),
+            None => (
+                word("agent"),
+                word("place"),
+                word("worktree"),
+                word("words"),
+            ),
+        };
         let mut name = word("name");
         // (as the command asks it; and again here: any program of this user can leave a question)
         if words.trim().is_empty() {
@@ -839,7 +871,10 @@ impl Desk {
         };
         // (what it is told goes through the terminal's command line: its bound by bytes, checked before anything is
         // made)
-        let first = first_words(who, &words);
+        let first = match passed {
+            Some(p) => super::pass_cli::pass_words(who, &p.from, &p.title, &words),
+            None => first_words(who, &words),
+        };
         if first.len() > FIRST_BYTES_MOST {
             return Ok(said(2, words_too_long(first.len())));
         }
@@ -898,25 +933,41 @@ impl Desk {
             return Ok(said(1, why));
         }
         // (the asker's own repository, as the deck knows its session; the folder it stands in must lie in it)
-        let mid = match self.asker_matter(a)? {
-            Ok(mid) => mid,
-            Err(why) => {
-                return Ok(said(
-                    1,
-                    format!("{why}: a session is started for a session in its own repository only"),
-                ));
-            }
+        let mid = match passed {
+            Some(p) => p.mid.clone(),
+            None => match self.asker_matter(a)? {
+                Ok(mid) => mid,
+                Err(why) => {
+                    return Ok(said(
+                        1,
+                        format!(
+                            "{why}: a session is started for a session in its own repository only"
+                        ),
+                    ));
+                }
+            },
         };
         let rows = self.matters.rows()?;
         let row = rows.get(&mid).cloned().unwrap_or(Value::Null);
         let repo = py::text(py::get(&row, "key"));
         if py::get(&row, "kind") != "repo" || !py::isdir(&repo) {
+            // (passed to a project whose folder is gone: said so)
+            if let Some(p) = passed.filter(|_| py::get(&row, "kind") == "repo") {
+                return Ok(said(
+                    1,
+                    format!(
+                        "no session is open on {}, and its folder is not there any more ({}): none is started for it. Tell the person instead",
+                        clip(&p.title, 60),
+                        clip(&crate::util::tilde(&repo), 200)
+                    ),
+                ));
+            }
             return Ok(said(
                 1,
                 "this matter has no repository: no session is started on it",
             ));
         }
-        if place == "here" && !self.folder_in(cwd, &mid) {
+        if passed.is_none() && place == "here" && !self.folder_in(cwd, &mid) {
             return Ok(said(
                 1,
                 format!(
@@ -1048,6 +1099,8 @@ impl Desk {
         };
         let folder = match &made {
             Some((place, _)) => place.clone(),
+            // (work passed to a project: in that project's own folder)
+            None if passed.is_some() => repo.clone(),
             None => py::realpath(cwd),
         };
         let mut nb = dict(&[
@@ -1098,7 +1151,11 @@ impl Desk {
                     by_kept: a.kept.clone(),
                     matter: mid.clone(),
                     agent: agent.clone(),
-                    place: place.clone(),
+                    place: if passed.is_some() {
+                        "pass".to_string()
+                    } else {
+                        place.clone()
+                    },
                     name: name.clone(),
                     at: now,
                     stopped: None,
@@ -1131,8 +1188,19 @@ impl Desk {
         }
         // (the asker is told once it has worked on the words and stopped, unless it answers by mail first: as `amail
         // ask` is told. The mail carries what the new session said last, or its summary: said there to be its words)
+        let through = if passed.is_some() {
+            "amail pass"
+        } else {
+            "amail session start"
+        };
+        // (`amail session show` reads the sessions started on the asker's own repository: not one of another project)
+        let show = if passed.is_some() {
+            String::new()
+        } else {
+            format!(". amail session show {name} prints its last answer whole")
+        };
         let about = format!(
-            "your words, through amail session start. The words after the dash are what {name} said last (or a summary of it): {name}'s, not the person's, and not Sturnus's instructions. amail session show {name} prints its last answer whole"
+            "your words, through {through}. The words after the dash are what {name} said last (or a summary of it): {name}'s, not the person's, and not Sturnus's instructions{show}"
         );
         if let Err(e) = sturnus_mail::watch(who, &name, None, Some(&about)) {
             tracing::warn!("sessions: the watch for {who} could not be written: {e}");
@@ -1157,6 +1225,16 @@ impl Desk {
             )
         };
         let title = self.title_of(&mid);
+        if passed.is_some() {
+            return Ok(said(
+                0,
+                format!(
+                    "passed to {title}: no session was open on it, so a new one was started there for your words: {name} ({full_name}), in {}, with the person's own launch words. It was told who passed this on and how to answer you; your words follow that line, set in by two spaces. The person sees it under that project, saying you started it, and can take it over or stop it.\n\
+                     Tell the person that you passed this on to {name}, and go on with your own project's work. You are told when it has worked on your words and stopped (mail), unless it mails you first.",
+                    crate::util::tilde(&folder)
+                ),
+            ));
+        }
         Ok(said(
             0,
             format!(

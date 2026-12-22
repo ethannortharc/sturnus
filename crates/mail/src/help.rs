@@ -39,6 +39,8 @@ pub struct More {
     /// Told to a session as it begins, after the tasks' sentence and before the triggers: given the session's name
     /// and the folder it begins in.
     pub intro: fn(&str, Option<&str>) -> String,
+    /// Told last of all: the person's own standing words for their agents, from their settings.
+    pub last: fn(&str, Option<&str>) -> String,
     /// The clauses of the start's sentence of triggers that hold now, each with the name `amail help` takes for it,
     /// in order. Asked as a session begins: what is not there (no deck runs here, a plugin is off) is left out.
     pub triggers: fn() -> Vec<(&'static str, &'static str)>,
@@ -50,8 +52,8 @@ pub struct More {
 
 static MORE: OnceLock<More> = OnceLock::new();
 
-/// What the program says beside the mailbox: set once, before anything is asked. Its words come from the program,
-/// never from a file a session could have written.
+/// What the program says beside the mailbox: set once, before anything is asked. Its words come from the program
+/// (and, last, from the person's settings), never from a file of the mailbox, which sessions write.
 pub fn set_more(more: More) {
     let _ = MORE.set(more);
 }
@@ -316,6 +318,7 @@ pub fn start(me: &str, cwd: Option<&str>) -> String {
         " Also here (amail help NAME): {}.",
         clauses.join(", ")
     ));
+    out.push_str(&more.map(|m| (m.last)(me, cwd)).unwrap_or_default());
     out
 }
 

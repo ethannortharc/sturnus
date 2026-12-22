@@ -27,6 +27,7 @@ use std::sync::Arc;
 use serde_json::{Map, Value, json};
 use sturnus_base::tx;
 use sturnus_deck::api::{self, Done};
+use sturnus_deck::catalog;
 use sturnus_deck::config::Config;
 use sturnus_deck::part;
 use sturnus_deck::web::{Answer, Asked, Reply, Web};
@@ -35,7 +36,7 @@ use sturnus_publish::secrets::Secrets;
 use sturnus_store::Book;
 
 use super::letter::{self, Letter};
-use super::make::{self, HAND_A_DAY, SEARCH_MODELS};
+use super::make::{self, HAND_A_DAY};
 use super::rate;
 use super::search;
 use super::send;
@@ -236,14 +237,19 @@ impl News {
     }
 
     /// The search and send services as the page is given them, and the plugin's settings of them and of its models
-    /// (`News::models_view`). What a send service sends from, and the writer's address and model, only to a browser
-    /// signed in (SIGNED).
+    /// (`News::models_view`). What a send service sends from, the writer's address and model, and the models there are
+    /// to choose from, only to a browser signed in (SIGNED).
     fn services_view(&self, signed: bool) -> Value {
         let (all, skipped) = self.services();
         let (sends, send_skipped) = self.send_services();
         let froms: Vec<String> = sends.iter().map(|s| self.send_from(&s.id)).collect();
+        let models: Vec<Value> = catalog::claude()
+            .into_iter()
+            .filter(|m| signed && m.get("gone").is_none())
+            .collect();
         let mut v = json!({
-            "search_model": if signed { self.search_model() } else { String::new() }, "models": SEARCH_MODELS,
+            "search_model": if signed { self.search_model() } else { String::new() }, "models": models.iter().map(|m| &m["id"]).collect::<Vec<_>>(),
+            "names": models.iter().map(|m| (m["id"].as_str().unwrap_or("").to_string(), json!({"name": m["name"], "alias": m.get("alias").is_some(), "now_name": m.get("now_name"), "needs": m.get("needs")}))).collect::<Map<String, Value>>(),
             "list": all.iter().map(|s| search::view(s, self.key_is_set(&s.id), self.trusted(s), &if signed { self.service_model_chosen(&s.id) } else { String::new() })).collect::<Vec<_>>(),
             "own_at": self.own.to_string_lossy(), "own_fault": search::own_fault(&self.own),
             "skipped": skipped.iter().take(20).collect::<Vec<_>>(), "signed": signed,
@@ -484,11 +490,11 @@ impl News {
             }
             "search_model" => {
                 let m = word("model");
-                if !SEARCH_MODELS.contains(&m.as_str()) {
+                if !catalog::claude_word(&m) {
                     return said(
                         false,
-                        "模型是 haiku、sonnet 或 opus",
-                        "The model is haiku, sonnet or opus",
+                        "这不像 Claude Code 的模型：opus、sonnet 这类，或 claude- 开头的一个版本",
+                        "That is no model of Claude Code's: one such as opus or sonnet, or a version that begins with claude-",
                     );
                 }
                 self.setting_put("search_model", Some(json!(m)))?;

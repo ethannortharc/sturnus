@@ -129,7 +129,7 @@ impl Pack {
     /// repository; None when the folder is in none, or no matter has been made for it yet.
     pub fn matter_of_folder(&self, folder: &str) -> anyhow::Result<Option<Shown>> {
         let rec = self.record();
-        let Some(root) = rec.roots.of(folder).filter(|r| !r.is_empty()) else {
+        let Some(root) = rec.roots.project(folder).filter(|r| !r.is_empty()) else {
             return Ok(None);
         };
         self.matter(&Matters::mid("repo", &root))

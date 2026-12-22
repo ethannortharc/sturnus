@@ -173,6 +173,21 @@ pub fn level(step: &serde_json::Value, py: &mut serde_json::Value, rust: &serde_
     }
 }
 
+/// Where a step shows something the Rust program has and the Python never had: `"new"`, JSON pointers to keys of an
+/// object on this side, which the Python's side must not have. Each is left out here, with a comment beside the step.
+fn without_new(step: &serde_json::Value, py: &serde_json::Value, rust: &mut serde_json::Value) {
+    for p in step["new"].as_array().into_iter().flatten() {
+        let p = p.as_str().unwrap();
+        assert!(py.pointer(p).is_none(), "{p} is on the Python's side too");
+        let (at, key) = p.rsplit_once('/').unwrap();
+        let gone = rust
+            .pointer_mut(at)
+            .and_then(serde_json::Value::as_object_mut)
+            .and_then(|o| o.shift_remove(key));
+        assert!(gone.is_some(), "nothing at {p} on this side");
+    }
+}
+
 /// What two sides gave, step by step: each step's result as the JSON the Python writes of it (`json.dumps`), levelled
 /// where a step says so (`level`).
 pub fn same(plan: &[serde_json::Value], py_side: &str, rust_side: &[serde_json::Value]) {
@@ -193,10 +208,12 @@ pub fn same(plan: &[serde_json::Value], py_side: &str, rust_side: &[serde_json::
     assert_eq!(rust_side.len(), plan.len());
     let mut differ = vec![];
     for (i, step) in plan.iter().enumerate() {
-        level(step, &mut py_side[i], &rust_side[i]);
+        let mut ours = rust_side[i].clone();
+        without_new(step, &py_side[i], &mut ours);
+        level(step, &mut py_side[i], &ours);
         let (a, b) = (
             sturnus_base::py::dumps(&py_side[i], false),
-            sturnus_base::py::dumps(&rust_side[i], false),
+            sturnus_base::py::dumps(&ours, false),
         );
         if a != b {
             // (where they part, with a little on either side: a whole step can be long)

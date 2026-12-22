@@ -30,6 +30,7 @@ fn builtin_list() -> Vec<builtins::Builtin> {
 fn more() -> sturnus_mail::help::More {
     sturnus_mail::help::More {
         intro: know::start::intro,
+        last: know::start::persons_words,
         triggers: || {
             if sturnus_mail::deck().is_none() {
                 return Vec::new();
@@ -54,6 +55,7 @@ fn triggers_of(on: &dyn Fn(&builtins::Builtin) -> bool) -> Vec<(&'static str, &'
     let mut out = vec![
         ("teams", matters::team_cli::CLAUSE),
         ("sessions", matters::session_cli::CLAUSE),
+        ("pass", matters::pass_cli::CLAUSE),
     ];
     for b in builtin_list() {
         if let Some(word) = b.word().filter(|_| !b.blurb.is_empty() && on(&b)) {
@@ -69,6 +71,7 @@ fn topics_of(on: &dyn Fn(&builtins::Builtin) -> bool) -> Vec<sturnus_mail::help:
     let mut out = vec![
         matters::team_cli::topic(),
         matters::session_cli::topic(),
+        matters::pass_cli::topic(),
         know::cli::topic(),
     ];
     for b in builtin_list() {
@@ -104,10 +107,11 @@ fn help_all(on: &dyn Fn(&builtins::Builtin) -> bool) -> String {
         .map(|b| b.help)
         .collect();
     let mut out = format!(
-        "{}{}{}\n{}\n",
+        "{}{}{}{}\n{}\n",
         matters::flows_cli::HELP_MORE,
         matters::team_cli::HELP_MORE,
         matters::session_cli::HELP_MORE,
+        matters::pass_cli::HELP_MORE,
         know::cli::HELP_MORE
     );
     if !lines.is_empty() {
@@ -150,6 +154,9 @@ fn amail(args: Vec<String>) -> i32 {
     }
     if rest.first().map(String::as_str) == Some("session") {
         return matters::session_cli::program(as_name, &rest[1..]);
+    }
+    if rest.first().map(String::as_str) == Some("pass") {
+        return matters::pass_cli::program(as_name, &rest[1..]);
     }
     if let Some(what @ ("find" | "open" | "learn")) = rest.first().map(String::as_str) {
         return know::cli::program(as_name, what, &rest[1..]);
@@ -514,7 +521,7 @@ mod tests {
         let ours = super::triggers_of(&on);
         assert_eq!(
             ours.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            ["teams", "sessions", "app", "publish"]
+            ["teams", "sessions", "pass", "app", "publish"]
         );
         let topics = super::topics_of(&on);
         for (name, clause) in sturnus_mail::help::TRIGGERS_FIRST

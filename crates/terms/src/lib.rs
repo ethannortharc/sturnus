@@ -22,6 +22,7 @@
 //! The words shown go by `sturnus_base::tx`; what amail knows of processes (`A`) is `sturnus_base::procs`, behind
 //! the `Procs` trait so that a test can put a table of its own in its place, as the Python's tests put theirs.
 
+pub mod anew;
 pub mod bridge;
 pub mod echo;
 pub mod run;
@@ -40,6 +41,7 @@ use sturnus_base::lang::{Lang, lang_now};
 use sturnus_base::py::{self, expanduser, realpath, strip, truthy};
 use sturnus_base::{now, py_slice};
 
+pub use anew::{Line, Stands, input_line};
 pub use echo::Echo;
 pub use run::{Env, Ran, which};
 pub use tmux::{Tmux, TmuxClient};
@@ -58,6 +60,10 @@ pub trait Procs: Send + Sync {
     fn proc_nofile(&self, pid: i64) -> Option<i64>;
     /// (pid, command name) of each ancestor, nearest first.
     fn ancestors(&self, pid: Option<i64>) -> Vec<(i64, String)>;
+    /// Whether what is typed in its terminal goes to it (`procs::in_front`); None: not known.
+    fn in_front(&self, _pid: i64) -> Option<bool> {
+        None
+    }
     /// `A.MAC`.
     fn mac(&self) -> bool;
 }
@@ -92,6 +98,9 @@ impl Procs for RealProcs {
     }
     fn ancestors(&self, pid: Option<i64>) -> Vec<(i64, String)> {
         sturnus_base::procs::ancestors(pid)
+    }
+    fn in_front(&self, pid: i64) -> Option<bool> {
+        sturnus_base::procs::in_front(pid)
     }
     fn mac(&self) -> bool {
         sturnus_base::procs::MAC
@@ -1016,29 +1025,23 @@ impl Terms {
     /// The pane of a session started with STURNUS_NEW=marker, as Zellij tells it (macOS hides the environment of the
     /// system's own programs, a login shell's among them, so marked() cannot find a shell there).
     pub fn zellij_marked(&self, session: &str, marker: &str) -> Option<Loc> {
-        let r = self.zj(session, &["action", "list-panes", "--json", "--command"], 5);
-        let text = if r.stdout.is_empty() {
-            "[]"
-        } else {
-            r.stdout.as_str()
-        };
-        let panes: Value = serde_json::from_str(text).ok()?;
         let want = format!("STURNUS_NEW={marker}");
-        for p in panes.as_array().map(Vec::as_slice).unwrap_or(&[]) {
-            if !p.is_object() || truthy(p.get("is_plugin").unwrap_or(&Value::Null)) {
-                continue;
-            }
-            let cmd = p
-                .get("terminal_command")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if cmd.contains(&want)
-                && let Some(id) = p.get("id")
-            {
-                return Some(Loc::zellij(session, &py::py_str(id)));
-            }
+        self.zellij_panes(session)?.iter().find_map(|p| {
+            let cmd = p.get("terminal_command").and_then(Value::as_str)?;
+            let id = p.get("id").filter(|_| cmd.contains(&want))?;
+            Some(Loc::zellij(session, &py::py_str(id)))
+        })
+    }
+
+    /// The terminals of a Zellij session, as its list tells them; None: it could not be read.
+    pub(crate) fn zellij_panes(&self, session: &str) -> Option<Vec<Value>> {
+        let r = self.zj(session, &["action", "list-panes", "--json", "--command"], 5);
+        let panes: Value = serde_json::from_str(&r.stdout).ok()?;
+        if r.returncode != 0 {
+            return None;
         }
-        None
+        let own = |p: &&Value| p.is_object() && !py::truthy(py::get(p, "is_plugin"));
+        Some(panes.as_array()?.iter().filter(own).cloned().collect())
     }
 
     /// Where the session's first client stands: the one its command line moves.
@@ -1594,6 +1597,17 @@ impl Terms {
             }
             Echo::NotShown => Typed::NotShown,
         }
+    }
+
+    /// Enter pressed in the pane at LOC: whether it went.
+    pub fn press_enter(&self, loc: &Loc) -> bool {
+        self.press(loc, &["Enter"], &["13"])
+    }
+
+    /// An arrow key pressed in the pane at LOC, down or up: whether it went.
+    pub fn press_arrow(&self, loc: &Loc, down: bool) -> bool {
+        let (name, last) = if down { ("Down", "66") } else { ("Up", "65") };
+        self.press(loc, &[name], &["27", "91", last])
     }
 
     /// Keys pressed in the pane at LOC, by tmux's names of them (TMUX) or the bytes Zellij writes (ZELLIJ): whether

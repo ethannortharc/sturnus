@@ -878,6 +878,66 @@ fn the_rules_decide_before_anything_is_sent_and_every_call_is_kept() {
     );
 }
 
+/// A session whose name is of another script, as mail gives one, is asked its app's tools and calls one, and its calls
+/// are kept and shown under its name; one whose name is no name is refused before anything is sent, and told the
+/// rule. (By 0.53.0 a name that was not ASCII was refused as no name.)
+#[test]
+fn a_session_named_in_any_script_asks_for_tools_and_calls() {
+    let w = W::new();
+    let f = fake();
+    let a = at_fake(&w, &f, "看板", vec![tool("status", "reads")]);
+    let v = w.a.tools_asked(&Asked {
+        id: "0".repeat(32),
+        kind: "app-tools".into(),
+        from: "评测台".into(),
+        cwd: "/".into(),
+        body: json!({"app": "看板"}),
+    });
+    assert_eq!(code(&v), 0, "{v}");
+    assert_eq!(v["tools"][0]["name"], json!("status"), "{v}");
+    for who in ["评测台", "模型-看板_2", "claude-评测.v2"] {
+        let v = call(&w.a, who, "看板", "status", json!({"x": "1"}));
+        assert_eq!(code(&v), 0, "{who}: {v}");
+    }
+    assert_eq!(f.srv.calls(), 3);
+    let over = "评".repeat(65);
+    for who in [
+        "评测 台",
+        "评测：台",
+        "评测\u{200d}台",
+        "评测😀",
+        over.as_str(),
+    ] {
+        let v = call(&w.a, who, "看板", "status", json!({}));
+        assert_eq!(code(&v), 2, "{who:?}: {v}");
+        let msg = v["msg"].as_str().unwrap();
+        assert!(
+            msg.contains("session's name") && msg.contains("of any script"),
+            "{msg}"
+        );
+    }
+    assert_eq!(f.srv.calls(), 3);
+    let by: Vec<String> = store::calls(&w.a.book, &a.id, 20)
+        .unwrap()
+        .into_iter()
+        .rev()
+        .map(|k| k.by)
+        .collect();
+    assert_eq!(
+        by[..3],
+        ["评测台", "模型-看板_2", "claude-评测.v2"],
+        "{by:?}"
+    );
+    assert!(by[3..].iter().all(|b| b.starts_with('?')), "{by:?}");
+    let shown = w.a.calls_view(&a.id);
+    assert!(
+        shown
+            .iter()
+            .any(|k| k["by"] == json!("评测台") && k["ran"] == json!(true)),
+        "{shown:?}"
+    );
+}
+
 #[test]
 fn a_kind_is_held_at_the_strongest_it_was_said_and_a_tool_gone_keeps_it() {
     let w = W::new();
