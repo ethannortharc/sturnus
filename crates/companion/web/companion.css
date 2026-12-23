@@ -1,0 +1,44 @@
+/* Sturnus: the companion's window (crates/companion): a frame in the bottom right corner, over the page and under
+   everything that opens over it (the assistant at 40, the dialogs at 40). At rest it is drawn at half its size. */
+.cmp { position: fixed; right: 0; bottom: var(--cmp-up, 0px); z-index: 39; --cmp-s: .5; --cmp-top: calc(100vh - 64px - var(--cmp-up, 0px)); opacity: 0; visibility: hidden; transition: opacity .35s, bottom .25s cubic-bezier(.2, .8, .2, 1); }
+.cmp.cmp-here { opacity: 1; visibility: visible; }
+.cmp:is([data-room="bubble"], [data-room="talk"]) { --cmp-s: 1; }
+.cmp-f { position: relative; width: calc(min(var(--cmp-w), 100vw) * var(--cmp-s)); height: min(calc(var(--cmp-h) * var(--cmp-s)), var(--cmp-top)); }
+/* (its own ground: as its page has it, which is none; `normal` so that both follow the system's light or dark, for a
+   frame whose scheme is not its page's is painted white or black) */
+.cmp-f iframe { position: absolute; right: 0; bottom: 0; width: min(var(--cmp-w), 100vw); height: min(var(--cmp-h), calc(var(--cmp-top) / var(--cmp-s))); border: 0; background: transparent; color-scheme: normal;
+  transform: scale(var(--cmp-s)); transform-origin: 100% 100%; transition: transform .25s cubic-bezier(.2, .8, .2, 1); }
+.cmp button { display: grid; place-items: center; padding: 0; border: 1px solid var(--hair); background: var(--panel); color: var(--muted); cursor: pointer; }
+.cmp button:hover { color: var(--ink); }
+.cmp button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; opacity: 1; }
+.cmp button svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.cmp-tuck { position: absolute; right: 92px; bottom: 12px; width: 24px; height: 24px; border-radius: 50%; opacity: 0; transition: opacity .15s; }
+.cmp:hover .cmp-tuck { opacity: 1; }
+/* (as large as a bubble or a talk it could be drawn to look like a part of Sturnus: whose it is stands beside it, over
+   the frame and not in it, and so does the way to put it away) */
+.cmp:is([data-room="bubble"], [data-room="talk"]) .cmp-tuck { right: 188px; opacity: 1; }
+.cmp-from { position: absolute; right: 218px; bottom: 12px; display: none; max-width: 138px; height: 24px; padding: 0 9px; border: 1px solid var(--hair); border-radius: 12px; background: var(--panel); color: var(--muted); font-size: 11px; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; direction: rtl; }
+.cmp:is([data-room="bubble"], [data-room="talk"]) .cmp-from { display: block; }
+@media (hover: none) { .cmp-tuck { opacity: .75; } }
+/* (this page's own, over all of the frame: a press on it is one that is seen) */
+.cmp .cmp-ask { position: absolute; inset: 0; display: block; border: 0; background: transparent; outline-offset: -2px; }
+.cmp-ask span { position: absolute; right: 8px; bottom: 8px; padding: 7px 12px; border-radius: 12px; background: var(--panel); color: var(--ink); font-size: 12.5px; line-height: 18px; white-space: nowrap; box-shadow: var(--shadow-1), 0 6px 18px -10px rgba(24, 22, 18, .3); }
+.cmp-out { position: absolute; right: 0; bottom: 18px; display: none !important; width: 18px; height: 40px; border-right: 0 !important; border-radius: 10px 0 0 10px; }
+.cmp.cmp-in :is(.cmp-f, .cmp-tuck, .cmp-from) { display: none; }
+.cmp.cmp-in .cmp-out { display: grid !important; }
+/* (it said something while it was away) */
+.cmp.cmp-in.cmp-spoke .cmp-out::before { content: ''; position: absolute; left: -4px; top: -4px; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); border: 2px solid var(--panel); }
+/* (never beside the open assistant, nor in a window as narrow as a phone's: hidden and not taken away, for what is being
+   typed to it is in there. Beside a terminal the script takes it away; should it be late, it is hidden) */
+body:has(#xterm) .cmp, body:has(.asst:not([hidden])) .cmp, html.phone .cmp { display: none; }
+/* (what is last in a panel that scrolls into its corner, beside a session or on the desk's pages, can be scrolled clear) */
+body:has(.cmp.cmp-here:not(.cmp-in)) :is(.kp-info, .dk-page > .dk-panel:not(.pk-root), .dk-m > .dk-panel:not(.dk-tree)) { padding-bottom: 104px; }
+@media (prefers-reduced-motion: reduce) { .cmp, .cmp-f iframe, .cmp-tuck { transition: none; } }
+
+/* under its row in the settings: every field shrinks, every word wraps */
+.cmp-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-top: 8px; min-width: 0; }
+.cmp-row .hint { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.cmp-row p.hint { flex: 1 1 100%; }
+.cmp-form { flex: 1 1 100%; display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.cmp-form .field { flex: 1 1 200px; min-width: 0; width: auto; }
+.cmp-row .cmp-form .btn { max-width: 100%; height: auto; min-height: 32px; padding: 6px 12px; line-height: 1.35; white-space: normal; overflow-wrap: anywhere; }

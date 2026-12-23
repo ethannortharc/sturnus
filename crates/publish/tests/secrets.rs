@@ -70,6 +70,35 @@ fn a_secret_is_set_known_used_and_taken_away() {
     assert!(!dir.join(".youtube_api_key.about").exists());
 }
 
+/// Several windows of the deck keep one at the same time: each is told it was kept only where it was, and what stands
+/// after is the whole of one of them.
+#[test]
+fn two_at_once_do_not_write_into_each_other() {
+    let w = W::new();
+    let values: Vec<String> = (0..4)
+        .map(|n| format!("{}-{}", key(), n.to_string().repeat(200)))
+        .collect();
+    std::thread::scope(|s| {
+        for v in &values {
+            s.spawn(|| {
+                for _ in 0..25 {
+                    let s = secrets::Secrets::files(secrets::folder());
+                    s.set("youtube_api_key", v, 1.0).unwrap();
+                    let now = s.peek("youtube_api_key");
+                    assert!(now.is_some_and(|n| values.contains(&n)));
+                }
+            });
+        }
+    });
+    let left: Vec<String> = std::fs::read_dir(secrets::folder())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .filter(|n| n.ends_with(".part"))
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
+    drop(w);
+}
+
 #[test]
 fn names_and_values_are_held_to_their_shape() {
     let w = W::new();

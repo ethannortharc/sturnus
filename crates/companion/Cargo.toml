@@ -1,0 +1,19 @@
+[package]
+name = "sturnus-companion"
+description = "Companion: a small window of a companion of the person's own in the corner of the page. A built-in plugin of Sturnus, off to begin with"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+serde_json.workspace = true
+sturnus-base.workspace = true
+sturnus-deck.workspace = true
+sturnus-kernel.workspace = true
+sturnus-publish.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

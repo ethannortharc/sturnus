@@ -20,6 +20,7 @@ use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::PathBuf;
+use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -230,6 +231,9 @@ fn said_io(e: &std::io::Error, head: &str) -> String {
 
 // ---------- kept as files ----------
 
+/// Held while a secret's file is written or taken away: a deck answers several windows at one time.
+static CHANGING: Mutex<()> = Mutex::new(());
+
 /// Secrets kept as a file each in the folder `dir`.
 pub struct Files {
     pub dir: PathBuf,
@@ -336,8 +340,10 @@ impl Files {
     }
 
     /// TEXT written whole as the file NAME of the folder: to a name of its own beside it (never through a link,
-    /// never over what is there), then renamed into place.
+    /// never over what is there), then renamed into place. One at a time (`CHANGING`): two at once would write to the
+    /// one name beside it, and the first would put the other's half-written file into place.
     fn write_raw(&self, name: &str, text: &str) -> std::io::Result<()> {
+        let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
         let dir = self
             .open_dir(true)?
             .ok_or_else(|| std::io::Error::other("no folder for the secrets"))?;
@@ -434,6 +440,7 @@ impl Place for Files {
         if !a_name(name) {
             return Ok(false);
         }
+        let _one = CHANGING.lock().unwrap_or_else(|e| e.into_inner());
         let had = self.unlink(name)?;
         let _ = self.unlink(&format!(".{name}.about"));
         Ok(had)

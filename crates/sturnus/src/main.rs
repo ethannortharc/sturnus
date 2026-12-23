@@ -19,6 +19,7 @@ fn builtin_list() -> Vec<builtins::Builtin> {
         sturnus_overlap::builtin(),
         sturnus_push::builtin(),
         sturnus_news::builtin(),
+        sturnus_companion::builtin(),
     ]
 }
 
@@ -564,10 +565,10 @@ mod tests {
         }
     }
 
-    /// The news plugin begins off: with settings that say nothing of the plugins, it alone is off and the others are
-    /// on, as they were.
+    /// The news and the companion begin off: with settings that say nothing of the plugins, those two are off and the
+    /// others are on, as they were.
     #[test]
-    fn news_begins_off_and_every_other_plugin_on() {
+    fn news_and_companion_begin_off_and_every_other_plugin_on() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("config.json");
         std::fs::write(&file, "{}").unwrap();
@@ -584,7 +585,8 @@ mod tests {
                 ("usage", true),
                 ("overlap", true),
                 ("push", true),
-                ("news", false)
+                ("news", false),
+                ("companion", false)
             ]
         );
     }
