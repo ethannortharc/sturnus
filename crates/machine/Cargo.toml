@@ -1,0 +1,18 @@
+[package]
+name = "sturnus-machine"
+description = "What this machine is doing: memory, processor, disk, over the last day, and who uses them. A built-in plugin of Sturnus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+libc.workspace = true
+serde_json.workspace = true
+sturnus-base.workspace = true
+sturnus-deck.workspace = true
+sturnus-kernel.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+tokio.workspace = true

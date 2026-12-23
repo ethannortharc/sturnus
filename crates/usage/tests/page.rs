@@ -45,6 +45,7 @@ fn hashes() -> Vec<String> {
         "#/review",
         "#/review/week/2026-W02",
         "#/toy",
+        "#/side",
     ]
     .iter()
     .map(|s| s.to_string())
@@ -253,7 +254,7 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
         );
         assert!(
             known.contains(name)
-                || ["toy", "toy/toy-item", "other"].contains(&name)
+                || ["toy", "toy/toy-item", "side", "other"].contains(&name)
                 || name
                     .strip_suffix("/other")
                     .is_some_and(|k| known.iter().any(|v| v.starts_with(&format!("{k}/")))),
@@ -277,6 +278,8 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
         ("#/align", "intel/align"),
         ("#/board", "board"),
         ("#/toy", "toy"),
+        // (a plugin's page on the sessions' side)
+        ("#/side", "side"),
         (&format!("#/toy/{zq}"), "toy/toy-item"),
         (&format!("#/m/{zq}"), "matter"),
         (&format!("#/m/{zq}/board"), "matter/board"),

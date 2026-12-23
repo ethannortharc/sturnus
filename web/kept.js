@@ -6,7 +6,7 @@
 // and folders; every session, the archived too (#/all). A phone keeps the pages app.js draws for it.
 'use strict';
 const OLD = { parseRoute, build, render, drawRail, drawSide, palPlaces, palItems, drawSettings };
-const KV = { view: store.get('deck.kView', 'space'), open: new Set(store.get('deck.kOpen', [])), places: store.get('deck.kPlaces', false), info: store.get('deck.kInfo', true),
+const KV = { view: store.get('deck.kView', 'space'), open: new Set(store.get('deck.kOpen', [])), places: false, info: store.get('deck.kInfo', true),
   full: {}, all: null, allAt: 0, chatAt: 0, menu: false, rename: false, go: '', blind: !S, spTab: {}, allShow: 'open', allQ: '', hits: [], hitsQ: '', hitsT: 0, seen: {}, pane: 'info', diff: { id: '', at: 0, data: null, files: {} } };
 KV.shut = new Set(store.get('deck.kShut', []));  // (the workspaces folded shut in the sidebar: each shows its name and its counts only)
 KV.mshut = new Set(store.get('deck.kMShut', []));  // (the projects folded shut inside a workspace's list: 'workspace|matter')
@@ -305,10 +305,24 @@ function kSidePut(list, cur, drawn, held) {  // (after: the list as it is now, t
   // (which session's row was brought into sight is not kept in sig: that is emptied to draw things again, and the list would go back to this row each time)
   if (cur && KV.sideAt !== route.kept) { KV.sideAt = route.kept; cur.scrollIntoView({ block: 'nearest' }); }
 }
+// (the places built-in plugins have in the row over the list, `DKPLUG.chips` (desk.js): its name, its mark, its address, the
+// pages it is on for, and as it stands now a line on it and whether it wants a look, '' or 'warn' or 'bad')
+function kChips() {
+  return (typeof DKPLUG === 'undefined' ? [] : DKPLUG.chips).map(c => ({ key: c.key, href: c.href, at: c.at, icon: c.icon, zh: c.zh, en: c.en, name: tt(c.zh, c.en), say: (c.say && c.say()) || tt(c.zh, c.en), dot: (c.dot && c.dot()) || '' }));
+}
+// (a page of a built-in plugin's that opens on this side, `DKPLUG.pages`, by its route's name: { zh, en, build, draw })
+const kPlugPage = name => (typeof DKPLUG !== 'undefined' && Object.prototype.hasOwnProperty.call(DKPLUG.pages, name) ? DKPLUG.pages[name] : null);
+// (a ··· menu opened or shut with the keyboard: its button was written anew with it, so the focus is put to its first line,
+// or back to the button. By a click of the pointer, which counts its presses, nothing is focused)
+function kInMenu(e, open, box, button) {
+  if (e && e.detail) return;
+  const el = document.querySelector(open ? `${box} [role="menuitem"]` : button);
+  if (el) el.focus();
+}
 function kDrawSide() {
   const kept = (S.kept || []).filter(k => !k.archived), spaces = (S.spaces || []).filter(w => !w.archived);
   const need = S.sessions.filter(attention).length + (S.inbox || []).length + (S.lock_issues || []).length;
-  const boards = Object.values(S.boards || {}), bNew = boards.reduce((n, b) => n + (b.unread || 0), 0), bCalls = boards.reduce((n, b) => n + (b.calls || 0), 0);
+  const boards = Object.values(S.boards || {}), bCalls = boards.reduce((n, b) => n + (b.calls || 0), 0);
   // (the number on Tasks: those a session is waiting on the person for. One that waits with no session left to hear the
   // answer asks for nothing now: the Tasks page lists those, and offers to put them aside)
   const tNeed = (S.tasks || []).filter(x => x.shown === 'needs' && !x.orphan).length, tSay = tNeed ? tt(`任务：${tNeed} 件有会话在等你回答`, `Tasks: ${tNeed} with a session waiting for your answer`) : tt('任务', 'Tasks'), qReady = (S.queue || []).filter(i => i.status === 'ready').length;
@@ -318,10 +332,14 @@ function kDrawSide() {
   $('#ks').classList.toggle('strip', narrow);  // (not 'rail': that is the old frame's, and hidden here)
   let held = null;
   const drawn = draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, kept.map(k => (kBand(k) < 2 ? kBand(k) : kAt(k))), [...KV.mopen], [...KV.mold], [...KV.open], [...KV.shut], KV.go, KV.go && OV.at, KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k), (kLive(k) || {}).unread || 0, k.unseen, kBy(k), kStopLine(kLive(k)), k.matter && [k.matter.id, k.matter.title], kAfter(k), (k.moving || {}).stage]), [...KV.mshut], spaces.map(w => [w.id, w.name, w.places.length]),
-    need, bNew, bCalls, tNeed, qReady, rvNew, off, S.version, Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme, (t => t && [t.k, t.kind, Math.round(t.pct)])(kAgentsTop())], () => {
+    need, bCalls, tNeed, qReady, rvNew, off, S.version, kChips().map(c => [c.key, c.dot, c.say]), Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme, (t => t && [t.k, t.kind, Math.round(t.pct)])(kAgentsTop())], () => {
     held = kSideHold(kSideList());
-    const at = route.name, more = ['talk', 'reports', 'queue', 'plans'], plans = (S.plans || []).filter(x => x.live).length;
+    // (the row over the list, by what is used: the agents, what built-in plugins put there, the tasks, the briefings; the
+    // rest under ···, whose number is what of it waits for the person. Messages, reports and the queue are out of it: a
+    // session's own page has the first two, and the queue is in ··· while something queued waits. Search finds each by name)
+    const at = route.name, more = ['talk', 'reports', 'queue', 'plans', 'boards', 'board'].includes(at), plans = (S.plans || []).filter(x => x.live).length, moreHot = bCalls + qReady;
     const agTop = kAgentsTop(), agSay = agTop ? tt(`Agent：账号、额度和费用（用得最多的是${acctName(agTop)} ${Math.round(agTop.pct)}%）`, `Agents: accounts, limits and cost (most used: ${acctName(agTop)}, ${Math.round(agTop.pct)}%)`) : tt('Agent：账号、额度和费用', 'Agents: accounts, limits and cost');
+    const agRing = acctRing(agTop ? kAgents().flatMap(g => g.accts).sort((x, y) => Math.max(0, ...y.wins.map(w => w.pct)) - Math.max(0, ...x.wins.map(w => w.pct)))[0].wins : []);
     const rvSay = rvNew ? tt('简报：有新写好的报告', 'Briefings: a new report') : tt('简报：日报、周报、月报、年报', 'Briefings: the day, the week, the month, the year');
     const here = at === 'space' ? route.key : at === 'session' ? ((kOf(route.kept) || {}).space || '~none') : '';
     const none = kept.filter(k => !kSpace(k.space) || kSpace(k.space).archived);
@@ -341,8 +359,10 @@ function kDrawSide() {
         <a class="kr-b kr-new" href="#/" title="${tt('新会话（N）', 'New session (N)')}" aria-label="${tt('新会话', 'New session')}">${I.plus}</a>
         <button class="kr-b" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <span class="kr-sep"></span>
-        ${rb('#/tasks', at === 'tasks', I.check, tSay, tNeed, true)}${rb('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls || bNew, bCalls > 0)}<a href="#/review" class="kr-b${at === 'review' ? ' on' : ''}" title="${rvSay}" aria-label="${rvSay}">${KI.back}${rvNew ? '<i class="new"></i>' : ''}</a>
-        ${at === 'talk' ? rb('#/talk', true, I.mail, tt('消息', 'Messages')) : at === 'reports' ? rb('#/reports', true, I.doc, tt('报告', 'Reports')) : at === 'queue' ? rb('#/queue', true, I.list, tt('排队', 'Queue'), qReady, true) : at === 'plans' ? rb('#/plans', true, KI.clock, tt('定时', 'By the clock'), plans) : ''}
+        <a href="#/agents" class="kr-b${at === 'agents' ? ' on' : ''}" title="${esc(agSay)}" aria-label="${esc(agSay)}">${agRing}</a>${kChips().map(c => `<a href="${c.href}" class="kr-b${c.at.includes(at) ? ' on' : ''}" title="${esc(c.say)}" aria-label="${esc(c.say)}">${c.icon}${c.dot ? `<i class="new ${c.dot}"></i>` : ''}</a>`).join('')}
+        ${rb('#/tasks', at === 'tasks', I.check, tSay, tNeed, true)}<a href="#/review" class="kr-b${at === 'review' ? ' on' : ''}" title="${rvSay}" aria-label="${rvSay}">${KI.back}${rvNew ? '<i class="new"></i>' : ''}</a>
+        ${at === 'boards' || at === 'board' || bCalls ? rb('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls, true) : ''}${at === 'queue' || qReady ? rb('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady, true) : ''}
+        ${at === 'talk' ? rb('#/talk', true, I.mail, tt('消息', 'Messages')) : at === 'reports' ? rb('#/reports', true, I.doc, tt('报告', 'Reports')) : at === 'plans' ? rb('#/plans', true, KI.clock, tt('定时', 'By the clock'), plans) : ''}
         <span class="kr-sep"></span>
         <div class="kr-list">${byLive.map(w => tile(w.id, w.name, kept.filter(k => k.space === w.id), `#/w/${encodeURIComponent(w.id)}`)).join('')}${none.length ? tile('~none', tt('未归入工作区', 'In no workspace'), none, '#/all', ' none') : ''}</div>
         <div class="kr-foot"><span class="ks-conn${off ? ' off' : ''}" title="${off ? tt('连接中断，重试中', 'Reconnecting') : tt('实时', 'Live')} · Sturnus ${esc(S.version || '')}"><i></i></span>
@@ -352,6 +372,8 @@ function kDrawSide() {
     }
     // (a place in one line of the sidebar: its word where words are two characters long, its mark where they are not — three English words and their counts do not fit a line)
     const chip = (href, on, icon, label, n, hot, full) => `<a href="${href}" class="ks-chip${on ? ' on' : ''}" title="${full || label}"${LANG === 'zh' ? '' : ` aria-label="${full || label}"`}>${LANG === 'zh' ? `<span>${label}</span>` : icon}${n ? `<span class="n${hot ? ' hot' : ''}">${big(n)}</span>` : ''}</a>`;
+    const place = (href, on, icon, label, n) => `<a role="menuitem" href="${href}"${on ? ' class="on" aria-current="page"' : ''}>${icon}<span>${label}</span>${n ? `<span class="n hot">${big(n)}</span>` : ''}</a>`;
+    const moreSay = [bCalls ? tt(`讨论里有 ${bCalls} 条叫你`, `${bCalls} for you in the discussions`) : '', qReady ? tt(`${qReady} 件排队的事等你发`, `${qReady} queued, waiting for you to send`) : ''].filter(Boolean).join(tt('；', '; ')) || tt('更多：讨论、定时', 'More: discussions, by the clock');
     // (each session stays where it belongs, whatever its standing: a list that moves rows about as they stop and go is
     // a flow, and half of it is out of date. One that waits says so on its own row and in the count above.)
     const pinned = kept.filter(k => k.pinned), rest = kept.filter(k => !k.pinned);
@@ -389,10 +411,11 @@ function kDrawSide() {
         <a class="ks-new${at === 'home' ? ' on' : ''}" href="#/">${I.plus}<span>${tt('新会话', 'New session')}</span><kbd>N</kbd></a>
         <button class="ks-ib" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <button class="ks-ib" id="ksFold" title="${tt('收成一条图标栏（⌘B）', 'Fold to a strip of icons (⌘B)')}" aria-label="${tt('收起侧栏', 'Fold the sidebar')}">${KI.side}</button></div>
-      <nav class="ks-nav">${chip('#/tasks', at === 'tasks', I.check, tt('任务', 'Tasks'), tNeed, true, tSay)}${chip('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls || bNew, bCalls > 0)}<a href="#/review" class="ks-chip${at === 'review' ? ' on' : ''}" title="${rvSay}"${LANG === 'zh' ? '' : ` aria-label="${rvSay}"`}>${LANG === 'zh' ? `<span>${tt('简报', 'Briefings')}</span>` : KI.back}${rvNew ? '<i class="ks-dot"></i>' : ''}</a>
-        <a class="ks-chip ic${at === 'agents' ? ' on' : ''}" id="ksAgents" href="#/agents" title="${esc(agSay)}" aria-label="${esc(agSay)}">${acctRing(agTop ? kAgents().flatMap(g => g.accts).sort((x, y) => Math.max(0, ...y.wins.map(w => w.pct)) - Math.max(0, ...x.wins.map(w => w.pct)))[0].wins : [])}</a>
-        <button class="ks-chip ic${KV.places ? ' on' : ''}" data-kplaces aria-expanded="${KV.places || more.includes(at)}" title="${tt('消息、报告、排队、定时', 'Messages, reports, queue, by the clock')}" aria-label="${tt('更多：消息、报告、排队、定时', 'More: messages, reports, queue, by the clock')}">${KI.dots}</button>
-        ${KV.places || more.includes(at) ? `<span class="ks-br"></span>${chip('#/talk', at === 'talk', I.mail, tt('消息', 'Messages'))}${chip('#/reports', at === 'reports', I.doc, tt('报告', 'Reports'))}${chip('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady, true)}${chip('#/plans', at === 'plans', KI.clock, tt('定时', 'By the clock'), plans)}` : ''}</nav>
+      <nav class="ks-nav"><a class="ks-chip${at === 'agents' ? ' on' : ''}" id="ksAgents" href="#/agents" title="${esc(agSay)}" aria-label="${esc(agSay)}">${agRing}${LANG === 'zh' ? '<span>Agent</span>' : ''}</a>
+        ${kChips().map(c => `<a class="ks-chip${c.at.includes(at) ? ' on' : ''}" href="${c.href}" title="${esc(c.say)}" aria-label="${esc(c.say)}">${LANG === 'zh' ? `<span>${esc(c.name)}</span>` : c.icon}${c.dot ? `<i class="ks-dot ${c.dot}"></i>` : ''}</a>`).join('')}
+        ${chip('#/tasks', at === 'tasks', I.check, tt('任务', 'Tasks'), tNeed, true, tSay)}<a href="#/review" class="ks-chip${at === 'review' ? ' on' : ''}" title="${rvSay}"${LANG === 'zh' ? '' : ` aria-label="${rvSay}"`}>${LANG === 'zh' ? `<span>${tt('简报', 'Briefings')}</span>` : KI.back}${rvNew ? '<i class="ks-dot"></i>' : ''}</a>
+        <div class="ks-pl"><button class="ks-chip ic${KV.places || more ? ' on' : ''}" data-kplaces aria-haspopup="menu" aria-expanded="${KV.places}" title="${esc(moreSay)}" aria-label="${esc(moreSay)}">${KI.dots}${moreHot ? `<span class="n hot">${big(moreHot)}</span>` : ''}</button>
+          ${KV.places ? `<div class="ks-menu" role="menu" aria-label="${tt('更多', 'More')}">${place('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls)}${place('#/plans', at === 'plans', KI.clock, tt('定时', 'By the clock'), 0)}${qReady || at === 'queue' ? place('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady) : ''}</div>` : ''}</div></nav>
       <div class="ks-h"><span>${tt('会话', 'Sessions')}</span>${keys.length ? `<button class="ks-ib" data-kshutall="${allShut ? 0 : 1}" data-keys="${esc(keys.join(' '))}" title="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}" aria-label="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}">${allShut ? KI.unshut : KI.shut}</button>` : ''}
         <div class="ks-arr"><button class="ks-arrb" data-karr aria-haspopup="menu" aria-expanded="${KV.arr}" title="${tt('分组和排序', 'Grouping and order')}"><span class="ks-arrt">${tt(...KGROUP[KV.view])}<i>·</i>${tt(...KSORT[KV.sort])}</span>${chev(true)}</button>
           ${KV.arr ? `<div class="ks-menu" role="menu" aria-label="${tt('分组和排序', 'Grouping and order')}"><div class="ks-mh">${tt('分组', 'Group by')}</div>${Object.keys(KGROUP).map(x => `<button role="menuitemradio" aria-checked="${KV.view === x}" data-kview="${x}">${KV.view === x ? I.check : '<span class="no"></span>'}${tt(...KGROUP[x])}</button>`).join('')}
@@ -784,18 +807,22 @@ function kDrawHead(k, s, tab) {
   const [st, label] = kStand(k), sp = kSpace(k.space), up = s && !s.starting, past = !up && !!kPast(k);
   const md = k.model || {}, su = ((KV.full[k.id] || {}).kept || {}).setup;
   draw('khead', [k.id, kTitle(k), st, label, k.pinned, k.archived, tab, up, past, sp && [sp.id, sp.name], k.kind, k.folder, k.branch, kBy(k), kAfter(k), k.matter && [k.matter.id, k.matter.title, k.matter.put], KV.place, KV.place && [OV.at, kProjects(k.space).map(m => m.id + m.title).join()], kInfoOn(), backN(s), KV.pane, KV.menu, KV.rename, [md.model, md.effort, md.speed], KV.model, KV.model && [s && sayHow(s), AG.j && [AG.j.old, AG.j.cannot, agModels(k.kind).length]], k.moving, acctSig(k), KV.acct, KV.acct && Math.floor(Date.now() / 60000), su && [su.code, su.cmd, su.late], LANG, kStopLine(s), s && s.stop && s.stop.cancel], () => {
-    const tabs = up ? [['chat', tt('对话', 'Conversation')], ['overview', tt('概览', 'Overview')], ['term', tt('终端', 'Terminal')], ['msgs', tt('消息', 'Messages')]]
+    // (the conversation and the terminal are what a session is opened for; its overview and its messages are called up from
+    // ···, and stand beside those two while one of them is what is open)
+    const all = up ? [['chat', tt('对话', 'Conversation')], ['term', tt('终端', 'Terminal')], ['overview', tt('概览', 'Overview')], ['msgs', tt('消息', 'Messages')]]
       : past ? [['chat', tt('对话', 'Conversation')], ['overview', tt('概览', 'Overview')]] : [];
+    const aside = all.filter(([x]) => x === 'overview' || x === 'msgs'), tabs = all.filter(x => !aside.includes(x) || x[0] === tab);
     $('#kpHead').innerHTML = `<div class="kh-l">${KV.rename ? `<input class="field" id="kTitle" value="${esc(k.title || kTitle(k))}" aria-label="${tt('会话的名字', 'Session title')}" placeholder="${tt('留空：回到自动起的名字', 'Empty: back to the name it is given')}">`
         : `<div class="kh-t"><h1 data-krename title="${tt('点一下改名', 'Click to rename')}">${esc(kTitle(k))}</h1>${k.archived ? '' : `<button class="kh-model kh-proj${k.matter ? '' : ' none'}" data-kplace aria-haspopup="menu" aria-expanded="${!!KV.place}" title="${tt('这条会话在做哪个项目：按它动过的文件判断；点开去项目的各个页面，也可以改', 'The project this session works on, judged by the files it touched; open for the project’s pages, and to change it')}"><span class="nm">${esc(k.matter ? k.matter.title : tt('未归到项目', 'No project'))}</span>${chev(true)}</button>`}</div>`}
         <div class="sub">${mark(k.kind, '', 'xs')}<span>${esc(FULL[k.kind] || k.kind)}</span>${md.model ? `<button class="kh-model" data-kmodel aria-haspopup="menu" aria-expanded="${!!KV.model}" title="${tt('它用的模型、思考强度和速度；点开可以换', 'Its model, effort and speed; open to change them')}">${esc(kModelName(md.model))}${md.effort ? `<em>${esc(md.effort)}</em>` : ''}${kFast(md) ? `<em class="fast">↯ ${tt('快速', 'fast')}</em>` : ''}${chev(true)}</button>` : ''}${acctChip(k)}${kBy(k) ? `<i>·</i><span>${esc(kBy(k))}</span>` : ''}<i>·</i>${sp ? `<a href="#/w/${encodeURIComponent(sp.id)}">${esc(sp.name)}</a>` : `<span>${tt('未归入工作区', 'In no workspace')}</span>`}<i>·</i><span class="mono kh-where" title="${esc(k.show)}">${esc(folder(k.folder))}${k.branch ? ' / ' + esc(k.branch) : ''}</span></div>${kStopLine(s) ? `<div class="kh-stop ${esc(s.stop.kind)}" role="status"><span title="${esc(s.stop.text || '')}">${esc(kStopLine(s))}</span>${s.stop.cancel ? `<button type="button" class="kh-stop-no" data-kgoon="${esc(s.id)}" data-kgoonat="${esc(String(s.stop.at))}">${tt('不继续', 'Don’t continue')}</button>` : ''}</div>` : ''}${agHeadLine(k)}${su ? `<div class="kh-setup">${esc(kSetupSaid(su))}</div>` : ''}${KV.model && md.model ? kModelMenu(k, s, md) : ''}${KV.place && !k.archived ? kPlaceMenu(k) : ''}${KV.acct && kAcct(k) ? `<div class="acct-card" role="dialog" aria-label="${tt('账号与用量', 'Account and limits')}">${acctBody(k)}</div>` : ''}</div>
       <div class="r"><span class="kchip ${st}"><i></i>${esc(k.archived ? tt('已归档', 'Archived') : label)}</span>
         ${backN(s) ? `<button class="kback${kInfoOn() && KV.pane === 'back' ? ' on' : ''}" data-kback title="${tt('后台在跑的命令和子 agent：点开看', 'Commands and sub-agents running in the background: click to see them')}">${KI.watch}${tt('后台', 'Background')}<b>${backN(s)}</b></button>` : ''}
         ${!s && !k.archived ? `<button class="btn primary" ${kLone(k) ? 'data-khand' : 'data-kresume'}>${KI.play}${kLone(k) ? tt('换 agent 接着做', 'Go on with another agent') : tt('继续', 'Go on')}</button>` : ''}
-        ${tabs.length ? `<nav class="seg ktabs">${tabs.map(([x, l]) => `<a href="${kHref(k)}${x === 'chat' ? '' : '/' + x}" class="${tab === x ? 'on' : ''}">${l}</a>`).join('')}</nav>` : ''}
+        ${tabs.length > 1 ? `<nav class="seg ktabs">${tabs.map(([x, l]) => `<a href="${kHref(k)}${x === 'chat' ? '' : '/' + x}" class="${tab === x ? 'on' : ''}">${l}</a>`).join('')}</nav>` : ''}
         <button class="ks-ib${k.pinned ? ' on' : ''}" data-kpin aria-pressed="${!!k.pinned}" title="${k.pinned ? tt('取消置顶', 'Unpin') : tt('置顶', 'Pin')}" aria-label="${k.pinned ? tt('取消置顶', 'Unpin') : tt('置顶', 'Pin')}">${KI.pin}</button>
         <button class="ks-ib${kInfoOn() ? ' on' : ''}" data-kinfo aria-pressed="${kInfoOn()}" title="${tt('会话信息', 'About this session')}" aria-label="${tt('会话信息', 'About this session')}">${I.panel}</button>
         <div class="kmenu"><button class="ks-ib" data-kmenu aria-expanded="${KV.menu}" title="${tt('更多', 'More')}" aria-label="${tt('更多', 'More')}">${KI.dots}</button>${KV.menu ? `<div class="kmenu-list" role="menu">
+          ${aside.length ? `${aside.map(([x, l]) => `<a role="menuitem" href="${kHref(k)}/${x}"${x === tab ? ' class="on" aria-current="page"' : ''}>${l}</a>`).join('')}<hr>` : ''}
           <button role="menuitem" data-krename>${tt('改名', 'Rename')}</button>
           ${up ? `<button role="menuitem" data-kdo="stop">${tt('停止（终端里的 agent 会结束）', 'Stop (its agent ends)')}</button>` : ''}
 ${k.archived || (s && s.starting) ? '' : `<button role="menuitem" data-khand>${s ? tt('另开一条会话接着做…', 'Another session goes on from here…') : tt('换一个 agent 继续…', 'Go on with another agent…')}</button>`}
@@ -1622,9 +1649,15 @@ function kDrawReview() {
 // ---------- the frame ----------
 window.drawRail = function () { if (phone()) OLD.drawRail(); };
 window.drawSide = function () { if (phone()) OLD.drawSide(); };
+// (another page: the small menus of the one before are shut, however one came here. The desk is built without this side:
+// one left open behind it would take that page's Escape, which calls back what is about to be sent)
+const kMenusShut = () => { KV.places = KV.menu = KV.arr = KV.model = KV.place = KV.acct = false; };
 window.build = function () {
+  kMenusShut();
   if (phone() && route.name === 'review') { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>${tt('简报', 'Briefings')}</b>`; return kBuildReview(); }
   if (phone() && route.name === 'agents') { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>Agent</b>`; return kBuildAgents(); }
+  const mine = kPlugPage(route.name);
+  if (phone() && mine) { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>${esc(tt(mine.zh, mine.en))}</b>`; return mine.build(); }
   if (phone()) return OLD.build();
   closeOverlays();
   const r = route;
@@ -1636,12 +1669,15 @@ window.build = function () {
   else if (r.name === 'plans') kBuildPlans();
   else if (r.name === 'agents') kBuildAgents();
   else if (r.name === 'review') kBuildReview();
+  else if (mine) mine.build();
   else OLD.build();
 };
 window.render = function () {
   if (!S) return;
   if (phone() && route.name === 'review') { OLD.drawRail(); OLD.drawSide(); return kDrawReview(); }
   if (phone() && route.name === 'agents') { OLD.drawRail(); OLD.drawSide(); return kDrawAgents(); }
+  const mine = kPlugPage(route.name);
+  if (phone() && mine) { OLD.drawRail(); OLD.drawSide(); return mine.draw(); }
   if (phone()) return OLD.render();
   if (KV.blind) { KV.blind = false; for (const k in sig) delete sig[k]; route = parseRoute(); build(); }
   kDrawSide();
@@ -1655,6 +1691,7 @@ window.render = function () {
   else if (r.name === 'plans') kDrawPlans();
   else if (r.name === 'agents') kDrawAgents();
   else if (r.name === 'review') kDrawReview();
+  else if (kPlugPage(r.name)) kPlugPage(r.name).draw();
   else return OLD.render();
   if (ASST.open) draw('asst-head', [S.models && S.models.assist && S.models.assist.label, S.voice && S.voice.on], () => drawAsst(true));
   if (!$('#palette').hidden) drawPalette();
@@ -1670,12 +1707,19 @@ function kHitRows(hits, q) {
     loc: n > 1 ? tt(`${n} 处`, `${n} places`) : '',
     subHtml: `${h.archived ? tt('已归档 · ', 'Archived · ') : ''}${h.who === 'user' ? tt('你说过', 'You said') : tt('它说过', 'It said')}${tt('：', ': ')}${lit(plain(h.line))}` }));
 }
+// (the pages of this side by their names, those with no way in on the row among them: only when looked for)
+function kPalPages(q) {
+  if (!q) return [];
+  const pages = [['#/agents', I.grid, 'Agent', 'Agents', '账号 额度 模型 用量 accounts limits models'], ...kChips().map(c => [c.href, c.icon, c.zh, c.en, c.key]), ['#/tasks', I.check, '任务', 'Tasks', ''], ['#/review', KI.back, '简报', 'Briefings', '日报 周报'], ['#/boards', I.chat, '讨论', 'Discussions', '频道 channels'],
+    ['#/talk', I.mail, '消息', 'Messages', '信 mail'], ['#/reports', I.doc, '报告', 'Reports', ''], ['#/queue', I.list, '排队', 'Queue', ''], ...(phone() ? [] : [['#/plans', KI.clock, '定时', 'By the clock', '计划 plans'], ['#/all', KI.shut, '全部会话', 'All sessions', '归档 archived']])];
+  return pages.filter(([, , ...words]) => words.some(x => x.toLowerCase().includes(q))).map(([href, icon, zh, en]) => ({ href, icon, label: tt(zh, en), sub: tt('页面', 'Page') }));
+}
 // (search: the workspaces and the sessions that last, the stopped ones too; then app.js's own places)
 window.palPlaces = function () {
-  if (phone()) return OLD.palPlaces();
   const q = $('#paletteQ').value.trim().toLowerCase();
+  if (phone()) return [...kPalPages(q), ...OLD.palPlaces()];
   const hit = (...x) => !q || x.some(v => String(v || '').toLowerCase().includes(q));
-  return [...(q ? (S.spaces || []).filter(w => !w.archived && hit(w.name, ...w.places.map(p => p.show))).map(w => ({ href: `#/w/${encodeURIComponent(w.id)}`, label: w.name, sub: tt('工作区 · ', 'Workspace · ') + w.places.map(p => p.show).join('、'), ws: { key: w.id } })) : []),
+  return [...kPalPages(q), ...(q ? (S.spaces || []).filter(w => !w.archived && hit(w.name, ...w.places.map(p => p.show))).map(w => ({ href: `#/w/${encodeURIComponent(w.id)}`, label: w.name, sub: tt('工作区 · ', 'Workspace · ') + w.places.map(p => p.show).join('、'), ws: { key: w.id } })) : []),
     ...(S.kept || []).filter(k => !k.archived && hit(kTitle(k), k.name, k.show, (kSpace(k.space) || {}).name, FULL[k.kind] || k.kind, (kLive(k) || {}).summary)).sort(kOrder).slice(0, 30)
       .map(k => ({ href: kHref(k), label: kTitle(k), mk: [k.kind, kStand(k)[0]], sub: `${(kSpace(k.space) || {}).name || tt('未归入工作区', 'In no workspace')} · ${kStand(k)[1]} · ${FULL[k.kind] || k.kind}` })),
     ...(q ? Object.values(S.projects || {}).filter(p => p.name.toLowerCase().includes(q)).slice(0, 5).map(p => ({ href: `#/p/${encodeURIComponent(p.key)}`, label: p.name, sub: tt('项目 · ', 'Project · ') + home(p.path) })) : []),
@@ -1755,6 +1799,7 @@ document.addEventListener('click', async e => {
   const cur = () => kOf((el && el.dataset.kid) || route.kept);
   if (KV.menu && !q('.kmenu')) { KV.menu = false; delete sig.khead; render(); }
   if (KV.arr && !q('.ks-arr')) { KV.arr = false; render(); }
+  if (KV.places && !q('[data-kplaces]')) { KV.places = false; render(); }
   if ((el = q('[data-kgoon]'))) { await kDo('go_on', { id: el.dataset.kgoon, stop: +el.dataset.kgoonat }); delete sig.khead; render(); return; }  // (the person's no to its going on, for this stop)
   if ((el = q('[data-qa]'))) {  // (an answer to the prompt shown: the deck types its key, only if it is still this very prompt)
     el.closest('.qa').querySelectorAll('[data-qa]').forEach(b => { b.disabled = true; });
@@ -1826,7 +1871,7 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-kview]'))) { KV.view = el.dataset.kview; store.set('deck.kView', KV.view); render(); return; }
   if ((el = q('[data-ksort]'))) { KV.sort = el.dataset.ksort; store.set('deck.kSort', KV.sort); render(); return; }
   if ((el = q('[data-kopen]'))) { const x = el.dataset.kopen; KV.open.has(x) ? KV.open.delete(x) : KV.open.add(x); store.set('deck.kOpen', [...KV.open]); render(); return; }
-  if (q('[data-kplaces]')) { KV.places = !KV.places; store.set('deck.kPlaces', KV.places); render(); return; }
+  if (q('[data-kplaces]')) { KV.places = !KV.places; render(); kInMenu(e, KV.places, '.ks-pl', '[data-kplaces]'); return; }
   if ((el = q('[data-rvdo]'))) {  // (a report written again, or a week's look outside made)
     const v = RV.v; if (!v) return;
     el.disabled = true;
@@ -1887,7 +1932,7 @@ document.addEventListener('click', async e => {
   }
   if (q('[data-kbmore]')) { const k = kOf(route.kept); if (k) { const B = kBackOf(k); B.more = !B.more; render(); } return; }
   if (q('[data-kinfo]')) { if (kNarrow.matches) KV.over = !KV.over; else { KV.info = !KV.info; store.set('deck.kInfo', KV.info); } delete sig.khead; delete sig.kinfo; render(); fitTerm(); return; }
-  if (q('[data-kmenu]')) { KV.menu = !KV.menu; delete sig.khead; render(); return; }
+  if (q('[data-kmenu]')) { KV.menu = !KV.menu; delete sig.khead; render(); kInMenu(e, KV.menu, '.kmenu', '[data-kmenu]'); return; }
   if (q('[data-krename]')) { KV.menu = false; KV.rename = true; delete sig.khead; render(); return; }
   if (q('[data-sprename]')) { KV.rename = true; delete sig.sphead; render(); return; }
   if ((el = q('[data-kdo]'))) {
@@ -1997,13 +2042,15 @@ const kRenameDone = async (el, save) => {
   if (save && el.id === 'spRename' && v) await kDo('space', { do: 'rename', id: route.key, name: v });
   delete sig.khead; delete sig.sphead; el.blur(); render();
 };
+window.addEventListener('hashchange', kMenusShut);
 document.addEventListener('keydown', e => {
   if (phone()) return;
   const el = document.activeElement, typing = ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName);
   if (el.id === 'kTitle' || el.id === 'spRename') { if (e.key === 'Enter' || e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); kRenameDone(el, e.key === 'Enter'); } return; }
   if (el.id === 'kText' && kEnter(e)) { e.preventDefault(); const k = kOf(route.kept); if (k) kResume(k, true, true); return; }
-  if (e.key === 'Escape' && KV.menu) { KV.menu = false; delete sig.khead; render(); e.stopImmediatePropagation(); return; }
+  if (e.key === 'Escape' && KV.menu) { KV.menu = false; delete sig.khead; render(); kInMenu(null, false, '.kmenu', '[data-kmenu]'); e.stopImmediatePropagation(); return; }
   if (e.key === 'Escape' && KV.arr) { KV.arr = false; render(); e.stopImmediatePropagation(); return; }
+  if (e.key === 'Escape' && KV.places) { KV.places = false; render(); kInMenu(null, false, '.ks-pl', '[data-kplaces]'); e.stopImmediatePropagation(); return; }
   if (e.key === 'Escape' && KV.model) { KV.model = false; render(); e.stopImmediatePropagation(); return; }
   if (e.key === 'Escape' && KV.place) { KV.place = false; render(); e.stopImmediatePropagation(); return; }
   if (e.key === 'Escape' && KV.acct) { KV.acct = false; render(); e.stopImmediatePropagation(); return; }

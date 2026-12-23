@@ -13,45 +13,66 @@
 
 'use strict';
 
-const PLUG = { list: store.get('deck.plugins', []), loaded: new Set(), known: false, parts: [], version: '' };
+const PLUG = { list: store.get('deck.plugins', []), loaded: new Set(), files: new Set(), whole: new Set(), known: false, parts: [], version: '' };
 if (!Array.isArray(PLUG.list)) PLUG.list = [];
 // (only the deck's own files, by the path it gives them)
 const plugFile = (p, f) => typeof f === 'string' && f.startsWith(`/plug/${p.id}/`) && /^\/plug\/[a-z0-9-]{1,32}\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(f);
 function plugScript(src) {
   return new Promise(done => {
     const s = document.createElement('script');
-    s.src = src; s.onload = s.onerror = () => done();
+    s.src = src; s.onload = () => done(true); s.onerror = () => done(false);
     document.body.appendChild(s);
   });
 }
+// (each file once; a script that did not come is asked for again the next time, and its plugin's later ones wait for it.
+// Whether all of them are in)
 async function plugTake(list) {
+  let all = true;
   for (const p of list) {
-    if (!p || !p.on || typeof p.id !== 'string' || PLUG.loaded.has(p.id)) continue;
+    if (!p || !p.on || typeof p.id !== 'string' || PLUG.whole.has(p.id)) continue;
     PLUG.loaded.add(p.id);
-    for (const href of (p.styles || []).filter(f => plugFile(p, f))) {
+    let whole = true;
+    for (const href of (p.styles || []).filter(f => plugFile(p, f) && !PLUG.files.has(f))) {
+      PLUG.files.add(href);
       const l = document.createElement('link');
       l.rel = 'stylesheet'; l.href = href;
       document.head.appendChild(l);
     }
-    for (const src of (p.scripts || []).filter(f => plugFile(p, f))) await plugScript(src);
+    for (const src of (p.scripts || []).filter(f => plugFile(p, f) && !PLUG.files.has(f))) {
+      if (!await plugScript(src)) { all = whole = false; break; }
+      PLUG.files.add(src);
+    }
+    if (whole) PLUG.whole.add(p.id);
   }
+  return all;
 }
-async function plugLoad() {
+// (said to the page's scripts when plugins' scripts have come, and with `true` once the deck has said which are on and
+// all of theirs are in: until then an address may be a page's whose script is still on its way)
+const plugSay = whole => document.dispatchEvent(new CustomEvent('plugs', { detail: whole }));
+// (one after another: what is asked meanwhile waits for the scripts that are on their way)
+let plugLine = Promise.resolve();
+const plugLoad = () => (plugLine = plugLine.then(plugAsk).then(plugSay, () => plugSay(false)));
+async function plugAsk() {
   let j = null;
   try { j = await dkGet('/api/plugins'); } catch {}
-  if (!j || !j.ok || !Array.isArray(j.plugins)) return;
+  if (!j || !j.ok || !Array.isArray(j.plugins)) return false;
   PLUG.list = j.plugins; PLUG.known = true;
   // (what the program itself is made of, for the settings)
   PLUG.parts = Array.isArray(j.parts) ? j.parts : []; PLUG.version = typeof j.version === 'string' ? j.version : '';
+  // (the old list taken away first: where the browser has no room for the new one, the old would bring a plugin that is
+  // off back at the next start, and the page would be loaded anew for it again and again)
+  try { localStorage.removeItem('deck.plugins'); } catch {}
   store.set('deck.plugins', j.plugins.map(p => ({ id: p.id, on: !!p.on, name: p.name, about: p.about, styles: p.styles, scripts: p.scripts })));
   // (one this page has loaded and the deck no longer has on: the page without it is the page loaded anew)
   if ([...PLUG.loaded].some(id => !j.plugins.some(p => p.id === id && p.on))) {
     // (standing on one of its pages: that address means nothing any more; the desk is where it was reached from)
     if (DKPLUG.here.some(re => re.test(location.hash))) location.hash = '#/desk';
-    return void location.reload();
+    location.reload();
+    return false;
   }
-  await plugTake(j.plugins);
+  const all = await plugTake(j.plugins);
   if (S && $('#settings') && !$('#settings').hidden && pane === 'addons') drawSettings();
+  return all;
 }
 // (the settings' 「程序和插件」: what this program is made of. Its parts, always on, each with a line, and where a switch
 // of its own is when it has one; the built-in plugins, each with its line, its switch, and what it adds under its row
@@ -95,6 +116,7 @@ document.addEventListener('change', async e => {
   // (the deck loads or unloads it a moment after it answers)
   setTimeout(plugLoad, 400);
 });
-plugTake(PLUG.list).then(plugLoad);
+plugLine = plugTake(PLUG.list).then(() => plugSay(false));
+plugLoad();
 // (a deck that came back, or another window that switched one: seen when the page is looked at again)
 document.addEventListener('visibilitychange', () => { if (!document.hidden) plugLoad(); });

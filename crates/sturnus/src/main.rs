@@ -20,6 +20,7 @@ fn builtin_list() -> Vec<builtins::Builtin> {
         sturnus_push::builtin(),
         sturnus_news::builtin(),
         sturnus_companion::builtin(),
+        sturnus_machine::builtin(),
     ]
 }
 
@@ -586,7 +587,8 @@ mod tests {
                 ("overlap", true),
                 ("push", true),
                 ("news", false),
-                ("companion", false)
+                ("companion", false),
+                ("machine", true)
             ]
         );
     }

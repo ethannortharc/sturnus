@@ -983,13 +983,13 @@ function openMenu(s) {
   closeOverlays();
   $('#phoneMenu').hidden = false;
   const row = (attrs, icon, label, n) => `<a class="pm-row" ${attrs}>${icon || ''}<span>${esc(label)}</span>${n ? `<span class="n">${n}</span>` : ''}</a>`;
-  const th = store.get('deck.theme', 'auto');
+  const th = store.get('deck.theme', 'auto'), ready = (S.queue || []).filter(i => i.status === 'ready').length;
   $('#menuBody').innerHTML = s ? `<div class="pm-h">${esc(titleOf(s))}</div>
       ${row('href="#/s/' + encodeURIComponent(s.id) + '/msgs"', I.mail, t('消息'))}
       ${s.loc ? row('data-pm="jump"', I.jump, tt('在本机终端里切过去', 'Switch to it in my terminal')) : ''}
       ${s.loc ? row('data-pm="full"', I.term, t('接管终端（电脑上的布局会缩小）')) : ''}`
     : `<div class="pm-top"><button class="btn" type="button" data-pm="search">${t('搜索')}</button><button class="btn primary" type="button" data-pm="new">${I.plus}${t('新建会话')}</button></div>
-      ${row('href="#/desk"', I.spark || I.grid, tt('桌面', 'Desk'))}${row('href="#/"', I.grid, t('总览'))}${row('href="#/tasks"', I.list, t('任务'))}${row('href="#/boards"', I.chat, t('讨论'))}${row('href="#/review"', KI.back, tt('简报', 'Briefings'))}${row('href="#/talk"', I.mail, t('消息'))}${row('href="#/reports"', I.doc, t('报告'))}${row('href="#/queue"', I.plus, t('排队'), (S.queue || []).filter(i => i.status === 'ready').length)}
+      ${row('href="#/desk"', I.spark || I.grid, tt('桌面', 'Desk'))}${row('href="#/"', I.grid, t('总览'))}${row('href="#/agents"', acctRing([]), 'Agent')}${kChips().map(c => row(`href="${c.href}"`, c.icon, c.name)).join('')}${row('href="#/tasks"', I.list, t('任务'))}${row('href="#/review"', KI.back, tt('简报', 'Briefings'))}${row('href="#/boards"', I.chat, t('讨论'))}${ready ? row('href="#/queue"', I.plus, t('排队'), ready) : ''}
       <div class="pm-h">${t('工作区')}</div>${railWs().map(w => row(`href="#/w/${encodeURIComponent(w.key)}"`, `<span class="wsdot" style="--t:${wsColor(w)}">${esc(w.name.slice(0, 1).toUpperCase())}</span>`, w.name, wsNeed(w))).join('')}${row('href="#/workspaces"', '', t('所有工作区'))}
       <div class="pm-h"></div>${row('data-pm="asst"', I.spark, t('助手'))}${row('data-pm="settings"', $('#settingsBtn').innerHTML, t('设置'))}
       <div class="pm-seg">${['auto', 'light', 'dark'].map(x => `<button type="button" data-pm-theme="${x}" class="${th === x ? 'on' : ''}">${t({ auto: '跟随系统', light: '浅色', dark: '深色' }[x])}</button>`).join('')}</div>
@@ -2464,7 +2464,7 @@ function drawPalette() {
   const items = palAll();
   palIndex = Math.min(palIndex, Math.max(0, items.length - 1));
   $('#paletteList').innerHTML = items.length ? items.map((s, i) => s.href ? `
-    <div class="p-row${i === palIndex ? ' on' : ''}" data-pal="${i}">${s.ws ? `<span class="wsdot lg" style="--t:${wsColor(s.ws)}">${esc(s.label.slice(0, 1).toUpperCase())}</span>` : s.mk ? mark(s.mk[0], s.mk[1], 'sm') : `<span class="mark sm pj">${s.said ? I.chat : I.folder}</span>`}
+    <div class="p-row${i === palIndex ? ' on' : ''}" data-pal="${i}">${s.ws ? `<span class="wsdot lg" style="--t:${wsColor(s.ws)}">${esc(s.label.slice(0, 1).toUpperCase())}</span>` : s.mk ? mark(s.mk[0], s.mk[1], 'sm') : `<span class="mark sm pj">${s.icon || (s.said ? I.chat : I.folder)}</span>`}
       <div class="t"><b>${esc(s.label)}</b><div>${s.subHtml || esc(s.sub)}</div></div><span class="loc">${esc(s.loc || '')}</span></div>` : `
     <div class="p-row${i === palIndex ? ' on' : ''}" data-pal="${i}">${mark(s.kind, standing(s)[0], 'sm')}
       <div class="t"><b>${esc(titleOf(s))}</b><div>${esc(s.name)} · ${esc(s.summary || standing(s)[1])}</div></div>

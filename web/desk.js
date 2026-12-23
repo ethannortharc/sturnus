@@ -54,7 +54,7 @@ const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () =>
 // below the page's own ({ view: the route's name, key: one word, load: asks for what it needs, sig: what it is drawn
 // from, html }: dkPlugParts); `rows`, by the plugin's id, what it adds under its row in the settings. A plugin that is
 // off adds nothing: its way in is not there, and a card of its kind is not a card)
-const DKPLUG = { tabs: [], here: [], cards: [], parts: [], rows: {} };
+const DKPLUG = { tabs: [], here: [], cards: [], parts: [], rows: {}, chips: [], pages: {} };
 const dkKey = k => DKS_KEY.test(k) || DKPLUG.cards.some(re => re.test(k));
 // (when each section's `load` was last called from a draw, and how often it may be: no more than once in five seconds,
 // whatever the section does, so that no plugin's script can make the page ask in a loop)

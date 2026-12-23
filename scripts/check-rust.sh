@@ -4,6 +4,7 @@
 # contract tests on both implementations. Ends with "all checks: ok", or stops at the first thing that fails.
 set -eu
 cd "$(dirname "$0")/.."
+unset CARGO_TARGET_DIR CARGO_BUILD_TARGET_DIR STURNUS_BIN  # (the comparisons take the program from target/debug)
 say() { printf '== %s\n' "$*"; }
 say "format";  cargo fmt --all --check
 say "lints";   cargo clippy --workspace --all-targets -- -D warnings
@@ -29,12 +30,8 @@ say "the rules of the comparison on the real state"; python3 -W ignore -m unitte
 if [ "${1:-}" != "--quick" ]; then
   say "the conversation files, against the Python (about two minutes)"
   python3 crates/transcripts/tests/differ.py
-  # (every key of the state but `version`; no field of a session is passed over; what the phone is shown of the same
-  # state: app, phone.inbox, phone.summary; what the matters' page is shown: desk, words, mem, model; and what
-  # `sturnus check` says on that machine: check. See "The state, compared from outside" in docs/design/porting.md)
   say "the state the page polls, the Rust deck against the Python (about a minute)"
-  python3 tests/contract/state_differ.py --rust target/debug/sturnus --all \
-    --keys sessions,deck.json,talk,groups,locks,tasks,spaces,recover,plans,accounts,agents,terminal,workspaces,projects,boards,muxes,voice,summarizer,decisions,models,review,queue,inbox,lock_issues,reports,reporting,topics,stories,storying,digests,digest,addons,pane_titles,me,dirs,launch,work_lang,about,kept,app,phone.inbox,phone.summary,check,events,desk,words,mem,model
+  sh scripts/state-differ.sh
 fi
 for impl in python rust; do
   say "contract tests on the $impl program"

@@ -1079,6 +1079,13 @@ tools.serve(page=page)
                          (200, 'WORD-OF-THE-BODY / no key in the environment'))
         self.assertEqual(self.rpc(port, 'tools/list', key=OTHER)[0], 401)
         self.assertEqual(self.request(port, 'GET', '/mcp')[0], 405)
+        # (a line is written after its answer is sent: on a busy machine the program is not ended before it)
+        until = time.time() + 10
+        while time.time() < until:
+            with open(os.path.join(self.folder, 'out.log'), encoding='utf-8') as f:
+                if 'GET /mcp 405' in f.read():
+                    break
+            time.sleep(0.02)
         proc.terminate()
         proc.wait(5)
         log.seek(0)

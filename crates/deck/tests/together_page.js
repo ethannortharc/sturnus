@@ -39,7 +39,7 @@ const real = [
   line(kept, 'const kStopLine = '), block(kept, 'function kRow('), block(kept, 'function kGroup('), line(kept, 'const kGoHref = '),
   block(kept, 'function kGoWays('), line(kept, 'const kGoSay = '), line(kept, 'const kGoHtml = '), block(kept, 'function kParts('),
   line(kept, 'const kAbbr = '), line(kept, 'const kSideList = '), block(kept, 'function kSideHold('), block(kept, 'function kSidePut('),
-  block(kept, 'function kDrawSide('), block(kept, 'function kPast('), line(kept, 'const kModelName = '), line(kept, 'const kFast = '),
+  block(kept, 'function kChips('), block(kept, 'function kInMenu('), block(kept, 'function kDrawSide('), block(kept, 'function kPast('), line(kept, 'const kModelName = '), line(kept, 'const kFast = '),
   block(kept, 'function kPlaceMenu('), block(kept, 'function kDrawHead('), block(kept, 'function kDrawFoot('),
   line(kept, 'const kSideTabs = '), block(kept, 'function kDrawInfo('), block(kept, 'function kGoLabel('),
   block(kept, 'function kDrawSpace('), block(kept, 'function kLine('), block(kept, 'function kDrawAll('),
@@ -73,7 +73,7 @@ const given = {
   kAgentsTop: () => null, kAgents: () => [], acctRing: () => '', acctName: () => '', acctChip: () => '', acctSig: () => null,
   kAcct: () => null,
   // (what the overview has read of each project, and what agents.js says in a session's head: neither read here)
-  OV: { j: null }, ovLoad() {}, AG: { j: null }, agHeadLine: () => '', agModels: () => [], agTyped: () => true,
+  OV: { j: null }, ovLoad() {}, DKPLUG: { tabs: [], chips: [] }, AG: { j: null }, agHeadLine: () => '', agModels: () => [], agTyped: () => true,
   // (the page of every session reads the list again from the deck: here it draws the rows it has)
   kAll: () => {},
   __in: input, __out: out, __calls: calls, __toasts: toasts, __nodes: nodes,

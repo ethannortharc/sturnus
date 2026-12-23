@@ -33,6 +33,7 @@ sturnus-usage.workspace = true
 sturnus-overlap.workspace = true
 sturnus-push.workspace = true
 sturnus-companion.workspace = true
+sturnus-machine.workspace = true
 sturnus-news.workspace = true
 regex.workspace = true
 libc.workspace = true

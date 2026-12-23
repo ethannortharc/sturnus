@@ -30,7 +30,7 @@ const US = { j: null, for: -1, at: 0, busy: false, err: false, fails: 0, failAt:
   // (the clock: the view before the person and on what kind of device, when that view was opened, the seconds of this
   // stay so far, the last moment counted up to, the last thing the person did, whether the tab was seen and focused at
   // that moment; what waits to be sent, when batches went, and when the deck last refused one)
-  view: '', dev: '', stay: 0, t: 0, act: 0, on: false, out: new Map(), sends: [], refused: -Infinity, timer: 0 };
+  view: '', dev: '', stay: 0, t: 0, act: 0, on: false, out: new Map(), sends: [], refused: -Infinity, timer: 0, read: false };
 const US_IDLE = 60000, US_IDLE_FRAME = 600000, US_STAY = 1800, US_BEAT = 5000, US_EVERY = 30000, US_BATCH = 100, US_RATE = 4, US_PAUSE = 30000, US_RETRY = 30000, US_RETRY_MOST = 600000;
 const US_NAME = /^[a-z0-9/_-]{1,60}$/;
 const usNow = () => Date.now();
@@ -55,8 +55,8 @@ function usName(r) {
     else if (usHas(US_TABS, r.name)) n = r.name + '/' + (US_TABS[r.name].includes(tab) ? tab : 'other');
     else if (usHas(US_PLAIN, r.name)) n = US_PLAIN[r.name];
     else {
-      // (a built-in plugin's own pages: by the plugin's id, the key of its way in on the top bar)
-      const p = DKPLUG.tabs.find(x => x && Array.isArray(x.at) && x.at.includes(r.name) && typeof x.key === 'string' && /^[a-z0-9-]{1,32}$/.test(x.key));
+      // (a built-in plugin's own pages: by the plugin's id, the key of its way in, on the top bar or in the row over the sessions)
+      const p = [...DKPLUG.tabs, ...DKPLUG.chips].find(x => x && Array.isArray(x.at) && x.at.includes(r.name) && typeof x.key === 'string' && /^[a-z0-9-]{1,32}$/.test(x.key));
       if (p) n = p.key === r.name || !/^[a-z0-9_-]{1,24}$/.test(r.name) ? p.key : `${p.key}/${r.name}`;
     }
   }
@@ -92,8 +92,13 @@ function usPut(name, dev, opened, secs, again) {
   e.o += opened; e.s += secs; if (again) e.again = true;
   US.out.set(k, e);
 }
+// (as the page starts, an address may be a page's of a built-in plugin whose script has not come yet: until it has, the
+// page takes it for the first page. Nothing is counted then, until the page says that the plugins are in (`plugs`,
+// plug.js); an address that means nothing is the first page from there on)
+const usUnread = () => !US.read && route.name === 'home' && !route.on && /^#\/./.test(location.hash);
 // (the view before the person now, looked at: another one is a new stay)
 function usLook(now) {
+  if (!US.view && usUnread()) { US.t = now; return; }
   const name = usView(), dev = phone() ? 'phone' : 'wide';
   usUpTo(now);
   if (name === US.view && dev === US.dev) return;
@@ -141,6 +146,7 @@ for (const ev of ['keydown', 'pointerdown', 'pointermove', 'wheel', 'scroll', 't
 window.addEventListener('focus', () => usLook(usNow()), { passive: true });
 window.addEventListener('blur', () => usUpTo(usNow()), { passive: true });
 window.addEventListener('hashchange', () => usLook(usNow()), { passive: true });
+document.addEventListener('plugs', e => { if (e.detail) US.read = true; if (!document.hidden) usLook(usNow()); }, { passive: true });
 document.addEventListener('visibilitychange', () => {
   const now = usNow();
   // (back to the page: a new stay of the view before the person, not a new opening of it)
@@ -176,7 +182,7 @@ const usHm = s => { const m = Math.round(usNum(s) / 60); return m < 60 ? tt(`${m
 function usLabel(x) {
   if (x && Array.isArray(x.label) && typeof x.label[0] === 'string' && typeof x.label[1] === 'string') return tt(x.label[0], x.label[1]);
   const name = x && typeof x.name === 'string' ? x.name : '', [key, ...rest] = name.split('/');
-  const p = x && DKPLUG.tabs.find(t => t && t.key === key && typeof t.zh === 'string' && typeof t.en === 'string');
+  const p = x && [...DKPLUG.tabs, ...DKPLUG.chips].find(t => t && t.key === key && typeof t.zh === 'string' && typeof t.en === 'string');
   return p ? tt(p.zh, p.en) + (rest.length ? ' · ' + rest.join('/') : '') : name;
 }
 const usList = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);

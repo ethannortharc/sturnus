@@ -42,8 +42,8 @@ const real = [
   wrap(over, 'OV2'), wrap(files, 'FS2'),
   // (a built-in plugin of the test's own, with pages of its own: its way in on the top bar names them)
   `const TOY2 = { parseRoute: window.parseRoute };
-   window.parseRoute = function () { const h = location.hash.replace(/^#/, ''); if (h === '/toy') return { name: 'toy' }; if (h.startsWith('/toy/')) return { name: 'toy-item', id: h.slice(5) }; return TOY2.parseRoute(); };
-   DKPLUG.tabs.push({ key: 'toy', href: '#/toy', zh: '玩具<b>', en: 'Toy<b>', at: ['toy', 'toy-item'] });`,
+   window.parseRoute = function () { const h = location.hash.replace(/^#/, ''); if (h === '/toy') return { name: 'toy' }; if (h === '/side') return { name: 'side' }; if (h.startsWith('/toy/')) return { name: 'toy-item', id: h.slice(5) }; return TOY2.parseRoute(); };
+   DKPLUG.tabs.push({ key: 'toy', href: '#/toy', zh: '玩具<b>', en: 'Toy<b>', at: ['toy', 'toy-item'] }); DKPLUG.chips.push({ key: 'side', href: '#/side', zh: '一侧', en: 'Side', at: ['side'] });`,
   // (the settings' list)
   line(plug, 'const plugText = '), block(plug, 'function plugWhere(', '}'), block(plug, 'function plugRow(', '}'), block(plug, 'function plugPane(', '}'),
 ].join('\n');
