@@ -769,6 +769,13 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-pill.live { --c: var(--dk-go); gap: 7px; }
 .dk-pill.live b { font-variant-numeric: tabular-nums; }
 @keyframes dk-run { from { background-position: -60% 0; } to { background-position: 160% 0; } }
+/* (on the bar and in the list of what runs: a ring and a light once every few seconds, not without end (`DK_BEAT`, desk.js)) */
+.dk-now .dk-ping::after, .dk-pill .dk-ping::after { animation: none; }
+@keyframes dk-glide { 0% { transform: translateX(0); opacity: 0; } 22%, 72% { opacity: var(--glow, 1); } 100% { transform: translateX(117.4%); opacity: 0; } }
+@media (prefers-reduced-motion: no-preference) {
+  .dk-now.beat .dk-ping::after, .dk-pill.beat .dk-ping::after { animation: dk-ping 1.7s ease-out var(--beat, 0s); }
+  .dk-now.beat .tk i::before { animation: dk-glide 1.7s cubic-bezier(.4, .1, .5, 1) var(--beat, 0s); }
+}
 @keyframes dk-ping { 0% { transform: scale(.5); opacity: .7; } 100% { transform: scale(1.5); opacity: 0; } }
 @keyframes dk-in { from { opacity: 0; transform: translateY(8px) scale(.98); } to { opacity: 1; transform: none; } }
 /* (the line at work: light runs along it, and it says what it is doing) */
@@ -778,7 +785,7 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 @keyframes dk-dots { from { width: 0; } to { width: 1em; } }
 .dk-word.new { animation: dk-flash 2.4s ease-out both; }
 @keyframes dk-flash { from { background: color-mix(in srgb, var(--dk-go) 14%, transparent); } to { background: transparent; } }
-@media (prefers-reduced-motion: reduce) { .dk-now .tk i::before, .dk-ping::after, .dk-line.busy::before, .dk-dots::after, .dk-now.fresh, .dk-word.new { animation: none; } .dk-now .tk i { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .dk-ping::after, .dk-line.busy::before, .dk-dots::after, .dk-now.fresh, .dk-word.new { animation: none; } }
 @media (max-width: 1039px) { .dk-bot { display: flex; overflow: auto; } .dk-bot > .dk-botc { flex: none; } .dk-liveband { max-width: 776px; padding: 0 8px; box-sizing: border-box; } }
 .dk-pill i.dk-ping { min-width: 0; width: 7px; height: 7px; padding: 0; background: var(--c); }
 /* ---------- on a phone: the three ways in across the top, one column, the line at the foot ---------- */
@@ -1203,14 +1210,14 @@ a.dk-now:hover, button.dk-now:hover { background: color-mix(in srgb, var(--dk-tr
 .dk-now .w b { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-weight: 600; color: var(--dk-ink); }
 .dk-now .w .s { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .dk-now time { text-align: right; font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; color: var(--dk-faint); }  /* (a clock is one line, however long the thing has run) */
-/* (the track: how long it has gone on, a light running along it, and a head that glows) */
+/* (the track: how long it has gone on, a light that goes along it now and then, and a head that glows) */
 .dk-now .tk { position: relative; height: 2px; border-radius: 2px; background: color-mix(in srgb, var(--dk-mut) 20%, transparent); }
-.dk-now .tk i { position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--p, 0) * 100%); min-width: 6px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--c, var(--dk-idle)) 22%, transparent), var(--c, var(--dk-idle))); transition: width 1s linear; }
-.dk-now .tk i::before { content: ''; position: absolute; inset: 0; border-radius: 2px; background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, #fff 85%, var(--c, var(--dk-idle))) 50%, transparent 100%); background-size: 46% 100%; background-repeat: no-repeat; animation: dk-run 1.7s linear infinite; }
+.dk-now .tk i { position: absolute; left: 0; top: 0; bottom: 0; width: calc(var(--p, 0) * 100%); min-width: 6px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--c, var(--dk-idle)) 22%, transparent), var(--c, var(--dk-idle))); }
+.dk-now .tk i::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 46%; border-radius: 2px; background: linear-gradient(90deg, transparent 0%, color-mix(in srgb, #fff 85%, var(--c, var(--dk-idle))) 50%, transparent 100%); opacity: 0; }
 .dk-now .tk em { position: absolute; right: -3px; top: -2px; width: 6px; height: 6px; border-radius: 50%; background: var(--c, var(--dk-idle)); box-shadow: 0 0 9px 2px color-mix(in srgb, var(--c, var(--dk-idle)) 60%, transparent); }
 .dk-now .tk.any i { width: 100%; background: none; }
 .dk-now .tk.any em, .dk-now .tk.none { display: none; }
-.dk-now.k-deck .tk i::before { animation-duration: 3.4s; opacity: .7; }
+.dk-now.k-deck .tk { --glow: .7; }
 .dk-now.fresh { animation: dk-in .45s cubic-bezier(.2, .8, .2, 1) both; }
 /* (what comes next by the clock: said quietly under what runs) */
 .dk-now.next { grid-template-columns: 9px minmax(0, 1fr) auto; color: var(--dk-faint); }

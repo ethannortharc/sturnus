@@ -1,4 +1,4 @@
-/* Sturnus: this machine (the built-in plugin `machine`): the page 「统计」, and on the desk the water and its figures. */
+/* Sturnus: this machine (the built-in plugin `machine`): the page 「统计」, and the watch on the desk. */
 
 /* ---------- the page ---------- */
 .mc { font-variant-numeric: tabular-nums; }
@@ -63,23 +63,55 @@
   .mc-w th.mc-m { text-align: right; }
 }
 
-/* ---------- the desk ---------- */
-/* (the water: the whole window, under the flock and the cards, in the page's ink; amber when memory runs short) */
-/* (504 px: SEA_AIR and SEA_DEEP in machine.js) */
-.mc-sea { position: fixed; left: 0; top: 0; z-index: -1; width: 100%; height: 504px; pointer-events: none; color: var(--dk-ink); caret-color: var(--dk-you); }
-/* (the three figures, on the ground left of the line, as high as it is) */
+/* ---------- the desk: the watch, or its three small dials alone ---------- */
+/* (on the ground left of the line, in the page's ink; amber where something runs short. DIAL_X and DIAL_FOOT in machine.js) */
 .dk { position: relative; }
-.mc-tide { position: absolute; left: 20px; bottom: 12px; width: clamp(104px, calc((100% - 776px) / 2 - 44px), 188px); height: 54px; display: flex; flex-direction: column; justify-content: center; gap: 1px; font-size: 11.5px; line-height: 17px; font-variant-numeric: tabular-nums; color: var(--dk-mut) !important; border-radius: 10px; }
-.mc-tide > span { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.mc-tide em { flex: none; width: 3.1em; font-style: normal; white-space: nowrap; }
-:root[lang="en"] .mc-tide em { width: 5em; }
-.mc-tide i { flex: 1; min-width: 0; height: 3px; border-radius: 2px; background: color-mix(in srgb, var(--dk-ink) 11%, transparent); overflow: hidden; }
-.mc-tide i > b { display: block; height: 100%; border-radius: 2px; background: color-mix(in srgb, var(--dk-ink) 52%, transparent); transform-origin: left; transition: transform .9s ease-out; }
-.mc-tide s { flex: none; width: 2.7em; text-align: right; text-decoration: none; }
-.mc-tide .hot { color: var(--dk-you-ink); font-weight: 650; }
-.mc-tide .hot i > b { background: var(--dk-you); }
-.mc-tide:hover { color: var(--dk-ink) !important; }
-@media (prefers-reduced-motion: reduce) { .mc-tide i > b { transition: none; } }
+.mc-dial { position: absolute; left: 20px; bottom: 12px; display: flex; align-items: flex-end; min-height: 54px; border-radius: 12px; color: var(--dk-ink) !important; }
+.mc-dial.whole { left: 16px; display: block; border-radius: 50%; }
+/* (a card in the hand goes over it) */
+.dk-body:has(.dk-surf.moving) ~ .mc-dial { pointer-events: none; }
+/* (what is pressed is the round link, not the picture's square) */
+.dk .mc-dial svg { display: block; pointer-events: none; overflow: visible; fill: none; stroke: none; }
+.dk .mc-dial.whole svg { width: 100%; height: 100%; }
+.mc-dial .glass { fill: url(#mcG); }
+.mc-dial .g0 { stop-color: #fff; stop-opacity: .42; }
+.mc-dial .g1 { stop-color: #fff; stop-opacity: .05; }
+.mc-dial .edge { stroke: url(#mcE); stroke-width: 1.4; }
+.mc-dial .e0 { stop-color: #fff; stop-opacity: .95; }
+.mc-dial .e1 { stop-color: #7d8698; stop-opacity: .5; }
+.mc-dial .ring { stroke: currentColor; stroke-opacity: .07; stroke-width: 1; }
+.mc-dial .t1 { stroke: currentColor; stroke-width: .6; stroke-opacity: .2; }
+.mc-dial .t2 { stroke: currentColor; stroke-width: .9; stroke-opacity: .34; }
+.mc-dial .t3 { stroke: currentColor; stroke-width: 2.2; stroke-opacity: .5; }
+.mc-dial .gl { fill: currentColor; fill-opacity: .032; stroke: currentColor; stroke-opacity: .09; stroke-width: 1; transition: fill-opacity .2s; }
+.mc-dial:hover .gl { fill-opacity: .07; }
+.mc-dial .tk { stroke: currentColor; stroke-opacity: .28; stroke-width: .8; }
+.mc-dial .tk.m { stroke-opacity: .5; stroke-width: 1.1; }
+.mc-dial .tr, .mc-dial .va { stroke: currentColor; stroke-linecap: round; }
+.mc-dial .tr { stroke-opacity: .1; }
+/* (a reading that came is gone to in twelve steps: smooth to look at, and not sixty pictures) */
+.mc-dial .va { stroke-opacity: .6; stroke-dasharray: .4 200; transition: stroke-dasharray .7s steps(12); }
+.mc-dial .nd { fill: currentColor; fill-opacity: .75; transition: transform .7s steps(12); }
+.mc-dial .none :is(.va, .nd) { visibility: hidden; }
+.mc-dial text { fill: currentColor; text-anchor: middle; font-variant-numeric: tabular-nums; }
+.mc-dial .v { font-weight: 620; fill-opacity: .84; letter-spacing: -.02em; }
+.mc-dial .pc { font-weight: 500; fill-opacity: .68; }
+.mc-dial .nm { font-weight: 500; fill-opacity: .7; }
+.mc-dial .day { fill-opacity: .66; }
+.mc-dial .hot { color: var(--dk-you); }
+.mc-dial .hot text, .mc-dial .hot tspan { fill: var(--dk-you-ink); fill-opacity: 1; }
+.mc-dial .hands path { stroke: currentColor; stroke-linecap: round; stroke-opacity: .42; }
+.mc-dial .hands .h { stroke-width: 5; }
+.mc-dial .hands .m { stroke-width: 3; }
+.mc-dial .hands .s { stroke-width: 1; stroke-opacity: .5; }
+.mc-dial .hands circle { fill: currentColor; fill-opacity: .6; }
+.mc-dial .hands .pin { fill: #fff; fill-opacity: .9; }
+:root[data-theme="dark"] .mc-dial .g0 { stop-opacity: .1; }
+:root[data-theme="dark"] .mc-dial .g1 { stop-opacity: .015; }
+:root[data-theme="dark"] .mc-dial .e0 { stop-opacity: .34; }
+:root[data-theme="dark"] .mc-dial .e1 { stop-color: #fff; stop-opacity: .07; }
+:root[data-theme="dark"] .mc-dial .hands .pin { fill: #14161b; }
+@media (prefers-reduced-motion: reduce) { .mc-dial .va, .mc-dial .nd { transition: none; } }
 
 /* ---------- its row in the settings ---------- */
 .mc-set { padding-top: 12px; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }

@@ -13,17 +13,22 @@ const app = read('app.js'), desk = read('desk.js');
 // a page of a few elements: enough for what the script draws into, no layout
 class El {
   constructor(id = '', tag = 'div') { Object.assign(this, { id, tag, html: '', children: [], dataset: {}, style: {}, attrs: {}, hidden: false, clientWidth: 400, offsetWidth: 80, textContent: '', className: '', title: '', parentNode: null, isConnected: true }); }
-  set innerHTML(v) { this.html = v; this.children = [...v.matchAll(/<span><em><\/em>/g)].map(() => { const o = new El(); o.children = [new El(), new El(), new El()]; o.children[1].firstChild = new El(); return o; }); }
+  set innerHTML(v) { this.html = v; this.found = {}; this.written = (this.written || 0) + 1; }
   get innerHTML() { return this.html; }
   setAttribute(k, v) { this.attrs[k] = v; }
-  querySelector() { return null; }
+  // (what is asked for within it, by its last class: there when the markup has that class, and the same one each time)
+  querySelector(s) {
+    const k = s.split('.').pop(), html = this.markup || this.html;
+    if (!new RegExp(`class="([^"]* )?${k}[" ]`).test(html)) return null;
+    return (this.found = this.found || {})[s] || (this.found[s] = Object.assign(new El(), { markup: /^\.k-/.test(s) ? html.split(k + '"')[1].split('</g>')[0] : html }));
+  }
+  getBoundingClientRect() { const [left, top, width, height] = this.box || [0, 0, 0, 0]; return { left, top, width, height, right: left + width, bottom: top + height }; }
   appendChild(c) { this.children.push(c); c.parentNode = this; put(c); }
   prepend(c) { this.children.unshift(c); c.parentNode = this; put(c); }
   remove() { delete els[this.id]; this.isConnected = false; if (this.parentNode) this.parentNode.children = this.parentNode.children.filter(x => x !== this); }
-  getContext() { return new Proxy({}, { get: (_, k) => (k === 'createLinearGradient' ? () => ({ addColorStop() {} }) : k === 'clearRect' ? () => { env.pictures += 1; } : () => {}), set: () => true }); }
 }
 const els = {}, put = e => { if (e.id) els[e.id] = e; };
-const env = { now: 10_000_000, asked: [], answer: null, pictures: 0, timers: new Map(), n: 0, ticks: [], frames: [], on: {}, still: false, hash: '#/', desk: false, renders: 0, kept: {}, set: 0, plugs: 0, focused: [], lines: [] };
+const env = { now: 10_000_000, asked: [], answer: null, timers: new Map(), n: 0, ticks: [], frames: [], watched: null, grown: null, piles: [], on: {}, still: false, hash: '#/', desk: false, renders: 0, kept: {}, set: 0, plugs: 0, focused: [], lines: [] };
 const page = () => { for (const id of ['view', 'mcWho', 'mcFoot', 'mcNow-mem', 'mcNow-cpu', 'mcNow-disk', 'mcPlot-mem', 'mcPlot-cpu', 'mcPlot-disk']) put(new El(id)); };
 const body = `
 ${line(app, 'const esc = ')}
@@ -40,7 +45,7 @@ const phone = () => false;
 const kTitle = k => k.title, kHref = k => '#/k/' + k.id, titleOf = s => s.title, mark = k => '<mark ' + k + '>';
 const dkGet = async p => { env.asked.push(p); return env.answer; };
 const plugLoad = () => { env.plugs += 1; };
-const dkSurfOn = () => env.desk, dkStill = () => env.still, dkPlugged = () => {}, drawSettings = () => {};
+const dkSurfOn = () => env.desk, dkStill = () => env.still, DK = env.DK = { drag: null }, matchMedia = () => ({ addEventListener() {} }), dkPlugged = () => {}, drawSettings = () => {};
 const Date_ = Date;
 const performance = { now: () => env.now };
 const location = { get hash() { return env.hash; } };
@@ -50,21 +55,23 @@ const clearTimeout = n => { env.timers.delete(n); };
 const requestAnimationFrame = f => { env.frames.push(f); };
 const innerWidth = 1440, innerHeight = 900;
 const getComputedStyle = () => ({ color: 'rgb(1, 2, 3)', caretColor: 'rgb(9, 8, 7)' });
-const window = { devicePixelRatio: 2, parseRoute: () => ({ name: 'home' }), build: () => {}, render: () => { env.renders += 1; if (route.name === 'machine') DKPLUG.pages.machine.draw(); } };
+class ResizeObserver { constructor(f) { env.grown = f; } observe(e) { (env.watched = env.watched || []).push(e.id); } disconnect() { env.watched = null; } }
+const window = { devicePixelRatio: 2, ResizeObserver, parseRoute: () => ({ name: 'home' }), build: () => {}, render: () => { env.renders += 1; if (route.name === 'machine') DKPLUG.pages.machine.draw(); } };
 const parseRoute = () => window.parseRoute(), build = () => { if (route.name === 'machine') DKPLUG.pages.machine.build(); }, render = () => window.render();
 { const Date = class extends Date_ { constructor(...a) { super(...(a.length ? a : [env.now + env.set])); } static now() { return env.now + env.set; } };
 var api = (() => { ${fs.readFileSync(input.js, 'utf8').replace("'use strict';", '')}
-return { MC, SEA, mcPoints }; })(); }
+return { MC, DIAL, mcPoints }; })(); }
 return { ...api, DKPLUG, go: (hash, desk) => { env.hash = hash; env.desk = desk; route = parseRoute(); build(); render(); }, setLang: l => { LANG = l; render(); } };
 `;
-const document = { hidden: false, activeElement: null, documentElement: {}, addEventListener: (k, f) => { (env.on[k] = env.on[k] || []).push(f); }, createElement: t => new El('', t), querySelector: s => (s === '.dk-cmd' ? (env.desk ? els.cmd : null) : null), querySelectorAll: s => (s === '#mcWho a, #mcWho button' ? env.lines : []) };
+const document = { hidden: false, activeElement: null, documentElement: {}, addEventListener: (k, f) => { (env.on[k] = env.on[k] || []).push(f); }, createElement: t => new El('', t), querySelector: () => null, querySelectorAll: s => (s === '#mcWho a, #mcWho button' ? env.lines : s.split(', ').flatMap(x => (x === '#dkSurf' ? [els.dkSurf] : x === '#dkDock' ? [els.dkDock] : x === '#dkSurf > .dk-pile' || x === '#dkSurf > .dk-pile:not(.drop)' ? env.piles : []))) };
 const $ = s => els[s.slice(1)] || null;
-page(); put(new El('cmd')); put(new El('dkLine')); put(new El('dkSurf')); els.frame = new El('frame'); els.frame.children.push(els.dkLine); els.dkLine.parentNode = els.frame;
+page(); put(new El('dkLine')); put(new El('dkSurf')); put(new El('dkDock')); els.frame = new El('frame'); els.frame.children.push(new El('dkBody'), els.dkLine); els.dkLine.parentNode = els.frame; els.frame.children[0].box = [12, 60, 1704, 912];
+// (the desk in a window of 1728 by 1050: the line at its foot, the dock over it, and a pile of cards at the left, 260 high)
+els.frame.box = [0, 0, 1728, 1050]; els.frame.clientWidth = 1728; els.dkLine.box = [476, 984, 776, 54]; els.dkDock.box = [388, 944, 952, 28];
+const pile = high => { const p = new El('pile'); p.box = [14, 170, 560, high]; env.piles = [p]; };
 const settle = async () => { for (let i = 0; i < 6; i++) await Promise.resolve(); };
 // (seconds pass: the clock's ticks run at each)
 const pass = async s => { for (let i = 0; i < s; i++) { env.now += 1000; for (const f of env.ticks) f(); await settle(); } };
-// (the animation goes on for N pictures' time)
-const run = n => { for (let i = 0; i < n; i++) { env.now += 60; const t = [...env.timers]; env.timers.clear(); for (const [, [f]] of t) f(); for (const f of env.frames.splice(0)) f(); } };
 const took = f => { const n = env.asked.length; return Promise.resolve(f()).then(() => env.asked.slice(n)); };
 (async () => {
   const out = {};
@@ -103,17 +110,34 @@ const took = f => { const n = env.asked.length; return Promise.resolve(f()).then
   // (two readings said to be of one moment)
   env.answer = { ...input.answer, line: { points: [[1e6, .1, .1, 5, 5], [1e6, .1, .1, 5, 5]] } }; w.MC.lineAt = 0; await pass(6); out.one_moment = els['mcPlot-mem'].html;
   // ---- the desk
-  env.answer = input.answer; env.pictures = 0;
+  env.answer = input.answer; pile(260);
   out.desk = await took(async () => { w.go('#/desk', true); await settle(); await pass(21); });
-  run(5); out.moving = { pictures: env.pictures, timers: env.timers.size, sea: !!els.mcSea, tide: els.mcTide && els.mcTide.attrs['aria-label'], hot: els.mcTide.children.map(c => c.className) };
-  // (built anew between a tick of its clock and the picture asked for: the old one's picture does not start a second round)
-  for (let i = 0; i < 4; i++) { env.now += 60; const t = [...env.timers]; env.timers.clear(); for (const [, [f]] of t) f(); els.mcSea.remove(); w.go('#/desk', true); for (const f of env.frames.splice(0)) f(); }
-  out.anew = env.timers.size; run(2);
-  { const cpu = w.MC.j.cpu; w.MC.j.cpu = { ...cpu, share: null }; w.setLang('zh'); out.first = [els.mcTide.attrs['aria-label'].split('，')[1], els.mcTide.children[1].children[2].textContent]; w.MC.j.cpu = cpu; w.setLang('zh'); }
-  document.hidden = true; env.pictures = 0; run(3); out.unseen = env.pictures; document.hidden = false;
-  w.go('#/', false); out.left_at_once = env.timers.size; env.pictures = 0; run(3); out.left = { pictures: env.pictures, timers: env.timers.size, tide: !!els.mcTide };
-  env.still = true; delete els.mcSea; env.pictures = 0; w.go('#/desk', true); for (let i = 0; i < 9; i++) w.setLang('zh'); run(3); out.still = { pictures: env.pictures, timers: env.timers.size };
-  env.still = false; env.kept['deck.sea'] = false; w.go('#/desk', true); env.pictures = 0; run(3); out.off = { pictures: env.pictures, timers: env.timers.size, sea: !!els.mcSea, tide: !!els.mcTide };
+  const dial = () => els.mcDial, turn = k => +dial().querySelector(`.hands .${k}`).style.transform.match(/-?[\d.]+/)[0], cls = k => dial().querySelector('.k-' + k).attrs.class;
+  const how = () => (dial() ? [w.DIAL.d, dial().className, dial().style.width, /class="hands"/.test(dial().html)] : null);
+  out.dial = { how: how(), href: dial().href, say: dial().attrs['aria-label'], of: ['mem', 'cpu', 'disk'].map(cls), mem: dial().querySelector('.k-mem').querySelector('.n').textContent, memTurn: dial().querySelector('.k-mem').querySelector('.nd').style.transform, watched: env.watched };
+  // (the second hand goes on by one a second, whatever the clock's beat; nothing else is drawn, and no picture is asked for)
+  { const n = dial().written, at = []; for (let i = 0; i < 5; i++) { env.now += i % 2 ? 1400 : 600; for (const f of env.ticks) f(); at.push(turn('s')); } await settle(); out.hands = { steps: at.slice(1).map((x, i) => (x - at[i] + 360) % 360), written: dial().written - n, timers: env.timers.size, frames: env.frames.length, hour: turn('h'), minute: turn('m') }; const d = new Date(env.now); out.hands.right = [d.getHours() % 12 * 30 + d.getMinutes() / 2, d.getMinutes() * 6]; }
+  // (out of sight it stands; looked at again, it is right at once)
+  { document.hidden = true; const was = turn('s'); await pass(17); out.unseen = turn('s') - was; document.hidden = false; await pass(1); out.seen = turn('s') - Math.floor(env.now / 1000) % 60 * 6; }
+  // (a card that grows: smaller, then the three alone; and back, as large as before)
+  out.room = [260, 262, 520, 700, 520, 260].map(h => { pile(h); env.grown(); return how(); });
+  pile(700); env.DK.drag = 'x'; env.grown(); out.held = how(); env.DK.drag = null; pile(260); env.grown();
+  // (the dock wider; an answer that opens over the line; the window low)
+  const again = () => { env.grown(); return w.DIAL.d; }, dock = els.dkDock.box;
+  els.dkDock.box = [250, 944, 1228, 28]; out.dock = again(); els.dkDock.box = dock; again();
+  { const a = new El('dkAns'); a.box = [300, 560, 1128, 360]; els.frame.children.splice(1, 0, a); out.over = again(); els.frame.children.splice(1, 1); again(); }
+  { const f = els.frame.box, l = els.dkLine.box; els.frame.box = [0, 0, 1728, 400]; els.dkLine.box = [476, 334, 776, 54]; els.dkDock.box = [388, 294, 952, 28]; const p = env.piles; env.piles = []; out.low = again(); env.piles = p; els.frame.box = f; els.dkLine.box = l; els.dkDock.box = dock; again(); }
+  // (a reading that passes from one whole figure to the next is told at once, on the watch and to who has it read out)
+  out.round = [.254, .256, 1.4, -1].map(v => { w.MC.j.cpu = { ...w.MC.j.cpu, share: v }; w.setLang('zh'); return [dial().querySelector('.k-cpu').querySelector('.n').textContent, dial().attrs['aria-label'].split('，')[1]]; }); w.MC.j.cpu = { ...w.MC.j.cpu, share: .25 }; w.setLang('zh');
+  // (drawn anew at the beginning of a second, and the clock comes near its end: right within a third of a second from then on)
+  { const at = (s, f) => { env.now = Math.ceil(env.now / 60000) * 60000 + s * 1000; f(); }, tick = () => { for (const f of env.ticks) f(); }, now = () => [turn('s') / 6, turn('m')];
+    env.kept['deck.dial'] = false; w.setLang('zh'); delete env.kept['deck.dial']; at(58.1, () => w.setLang('zh')); const minute = new Date(env.now).getMinutes(); out.late = [now()]; for (const t of [.7, 1, 1]) { env.now += t * 1000; tick(); out.late.push(now()); } out.late_right = [[58, minute * 6], [59, minute * 6], [0, (minute + 1) % 60 * 6], [1, (minute + 1) % 60 * 6]]; await settle(); }
+  { const cpu = w.MC.j.cpu; w.MC.j.cpu = { ...cpu, share: null }; w.setLang('zh'); out.first = [dial().attrs['aria-label'].split('，')[1], dial().querySelector('.k-cpu').querySelector('.n').textContent, cls('cpu')]; w.MC.j.cpu = cpu; w.setLang('zh'); }
+  w.go('#/', false); out.left = { dial: !!els.mcDial, watched: env.watched };
+  // (the first reading comes while a card is in the hand)
+  { const j = w.MC.j; w.MC.j = null; env.DK.drag = 'x'; w.go('#/desk', true); w.MC.j = j; w.setLang('zh'); out.first_held = how(); env.DK.drag = null; w.go('#/', false); }
+  env.still = true; w.go('#/desk', true); out.still = [how(), /class="s"/.test(dial().html)]; env.still = false; w.setLang('zh'); out.moving = /class="s"/.test(dial().html);
+  env.kept['deck.dial'] = false; w.setLang('zh'); out.off = [how(), /class="hands"/.test(dial().html), ['mem', 'cpu', 'disk'].map(cls)]; await pass(3);
   out.row = w.DKPLUG.rows.machine();
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });

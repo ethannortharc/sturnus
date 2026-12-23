@@ -43,10 +43,10 @@ pub fn builtin() -> sturnus_deck::builtins::Builtin {
         id: MACHINE,
         name: ("本机统计", "This machine"),
         about: (
-            "「会话」那一侧顶上的「统计」：内存、处理器、磁盘现在怎么样、过去一天怎么变，哪条会话、哪个程序占得多；桌面背景上的\
-             水面也由它画。平时每 30 秒读一次总数，只有打开「统计」时才去数进程；不扫文件夹，不往磁盘写东西。",
+            "「会话」那一侧顶上的「统计」：内存、处理器、磁盘现在怎么样、过去一天怎么变，哪条会话、哪个程序占得多；桌面左下角的\
+             表也由它画。平时每 30 秒读一次总数，只有打开「统计」时才去数进程；不扫文件夹，不往磁盘写东西。",
             "“Machine”, at the top of the sessions’ side: how memory, the processor and the disk stand and went over the \
-             last day, and which session or program uses the most; the water behind the desk is drawn from it. A total is \
+             last day, and which session or program uses the most; the watch on the desk shows the same. A total is \
              read every 30 seconds, the processes only while its page is open; no folder is scanned, nothing is written \
              to disk.",
         ),

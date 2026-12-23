@@ -26,7 +26,7 @@ function frame(mobile, hash, { kept = {}, append } = {}) {
     get innerHTML() { return this.html; }
     set innerHTML(v) { for (const k of this.own) delete ids[k]; this.own = []; this.html = v; this.insertAdjacentHTML('', v); }
     insertAdjacentHTML(_, v) { for (const [tag, id] of v.matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)) { const n = ids[id] = new Element(id); this.own.push(id); n.hidden = / hidden[ >]/.test(tag); } }
-    addEventListener() {} setAttribute() {} removeAttribute() {} getAttribute() { return ''; } querySelector() { return null; } querySelectorAll() { return []; } closest() { return null; } contains() { return false; }
+    addEventListener() {} setAttribute() {} removeAttribute() {} getAttribute() { return ''; } querySelector(s) { return /^\.(k-|hands|n$|va$|nd$|pc$)/.test(s) ? new Element() : null; } querySelectorAll() { return []; } closest() { return null; } contains() { return false; }
     appendChild() {} prepend() {} remove() {} blur() {} scrollIntoView() {} getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0 }; }
   }
   const root = new Element(), app = new Element(), edge = new Element(), body = new Element();

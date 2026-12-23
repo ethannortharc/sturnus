@@ -2,12 +2,10 @@
 //
 // - 「统计」 (`#/machine`), in the row over the sessions' list: memory, the processor and the disk as they stand and as they
 //   went over the last day, and which sessions and programs hold the most of the machine.
-// - On the desk, behind everything: water, drawn in the page's own ink. The window is the machine's memory, and the
-//   water stands as high in it as memory is used; the busier the processor, the higher and quicker its waves. It takes
-//   no click, holds still for one who asked their machine for less motion, and is switched off under the plugin's row
-//   in the settings.
-// - On the desk, left of the bot's line: the same three figures, small, and the way to 「统计」. They turn amber, as the
-//   water does and as a dot in the row says, when memory or the disk runs short.
+// - On the desk, in the corner left of the bot's line: a watch of clear glass, with the same three figures as small dials
+//   in it, and the way to 「统计」. A small dial turns amber, as a dot in the row says, when memory or the disk runs short.
+//   Where the cards leave it no room, and for one who switched the watch off under the plugin's row in the settings,
+//   the three small dials stand there alone.
 //
 // Drawn from GET /api/machine, asked for only while the page is in sight: every 5 seconds on 「统计」 (with who uses the
 // machine, which is looked at only then), every 10 on the desk, once a minute elsewhere. Every name the deck sends is
@@ -30,8 +28,8 @@ const mcWhoOf = w => { const rows = l => (Array.isArray(l) ? l.map(mcRow).filter
 const mcPoint = p => (Array.isArray(p) && p.length >= 5 && mcNum(p[0]) ? [p[0], mcShare(p[1]), mcShare(p[2]), mcNum(p[3]), mcNum(p[4]), p[5] === 1] : null);  // (the sixth: nothing was read between the one before and this)
 
 // ---------- reading ----------
-const mcSea = () => dkSurfOn() && !!$('#dkSurf');
-const mcEvery = () => (route.name === 'machine' ? 5000 : mcSea() ? 10000 : 60000);
+const mcOnDesk = () => dkSurfOn() && !!$('#dkSurf');
+const mcEvery = () => (route.name === 'machine' ? 5000 : mcOnDesk() ? 10000 : 60000);
 const mcNow = () => performance.now();  // (not the time of day, which can be set back: nothing would be asked for until it came round again)
 async function mcLoad() {
   if (MC.busy || !S || document.hidden) return;
@@ -212,110 +210,119 @@ function mcWho(j) {
   });
 }
 
-// ---------- the desk: the figures beside the line ----------
+// ---------- the desk: the watch in the corner ----------
+// Beside the line, on the ground: a watch of clear glass that tells the time, with three small dials in it for memory,
+// the processor and the disk. It is as large as the corner has room for between the cards, the dock and the line, and
+// never lies over any of them: where a card comes too near it is drawn smaller, and with too little room (or switched
+// off in the settings) the three small dials stand there alone. Either way it is one link, to 「统计」.
+//
+// Nothing in it moves by itself: the hands are set once a second by the clock that is there anyway, the small dials when
+// a reading comes. So a desk with the watch on it is drawn no more often than one without.
+const DIAL = { d: -1, box: '', sec: 0, min: -1, seen: null, on: [] };
+const DIAL_MAX = 440, DIAL_MIN = 188, DIAL_AIR = 10, DIAL_X = 16, DIAL_FOOT = 12, DIAL_FROM = -132, DIAL_ARC = 264;  // (px; the small dials' scale begins at -132° from twelve and goes 264° round)
+const mcDialWanted = () => store.get('deck.dial', true) !== false;
+const mcR = n => Math.round(n * 100) / 100;
+const mcAt = (r, a) => `${mcR(r * Math.sin(a * Math.PI / 180))} ${mcR(-r * Math.cos(a * Math.PI / 180))}`;  // (a: degrees from twelve, clockwise)
+const mcTicks = (n, r0, r1, from = 0, arc = 360) => Array.from({ length: n }, (_, i) => { const a = from + arc * i / (arc === 360 ? n : n - 1); return `M${mcAt(r0, a)}L${mcAt(r1, a)}`; }).join('');
+const mcTurn = v => mcR(DIAL_FROM + DIAL_ARC * Math.max(0, Math.min(1, v)));
+// (one small dial about X, Y, R units large: PX px to a unit, so that its words are never smaller than can be read. ALONE:
+// without the watch about it, its name stands below it, and there is no pointer, for which it is too small)
+function mcSub(k, name, R, x, y, px, alone) {
+  const v = alone ? Math.max(R * .68, 11.5) : Math.max(R * .37, 15 / px), n = alone ? 10.5 : Math.max(R * .17, 10 / px), up = v * (alone ? .35 : .24), w = alone ? 2.6 : 3, r = mcR(R - w * .86), arc = `M${mcAt(r, DIAL_FROM)}A${r} ${r} 0 1 1 ${mcAt(r, DIAL_FROM + DIAL_ARC)}`;
+  return `<g class="mc-k k-${k}" transform="translate(${x} ${y})"><circle class="gl" r="${R}"/>${alone ? '' : `<path class="tk" d="${mcTicks(21, R - 6.5, R - 9.5, DIAL_FROM, DIAL_ARC)}"/><path class="tk m" d="${mcTicks(5, R - 6.5, R - 12, DIAL_FROM, DIAL_ARC)}"/>`}
+    <path class="tr" d="${arc}" style="stroke-width:${w}"/><path class="va" pathLength="100" d="${arc}" style="stroke-width:${w}"/>${alone ? '' : `<path class="nd" d="M0 ${mcR(-(R - 13))}l${mcR(R * .053)} ${mcR(R * .14)}h${mcR(-R * .106)}z"/>`}
+    <text class="v" y="${mcR(up)}" style="font-size:${mcR(v)}px"><tspan class="n"></tspan>${alone ? '' : `<tspan class="pc" style="font-size:${mcR(v * .54)}px">%</tspan>`}</text><text class="nm" y="${mcR(alone ? R + n * 1.1 : up + n * 1.5)}" style="font-size:${mcR(n)}px">${name}</text></g>`;
+}
+function mcWatchSvg(d, names, day) {
+  const px = d / 400, at = [[-92, 0], [92, 0], [0, 92]];
+  return `<svg viewBox="-200 -200 400 400" aria-hidden="true"><defs><linearGradient id="mcG" x1=".2" y1="0" x2=".8" y2="1"><stop class="g0"/><stop offset="1" class="g1"/></linearGradient><linearGradient id="mcE" x1=".2" y1="0" x2=".8" y2="1"><stop class="e0"/><stop offset="1" class="e1"/></linearGradient>
+    <mask id="mcM" maskUnits="userSpaceOnUse" x="-200" y="-200" width="400" height="400"><rect x="-200" y="-200" width="400" height="400" fill="#fff"/><g fill="#383838">${at.map(([x, y]) => `<circle cx="${x}" cy="${y}" r="64"/>`).join('')}</g><circle r="9" fill="#fff"/></mask></defs>
+    <circle class="glass" r="194"/><circle class="edge" r="194"/><circle class="ring" r="170"/><path class="t1" d="${mcTicks(240, 184, 187.5)}"/><path class="t2" d="${mcTicks(60, 180, 187.5)}"/><path class="t3" d="${mcTicks(12, 174, 187.5)}"/>
+    ${names.map(([k, name], i) => mcSub(k, name, 64, ...at[i], px, false)).join('')}<text class="day" y="-88" style="font-size:${mcR(Math.max(12, 10 / px))}px">${day}</text>
+    <g class="hands" mask="url(#mcM)"><path class="h" d="M0 18V-96"/><path class="m" d="M0 24V-158"/>${dkStill() ? '' : '<path class="s" d="M0 30V-172"/>'}<circle r="4.5"/><circle class="pin" r="1.6"/></g></svg>`;
+}
+// (the three alone, in a strip W wide)
+function mcThreeSvg(w, names) {
+  const step = Math.min(w / 3, 56), R = Math.min(21, step / 2 - 2), h = 2 * R + 14;
+  return `<svg viewBox="0 0 ${mcR(step * 3)} ${mcR(h)}" style="width:${mcR(step * 3)}px;height:${mcR(h)}px" aria-hidden="true">${names.map(([k, name], i) => mcSub(k, name, mcR(R), mcR(step * (i + .5)), mcR(R), 1, true)).join('')}</svg>`;
+}
+// (how large the watch can be: the largest that keeps clear of everything on the desk; 0: no room for one)
+function mcDialRoom(home) {
+  if (!mcDialWanted()) return 0;
+  // (on the desk: what stands at its top, the piles and the dock; about it: the bar, the line, and what opens over the line)
+  const about = [...home.children].filter(e => e.id !== 'dkBody' && e.id !== 'mcDial'), on = [...document.querySelectorAll('.dk-sky, #dkSurf > .dk-pile:not(.drop), #dkDock')];
+  const b = home.getBoundingClientRect(), x = b.left + DIAL_X, y = b.bottom - DIAL_FOOT, near = about.concat(on).map(e => e.getBoundingClientRect()).filter(r => r.width && r.height && r.left < x + DIAL_MAX + DIAL_AIR);
+  const clear = d => { const r = d / 2, cx = x + r, cy = y - r; return near.every(o => Math.hypot(Math.max(o.left - cx, 0, cx - o.right), Math.max(o.top - cy, 0, cy - o.bottom)) >= r + DIAL_AIR); };
+  // (it stays as it is while it fits and would not get much larger: a card a line longer does not set it breathing)
+  let d = Math.min(DIAL_MAX, Math.max(DIAL_MIN + 24, Math.floor(b.height * .46)));
+  while (d >= DIAL_MIN && !clear(d)) d -= 6;
+  if (d < DIAL_MIN) return 0;
+  return DIAL.d > 0 ? (d - DIAL.d < 24 && d >= DIAL.d ? DIAL.d : d) : DIAL.d === 0 && d < DIAL_MIN + 18 ? 0 : d;
+}
 function mcDesk() {
-  const at = mcSea(), line = $('#dkLine');
-  let el = $('#mcTide');
-  if (!at || !line || !MC.j) { if (el) el.remove(); if (!at) mcSeaOff(); return; }
-  if (!el) { el = document.createElement('a'); el.id = 'mcTide'; el.href = '#/machine'; el.className = 'mc-tide'; line.parentNode.appendChild(el); delete sig['mc-tide']; }
-  const j = MC.j, rows = [['mem', tt('内存', 'Memory'), mcMemShare(j), mcLv(j.mem.level)], ['cpu', tt('处理器', 'Processor'), mcCpuKnown(j) ? j.cpu.share : null, 0], ['disk', tt('磁盘', 'Disk'), mcDiskShare(j), mcLv(j.disk.level)]];
-  const of = r => (r[2] === null ? '…' : mcPct(r[2]));  // (the processor's share is not known at the first look)
-  draw('mc-tide', [rows.map(r => [of(r), r[3]]), LANG], () => {
+  const line = $('#dkLine');
+  let el = $('#mcDial');
+  if (!mcOnDesk() || !line || !MC.j) { if (el) el.remove(); if (DIAL.seen) DIAL.seen.disconnect(); DIAL.on = []; DIAL.d = -1; return; }
+  const home = line.parentNode;
+  if (!el) { el = document.createElement('a'); el.id = 'mcDial'; el.href = '#/machine'; home.appendChild(el); DIAL.d = -1; delete sig['mc-dial']; delete sig['mc-dial-v']; }
+  // (what makes room or takes it: a card that grows, a pile that comes or goes, the window; and the piles moved sideways, below)
+  const on = [...document.querySelectorAll('#dkSurf, #dkSurf > .dk-pile, #dkDock')];
+  if (window.ResizeObserver && (on.length !== DIAL.on.length || on.some((e, i) => e !== DIAL.on[i]))) {
+    if (!DIAL.seen) DIAL.seen = new ResizeObserver(() => mcDialDraw());
+    DIAL.seen.disconnect(); DIAL.on = on; for (const e of on) DIAL.seen.observe(e);
+  }
+  mcDialDraw(el);
+}
+function mcDialDraw(el = $('#mcDial')) {
+  if (!el || !MC.j) return;
+  const home = el.parentNode, now = new Date(), j = MC.j;
+  const rows = [['mem', tt('内存', 'Memory'), mcMemShare(j), mcLv(j.mem.level)], ['cpu', tt('处理器', 'Processor'), mcCpuKnown(j) ? j.cpu.share : null, 0], ['disk', tt('磁盘', 'Disk'), mcDiskShare(j), mcLv(j.disk.level)]];
+  if (!DK.drag || DIAL.d < 0) DIAL.d = mcDialRoom(home);  // (while a card is in the hand it stays as it is)
+  const d = DIAL.d, w = d ? 0 : Math.round(Math.max(104, Math.min(168, (home.clientWidth - 776) / 2 - 44))), day = tt(`${now.getMonth() + 1} 月 ${now.getDate()} 日`, `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][now.getMonth()]} ${now.getDate()}`);
+  if (draw('mc-dial', [d, w, day, dkStill(), LANG], () => {
+    el.className = `mc-dial${d ? ' whole' : ''}`; el.style.width = el.style.height = d ? `${d}px` : '';
+    const names = rows.map(r => [r[0], r[0] === 'cpu' && LANG === 'en' ? 'CPU' : r[1]]);
+    el.innerHTML = d ? mcWatchSvg(d, names, day) : mcThreeSvg(w, names);
+    DIAL.min = -1; delete sig['mc-dial-v'];
+  })) mcHands(true);
+  draw('mc-dial-v', [rows.map(r => [r[2] === null ? null : mcPct(r[2]), r[2] === null ? 0 : Math.round(r[2] * 200), r[3]]), LANG, mcTight()], () => {
     const say = mcTight() || tt('这台机器现在的内存、处理器和磁盘，点开看详细', 'This machine’s memory, processor and disk now; open for more');
     el.title = say; el.setAttribute('aria-label', `${rows.map(r => `${r[1]} ${r[2] === null ? tt('还没有读数', 'not known yet') : mcPct(r[2])}`).join(tt('，', ', '))}. ${say}`);
-    if (el.children.length !== 3) el.innerHTML = rows.map(() => '<span><em></em><i><b></b></i><s></s></span>').join('');
-    rows.forEach((r, n) => { const o = el.children[n]; o.className = r[3] ? 'hot' : ''; o.children[0].textContent = r[1]; o.children[1].firstChild.style.transform = `scaleX(${Math.max(.02, Math.min(1, r[2])).toFixed(3)})`; o.children[2].textContent = of(r); });
+    for (const [k, , v, lv] of rows) {  // (the processor's share is not known at the first look)
+      const g = el.querySelector('.k-' + k), nd = g.querySelector('.nd'), pc = g.querySelector('.pc');
+      g.setAttribute('class', `mc-k k-${k}${lv ? ' hot' : ''}${v === null ? ' none' : ''}`);
+      g.querySelector('.n').textContent = v === null ? '…' : String(Math.round(Math.max(0, Math.min(1, v)) * 100));
+      g.querySelector('.va').style.strokeDasharray = `${mcR(100 * Math.max(.004, Math.min(1, v || 0)))} 200`;
+      if (nd) nd.style.transform = `rotate(${mcTurn(v || 0)}deg)`;
+      if (pc) pc.textContent = v === null ? '' : '%';
+    }
   });
-  mcSeaOn();
 }
-
-// ---------- the desk: the water ----------
-// Drawn as the flock is, in strokes of the page's ink: the surface, and under it stroke after stroke, each line fainter,
-// flatter and more broken than the one above, as water is drawn in a print; and a wash of the ink that fades with depth.
-// It lies behind the flock and the cards. Its level goes to where memory stands slowly, as a tide does.
-//
-// What it costs is kept down: its sheet is not the window but a strip as wide as the window and as deep as the water is
-// drawn (`SEA_DEEP`), moved up and down with the level; a picture is taken every `SEA_MS`, not sixty or more a second;
-// and none while the page is out of sight or another page is open.
-const SEA = { run: 0, cv: null, cx: null, w: 0, h: 0, dpr: 0, top: null, level: 0, wave: .2, t: 0, last: 0, lookAt: 0, timer: 0, ink: '0, 0, 0', hot: '0, 0, 0', seen: '' };
-const SEA_MS = 60, SEA_LINES = 12, SEA_STEP = 14, SEA_AIR = 64, SEA_DEEP = 440;  // (SEA_AIR: the strip's part over the level, for the waves)
-const mcSeaWanted = () => store.get('deck.sea', true) !== false;
-// (a picture already asked of the browser cannot be taken back by its clock: `run` tells it that its time is over)
-function mcSeaOff() { clearTimeout(SEA.timer); SEA.run += 1; SEA.timer = 0; SEA.cv = null; SEA.cx = null; }
-function mcSeaOn() {
-  const cmd = document.querySelector('.dk-cmd');
-  let cv = $('#mcSea');
-  if (!cmd || !mcSeaWanted()) { if (cv) cv.remove(); return void mcSeaOff(); }
-  if (!cv) { cv = document.createElement('canvas'); cv.id = 'mcSea'; cv.className = 'mc-sea'; cv.setAttribute('aria-hidden', 'true'); cmd.prepend(cv); }
-  if (SEA.cv !== cv) { mcSeaOff(); SEA.cv = cv; SEA.cx = cv.getContext('2d'); SEA.w = 0; SEA.last = 0; SEA.seen = ''; }
-  if (!SEA.cx) return void mcSeaOff();
-  if (dkStill()) {  // (less motion asked for: one picture, taken anew when what it shows has changed)
-    clearTimeout(SEA.timer); SEA.timer = 0; SEA.run += 1;
-    SEA.level = mcMemShare(MC.j); SEA.wave = .25;
-    const seen = [Math.round(SEA.level * 200), mcLv(MC.j.mem.level), innerWidth, innerHeight, getComputedStyle(cv).color].join();
-    if (SEA.seen !== seen) { SEA.seen = seen; mcSeaFit(); mcSeaPaint(); }
-  } else if (!SEA.timer) mcSeaTick(SEA.run);
+// (the hands, once a second. The second hand goes on by one, as a watch's does, where that is right within a third of a
+// second: the clock that calls this does not come at the very second, and a little early or late must neither hold the
+// hand nor have it leap. Else it is set. All three tell one time. No second hand for one who asked for less motion)
+function mcHands(set) {
+  const el = $('#mcDial');
+  if (!el || DIAL.d <= 0) return;
+  const t = Date.now() / 1000, off = t - DIAL.sec - 1, sec = !set && off > -.3 && off < 1.3 ? DIAL.sec + 1 : Math.floor(t), now = new Date(sec * 1000), hand = el.querySelector('.hands .s'), min = now.getHours() * 60 + now.getMinutes();
+  DIAL.sec = sec;
+  if (hand) hand.style.transform = `rotate(${(sec % 60) * 6}deg)`;
+  if (min === DIAL.min) return;
+  DIAL.min = min;
+  el.querySelector('.hands .h').style.transform = `rotate(${min % 720 / 2}deg)`; el.querySelector('.hands .m').style.transform = `rotate(${min % 60 * 6}deg)`;
 }
-function mcSeaFit() {
-  const cv = SEA.cv, w = innerWidth, dpr = Math.min(1.5, window.devicePixelRatio || 1);  // (soft lines: the full density of a screen would cost and not be seen)
-  if (w !== SEA.w || dpr !== SEA.dpr) {
-    SEA.w = w; SEA.dpr = dpr;
-    cv.width = Math.round(w * dpr); cv.height = Math.round((SEA_AIR + SEA_DEEP) * dpr);
-    SEA.cx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  }
-  SEA.h = innerHeight; SEA.top = null;
-  const c = getComputedStyle(cv), rgb = v => ((v.match(/^rgba?\((\d+), (\d+), (\d+)/) || []).slice(1, 4).join(', ')) || '128, 128, 128';
-  SEA.ink = rgb(c.color); SEA.hot = rgb(c.caretColor);
-}
-function mcSeaTick(run) {
-  if (run !== SEA.run) return;
-  SEA.timer = 0;
-  const cv = SEA.cv;
-  if (!cv || !cv.isConnected || !mcSea() || !MC.j) return void mcSeaOff();  // (off the desk: nothing runs. mcDesk starts it again)
-  SEA.timer = setTimeout(() => requestAnimationFrame(() => mcSeaTick(run)), document.hidden ? 1000 : SEA_MS);
-  if (document.hidden) return;
-  const now = performance.now(), dt = SEA.last ? Math.min(200, now - SEA.last) : SEA_MS;
-  if (!SEA.last || now - SEA.lookAt > 2000 || innerWidth !== SEA.w || innerHeight !== SEA.h) { SEA.lookAt = now; mcSeaFit(); }
-  SEA.last = now;
-  const cpu = mcCpuKnown(MC.j) ? Math.min(1, Math.max(0, MC.j.cpu.share)) : .1, ease = 1 - Math.exp(-dt / 900);
-  SEA.level += (mcMemShare(MC.j) - SEA.level) * ease;
-  SEA.wave += (cpu - SEA.wave) * ease * .5;
-  SEA.t += dt * (.35 + 1.5 * SEA.wave);
-  mcSeaPaint();
-}
-function mcSeaPaint() {
-  const g = SEA.cx, { w, h, t } = SEA, H = SEA_AIR + SEA_DEEP;
-  if (!w || !h) return;
-  const lv = mcLv(MC.j.mem.level), top = Math.round(h * (1 - Math.max(.02, Math.min(.98, SEA.level))) * 2) / 2, high = 7 + 22 * SEA.wave, dark = lv ? 1.5 : 1, ink = lv ? SEA.hot : SEA.ink;
-  if (top !== SEA.top) { SEA.top = top; SEA.cv.style.transform = `translateY(${top - SEA_AIR}px)`; }
-  g.clearRect(0, 0, w, H);
-  g.lineJoin = g.lineCap = 'round';
-  // (a wave of three lengths that run at paces of their own; what lies deeper follows it later and less)
-  const y = (x, d) => Math.sin(x * .0058 + t * .00055 - d * .5) * .55 + Math.sin(x * .0133 - t * .0008 + d * .8) * .3 + Math.sin(x * .031 + t * .0014 + d) * .15;
-  const trace = (d, down, by) => { for (let x = 0, n = 0; x <= w + SEA_STEP; x += SEA_STEP, n++) { const v = SEA_AIR + down + y(x, d) * by; if (n) g.lineTo(x, v); else g.moveTo(x, v); } };
-  // (its body: a swell behind and the water before it, both gone at the strip's end)
-  const body = (d, down, by, a) => { const c = g.createLinearGradient(0, 0, 0, H); c.addColorStop(0, `rgba(${ink}, ${a})`); c.addColorStop(1, `rgba(${ink}, 0)`); g.fillStyle = c; g.beginPath(); trace(d, down, by); g.lineTo(w + SEA_STEP, H); g.lineTo(0, H); g.closePath(); g.fill(); };
-  body(4, -high * .7, high * 1.15, .04 * dark); body(0, 0, high, .065 * dark);
-  // (the surface in one stroke; under it strokes that break up more the deeper they lie, and drift)
-  g.strokeStyle = `rgb(${ink})`;
-  for (let i = 0; i < SEA_LINES; i++) {
-    const down = 6 * i + 2.9 * i * i, k = 1 - i / SEA_LINES;
-    if (top + down - high > h) break;
-    g.globalAlpha = (i ? .24 : .34) * dark * k * k + .02; g.lineWidth = i ? 1.1 : 1.4;
-    if (i) { g.setLineDash([150 * k + 24, 18 + 15 * i, 64 * k + 10, 34 + 24 * i]); g.lineDashOffset = -t * (.012 - .0008 * i) * (i % 2 ? 1 : -.7) + i * 137; }
-    g.beginPath(); trace(i * .5, down, high * (.3 + .7 * k)); g.stroke();
-  }
-  g.setLineDash([]); g.globalAlpha = 1;
-}
+setInterval(() => { if (!document.hidden) mcHands(false); }, 1000);
+document.addEventListener('scroll', e => { if (e.target && e.target.id === 'dkSurf') mcDialDraw(); }, { capture: true, passive: true });
+matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => { if (S) render(); });
 
 // ---------- the frame ----------
 DKPLUG.chips.push({ key: 'machine', href: '#/machine', zh: '统计', en: 'Machine', at: ['machine'], icon: MC_ICON, say: () => mcTight() || tt('统计：这台机器的内存、处理器和磁盘', 'This machine’s memory, processor and disk'), dot: () => ['', 'warn', 'bad'][mcWorst()] });
-DKPLUG.rows.machine = () => (phone() ? '' : `<div class="mc-set"><span>${tt('桌面背景的水面', 'The water behind the desk')}<small>${tt('水位是内存用了多少，浪是处理器有多忙', 'It stands as high as memory is used; its waves are the processor')}</small></span><div class="seg">${[[true, tt('开', 'On')], [false, tt('关', 'Off')]].map(([k, l]) => `<button type="button" data-mc-sea="${k ? 1 : 0}" class="${mcSeaWanted() === k ? 'on' : ''}" aria-pressed="${mcSeaWanted() === k}">${l}</button>`).join('')}</div></div>`);
+DKPLUG.rows.machine = () => (phone() ? '' : `<div class="mc-set"><span>${tt('桌面左下角的表', 'The watch on the desk')}<small>${tt('指针走现在的时间，里面三个小表盘是内存、处理器和磁盘。关了只留三个小表盘', 'It tells the time; the small dials in it are memory, the processor and the disk. Off, only the three small dials stay')}</small></span><div class="seg">${[[true, tt('开', 'On')], [false, tt('关', 'Off')]].map(([k, l]) => `<button type="button" data-mc-dial="${k ? 1 : 0}" class="${mcDialWanted() === k ? 'on' : ''}" aria-pressed="${mcDialWanted() === k}">${l}</button>`).join('')}</div></div>`);
 document.addEventListener('click', e => {
   const q = s => e.target.closest && e.target.closest(s);
   let el;
   if ((el = q('[data-mc-more]'))) { const k = el.dataset.mcMore; if (!MC.more.delete(k)) MC.more.add(k); render(); }
-  else if ((el = q('[data-mc-sea]'))) { store.set('deck.sea', el.dataset.mcSea === '1'); drawSettings(); render(); }
+  else if ((el = q('[data-mc-dial]'))) { store.set('deck.dial', el.dataset.mcDial === '1'); drawSettings(); render(); }
 });
 
 // (opened at this page: the scripts before this one read the address as they know it)

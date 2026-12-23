@@ -229,7 +229,7 @@ function dkWhen(ts) {
 const dkTicks = s => { const n = Math.max(0, Math.floor(Date.now() / 1000 - s)); return n < 60 ? `${n}s` : n < 3600 ? `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}` : `${Math.floor(n / 3600)}:${String(Math.floor(n % 3600 / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`; };
 // What is going on is shown as a monitor does: a thin track for each thing that runs, with its name, what it is doing,
 // a line that grows as it goes on (a third of the track in the first minute, two thirds by ten, all of it by the
-// hour) with a light running along it, and its clock. Four of them at most; more are a line that opens the rest. A
+// hour) with a light that goes along it now and then, and its clock. Four of them at most; more are a line that opens the rest. A
 // track leads to where the thing is done.
 const dkPace = since => Math.min(1, Math.log10(1 + Math.max(0, Date.now() / 1000 - since) / 10) / Math.log10(361)).toFixed(3);
 function dkLiveHtml(items, next) {
@@ -248,11 +248,25 @@ function dkDrawLive() {
   const items = dkLiveItems(), next = dkNextByClock();
   FL.energy = items.filter(x => x.k !== 'sent').length;
   if (items.length <= 4) DK.monAll = false;
-  draw('dk-live', [items.map(x => [x.key, x.label, x.title, x.line, x.st]), next && [next.at, next.name], !!DK.monAll, LANG], () => { el.innerHTML = dkLiveHtml(items, next); el.hidden = !items.length && !next; });
+  draw('dk-live', [items.map(x => [x.key, x.label, x.title, x.line, x.st]), next && [next.at, next.name], !!DK.monAll, LANG], () => { el.innerHTML = dkLiveHtml(items, next); el.hidden = !items.length && !next; dkBeat(); });
 }
-// (time that runs is seen to run: once a second, without drawing anything else again)
+// (time that runs is seen to run: once a second, without drawing anything else again. What runs shows it by a light
+// that goes along its line and a ring at its mark, once every `DK_BEAT` seconds and all of them together: something
+// that moves without end has the whole window drawn sixty times a second, with all that is blurred in it)
+const DK_BEAT = 5, DK_GLIDE = 1700;  // (seconds; and ms, as long as `dk-glide` goes in desk.css)
+let dkBeats = 0, dkBeatAt = -1e9;
+// (what is drawn anew while the light goes takes it up where it is)
+function dkBeat() {
+  const gone = performance.now() - dkBeatAt, on = gone < DK_GLIDE;
+  for (const el of document.querySelectorAll('.dk-now, .dk-pill.live')) {
+    if (on && !el.classList.contains('beat')) { el.style.setProperty('--beat', `${-Math.round(gone)}ms`); el.classList.add('beat'); }
+    else if (!on) el.classList.remove('beat');
+  }
+}
 setInterval(() => {
   if (document.hidden) return;
+  if (dkBeats++ % DK_BEAT === 0) dkBeatAt = performance.now();
+  dkBeat();
   for (const el of document.querySelectorAll('[data-dk-since]')) {
     el.textContent = dkTicks(Number(el.dataset.dkSince));
     const tk = el.previousElementSibling;  // (a track's line grows with its clock)
@@ -320,6 +334,7 @@ function dkDrawBar() {
       <button type="button" class="dk-ib" data-dk-find title="${tt('搜索（/）', 'Search (/)')}" aria-label="${tt('搜索', 'Search')}">${DI.find}</button>
       <button type="button" class="dk-ib" data-dk-theme title="${dark ? tt('换成浅色', 'Switch to light') : tt('换成深色', 'Switch to dark')}" aria-label="${dark ? tt('换成浅色', 'Switch to light') : tt('换成深色', 'Switch to dark')}" aria-pressed="${dark}">${dark ? I.moon : I.sun}</button>
       <button type="button" class="dk-ib" data-dk-set title="${tt('设置', 'Settings')}" aria-label="${tt('设置', 'Settings')}">${DI.gear}</button>`;
+    dkBeat();
   });
   dkStripSee();
   dkDrawLine();
@@ -854,8 +869,13 @@ async function dkNextDo(el) {
 // quickens for a moment; while the bot looks through the record for words, birds come down, one after another, to the
 // step that is looking, and a ring opens where each lands (those few are drawn above the cards). No click is taken;
 // nothing is drawn for one who asked their machine for less motion or switched it off (Settings → Display).
-const FL = { cv: null, cx: null, top: null, tx: null, w: 0, h: 0, P: [], L: [], D: [], rings: [], calm: null, roof: 0, sky: 120, raf: 0, f: 0, energy: 0, ink: '#000', extra: 0, kick: 0, fit: 1, slow: 0, last: 0, dirty: false, px: -1e4, py: -1e4, pt: 0 };
+// A picture is taken thirty times a second and no more, on a screen of any pace: everything behind glass is blurred
+// anew with each. The flight itself goes in steps of a sixtieth of a second, as many to a picture as have passed, so
+// that it is as quick on every screen and with every number of pictures.
+const FL = { cv: null, cx: null, top: null, tx: null, w: 0, h: 0, P: [], L: [], D: [], rings: [], calm: null, roof: 0, sky: 120, raf: 0, f: 0, energy: 0, ink: '#000', extra: 0, kick: 0, fit: 1, slow: 0, last: 0, owed: 0, dirty: false, px: -1e4, py: -1e4, pt: 0 };
 const FL_TAIL = 16;  // (the places a bird's stroke goes back through: where it was at each of its last few moments)
+const FL_STEP = 1000 / 60, FL_WAIT = 26, FL_APART = 31;  // (one step of the flight; how long after a picture the browser is asked for the next, which comes with the screen's next turn; and how far apart two are at least: every second turn at 60 a second, every fourth at 120, every fifth at 144)
+const FL_MOST = 5;  // (steps to one picture at most: a machine that needs more for each has fewer birds to draw)
 const dkFlockOn = () => !dkStill() && store.get('deck.flock', true);
 function dkFlockStart() {
   const cv = $('#dkFlock'), top = $('#dkFlockTop');
@@ -912,28 +932,37 @@ function dkFlockDive(el) {
 }
 // (the pointer moving through the open sky: the flock swerves round it)
 document.addEventListener('mousemove', e => { if (!FL.raf || !FL.cv) return; const b = FL.cv.getBoundingClientRect(); FL.px = e.clientX - b.left; FL.py = e.clientY - b.top; FL.pt = performance.now(); }, { passive: true });
-function dkFlockTick() {
+function dkFlockTick(t = performance.now()) {
   FL.raf = 0;
   const cv = FL.cv;
   if (!cv || !cv.isConnected || !dkSurfOn() || !dkFlockOn()) { FL.cv = null; return; }  // (off the desk: nothing runs. The desk starts it again)
-  FL.raf = requestAnimationFrame(dkFlockTick);
+  if (FL.last && t > FL.last && t - FL.last < FL_APART) { FL.raf = requestAnimationFrame(dkFlockTick); return; }  // (a turn too soon)
+  FL.raf = setTimeout(() => requestAnimationFrame(dkFlockTick), FL_WAIT);
   FL.f++;
   if (document.hidden) return;
   if (cv.clientWidth !== FL.w || cv.clientHeight !== FL.h || (window.devicePixelRatio || 1) !== FL.dpr) dkFlockFit();  // (the window resized, or moved to a screen of another density)
-  if (FL.f % 60 === 1) dkFlockInk();
+  if (FL.f % 30 === 1) dkFlockInk();
   if (!FL.w || !FL.h) return;
-  const t = performance.now(), P = FL.P, D = FL.D, busy = Math.min(6, FL.energy), tight = busy / 6;
+  const tight = Math.min(6, FL.energy) / 6, gone = FL.last ? Math.max(0, t - FL.last) : FL_STEP;
+  // (a machine that cannot keep up gets fewer birds, not a slower page)
+  if (FL.last) { FL.slow = FL.slow * .9 + (gone > (FL_MOST - 1) * FL_STEP + 2 ? 1 : 0) * .1; if (FL.slow > .4 && FL.fit > .35) { FL.fit *= .85; FL.slow = 0; } }
+  FL.last = t;
+  if (FL.f % 150 === 0 && FL.extra) FL.extra--;
+  // (what does not make a whole step is kept for the next picture; after a long stop it goes on from where it was)
+  FL.owed = Math.min(FL_MOST, FL.owed + gone / FL_STEP);
+  for (; FL.owed >= 1; FL.owed--) dkFlockStep(t, tight);
+  dkFlockDraw(tight);
+}
+// (one step of the flight: a sixtieth of a second)
+function dkFlockStep(t, tight) {
+  const P = FL.P, D = FL.D;
   FL.kick *= .985;
   const pace = .72 + .5 * tight + .55 * FL.kick;  // (how fast its time runs: an easy cruise, quicker with work, quickest just after something was said)
-  FL.clock = (FL.clock || t) + (FL.last ? Math.min(50, t - FL.last) : 16) * pace;
-  // (a machine that cannot keep up gets fewer birds, not a slower page)
-  if (FL.last) { FL.slow = FL.slow * .95 + (t - FL.last > 60 ? 1 : 0) * .05; if (FL.slow > .4 && FL.fit > .35) { FL.fit *= .85; FL.slow = 0; } }
-  FL.last = t;
+  FL.clock = (FL.clock || t) + FL_STEP * pace;
   if (!FL.L.length) for (let i = 0; i < 2; i++) FL.L.push({ a: .00047 + i * .00013, b: .00019 + i * .00007, c: .00061 + i * .00023, p: i * 2.6 + Math.random(), q: i * 1.3 + Math.random(), r: i * 2.9 + Math.random() * 2, rx: .74 - i * .07, ph: i * 2, x: 0, y: 0, vx: 0, vy: 0, hx: 1, hy: 0 });
   for (const l of FL.L) dkFlockLead(l, FL.clock);
   // (how many: by the room there is, and by how much goes on)
   const want = Math.round(Math.max(240, Math.min(640, FL.w / 2.7)) * (.74 + .26 * tight) * FL.fit) + FL.extra * 2;
-  if (FL.f % 300 === 0 && FL.extra) FL.extra--;
   for (let i = 0; i < 6 && P.length < want; i++) { const k = Math.floor(Math.random() * FL.L.length), l = FL.L[k]; P.push(dkFlockBird(k, l.x - l.hx * 260 * Math.random() + (Math.random() - .5) * 80, l.y - l.hy * 80 * Math.random() + (Math.random() - .5) * 60, l.vx, l.vy)); }
   if (P.length > want + 6) P.splice(Math.floor(Math.random() * P.length), 3);
   // (each bird has a place of its own in its flock: far along the way the flock goes and close across it, the whole band
@@ -962,24 +991,8 @@ function dkFlockTick() {
     const o = P[Math.floor(Math.random() * P.length)], k = Math.floor(Math.random() * FL.L.length), l = FL.L[k];
     if (k !== o.k && (o.x - l.x) ** 2 + (o.y - l.y) ** 2 < R * R * 2.2) o.k = k;
   }
-  // ---- the flight is drawn: each bird's stroke in three parts, the part it has just flown the darkest and widest, all birds' parts of a kind in one go
-  const g = FL.cx, calm = FL.calm;
-  g.clearRect(0, 0, FL.w, FL.h);
-  g.strokeStyle = FL.ink; g.lineCap = 'round'; g.lineJoin = 'round';
-  const cut = [[FL_TAIL - 1, 10, .055, .75], [10, 4, .15, 1], [4, 0, .4, 1.4]];  // (from how many moments ago to how many; how dark; how wide)
-  for (const [from, to, alpha, width] of cut) {
-    g.globalAlpha = alpha * (.8 + .2 * tight); g.lineWidth = width;
-    g.beginPath();
-    for (const o of P) {
-      if (o.life < FL_TAIL || (to < 10 && calm && o.x > calm.x && o.x < calm.x + calm.w && o.y > calm.y && o.y < calm.y + calm.h)) continue;  // (over what is written: only the faintest of its stroke)
-      for (let j = from; j >= to; j--) { const q = ((o.n - j) % FL_TAIL + FL_TAIL) % FL_TAIL * 2; if (j === from) g.moveTo(o.tail[q], o.tail[q + 1]); else g.lineTo(o.tail[q], o.tail[q + 1]); }
-    }
-    g.stroke();
-  }
-  g.globalAlpha = 1;
   // ---- the few that are on an errand, above the cards: let go at the line, or coming down to a step that is looking
-  const x = FL.tx;
-  if (!x) { for (const o of D.splice(0)) P.push(dkFlockBird(0, o.x, o.y, o.vx, o.vy)); return; }
+  if (!FL.tx) { for (const o of D.splice(0)) P.push(dkFlockBird(0, o.x, o.y, o.vx, o.vy)); return; }
   for (let i = 0; i < D.length; i++) {
     const o = D[i];
     o.life++;
@@ -995,6 +1008,27 @@ function dkFlockTick() {
     }
     o.x += o.vx; o.y += o.vy;
   }
+  for (let i = 0; i < FL.rings.length; i++) if (++FL.rings[i].n > 28) FL.rings.splice(i--, 1);
+}
+function dkFlockDraw(tight) {
+  // ---- each bird's stroke in three parts, the part it has just flown the darkest and widest, all birds' parts of a kind in one go
+  const g = FL.cx, calm = FL.calm, P = FL.P;
+  g.clearRect(0, 0, FL.w, FL.h);
+  g.strokeStyle = FL.ink; g.lineCap = 'round'; g.lineJoin = 'round';
+  const cut = [[FL_TAIL - 1, 10, .055, .75], [10, 4, .15, 1], [4, 0, .4, 1.4]];  // (from how many moments ago to how many; how dark; how wide)
+  for (const [from, to, alpha, width] of cut) {
+    g.globalAlpha = alpha * (.8 + .2 * tight); g.lineWidth = width;
+    g.beginPath();
+    for (const o of P) {
+      if (o.life < FL_TAIL || (to < 10 && calm && o.x > calm.x && o.x < calm.x + calm.w && o.y > calm.y && o.y < calm.y + calm.h)) continue;  // (over what is written: only the faintest of its stroke)
+      for (let j = from; j >= to; j--) { const q = ((o.n - j) % FL_TAIL + FL_TAIL) % FL_TAIL * 2; if (j === from) g.moveTo(o.tail[q], o.tail[q + 1]); else g.lineTo(o.tail[q], o.tail[q + 1]); }
+    }
+    g.stroke();
+  }
+  g.globalAlpha = 1;
+  // ---- and the few on an errand, on the sheet above the cards
+  const x = FL.tx, D = FL.D;
+  if (!x) return;
   if (!D.length && !FL.rings.length) { if (FL.dirty) { x.clearRect(0, 0, FL.w, FL.h); FL.dirty = false; } return; }  // (nothing on an errand: the sheet above the cards is clear, and is left alone)
   x.clearRect(0, 0, FL.w, FL.h); FL.dirty = true;
   x.strokeStyle = FL.ink; x.fillStyle = FL.ink; x.lineCap = 'round'; x.lineJoin = 'round';
@@ -1003,9 +1037,7 @@ function dkFlockTick() {
     for (let j = 2; j < n; j += 2) { x.globalAlpha = .55 * (j / n) * Math.min(1, o.life / 10); x.lineWidth = .6 + 1.2 * (j / n); x.beginPath(); x.moveTo(o.trail[j - 2], o.trail[j - 1]); x.lineTo(o.trail[j], o.trail[j + 1]); x.stroke(); }
     x.globalAlpha = .8; x.beginPath(); x.arc(o.x, o.y, 1.4, 0, 6.283); x.fill();
   }
-  for (let i = 0; i < FL.rings.length; i++) {
-    const r = FL.rings[i];
-    if (++r.n > 28) { FL.rings.splice(i--, 1); continue; }
+  for (const r of FL.rings) {
     const k = r.n / 28;
     x.globalAlpha = .4 * (1 - k) * (1 - k); x.lineWidth = 1.1; x.beginPath(); x.arc(r.x, r.y, 3 + 16 * (1 - (1 - k) * (1 - k)), 0, 6.283); x.stroke();
   }

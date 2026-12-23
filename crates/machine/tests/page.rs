@@ -1,6 +1,6 @@
 //! The plugin's page (`web/machine.js`) run in node as the browser runs it (`machine_page.js`): what is drawn from an
-//! answer whose names are hostile, how seldom the deck is asked, that the water moves only on the desk and only while
-//! it is seen; and that none of the script's names is another script's.
+//! answer whose names are hostile, how seldom the deck is asked, that the watch stands on the desk alone, goes once a second
+//! and only while it is seen, and keeps clear of the cards; and that none of the script's names is another script's.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -161,7 +161,7 @@ fn the_page_says_how_the_machine_stands_and_who_uses_it() {
 }
 
 #[test]
-fn the_deck_is_asked_seldom_and_the_water_moves_only_where_it_is_seen() {
+fn the_deck_is_asked_seldom_and_the_watch_goes_only_where_it_is_seen() {
     let Some(d) = drawn(&answer()) else { return };
     let asked = |k: &str| d[k].as_array().unwrap().len();
     assert_eq!(asked("elsewhere"), 2, "once a minute on another page");
@@ -193,39 +193,78 @@ fn the_deck_is_asked_seldom_and_the_water_moves_only_where_it_is_seen() {
             .iter()
             .all(|p| p == "/api/machine")
     );
-    let m = &d["moving"];
-    assert!(
-        m["pictures"].as_u64().unwrap() >= 5 && m["timers"] == 1,
-        "{m}"
+    // (the watch: as large as the corner has room for, a link, with what runs short in amber)
+    let m = &d["dial"];
+    assert_eq!(m["how"], json!([386, "mc-dial whole", "386px", true]));
+    assert_eq!(m["href"], json!("#/machine"));
+    assert_eq!(
+        m["of"],
+        json!(["mc-k k-mem hot", "mc-k k-cpu", "mc-k k-disk hot"])
     );
-    assert_eq!(m["hot"], json!(["hot", "", "hot"]));
+    assert_eq!(m["mem"], json!("94"));
+    assert_eq!(m["memTurn"], json!("rotate(115.5deg)"));
     assert!(
-        m["tide"]
+        m["say"]
             .as_str()
             .unwrap()
             .starts_with("内存 94%，处理器 25%，磁盘 96%")
     );
+    assert_eq!(m["watched"], json!(["dkSurf", "pile", "dkDock"]));
+    let h = &d["hands"];
+    assert_eq!(h["steps"], json!([6, 6, 6, 6]), "{h}");
+    assert_eq!(json!([h["hour"], h["minute"]]), h["right"], "{h}");
     assert_eq!(
-        d["anew"],
-        json!(1),
-        "one round of pictures, however often the desk is built"
+        (&h["written"], &h["timers"], &h["frames"]),
+        (&json!(0), &json!(0), &json!(0)),
+        "nothing moves by itself: {h}"
     );
+    assert_eq!((&d["unseen"], &d["seen"]), (&json!(0), &json!(0)));
+    // (clear of the cards; two pixels more do not set it breathing; no room: the three small dials alone)
+    let room = d["room"].as_array().unwrap();
+    let size = |i: usize| room[i][0].as_i64().unwrap();
+    assert_eq!((size(0), size(1), size(3)), (386, 386, 0), "{room:?}");
+    assert!((188..=340).contains(&size(2)), "{room:?}");
+    assert_eq!((size(4), size(5)), (size(2), 386), "{room:?}");
+    assert_eq!(room[3], json!([0, "mc-dial", "", false]));
+    assert_eq!(d["held"], room[5], "while a card is in the hand it stays");
+    let near = |k: &str| d[k].as_i64().unwrap();
+    assert!((188..300).contains(&near("dock")), "{}", d["dock"]);
+    assert!((188..320).contains(&near("over")), "{}", d["over"]);
+    assert!(near("low") >= 188, "{}", d["low"]);
+    assert_eq!(d["first_held"], room[5]);
+    assert_eq!(
+        d["round"],
+        json!([
+            ["25", "处理器 25%"],
+            ["26", "处理器 26%"],
+            ["100", "处理器 100%"],
+            ["0", "处理器 0%"]
+        ])
+    );
+    // (drawn anew in the middle of a second: right again at once, and the minute goes with the second)
+    assert_eq!(d["late"], d["late_right"]);
     // (at the first look nothing is known of the processor: that is not "at rest")
-    assert_eq!(d["first"], json!(["处理器 还没有读数", "…"]));
-    assert_eq!(d["unseen"], json!(0));
-    assert_eq!(d["left_at_once"], json!(0));
     assert_eq!(
-        d["left"],
-        json!({"pictures": 0, "timers": 0, "tide": false})
+        d["first"],
+        json!(["处理器 还没有读数", "…", "mc-k k-cpu none"])
     );
-    // (less motion asked for: one picture, and no clock)
-    assert_eq!(d["still"], json!({"pictures": 1, "timers": 0}));
-    // (switched off: no water; the figures stay)
+    assert_eq!(d["left"], json!({"dial": false, "watched": null}));
+    // (less motion asked for: no second hand)
+    assert_eq!(
+        d["still"],
+        json!([[386, "mc-dial whole", "386px", true], false])
+    );
+    assert_eq!(d["moving"], json!(true));
+    // (switched off: the three small dials stay)
     assert_eq!(
         d["off"],
-        json!({"pictures": 0, "timers": 0, "sea": false, "tide": true})
+        json!([
+            [0, "mc-dial", "", false],
+            false,
+            ["mc-k k-mem hot", "mc-k k-cpu", "mc-k k-disk hot"]
+        ])
     );
-    assert!(d["row"].as_str().unwrap().contains("data-mc-sea=\"1\""));
+    assert!(d["row"].as_str().unwrap().contains("data-mc-dial=\"1\""));
     assert_eq!(d["chip"]["dot"], json!("warn"));
     assert_eq!(
         d["chip"]["say"],
