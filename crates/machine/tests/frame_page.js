@@ -9,46 +9,7 @@
 // stdout: one object: each case's name → what was there. One page a run: several in one process share what the engine
 //         has learned of their globals, and one then does not see what another had not
 
-const fs = require('fs'), vm = require('vm');
-const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const read = f => fs.readFileSync(`${input.root}/${f}`, 'utf8');
-const index = read('web/index.html'), scripts = [...index.matchAll(/<script src="([^"]+)"/g)].map(m => 'web/' + m[1]);
-const nothing = () => {};
-
-function frame(mobile, hash, { kept = {}, append } = {}) {
-  const heard = {}, ids = {}, asked = [], focused = [];
-  class Element {
-    constructor(id = '') { Object.assign(this, { id, style: { setProperty: nothing, removeProperty: nothing }, dataset: {}, clientWidth: 400, offsetWidth: 120, hidden: false, value: '', html: '', own: [], tagName: 'DIV', isConnected: true, classList: { toggle: nothing, add: nothing, remove: nothing, contains: () => false } }); }
-    get parentNode() { return new Element(); }
-    get children() { return [0, 1, 2].map(() => new Element()); }
-    get firstChild() { return new Element(); }
-    focus() { document.activeElement = this; focused.push(this.id); }
-    get innerHTML() { return this.html; }
-    set innerHTML(v) { for (const k of this.own) delete ids[k]; this.own = []; this.html = v; this.insertAdjacentHTML('', v); }
-    insertAdjacentHTML(_, v) { for (const [tag, id] of v.matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)) { const n = ids[id] = new Element(id); this.own.push(id); n.hidden = / hidden[ >]/.test(tag); } }
-    addEventListener() {} setAttribute() {} removeAttribute() {} getAttribute() { return ''; } querySelector(s) { return /^\.(k-|hands|n$|va$|nd$|pc$)/.test(s) ? new Element() : null; } querySelectorAll() { return []; } closest() { return null; } contains() { return false; }
-    appendChild() {} prepend() {} remove() {} blur() {} scrollIntoView() {} getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0 }; }
-  }
-  const root = new Element(), app = new Element(), edge = new Element(), body = new Element();
-  body.tagName = 'BODY'; if (append) body.appendChild = append; root.insertAdjacentHTML('', index);
-  const listen = (k, f) => { (heard[k] = heard[k] || []).push(f); };
-  // (what is asked for by more than an id: the page's frame, and the two menus' lines and buttons, by the words asked with)
-  const document = { documentElement: root, body, head: new Element(), activeElement: body, hidden: false, visibilityState: 'visible', hasFocus: () => true, createElement: () => new Element(),
-    querySelector: s => (s === '.app' ? app : s === '.side-edge' ? edge : /^#[\w-]+$/.test(s) ? ids[s.slice(1)] || null : /menuitem|data-k(places|menu)|^\.entry$/.test(s) ? new Element(s) : null),
-    querySelectorAll: () => [], getElementById: k => ids[k] || null, addEventListener: listen, dispatchEvent: e => { for (const f of heard[e.type] || []) f(e); } };
-  const world = vm.createContext({ console, document, CustomEvent: class { constructor(type, o) { this.type = type; this.detail = (o || {}).detail; } }, navigator: { language: 'zh-CN', userAgent: 'test' }, localStorage: { getItem: k => kept[k] ?? null, setItem: nothing, removeItem: nothing },
-    location: { hash, origin: 'https://example.invalid', replace: nothing, reload: nothing }, matchMedia: q => ({ matches: q.includes('max-width') ? mobile : !mobile && q.includes('min-width'), addEventListener: nothing }),
-    setInterval: nothing, clearInterval: nothing, setTimeout: nothing, clearTimeout: nothing, requestAnimationFrame: nothing, getComputedStyle: () => ({ getPropertyValue: () => '' }), addEventListener: listen, removeEventListener: nothing,
-    innerWidth: mobile ? 390 : 1440, innerHeight: 844, performance, URL, Headers, AbortController, TextEncoder, TextDecoder, fetch: url => { asked.push(String(url)); return new Promise(nothing); }, Element, HTMLElement: Element,
-    ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } });
-  world.window = world;
-  const run = (src, filename = 'test') => vm.runInContext(src, world, { filename }), load = f => run(read(f), f);
-  for (const f of scripts) load(f);
-  for (const p of input.plugins) load(`crates/${p}/web/${p}.js`);
-  return { world, run, load, ids, asked, focused, body, document, tell: (k, e) => { for (const f of heard[k] || []) f(e); },
-    state: () => run(`S = { sessions: [{ id: 'claude:a', name: 'one', title: 'One <b>', kind: 'claude', state: 'idle', cwd: '/a' }], kept: [{ id: 's-1', kind: 'claude', title: 'One <b>', folder: '/a', show: 'a', live: 'claude:a', at: 100, conv: 'a' }],
-      spaces: [], workspaces: [], projects: {}, groups: {}, tasks: [], queue: [], boards: {}, talk: [], events: [] }; lastOk = Date.now(); render();`) };
-}
+const input = JSON.parse(require('fs').readFileSync(0, 'utf8')), frame = require('../../deck/tests/whole_page.js')(input), nothing = () => {};
 
 const MINE = 'crates/machine/web/machine.js', out = {};
 const SAMPLE = `MC.j = { mem: { total: 1000, used: 250, swap_used: 0, level: 0 }, cpu: { share: .3, cores: 4, load: 1 }, disk: { total: 10000, left: 1000, level: 0 } };
@@ -112,6 +73,49 @@ function withIt() {
     o.head[k] = [...nav.matchAll(/<a href="[^"]*" class="([^"]*)">([^<]+)<\/a>/g)].map(m => (m[1] ? '*' : '') + m[2]);
   }
 }
+// ---- the row over the list, with both plugins that have a place in it and a great many things waiting: each name of it with
+// its address, every word it shows, its dots; whether the side leads to the briefings anywhere, wide and folded; and the
+// briefings in the desk's bar: with a report not looked at yet, and once it was
+function theRow() {
+  const p = frame(false, '#/tasks');
+  for (const f of [MINE, 'crates/tools/web/tools.js']) p.load(f);
+  p.state();
+  p.run("S.tasks = Array.from({ length: 128 }, (_, i) => ({ id: 't-' + i, shown: 'needs', orphan: false })); S.boards = { a: { calls: 140 } }; S.review = { new: 5 }; sideOff = false; kDrawSide()");
+  const wide = p.ids.ks.html, nav = wide.match(/<nav class="ks-nav">.*?<\/nav>/s)[0], words = html => html.replace(/<svg.*?<\/svg>/gs, '').replace(/<[^>]*>/g, '').replace(/\s+/g, '');
+  p.run('sideOff = true; kDrawSide()');
+  const strip = p.ids.ks.html;
+  const bar = () => (p.run('dkTabs()').match(/<a href="(#\/review[^"]*)"[^>]*>(.*?)<\/a>/) || ['', '', '']).slice(1).map(x => x.replace(/ title="[^"]*"/, ''));
+  p.run("location.hash = '#/desk'; route = parseRoute()");
+  // (the dot leads to the report it is for: the one written last, the week's for what was found outside since)
+  const WRITTEN = "{ day: { key: '2026-12-23', made: 5 }, week: { key: '2026-W51', made: 3 }, month: { key: '2026-11' }, new: 5 }";
+  p.run(`S.review = ${WRITTEN}`);
+  const fresh = bar();
+  p.run('S.review.new = 6');
+  const found = bar();
+  p.run('S.review.new = 0');
+  o.places_row = { names: [...nav.matchAll(/<a class="ks-chip[^"]*"[^>]*href="([^"]+)"[^>]*>.*?<span>([^<]*)<\/span>/gs)].map(m => [m[1], m[2]]), words: words(nav), dots: nav.split('class="ks-dot').length - 1,
+    briefings: [wide.includes('#/review'), strip.includes('#/review')], tasks: (strip.match(/<a href="#\/tasks"[^>]*>(.*?)<\/a>/s) || ['', '?'])[1].replace(/<svg.*?<\/svg>/gs, ''), desk: [fresh, found, bar()] };
+  // (what is read out of a way in begins with the name it is seen under, in both languages, whatever there is to say)
+  p.run('MC.j = { mem: { total: 1000, used: 990, swap_used: 0, level: 2 }, cpu: { share: .3, cores: 4, load: 1 }, disk: { total: 10000, left: 9000, level: 0 } }; sideOff = false');
+  const heard = lang => { p.run(`LANG = '${lang}'; kDrawSide()`); const h = p.ids.ks.html.match(/<nav class="ks-nav">.*?<\/nav>/s)[0];
+    return [...h.matchAll(/<a class="ks-chip[^>]*aria-label="([^"]*)"[^>]*>.*?<span>([^<]*)<\/span>/gs)].map(m => [m[2], m[1].startsWith(m[2])]).concat([['···', /data-kplaces[^>]*aria-label="(更多|More)/.test(h)]]); };
+  o.read_out = [...heard('en'), ...heard('zh')];
+  p.run("LANG = 'zh'");
+}
+// ---- a press takes a moment: what is drawn over something already there waits until the button is up, and is drawn then
+function pressed() {
+  const p = frame(false, '#/tasks'), press = more => p.tell('pointerdown', { pointerType: 'mouse', button: 0, target: p.body, ...more }), up = () => p.tell('pointerup', { target: p.body });
+  p.state();
+  p.run("var now = 5000, drawn = [], put = n => { draw('here', n, () => drawn.push(n)); return drawn.splice(0); }; performance = { now: () => now }; put(0)");
+  p.world.setTimeout = f => f(); p.world.render = () => p.run("drawn.push('anew')");
+  const put = n => p.run(`put(${n})`), o = out.pressed = {};
+  press(); o.held = put(1); o.first = p.run("draw('there', 1, () => drawn.push('first')); drawn.splice(0)");
+  up(); o.up = p.run('drawn.splice(0)'); o.after = put(1);
+  press(); up(); o.nothing = p.run('drawn.splice(0)');  // (nothing waited: nothing more is drawn)
+  press({ pointerType: 'touch' }); o.touch = put(2);
+  press({ button: 2 }); o.right = put(3);
+  press(); p.run('now += 2500'); o.long = put(4);  // (its coming up was never told)
+}
 // ---- the plugin switched off, in a browser that has no room for the new list: what it remembered of the old one is gone
 // before the page is loaded anew, or the page would be loaded anew again and again
 async function switchedOff() {
@@ -146,5 +150,5 @@ async function remembered() {
   p.state(); await new Promise(r => setImmediate(r));
   o.remembered = [p.run('route.name'), p.run('[...US.out.values()].map(e => [e.n, e.o])')];
 }
-if (input.bare) without(); else withIt();
+if (input.bare) without(); else { withIt(); if (!mobile) { theRow(); pressed(); } }
 (input.bare ? switchedOff().then(comesLate).then(remembered) : Promise.resolve()).then(() => process.stdout.write(JSON.stringify(out)));

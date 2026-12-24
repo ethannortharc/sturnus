@@ -330,9 +330,22 @@ class TheStatusLine(unittest.TestCase):
         h = self.home()
         now = int(time.time())
         week, five = now + 200000, now + 9000
+
+        def heard(sid, i, window, resets):
+            # (a redraw waits a fifth of a second for its turn. Where the machine is too busy for that, it goes on
+            # without noting its word, and the next one brings it: noted, it must be there whole)
+            for _ in range(50):
+                self.hears(h, sid, now + i, **{window: (i, resets)})
+                try:
+                    with open(self.noted(h, 'said', 'claude-%s.json' % sid)) as f:
+                        if json.load(f)['windows'][window]['used_percentage'] == i:
+                            return
+                except (OSError, KeyError):
+                    pass
+
         for i in range(1, 13):
-            both = [threading.Thread(target=self.hears, args=(h, 'one-session', now + i), kwargs={'seven_day': (i, week)}),
-                    threading.Thread(target=self.hears, args=(h, 'two-session', now + i), kwargs={'five_hour': (i, five)})]
+            both = [threading.Thread(target=heard, args=('one-session', i, 'seven_day', week)),
+                    threading.Thread(target=heard, args=('two-session', i, 'five_hour', five))]
             for t in both:
                 t.start()
             for t in both:

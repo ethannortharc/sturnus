@@ -19,7 +19,8 @@
 .pb-err { margin: 0; padding: 7px 11px; border-radius: 10px; background: var(--dk-you-tint); color: var(--dk-you-ink); font-size: 12.5px; overflow-wrap: anywhere; }
 .pb-root .sp { flex: 1; }
 
-/* ---------- the head: the name, a count, the three views in a row ---------- */
+#pbBody { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+/* ---------- the head: the name, the three views beside it, a count ---------- */
 .pb-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .pb-head h1 { font-size: 20px; line-height: 28px; font-weight: 650; letter-spacing: -.01em; }
 .pb-head .say { font-size: 13px; color: var(--dk-mut); }
@@ -28,13 +29,22 @@
 .pb-top b { min-width: 0; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pb-up { flex: none; font-size: 12.5px; color: var(--dk-mut); }
 .pb-up:hover { color: var(--dk-ink); text-decoration: underline; text-underline-offset: 3px; }
-.pb-empty { display: flex; flex-direction: column; gap: 8px; max-width: 70ch; padding: 22px 4px; }
+.pb-empty { display: flex; flex-direction: column; gap: 12px; max-width: 100ch; padding: 10px 4px; }
 .pb-empty b { font-size: 15px; font-weight: 600; }
 .pb-empty p { font-size: 13.5px; line-height: 22px; color: var(--dk-mut); }
+/* (how a post comes about, step by step: a number, what is done, and how) */
+.pb-how { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 10px 16px; max-width: 100ch; margin: 0; padding: 0; list-style: none; counter-reset: pb-how; }
+.pb-how li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; font-size: 13.5px; line-height: 22px; counter-increment: pb-how; }
+.pb-how li > b { font-weight: 600; white-space: nowrap; }
+.pb-how li > b::before { content: counter(pb-how); display: inline-block; width: 1.6em; color: var(--dk-faint); font-weight: 400; font-variant-numeric: tabular-nums; }
+.pb-how li > span { min-width: 0; color: var(--dk-mut); overflow-wrap: anywhere; }
+.pb-empty > .pb-acts { margin-top: 6px; }
+.pb-links { display: flex; flex-wrap: wrap; gap: 2px 16px; }
+.pb-top + .pb-how { padding: 14px 18px; border-radius: var(--dk-r-card); background: var(--dk-track); max-width: none; }
 
 /* ---------- 内容: projects, their pieces, each piece's cells ---------- */
 .pb-group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.pb-group > h2 { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin: 8px 0 0; font-size: 14px; line-height: 22px; font-weight: 650; }
+.pb-group > h2 { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin: 0; font-size: 14px; line-height: 22px; font-weight: 650; }
 .pb-group > h2 a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pb-group > h2 a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .pb-group > h2 .n { flex: none; font-size: 12px; font-weight: 400; color: var(--dk-faint); }
@@ -95,11 +105,20 @@ textarea.pb-in { height: auto; min-height: 64px; padding: 8px 11px; line-height:
 .pb-in::placeholder { color: var(--dk-faint); }
 .pb-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; min-width: 0; }
 .pb-files .none { font-size: 12px; color: var(--dk-faint); }
+.pb-file .i { flex: none; min-width: 17px; height: 17px; padding: 0 5px; border-radius: 9px; background: var(--dk-track); color: var(--dk-ink); font-size: 11px; font-weight: 650; line-height: 17px; text-align: center; font-variant-numeric: tabular-nums; }
+.pb-files .ord { font-size: 11.5px; color: var(--dk-faint); }
+.pb-form .pb-kept { flex: 1 1 100%; padding: 6px 10px; border-radius: 9px; background: var(--dk-you-tint); color: var(--dk-you-ink); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.pb-kept q { color: var(--dk-ink); quotes: none; white-space: pre-wrap; }
+.pb-clash { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 10px 12px; border-radius: 10px; background: var(--dk-you-tint); font-size: 12.5px; line-height: 19px; }
+.pb-clash p { margin: 0; color: var(--dk-you-ink); overflow-wrap: anywhere; }
+.pb-clash .was { max-height: 200px; overflow-y: auto; padding: 6px 10px; border-radius: 9px; background: var(--dk-card); color: var(--dk-ink); white-space: pre-wrap; }
+.pb-clash .was b { display: block; font-size: 12px; font-weight: 600; color: var(--dk-mut); }
 .pb-check { margin: 0; padding: 7px 11px; border-radius: 10px; background: var(--dk-you-tint); color: var(--dk-you-ink); font-size: 12.5px; line-height: 19px; overflow-wrap: anywhere; }
 .pb-prop { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 7px 11px; border-radius: 10px; background: var(--dk-track); font-size: 12.5px; overflow-wrap: anywhere; }
 .pb-prop a { min-width: 0; overflow-wrap: anywhere; }
 .pb-fillwhat { display: grid; gap: 6px; min-width: 0; font-size: 12.5px; line-height: 20px; color: var(--dk-mut); overflow-wrap: anywhere; }
 .pb-fillwhat a { color: var(--dk-go-ink); }
+.pb-fillwhat b { color: var(--dk-ink); font-weight: 600; }
 .pb-fillwhat a:hover { text-decoration: underline; text-underline-offset: 3px; }
 .pb-fillwhat .pb-own { margin: 0; padding: 6px 10px; border-radius: 9px; background: var(--dk-track); }
 .pb-fillwhat summary { cursor: pointer; }
@@ -126,29 +145,39 @@ textarea.pb-in { height: auto; min-height: 64px; padding: 8px 11px; line-height:
 .pb-pbody .pb-form { padding: 0; border: 0; box-shadow: none; background: none; }
 .pb-fh b { font-size: 15px; font-weight: 600; }
 
-/* ---------- 平台: one row a platform ---------- */
-.pb-plats { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.pb-plat { display: grid; grid-template-columns: minmax(160px, .8fr) minmax(200px, 1.6fr) minmax(200px, 1fr); gap: 8px 18px; align-items: start; min-width: 0; padding: 12px 14px 12px 16px; border: var(--dk-card-line); border-radius: var(--dk-r-card); background: var(--dk-card); box-shadow: var(--dk-card-shade); }
-.pb-plat > * { min-width: 0; }
+/* ---------- 平台和账号: one row a platform, the rest of it pulled open ---------- */
+.pb-lead { margin: 0; max-width: 130ch; font-size: 13.5px; line-height: 22px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.pb-plats { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(130px, .8fr) minmax(220px, 1.3fr) minmax(180px, 1.2fr) auto; gap: 8px 18px; min-width: 0; }
+.pb-plat, .pb-plat-h { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; min-width: 0; }
+.pb-plat-h { padding: 4px 14px 0 17px; font-size: 12px; line-height: 18px; color: var(--dk-faint); }
+.pb-plat { row-gap: 10px; padding: 9px 12px 9px 16px; border: var(--dk-card-line); border-radius: var(--dk-r-card); background: var(--dk-card); box-shadow: var(--dk-card-shade); font-size: 12.5px; }
+.pb-plat > *, .pb-plat-h > * { min-width: 0; }
 .pb-plat.bad { box-shadow: var(--dk-card-shade), inset 3px 0 0 var(--dk-you); }
-.pb-pn { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
-.pb-pn b { font-weight: 650; overflow-wrap: anywhere; }
-.pb-pn .lang { font-size: 11.5px; color: var(--dk-faint); }
-.pb-pn a { font-size: 12px; color: var(--dk-go-ink); }
-.pb-tk { font-size: 12.5px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
-.pb-acct .pb-in { flex: 1 1 160px; }
-.pb-secret { grid-column: 2 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; padding: 8px 10px; border-radius: 10px; background: var(--dk-track); }
+.pb-plat > .pb-fault, .pb-plat-more { grid-column: 1 / -1; }
+.pb-pn b { font-size: 13.5px; font-weight: 650; overflow-wrap: anywhere; }
+.pb-pl a, .pb-links a { color: var(--dk-go-ink); }
+.pb-pl a:hover, .pb-links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.pb-nums { line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.pb-nums small { display: none; font-size: inherit; color: var(--dk-faint); }
+.pb-acct { flex-wrap: nowrap; }
+.pb-acct .pb-in { flex: 1 1 120px; }
+.pb-acct .dk-btn, .pb-fold { flex: none; }
+.pb-fold { justify-self: end; }
+.pb-fold[aria-expanded="true"] { background: var(--dk-track); }
+.pb-plat-more { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding-top: 10px; border-top: 1px solid var(--dk-hair); }
+.pb-plat-more dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; line-height: 20px; }
+.pb-plat-more dt { color: var(--dk-faint); }
+.pb-plat-more dd { min-width: 0; max-width: 100ch; margin: 0; color: var(--dk-mut); overflow-wrap: anywhere; }
+.pb-secret { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--dk-track); }
 .pb-secret .k { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px; }
 .pb-secret .k em { font-style: normal; color: var(--dk-you-ink); }
 .pb-secret .k em.ok { color: var(--dk-done); }
 .pb-secret .pb-in { flex: 1 1 200px; }
-.pb-secret details { flex: 1 1 100%; font-size: 12px; color: var(--dk-mut); }
-.pb-secret details summary { cursor: pointer; overflow-wrap: anywhere; }
-.pb-secret details p { margin: 4px 0 0; line-height: 19px; overflow-wrap: anywhere; }
-.pb-file-at { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; font-size: 12px; color: var(--dk-faint); }
-.pb-file-at code { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; direction: rtl; text-align: left; }
+.pb-secret p { flex: 1 1 100%; margin: 0; font-size: 12px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
 .pb-fill { font-size: 12.5px; color: var(--dk-mut); }
 .pb-fill .pb-in { width: auto; flex: 0 1 200px; }
+.pb-fill small { flex: 1 1 240px; min-width: 0; font-size: 12px; line-height: 19px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.pb-page [hidden] { display: none; }
 
 /* ---------- 跟踪: totals by project, then the posts ---------- */
 .pb-totals { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 8px; }
@@ -176,8 +205,14 @@ textarea.pb-in { height: auto; min-height: 64px; padding: 8px 11px; line-height:
 
 /* (a narrower page: rows stack their cells) */
 @container pb (max-width: 900px) {
-  .pb-plat { grid-template-columns: minmax(0, 1fr); }
-  .pb-secret, .pb-file-at { grid-column: 1; }
+  .pb-plats { grid-template-columns: minmax(0, 1fr) auto; }
+  .pb-plat-h { display: none; }
+  .pb-plat > .pb-acct, .pb-plat > .pb-nums { grid-column: 1 / -1; }
+  .pb-plat > .pb-pl { justify-self: end; }
+  .pb-plat > .pb-nums { grid-column: 1; }
+  .pb-nums small { display: inline; }
+  .pb-plat-more dl { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .pb-plat-more dd + dt { margin-top: 6px; }
   .pb-posts { grid-template-columns: minmax(0, 1fr) auto; }
   .pb-prow { grid-template-columns: minmax(0, 1fr) auto; }
   .pb-prow .pj, .pb-prow .pc, .pb-prow .ns, .pb-prow .x, .pb-prow .pl { grid-column: 1 / -1; }

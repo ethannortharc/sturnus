@@ -200,11 +200,12 @@ function pkM(id) { const c = pkState(id); if (c.v && c.v.pack && !c.model) c.mod
 // (which state of a package a drawing is of: the newest of its items, and its newest event — a list put in another
 // order is an event that moves no item's time)
 const pkRev = v => [v.newest, ((v.events || [])[0] || {}).n, v.behind && [v.behind.known, v.behind.commits, v.behind.head, v.behind.files], v.unsure, v.auto && [v.auto.mode, v.auto.state, v.auto.today, v.auto.next, v.auto.why, (v.auto.last || {}).at]];
-function pkOnce(key, data, fn) { const k = JSON.stringify(data); if (PK.sig[key] === k) return false; PK.sig[key] = k; fn(); return true; }
+// (`pk` is the page itself: drawn anew, what is filled into it after, beside the map and under the field, is filled in again)
+function pkOnce(key, data, fn) { const k = JSON.stringify(data); if (PK.sig[key] === k || (key in PK.sig && underPress())) return false; if (key === 'pk') for (const x of ['pk-side', 'pk-api']) delete PK.sig[x]; PK.sig[key] = k; fn(); return true; }
 function pkBuild() {
   const here = route.id + '|' + route.tab, el = $('#pk');
   if (el && el.dataset.for === here) return;
-  PK.sig = {}; PK.wired = ''; PK.hover = '';
+  PK.sig = {}; PK.wired = ''; PK.hover = ''; PK.picked = null;
   $('#view').innerHTML = dkFrame(`<div class="dk-page pk-page"><div class="dk-panel pk-root" id="pk" data-for="${esc(here)}"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`);
   pkLoad(route.id, !pkState(route.id).v);
 }
@@ -246,6 +247,7 @@ function pkDraw() {
     const f = document.activeElement, typing = f && f.id === 'pkQ' ? [f.selectionStart, f.selectionEnd] : null;
     // (the keyboard's place, on a row or on the link that opens one, is on it again after the drawing)
     const hold = !f || !el.contains(f) ? null : f.dataset.pkT ? ['t', f.dataset.pkT] : f.matches('[data-pk-fold]') && f.closest('[id^="pk-x-"]') ? ['x', f.closest('[id^="pk-x-"]').id] : null;
+    PK.sideAt = ($('#pkSide') || {}).scrollTop || 0;
     el.innerHTML = pkHead(v, m) + `<div class="pk-body t-${route.tab}">${body}</div>`;
     el.dataset.tab = route.tab;
     if (top) $('.pk-body').scrollTop = top;
@@ -317,18 +319,20 @@ function pkArchAfter(v, m) {
   if (!map) return;
   const pick = pkPicked(m);
   pkOnce('pk-side', [route.id, route.sel, pkRev(v), LANG], () => {
-    const side = $('#pkSide');
+    // (drawn again for the same pick: what is read there stays where it was scrolled, and nothing is brought into sight or shown moving anew)
+    const side = $('#pkSide'), same = PK.picked === route.sel, top = !same ? 0 : side.innerHTML ? side.scrollTop : PK.sideAt;
+    PK.picked = route.sel;
     side.innerHTML = pick.part ? pkSidePart(pick.part, v, m) : pick.flow ? pkSideFlow(pick.flow, m) : pkSideHome(v, m);
-    side.scrollTop = 0;
+    side.scrollTop = top;
     $('#pkSeq').innerHTML = pick.flow ? pkSeq(pick.flow, m) : '';
     pkMark(m, pick);
     PK.play++;
-    pkHops(m, pick.flow, true);
+    pkHops(m, pick.flow, !same);
     // (a part picked from beside the map, where it is out of sight on it: brought into sight, and no further. One
     // picked on the map leaves the page where it is: the box and its lines are what was asked for, also in a window
     // where what is said of it lies under the map)
     const on = pick.part && map.querySelector('.pk-box.is-on');
-    if (on && PK.from !== 'map') on.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    if (on && !same && PK.from !== 'map') on.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
     PK.from = '';
   });
   // (the lines are laid by where the boxes came to stand: again when the map's width changes)

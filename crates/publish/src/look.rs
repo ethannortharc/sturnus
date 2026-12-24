@@ -32,6 +32,18 @@ pub const CLIENT: &str = "sturnus-publish";
 /// The secret the YouTube fetcher reads.
 pub const YOUTUBE_KEY: &str = "youtube_api_key";
 
+/// How the numbers of a post on P come: `day`, read here once a day; `key`, read so once the key its reader needs is
+/// set (HAS says which are); `hand`, written down by the person (the platform names no reader, or its file is at fault).
+pub fn numbers_by(p: &platforms::Platform, has: impl Fn(&str) -> bool) -> &'static str {
+    match p.track.as_str() {
+        _ if !p.usable() => "hand",
+        "hn" | "reddit" => "day",
+        "youtube" if has(YOUTUBE_KEY) => "day",
+        "youtube" => "key",
+        _ => "hand",
+    }
+}
+
 /// Where each kind's numbers are read from: the scheme and host of a fixed address (the path is the code's).
 #[derive(Clone, Debug)]
 pub struct Bases {

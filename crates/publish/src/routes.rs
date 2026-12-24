@@ -234,6 +234,16 @@ fn piece_fields(p: &mut Piece, f: &Obj, files: &[FileOf]) -> Result<(), No> {
     Ok(())
 }
 
+/// The files IDS as the page is given them, by what the matter's 「页面和文件」 (FILES) say of them now.
+fn files_view(ids: &[String], files: &[FileOf]) -> Vec<Value> {
+    ids.iter()
+        .map(|id| match files.iter().find(|f| &f.id == id) {
+            Some(f) => json!({"id": f.id, "name": f.name, "kind": f.kind, "there": true}),
+            None => json!({"id": id, "name": "", "kind": "", "there": false}),
+        })
+        .collect()
+}
+
 /// Why an act on a version the page drew is not done: it changed since.
 pub fn changed() -> No {
     no(
@@ -249,6 +259,45 @@ pub fn as_shown(v: &Version, shown: Option<f64>) -> Result<(), No> {
         Ok(())
     } else {
         Err(changed())
+    }
+}
+
+/// Whether a version of a piece whose link is LINK, for the platform P, is handed over as the page said beside its
+/// button (SEEN): the link where the platform takes one (`link`), the platform's file (`platform`: its `rev`, so its
+/// compose page and its steps), the account the person posts as there (`account`), and the session that is started
+/// (`agent`, `model`, `effort`, `mode`). A page that does not say one of these is refused, as in `as_shown`.
+pub fn as_seen(
+    seen: &Value,
+    link: &str,
+    p: &Platform,
+    account: &str,
+    how: &Map<String, Value>,
+) -> Result<(), No> {
+    let word = |k: &str| seen[k].as_str();
+    let same = word("link") == Some(if p.takes.link.is_some() { link } else { "" })
+        && word("platform") == platforms::view(p)["rev"].as_str()
+        && word("account").and_then(|a| one_line(a, ACCOUNT_MOST)) == Some(account.to_string())
+        && word("agent").is_some()
+        && super::fill::settings_of(&json!({"fill": seen})) == *how;
+    if same { Ok(()) } else { Err(changed()) }
+}
+
+/// The version V as the record has it now, for the page that asked for the change: it goes on from this, whether or
+/// not its next reading comes.
+pub fn version_kept(v: &Version) -> Value {
+    json!({
+        "id": v.id, "title": v.title, "text": v.text, "summary": v.summary, "where": v.place, "tags": v.tags,
+        "files": v.files, "state": v.state, "by": v.by, "at": v.at, "note": tx(&v.note, &v.note_en),
+        "filler": v.filler,
+    })
+}
+
+/// A version being handed to a session (`Live::handing`), let go of whatever comes of it.
+struct Handing<'a>(&'a Publish, &'a str);
+
+impl Drop for Handing<'_> {
+    fn drop(&mut self) {
+        self.0.with(|l| l.handing.remove(self.1));
     }
 }
 
@@ -420,16 +469,25 @@ impl Publish {
             .map_err(of_record)?
     }
 
+    /// The person's change of a piece: the fields F names (the page names those changed alone; the rest is kept as it
+    /// was). `at` among F: when the piece the person had before them had last changed; refused when it has changed
+    /// since (from another window of theirs), as in `version_set`.
     pub fn piece_set(&self, id: &str, f: &Obj) -> Result<Piece, No> {
         let matter = self.piece(id)?.matter;
         let files = self.files_named(f, &matter);
         let now = self.now();
         self.piece_tx(id, |p| {
+            if f.get("at").is_some_and(|at| at.as_f64() != Some(p.at)) {
+                return Err(no(
+                    "你改的时候这篇稿也被改过：看一下现在的内容，再保存一次",
+                    "The piece was changed while you were changing it: look at what it says now, then save again",
+                ));
+            }
             piece_fields(p, f, &files)?;
             if p.title.is_empty() {
                 return Err(no("要有一个标题", "A title is needed"));
             }
-            p.at = now;
+            p.at = super::stamp(p.at, now);
             Ok(())
         })
     }
@@ -439,7 +497,7 @@ impl Publish {
         let now = self.now();
         self.piece_tx(id, |p| {
             p.state = state.into();
-            p.at = now;
+            p.at = super::stamp(p.at, now);
             Ok(())
         })
     }
@@ -472,6 +530,10 @@ impl Publish {
     }
 
     /// The person's change of a version: one in `draft` or `ready` (made a draft again: it is to be said final anew).
+    /// The page names the fields typed into alone; what F does not name is kept as it was. `at` among F, as the page
+    /// gives it: when the version the person had before them had last changed; refused when it has changed since (a
+    /// session or the model wrote it meanwhile), so that neither's words are lost unseen. Where F changes nothing the
+    /// version stays as it is, whoever wrote it.
     pub fn version_set(&self, id: &str, f: &Obj) -> Result<Version, No> {
         let (_, piece) = self.version(id)?;
         let files = if f.contains_key("files") {
@@ -487,8 +549,18 @@ impl Publish {
                     "It is being filled or was posted: take it back first",
                 )));
             }
+            if f.get("at").is_some_and(|at| at.as_f64() != Some(v.at)) {
+                return Ok(Err(no(
+                    "你改的时候它也被改过：看一下现在的内容，再保存一次",
+                    "It was changed while you were changing it: look at what it says now, then save again",
+                )));
+            }
+            let was = v.clone();
             if let Err(n) = version_fields(v, f, &files) {
                 return Ok(Err(n));
+            }
+            if *v == was {
+                return Ok(Ok(()));
             }
             v.state = "draft".into();
             v.by = String::new();
@@ -530,11 +602,20 @@ impl Publish {
         Ok(v)
     }
 
-    /// The person says a version is final: the version as the page drew it (SHOWN: when it last changed, as drawn),
-    /// refused when it has changed since, and while anything is over a limit or missing, with which.
-    pub fn version_ready(&self, id: &str, shown: Option<f64>) -> Result<Version, No> {
+    /// The person says a version is final: the version as the page drew it (SHOWN: when it last changed, as drawn;
+    /// LINK: the piece's link beside it, where the platform takes one), refused when either has changed since, and
+    /// while anything is over a limit or missing, with which.
+    pub fn version_ready(
+        &self,
+        id: &str,
+        shown: Option<f64>,
+        link: Option<&str>,
+    ) -> Result<Version, No> {
         let (v, piece) = self.version(id)?;
         let p = self.platform(&v.platform)?;
+        if p.takes.link.is_some() && link.is_some_and(|l| l != piece.link) {
+            return Err(changed());
+        }
         let files = self.around.files(&piece.matter);
         let now = self.now();
         self.version_tx(id, |_, v| {
@@ -560,10 +641,14 @@ impl Publish {
     }
 
     /// A version taken back a step: `ready` to `draft`; `filling` to `ready` (the session is left as it is: the
-    /// person stops it on its own page).
-    pub fn version_back(&self, id: &str) -> Result<Version, No> {
+    /// person stops it on its own page). As the page drew it (SHOWN), refused when it has changed since: an older
+    /// window does not take back what was made final in another one.
+    pub fn version_back(&self, id: &str, shown: Option<f64>) -> Result<Version, No> {
         let now = self.now();
         self.version_tx(id, |_, v| {
+            if let Err(n) = as_shown(v, shown) {
+                return Ok(Err(n));
+            }
             v.state = match v.state.as_str() {
                 "ready" => "draft".into(),
                 "filling" => "ready".into(),
@@ -580,9 +665,13 @@ impl Publish {
         })
     }
 
-    pub fn version_drop(&self, id: &str) -> Result<Version, No> {
+    /// A version let go of: as the page drew it (SHOWN), refused when it has changed since.
+    pub fn version_drop(&self, id: &str, shown: Option<f64>) -> Result<Version, No> {
         let now = self.now();
         self.version_tx(id, |_, v| {
+            if let Err(n) = as_shown(v, shown) {
+                return Ok(Err(n));
+            }
             if v.state == "posted" {
                 return Ok(Err(no(
                     "已经发了：先说它没发出去（「撤回记录」）",
@@ -596,8 +685,23 @@ impl Publish {
     }
 
     /// A ready version handed to a session that fills the compose page (`fill`): the version as the page drew it
-    /// (SHOWN: when it last changed, as drawn), refused when it has changed since.
-    pub fn version_fill(&self, id: &str, shown: Option<f64>) -> Result<(Version, String), No> {
+    /// (SHOWN: when it last changed, as drawn), with what the page said beside its button that it goes with (SEEN:
+    /// `as_seen`); refused when either has changed since, while it is being handed to one already, and when a file
+    /// chosen for it is there no more (what was made final cannot go out as it was).
+    pub fn version_fill(
+        &self,
+        id: &str,
+        shown: Option<f64>,
+        seen: &Value,
+    ) -> Result<(Version, String), No> {
+        if !self.with(|l| l.handing.insert(id.to_string())) {
+            return Err(no(
+                "已经在交给一条会话了",
+                "It is being handed to a session already",
+            ));
+        }
+        let _handing = Handing(self, id);
+        // (read once it is this one's alone: what the one before made of it is seen here)
         let (v, piece) = self.version(id)?;
         as_shown(&v, shown)?;
         if v.state != "ready" {
@@ -610,17 +714,28 @@ impl Publish {
         let account = self
             .book
             .read(store::accounts)
-            .unwrap_or_default()
+            .map_err(of_record)?
             .into_iter()
             .find(|a| a.0 == p.id)
             .map(|a| a.1)
             .unwrap_or_default();
-        let kid = self.fill_start(&p, &piece, &v, &account).map_err(|why| {
-            no(
-                format!("没能交给会话：{why}"),
-                format!("It could not be handed to a session: {why}"),
-            )
-        })?;
+        let how = super::fill::settings_of(&self.around.settings());
+        as_seen(seen, &piece.link, &p, &account, &how)?;
+        let files = self.around.files(&piece.matter);
+        if !v.files.iter().all(|id| files.iter().any(|f| &f.id == id)) {
+            return Err(no(
+                "这一版选的文件里有不在了的：改回草稿，取消勾选，再定稿",
+                "A file chosen for this version is there no more: take it back to a draft, untick the file, and make it final again",
+            ));
+        }
+        let kid = self
+            .fill_start(&p, &piece, &v, &account, &how)
+            .map_err(|why| {
+                no(
+                    format!("没能交给会话：{why}"),
+                    format!("It could not be handed to a session: {why}"),
+                )
+            })?;
         let now = self.now();
         let v = self.version_tx(id, |_, w| {
             // (the version as it was handed: changed in the meantime, the session that was started is left alone)
@@ -698,10 +813,13 @@ impl Publish {
     }
 
     /// The person says a version was not sent after all: the post and its numbers are taken away, the version is
-    /// final again.
-    pub fn unposted(&self, id: &str) -> Result<Version, No> {
+    /// final again. The post as the page drew it (SHOWN), refused when it is another by now.
+    pub fn unposted(&self, id: &str, shown: Option<f64>) -> Result<Version, No> {
         let now = self.now();
         self.version_tx(id, |c, v| {
+            if let Err(n) = as_shown(v, shown) {
+                return Ok(Err(n));
+            }
             if v.state != "posted" {
                 return Ok(Err(no("它还没发", "It was not posted")));
             }
@@ -775,8 +893,14 @@ impl Publish {
             .map_err(of_record)
     }
 
-    /// The account the person posts as on PLATFORM, and its NOTE when one is given (none: it stays as it was).
-    pub fn account_set(&self, platform: &str, account: &str, note: Option<&str>) -> Result<(), No> {
+    /// The account the person posts as on PLATFORM, and its NOTE when one is given (none: it stays as it was). Answers
+    /// the account as it is kept.
+    pub fn account_set(
+        &self,
+        platform: &str,
+        account: &str,
+        note: Option<&str>,
+    ) -> Result<String, No> {
         platforms::one(&self.own, platform)
             .ok_or_else(|| no("没有这个平台", "No such platform"))?;
         let account = one_line(account, ACCOUNT_MOST).ok_or_else(|| {
@@ -797,13 +921,28 @@ impl Publish {
         let now = self.now();
         self.book
             .tx(|c| store::account_put(c, platform, &account, note.as_deref(), now))
-            .map_err(of_record)
+            .map_err(of_record)?;
+        Ok(account)
     }
 
     /// The fill settings changed: which agent, and for claude the model, effort and mode it is started with. What
-    /// the form F does not name is kept as it was (an empty value takes one away).
+    /// the form F does not name is kept as it was (an empty value takes one away), as it stands when it is written:
+    /// two windows that change one each both have what they chose.
     pub fn fill_set(&self, f: &Obj) -> Result<Map<String, Value>, No> {
-        let had = super::fill::settings_of(&self.around.settings());
+        let mut made = Ok(Map::new());
+        self.around
+            .settings_change(&mut |mine| {
+                made = Self::fill_with(&super::fill::settings_of(&Value::Object(mine.clone())), f);
+                if let Ok(m) = &made {
+                    mine.insert("fill".into(), Value::Object(m.clone()));
+                }
+            })
+            .map_err(of_record)?;
+        made
+    }
+
+    /// The fill settings HAD with the form F laid over them, or why not (`fill_set`).
+    fn fill_with(had: &Map<String, Value>, f: &Obj) -> Result<Map<String, Value>, No> {
         let agent = match f.get("agent") {
             None | Some(Value::Null) => had["agent"].as_str().unwrap_or("claude").to_string(),
             Some(a) => a.as_str().unwrap_or("").to_string(),
@@ -825,24 +964,30 @@ impl Publish {
             .to_string();
             want.insert(k.into(), json!(v));
         }
-        let made = super::fill::settings_of(&json!({"fill": want}));
+        let mut made = super::fill::settings_of(&json!({"fill": want}));
         for k in ["model", "effort", "mode"] {
-            if !want[k].as_str().unwrap_or("").is_empty() && !made.contains_key(k) {
+            if want[k].as_str().unwrap_or("").is_empty() || made.contains_key(k) {
+                continue;
+            }
+            // (these are Claude Code's: one that is not known does not stand in the way of choosing another agent, and
+            // the one kept stays)
+            if agent == "claude" {
                 return Err(no(
                     format!("{k} 的值不对"),
                     format!("The {k} is not one the deck knows"),
                 ));
             }
+            if let Some(v) = had.get(k) {
+                made.insert(k.into(), v.clone());
+            }
         }
-        let mut patch = Map::new();
-        patch.insert("fill".into(), Value::Object(made.clone()));
-        self.around.settings_put(patch).map_err(of_record)?;
         Ok(made)
     }
 
     // ---------- what the page is given ----------
 
-    /// A version as the page is given it, with how it stands against its platform, its post and its numbers.
+    /// A version as the page is given it, with how it stands against its platform, its post and its numbers; and those
+    /// of its files that the piece has no more (`files_out`): they go out with it until they are taken off it.
     fn version_view(
         &self,
         v: &Version,
@@ -853,13 +998,20 @@ impl Publish {
     ) -> Value {
         let check = p.map(|p| self.checked_in(v, piece, p, files));
         let post = self.book.read(|c| store::post_get(c, &v.id)).ok().flatten();
+        let out: Vec<String> = v
+            .files
+            .iter()
+            .filter(|id| !piece.files.contains(id))
+            .cloned()
+            .collect();
         let drafting = self.with(|l| {
             l.drafting
                 .contains_key(&(piece.id.clone(), v.platform.clone()))
         });
         json!({
             "id": v.id, "platform": v.platform, "title": v.title, "text": v.text, "summary": v.summary,
-            "where": v.place, "tags": v.tags, "files": v.files, "lang": v.lang, "state": v.state, "by": v.by,
+            "where": v.place, "tags": v.tags, "files": v.files, "files_out": files_view(&out, files),
+            "lang": v.lang, "state": v.state, "by": v.by,
             "made": v.made, "at": v.at, "note": tx(&v.note, &v.note_en),
             "check": check.as_ref().map(platforms::Checked::to_json).unwrap_or(Value::Null),
             "can_ready": check.as_ref().is_some_and(platforms::Checked::fine),
@@ -924,6 +1076,9 @@ impl Publish {
                     s["used_by"] = json!(k.map(|k| k.about.by.clone()).unwrap_or_default());
                 }
             }
+            v["numbers"] = json!(super::look::numbers_by(p, |name| secrets
+                .iter()
+                .any(|k| k.name == name)));
             // (the platforms take a quarter of the answer at most: past it, a file's long words are left out here,
             // and said to be; past it still, the platform itself, counted)
             let mut n = v.to_string().len();
@@ -1003,14 +1158,7 @@ impl Publish {
                     self.version_view(v, &pc, p, files, today)
                 })
                 .collect();
-            let file_v: Vec<Value> = pc
-                .files
-                .iter()
-                .map(|id| match files.iter().find(|f| &f.id == id) {
-                    Some(f) => json!({"id": f.id, "name": f.name, "kind": f.kind, "there": true}),
-                    None => json!({"id": id, "name": "", "kind": "", "there": false}),
-                })
-                .collect();
+            let file_v = files_view(&pc.files, files);
             let stars = (pc.link.starts_with("https://github.com/")).then(|| {
                 let (numbers, curve) = self.numbers_of(&pc.id, today);
                 json!({"numbers": numbers, "curve": curve, "looked": pc.looked, "fault": pc.fault,
@@ -1302,7 +1450,15 @@ impl Publish {
             "piece_open" => r(self.piece_state(&id, "open").map(|p| json!({"id": p.id}))),
             "versions_draft" => {
                 let platforms = list_of(b, "platforms").unwrap_or_default();
-                let sure = list_of(b, "sure").unwrap_or_default();
+                // (the platforms whose version of the person's is to be rewritten, each with when that version had last
+                // changed as the page asked them)
+                let sure: Vec<(String, f64)> = b
+                    .get("sure")
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(p, at)| Some((p.clone(), at.as_f64()?)))
+                    .collect();
                 match self.draft_begin(&id, &platforms, &sure) {
                     Ok((begun, left)) => data(json!({
                         "begun": begun,
@@ -1316,24 +1472,24 @@ impl Publish {
                 .map(|v| json!({"id": v.id}))),
             "version_set" => r(self
                 .version_set(&id, b)
-                .map(|v| json!({"id": v.id, "at": v.at}))),
+                .map(|v| json!({"id": v.id, "at": v.at, "version": version_kept(&v)}))),
             "version_ready" => r(self
-                .version_ready(&id, at)
-                .map(|v| json!({"id": v.id, "at": v.at}))),
+                .version_ready(&id, at, b.get("link").and_then(Value::as_str))
+                .map(|v| json!({"id": v.id, "at": v.at, "version": version_kept(&v)}))),
             "version_back" => r(self
-                .version_back(&id)
-                .map(|v| json!({"id": v.id, "state": v.state}))),
-            "version_drop" => r(self.version_drop(&id).map(|v| json!({"id": v.id}))),
+                .version_back(&id, at)
+                .map(|v| json!({"id": v.id, "state": v.state, "version": version_kept(&v)}))),
+            "version_drop" => r(self.version_drop(&id, at).map(|v| json!({"id": v.id}))),
             "version_fill" => r(self
-                .version_fill(&id, at)
-                .map(|(v, kid)| json!({"id": v.id, "kept": kid}))),
+                .version_fill(&id, at, b.get("seen").unwrap_or(&Value::Null))
+                .map(|(v, kid)| json!({"id": v.id, "kept": kid, "version": version_kept(&v)}))),
             "posted" => r(self
                 .posted(&id, &word("url"), at)
                 .map(|p| json!({"id": p.version}))),
             "proposal_confirm" => r(self
                 .proposal_confirm(&id, &word("url"))
                 .map(|p| json!({"id": p.version}))),
-            "unposted" => r(self.unposted(&id).map(|v| json!({"id": v.id}))),
+            "unposted" => r(self.unposted(&id, at).map(|v| json!({"id": v.id}))),
             "proposal_drop" => r(self
                 .proposal_drop(&id, &word("url"))
                 .map(|v| json!({"id": v.id}))),
@@ -1363,7 +1519,7 @@ impl Publish {
                     &word("account"),
                     b.get("note").map(|_| word("note")).as_deref(),
                 )
-                .map(|()| json!({"platform": word("platform")}))),
+                .map(|account| json!({"platform": word("platform"), "account": account}))),
             "secret_set" => {
                 let name = word("name");
                 // (what is set is said back by its name alone)
@@ -1563,10 +1719,11 @@ impl Around for Real {
             .unwrap_or(Value::Null)
     }
 
-    fn settings_put(&self, patch: Map<String, Value>) -> anyhow::Result<()> {
-        Ok(self.cfg.plugin_saved(super::PUBLISH, |mine| {
-            mine.extend(patch);
-        })?)
+    fn settings_change(
+        &self,
+        change: &mut dyn FnMut(&mut Map<String, Value>),
+    ) -> anyhow::Result<()> {
+        Ok(self.cfg.plugin_saved(super::PUBLISH, |mine| change(mine))?)
     }
 
     fn note(&self, text: &str, ok: bool) {

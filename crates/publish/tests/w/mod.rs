@@ -61,6 +61,9 @@ pub struct Stand {
     /// The sessions started: (agent, folder, prompt, title, how).
     pub started: Mutex<Vec<Started>>,
     pub start_fails: AtomicBool,
+    /// While this is set, a session asked for is not there yet (`starting`: one is being waited for).
+    pub start_waits: AtomicBool,
+    pub starting: AtomicBool,
     pub settings: Mutex<Value>,
     pub notes: Mutex<Vec<(String, bool)>>,
     pub reads: AtomicBool,
@@ -113,6 +116,10 @@ impl Around for Stand {
         title: &str,
         how: &Map<String, Value>,
     ) -> anyhow::Result<Option<String>> {
+        while self.start_waits.load(Ordering::SeqCst) {
+            self.starting.store(true, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         if self.start_fails.load(Ordering::SeqCst) {
             anyhow::bail!("no terminal here <b>");
         }
@@ -129,14 +136,16 @@ impl Around for Stand {
     fn settings(&self) -> Value {
         self.settings.lock().unwrap().clone()
     }
-    fn settings_put(&self, patch: Map<String, Value>) -> anyhow::Result<()> {
+    fn settings_change(
+        &self,
+        change: &mut dyn FnMut(&mut Map<String, Value>),
+    ) -> anyhow::Result<()> {
+        // (as the deck's: given as they stand, under the lock they are written under)
         let mut s = self.settings.lock().unwrap();
         if !s.is_object() {
             *s = json!({});
         }
-        for (k, v) in patch {
-            s[k] = v;
-        }
+        change(s.as_object_mut().unwrap());
         Ok(())
     }
     fn note(&self, text: &str, ok: bool) {
@@ -365,6 +374,43 @@ impl W {
             .read(|c| store::version_get(c, id))
             .unwrap()
             .unwrap()
+    }
+
+    /// What the page says back of what it showed beside the button that hands the version ID to a session (`seen`), made
+    /// of the deck's own answer as web/publish.js makes it (`pbGoesWith`).
+    pub fn seen(&self, id: &str) -> Value {
+        let all = self.get();
+        let list = |k: &str| all[k].as_array().cloned().unwrap_or_default();
+        let of = |pc: &Value| {
+            let vs = pc["versions"].as_array().cloned().unwrap_or_default();
+            vs.into_iter().find(|v| v["id"] == id)
+        };
+        let (pc, v) = list("pieces")
+            .into_iter()
+            .find_map(|pc| of(&pc).map(|v| (pc, v)))
+            .unwrap();
+        let p = list("platforms")
+            .into_iter()
+            .find(|p| p["id"] == v["platform"])
+            .unwrap();
+        let mut seen = all["fill"].clone();
+        seen["link"] = match p["takes"]["link"].is_null() {
+            true => json!(""),
+            false => pc["link"].clone(),
+        };
+        seen["platform"] = p["rev"].clone();
+        seen["account"] = p["account"]["account"].clone();
+        seen
+    }
+
+    /// The person's act ACT on the version ID as their page shows it now: with when it last changed there and, where it
+    /// is handed to a session, what was said beside the button (`seen`).
+    pub fn press(&self, act: &str, id: &str) -> Value {
+        let mut b = json!({"do": act, "id": id, "at": self.v(id).at});
+        if act == "version_fill" {
+            b["seen"] = self.seen(id);
+        }
+        b
     }
 
     /// A deck runs here, as `amail` sees it.

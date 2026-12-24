@@ -18,6 +18,7 @@
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
 use regex::{Regex, RegexBuilder};
 use serde_json::{Map, Value, json};
@@ -410,8 +411,10 @@ pub fn read_doc(doc: &Value, file_id: &str, layer: &str, path: &str) -> Platform
     {
         faults.push("lang is a language's code, such as en or zh".into());
     }
+    // (needed, and an empty one is none: a post is opened there, and a session is sent there)
+    let before = faults.len();
     p.compose = one("compose", super::LINK_MOST, true, &mut faults);
-    if !p.compose.is_empty()
+    if faults.len() == before
         && (!p.compose.starts_with("https://") || super::a_link(&p.compose).is_none())
     {
         faults.push("compose is the https address of the page a post is written on".into());
@@ -748,19 +751,22 @@ impl Folder {
     }
 }
 
-/// What the program ships, read.
+/// What the program ships, read. (once: it is the same as long as the program runs, and its patterns take time to make)
 pub fn shipped() -> Vec<Platform> {
-    SHIPPED
-        .iter()
-        .map(|(id, text)| {
-            let doc = sturnus_base::py::loads(text).unwrap_or(Value::Null);
-            read_doc(
-                &doc, id, "shipped",
-                // (carried in the program: no file of the person's machine; said so where a path would be)
-                "",
-            )
-        })
-        .collect()
+    static READ: LazyLock<Vec<Platform>> = LazyLock::new(|| {
+        SHIPPED
+            .iter()
+            .map(|(id, text)| {
+                let doc = sturnus_base::py::loads(text).unwrap_or(Value::Null);
+                read_doc(
+                    &doc, id, "shipped",
+                    // (carried in the program: no file of the person's machine; said so where a path would be)
+                    "",
+                )
+            })
+            .collect()
+    });
+    READ.clone()
 }
 
 /// The files of the person's own folder DIR (`Folder::chosen`), each read and judged; with the names of those left
@@ -907,7 +913,8 @@ pub fn starting_file(id: &str) -> Value {
 }
 
 /// The platform as the page and sessions are given it: what its file says (the person's words, texts only where the
-/// file has texts), where it is, its faults, whether it can be used.
+/// file has texts), where it is, its faults, whether it can be used; and `rev`, the SHA-256 of all that, another one
+/// once any of it is another (what the page showed of a platform is said back by it: `routes::as_seen`).
 pub fn view(p: &Platform) -> Value {
     let take = |name: &str| -> Value {
         match p.takes.field(name) {
@@ -926,14 +933,17 @@ pub fn view(p: &Platform) -> Value {
     }
     takes.insert("either".into(), json!(p.takes.either));
     takes.insert("apart".into(), json!(p.takes.apart));
-    json!({
+    let mut v = json!({
         "id": p.id, "name": p.name, "name_zh": p.name_zh, "lang": p.lang, "compose": p.compose,
         "takes": takes, "takes_line": takes_words(p), "voice": p.voice, "fill": p.fill,
         "track": p.track, "post_url": p.post_url_text, "layer": p.layer, "path": p.path,
         "faults": p.faults, "usable": p.usable(),
         "secrets": p.secrets.iter().map(|s| json!({"name": s.name, "for": s.what, "for_zh": s.what_zh,
                                                     "how": s.how, "how_zh": s.how_zh})).collect::<Vec<_>>(),
-    })
+    });
+    let sum = <sha2::Sha256 as sha2::Digest>::digest(v.to_string());
+    v["rev"] = json!(format!("{sum:x}"));
+    v
 }
 
 /// A platform's view (`view`) with its file's long words left out (how to write and fill there, what a field or a

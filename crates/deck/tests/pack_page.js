@@ -37,7 +37,7 @@ const given = {
   route: { name: 'pack', id: '', tab: 'over', sel: '' },
   tt: (zh, en) => (given.LANG === 'en' ? en : zh),
   $: sel => (sel === '#ov' ? el('ov') : sel === '#pkApiT' ? el('api') : null),
-  store: { get: (k, d) => d, set() {} }, phone: () => false,
+  store: { get: (k, d) => d, set() {} }, phone: () => false, underPress: () => false,
   dkFrame: body => body, dkOn: () => false, dkLoad() {}, dkGet: async () => null,
   toast(text) { given.__told.push(String(text)); }, api: async () => ({}), parseRoute: () => ({ name: '' }), build() {}, render() {},
   toClipboard: async () => true, dkBack(text) { given.__said.push(text); }, dkLoadM() {}, __said: [],

@@ -95,6 +95,43 @@ fn an_own_file_wins_by_id_and_a_new_one_is_added() {
 }
 
 #[test]
+fn how_the_numbers_come_is_said_as_they_are_read() {
+    let w = W::new();
+    // (a file of the person's own for YouTube that names no key: the reader needs it all the same)
+    let mut yt = shipped_text("youtube");
+    yt["secrets"] = json!([]);
+    put_own(&w, "youtube", &yt);
+    let said = |id: &str| plat(&w.get(), id)["numbers"].clone();
+    assert_eq!(
+        [said("hn"), said("youtube"), said("x")],
+        [json!("day"), json!("key"), json!("hand")]
+    );
+    // (at fault: not read, whatever reader it names)
+    let mut hn = shipped_text("hn");
+    hn["post_url"] = json!("^https://(");
+    put_own(&w, "hn", &hn);
+    assert_eq!(said("hn"), json!("hand"));
+    w.ok(json!({"do": "secret_set", "name": "youtube_api_key", "value": concat!("made-", "up-for-this")}));
+    assert_eq!(said("youtube"), json!("day"));
+}
+
+#[test]
+fn a_file_without_an_address_to_post_at_is_at_fault() {
+    let w = W::new();
+    let mut x = shipped_text("x");
+    x["compose"] = json!("");
+    put_own(&w, "x", &x);
+    let g = w.get();
+    let p = plat(&g, "x");
+    assert_eq!(p["usable"], json!(false));
+    assert!(
+        p["faults"].to_string().contains("compose is the https"),
+        "{}",
+        p["faults"]
+    );
+}
+
+#[test]
 fn a_faulty_file_is_listed_with_its_faults_and_used_for_nothing() {
     let w = W::new();
     // (one that takes the place of a shipped one, and one of its own)

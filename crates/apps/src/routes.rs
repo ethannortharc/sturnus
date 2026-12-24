@@ -223,7 +223,7 @@ impl Apps {
         let mut app = self.view(&a, unseen);
         // (whether there is a key, never the key; why the tools were not had at the last look, when they were not)
         app["key"] = json!(super::keys::has(id));
-        let (listed_at, why) = self.with(id, |l| (l.listed_at, l.list_why.clone()));
+        let (listed_at, why) = self.with(id, |l| (l.listed_at, l.list_why.clone().map(|n| n.no)));
         // (the person looks: what the app offers is asked for again, on a thread of its own, at most once a minute)
         if !a.agent.is_empty() && (self.now() - listed_at).abs() >= 60.0 {
             self.with(id, |l| l.listed_at = self.now());

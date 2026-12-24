@@ -26,8 +26,7 @@
 //!   asked; the person starts it, changes it, or drops it.
 //! - Every start obeys the person's switches: that sessions start sessions (`config::sessions_start`, new after 0.59),
 //!   and the overview's over what the deck spends by itself: packages switched off (the master switch), this project
-//!   held, a day's count used up (`api::Packs::spend_why`). The person's own start on the page goes past them, as their
-//!   own 「现在更新」 does.
+//!   held (`api::Packs::spend_why`). The person's own start on the page goes past them, as their own 「现在更新」 does.
 //! - Limits a day (the last 24 hours): `TEAMS_A_DAY` teams asked for by one session's name, started or drafted, and
 //!   `TEAMS_A_DAY_ALL` by all sessions together. Names are a session's own word: the second bound is the one that
 //!   holds. One team at a time on a repository holds for every team.
@@ -82,7 +81,7 @@ start: with a workflow the program ships (its skills the program's own), or one 
 reads now (by starting a session's draft of it), the team is started at once; otherwise (one of the person's own that
 is new or changed, a check not seen, this project's own with --project) it is drafted for the person, who sees it on
 the matter's team form and starts it. Nothing is started while the person has switched off that sessions start sessions
-or the deck's spending, holds this project, or a day's count is used up; one team at a time on a repository; 3 teams a day from one session (started or drafted), 10 from all.
+or the deck's spending, or holds this project; one team at a time on a repository; 3 teams a day from one session (started or drafted), 10 from all.
 --n is the head count (the workflow's, else 3); --check is run before each merge (the workflow's, else the
 repository's own as the deck guesses it). A session's team runs unseen only the repository's own check, one the
 person put a team on this matter with, or a shipped workflow's: any other (yours, or a workflow file's of the
@@ -675,9 +674,6 @@ impl Desk {
                 }
                 "held" => {
                     "the person holds this project on the overview: nothing is spent on it by itself, and no team is started by a session, until they follow it again"
-                }
-                "spent" => {
-                    "the day's count of what the deck does by itself is used up (the overview's daily limits): no team is started by a session today"
                 }
                 _ => "the overview's switches cannot be asked just now: no team is started",
             };

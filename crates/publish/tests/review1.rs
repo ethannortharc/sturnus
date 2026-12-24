@@ -105,8 +105,11 @@ impl Around for Hook {
     fn settings(&self) -> Value {
         self.stand.settings()
     }
-    fn settings_put(&self, p: Map<String, Value>) -> anyhow::Result<()> {
-        self.stand.settings_put(p)
+    fn settings_change(
+        &self,
+        change: &mut dyn FnMut(&mut Map<String, Value>),
+    ) -> anyhow::Result<()> {
+        self.stand.settings_change(change)
     }
     fn note(&self, t: &str, ok: bool) {
         self.stand.note(t, ok)
@@ -198,7 +201,7 @@ fn a_proposal_never_undoes_what_the_person_did() {
             w.ok(json!({"do": "proposal_drop", "id": v, "url": had}));
         }
         if w.v(&v).state == "ready" {
-            w.ok(json!({"do": "version_back", "id": v}));
+            w.ok(w.press("version_back", &v));
         }
         w.ok(json!({"do": "version_set", "id": v, "title": format!("Show HN: old {i}")}));
         w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
@@ -314,7 +317,7 @@ fn posted_by_hand_is_of_the_version_drawn() {
     let w = W::new();
     let (_, v) = ready_hn(&w);
     let drawn = w.v(&v).at;
-    w.ok(json!({"do": "version_back", "id": v}));
+    w.ok(w.press("version_back", &v));
     w.ok(json!({"do": "version_set", "id": v, "title": "Show HN: other words"}));
     w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
     let why = w.refused(
@@ -469,7 +472,7 @@ fn an_own_platform_file_s_fill_is_framed_after_the_rules() {
     );
     std::fs::write(own.join("hn.json"), doc.to_string()).unwrap();
     let (_p, v) = ready_hn(&w);
-    w.ok(json!({"do": "version_fill", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_fill", &v));
     let prompt = w.stand.started.lock().unwrap()[0].2.clone();
     let at = |s: &str| {
         prompt
@@ -496,8 +499,8 @@ fn an_own_platform_file_s_fill_is_framed_after_the_rules() {
     at("Open no other site");
     // a shipped file's words stay the program's, before the post
     std::fs::remove_file(own.join("hn.json")).unwrap();
-    w.ok(json!({"do": "version_back", "id": v}));
-    w.ok(json!({"do": "version_fill", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_back", &v));
+    w.ok(w.press("version_fill", &v));
     let prompt = w.stand.started.lock().unwrap()[1].2.clone();
     let fill = prompt
         .find("Open https://news.ycombinator.com/submit in the person's browser")
@@ -523,6 +526,26 @@ fn saving_the_fill_settings_keeps_what_the_page_does_not_send() {
     assert_eq!(
         w.get()["fill"],
         json!({"agent": "claude", "effort": "high", "mode": "auto"})
+    );
+}
+
+/// A model is Claude Code's: one the deck does not know is refused, but it does not stand in the way of choosing Codex,
+/// and the one kept stays for when Claude Code is chosen again.
+#[test]
+fn a_model_not_known_does_not_stand_in_the_way_of_codex() {
+    let w = W::new();
+    w.ok(json!({"do": "fill_set", "agent": "claude", "model": "a-model", "effort": "high"}));
+    w.refused(json!({"do": "fill_set", "model": "--not a model"}));
+    let r = w.ok(json!({"do": "fill_set", "agent": "codex", "model": "--not a model"}));
+    let kept = json!({"agent": "codex", "model": "a-model", "effort": "high"});
+    assert_eq!(w.get()["fill"], kept);
+    // (what was kept is the answer, not what was sent)
+    assert_eq!([&r["agent"], &r["model"]], ["codex", "a-model"]);
+    w.ok(json!({"do": "fill_set", "agent": "codex", "model": "b-model"}));
+    w.ok(json!({"do": "fill_set", "agent": "claude"}));
+    assert_eq!(
+        w.get()["fill"],
+        json!({"agent": "claude", "model": "b-model", "effort": "high"})
     );
 }
 

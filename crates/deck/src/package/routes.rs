@@ -93,10 +93,7 @@ impl api::Packs for Pack {
         if !crate::config::pack_on(&self.cfg.all()) {
             return Ok(Some("off"));
         }
-        if self.store.held(mid)? {
-            return Ok(Some("held"));
-        }
-        Ok(self.spent(mid, self.now())?.then_some("spent"))
+        Ok(self.store.held(mid)?.then_some("held"))
     }
 
     fn hand_in(&self, r: &Map<String, Value>) -> anyhow::Result<String> {

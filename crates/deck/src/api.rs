@@ -550,12 +550,13 @@ pub trait Packs: Send + Sync {
 
     /// Whether the deck may spend for the matter MID by itself just now, as the overview's switches say (new in 0.49):
     /// None when it may; else why not, a word: `off` (the person switched packages off: the master switch), `held`
-    /// (the person holds this project), `spent` (a day's count of what the deck does by itself is used up, this
-    /// project's or that of all projects together). Asked of the settings and the record as they are at this moment.
+    /// (the person holds this project). Asked of the settings and the record as they are at this moment. The counts of
+    /// a day's own steps (`pack_per_day`, `pack_all_per_day`) are not said here: they are of how often packages are
+    /// brought up to date, and a project worked on uses them up by the morning; what asks here has bounds of its own.
     /// Called by `matters` before a team a session asked for is started (`amail team start`), and one more session
     /// (`amail session start`), which takes this part late; while it is not loaded neither is started. And by
-    /// `sessions` before a session is had to go on after a usage limit (`go_on`; `spent` does not hold that). A part
-    /// that cannot ask says `unknown`.
+    /// `sessions` before a session is had to go on after a usage limit (`go_on`). A part that cannot ask says
+    /// `unknown`.
     fn spend_why(&self, _mid: &str) -> anyhow::Result<Option<&'static str>> {
         Ok(Some("unknown"))
     }

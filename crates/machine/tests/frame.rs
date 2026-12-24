@@ -1,6 +1,6 @@
 //! The whole page with this plugin's script and without it (`frame_page.js`): its way in on a wide page, in the folded
 //! strip, on a phone and in search; opened at its address before the deck's first word; where a session's row leads on
-//! each; the row's ··· menu; a session's head; and what the usage plugin counts at the start.
+//! each; the row over the list and its ··· menu; a session's head; and what the usage plugin counts at the start.
 
 use std::io::Write;
 
@@ -86,6 +86,57 @@ fn its_page_opens_at_its_address_and_is_found_on_every_width() {
             assert_eq!(d["new_here"], json!([["home", width, 1]]));
         }
     }
+}
+
+/// However much waits, the row over the list holds four names and no number: a count grew with it and pushed the names
+/// out of the row. What waits under ··· is one dot on it; the briefings are on the desk's side alone, a dot there for a
+/// report not looked at yet.
+#[test]
+fn the_row_holds_four_names_and_no_count() {
+    let Some(d) = page(false, false) else { return };
+    let r = &d["places_row"];
+    assert_eq!(
+        r["names"],
+        json!([
+            ["#/agents", "Agent"],
+            ["#/machine", "统计"],
+            ["#/tools", "工具"],
+            ["#/tasks", "任务"]
+        ])
+    );
+    assert_eq!(
+        (&r["words"], &r["dots"]),
+        (&json!("Agent统计工具任务"), &json!(1))
+    );
+    assert_eq!(
+        (&r["briefings"], &r["tasks"]),
+        (&json!([false, false]), &json!(""))
+    );
+    let dot = "简报<i class=\"dk-due\"></i>";
+    assert_eq!(
+        r["desk"],
+        json!([
+            ["#/review/day/2026-12-23", dot],
+            ["#/review/week/2026-W51", dot],
+            ["#/review", "简报"]
+        ])
+    );
+    // read out, each begins with the name it is seen under, also while the machine runs short of memory
+    let heard = d["read_out"].as_array().unwrap();
+    assert_eq!(heard.len(), 10, "{heard:?}");
+    assert!(heard.iter().all(|h| h[1] == json!(true)), "{heard:?}");
+}
+
+/// A press of the mouse takes about a tenth of a second. Where the page was drawn anew within it, what was pressed was
+/// gone before the button came up, and the browser gave no click.
+#[test]
+fn nothing_is_drawn_over_what_is_being_pressed() {
+    let Some(d) = page(false, false) else { return };
+    assert_eq!(
+        d["pressed"],
+        json!({"held": [], "first": ["first"], "up": ["anew"], "after": [1], "nothing": [], "touch": [2],
+               "right": [3], "long": [4]})
+    );
 }
 
 #[test]

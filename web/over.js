@@ -320,7 +320,7 @@ function ovDraw() {
   if (!j) return;
   for (const id of OV.open) { const r = (j.rows || []).find(x => x.id === id); if (r && r.sort !== 'software' && r.there && j.on && !r.held) ovLoadFiles(id); }
   const sig = JSON.stringify([j.rows, j.on, j.mode, j.spend, j.late, j.weeks, [...OV.open], OV.filter, OV.span, OV.rest, Object.entries(OV.files).map(([k, f]) => [k, f.at, f.none]), LANG, phone()]);
-  if (sig === OV.sig) return;
+  if (sig === OV.sig || underPress()) return;
   OV.sig = sig;
   const sp = ovSplit(j), top = Math.max(1, ...(j.rows || []).map(r => Math.max(...ovWeeks(r.days))));
   const f = OV_FACTS.find(x => x[0] === OV.filter);

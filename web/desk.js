@@ -124,8 +124,8 @@ window.parseRoute = function () {
 };
 
 // ---------- what the deck knows of the matters ----------
-async function dkGet(path) {
-  const r = await fetch(path, { cache: 'no-store' });
+async function dkGet(path, most) {  // (MOST: as api's)
+  const r = await fetch(path, { cache: 'no-store', ...(most ? { signal: AbortSignal.timeout(most * 1000) } : {}) });
   if (r.status === 401) { location.reload(); return null; }
   return r.ok ? r.json() : null;
 }
@@ -302,10 +302,13 @@ function dkIntelNav() {
 const DK_INSIDE = /^#\/(?!(desk|over|said|align|mem|learned|model|board|packs)$|(review|sync|a|m|flows)(\/|$))/;
 const dkIsInside = h => DK_INSIDE.test(h) && !DKPLUG.here.some(re => re.test(h));
 const dkInside = () => { const h = store.get('deck.inside', '#/'); return typeof h === 'string' && h.length < 400 && dkIsInside(h) ? h : '#/'; };
+// (a report written since the reports were last looked at: a dot on 「简报」 here, and nowhere else; meanwhile it leads to
+// that report, whichever span was looked at last)
+const dkRvNew = () => ((S && S.review || {}).new || 0) > store.get('deck.rvSeen', 0) && route.name !== 'review';
 function dkTabs() {
   const at = { desk: 'desk', over: 'over', review: 'review' }[route.name] || (DKPLUG.tabs.find(p => p.at.includes(route.name)) || {}).key || (DKI[route.name] ? 'intel' : ''), due = dkDue(), crumb = at && !DKPLUG.tabs.some(p => p.key === at) ? '' : dkCrumb();
   const dueSay = due && (due.days ? tt(`${due.title} ${Math.floor(due.days)} 天没对过了`, `${due.title}: not gone through for ${Math.floor(due.days)} d`) : tt(`${due.title} 还没对过`, `${due.title}: never gone through`));
-  return [['desk', '#/desk', tt('桌面', 'Desk'), ''], ['over', '#/over', tt('总览', 'Overview'), ''], ...DKPLUG.tabs.map(p => [p.key, p.href, tt(p.zh, p.en), p.more ? p.more() : '']), ['review', '#/review', tt('简报', 'Briefings'), ''], ['intel', '#/said', tt('情报', 'Intel'), due ? `<i class="dk-due" title="${esc(dueSay)}"></i>` : '']]
+  return [['desk', '#/desk', tt('桌面', 'Desk'), ''], ['over', '#/over', tt('总览', 'Overview'), ''], ...DKPLUG.tabs.map(p => [p.key, p.href, tt(p.zh, p.en), p.more ? p.more() : '']), ['review', dkRvNew() && rvNewest()[0] ? `#/review/${rvNewest().join('/')}` : '#/review', tt('简报', 'Briefings'), dkRvNew() ? `<i class="dk-due" title="${tt('有新写好的报告', 'A new report')}"></i>` : ''], ['intel', '#/said', tt('情报', 'Intel'), due ? `<i class="dk-due" title="${esc(dueSay)}"></i>` : '']]
     .map(([k, h, l, more]) => `<a href="${h}" class="${k === at ? 'on' : ''}"${k === at ? ' aria-current="page"' : ''}>${l}${more}</a>`).join('') + dkInsideTab() + (crumb ? `<span class="dk-here">${esc(crumb)}</span>` : '');
 }
 function dkInsideTab() {
@@ -323,7 +326,7 @@ function dkDrawBar() {
   if (!$('#dkTabs')) return;
   const live = (S.kept || []).filter(k => k.live && !k.archived).length, need = (S.sessions || []).filter(s => attention(s)).length;
   const due = dkDue();
-  draw('dk-tabs', [route.name, route.tab, route.id, dkCrumb(), LANG, due && [due.id, due.title, Math.floor(due.days)], live, need, dkInside(), dkPlugSig()], () => {
+  draw('dk-tabs', [route.name, route.tab, route.id, dkCrumb(), LANG, due && [due.id, due.title, Math.floor(due.days)], live, need, dkInside(), dkRvNew() && rvNewest(), dkPlugSig()], () => {
     $('#dkTabs').innerHTML = dkTabs();
     const nav = $('#dkIntel');
     if (nav) { nav.hidden = !DKI[route.name]; nav.innerHTML = nav.hidden ? '' : dkIntelNav(); }
@@ -342,12 +345,12 @@ function dkDrawBar() {
   dkPendDraw();
   dkAnsDraw();
 }
-// (on a phone the ways in are a strip that slides when they do not all fit: the one that is open is brought into
+// (the ways in are a strip that slides when they do not all fit, as on a phone: the one that is open is brought into
 // sight when another page is opened or the strip gets another width; also when what is in it gets another width (a
 // count that came in), unless the person has moved the strip on this page: it is theirs then, and stays where they
 // put it)
 function dkStripSee() {
-  const strip = phone() && $('#dkTabs'), open = strip && strip.querySelector('a.on');
+  const strip = $('#dkTabs'), open = strip && strip.querySelector('a.on');
   if (!open) return;
   // (a strip built anew stands at its beginning, wherever the one before it was moved to)
   if (DK.stripEl !== strip) { DK.stripEl = strip; DK.strip = ''; DK.stripHis = false; }
@@ -554,6 +557,12 @@ function dkKeepForm(el, fill) {
   if (ta2 && ta2.id === was[0] && was[1] !== was[2]) ta2.value = was[1];
   if (sel2 && was[3] && [...sel2.options].some(o => o.value === was[3])) sel2.value = was[3];
   if (ta2 && ta2.id === was[0]) for (const [k, v] of more) { const x = el.querySelector(k); if (x) x.value = v; }  // (the team's head count and check, as they left them)
+}
+// (fields drawn anew keep what the person wrote in them, and the keyboard its place. SELS: the fields, looked for in EL)
+function dkKeepTyped(el, sels, fill) {
+  const had = sels.map(s => { const x = el.querySelector(s); return x && [s, x.value, x.defaultValue, x === document.activeElement && [x.selectionStart, x.selectionEnd]]; }).filter(Boolean);
+  fill();
+  for (const [s, value, was, at] of had) { const x = el.querySelector(s); if (!x) continue; if (value !== was) x.value = value; if (at) { x.focus({ preventScroll: true }); x.setSelectionRange(at[0], at[1]); } }
 }
 function dkAnsOpen(id) { DK.ans = id; delete DK.asks[id]; dkAnsDraw(); }
 function dkAnsDraw() {
@@ -1283,13 +1292,17 @@ const DKC = {
     const shown = !!(v && v.url && !v.ask && dkWebOk(v.url)) && !dkProdBar(v.url);
     return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${(v && v.page) || tt('产品', 'Product')}`, dot: c ? c.st : '', wide: shown, full: shown, href: `${dkHref(id)}/product`, load: () => dkLoadProd(id),
       mount: body => {
+        const own = body.querySelector('[data-dk-purl] [name=url]');
+        if (own && own === document.activeElement && own.value.trim()) return;  // (a page has come while an address is being written: it is shown when the keyboard is off that)
         if (v && v.url) return dkWebMount(body, v.url, v.ask ? '' : `<a class="dk-ib" href="${dkHref(id)}/product" data-dk-full title="${tt('指着说、安排工作', 'Remark on it and arrange work')}" aria-label="${tt('指着说、安排工作', 'Remark on it and arrange work')}">${DI.pin}</a>`, dkProdTabs(v), v.ask ? dkAskHtml(v.url, v.by, `data-dk-pgok="${esc(v.page)}" data-id="${esc(id)}"`) : '');
         if (v) dkProdFind(id);  // (no address yet: where it can be seen is looked for, with no model asked)
         const k = JSON.stringify([!!v, st.none, st.found && st.found.map(x => x.url), LANG]);
         if (body._sig === k) return;
         body._sig = k;
+        const found = own && v && body.querySelector('.dk-pfs');
+        if (found && found.dataset.in === LANG) return void (found.innerHTML = dkFoundHtml(id));  // (what the search found is put over the form, which stays as it is, with what is written in it)
         body.innerHTML = !v ? `<div class="dk-wait">${st.none ? tt('没有这件事了。', 'This matter is gone.') : tt('读取中……', 'Loading…')}</div>`
-          : `${dkFoundHtml(id)}<form class="dk-purl" data-dk-purl="${esc(id)}" autocomplete="off"><label for="dkPu-${esc(id)}">${tt('也可以自己填一个网址：在这张卡片里打开、直接用。', 'Or give an address yourself: it opens in this card, to be used here.')}</label>
+          : `<div class="dk-pfs" data-in="${LANG}">${dkFoundHtml(id)}</div><form class="dk-purl" data-dk-purl="${esc(id)}" autocomplete="off"><label for="dkPu-${esc(id)}">${tt('也可以自己填一个网址：在这张卡片里打开、直接用。', 'Or give an address yourself: it opens in this card, to be used here.')}</label>
             <div class="r"><input class="dk-in" id="dkPu-${esc(id)}" name="url" type="url" inputmode="url" placeholder="http://localhost:3000" required><button type="submit" class="dk-btn key">${tt('打开', 'Open')}</button></div></form>`;
       } };
   },
@@ -1454,11 +1467,11 @@ function dkDrawSurf() {
     const c = p[p.length - 1], art = [...el.querySelectorAll('.dk-sc')].find(a => a.dataset.card === c.key), body = art && art.querySelector('.dk-scb');
     if (!body) continue;
     if (c.load) c.load();
-    if (c.mount) { c.mount(body); continue; }
+    if (c.mount) { if (!body.firstChild || !underPress()) c.mount(body); continue; }  // (a card that draws itself is not drawn under a press either)
     // (what is being typed or picked in a card is not drawn over: it is drawn again when the hand is off it)
     if (body.contains(document.activeElement) && /^(TEXTAREA|SELECT|INPUT)$/.test(document.activeElement.tagName)) continue;
     const k = JSON.stringify(c.sig());
-    if (body._sig === k) continue;
+    if (body._sig === k || (body._sig && underPress())) continue;
     const top = body.scrollTop;
     let html;
     try { html = c.html(); } catch (e) { html = `<div class="dk-none">${tt('这张卡画不出来：', 'This card could not be drawn: ')}${esc(String(e && e.message || e).slice(0, 160))}</div>`; }
@@ -1915,11 +1928,13 @@ function dkShows(list, now) {
 }
 async function dkLoadProd(id, force) {
   const c = dkProdState(id);
-  if (c.busy || document.hidden || (!force && Date.now() - c.at < 8000)) return;
+  if (c.busy) { c.again = c.again || !!force; return; }  // (shown when it comes, and read once more: what was read before a change is not what stays)
+  if (document.hidden || (!force && Date.now() - c.at < 8000)) return;
   c.busy = true;
   try { const v = await dkGet(`/api/product?id=${encodeURIComponent(id)}`); c.v = v || c.v; c.none = !v; dkProdPick(c); } catch {}
   c.at = Date.now(); c.busy = false;
   if (dkOn()) render();
+  if (c.again) { c.again = false; dkLoadProd(id, true); }
 }
 // (a page this browser cannot show by its own address, though the deck's machine reaches it: one of that machine's
 // loopback, which to a browser on another device is that device; a plain http one, inside a deck opened by https; one
@@ -2001,16 +2016,20 @@ function dkNotesHtml(v, c) {
 function dkDrawProd() {
   dkLoad(); dkLoadProd(route.id);
   const c = dkProdState(route.id), v = c.v;
+  const at = document.activeElement;
+  if (at && (at.id === 'dkPUrl' || at.id === 'dkPName') && at.value !== at.defaultValue) return;  // (being written: what has come since, another page among it, is shown when the keyboard is off that)
   if (!v) { if (c.none) draw('dk-prod', ['none', LANG], () => { $('#dkPHead').innerHTML = `<div class="dk-wait">${tt('没有这件事了。', 'This matter is gone.')}</div>`; }); return; }
   if (v.url && !v.ask && dkFar(v.url)) dkWebProbe(v.url);  // (a page of the deck's machine seen from another device: by which way it comes)
   const bar = v.url ? dkProdBar(v.url) : '', src = v.url ? dkWebSrc(v.url) : '', wv = (v.url && dkWebState(v.url).v) || {};
   draw('dk-prodh', [v.id, v.title, v.url, v.page, v.ask, (v.pages || []).map(p => [p.name, p.url]), c.adding, c.mark, bar, src, wv.mine, LANG], () => {
     const more = (v.pages || []).length > 0;  // (a name is asked for once there is a page: the first is simply the product)
-    $('#dkPHead').innerHTML = `<a class="dk-prodt" href="${dkHref(v.id)}">${esc(v.title)}</a>${dkProdTabs(v, more)}
+    const head = $('#dkPHead'), of = JSON.stringify([v.id, v.page, c.adding]), sels = head.dataset.of === of ? ['#dkPName', '#dkPUrl'] : [];
+    head.dataset.of = of;
+    dkKeepTyped(head, sels, () => { head.innerHTML = `<a class="dk-prodt" href="${dkHref(v.id)}">${esc(v.title)}</a>${dkProdTabs(v, more)}
       <form class="dk-urlf" id="dkPUrlF" autocomplete="off">${more ? `<input id="dkPName" class="n" type="text" maxlength="40" spellcheck="false" value="${c.adding ? '' : esc(v.page)}" placeholder="${tt('名字，如 控制台', 'A name, as “console”')}" aria-label="${tt('这个页面的名字', 'The name of this page')}">` : ''}<input id="dkPUrl" type="url" inputmode="url" spellcheck="false" value="${c.adding ? '' : esc(v.url)}" placeholder="${c.adding ? tt('再加一个页面：它的网址，回车', 'One more page: its address, then Enter') : tt('这件事的产品在哪：一个网址，线上的或本机的（http://localhost:3000）', 'Where this matter’s product is: an address, on the web or on this machine (http://localhost:3000)')}"><button type="submit" hidden></button></form>
       ${v.url && !bar && !v.ask ? `<button type="button" class="dk-btn${c.mark ? ' key' : ''}" data-dk-pmark aria-pressed="${c.mark}">${c.mark ? tt('点页面上的一个位置……', 'Click a spot of the page…') : tt('指着说', 'Point and say')}</button>` : ''}
       ${v.url && src && src !== v.url && wv.mine ? `<button type="button" class="dk-btn" data-dk-relayoff="${esc(v.url)}" title="${esc(src)}">${tt('不再转', 'Stop passing it on')}</button>` : ''}
-      ${v.url && dkWebOut(v.url) ? `<a class="dk-btn" href="${esc(dkWebOut(v.url))}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>` : ''}`;
+      ${v.url && dkWebOut(v.url) ? `<a class="dk-btn" href="${esc(dkWebOut(v.url))}" target="_blank" rel="noopener noreferrer">${tt('新窗口打开', 'Open in a new window')}</a>` : ''}`; });
   });
   // (the frame is made once and its address set only when it changes: a redraw never loads the product anew)
   const frame = $('#dkPFrame'), shown = v.url && !bar && !v.ask ? src : '';
@@ -2888,9 +2907,13 @@ document.addEventListener('submit', e => {
   if (e.target.id === 'dkPUrlF') {  // (the page in view given another address or name, or taken away (no address); or one more page added)
     e.preventDefault();
     const id = route.id, c = dkProdState(id), name = $('#dkPName') ? $('#dkPName').value.trim() : (c.v && c.v.page) || '', had = !c.adding && c.v && (c.v.pages || []).length > 0;
-    dkAct({ do: 'product', id, url: $('#dkPUrl').value.trim(), name, ...(had ? { was: c.v.page } : {}) }).then(j => { if (j.ok) { delete c.v.last; dkProdPick(c, name); } dkLoadProd(id, true); });
+    dkAct({ do: 'product', id, url: $('#dkPUrl').value.trim(), name, ...(had ? { was: c.v.page } : {}) }).then(j => { if (j.ok) { for (const x of e.target.elements) x.blur(); delete c.v.last; dkProdPick(c, name); } dkLoadProd(id, true); });
   }
-  if (e.target.matches && e.target.matches('[data-dk-purl]')) { e.preventDefault(); const id = e.target.dataset.dkPurl; dkAct({ do: 'product', id, url: e.target.elements.url.value.trim() }).then(() => dkLoadProd(id, true)); }
+  if (e.target.matches && e.target.matches('[data-dk-purl]')) {
+    e.preventDefault();
+    const id = e.target.dataset.dkPurl, at = e.target.elements.url;
+    dkAct({ do: 'product', id, url: at.value.trim() }).then(j => { if (j.ok) at.blur(); dkLoadProd(id, true); });  // (kept: the keyboard is let off its field, and the page takes its place)
+  }
 });
 document.addEventListener('input', e => { if (route.name === 'team' && e.target.closest && e.target.closest('#dkTeamForm')) dkTeamRead(dkTeamState(route.id)); });
 document.addEventListener('input', e => { if (e.target && e.target.id === 'dkNEdit') DK.nDraft = e.target.value; });

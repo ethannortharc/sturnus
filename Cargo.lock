@@ -1110,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "flate2",
@@ -1144,7 +1144,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-addons"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1157,7 +1157,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-agents"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1170,7 +1170,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-apps"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1191,7 +1191,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-base"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1205,7 +1205,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-companion"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -1219,7 +1219,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-deck"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1255,7 +1255,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-kernel"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -1267,7 +1267,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-machine"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "libc",
  "serde_json",
@@ -1280,7 +1280,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-mail"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1297,7 +1297,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-matters"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "fancy-regex",
@@ -1315,7 +1315,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-news"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1336,7 +1336,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-overlap"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-package"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "regex",
  "serde_json",
@@ -1363,13 +1363,14 @@ dependencies = [
 
 [[package]]
 name = "sturnus-publish"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "libc",
  "regex",
  "rusqlite",
  "serde_json",
+ "sha2",
  "sturnus-base",
  "sturnus-deck",
  "sturnus-kernel",
@@ -1384,7 +1385,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-push"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "rusqlite",
@@ -1403,7 +1404,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-reviews"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1418,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-store"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1432,7 +1433,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-teams"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.3",
@@ -1448,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-terms"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1466,7 +1467,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-tools"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -1486,7 +1487,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-transcripts"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1499,7 +1500,7 @@ dependencies = [
 
 [[package]]
 name = "sturnus-usage"
-version = "0.60.0"
+version = "0.61.0"
 dependencies = [
  "anyhow",
  "libc",

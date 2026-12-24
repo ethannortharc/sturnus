@@ -1051,11 +1051,13 @@ table.works .when { color: var(--muted); white-space: nowrap; font-variant-numer
 :root[data-skin="slate"] :is(.new-btn, .chip.on) { background: var(--accent); color: var(--accent-ink); }
 :root[data-skin="slate"] .tile.on { box-shadow: 0 0 0 2px var(--chrome), 0 0 0 4px var(--accent); }
 :root[data-skin="frame"]:not([data-theme="dark"]) { --chrome: #141416; --sheet-edge: transparent; --sheet-shadow: none; }
-:root[data-skin="frame"] :is(.bar, .rail, .side, .status) { color-scheme: dark; color: var(--ink);
+:root[data-skin="frame"] :is(.bar, .rail, .side, .status, .ks) { color-scheme: dark; color: var(--ink);
   --ink: #ecebe8; --ink-2: #c6c5c0; --muted: #8e8d88; --faint: #63625e; --hair: rgba(255, 255, 250, .09); --hair-2: rgba(255, 255, 250, .055);
   --panel: #232326; --panel-2: #1c1c1f; --canvas: #141416; --accent: #ecebe8; --accent-ink: #141416; --accent-soft: rgba(236, 235, 232, .1);
-  --ok: #5cb884; --ok-ink: #74c79a; --claude-ink: #e3906f; --warn: #d9a04c; --review: #93a5b8; --idle: #64645f; --bad: #dc766c; --graphite: linear-gradient(150deg, #56565c, #2a2a2e); }
-:root[data-skin="frame"]:not([data-theme="dark"]) :is(.bar, .rail, .side) .mark.codex { background: linear-gradient(150deg, #2e3036, #0b0c0e); color: #fff; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12); }
+  --ok: #5cb884; --ok-ink: #74c79a; --ok-soft: rgba(92, 184, 132, .13); --claude-ink: #e3906f; --warn: #d9a04c; --warn-ink: #e6b56c; --warn-soft: rgba(217, 160, 76, .13);
+  --review: #93a5b8; --review-soft: rgba(147, 165, 184, .13); --idle: #64645f; --bad: #dc766c; --bad-soft: rgba(220, 118, 108, .12); --graphite: linear-gradient(150deg, #56565c, #2a2a2e);
+  --dk-on: rgba(255, 255, 255, .17); --dk-on-shade: none; }
+:root[data-skin="frame"]:not([data-theme="dark"]) :is(.bar, .rail, .side, .ks) .mark.codex { background: linear-gradient(150deg, #2e3036, #0b0c0e); color: #fff; box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .12); }
 /* (the choice in Settings: a small frame and page in each one's colors, for the current theme) */
 .skin-pick { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .skin-prev { width: 100%; height: 64px; border-radius: 8px; display: grid; grid-template-columns: 12px 26px 1fr; gap: 4px; padding: 5px 5px 5px 4px; background: var(--pc); box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .06); }

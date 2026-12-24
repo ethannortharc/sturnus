@@ -149,7 +149,9 @@ pub fn prompt(p: &Platform, piece: &Piece, v: &Version, files: &[FileOf], accoun
     let account = if account.is_empty() {
         String::new()
     } else {
-        format!(" The person posts there as: {account}.")
+        format!(
+            " The person posts there as: {account}. If the page shows another account signed in, stop and say so."
+        )
     };
     // (a shipped file's fill is the program's own words; one of the person's own layer may have been written by any
     // session, and is given after the rules, in a frame of its own, as steps that go only as far as this page)
@@ -215,17 +217,17 @@ pub fn prompt(p: &Platform, piece: &Piece, v: &Version, files: &[FileOf], accoun
 }
 
 impl Publish {
-    /// The ready version V of PIECE handed to a session that fills the compose page of P: started, the version
-    /// `filling` with the session's kept id. Why not, in the person's language.
+    /// The ready version V of PIECE handed to a session that fills the compose page of P, started as HOW says
+    /// (`settings_of`): the session's kept id. Why not, in the person's language.
     pub fn fill_start(
         &self,
         p: &Platform,
         piece: &Piece,
         v: &Version,
         account: &str,
+        how: &Map<String, Value>,
     ) -> Result<String, String> {
-        let s = settings_of(&self.around.settings());
-        let agent = s["agent"].as_str().unwrap_or("claude").to_string();
+        let agent = how["agent"].as_str().unwrap_or("claude").to_string();
         let files = self.around.files(&piece.matter);
         let text = prompt(p, piece, v, &files, account);
         let folder = self
@@ -239,7 +241,7 @@ impl Publish {
             sturnus_base::tx("发布", "Publish"),
             p.shown_name()
         );
-        match self.around.start(&agent, &folder, &text, &title, &s) {
+        match self.around.start(&agent, &folder, &text, &title, how) {
             Ok(Some(kid)) => Ok(kid),
             Ok(None) => Err(
                 sturnus_base::tx("会话没能启动", "The session could not be started").to_string(),

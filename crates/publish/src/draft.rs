@@ -525,13 +525,14 @@ impl Publish {
     }
 
     /// The click: versions of the piece PIECE drafted by the model for PLATFORMS, on a thread of their own. Those the
-    /// person changed by hand are rewritten only when named in SURE; those past `draft` never. What was begun, and
-    /// what was left as it is (with why), or why nothing was.
+    /// person changed by hand are rewritten only when named in SURE, with when the version had last changed as they were
+    /// asked (one changed since, in another window of theirs, is not); those past `draft` never. What was begun, and what
+    /// was left as it is (with why), or why nothing was.
     pub fn draft_begin(
         &self,
         piece: &str,
         platforms: &[String],
-        sure: &[String],
+        sure: &[(String, f64)],
     ) -> Result<Begun, (String, String)> {
         let no = |zh: &str, en: &str| Err((zh.to_string(), en.to_string()));
         if platforms.is_empty() {
@@ -574,7 +575,10 @@ impl Publish {
                     left.push((id.clone(), "past"));
                     continue;
                 }
-                if v.by.is_empty() && !v.empty() && !sure.contains(id) {
+                if v.by.is_empty()
+                    && !v.empty()
+                    && !sure.iter().any(|(p, at)| p == id && *at == v.at)
+                {
                     left.push((id.clone(), "person"));
                     continue;
                 }

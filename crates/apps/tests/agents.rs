@@ -1268,6 +1268,40 @@ fn an_app_elsewhere_is_sent_nothing_until_the_person_opens_it() {
 }
 
 #[test]
+fn who_waits_for_anothers_list_is_given_all_that_came_of_it() {
+    // One list of an app at a time: one asked for while another is under way waits for it and takes what came of it.
+    // The exit status is a part of that: 2, the app was not asked (here for want of a key), and not 3, it did not
+    // answer. (Seen as a test above that failed now and then on a machine under load.)
+    let w = W::new();
+    let f = fake();
+    let near = at_fake(&w, &f, "near", vec![tool("status", "reads")]);
+    keys::drop(&near.id);
+    // (held here until all of them wait: the first then asks, and the others take what came of that)
+    let lock = {
+        let mut lists = w.a.asking.lists.lock().unwrap();
+        lists.entry(near.id.clone()).or_default().clone()
+    };
+    let held = lock.lock().unwrap();
+    let asking: Vec<_> = (0..4)
+        .map(|_| {
+            let (a, id) = (w.a.clone(), near.id.clone());
+            std::thread::spawn(move || a.list_now(&id).unwrap_err())
+        })
+        .collect();
+    let until = Instant::now() + Duration::from_secs(10);
+    while Arc::strong_count(&lock) < 2 + asking.len() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    drop(held);
+    for t in asking {
+        let n = t.join().unwrap();
+        assert!(n.no.en.contains("has no key"), "{}", n.no.en);
+        assert_eq!(n.code, 2, "{}", n.no.en);
+    }
+}
+
+#[test]
 fn an_app_whose_address_changes_begins_anew() {
     // The key is what an app and the deck share. Whoever may change an app's row (its adder, by a name given on
     // its word) could point the app at another address and have the deck send the old key there with its next

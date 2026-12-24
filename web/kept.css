@@ -24,13 +24,14 @@ html:not(.phone) .asst-fab { display: none; }
 .ks-new svg { stroke-width: 2.1; }
 .ks-new kbd { margin-left: auto; }
 .ks-new kbd { background: none; border-color: color-mix(in srgb, var(--panel) 28%, transparent); color: color-mix(in srgb, var(--panel) 78%, transparent); box-shadow: none; }
-.ks-nav { flex: none; display: flex; align-items: center; }  /* (one line at any count: the names give way, not the row) */
-.ks-chip { position: relative; flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 5px; height: 28px; padding: 0 5px; border: 0; border-radius: 8px; background: none; font-size: 12.5px; color: var(--ink-2) !important; white-space: nowrap; }
+/* (a few names, whole: no counts among them, and the room there is shared out. One line; where a browser is set to
+   larger letters and they do not fit, the last goes to a second one, and none is cut) */
+.ks-nav { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; }
+.ks-chip { position: relative; flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px; height: 28px; padding: 0 5px; border: 0; border-radius: 8px; background: none; font-size: 12.5px; color: var(--ink-2) !important; white-space: nowrap; }
 .ks-chip.ic { min-width: 28px; padding: 0 5px; justify-content: center; color: var(--muted) !important; }
-.ks-chip .n { margin-left: 0; }
 .ks-chip > svg { width: 16px; height: 16px; }
 .ks-pl { position: relative; flex: none; margin-left: auto; }
-.ks-chip > span:not(.n) { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ks-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ks-dot.warn, .kr-b .new.warn { background: var(--warn); }
 .ks-dot.bad, .kr-b .new.bad { background: var(--bad); }
 .ks-chip:hover, .ks-row:hover, .ks-more:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); }
@@ -753,7 +754,7 @@ a.rv-s:hover { color: var(--ink) !important; border-color: color-mix(in srgb, va
 .rv-part { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin: 40px 2px 16px; font-size: 16px; font-weight: 650; letter-spacing: -.015em; }
 .rv-part small { font-size: 12px; font-weight: 400; color: var(--muted); letter-spacing: 0; }
 .rv-wait { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 14px; padding: 14px 16px; border-radius: var(--r-card); border: 1px dashed var(--hair); font-size: 13px; line-height: 1.6; color: var(--muted); overflow-wrap: anywhere; }
-.rv-wait.slim { margin: 10px 0 0; padding: 8px 12px; }
+.rv-wait.slim { margin: 10px 0 18px; padding: 8px 12px; }
 .rv-wait.bad { border-style: solid; border-color: color-mix(in srgb, var(--bad) 35%, transparent); color: var(--ink-2); }
 .rv-wait .btn { margin-left: auto; height: 28px; padding: 0 11px; font-size: 12px; }
 .rv-t { display: grid; grid-template-columns: minmax(0, 300px) minmax(0, 1fr); gap: 18px; padding: 16px 2px; border-top: 1px solid var(--hair); }

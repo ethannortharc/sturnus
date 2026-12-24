@@ -1023,9 +1023,6 @@ fn a_project_s_own_workflow_is_drafted_for_the_person_never_started() {
     );
 }
 
-/// Nothing is started past the overview's switches (packages off, the project held, a day's count used up), nor with
-/// an input missing, a workflow that is not right, or from a folder of no matter; each refusal says why, and none
-/// counts against the day.
 /// A team is put on a project of the asker's own: the one of the folder the deck knows its session to be in (its
 /// record's, a worktree's being its repository's), whatever its words led to (fixed after the first mending of 0.49: a
 /// session in alpha that had read files of beta was refused a team in alpha), and the one the person's desk has it
@@ -1108,6 +1105,10 @@ fn a_team_is_put_on_a_project_of_the_asker_s_own() {
     );
 }
 
+/// Nothing is started past the overview's switches (packages off, the project held), nor with an input missing, a
+/// workflow that is not right, or from a folder of no matter; each refusal says why, and none counts against the day.
+/// How often packages were brought up to date that day is no such switch: with those counts used up a team is started
+/// all the same, by the bounds of its own.
 #[test]
 fn a_start_is_refused_by_the_switches_and_by_what_is_wrong() {
     let w = world("refused");
@@ -1145,21 +1146,16 @@ fn a_start_is_refused_by_the_switches_and_by_what_is_wrong() {
         .store
         .hold(&w.alpha, false, "you", sturnus_base::now())
         .unwrap();
-    // a day's count used up: all projects', then this project's own
-    w.d.cfg(json!({"pack_all_per_day": 0}));
-    let (code, text) = go("worker-1", &w.alpha_dir, &[]);
-    assert_eq!(code, 1, "{text}");
-    assert!(
-        text.contains("day's count of what the deck does by itself is used up"),
-        "{text}"
-    );
-    w.d.cfg(json!({"pack_all_per_day": 12, "pack_per_day": 1}));
+    // (the day's steps of packages used up, all projects' and this project's own: no switch of the person's)
+    w.d.cfg(json!({"pack_all_per_day": 0, "pack_per_day": 1}));
     w.pack
         .store
         .asked_add(&w.alpha, sturnus_base::now())
         .unwrap();
-    assert_eq!(go("worker-1", &w.alpha_dir, &[]).0, 1);
-    w.d.cfg(json!({"pack_per_day": 6}));
+    let (code, text) = go("worker-1", &w.alpha_dir, &[]);
+    assert_eq!(code, 0, "{text}");
+    w.d.d.teams.stop(&started_id(&text)).unwrap();
+    w.d.cfg(json!({"pack_all_per_day": 12, "pack_per_day": 6}));
     // with the package part not loaded the switches cannot be asked: nothing is started
     w.d.d.packs.set(None);
     let (code, text) = go("worker-1", &w.alpha_dir, &[]);
@@ -1243,9 +1239,9 @@ fn a_start_is_refused_by_the_switches_and_by_what_is_wrong() {
         "{text}"
     );
     w.d.cfg(json!({"sessions_start": true}));
-    // nothing of this was started, and none of it counted: three are still this session's to start
-    assert_eq!(w.jobs().len(), 1);
-    assert_eq!(w.d.d.teams.asked_since("worker-1", 0.0).unwrap(), (1, 1));
+    // nothing of what was refused was started, and none of it counted: a third is still this session's to start
+    assert_eq!(w.jobs().len(), 2);
+    assert_eq!(w.d.d.teams.asked_since("worker-1", 0.0).unwrap(), (2, 2));
     assert_eq!(go("worker-1", &w.alpha_dir, &[]).0, 0);
 }
 

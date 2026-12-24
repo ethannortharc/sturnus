@@ -1,0 +1,74 @@
+// The whole page as a browser loads it, in one shared scope: every script of web/index.html in its order, then the scripts
+// of the built-in plugins named, over a page that only knows its elements' ids. For the tests of what goes through more
+// than one script: crates/machine/tests/frame_page.js, crates/reviews/tests/briefing_page.js, pack_anew_page.js, product_page.js.
+//
+// require('…/whole_page.js')({root: the repository, plugins: [ids, in their order]}) answers frame(mobile, hash, more):
+// `kept` what the browser had kept, `append` what is done with a script put on the page. One frame a run, where what the
+// engine has learned of one's globals would tell: a second does not see what the first had not.
+'use strict';
+
+const fs = require('fs'), vm = require('vm');
+const { Page } = require('../../publish/tests/small_page.js');
+
+module.exports = function wholePage(input) {
+const read = f => fs.readFileSync(`${input.root}/${f}`, 'utf8');
+const index = read('web/index.html'), scripts = [...index.matchAll(/<script src="([^"]+)"/g)].map(m => 'web/' + m[1]);
+const nothing = () => {};
+
+function frame(mobile, hash, { kept = {}, append } = {}) {
+  const heard = {}, ids = {}, asked = [], focused = [], waits = [];
+  class Element {
+    constructor(id = '') { Object.assign(this, { id, style: { setProperty: nothing, removeProperty: nothing }, dataset: {}, clientWidth: 400, offsetWidth: 120, hidden: false, value: '', html: '', own: [], tagName: 'DIV', isConnected: true, classList: { toggle: nothing, add: nothing, remove: nothing, contains: () => false } }); }
+    get parentNode() { return new Element(); }
+    get children() { return [0, 1, 2].map(() => new Element()); }
+    get firstChild() { return new Element(); }
+    focus() { document.activeElement = this; focused.push(this.id); }
+    get innerHTML() { return this.html; }
+    set innerHTML(v) { for (const k of this.own) delete ids[k]; this.own = []; this.html = v; this.insertAdjacentHTML('', v); }
+    insertAdjacentHTML(_, v) { for (const [tag, id] of v.matchAll(/<[^>]*\sid="([^"]+)"[^>]*>/g)) { const n = ids[id] = new Element(id); this.own.push(id); n.hidden = / hidden[ >]/.test(tag); } }
+    addEventListener() {} setAttribute() {} removeAttribute() {} getAttribute() { return ''; } querySelector(s) { return /^\.(k-|hands|n$|va$|nd$|pc$)/.test(s) ? new Element() : null; } querySelectorAll() { return []; } closest() { return null; } contains() { return false; }
+    appendChild() {} prepend() {} remove() {} blur() {} scrollIntoView() {} getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0 }; }
+  }
+  const root = new Element(), app = new Element(), edge = new Element(), body = new Element();
+  body.tagName = 'BODY'; if (append) body.appendChild = append; root.insertAdjacentHTML('', index);
+  const listen = (k, f) => { (heard[k] = heard[k] || []).push(f); };
+  // (what is asked for by more than an id: the page's frame, and the two menus' lines and buttons, by the words asked with)
+  const document = { documentElement: root, body, head: new Element(), activeElement: body, hidden: false, visibilityState: 'visible', hasFocus: () => true, createElement: () => new Element(),
+    querySelector: s => (s === '.app' ? app : s === '.side-edge' ? edge : /^#[\w-]+$/.test(s) ? ids[s.slice(1)] || null : /menuitem|data-k(places|menu)|^\.entry$/.test(s) ? new Element(s) : null),
+    querySelectorAll: () => [], getElementById: k => ids[k] || null, addEventListener: listen, dispatchEvent: e => { for (const f of heard[e.type] || []) f(e); } };
+  const world = vm.createContext({ console, document, CustomEvent: class { constructor(type, o) { this.type = type; this.detail = (o || {}).detail; } }, navigator: { language: 'zh-CN', userAgent: 'test' }, localStorage: { getItem: k => kept[k] ?? null, setItem: nothing, removeItem: nothing },
+    location: { hash, origin: 'https://example.invalid', replace: nothing, reload: nothing }, matchMedia: q => ({ matches: q.includes('max-width') ? mobile : !mobile && q.includes('min-width'), addEventListener: nothing }),
+    setInterval: nothing, clearInterval: nothing, setTimeout: nothing, clearTimeout: nothing, requestAnimationFrame: nothing, getComputedStyle: () => ({ getPropertyValue: () => '' }), addEventListener: listen, removeEventListener: nothing,
+    innerWidth: mobile ? 390 : 1440, innerHeight: 844, performance, URL, Headers, AbortController, TextEncoder, TextDecoder, AbortSignal,
+    // (what is asked of the deck waits until it is answered: named by its path, or by what it asks to be done)
+    fetch: (url, o = {}) => new Promise(ok => { const sent = o.body ? JSON.parse(o.body) : null; asked.push(String(url)); waits.push({ what: (sent && sent.do) || String(url).split('?')[0], sent, ok }); }), Element, HTMLElement: Element,
+    ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } });
+  world.window = world;
+  const run = (src, filename = 'test') => vm.runInContext(src, world, { filename }), load = f => run(read(f), f);
+  for (const f of scripts) load(f);
+  for (const p of input.plugins) load(`crates/${p}/web/${p}.js`);
+  const tell = (k, e) => { for (const f of heard[k] || []) f(e); };
+  // (from now on the elements of these ids are real ones, of crates/publish/tests/small_page.js: what is put into them is
+  // parsed, typed in and pressed, and one of them may have the keyboard. MARKUP: what stands in each at first)
+  const real = markup => {
+    const page = new Page(), was = document.querySelector;
+    page.body.innerHTML = Object.entries(markup).map(([id, html]) => `<div id="${id}">${html}</div>`).join('');
+    page.fire = (type, target, more) => tell(type, { target, preventDefault: nothing, ...more });
+    document.querySelector = s => (/^#[\w-]+$/.test(s) && page.body.querySelector(s)) || was(s);
+    document.getElementById = id => page.body.querySelector('#' + id) || ids[id] || null;
+    Object.defineProperty(document, 'activeElement', { get: () => page.active, set: nothing });
+    return page;
+  };
+  const of = what => waits.filter(w => w.what === what);
+  return { world, run, load, ids, asked, focused, body, document, tell, real, waiting: what => of(what).length,
+    // (V answers the oldest of what waits by that name, or the NTH after it. Answers what was sent with it)
+    answer: async (what, v, nth = 0) => { const w = of(what)[nth]; if (!w) throw new Error(`${what} was not asked for`); waits.splice(waits.indexOf(w), 1); w.ok({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(v)) }); for (let n = 0; n < 6; n++) await new Promise(f => setImmediate(f)); return w.sent; },
+    // (the mouse pressed on the page, and let go: then what a press does (ACT), then what the page had put off until after it)
+    down: (target = body) => tell('pointerdown', { pointerType: 'mouse', button: 0, target }),
+    up: (target = body, act = nothing) => { const was = world.setTimeout, later = []; world.setTimeout = (f, ms) => { if (!ms) later.push(f); }; tell('pointerup', { pointerType: 'mouse', button: 0, target }); act(); world.setTimeout = was; for (const f of later) f(); },
+    // (the deck's first answer, with what is GIVEN of it)
+    state: (given = {}) => { world.given = given; run(`S = { sessions: [{ id: 'claude:a', name: 'one', title: 'One <b>', kind: 'claude', state: 'idle', cwd: '/a' }], kept: [{ id: 's-1', kind: 'claude', title: 'One <b>', folder: '/a', show: 'a', live: 'claude:a', at: 100, conv: 'a' }],
+      spaces: [], workspaces: [], projects: {}, groups: {}, tasks: [], queue: [], boards: {}, talk: [], events: [], ...given }; lastOk = Date.now(); render();`); } };
+}
+return frame;
+};

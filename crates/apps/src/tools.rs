@@ -459,7 +459,7 @@ impl Apps {
             }
             return match self.with(id, |l| l.list_why.clone()) {
                 None => Ok(self.listed_count(id)),
-                Some(n) => Err(not_listed(n, 3)),
+                Some(n) => Err(n),
             };
         }
         self.list_held(id)
@@ -517,7 +517,7 @@ impl Apps {
             l.listed_at = now;
             // (an app tried at /mcp that has nothing there is most apps: nothing is said of it)
             l.list_why = match &r {
-                Err(n) if !trying => Some(n.no.clone()),
+                Err(n) if !trying => Some(n.clone()),
                 _ => None,
             };
         });

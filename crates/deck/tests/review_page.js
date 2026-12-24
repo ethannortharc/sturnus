@@ -31,7 +31,7 @@ function page() {
     matchMedia: () => ({ matches: false }), kidsOf: () => [], standing: s => [s.state], subOn: () => false,
   });
   vm.runInContext([
-    line(app, 'function draw('), 'KV.pages = new Map()', fn(kept, 'function kPage('),
+    line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('), 'KV.pages = new Map()', fn(kept, 'function kPage('),
     line(kept, 'const kLive ='), line(kept, 'const kAt ='), line(kept, 'const kNewest ='), between(kept, 'const kNorm =', 'async function kDrawChat('),
     line(kept, 'const kNarrow ='), line(kept, 'const kInfoOn ='), fn(app, 'function backOf('), line(app, 'const backN ='), line(app, 'const jobName ='),
     line(kept, 'const kLone ='), fn(kept, 'async function kSay('), fn(kept, 'function kBuildKept('), fn(kept, 'function kDrawFoot('),
@@ -515,7 +515,7 @@ function form(on) {
     toast: (m, ok) => said.push([m, ok]), kDo: async (what, body) => { calls.push([what, JSON.parse(JSON.stringify(body))]); return { ok: true, kept: 'N' }; },
     api: async (what, body) => { calls.push([what, JSON.parse(JSON.stringify(body))]); return { ok: true, note: `note of ${body.id}. ${body.text}` }; },
   });
-  vm.runInContext([line(app, 'function draw('), line(kept, 'const kSpace ='), line(kept, 'const kOf ='), line(kept, 'const kLive ='), line(kept, 'const kTitle ='), line(kept, 'const kAt ='),
+  vm.runInContext([line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('), line(kept, 'const kSpace ='), line(kept, 'const kOf ='), line(kept, 'const kLive ='), line(kept, 'const kTitle ='), line(kept, 'const kAt ='),
     between(kept, 'const kNewHref =', '// ---------- what needs the person, on a page of its own')].join('\n'), v);
   const draw = () => { for (const k of Object.keys(v.sig)) delete v.sig[k]; v.kDrawHome(); };
   v.kBuildHome(); draw();

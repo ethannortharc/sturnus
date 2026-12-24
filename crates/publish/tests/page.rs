@@ -105,7 +105,7 @@ fn every_text_from_outside_is_drawn_as_text() {
     assert_eq!(files["files"][0]["id"], f.id);
     let track = got(&w, "?track=1");
     let out = drawn_by_node(&answer, &files, &[], &json!({"track": track}));
-    check_drawn(&out, &w, &[&hn, &x, &mine, &r]);
+    check_drawn(&out, &[&hn, &x, &mine, &r]);
 }
 
 /// `GET /api/publish` with QUERY, as the page asks it.
@@ -149,7 +149,7 @@ fn drawn_by_node(
     serde_json::from_slice(&r.stdout).unwrap()
 }
 
-fn check_drawn(out: &[(String, String)], w: &W, ids: &[&String; 4]) {
+fn check_drawn(out: &[(String, String)], ids: &[&String; 4]) {
     let [hn, x, mine, r] = *ids;
     assert!(out.len() > 40, "{}", out.len());
     let mut shown = 0;
@@ -191,13 +191,50 @@ fn check_drawn(out: &[(String, String)], w: &W, ids: &[&String; 4]) {
     );
     assert!(xv.contains("model &lt;xss"), "{xv}");
     let plats = drawn("real · zh · platforms");
-    assert!(
-        plats.contains("我的 &lt;xss") && plats.contains("type=\"password\""),
-        "{plats}"
-    );
+    assert!(plats.contains("我的 &lt;xss"), "{plats}");
     assert!(
         plats.contains("这个文件有错"),
         "the faulty file is listed with its faults: {plats}"
+    );
+    // how a post gets out is said first (the person's own browser, no password), each platform's page and the account
+    // on its row; a key, what it takes and its file only once it is pulled open
+    assert!(
+        plats.contains("这里不用填密码，也不存密码")
+            && plats.contains("href=\"https://creator.xiaohongshu.com/publish/publish\"")
+            && plats.contains("data-pb-acctform=\"xiaohongshu\"")
+            && !plats.contains("type=\"password\"")
+            && !plats.contains("--from xiaohongshu"),
+        "{plats}"
+    );
+    let opened = drawn("real · zh · platforms, pulled open");
+    assert!(
+        opened.contains("type=\"password\"") && opened.contains("--from xiaohongshu"),
+        "{opened}"
+    );
+    // (a file that sets no most has none said: not a most of nothing; one at fault is called by its id where it gives
+    // no name, and nothing is promised of its numbers)
+    assert!(
+        !opened.contains("≤ 0") && !opened.contains("最多 0") && opened.contains("合计 ≤ 500 字"),
+        "{opened}"
+    );
+    assert!(
+        plats.contains("<b>bad</b>") && plats.matches("文件修好之前不读").count() == 1,
+        "{plats}"
+    );
+    // the steps from the first sign-in to the numbers are a press away once there are pieces, and name the platforms
+    // whose numbers are read by themselves
+    let closed = drawn("real · zh · content, closed");
+    assert!(
+        closed.contains("data-pb-how") && !closed.contains("class=\"pb-how\""),
+        "{closed}"
+    );
+    let how = drawn("real · zh · content, the steps shown");
+    assert!(
+        how.contains("class=\"pb-how\"")
+            && how.contains("每天自动读数字的有 Hacker News、YouTube（要先设密钥），")
+            && how.contains("要先在 Chrome 里装好 Claude 扩展")
+            && how.contains(">小红书</a>"),
+        "{how}"
     );
     let track = drawn("real · en · track");
     assert!(
@@ -225,18 +262,11 @@ fn check_drawn(out: &[(String, String)], w: &W, ids: &[&String; 4]) {
         assert!(!rv.contains(">本人写的") && !rv.contains("by 本人"), "{rv}");
     }
     assert!(drawn(&format!("real · zh · version {hn}")).contains("你写的"));
-    // each act on a version sends what was drawn of it: 定稿 and the session's fill, and the link pasted, its `at`;
-    // 对，确认 the address drawn
-    let at = |id: &String| format!("data-pb-at=\"{}\"", w.v(id).at);
-    let rv = drawn(&format!("real · en · version {r}"));
-    assert!(rv.contains("data-pb-ready") && rv.contains(&at(r)), "{rv}");
+    // each has the acts of its state (what they send, and when: live.rs); 对，确认 has the address drawn
+    assert!(drawn(&format!("real · en · version {r}")).contains("data-pb-ready"));
     let mv = drawn(&format!("real · en · version {mine}"));
     assert!(
-        mv.contains("data-pb-fill") && mv.contains(&at(mine)),
-        "{mv}"
-    );
-    assert!(
-        mv.contains(&format!("data-pb-urlform=\"{mine}\" {}", at(mine))),
+        mv.contains("data-pb-fill") && mv.contains(&format!("data-pb-urlform=\"{mine}\"")),
         "{mv}"
     );
     assert!(
@@ -268,6 +298,45 @@ fn check_drawn(out: &[(String, String)], w: &W, ids: &[&String; 4]) {
     assert!(
         drawn(&format!("real · zh · version {mine}")).contains("可能是某条会话写的"),
         "the own file's line in Chinese"
+    );
+    // beside it too: which agent fills, and for which account; the piece's link stands among the fields it goes out with
+    assert!(
+        mv.contains("Claude Code fills it, for the account <b>&lt;xss")
+            && drawn(&format!("real · zh · version {x}"))
+                .contains("由 Claude Code 来填，账号没有写，用浏览器里登录着的那个"),
+        "{mv}"
+    );
+    for of in [hn, x] {
+        let v = drawn(&format!("real · en · version {of}"));
+        assert!(
+            v.contains("data-pb-f=\"link\" value=\"https://github.com/OWNER/REPO\" readonly"),
+            "{v}"
+        );
+    }
+    // (with what its platform says of it)
+    assert!(
+        xv.contains("X shows a card for the first link. Every version of the piece shares it"),
+        "{xv}"
+    );
+    // a form whose fields were changed elsewhere too says what is kept now under each; files not read are said, not "none"
+    let of_piece = |what: &str| {
+        let head = format!("real · zh · {what} ");
+        let found = out.iter().find(|(w, _)| w.starts_with(&head));
+        &found.unwrap_or_else(|| panic!("{head}")).1
+    };
+    let twice = of_piece("piece form, changed twice");
+    assert_eq!(
+        twice
+            .matches("你改的时候这里也被改过，现在存着的是：")
+            .count(),
+        3,
+        "the title, what to say and the link (the files are those kept): {twice}"
+    );
+    assert!(twice.contains("没能重新读取文件"), "{twice}");
+    let unread = of_piece("piece form, no files read");
+    assert!(
+        unread.contains("没能读到这件事的文件") && !unread.contains("还没有文件"),
+        "{unread}"
     );
     // X's text counted as X counts it
     assert!(xv.contains("(as X counts)"), "{xv}");
@@ -326,6 +395,80 @@ fn x_is_counted_alike_by_the_deck_and_the_page() {
     .unwrap();
     for ((s, plain, x), got) in cases.iter().zip(page) {
         assert_eq!(got, (*plain, *x), "the page counts {s:?} otherwise");
+    }
+}
+
+/// What the page takes for the same words is what the deck keeps as the same: each text typed into a field is kept by the
+/// deck, and the page says of it and of what was kept that they are one, so that nobody is asked to choose between their
+/// own words and what became of them; of two the deck keeps apart it does not.
+#[test]
+fn the_page_takes_for_the_same_what_the_deck_keeps_as_the_same() {
+    let w = W::new();
+    let long = "标题 ".repeat(20);
+    let cases: Vec<(&str, &str)> = vec![
+        ("title", "  Show HN:\t a\u{3000}thing \n"),
+        ("title", "a\u{200b}b\u{feff}c\u{202e}d"),
+        ("title", "a \u{200b} b\u{1c}c\u{85}d\u{7}"),
+        ("title", &long),
+        ("title", "e\u{301}"),
+        ("text", "\n one\r\ntwo \u{7}three\t\n\n"),
+        ("text", "e\u{301} 👨\u{200d}👩\u{200d}👧"),
+        ("text", "\u{a0}one\u{a0}"),
+        ("text", "\u{feff}one e\u{7}\u{301}\u{feff}"),
+        ("summary", " 一段\n 两行 "),
+        ("where", " r/rust "),
+        ("where", "rust"),
+        ("where", "r/r/rust"),
+        ("tags", "#猫，狗"),
+        ("tags", " ＃#a b\u{3000}c ,, ，#, d "),
+        ("tags", ""),
+    ];
+    let p = w.piece("A thing", "What it does", "");
+    let v = w.version(&p, "reddit");
+    let mut same: Vec<Value> = vec![];
+    let mut want: Vec<bool> = vec![];
+    for (f, typed) in &cases {
+        w.ok(json!({"do": "version_set", "id": v, *f: typed}));
+        let shown = w.get()["pieces"][0]["versions"][0].clone();
+        let kept = match *f {
+            "tags" => {
+                let list: Vec<&str> = shown["tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|t| t.as_str().unwrap())
+                    .collect();
+                list.join(", ")
+            }
+            f => shown[f].as_str().unwrap().to_string(),
+        };
+        same.push(json!([f, typed, kept]));
+        want.push(true);
+        // (one word more is another text, wherever it is)
+        same.push(json!([f, typed, format!("{kept} more")]));
+        want.push(false);
+    }
+    for (f, a, b) in [
+        ("title", "a b", "ab"),
+        ("text", "a\nb", "a b"),
+        ("text", "\u{feff}one", "one"),
+        ("link", "https://a.b/c", "https://a.b/C"),
+        ("where", "Rust", "rust"),
+        ("tags", "a, b", "b, a"),
+    ] {
+        same.push(json!([f, a, b]));
+        want.push(false);
+    }
+    let out = drawn_by_node(&w.get(), &json!({"files": []}), &[], &json!({"same": same}));
+    let page: Vec<bool> = serde_json::from_str(
+        &out.iter()
+            .find(|(w, _)| w == "same")
+            .expect("the page compared")
+            .1,
+    )
+    .unwrap();
+    for ((s, want), got) in same.iter().zip(want).zip(page) {
+        assert_eq!(got, want, "{s}");
     }
 }
 

@@ -26,7 +26,7 @@ const block = (src, begins, end) => {
 const app = read('app.js'), desk = read('desk.js');
 // (the page's own: escaping, the words, what a draw is drawn from, and the sections built-in plugins add)
 const real = [
-  line(app, 'const esc = '), line(app, 'const tt = '), line(app, 'const sig = '), line(app, 'function draw('),
+  line(app, 'const esc = '), line(app, 'const tt = '), line(app, 'const sig = '), line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('),
   line(desk, 'const DKPLUG = '), ...desk.split('\n').filter(l => l.startsWith('const DKPLUG_')), block(desk, 'function dkPlugParts(', '}'),
 ].join('\n');
 

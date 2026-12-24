@@ -146,13 +146,17 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-hide { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .dk :focus-visible { outline: 2px solid var(--dk-key); outline-offset: 2px; }
 .dk-bar { flex: none; z-index: 5; display: flex; align-items: center; gap: 12px; height: 48px; padding: 0 10px; border-radius: var(--dk-r-bar); background: var(--dk-bar); border: var(--dk-bar-line); box-shadow: var(--dk-bar-shade); -webkit-backdrop-filter: var(--dk-blur); backdrop-filter: var(--dk-blur); }
-.dk-brand { display: flex; align-items: center; gap: 9px; font-size: 15px; }
+.dk-brand { flex: none; display: flex; align-items: center; gap: 9px; font-size: 15px; }
 .dk-brand .logo { width: 30px; height: 30px; border-radius: 10px; display: block; }
-.dk-tabs { display: flex; padding: 3px; border-radius: var(--dk-r-ctl); background: var(--dk-track); min-width: 0; }
-.dk-tabs a { display: flex; align-items: center; height: 30px; padding: 0 15px; border-radius: var(--dk-r-ctl); font-size: 13px; white-space: nowrap; }
+/* (in a window too narrow for them all the ways in are a strip that slides: none lies under what stands beside it, and
+   the one that is open is brought into sight: dkStripSee) */
+.dk-tabs { display: flex; padding: 3px; border-radius: var(--dk-r-ctl); background: var(--dk-track); min-width: 0; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
+.dk-tabs::-webkit-scrollbar { display: none; }
+.dk-tabs :focus-visible { outline-offset: 1px; }  /* (as much as the strip has round them: it cuts what is past that) */
+.dk-tabs a { flex: none; display: flex; align-items: center; height: 30px; padding: 0 15px; border-radius: var(--dk-r-ctl); font-size: 13px; white-space: nowrap; }
 .dk-tabs a.on { background: var(--dk-on); box-shadow: var(--dk-on-shade); font-weight: 600; }
 .dk-tabs a:hover:not(.on) { background: color-mix(in srgb, var(--dk-on) 45%, transparent); }
-.dk-bar-r { display: flex; align-items: center; gap: 8px; }
+.dk-bar-r { flex: none; display: flex; align-items: center; gap: 8px; }
 .dk-pill { display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px 0 14px; border-radius: var(--dk-r-ctl); background: var(--dk-card); border: var(--dk-card-line); font-size: 13px; white-space: nowrap; }
 .dk-pill b { font-weight: 600; }
 .dk-pill i { font-style: normal; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center; background: var(--dk-you-tint); color: var(--dk-you-ink); }
@@ -532,6 +536,7 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
   .dk-desk { flex-direction: column; overflow: auto; }
   .dk-col.main, .dk-col.aux { flex: none; max-width: none; }
   .dk-tabs a { padding: 0 10px; }
+  .dk-brand b { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .dk-card { transition: none; } .dk-card:hover { transform: none; } }
 
@@ -797,8 +802,7 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk.ph .dk-brand b, .dk.ph .dk-bar-r .dk-ib[data-dk-find] { display: none; }
 /* (on a phone the ways in are a strip that slides when they do not all fit: none of them lies under what stands
    beside the strip, and the one that is open is brought into sight: dkDrawBar) */
-.dk.ph .dk-tabs { flex: 1; overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; }
-.dk.ph .dk-tabs::-webkit-scrollbar { display: none; }
+.dk.ph .dk-tabs { flex: 1; }
 .dk.ph .dk-tabs a { flex: 1 0 auto; justify-content: center; padding: 0 5px; }
 .dk.ph .dk-tabs .sep { margin: 0 2px; }
 .dk.ph .dk-bar-r { gap: 4px; }

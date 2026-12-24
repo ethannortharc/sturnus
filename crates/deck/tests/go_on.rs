@@ -1219,7 +1219,7 @@ fn none_while_switched_off_or_held_nor_after_the_row_s_no() {
         json!({"stop": limit_stop(now - 600.0)}),
     );
     m.hub.collect().unwrap();
-    // (the overview's master switch off, then the project held: it waits; a day's count used up does not hold it)
+    // (the overview's master switch off, then the project held: it waits)
     for (i, (why, held)) in [(Some("off"), "off"), (Some("held"), "held")]
         .into_iter()
         .enumerate()
@@ -1231,7 +1231,7 @@ fn none_while_switched_off_or_held_nor_after_the_row_s_no() {
         assert_eq!(stop_of(&m)["held"], held);
     }
     // (the settings switch it off: it waits, and says so)
-    *m.switches.0.lock().unwrap() = Some("spent");
+    *m.switches.0.lock().unwrap() = None;
     let (ok, _) = m.hub.act("go_on", &obj(json!({"on": false}))).unwrap();
     assert!(ok);
     m.hub.collect().unwrap();

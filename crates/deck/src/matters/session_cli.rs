@@ -41,8 +41,9 @@
 //!   (`name_taken`).
 //! - **The person's switches**: none is started while they have switched off that sessions start sessions
 //!   (`config::sessions_start`, on the page of the agents); and, as for a team (`api::Packs::spend_why`), while packages
-//!   are switched off, while the person holds the project, or while a day's count is used up. Looked at once more when a
-//!   worktree has been made for it, which may take a while.
+//!   are switched off or the person holds the project. How often packages were brought up to date that day does not
+//!   hold it: it has limits of its own. Looked at once more when a worktree has been made for it, which may take a
+//!   while.
 //! - **Limits**: `SESSIONS_A_DAY` starts by one asker in the last 24 hours and `SESSIONS_A_DAY_ALL` by all sessions
 //!   together; `ALIVE_ON_REPO` started so at once on a project, `ALIVE_ALL` in all (`Desk::counts_now`: one that answers,
 //!   while its terminal is open; one that goes on by itself, while it is at work; none the person has taken up).
@@ -184,8 +185,8 @@ wait --timeout S waits here for that mail), unless it mails you first. One hande
 show: how one started on your project stands and its last answer whole (--from N: from its Nth character on); stop:
 ends one you started (stop yours once you have its answer), not once the person has spoken to it; list: your project's,
 who started each, how each stands.
-Nothing is started while the person has switched off that sessions start sessions or the deck's spending, holds this
-project, or a day's count is used up; 6 starts a day from one session, 20 from all; 2 at once on a project, 4 in all
+Nothing is started while the person has switched off that sessions start sessions or the deck's spending, or holds this
+project; 6 starts a day from one session, 20 from all; 2 at once on a project, 4 in all
 (one that answers counts until its terminal is closed, one that goes on by itself while it is at work). One started to
 answer you, or an agent of a team, starts none; one that goes on by itself may start one that answers it.";
 
@@ -1229,9 +1230,6 @@ impl Desk {
                 }
                 "held" => {
                     "the person holds this project on the overview: nothing is spent on it by itself, and no session is started at a session's word, until they follow it again"
-                }
-                "spent" => {
-                    "the day's count of what the deck does by itself is used up (the overview's daily limits): no session is started at a session's word today"
                 }
                 _ => "the overview's switches cannot be asked just now: no session is started",
             }

@@ -191,7 +191,7 @@ pub struct Live {
     pub list_due: bool,
     /// When its tools were last asked for, and why that did not go (none: it went, or nothing was asked).
     pub listed_at: f64,
-    pub list_why: Option<run::No>,
+    pub list_why: Option<tools::NotListed>,
     /// Lists of its tools asked for on threads of their own and not yet in (`list_soon`).
     pub lists: u32,
     /// It was said in the log that its old key could not be taken away (said once, not at every pass).

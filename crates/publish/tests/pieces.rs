@@ -89,6 +89,16 @@ fn a_version_is_made_final_only_within_its_limits() {
     assert_eq!(w.v(&v).state, "ready");
     // changed once final: a draft again, to be said final anew
     w.ok(json!({"do": "version_set", "id": v, "text": "Other words"}));
+    // (saved from what the page showed: refused once it has changed since, and nothing of it is kept)
+    let seen = w.v(&v).at;
+    w.ok(json!({"do": "version_set", "id": v, "text": "Yet other words", "at": seen}));
+    for stale in [json!(seen), serde_json::Value::Null] {
+        let why = w.refused(
+            json!({"do": "version_set", "id": v, "text": "From an older look", "at": stale}),
+        );
+        assert!(why.contains("while you were changing it"), "{why}");
+    }
+    assert_eq!(w.v(&v).text, "Yet other words");
     assert_eq!(w.v(&v).state, "draft");
     w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
     // one live version a platform
@@ -131,7 +141,7 @@ fn a_version_goes_from_final_to_posted_only_by_the_person() {
     w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
     w.ok(json!({"do": "account_set", "platform": "hn", "account": "someone", "note": ""}));
     // handed to a session that fills the compose page
-    let r = w.ok(json!({"do": "version_fill", "id": v, "at": w.v(&v).at}));
+    let r = w.ok(w.press("version_fill", &v));
     assert_eq!(r["kept"], "s-00000001");
     assert_eq!(w.v(&v).state, "filling");
     let started = w.stand.started.lock().unwrap().clone();
@@ -154,17 +164,17 @@ fn a_version_goes_from_final_to_posted_only_by_the_person() {
         assert!(prompt.contains(want), "{want} not in:\n{prompt}");
     }
     // taken back, and handed again with codex
-    w.ok(json!({"do": "version_back", "id": v}));
+    w.ok(w.press("version_back", &v));
     assert_eq!(w.v(&v).state, "ready");
     w.ok(json!({"do": "fill_set", "agent": "codex"}));
     w.refused(json!({"do": "fill_set", "agent": "sh -c x"}));
     w.refused(json!({"do": "fill_set", "agent": "claude", "mode": "--dangerously"}));
-    w.ok(json!({"do": "version_fill", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_fill", &v));
     assert_eq!(w.stand.started.lock().unwrap()[1].0, "codex");
     // a session that cannot be started: said, and the version stays final
-    w.ok(json!({"do": "version_back", "id": v}));
+    w.ok(w.press("version_back", &v));
     w.stand.start_fails.store(true, Ordering::SeqCst);
-    let why = w.refused(json!({"do": "version_fill", "id": v, "at": w.v(&v).at}));
+    let why = w.refused(w.press("version_fill", &v));
     assert!(why.contains("&lt;b&gt;") || why.contains("<b>"), "{why}");
     assert_eq!(w.v(&v).state, "ready");
     // posted: only a link the platform's posts have
@@ -173,7 +183,7 @@ fn a_version_goes_from_final_to_posted_only_by_the_person() {
     let post = w.p.book.read(|c| store::post_get(c, &v)).unwrap().unwrap();
     assert_eq!((post.pid.as_str(), post.by.as_str()), ("4242", ""));
     assert_eq!(w.v(&v).state, "posted");
-    w.refused(json!({"do": "version_drop", "id": v}));
+    w.refused(w.press("version_drop", &v));
     // a number written down by hand
     w.ok(json!({"do": "stat_hand", "id": v, "name": "views", "value": "120"}));
     w.refused(json!({"do": "stat_hand", "id": v, "name": "Views<", "value": 1}));
@@ -184,7 +194,7 @@ fn a_version_goes_from_final_to_posted_only_by_the_person() {
     assert_eq!(gv["post"]["numbers"][0]["by"], "hand");
     assert_eq!(g["per_matter"][MID]["posts"], json!(1));
     // not posted after all: the post and its numbers go, it is final again
-    w.ok(json!({"do": "unposted", "id": v}));
+    w.ok(w.press("unposted", &v));
     assert_eq!(w.v(&v).state, "ready");
     assert!(w.p.book.read(|c| store::post_get(c, &v)).unwrap().is_none());
     assert!(
@@ -193,8 +203,8 @@ fn a_version_goes_from_final_to_posted_only_by_the_person() {
             .unwrap()
             .is_empty()
     );
-    w.ok(json!({"do": "version_back", "id": v}));
-    w.ok(json!({"do": "version_drop", "id": v}));
+    w.ok(w.press("version_back", &v));
+    w.ok(w.press("version_drop", &v));
     // dropped: a new one for the platform may be made
     w.version(&p, "hn");
 }

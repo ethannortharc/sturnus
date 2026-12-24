@@ -120,8 +120,12 @@ pub trait Around: Send + Sync {
     ) -> anyhow::Result<Option<String>>;
     /// Publish's own settings (`plugins.publish` of the deck's settings).
     fn settings(&self) -> Value;
-    /// Publish's own settings changed: the keys of PATCH laid over them and saved.
-    fn settings_put(&self, patch: Map<String, Value>) -> anyhow::Result<()>;
+    /// Publish's own settings changed and saved: CHANGE is given them as they stand, under the lock they are written
+    /// under, so that what another change saved a moment before is not put back by a copy read earlier.
+    fn settings_change(
+        &self,
+        change: &mut dyn FnMut(&mut Map<String, Value>),
+    ) -> anyhow::Result<()>;
     /// A line for the page's events.
     fn note(&self, text: &str, ok: bool);
     /// Whether the model drafting is asked of may be given the person's words: one that runs with no tools (Claude
@@ -136,6 +140,9 @@ pub struct Live {
     pub drafting: HashMap<(String, String), f64>,
     /// The posts (and pieces) whose numbers are being read just now.
     pub looking: HashSet<String>,
+    /// The versions being handed to a session just now: a session is started before its version says so, and asked
+    /// twice meanwhile, a second one would be started (`version_fill`).
+    pub handing: HashSet<String>,
     /// When the sessions' last questions were asked (`ASKS_A_MINUTE_ALL`).
     pub asks: VecDeque<f64>,
 }

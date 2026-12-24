@@ -2,6 +2,8 @@
 //! Nothing real is reached: no program but git is started, and git only in the test's own folders, with no settings
 //! of the person's.
 
+mod page;
+
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -3327,6 +3329,65 @@ fn the_overview_asks_the_folder_itself_and_none_before_the_person_lets_it() {
         (&r["held"], &r["sort"], &r["sort_by"], &r["there"]),
         (&json!(true), &json!("other"), &json!("you"), &Value::Null),
         "{r}"
+    );
+}
+
+/// The table of interfaces and what stands beside the map are filled in after the page they stand on. That page drawn
+/// anew, they are filled in again: of a project with no repository, of which nothing else is said, they were gone once
+/// packages had been switched off somewhere else, and stayed so. What is read beside the map stays where it was
+/// scrolled, and the box picked is not brought into sight again (`pack_anew_page.js`).
+#[test]
+fn what_is_filled_in_after_the_page_is_there_when_the_page_is_drawn_anew() {
+    use sturnus_deck::package::Pack;
+    use sturnus_matters::{Matters, Roots};
+
+    let _one = serial();
+    let w = world();
+    let book = Arc::new(Book::new(Some(&w.d.join("sessions.db"))).unwrap());
+    let roots = Arc::new(Roots::new(Some(&s(&w.d.join("home"))), &[]));
+    let rec = Arc::new(Matters::new(book.clone(), Some(roots), None, None).unwrap());
+    let id = "m-hand";
+    book.tx(|c| {
+        c.execute(
+            "INSERT INTO matters (id, kind, key, title, pos, made) VALUES (?, 'hand', '1.0-ab', 'Notes', 0, 1)",
+            [id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let pack = Pack::new(
+        Store::open(book).unwrap(),
+        Arc::new(Desk(rec)),
+        Arc::new(|| NOW),
+        Arc::new(NoModel),
+        Arc::new(sturnus_deck::config::Config::load_at(
+            &w.d.join("config.json"),
+        )),
+    );
+    taken(
+        pack.store
+            .put(id, &sample(), "agent-a", NOW - 50.0)
+            .unwrap(),
+    );
+    let is = || pack.pack_view(id, true).unwrap().unwrap();
+    let on = is();
+    let switch = json!({"do": "switch", "on": false});
+    assert!(pack.act(switch.as_object().unwrap()).unwrap().0);
+    let off = is();
+    // (that is all that is new in it)
+    let mut same = off.clone();
+    same["on"] = json!(true);
+    assert_eq!((&on, &off["on"]), (&same, &json!(false)));
+    let input = json!({"on": on, "off": off, "part": "core", "other": "web"});
+    let Some(d) = page::page("pack_anew_page.js", input) else {
+        return;
+    };
+    assert_eq!(
+        d,
+        json!({
+            "rows": true, "table": true, "table_held": true, "table_let_go": true,
+            "side": [true, 1], "side_anew": [true, 120, 1], "other": [true, 0, 2],
+        })
     );
 }
 

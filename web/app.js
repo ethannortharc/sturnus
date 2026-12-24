@@ -130,7 +130,15 @@ const home = p => (p || '').replace(/^\/(home|Users)\/[^/]+/, '~');
 const toolName = t => String(t || '').replace(/^mcp__(plugin_)?[^_]+(_[^_]+)*?__/, '').replace(/^mcp__/, '');
 function tone(name) { let h = 0; for (const c of String(name)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return `hsl(${h % 360} 24% 47%)`; }  // (muted, like the workspace colors)
 const tick = () => Math.floor(Date.now() / 30000);
-function draw(key, data, fn) { const k = JSON.stringify(data); if (sig[key] === k) return false; sig[key] = k; fn(); return true; }
+// (a press takes about a tenth of a second, and a page is drawn anew whenever an answer of the deck says something new.
+// Where that fell into a press, what was pressed was gone before the button came up, and the browser gave no click: now
+// and then a press did nothing. So what would be drawn over something already there waits until the button is up; for two
+// seconds at most, as one may be held down, or its coming up never told)
+let downAt = 0, downMissed = false;
+function underPress() { const down = downAt > 0 && performance.now() - downAt < 2000; if (down) downMissed = true; return down; }
+document.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey) downAt = performance.now(); }, true);
+for (const up of ['pointerup', 'pointercancel']) document.addEventListener(up, () => { downAt = 0; if (downMissed) { downMissed = false; setTimeout(() => render(), 0); } }, true);
+function draw(key, data, fn) { const k = JSON.stringify(data); if (sig[key] === k || (key in sig && underPress())) return false; sig[key] = k; fn(); return true; }
 
 const I = {
   enter: '<svg viewBox="0 0 16 16"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.2"/><path d="m4.6 6.2 2 1.8-2 1.8M8.6 10h2.8"/></svg>',
@@ -784,8 +792,8 @@ function conn() {
   $('#conn').classList.toggle('off', off);
   $('#conn span').textContent = off ? t('连接中断，重试中') : t('实时');
 }
-async function api(what, body) {
-  const r = await fetch('/api/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify(body || {}) });
+async function api(what, body, most) {  // (MOST: for how many seconds its answer is waited for; as long as it takes, where that is not given)
+  const r = await fetch('/api/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify(body || {}), ...(most ? { signal: AbortSignal.timeout(most * 1000) } : {}) });
   if (r.status === 401) location.reload();  // (signed out: the sign-in page)
   return r.json();
 }

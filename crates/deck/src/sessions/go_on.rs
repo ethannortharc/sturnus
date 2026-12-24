@@ -31,10 +31,10 @@
 //! a prompt or a menu, not at work, not when it cannot be told (it waits, and is looked at again). Never: more than
 //! `MOST` times for a session in a `DAY`, nor for the pane typed into, nor more than `MOST_ALL` on the machine; after
 //! the person spoke to it since the stop (their words to it, not mail to all); for one that has ended; while the
-//! overview's master switch is off or its project is held (it waits; a day's count used up there is of what the deck
-//! spends on packages, and does not hold this); while it is in no pane found now as its own (it waits, and its line
-//! says the person continues it); once the person said no beside its line; with the settings' `go_on` off (it
-//! waits); in a trial (`STURNUS_DRY`: said, and nothing typed; a trial's rows count for nothing outside a trial).
+//! overview's master switch is off or its project is held (it waits); while it is in no pane found now as its own (it
+//! waits, and its line says the person continues it); once the person said no beside its line; with the settings'
+//! `go_on` off (it waits); in a trial (`STURNUS_DRY`: said, and nothing typed; a trial's rows count for nothing
+//! outside a trial).
 //!
 //! **In this order, or nothing, for each session in turn.** The row that says the deck is about to type is written
 //! to the record first: it is the claim, one a stop in the table itself (`go_on_claim`: two decks on one record type
@@ -996,8 +996,7 @@ impl Hub {
     }
 
     /// The overview's switches over what the deck does by itself, for the project S works in: `off` (the master
-    /// switch), `held` (the project held), `unknown` (they cannot be asked); None when they let it. A day's count used
-    /// up (`spent`) is of what the deck spends on packages, and does not hold this.
+    /// switch), `held` (the project held), `unknown` (they cannot be asked); None when they let it.
     fn go_on_switch(&self, s: &Obj) -> Option<&'static str> {
         let Some(packs) = self.packs.get() else {
             return Some("unknown");
@@ -1011,7 +1010,7 @@ impl Hub {
             .map(|root| sturnus_matters::Matters::mid("repo", &root))
             .unwrap_or_default();
         match packs.spend_why(&mid) {
-            Ok(None) | Ok(Some("spent")) => None,
+            Ok(None) => None,
             Ok(Some(w @ ("off" | "held"))) => Some(w),
             _ => Some("unknown"),
         }

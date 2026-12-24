@@ -2047,10 +2047,6 @@ fn every_refusal_says_why_and_starts_nothing() {
     for (why, words) in [
         ("off", "switched off what the deck spends by itself"),
         ("held", "holds this project"),
-        (
-            "spent",
-            "day's count of what the deck does by itself is used up",
-        ),
         ("unknown", "cannot be asked just now"),
     ] {
         *w.switches.0.lock().unwrap() = Some(why);
@@ -5671,10 +5667,6 @@ fn amail_pass_refuses_with_the_reason_and_starts_nothing() {
             "the person has switched off what the deck spends by itself",
         ),
         ("held", "the person holds this project on the overview"),
-        (
-            "spent",
-            "the day's count of what the deck does by itself is used up",
-        ),
     ] {
         *w.switches.0.lock().unwrap() = Some(why);
         let (code, text) = refused(&["beta", "Fix it"]);

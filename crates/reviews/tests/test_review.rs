@@ -838,6 +838,72 @@ mod due {
                 .contains("发布了 0.9")
         );
     }
+
+    /// 简报 as the browser runs it (`briefing_page.js`), over what `view` and `brief` answer here. The report written last
+    /// counts as looked at when it stands on the page, read since it was written, and the page is in sight: not while it
+    /// waits for a press to be over, nor in a tab behind, nor for an older one. Written anew without success, it is still
+    /// there under what is said of that. An answer that was asked for before the last one that came is let go of.
+    #[test]
+    fn test_the_report_written_last_is_looked_at_once_it_stands_on_the_page() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("no node here: the page is not run");
+            return;
+        }
+        let f = set_up();
+        let day = "2026-11-30";
+        let stands = || json!({"view": f.rv.view("day", day).unwrap(), "brief": f.rv.brief(true)});
+        assert!(f.rv.write("day", "2026-11-28", false));
+        let older = f.rv.view("day", "2026-11-28").unwrap();
+        let none = stands();
+        f.add_now(60.0);
+        assert!(f.rv.write("day", day, false));
+        let first = stands();
+        let mut other = report();
+        other["headline"] = json!("看了日志");
+        f.set_answer(Arc::new(move |_| dumps(&other, false)));
+        f.add_now(60.0);
+        assert!(f.rv.write("day", day, true));
+        let again = stands();
+        f.set_fail(true);
+        f.add_now(60.0);
+        assert!(!f.rv.write("day", day, true));
+        let failed = stands();
+        assert_eq!(
+            (&failed["view"]["body"], &failed["brief"]["new"]),
+            (&again["view"]["body"], &again["brief"]["new"])
+        );
+        let here = env!("CARGO_MANIFEST_DIR");
+        let mut p = std::process::Command::new("node")
+            .arg(format!("{here}/tests/briefing_page.js"))
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("node");
+        let input = json!({"root": format!("{here}/../.."), "day": day, "older": older, "none": none, "first": first,
+                           "again": again, "failed": failed});
+        std::io::Write::write_all(&mut p.stdin.take().unwrap(), input.to_string().as_bytes())
+            .unwrap();
+        let r = p.wait_with_output().unwrap();
+        assert!(r.status.success(), "{}", String::from_utf8_lossy(&r.stderr));
+        let out: Value = serde_json::from_slice(&r.stdout).unwrap();
+        assert_eq!(
+            out,
+            json!({
+                "none": [true, 0], "cold": [[true, 0], true],
+                "pressed": [false, 0], "let_go": [true, true], "gone": [0, true],
+                "behind": [true, 0], "in_front": true,
+                "anew": [true, true, 1], "anew_read": [true, true],
+                "older": [true, 0],
+                "failed": [true, true, 1, true],
+                "late": [true, false, true],
+            })
+        );
+    }
 }
 
 /// A week's look outside: nothing of the person's own reaches the search.

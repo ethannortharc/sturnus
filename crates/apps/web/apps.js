@@ -251,7 +251,7 @@ function apDrawList() {
   if (AP.foundOpen) apLoadFound();
   if (AP.drop && Date.now() - AP.dropAt > 5000) AP.drop = '';
   const sig = JSON.stringify([j.apps, AP.found, AP.others, AP.foundOpen, AP.othersOpen, !!AP.form, LANG, phone(), dkWide(), Math.floor(Date.now() / 60000)]);
-  if (sig !== AP.sig || !el.querySelector('.ap-head')) {
+  if ((sig !== AP.sig && !underPress()) || !el.querySelector('.ap-head')) {
     AP.sig = sig;
     const up = j.apps.filter(a => a.state === 'up').length, bad = j.apps.filter(a => apSt(a)[2] === 'bad').length;
     if (!el.querySelector('.ap-head')) el.innerHTML = '<header class="ap-head"></header><div id="apFormAt" hidden></div><div id="apList"></div><div id="apFound"></div><p class="ap-q" id="apHow"></p>';

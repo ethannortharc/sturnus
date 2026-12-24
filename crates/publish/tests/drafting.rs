@@ -134,15 +134,24 @@ fn the_person_s_changes_are_not_written_over_without_their_word() {
     assert_eq!(r["begun"], json!([]));
     assert_eq!(r["left"], json!([{"platform": "hn", "why": "person"}]));
     assert!(w.model.asked.lock().unwrap().is_empty());
+    // (said so of the words before these, as an older window shows them: those here now were not asked about)
+    let older = w.v(&v).at;
+    w.later(1.0);
+    w.ok(json!({"do": "version_set", "id": v, "title": "Show HN: my newer words"}));
+    let sure =
+        |at: f64| json!({"do": "versions_draft", "id": p, "platforms": ["hn"], "sure": {"hn": at}});
+    let r = w.ok(sure(older));
+    assert_eq!(r["left"], json!([{"platform": "hn", "why": "person"}]));
+    assert!(w.model.asked.lock().unwrap().is_empty());
     // said so: rewritten
     answer(&w, json!({"title": "Show HN: the model's"}));
-    let r = w.ok(json!({"do": "versions_draft", "id": p, "platforms": ["hn"], "sure": ["hn"]}));
+    let r = w.ok(sure(w.v(&v).at));
     assert_eq!(r["begun"], json!(["hn"]));
     wait(&w);
     assert_eq!(w.v(&v).title, "Show HN: the model's");
     // one past draft never
     w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
-    let r = w.ok(json!({"do": "versions_draft", "id": p, "platforms": ["hn"], "sure": ["hn"]}));
+    let r = w.ok(sure(w.v(&v).at));
     assert_eq!(r["left"], json!([{"platform": "hn", "why": "past"}]));
     // a change of the person's while the model wrote is kept
     let v2 = w.version(&p, "reddit");

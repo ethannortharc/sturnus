@@ -7,66 +7,22 @@
 //
 // stdin: {"web": the page's folder, "publish_js": the plugin's script, "answer": what GET /api/publish answered,
 //         "files": {matter: what GET /api/publish?files= answered}, "matter": the matter's id,
-//         "count": texts to be counted as the page counts them,
+//         "count": texts to be counted as the page counts them, "same": [field, one text, another] for each to be compared,
 //         "track": what GET /api/publish?track=1 answered (跟踪's own answer), "lots": older lots (?before=), and for
 //         the case of pieces left out: "old" (a project whose pieces were all left out of "answer") and "answers"
 //         (what the deck answers each address the page asks)}
-// stdout: [[what was drawn, its HTML], …], and ["count", [[as the person reads it, as X counts it], …]] first when asked;
+// stdout: [[what was drawn, its HTML], …], and ["count", [[as the person reads it, as X counts it], …]] and ["same", [whether
+//         the page takes the two for one, …]] first when asked;
 //         with "old": what each view says of what was left out ("left · …"), ["asked", the addresses the page
 //         asked for, in order], and ["sent", what the page's own handlers sent for a click on 「不对」 and a saved
 //         account line] last
 //
-// publish.js is run whole, as the browser runs it after the page's own scripts, with the page's own esc, ago and the
-// workflows page's dkWfTxt and dkSee from desk.js; the rest of what it names is given here, and a name it uses that is
-// not given is an error, so that nothing is drawn by a stand-in without this file saying so.
+// publish.js is run whole, in the world of page_world.js. (what happens as a person types while the deck is slow and
+// others write: live.js)
 
 const fs = require('fs');
+const inWorld = require('./page_world.js');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
-const read = name => fs.readFileSync(input.web + '/' + name, 'utf8');
-const line = (src, begins) => {
-  const l = src.split('\n').find(l => l.startsWith(begins));
-  if (!l) throw new Error('not found in the page: ' + begins);
-  return l;
-};
-const block = (src, begins) => {
-  const ls = src.split('\n'), i = ls.findIndex(l => l.startsWith(begins));
-  if (i < 0) throw new Error('not found in the page: ' + begins);
-  const j = ls.findIndex((l, k) => k > i && l === '}');
-  return ls.slice(i, j + 1).join('\n');
-};
-const app = read('app.js'), desk = read('desk.js');
-const real = [
-  line(app, 'const esc = '), block(app, 'function ago('), line(app, 'const agoT = '),
-  line(desk, 'const DKPLUG = '), line(desk, 'const dkHref = '), line(desk, 'const dkWfTxt = '),
-  line(desk, 'const DKUNSEEN = '), line(desk, 'const dkSee = '),
-].join('\n');
-
-const out = [];
-const kept = {};
-const given = {
-  window: { parseRoute: () => ({ name: '' }), build() {}, render() {}, dkCrumb: () => '' },
-  document: { addEventListener(t, f) { (given.__on[t] = given.__on[t] || []).push(f); }, hidden: true, activeElement: null, getElementById: () => null },
-  location: { hash: '' },
-  store: { get: (k, d) => (k in kept ? kept[k] : d), set: (k, v) => { kept[k] = v; } },
-  S: { sessions: [] }, DK: { surf: { piles: [] } }, DKP: [], DKX: { brief: () => '', briefSig: () => 0 }, LANG: 'zh', EN: {},
-  route: { name: 'publish', view: 'content', m: '' },
-  tt: (zh, en) => (given.LANG === 'en' ? en : zh),
-  t: (zh, more) => (more ? zh.replace(/\{(\w+)\}/g, (_, k) => more[k]) : zh),
-  dkGet: async u => { given.__asked.push(u); const a = given.__in.answers; return a && Object.prototype.hasOwnProperty.call(a, u) ? JSON.parse(JSON.stringify(a[u])) : null; },
-  dkOn: () => false, dkPlugged() {}, toast() {}, render() {}, build() {}, phone: () => false,
-  dkK: id => `#/k/${encodeURIComponent(id)}`, api: async (name, body) => { given.__sent.push([name, body]); return { ok: true }; }, $: () => null, dkFrame: b => b,
-  __in: input, __out: out, __asked: [], __wait: null, __on: {}, __sent: [],
-};
-const world = new Proxy(given, {
-  has: (t, k) => typeof k === 'string' && !(k in globalThis),
-  get: (t, k) => {
-    if (k === Symbol.unscopables) return undefined;
-    if (!(k in t)) throw new ReferenceError(`the page uses ${String(k)}, which this test does not give it`);
-    return t[k];
-  },
-  set: (t, k, v) => { t[k] = v; return true; },
-});
-
 const driver = `
 // What a file or a session could make the deck say, were it to pass it on as it is (it does not: tests/page.rs):
 // markup in every text it has, a table where a text is looked for, markup where a number is.
@@ -90,27 +46,37 @@ function drawAll(tag) {
     LANG = lang;
     const put = (what, html) => __out.push([tag + ' · ' + lang + ' · ' + what, String(html)]);
     route = { name: 'publish', view: 'content', m: '' };
-    PB.open = {}; PB.cell = ''; PB.form = null; PB.files = {}; PB.sure = null; PB.pick = {};
+    PB.open = {}; PB.cell = ''; PB.forms = {}; PB.files = {}; PB.sure = null; PB.pick = {}; PB.plat = {}; PB.how = false;
     put('head', pbHeadHtml());
     put('content, closed', pbContentHtml());
+    PB.how = true; put('content, the steps shown', pbContentHtml()); PB.how = false;
     for (const pc of pbPieces()) {
       PB.open[pc.id] = true;
       PB.pick[pc.id] = new Set(pbPlatforms().map(p => p.id));
-      PB.sure = { piece: pc.id, mine: pbPlatforms().map(p => p.id) };
+      PB.sure = { piece: pc.id, mine: Object.fromEntries(pbPlatforms().map(p => [p.id, 1])) };
       put('piece ' + pc.id, pbPieceHtml(pc));
       for (const v of pbA(pc.versions)) { PB.cell = v.id; put('version ' + v.id, pbPieceHtml(pc)); put('cell ' + v.id, pbCellHtml(pc, v)); }
       PB.cell = '';
-      PB.form = { id: pc.id, matter: pc.matter, title: pbT(pc.title), say: pbT(pc.say), link: pbT(pc.link), files: [] };
-      PB.files[pc.matter] = { list: pbA((__in.files[pc.matter] || {}).files) };
+      // (as it is opened; with each field changed here and elsewhere; and with the matter's files not to be read again)
+      const f = pbFormNew(pc), list = pbA((__in.files[pc.matter] || {}).files);
+      PB.forms = { [pc.id]: f };
+      PB.files[pc.matter] = { list };
       put('piece form ' + pc.id, pbPieceHtml(pc));
-      PB.form = null;
+      Object.assign(f, { title: M, say: M, link: M, files: list.map(x => x && x.id).reverse(), clash: { title: true, say: true, link: true, files: true } });
+      PB.files[pc.matter] = { list, fault: true };
+      put('piece form, changed twice ' + pc.id, pbPieceHtml(pc));
+      PB.files[pc.matter] = { list: null, fault: true };
+      put('piece form, no files read ' + pc.id, pbPieceHtml(pc));
+      PB.forms = {}; PB.files[pc.matter] = { list };
     }
     route = { name: 'publish', view: 'content', m: __in.matter };
-    PB.form = { id: '', matter: __in.matter, title: M, say: M, link: M, files: [] };
+    PB.forms = { '': { ...pbFormNew(null, __in.matter), title: M, say: M, link: M } };
     put('new piece form', pbContentHtml());
-    PB.form = null;
+    PB.forms = {};
     route = { name: 'publish', view: 'platforms', m: '' };
     put('platforms', pbPlatformsHtml());
+    for (const p of pbPlatforms()) PB.plat[p.id] = true;
+    put('platforms, pulled open', pbPlatformsHtml());
     route = { name: 'publish', view: 'track', m: '' };
     put('track', pbTrackHtml());
     put('views', pbViewsHtml());
@@ -125,7 +91,7 @@ async function left() {
   const all = __in.answer, lots = __in.lots || [];
   for (const lang of ['zh', 'en']) {
     LANG = lang;
-    PB.j = all; PB.lots = []; PB.t = null; PB.open = {}; PB.cell = ''; PB.form = null;
+    PB.j = all; PB.lots = []; PB.t = null; PB.open = {}; PB.cell = ''; PB.forms = {};
     route = { name: 'publish', view: 'content', m: '' };
     put('head', pbHeadHtml());
     put('content', pbContentHtml());
@@ -158,11 +124,13 @@ async function left() {
   const unprop = { dataset: { pbV: 'v-0000000001', pbUnprop: 'https://news.ycombinator.com/item?id=7' }, disabled: false };
   await fire('click', { target: { closest: s => (s === '[data-pb-v]' || s === '[data-pb-unprop]' ? unprop : null) } });
   const form = { id: '', dataset: { pbAcctform: 'hn' }, closest: () => form, querySelector: s => (s === '[name=account]' ? { value: 'someone' } : null) };
+  PB.acct = { hn: 'someone' };  // (typed there: one that was not is not sent)
   await fire('submit', { target: form, preventDefault() {} });
   __out.push(['sent', JSON.stringify(__sent)]);
 }
 // (how each text of input.count is counted: as the person reads it, and as X counts it)
 if (Array.isArray(__in.count) && __in.count.length) __out.push(['count', JSON.stringify(__in.count.map(s => [pbCount(s), pbCountX(s)]))]);
+if (Array.isArray(__in.same)) __out.push(['same', JSON.stringify(__in.same.map(([f, a, b]) => pbSame(f, a, b)))]);
 // (the older lots are drawn with the first, but in the case of pieces left out, where left() draws them)
 const lots = __in.old ? [] : __in.lots || [];
 PB.j = __in.answer; PB.t = __in.track || null; PB.lots = lots;
@@ -175,6 +143,9 @@ drawAll('hostile');
 PB.lots = [];
 if (__in.old) __wait = left();
 `;
-given.__text = "'use strict';\n" + real + '\n' + fs.readFileSync(input.publish_js, 'utf8') + '\n' + driver;
-with (world) { eval(__text); }
-Promise.resolve(given.__wait).then(() => console.log(JSON.stringify(out)), e => { console.error((e && e.stack) || String(e)); process.exit(1); });
+const given = inWorld(input, driver, given => ({
+  dkGet: async u => { given.__asked.push(u); const a = input.answers; return a && Object.prototype.hasOwnProperty.call(a, u) ? JSON.parse(JSON.stringify(a[u])) : null; },
+  api: async (name, body) => { given.__sent.push([name, body]); return { ok: true }; },
+  __in: input, __out: [], __asked: [], __sent: [], __wait: null,
+}));
+Promise.resolve(given.__wait).then(() => console.log(JSON.stringify(given.__out)), e => { console.error((e && e.stack) || String(e)); process.exit(1); });

@@ -1072,6 +1072,8 @@ fn when_the_loop_takes_a_step_follows_the_setting_the_quiet_the_day_s_count_and_
     change(NOW + 10.0);
     let st = x.standing();
     assert_eq!((st.today, st.per_day, st.state), (2, 2, "spent"));
+    // (of packages alone: what else asks whether the deck may spend on this project is not told no by it)
+    assert_eq!(api::Packs::spend_why(&x.pack, "m-proj").unwrap(), None);
     x.pack.pass();
     assert_eq!(x.model.asked().len(), 2);
     // (the person's word goes past it, and counts)

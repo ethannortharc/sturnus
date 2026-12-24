@@ -7,6 +7,7 @@
 //! test then reads off its own function (`self.said`), this reads off what reached the session (`Sessions::said`).
 
 mod p21;
+mod page;
 
 use std::sync::Arc;
 
@@ -3529,6 +3530,74 @@ fn test_where_a_product_can_be_seen_is_found_with_no_model() {
     let got =
         t.d.act(json!({"do": "product_take", "id": t.bid, "url": "file:dist/index.html"}));
     assert!(!got.0);
+}
+
+/// An address typed into a matter's card on the desk, or on its product's own page, over what the deck answers here
+/// (`product_page.js`): it is there, and the keyboard with it, whatever comes meanwhile (what a search found, a page a
+/// session gave the matter, a reading of before); a press on 「打开」 is not lost to a drawing; one refused can be put
+/// right; and the address that was kept is the one shown.
+#[test]
+fn an_address_being_typed_is_there_whatever_comes_meanwhile() {
+    let _one = serial();
+    let t = looks("bot6");
+    let id = t.gid.as_str();
+    // (an action's answer as the page is given it)
+    let act = |b: Value| {
+        let mut j = json!({"msg": ""});
+        match said(&t.d.act(b)).as_array().unwrap().as_slice() {
+            [ok, Value::Object(o)] => {
+                j.as_object_mut().unwrap().extend(o.clone());
+                j["ok"] = ok.clone();
+            }
+            [ok, msg] => j = json!({"ok": ok, "msg": msg}),
+            _ => unreachable!(),
+        }
+        j
+    };
+    let is = || t.d.m.product(id).unwrap().unwrap();
+    let none = is();
+    *lock(&t.d.bot.found) = vec![obj(
+        json!({"url": "http://127.0.0.1:5180/", "what": "node", "kind": "running"}),
+    )];
+    let found = act(json!({"do": "product_find", "id": id}));
+    let refused = act(json!({"do": "product", "id": id, "url": "nowhere"}));
+    let kept = act(json!({"do": "product", "id": id, "url": "http://127.0.0.1:5181/"}));
+    let has = is();
+    let more =
+        act(json!({"do": "product", "id": id, "url": "http://127.0.0.1:5182/", "name": "控制台"}));
+    let two = is();
+    let typed = "http://127.0.0.1:59";
+    let set =
+        act(json!({"do": "product", "id": id, "url": typed, "name": "控制台", "was": "控制台"}));
+    let put = is();
+    assert_eq!(
+        [
+            &found["ok"],
+            &refused["ok"],
+            &kept["ok"],
+            &more["ok"],
+            &set["ok"]
+        ],
+        [true, false, true, true, true].map(Value::Bool).each_ref()
+    );
+    let (first, second) = (has["url"].clone(), two["url"].clone());
+    let input = json!({"none": none, "found": found, "refused": refused, "kept": kept, "has": has, "two": two, "put": put});
+    let Some(d) = page::page("product_page.js", input) else {
+        return;
+    };
+    assert_eq!(
+        d,
+        json!({
+            "typing": [[true, "http://127", true], 0], "left": [[true, "http://127", false], 1],
+            "held": [[true, first, false], 0], "sent": first, "shown": first,
+            "later": [first, 0],
+            "refused": [true, "nowhere", true],
+            "given": [[true, "http://127", true], ""], "given_left": first,
+            "page": first, "page_typing": [true, typed, true], "page_left": second,
+            "page_anew": [false, typed, false], "page_keyboard": [true, 1, 2, typed], "page_sent": [typed, true, true],
+            "page_put": [typed, typed],
+        })
+    );
 }
 
 #[test]

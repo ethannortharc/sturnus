@@ -321,28 +321,30 @@ function kInMenu(e, open, box, button) {
   const el = document.querySelector(open ? `${box} [role="menuitem"]` : button);
   if (el) el.focus();
 }
+// (a way in as it is read out: always by the name it is seen under, then what there is to say of it)
+const kNamed = (name, say) => (say.startsWith(name) ? say : `${name}${tt('：', ': ')}${say}`);
 function kDrawSide() {
   const kept = (S.kept || []).filter(k => !k.archived), spaces = (S.spaces || []).filter(w => !w.archived);
   const need = S.sessions.filter(attention).length + (S.inbox || []).length + (S.lock_issues || []).length;
   const boards = Object.values(S.boards || {}), bCalls = boards.reduce((n, b) => n + (b.calls || 0), 0);
-  // (the number on Tasks: those a session is waiting on the person for. One that waits with no session left to hear the
-  // answer asks for nothing now: the Tasks page lists those, and offers to put them aside)
+  // (what Tasks says when it is pointed at: those a session is waiting on the person for. One that waits with no session
+  // left to hear the answer asks for nothing now: the Tasks page lists those, and offers to put them aside)
   const tNeed = (S.tasks || []).filter(x => x.shown === 'needs' && !x.orphan).length, tSay = tNeed ? tt(`任务：${tNeed} 件有会话在等你回答`, `Tasks: ${tNeed} with a session waiting for your answer`) : tt('任务', 'Tasks'), qReady = (S.queue || []).filter(i => i.status === 'ready').length;
   const off = Date.now() - lastOk > 6000;
-  const rvNew = ((S.review || {}).new || 0) > store.get('deck.rvSeen', 0) && route.name !== 'review';  // (a report written since the reports were last looked at)
   const narrow = sideOff && !phone();
   $('#ks').classList.toggle('strip', narrow);  // (not 'rail': that is the old frame's, and hidden here)
   let held = null;
   const drawn = draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, kept.map(k => (kBand(k) < 2 ? kBand(k) : kAt(k))), [...KV.mopen], [...KV.mold], [...KV.open], [...KV.shut], KV.go, KV.go && OV.at, KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k), (kLive(k) || {}).unread || 0, k.unseen, kBy(k), kStopLine(kLive(k)), k.matter && [k.matter.id, k.matter.title], kAfter(k), (k.moving || {}).stage]), [...KV.mshut], spaces.map(w => [w.id, w.name, w.places.length]),
-    need, bCalls, tNeed, qReady, rvNew, off, S.version, kChips().map(c => [c.key, c.dot, c.say]), Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme, (t => t && [t.k, t.kind, Math.round(t.pct)])(kAgentsTop())], () => {
+    need, bCalls, tNeed, qReady, off, S.version, kChips().map(c => [c.key, c.dot, c.say]), Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme, (t => t && [t.k, t.kind, Math.round(t.pct)])(kAgentsTop())], () => {
     held = kSideHold(kSideList());
-    // (the row over the list, by what is used: the agents, what built-in plugins put there, the tasks, the briefings; the
-    // rest under ···, whose number is what of it waits for the person. Messages, reports and the queue are out of it: a
-    // session's own page has the first two, and the queue is in ··· while something queued waits. Search finds each by name)
+    // (the row over the list, four places at most: the agents, what built-in plugins put there, the tasks; the rest under
+    // ···. Names alone, always whole: a count would push them out of the row as it grew. How many wait is said when a
+    // place is pointed at, and on its page; a dot says that something under ··· waits. The briefings are on the desk's
+    // side, in its bar. Messages, reports and the queue are out of the row: a session's own page has the first two, and
+    // the queue is in ··· while something queued waits. Search finds each by name)
     const at = route.name, more = ['talk', 'reports', 'queue', 'plans', 'boards', 'board'].includes(at), plans = (S.plans || []).filter(x => x.live).length, moreHot = bCalls + qReady;
     const agTop = kAgentsTop(), agSay = agTop ? tt(`Agent：账号、额度和费用（用得最多的是${acctName(agTop)} ${Math.round(agTop.pct)}%）`, `Agents: accounts, limits and cost (most used: ${acctName(agTop)}, ${Math.round(agTop.pct)}%)`) : tt('Agent：账号、额度和费用', 'Agents: accounts, limits and cost');
     const agRing = acctRing(agTop ? kAgents().flatMap(g => g.accts).sort((x, y) => Math.max(0, ...y.wins.map(w => w.pct)) - Math.max(0, ...x.wins.map(w => w.pct)))[0].wins : []);
-    const rvSay = rvNew ? tt('简报：有新写好的报告', 'Briefings: a new report') : tt('简报：日报、周报、月报、年报', 'Briefings: the day, the week, the month, the year');
     const here = at === 'space' ? route.key : at === 'session' ? ((kOf(route.kept) || {}).space || '~none') : '';
     const none = kept.filter(k => !kSpace(k.space) || kSpace(k.space).archived);
     // (the workspaces in the order chosen for sessions: those with a session under way, by name, then the one with the latest; the one with the newest session first; by name; or those that need the person, then those at work)
@@ -361,8 +363,8 @@ function kDrawSide() {
         <a class="kr-b kr-new" href="#/" title="${tt('新会话（N）', 'New session (N)')}" aria-label="${tt('新会话', 'New session')}">${I.plus}</a>
         <button class="kr-b" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <span class="kr-sep"></span>
-        <a href="#/agents" class="kr-b${at === 'agents' ? ' on' : ''}" title="${esc(agSay)}" aria-label="${esc(agSay)}">${agRing}</a>${kChips().map(c => `<a href="${c.href}" class="kr-b${c.at.includes(at) ? ' on' : ''}" title="${esc(c.say)}" aria-label="${esc(c.say)}">${c.icon}${c.dot ? `<i class="new ${c.dot}"></i>` : ''}</a>`).join('')}
-        ${rb('#/tasks', at === 'tasks', I.check, tSay, tNeed, true)}<a href="#/review" class="kr-b${at === 'review' ? ' on' : ''}" title="${rvSay}" aria-label="${rvSay}">${KI.back}${rvNew ? '<i class="new"></i>' : ''}</a>
+        <a href="#/agents" class="kr-b${at === 'agents' ? ' on' : ''}" title="${esc(agSay)}" aria-label="${esc(agSay)}">${agRing}</a>${kChips().map(c => `<a href="${c.href}" class="kr-b${c.at.includes(at) ? ' on' : ''}" title="${esc(c.say)}" aria-label="${esc(kNamed(c.name, c.say))}">${c.icon}${c.dot ? `<i class="new ${c.dot}"></i>` : ''}</a>`).join('')}
+        ${rb('#/tasks', at === 'tasks', I.check, tSay)}
         ${at === 'boards' || at === 'board' || bCalls ? rb('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls, true) : ''}${at === 'queue' || qReady ? rb('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady, true) : ''}
         ${at === 'talk' ? rb('#/talk', true, I.mail, tt('消息', 'Messages')) : at === 'reports' ? rb('#/reports', true, I.doc, tt('报告', 'Reports')) : at === 'plans' ? rb('#/plans', true, KI.clock, tt('定时', 'By the clock'), plans) : ''}
         <span class="kr-sep"></span>
@@ -372,8 +374,7 @@ function kDrawSide() {
           <button class="kr-b" id="ksSet" title="${tt('设置', 'Settings')}" aria-label="${tt('设置', 'Settings')}">${KI.gear}</button></div>`;
       return;
     }
-    // (a place in one line of the sidebar: its word where words are two characters long, its mark where they are not — three English words and their counts do not fit a line)
-    const chip = (href, on, icon, label, n, hot, full) => `<a href="${href}" class="ks-chip${on ? ' on' : ''}" title="${full || label}"${LANG === 'zh' ? '' : ` aria-label="${full || label}"`}>${LANG === 'zh' ? `<span>${label}</span>` : icon}${n ? `<span class="n${hot ? ' hot' : ''}">${big(n)}</span>` : ''}</a>`;
+    const chip = (href, on, label, full, dot = '', lead = '', id = '') => `<a class="ks-chip${on ? ' on' : ''}"${id && ` id="${id}"`} href="${href}" title="${esc(full)}" aria-label="${esc(kNamed(label, full))}">${lead}<span>${esc(label)}</span>${dot && `<i class="ks-dot ${dot}"></i>`}</a>`;
     const place = (href, on, icon, label, n) => `<a role="menuitem" href="${href}"${on ? ' class="on" aria-current="page"' : ''}>${icon}<span>${label}</span>${n ? `<span class="n hot">${big(n)}</span>` : ''}</a>`;
     const moreSay = [bCalls ? tt(`讨论里有 ${bCalls} 条叫你`, `${bCalls} for you in the discussions`) : '', qReady ? tt(`${qReady} 件排队的事等你发`, `${qReady} queued, waiting for you to send`) : ''].filter(Boolean).join(tt('；', '; ')) || tt('更多：讨论、定时', 'More: discussions, by the clock');
     // (each session stays where it belongs, whatever its standing: a list that moves rows about as they stop and go is
@@ -413,10 +414,8 @@ function kDrawSide() {
         <a class="ks-new${at === 'home' ? ' on' : ''}" href="#/">${I.plus}<span>${tt('新会话', 'New session')}</span><kbd>N</kbd></a>
         <button class="ks-ib" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <button class="ks-ib" id="ksFold" title="${tt('收成一条图标栏（⌘B）', 'Fold to a strip of icons (⌘B)')}" aria-label="${tt('收起侧栏', 'Fold the sidebar')}">${KI.side}</button></div>
-      <nav class="ks-nav"><a class="ks-chip${at === 'agents' ? ' on' : ''}" id="ksAgents" href="#/agents" title="${esc(agSay)}" aria-label="${esc(agSay)}">${agRing}${LANG === 'zh' ? '<span>Agent</span>' : ''}</a>
-        ${kChips().map(c => `<a class="ks-chip${c.at.includes(at) ? ' on' : ''}" href="${c.href}" title="${esc(c.say)}" aria-label="${esc(c.say)}">${LANG === 'zh' ? `<span>${esc(c.name)}</span>` : c.icon}${c.dot ? `<i class="ks-dot ${c.dot}"></i>` : ''}</a>`).join('')}
-        ${chip('#/tasks', at === 'tasks', I.check, tt('任务', 'Tasks'), tNeed, true, tSay)}<a href="#/review" class="ks-chip${at === 'review' ? ' on' : ''}" title="${rvSay}"${LANG === 'zh' ? '' : ` aria-label="${rvSay}"`}>${LANG === 'zh' ? `<span>${tt('简报', 'Briefings')}</span>` : KI.back}${rvNew ? '<i class="ks-dot"></i>' : ''}</a>
-        <div class="ks-pl"><button class="ks-chip ic${KV.places || more ? ' on' : ''}" data-kplaces aria-haspopup="menu" aria-expanded="${KV.places}" title="${esc(moreSay)}" aria-label="${esc(moreSay)}">${KI.dots}${moreHot ? `<span class="n hot">${big(moreHot)}</span>` : ''}</button>
+      <nav class="ks-nav">${chip('#/agents', at === 'agents', 'Agent', agSay, '', agRing, 'ksAgents')}${kChips().map(c => chip(c.href, c.at.includes(at), c.name, c.say, c.dot)).join('')}${chip('#/tasks', at === 'tasks', tt('任务', 'Tasks'), tSay)}
+        <div class="ks-pl"><button class="ks-chip ic${KV.places || more ? ' on' : ''}" data-kplaces aria-haspopup="menu" aria-expanded="${KV.places}" title="${esc(moreSay)}" aria-label="${esc(kNamed(tt('更多', 'More'), moreSay))}">${KI.dots}${moreHot ? '<i class="ks-dot warn"></i>' : ''}</button>
           ${KV.places ? `<div class="ks-menu" role="menu" aria-label="${tt('更多', 'More')}">${place('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls)}${place('#/plans', at === 'plans', KI.clock, tt('定时', 'By the clock'), 0)}${qReady || at === 'queue' ? place('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady) : ''}</div>` : ''}</div></nav>
       <div class="ks-h"><span>${tt('会话', 'Sessions')}</span>${keys.length ? `<button class="ks-ib" data-kshutall="${allShut ? 0 : 1}" data-keys="${esc(keys.join(' '))}" title="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}" aria-label="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}">${allShut ? KI.unshut : KI.shut}</button>` : ''}
         <div class="ks-arr"><button class="ks-arrb" data-karr aria-haspopup="menu" aria-expanded="${KV.arr}" title="${tt('分组和排序', 'Grouping and order')}"><span class="ks-arrt">${tt(...KGROUP[KV.view])}<i>·</i>${tt(...KSORT[KV.sort])}</span>${chev(true)}</button>
@@ -1546,7 +1545,7 @@ function kNotify() {
 // time still runs is written when it is opened. Looking back: what was done, what is left, what went wrong, what was
 // learnt. Looking forward: ideas, what could be a project of its own, what is worth going deeper into; and, for a week,
 // what was found outside on its subjects.)
-const RV = { v: null, at: 0, want: '', news: 0 };
+const RV = { v: null, at: 0, want: '', news: 0, n: 0, got: 0, drawn: null };  // (n, got: how many times it was asked for, and which of them was answered last; drawn: the report that stands on the page)
 const RSPAN = { day: ['日报', 'Day'], week: ['周报', 'Week'], month: ['月报', 'Month'], year: ['年报', 'Year'] };
 const RMON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'], RWD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 function rvDays(span, key) {  // (the first and the last day of a span, each at noon)
@@ -1565,21 +1564,29 @@ function rvName(span, key, short) {  // (a span as the person reads it; SHORT: a
   return tt(`${a.getFullYear()}年`, `${a.getFullYear()}`);
 }
 async function rvLoad(span, key) {
-  const want = `${span}/${key}`;
-  RV.want = want; RV.at = Date.now(); RV.news = (S && S.review || {}).new || 0;
+  const want = `${span}/${key}`, n = ++RV.n;
+  const news = (S && S.review || {}).new || 0;
+  RV.want = want; RV.at = Date.now(); RV.news = news;
   try {
     const v = await (await fetch(`/api/review?span=${span}&key=${encodeURIComponent(key || '')}`, { cache: 'no-store' })).json();
-    if (RV.want !== want || !v.span) return;
+    if (RV.want !== want || n < RV.got || !v.span) return;  // (asked for before the one that was answered last: an older report may be in it)
+    RV.got = n;
+    v.news = news;
     RV.v = v;
     // (an address that names no span was answered with the one that runs now: the address is put right, not asked for again and again)
     if (route.name === 'review' && route.key && v.key !== route.key) return location.replace(`#/review/${v.span}/${v.key}`);
     render();
   } catch {}
 }
+// (the report written last, of the latest of each span: its span and its key. What was found outside is its week's)
+function rvNewest() {
+  const rv = (S && S.review) || {}, all = Object.keys(RSPAN).filter(x => rv[x] && rv[x].key).sort((a, b) => (rv[b].made || 0) - (rv[a].made || 0)), at = all.length && (rv.new || 0) > (rv[all[0]].made || 0) && rv.week ? 'week' : all[0];
+  return at ? [at, rv[at].key] : ['', ''];
+}
 const rvKey = () => route.key || (((S || {}).review || {})[route.span] || {}).key || '';  // (no span named: the last one that is finished)
 function kBuildReview() {
   $('#view').innerHTML = `<div class="rv"><div class="rv-top" id="rvTop"></div><div id="rvBody"></div><div class="rv-plug" id="rvPlug"></div></div>`;
-  RV.v = null;
+  RV.v = RV.drawn = null;
   store.set('deck.rvSpan', route.span);
   rvLoad(route.span, rvKey());
 }
@@ -1630,7 +1637,6 @@ function kDrawReview() {
   const span = route.span, v = RV.v && RV.v.span === span && (!route.key || RV.v.key === route.key) ? RV.v : null, rv = S.review || {};
   const waiting = v && (v.asked || v.looking);
   if (Date.now() - RV.at > (!v || waiting ? 2500 : 90000) || (v && (rv.new || 0) > RV.news)) rvLoad(span, v ? v.key : rvKey());
-  if ((rv.new || 0) > store.get('deck.rvSeen', 0)) store.set('deck.rvSeen', rv.new);
   const key = v ? v.key : route.key, busy = rv.busy;
   // (as many of the spans beside this one as the row has room for, this one in their middle)
   const cnt = Math.max(3, Math.min(11, Math.floor(((($('#rvTop') || {}).clientWidth || 900) - 76) / { day: 58, week: 96, month: 58, year: 70 }[span])));
@@ -1644,16 +1650,22 @@ function kDrawReview() {
   draw('rv-body', [v, LANG, v && v.body && Object.keys(v.body.sessions || {}).map(id => { const k = kOf(id); return k && kTitle(k); }), rv.on, rv.look], () => {
     if (!v) { $('#rvBody').innerHTML = `<div class="rv-wait"><i class="spin"></i>${tt('正在读…', 'Reading…')}</div>`; return; }
     const when = `<div class="rv-when"><b>${esc(rvName(v.span, v.key))}</b>${v.running ? `<span class="rv-tag">${tt('还没结束，到现在为止', 'Still running: so far')}</span>` : ''}${v.made && v.body ? `<span class="hint">${tt('写于 ', 'Written ')}${esc(kDay(v.made))}</span>` : ''}
-      ${v.body && !waiting ? `<button class="btn" data-rvdo="anew" title="${tt('按现在的记录重新写这一份', 'Write this one again from the record as it is now')}">${tt('重新写', 'Write again')}</button>` : ''}</div>`;
+      ${v.body && !waiting && !v.error ? `<button class="btn" data-rvdo="anew" title="${tt('按现在的记录重新写这一份', 'Write this one again from the record as it is now')}">${tt('重新写', 'Write again')}</button>` : ''}</div>`;
     const what = tt(...RSPAN[v.span]);
+    const failed = v.error && !v.asked ? `<div class="rv-wait bad${v.body ? ' slim' : ''}"><span>${v.body ? tt('重新写没写成，下面还是原来那份：', 'Writing it again failed; below is the earlier one: ') : tt(`这份${what}没写成：`, `This report was not written: `)}${esc(v.error)}</span><button class="btn" data-rvdo="anew">${tt('再试一次', 'Try again')}</button></div>` : '';
     let body;
-    if (v.error && !v.asked) body = `<div class="rv-wait bad">${tt(`这份${what}没写成：`, `This report was not written: `)}${esc(v.error)}<button class="btn" data-rvdo="anew">${tt('再试一次', 'Try again')}</button></div>`;
+    RV.drawn = null;
+    if (failed && !v.body) body = failed;
     else if (!v.has || v.empty) body = `<div class="rv-wait">${tt('这段时间没有记录。', 'Nothing was said in this span.')}</div>`;
     else if (waiting && !v.body) body = `<div class="rv-wait"><i class="spin"></i>${v.busy && v.busy[0] !== 'look' && (v.busy[0] !== v.span || v.busy[1] !== v.key) ? tt(`正在写这份${what}，先写它要读的：${RSPAN[v.busy[0]][0]} ${rvName(v.busy[0], v.busy[1])}`, `Writing this report; first what it is read from: ${rvName(v.busy[0], v.busy[1])}`) : tt(`正在写这份${what}，一般不到一分钟。`, 'Writing this report: under a minute as a rule.')}</div>`;
     else if (!v.body) body = `<div class="rv-wait">${tt(`这份${what}还没写。`, 'This report is not written yet.')}<button class="btn" data-rvdo="anew">${tt('现在写', 'Write it now')}</button></div>`;
-    else body = `${waiting ? `<div class="rv-wait slim"><i class="spin"></i>${tt('正在按新的记录重新写，写好后这里会换成新的。', 'Being written again from the newer record; this page changes when it is done.')}</div>` : ''}${rvDoc(v)}${rvLook(v)}`;
+    else body = `${failed}${v.asked ? `<div class="rv-wait slim"><i class="spin"></i>${tt('正在按新的记录重新写，写好后这里会换成新的。', 'Being written again from the newer record; this page changes when it is done.')}</div>` : ''}${rvDoc(v)}${rvLook(v)}`;
     $('#rvBody').innerHTML = `<article class="rv-doc">${when}${body}</article>`;
+    if (v.body && !v.empty && v.has) RV.drawn = { is: [v.span, v.key].join(), news: v.news };
   });
+  // (looked at: the report written last stands on the page, read since it was written, and the page is in sight. One that
+  // waits to be drawn, an older one, or a page left open in a tab behind, has not shown it)
+  if (RV.drawn && RV.drawn.news >= (rv.new || 0) && RV.drawn.is === rvNewest().join() && !document.hidden && (rv.new || 0) > store.get('deck.rvSeen', 0)) store.set('deck.rvSeen', rv.new);
   // (what built-in plugins add below the report: desk.js)
   if (window.dkPlugParts) dkPlugParts('review', $('#rvPlug'));
 }

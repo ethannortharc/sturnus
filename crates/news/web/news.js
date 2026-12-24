@@ -494,7 +494,7 @@ function nwDraw() {
   nwConfirmCheck();
   const sig = JSON.stringify([j.letters, j.letter, j.issues, j.issue, j.latest, j.run, j.queue, j.note, j.dry, j.sending, j.send_tests, nwO(j.services).send, ['writer', 'writer_key_set', 'briefing', 'codex', 'codex_model', 'search_model', 'models'].map(k => nwO(j.services)[k]), NW.mopen, nwSigned(), route.view, route.l, route.i, NW.form, NW.sform, NW.confirm, NW.confirmGone, NW.open, NW.why, NW.first && route.view, LANG, phone(), Math.floor(Date.now() / 60000)]);
   if (sig === NW.sig) return;
-  if (nwTyping()) { NW.redraw = true; return; }
+  if (nwTyping() || underPress()) { NW.redraw = true; return; }
   NW.sig = sig; NW.redraw = false;
   el.querySelector('.nw-head').innerHTML = nwHeadHtml();
   const top = el.scrollTop;

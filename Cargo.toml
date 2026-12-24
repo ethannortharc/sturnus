@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["zellij-jump"]
 
 [workspace.package]
-version = "0.60.0"
+version = "0.61.0"
 edition = "2024"
 license = "MIT"
 authors = ["Ethan H.B. Zhou"]
