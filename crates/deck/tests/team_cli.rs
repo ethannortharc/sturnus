@@ -1026,12 +1026,13 @@ fn a_project_s_own_workflow_is_drafted_for_the_person_never_started() {
 /// Nothing is started past the overview's switches (packages off, the project held, a day's count used up), nor with
 /// an input missing, a workflow that is not right, or from a folder of no matter; each refusal says why, and none
 /// counts against the day.
-/// A team is put on the asker's own repository: the one of the folder the deck knows its session to be in (its
-/// record's, a worktree's being its repository's), never where its words went. (Fixed after the first mending: a
-/// session in alpha that had read files of beta was refused a team in alpha, which 0.49.0 started.) A session that
-/// changed its folder to beta in a tool call is still alpha's.
+/// A team is put on a project of the asker's own: the one of the folder the deck knows its session to be in (its
+/// record's, a worktree's being its repository's), whatever its words led to (fixed after the first mending of 0.49: a
+/// session in alpha that had read files of beta was refused a team in alpha), and the one the person's desk has it
+/// under; by the folder it asks from, which of the two. A folder that a tool call changed to is no project of its own
+/// by that, and one in no project at all leaves the choice to the desk.
 #[test]
-fn a_team_is_put_on_the_repository_of_the_asker_s_folder() {
+fn a_team_is_put_on_a_project_of_the_asker_s_own() {
     let w = world("whose");
     let go = ["--workflow", "build", "--goal", "Add a thing", "--n", "1"];
     let ask = |who: &str, cwd: &str, pid: i64| {
@@ -1040,7 +1041,7 @@ fn a_team_is_put_on_the_repository_of_the_asker_s_folder() {
         body["pid"] = json!(pid);
         w.ask("team-start", who, cwd, body)
     };
-    // in alpha, its last words traced to beta (it read files of beta)
+    // in alpha, and nothing traced yet: beta is another project
     let kid =
         w.d.book
             .add(
@@ -1052,6 +1053,16 @@ fn a_team_is_put_on_the_repository_of_the_asker_s_folder() {
                 None,
             )
             .unwrap();
+    // (a tool call having changed its folder to beta: its program says beta, its record alpha)
+    let pid = w.session_kept("reader-1", &w.beta_dir, &kid);
+    let (code, text) = ask("reader-1", &w.beta_dir, pid);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.contains(" is in another project (beta), and reader-1 works for alpha. That project's work is passed on to it (amail pass)")
+            && text.ends_with(": a team is put only on your own project"),
+        "{text}"
+    );
+    // its last words traced to beta (it read files of beta): the desk has it there, and alpha is its own still
     w.d.book
         .tx(|c| {
             c.execute(
@@ -1068,18 +1079,20 @@ fn a_team_is_put_on_the_repository_of_the_asker_s_folder() {
         text.starts_with("started: t-") && text.contains(" on alpha,"),
         "{text}"
     );
-    let jid = started_id(&text);
-    w.d.d.teams.stop(&jid).unwrap();
-    // the same session, a tool call having changed its folder to beta: its program says beta, its record alpha
-    let pid = w.session_kept("reader-1", &w.beta_dir, &kid);
-    let (code, text) = ask("reader-1", &w.beta_dir, pid);
-    assert_eq!(code, 1, "{text}");
-    assert!(
-        text.contains(
-            "is not in your repository (alpha): a team is put only on your own repository"
-        ),
-        "{text}"
-    );
+    w.d.d.teams.stop(&started_id(&text)).unwrap();
+    // from beta, and from a folder of no project: on beta
+    let above = std::path::Path::new(&w.beta_dir)
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    for cwd in [&w.beta_dir, &above] {
+        let pid = w.session_kept("reader-1", cwd, &kid);
+        let (code, text) = ask("reader-1", cwd, pid);
+        assert_eq!(code, 0, "{cwd}: {text}");
+        assert!(text.contains(" on beta,"), "{cwd}: {text}");
+        w.d.d.teams.stop(&started_id(&text)).unwrap();
+    }
     // a session in a worktree of alpha
     let (place, _) = sturnus_deck::kept::worktree_add(&w.alpha_dir, "mine").unwrap();
     let wkid =
@@ -1187,11 +1200,12 @@ fn a_start_is_refused_by_the_switches_and_by_what_is_wrong() {
     );
     assert_eq!(code, 1, "{text}");
     assert!(text.contains("There is no workflow “nothing”"), "{text}");
-    // a folder of no matter: in no repository, and in a repository with no matter
+    // a folder of no matter: in no project, and in a repository with no matter
     let (code, text) = go("worker-1", &w.d.at("home"), &[]);
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.contains("is in no repository that has a matter"),
+        text.contains("which is in no project on the person's desk, and its work is on none yet")
+            && text.ends_with(": a team is put only on your own project"),
         "{text}"
     );
     let gamma = w.d.repo(
@@ -1213,13 +1227,22 @@ fn a_start_is_refused_by_the_switches_and_by_what_is_wrong() {
     assert_eq!(
         w.ask(
             "team-start",
-            "a b",
+            "a\"b",
             &w.alpha_dir,
             json!({"workflow": "build", "goal": "g"})
         )
         .0,
         2
     );
+    // the person's switch over sessions that start sessions: a team is several
+    w.d.cfg(json!({"sessions_start": false}));
+    let (code, text) = go("worker-1", &w.alpha_dir, &[]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with("the person has switched off that sessions start sessions (on the page of the agents), and a team is several"),
+        "{text}"
+    );
+    w.d.cfg(json!({"sessions_start": true}));
     // nothing of this was started, and none of it counted: three are still this session's to start
     assert_eq!(w.jobs().len(), 1);
     assert_eq!(w.d.d.teams.asked_since("worker-1", 0.0).unwrap(), (1, 1));

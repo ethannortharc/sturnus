@@ -106,6 +106,7 @@ impl api::Sessions for Rows {
     }
 }
 
+/// No accounts; and the agents here are of made-up versions.
 struct NoAccounts;
 
 impl api::Accounts for NoAccounts {
@@ -113,7 +114,14 @@ impl api::Accounts for NoAccounts {
         Obj::new()
     }
     fn agents_view(&self) -> Vec<Obj> {
-        vec![]
+        [("claude", "8.1.0"), ("codex", "0.300.0")]
+            .map(|(kind, version)| {
+                json!({"kind": kind, "version": version})
+                    .as_object()
+                    .cloned()
+                    .unwrap()
+            })
+            .into()
     }
     fn meta_of(&self, _k: &Obj, _l: Option<&Obj>, _now: f64) -> Value {
         Value::Null
@@ -226,12 +234,15 @@ impl Drop for Temp {
 
 struct W {
     dir: std::path::PathBuf,
+    cfg: Arc<Config>,
     book: Arc<Book>,
     keep: Arc<Keep>,
     desk: Arc<Desk>,
     rows: Arc<Rows>,
     switches: Arc<Switches>,
     table: Arc<Table>,
+    /// The deck's own clock (`W::later`); None: the machine's.
+    clock: Arc<Mutex<Option<f64>>>,
     /// What `run()` was asked to run, in order.
     ran: Arc<Mutex<Vec<Vec<String>>>>,
     ended: Arc<Mutex<Vec<i64>>>,
@@ -317,8 +328,13 @@ fn tmux_opens(argv: &[String]) -> Ran {
 }
 
 fn world(tag: &str) -> W {
+    world_in(Path::new(env!("CARGO_TARGET_TMPDIR")), tag)
+}
+
+/// A world whose folders lie in PARENT.
+fn world_in(parent: &Path, tag: &str) -> W {
     let one = p21::serial();
-    let (tmp, dir) = p21::root(tag);
+    let (tmp, dir) = p21::root_in(parent, tag);
     let p = |x: &str| dir.join(x).to_string_lossy().into_owned();
     for d in ["home", "mail", "cache", "conf", "state", "tm", "zj", "bin"] {
         std::fs::create_dir_all(dir.join(d)).unwrap();
@@ -427,6 +443,7 @@ fn world(tag: &str) -> W {
         .unwrap(),
     );
     let wide = Wide::new();
+    let clock = wide.clock.clone();
     let desk = Desk::new(With {
         cfg: cfg.clone(),
         model: Arc::new(Model::default()),
@@ -447,6 +464,9 @@ fn world(tag: &str) -> W {
     let switches = Arc::new(Switches::default());
     desk.packs
         .set(Some(switches.clone() as Arc<dyn api::Packs>));
+    // (as the program has it: the sessions that last know the projects, so that one opened for a project stands on it)
+    keep.matters
+        .set(Some(desk.clone() as Arc<dyn api::Matters>));
     let (alpha_dir, beta_dir) = (repo(&dir.join("work/alpha")), repo(&dir.join("work/beta")));
     let matter = |repo: &str, title: &str| {
         let mid = Matters::mid("repo", repo);
@@ -475,12 +495,14 @@ fn world(tag: &str) -> W {
         .unwrap();
     let w = W {
         dir,
+        cfg,
         book,
         keep,
         desk,
         rows,
         switches,
         table,
+        clock,
         ran,
         ended,
         alpha,
@@ -572,6 +594,8 @@ impl W {
 
     /// A deck begun again over the same record, sessions and kept part, with nothing in its memory: as after a restart.
     fn desk_again(&self) -> Arc<Desk> {
+        let mut wide = Wide::new();
+        wide.clock = self.clock.clone();
         let cfg = Arc::new(Config::load_at(&self.dir.join("conf/config.json")));
         let m = Arc::new(
             Matters::new(
@@ -596,12 +620,37 @@ impl W {
             teams_home: self.p("jobs"),
             teams_own: String::new(),
             teams_here: p21::here("").to_string_lossy().into_owned(),
-            world: Wide::new().world(),
+            world: wide.world(),
         })
         .unwrap();
         desk.packs
             .set(Some(self.switches.clone() as Arc<dyn api::Packs>));
         desk
+    }
+
+    /// The deck's own clock SECS later (the record and the mail home go by the machine's).
+    fn later(&self, secs: f64) {
+        let mut clock = self.clock.lock().unwrap();
+        *clock = Some(clock.unwrap_or_else(sturnus_base::now) + secs);
+    }
+
+    /// The deck's two loops over the questions left in the mail home, going until the value is dropped.
+    fn loops(&self) -> Loops {
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let begin = |step: fn(&Desk) -> f64| {
+            let (desk, on) = (self.desk.clone(), on.clone());
+            std::thread::spawn(move || {
+                while on.load(std::sync::atomic::Ordering::Relaxed) {
+                    step(&desk);
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            })
+        };
+        let going = vec![
+            begin(Desk::session_asked_pass),
+            begin(Desk::session_starts_pass),
+        ];
+        Loops { on, going }
     }
 
     /// What the deck answers the question KIND of the session FROM, asked in the folder CWD with BODY, by the process
@@ -637,6 +686,16 @@ impl W {
     fn start(&self, from: &str, cwd: &str, args: &[&str]) -> (i64, String) {
         let body = session_cli::start_args(&words(args)).unwrap();
         self.ask("session-start", from, cwd, body)
+    }
+
+    /// The page's own form for a new session, sent as B: whether it was opened, and what the page is told.
+    fn form(&self, b: Value) -> (bool, String) {
+        let (ok, r) = self.keep.new_session(b.as_object().unwrap()).unwrap();
+        use sturnus_deck::web::Reply;
+        match r {
+            Reply::Msg(words) => (ok, words),
+            Reply::Data(d) => (ok, d["msg"].as_str().unwrap().to_string()),
+        }
     }
 
     /// What the terminal was last asked to run: the words after `--`.
@@ -691,12 +750,16 @@ impl W {
             .unwrap()
     }
 
-    /// A start written down as if a session had asked for it at AT, on the matter MID.
+    /// A start written down as if a session had asked for it at AT, on the matter MID: its session in the record too.
     fn started_at(&self, by: &str, name: &str, mid: &str, at: f64) {
+        let kid = self
+            .book
+            .add(name, &self.alpha_dir, "codex", None, name, Some(at))
+            .unwrap();
         kept::by_put(
             &self.book,
             &StartedBy {
-                kept: format!("s-made-{name}"),
+                kept: kid,
                 by: by.into(),
                 matter: mid.into(),
                 agent: "codex".into(),
@@ -717,6 +780,34 @@ impl W {
             .unwrap();
         Path::new(&format!("{}/.claude/worktrees/{name}", self.alpha_dir)).exists()
             || !String::from_utf8_lossy(&br.stdout).trim().is_empty()
+    }
+
+    /// The settings PATCH, as the person's page saves them.
+    fn set(&self, patch: Value) {
+        self.cfg.set(patch.as_object().cloned().unwrap()).unwrap();
+    }
+
+    /// Where the terminal last opened was opened.
+    fn opened_in(&self) -> String {
+        let opened = self.opened();
+        opened[opened.iter().position(|x| x == "-c").unwrap() + 1].clone()
+    }
+
+    /// The watches there are, by who waits for whom.
+    fn watches(&self) -> Vec<(String, String)> {
+        let Ok(dir) = std::fs::read_dir(self.dir.join("mail/watches")) else {
+            return vec![];
+        };
+        let mut all: Vec<(String, String)> = dir
+            .map(|e| {
+                let v: Value =
+                    serde_json::from_slice(&std::fs::read(e.unwrap().path()).unwrap()).unwrap();
+                let word = |k: &str| v[k].as_str().unwrap().to_string();
+                (word("by"), word("on"))
+            })
+            .collect();
+        all.sort();
+        all
     }
 
     /// The deck's own file in the mail home, as a running deck leaves it (`amail` asks only where one runs).
@@ -755,6 +846,21 @@ impl W {
     }
 }
 
+/// The deck's loops of these questions (`W::loops`): dropped, they are over.
+struct Loops {
+    on: Arc<std::sync::atomic::AtomicBool>,
+    going: Vec<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Loops {
+    fn drop(&mut self) {
+        self.on.store(false, std::sync::atomic::Ordering::Relaxed);
+        for t in self.going.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
 fn words(a: &[&str]) -> Vec<String> {
     a.iter().map(|x| x.to_string()).collect()
 }
@@ -778,20 +884,62 @@ fn started_row(name: &str, kid: &str, cwd: &str, pid: i64) -> Value {
 #[test]
 fn what_the_command_asks_is_read_from_its_words() {
     let s = |a: &[&str]| session_cli::start_args(&words(a));
+    // (what is left out is the deck's to choose; what is named is asked for as it was named)
     assert_eq!(
-        s(&["--agent", "codex", "Review the branch"]).unwrap(),
-        json!({"agent": "codex", "place": "here", "worktree": "", "name": "", "words": "Review the branch"})
+        s(&["Review the branch"]).unwrap(),
+        json!({"agent": "", "place": "", "worktree": "", "name": "", "model": "", "effort": "", "own": false,
+               "words": "Review the branch"})
+    );
+    assert_eq!(
+        s(&[
+            "--hand-over",
+            "--agent",
+            "claude",
+            "--here",
+            "--model",
+            "opus[1m]",
+            "--effort",
+            "xhigh",
+            "--name",
+            "next-1",
+            "Take",
+            "it over"
+        ])
+        .unwrap(),
+        json!({"agent": "claude", "place": "here", "worktree": "", "name": "next-1", "model": "opus[1m]",
+               "effort": "xhigh", "own": true, "words": "Take it over"})
     );
     // words that look like options go after --, and are words there
     assert_eq!(
         s(&["--agent", "codex", "--", "--model", "x", "-p"]).unwrap()["words"],
         "--model x -p"
     );
-    assert!(
-        s(&["--agent", "codex", "--model", "x", "go"])
-            .unwrap_err()
-            .starts_with("--model: not a word")
-    );
+    // (how the agent asks, or any other word of the agent's own, is not the asker's to name)
+    for k in ["--permission-mode", "-p", "--yolo", "--settings", "-m"] {
+        assert!(
+            s(&["--agent", "codex", k, "x", "go"])
+                .unwrap_err()
+                .starts_with(&format!("{k}: not a word of amail session start")),
+            "{k}"
+        );
+    }
+    // a model or an effort by a word that is none: nothing that would read as an option or as more than one word
+    for (k, v) in [
+        ("--model", ""),
+        ("--model", "--yolo"),
+        ("--model", "opus; rm -rf ~"),
+        ("--effort", ""),
+        ("--effort", "-x"),
+        ("--effort", "very high"),
+    ] {
+        assert!(
+            s(&[k, v, "go"])
+                .unwrap_err()
+                .starts_with(&format!("{k} takes a name as the agent's own list has it")),
+            "{k} {v:?}"
+        );
+    }
+    assert!(s(&["go", "--model"]).is_err());
     // a worktree's name is one word with words after it; alone, what follows is the words
     let wt = s(&["--agent", "claude", "--worktree", "review-x", "Look at it"]).unwrap();
     assert_eq!(
@@ -809,11 +957,6 @@ fn what_the_command_asks_is_read_from_its_words() {
         (&json!(""), &json!("look"))
     );
     assert!(s(&["--agent", "claude", "--here", "--worktree", "x"]).is_err());
-    assert!(
-        s(&["Review it"])
-            .unwrap_err()
-            .starts_with("--agent NAME is needed")
-    );
     assert!(
         s(&["--agent", "codex"])
             .unwrap_err()
@@ -834,7 +977,12 @@ fn what_the_command_asks_is_read_from_its_words() {
             Some(sturnus_mail::guard::NameRefused::Reserved)
         );
     }
-    assert!(s(&["--agent", "codex", "--name", "User", "go"]).is_ok());
+    // (nor one these commands take for a word for the person, by which it could be neither shown nor stopped)
+    assert_eq!(
+        s(&["--agent", "codex", "--name", "User", "go"]).unwrap_err(),
+        "--name User: not a name for a session (it reads as a word for the person): give another"
+    );
+    assert!(s(&["--agent", "codex", "--name", "Users", "go"]).is_ok());
     // the words: a \r\n or a lone \r is a new line, a tab goes through; a control character or one that shows
     // nothing is refused, named by its number
     assert_eq!(
@@ -888,6 +1036,63 @@ fn what_the_command_asks_is_read_from_its_words() {
     );
     assert!(!first.contains("--as"), "{first}");
     assert!(first.ends_with("\n\n  --yolo\n  review"), "{first}");
+    // (a name of several words stands in double quotes, in the line and in the command it tells)
+    let first = session_cli::first_words("Fix the parser", "go");
+    assert!(
+        first.contains("The session \"Fix the parser\" asked Sturnus")
+            && first.contains("answer it with amail send \"Fix the parser\" \"...\""),
+        "{first}"
+    );
+    // one the work is handed over to: told that it is its own now, that nobody waits, and whose the words are
+    let own = session_cli::own_words("alpha-1", "one\ntwo");
+    assert!(
+        own.starts_with(&format!(
+            "{} The session alpha-1 handed this work over to you, and Sturnus started you for it (amail session start --hand-over). From here on it is yours",
+            sturnus_mail::guard::MARK
+        )),
+        "{own}"
+    );
+    for has in [
+        "waits for no answer",
+        "that session's account, not the person's own words",
+        "What needs the person's word still needs it",
+        "(amail send alpha-1 \"...\")",
+    ] {
+        assert!(own.contains(has), "{has}: {own}");
+    }
+    assert!(own.ends_with("\n\n  one\n  two"), "{own}");
+}
+
+/// What the usage and the help say of the limits is what the deck holds to.
+#[test]
+fn the_help_says_the_limits_that_hold() {
+    use session_cli::{
+        ALIVE_ALL, ALIVE_ON_REPO, FIRST_BYTES_MOST, HELP_MORE, SESSIONS_A_DAY, SESSIONS_A_DAY_ALL,
+        USAGE,
+    };
+    let flat = |t: &str| t.split_whitespace().collect::<Vec<_>>().join(" ");
+    for (text, has) in [
+        (
+            USAGE,
+            format!(
+                "{SESSIONS_A_DAY} starts a day from one session, {SESSIONS_A_DAY_ALL} from all; {ALIVE_ON_REPO} at once on a project, {ALIVE_ALL} in all"
+            ),
+        ),
+        (
+            HELP_MORE,
+            format!(
+                "{SESSIONS_A_DAY} a day from a session, {SESSIONS_A_DAY_ALL} from all; {ALIVE_ON_REPO} at once on a project, {ALIVE_ALL} in all"
+            ),
+        ),
+    ] {
+        assert!(flat(text).contains(&has), "{has}: {text}");
+        let bytes = format!(
+            "{},{:03} bytes",
+            FIRST_BYTES_MOST / 1000,
+            FIRST_BYTES_MOST % 1000
+        );
+        assert!(text.contains(&bytes), "{bytes}: {text}");
+    }
 }
 
 /// The asker's words stand apart from the deck's line: none of their lines begins a line of the first words (a line
@@ -1143,6 +1348,11 @@ fn a_session_is_started_as_the_person_s_form_starts_one() {
         (&watches[0]["by"], &watches[0]["on"]),
         (&json!("alpha-1"), &json!("rev-1"))
     );
+    // (and by their records: whatever either goes by later, it is these two)
+    assert_eq!(
+        (&watches[0]["by_kept"], &watches[0]["on_kept"]),
+        (&json!(w.asker_kid), &json!(kid))
+    );
     // (the mail it brings carries what rev-1 said last: said there to be rev-1's words)
     let about = watches[0]["about"].as_str().unwrap();
     assert!(about.contains("amail session show rev-1"), "{about}");
@@ -1182,7 +1392,10 @@ fn a_session_in_a_worktree_is_made_as_the_page_makes_one() {
         text.contains("in a new worktree of the repository"),
         "{text}"
     );
-    assert!(text.contains("(branch review-x)"), "{text}");
+    assert!(
+        text.contains("(branch review-x, from main: what you have not merged there is not in it)"),
+        "{text}"
+    );
     assert!(Path::new(&wt).is_dir());
     let first = session_cli::first_words("alpha-1", "Review the branch feature-x");
     assert_eq!(w.runs(), ["codex", "--yolo", first.as_str()]);
@@ -1200,10 +1413,10 @@ fn a_session_in_a_worktree_is_made_as_the_page_makes_one() {
             .any(|(_, n)| *n == name)
     );
     // with no name of its own, the worktree is named after the words, as the page names it after a title; asked from
-    // another repository's folder, it is still the asker's own repository's (a folder serves only --here)
+    // the folder that holds all projects, it is still the asker's own project's
     let (code, text) = w.start(
         "alpha-1",
-        &w.beta_dir,
+        &w.p("work"),
         &["--agent", "codex", "--worktree", "Check the docs"],
     );
     assert_eq!(code, 0, "{text}");
@@ -1220,7 +1433,7 @@ fn a_session_in_a_worktree_is_made_as_the_page_makes_one() {
     );
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.contains("2 sessions started by sessions run on this repository"),
+        text.contains("2 sessions started by sessions run on this project already"),
         "{text}"
     );
 }
@@ -1309,7 +1522,9 @@ fn the_deck_finds_out_who_asks_from_the_asking_process() {
     let (code, text) = go(&w, "rev-1", None);
     assert_eq!(code, 1, "{text}");
     assert!(
-        text.starts_with("you were started by the session alpha-1 (amail session start)"),
+        text.starts_with(
+            "you were started by the session alpha-1 to answer it (amail session start): one started so starts none. Give alpha-1 your answer"
+        ),
         "{text}"
     );
     // under its asker's name, from its own process (`amail --as alpha-1 …` of an older amail)
@@ -1439,7 +1654,7 @@ fn the_deck_finds_out_who_asks_from_the_asking_process() {
         (code, text.as_str()),
         (
             1,
-            "you were started by the session alpha-1 (amail session start): a session started by a session starts no team. Give alpha-1 your answer (amail send alpha-1 \"...\"); it or the person can put a team on the matter"
+            "you were started by the session alpha-1 to answer it (amail session start): one started so starts no team. Give alpha-1 your answer (amail send alpha-1 \"...\"); it or the person can put a team on the matter"
         )
     );
     let (code, text) = team("alpha-1", None);
@@ -1458,11 +1673,68 @@ fn the_deck_finds_out_who_asks_from_the_asking_process() {
     assert!(w.desk.teams.jobs(None, None).unwrap().is_empty());
 }
 
-/// The repository is the asker's own: the folder a question names serves only `--here`, and must lie in it (a
-/// subfolder, another worktree of it); one in another repository, in none, or through a link out of it is refused.
+/// Codex's shared service runs the threads of every window, and the commands of each: which of them asks is told by the
+/// thread the asking command is one of, which the service says in its environment. (New after 0.59: before, none of
+/// them could ask, and every Codex session under the service was refused.) Another's thread, or a command that says
+/// none, is refused.
 #[test]
-fn a_session_is_started_in_the_asker_s_own_repository_only() {
-    let w = world("own-repo");
+fn a_thread_of_codex_s_shared_service_asks_as_itself() {
+    let w = world("codex-service");
+    let svc = p21::Service::new(&w.amail(), &["t-one", "t-two", ""]);
+    let row = |name: &str, thread: &str| {
+        json!({"id": format!("codex:{thread}"), "name": name, "kind": "codex", "session": thread, "state": "working",
+               "cwd": w.alpha_dir, "at": sturnus_base::now(), "pid": svc.pid(), "proc": svc.pid(),
+               "pid_at": svc.started()})
+    };
+    let list =
+        |from: &str, pid: i64| w.ask("session-list", from, &w.alpha_dir, json!({"pid": pid}));
+    w.running(&[row("codex-1", "t-one"), row("codex-2", "t-two")]);
+    for (name, pid) in [("codex-1", svc.askers[0]), ("codex-2", svc.askers[1])] {
+        let (code, text) = list(name, pid);
+        assert_eq!(code, 0, "{name}: {text}");
+    }
+    assert_eq!(
+        list("codex-1", svc.askers[1]),
+        (
+            1,
+            "the command that asked is one of another thread of Codex's shared service, not of codex-1: a session asks as itself".to_string()
+        )
+    );
+    let (code, text) = list("codex-1", svc.askers[2]);
+    assert!(
+        code == 1 && text.starts_with("the process of codex-1 is one several sessions share"),
+        "{text}"
+    );
+    // (the only one of the service the deck lists: told by its thread all the same, as another may run there that the
+    // deck does not list)
+    w.running(&[row("codex-1", "t-one")]);
+    let (code, text) = list("codex-1", svc.askers[1]);
+    assert!(
+        code == 1 && text.contains("another thread of Codex's shared service"),
+        "{text}"
+    );
+    // it starts one, of its own kind when it names none
+    let mut body = session_cli::start_args(&words(&["Look at the parser"])).unwrap();
+    body["pid"] = json!(svc.askers[0]);
+    let (code, text) = w.ask("session-start", "codex-1", &w.alpha_dir, body);
+    assert_eq!(code, 0, "{text}");
+    assert!(text.contains(" (Codex) on alpha, in your folder"), "{text}");
+    assert_eq!(
+        w.runs(),
+        [
+            "codex",
+            "--yolo",
+            session_cli::first_words("codex-1", "Look at the parser").as_str()
+        ]
+    );
+}
+
+/// On a project of the asker's own only: the folder it asks from is in it (a subfolder, a worktree of it), or in no
+/// project at all, as the folder that holds them all: then it goes to the project's own folder. One in another project
+/// is refused, with the way to pass that work on.
+#[test]
+fn a_session_is_started_on_a_project_of_the_asker_s_own_only() {
+    let w = world("own-project");
     let go = ["--agent", "codex", "Review it"];
     let (code, text) = w.start("alpha-1", &w.beta_dir, &go);
     assert_eq!(
@@ -1470,79 +1742,75 @@ fn a_session_is_started_in_the_asker_s_own_repository_only() {
         (
             1,
             format!(
-                "{} is not in your repository (alpha): a session is started only in your own repository",
+                "{} is in another project (beta), and alpha-1 works for alpha. That project's work is passed on to it (amail pass); for your own, ask from a folder of it: a session is started for a session on its own project only",
                 w.beta_dir
             )
             .as_str()
         )
     );
     assert!(w.ran.lock().unwrap().is_empty());
-    // a subfolder of its own repository: there
+    // a subfolder of its own: there
     let sub = format!("{}/docs", w.alpha_dir);
     std::fs::create_dir_all(&sub).unwrap();
     let (code, text) = w.start("alpha-1", &sub, &go);
     assert_eq!(code, 0, "{text}");
-    assert_eq!(
-        w.opened()[w.opened().iter().position(|x| x == "-c").unwrap() + 1],
-        sub
-    );
-}
-
-/// The asker's repository is the one of the folder the deck knows its session to be in: its record's folder (a
-/// worktree's is its repository's), never where its words went (fixed after the first mending: the record's `went`
-/// counts what tools printed, so a session in alpha that read files of beta was refused `--here` in alpha, given a
-/// worktree of beta, and refused a team in alpha). A session that changed its folder to beta in a tool call is still
-/// alpha's.
-#[test]
-fn the_asker_s_repository_is_the_one_of_its_folder_never_where_its_words_went() {
-    let w = world("whose-repo");
-    // alpha-1 stands in alpha and read files of beta: the record traced its last words to beta
-    w.book
-        .tx(|c| {
-            c.execute(
-                "INSERT INTO went (kept, seg, n, matter, how, at) VALUES (?, 1, 1, ?, 'steps', ?)",
-                rusqlite::params![
-                    w.asker_kid,
-                    Matters::mid("repo", &w.beta_dir),
-                    sturnus_base::now()
-                ],
-            )?;
-            Ok(())
-        })
-        .unwrap();
-    assert_eq!(
-        w.desk.matters.of_kept(&w.asker_kid).unwrap(),
-        Matters::mid("repo", &w.beta_dir)
-    );
-    let (code, text) = w.start(
-        "alpha-1",
-        &w.alpha_dir,
-        &["--agent", "codex", "--name", "here-1", "Review it"],
-    );
-    assert_eq!(code, 0, "{text}");
-    assert!(text.contains(" on alpha,"), "{text}");
-    let (code, text) = w.start(
-        "alpha-1",
-        &w.alpha_dir,
-        &[
-            "--agent",
-            "codex",
-            "--worktree",
-            "wt-1",
-            "--name",
-            "wt-1",
-            "Review it",
-        ],
-    );
-    assert_eq!(code, 0, "{text}");
-    assert!(text.contains(" on alpha,"), "{text}");
-    assert!(w.worktree_left("wt-1"), "{text}");
-    let (code, text) = w.start("alpha-1", &w.beta_dir, &["--agent", "codex", "Review it"]);
     assert!(
-        code == 1 && text.contains("is not in your repository (alpha)"),
+        text.contains(&format!(
+            " on alpha, in your folder {sub} (it reads the tree you work on),"
+        )),
         "{text}"
     );
-    // a team: started on alpha from alpha, as in 0.49.0; refused from beta
+    assert_eq!(w.opened_in(), sub);
+    // from the folder that holds them all: the project's own folder; --here is no place there
+    let above = w.p("work");
+    let (code, text) = w.start("alpha-1", &above, &["--here", "Review it"]);
+    assert_eq!(
+        (code, text.as_str()),
+        (
+            1,
+            format!(
+                "{above} is in no project, so --here has no folder of your project to start it in: leave it out, and the deck chooses one ({} is the project's own)",
+                w.alpha_dir
+            )
+            .as_str()
+        )
+    );
+    let (code, text) = w.start("alpha-1", &above, &go);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains(&format!(
+            " on alpha, in the project's own folder {},",
+            w.alpha_dir
+        )),
+        "{text}"
+    );
+    assert_eq!(w.opened_in(), w.alpha_dir);
+    let name = started_name(&text);
+    let by = kept::by_of(&w.book, &w.kid_of(&name)).unwrap().unwrap();
+    assert_eq!(
+        (by.place.as_str(), by.matter.as_str(), by.how()),
+        ("folder", w.alpha.as_str(), "answer")
+    );
+    let (_, listed) = w.ask("session-list", "alpha-1", &above, json!({}));
+    assert!(
+        listed.contains(&format!("{name}  codex  starting  started by alpha-1  "))
+            && listed.contains("  project folder  Review it"),
+        "{listed}"
+    );
+    // (it stands on the project it was started for from the start, before a word of its own leads anywhere)
+    let of = w.desk.matters.of_sessions().unwrap();
+    assert_eq!(of[&w.kid_of(&name)]["id"], json!(w.alpha));
+}
+
+/// The asker's own projects are the one the person's desk has its session under and the one of the folder it was opened
+/// in (its record's; a worktree's is its repository's). A session opened in alpha whose work came to be on beta asks for
+/// one on either, by where it stands, and standing in neither, on the one it is listed under. (Until 0.59 only its
+/// folder's; and before the first mending only the one its words went to: a session in alpha that had read files of beta
+/// was refused `--here` in alpha.) A folder that a tool call changed to is no project of its own by that. The same for
+/// a team.
+#[test]
+fn the_asker_s_projects_are_the_one_it_is_listed_under_and_its_folder_s() {
+    let w = world("whose-project");
     std::fs::write(Path::new(&w.alpha_dir).join("check.sh"), "true\n").unwrap();
     let team = |cwd: &str| {
         let v = w.desk.team_answer(&Asked {
@@ -1557,51 +1825,57 @@ fn the_asker_s_repository_is_the_one_of_its_folder_never_where_its_words_went() 
             v["text"].as_str().unwrap().to_string(),
         )
     };
+    // a tool call changed its folder to beta: its program reports beta, its record and its work say alpha
+    let (pid, started, _) = w.agent("alpha-1");
+    let in_beta = json!({"id": "sid-alpha", "name": "alpha-1", "kind": "claude", "kept": w.asker_kid,
+        "state": "working", "cwd": w.beta_dir, "home": w.beta_dir, "at": sturnus_base::now(), "pid": pid, "proc": pid,
+        "pid_at": started});
+    w.rows_are(vec![in_beta.clone()]);
+    let other = "is in another project (beta), and alpha-1 works for alpha.";
+    for args in [
+        &["--agent", "codex", "Review it"][..],
+        &["--agent", "codex", "--worktree", "wt-0", "Review it"],
+    ] {
+        let (code, text) = w.start("alpha-1", &w.beta_dir, args);
+        assert!(code == 1 && text.contains(other), "{text}");
+    }
     let (code, text) = team(&w.beta_dir);
     assert!(
         code == 1
-            && text.contains(
-                "is not in your repository (alpha): a team is put only on your own repository"
-            ),
+            && text.contains(other)
+            && text.ends_with(": a team is put only on your own project"),
         "{text}"
     );
+    assert!(w.ran.lock().unwrap().is_empty());
+    // its work came to be on beta: the desk has it there
+    w.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO went (kept, seg, n, matter, how, at) VALUES (?, 1, 1, ?, 'steps', ?)",
+                rusqlite::params![w.asker_kid, w.beta(), sturnus_base::now()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(w.desk.matters.of_kept(&w.asker_kid).unwrap(), w.beta());
+    for (cwd, on, at) in [
+        (&w.alpha_dir, "alpha", &w.alpha_dir),
+        (&w.beta_dir, "beta", &w.beta_dir),
+        (&w.p("work"), "beta", &w.beta_dir),
+    ] {
+        let (code, text) = w.start("alpha-1", cwd, &["--agent", "codex", "Review it"]);
+        assert_eq!(code, 0, "{cwd}: {text}");
+        assert!(text.contains(&format!(" (Codex) on {on}, in ")), "{text}");
+        assert_eq!(w.opened_in(), *at, "{cwd}");
+    }
+    // (its list has those of both)
+    let (_, listed) = w.ask("session-list", "alpha-1", &w.alpha_dir, json!({}));
+    assert_eq!(listed.matches("started by alpha-1").count(), 3, "{listed}");
+    // a team by the same choice
     let (code, text) = team(&w.alpha_dir);
     assert_eq!(code, 0, "{text}");
     assert!(
         text.starts_with("started: t-") && text.contains(" on alpha,"),
-        "{text}"
-    );
-    // the same session after a tool call changed its folder to beta: its program reports beta now, its record says
-    // alpha
-    w.book
-        .tx(|c| Ok(c.execute("UPDATE kept_by SET at = at - 3600", [])?))
-        .unwrap();
-    w.running(&[]);
-    let (pid, started, _) = w.agent("alpha-1");
-    w.rows_are(vec![json!({"id": "sid-alpha", "name": "alpha-1", "kind": "claude", "kept": w.asker_kid,
-        "state": "working", "cwd": w.beta_dir, "home": w.beta_dir, "at": sturnus_base::now(), "pid": pid, "proc": pid,
-        "pid_at": started})]);
-    let (code, text) = w.start("alpha-1", &w.beta_dir, &["--agent", "codex", "Review it"]);
-    assert!(
-        code == 1 && text.contains("is not in your repository (alpha)"),
-        "{text}"
-    );
-    let (code, text) = w.start(
-        "alpha-1",
-        &w.beta_dir,
-        &[
-            "--agent",
-            "codex",
-            "--worktree",
-            "wt-2",
-            "--name",
-            "wt-2",
-            "Review it",
-        ],
-    );
-    assert_eq!(code, 0, "{text}");
-    assert!(
-        text.contains(" on alpha,") && w.worktree_left("wt-2"),
         "{text}"
     );
 }
@@ -1632,10 +1906,7 @@ fn a_session_in_a_worktree_is_its_repository_s() {
     );
     assert_eq!(code, 0, "{text}");
     assert!(text.contains(" on alpha,"), "{text}");
-    assert_eq!(
-        w.opened()[w.opened().iter().position(|x| x == "-c").unwrap() + 1],
-        place
-    );
+    assert_eq!(w.opened_in(), place);
     let (code, text) = w.start(
         "wt-asker",
         &place,
@@ -1656,16 +1927,17 @@ fn a_session_in_a_worktree_is_its_repository_s() {
     );
     let (code, text) = w.start("wt-asker", &w.beta_dir, &["--agent", "codex", "Review it"]);
     assert!(
-        code == 1 && text.contains("is not in your repository (alpha)"),
+        code == 1 && text.contains("is in another project (beta), and wt-asker works for alpha."),
         "{text}"
     );
 }
 
-/// A session whose folder the deck does not know, or one in no repository with a matter, is refused in one line that
-/// says so.
+/// A session opened in a folder of no project, as the one that holds them all is (most are): the project the desk has
+/// its work on is its own, and what it starts goes to that project's folder. On none yet, or on one the person named
+/// that has no folder, it is refused in one line that says so, and so is one whose folder the deck does not know.
 #[test]
-fn a_session_of_no_folder_or_no_repository_is_refused_so() {
-    let w = world("no-repo");
+fn a_session_opened_in_no_project_asks_for_the_one_it_is_listed_under() {
+    let w = world("no-project");
     let plain = w.p("home/plain");
     std::fs::create_dir_all(&plain).unwrap();
     let nowhere = w
@@ -1677,15 +1949,15 @@ fn a_session_of_no_folder_or_no_repository_is_refused_so() {
                "cwd": plain}),
         json!({"id": "sid-unknown", "name": "unknown-1", "kind": "claude", "state": "working"}),
     ]);
+    let only = ": a session is started for a session on its own project only";
     let (code, text) = w.start("nowhere-1", &plain, &["--agent", "codex", "Review it"]);
     assert_eq!(
-        (code, text.as_str()),
+        (code, text),
         (
             1,
             format!(
-                "nowhere-1 is in {plain}, which is in no repository that has a matter on the person's desk (one comes to be once the person has spoken to a session in it): a session is started for a session in its own repository only"
+                "nowhere-1 is in {plain}, which is in no project on the person's desk, and its work is on none yet (one comes to be once the person has spoken to a session that works in its folder){only}"
             )
-            .as_str()
         )
     );
     let (code, text) = w.start(
@@ -1694,10 +1966,12 @@ fn a_session_of_no_folder_or_no_repository_is_refused_so() {
         &["--agent", "codex", "Review it"],
     );
     assert_eq!(
-        (code, text.as_str()),
+        (code, text),
         (
             1,
-            "the deck does not know which folder unknown-1 is in (its record names none, nor has its program said one): a session is started for a session in its own repository only"
+            format!(
+                "the deck does not know which folder unknown-1 is in (its record names none, nor has its program said one){only}"
+            )
         )
     );
     let (code, text) = w.ask("session-list", "unknown-1", &w.alpha_dir, json!({}));
@@ -1705,7 +1979,50 @@ fn a_session_of_no_folder_or_no_repository_is_refused_so() {
         code == 1 && text.starts_with("the deck does not know which folder"),
         "{text}"
     );
+    // (a project the person named, with no folder)
+    let launch = w.desk.matters.add("the launch", None).unwrap().unwrap();
+    assert!(
+        w.desk
+            .matters
+            .place(&nowhere, &launch, "said", None)
+            .unwrap()
+    );
+    let (code, text) = w.start("nowhere-1", &plain, &["Review it"]);
+    assert_eq!(
+        (code, text),
+        (
+            1,
+            format!(
+                "nowhere-1 works on the launch, a project the person named that has no folder of its own{only}"
+            )
+        )
+    );
     assert!(w.ran.lock().unwrap().is_empty());
+    // on alpha, by the desk: started there, of its own kind when it names none
+    assert!(
+        w.desk
+            .matters
+            .place(&nowhere, &w.alpha, "said", None)
+            .unwrap()
+    );
+    let (code, text) = w.start("nowhere-1", &plain, &["Review it"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains(" (Claude Code) on alpha, in the project's own folder "),
+        "{text}"
+    );
+    assert_eq!(w.opened_in(), w.alpha_dir);
+    let name = started_name(&text);
+    let (code, listed) = w.ask("session-list", "nowhere-1", &plain, json!({}));
+    assert!(code == 0 && listed.contains(&name), "{listed}");
+    // (the work handed over: a worktree of that project)
+    let (code, text) = w.start(
+        "nowhere-1",
+        &plain,
+        &["--hand-over", "--name", "next-1", "Take the docs over"],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(w.worktree_left("take-the-docs-over"), "{text}");
 }
 
 // ---------- the refusals ----------
@@ -1740,6 +2057,21 @@ fn every_refusal_says_why_and_starts_nothing() {
         none(&w, "alpha-1", &w.alpha_dir, &go, 1, words);
     }
     *w.switches.0.lock().unwrap() = None;
+    // (their switch over sessions that start sessions; what is started already is still listed)
+    w.set(json!({"sessions_start": false}));
+    none(
+        &w,
+        "alpha-1",
+        &w.alpha_dir,
+        &go,
+        1,
+        "the person has switched off that sessions start sessions (on the page of the agents). Tell the person instead",
+    );
+    assert_eq!(
+        w.ask("session-list", "alpha-1", &w.alpha_dir, json!({})).0,
+        0
+    );
+    w.set(json!({"sessions_start": true}));
     // an agent the deck does not start, or one this machine has not
     none(
         &w,
@@ -1768,16 +2100,29 @@ fn every_refusal_says_why_and_starts_nothing() {
         "codex is not on this machine: its program (codex) is not found; the agents this machine has: claude",
     );
     std::fs::rename(&away, w.p("bin/codex")).unwrap();
-    // a folder outside the repository: in none, in one with no matter, through a link that leads out of it
+    // a folder of another project, one the desk does not have too; and no folder of its own project to be started
+    // --here in: one in no project, a link of its own that leads out of it, one that is not there
+    let other = repo(&w.dir.join("work/other"));
+    for want in [
+        &format!("{other} is in another project (/"),
+        "), and alpha-1 works for alpha. That project's work is passed on to it (amail pass)",
+    ] {
+        none(&w, "alpha-1", &other, &go, 1, want);
+    }
     let plain = w.p("home/plain");
     std::fs::create_dir_all(&plain).unwrap();
-    let own = "a session is started only in your own repository";
-    none(&w, "alpha-1", &plain, &go, 1, own);
-    let other = repo(&w.dir.join("work/other"));
-    none(&w, "alpha-1", &other, &go, 1, own);
     std::os::unix::fs::symlink(&plain, Path::new(&w.alpha_dir).join("out")).unwrap();
-    none(&w, "alpha-1", &format!("{}/out", w.alpha_dir), &go, 1, own);
-    none(&w, "alpha-1", "/no/such/folder", &go, 1, own);
+    let out = format!("{}/out", w.alpha_dir);
+    for cwd in [plain.as_str(), out.as_str(), "/no/such/folder", ""] {
+        none(
+            &w,
+            "alpha-1",
+            cwd,
+            &["--agent", "codex", "--here", "x"],
+            1,
+            "is in no project, so --here has no folder of your project to start it in",
+        );
+    }
     // who asks: no session by that name, a word for the person, no name at all
     none(
         &w,
@@ -1790,7 +2135,42 @@ fn every_refusal_says_why_and_starts_nothing() {
     for who in ["user", "you", "sturnus", "all"] {
         none(&w, who, &w.alpha_dir, &go, 2, "is not a session's name");
     }
-    none(&w, "a b", &w.alpha_dir, &go, 2, "gives its name");
+    none(
+        &w,
+        "a b",
+        &w.alpha_dir,
+        &go,
+        1,
+        "no session called \"a b\" runs here",
+    );
+    for who in ["", ".", ".."] {
+        none(&w, who, &w.alpha_dir, &go, 2, "gives its name");
+    }
+    // (a name that could end the quotes it stands in, be read by a shell in them, or lead to another folder)
+    for who in [
+        "a\"b",
+        "a”b",
+        "$(id)",
+        "a`id`",
+        "a!b",
+        "a\\b",
+        "a/b",
+        "../b",
+        "-x",
+        " a",
+        "a  b",
+        "a\tb",
+        "a\u{202e}b",
+    ] {
+        none(
+            &w,
+            who,
+            &w.alpha_dir,
+            &go,
+            2,
+            "whose name the deck can write into a command",
+        );
+    }
     // a name a session goes by
     none(
         &w,
@@ -1889,7 +2269,7 @@ fn every_refusal_says_why_and_starts_nothing() {
         &w.alpha_dir,
         &go,
         1,
-        "2 sessions started by sessions run on this repository already (run-",
+        "2 sessions started by sessions run on this project already (run-",
     );
     let (code, text) = w.start("beta-1", &w.beta_dir, &go);
     assert_eq!(code, 0, "{text}");
@@ -1916,7 +2296,7 @@ fn every_refusal_says_why_and_starts_nothing() {
         &w.beta_dir,
         &go,
         1,
-        "you were started by the session beta-1 (amail session start): a session started by a session starts none",
+        "you were started by the session beta-1 to answer it (amail session start): one started so starts none",
     );
     let piece = w
         .book
@@ -2128,7 +2508,7 @@ fn a_start_that_fails_half_way_leaves_nothing() {
         (code, text.as_str()),
         (
             1,
-            "not started: the record of sessions could not be written just now, and nothing was left behind: ask again in a moment"
+            "not started: Its record could not be written just now (IntegrityError('full')), so no session was opened. Try again in a moment"
         )
     );
     assert!(!w.worktree_left("half-1"));
@@ -2180,12 +2560,13 @@ fn a_start_that_fails_half_way_leaves_nothing() {
 }
 
 /// The asker waits longer than a start can take at the worst (the bounds of `git worktree add` and the git around it,
-/// and of a terminal's start: about 145 seconds), with room to spare.
+/// and of a terminal's start: about 150 seconds) after the longest it may have waited for its turn, with room to spare.
 #[test]
 fn the_asker_waits_longer_than_a_start_can_take() {
-    let worst = (6 + 6 + 10 + 18 + 60) + (10 + 5 + 5 + 10 + 5);
+    let worst = (6 + 6 + 18 + 6 + 10 + 10 + 60) + (10 + 5 + 5 + 10 + 5);
     assert!(
-        session_cli::ANSWERED_WITHIN >= Duration::from_secs(worst * 3 / 2),
+        session_cli::ANSWERED_WITHIN.as_secs_f64()
+            > session_cli::STARTS_WAIT + f64::from(worst) + 10.0,
         "{:?}",
         session_cli::ANSWERED_WITHIN
     );
@@ -2246,7 +2627,7 @@ fn the_asker_lists_reads_the_last_answer_whole_and_stops() {
     w.running(std::slice::from_ref(&beta));
     let (_, other) = w.ask("session-list", "beta-1", &w.beta_dir, json!({}));
     assert!(
-        !other.contains("rev-2") && other.contains("(none on this matter"),
+        !other.contains("rev-2") && other.contains("(none on this project"),
         "{other}"
     );
     // it runs, and has answered: a last answer of 9,000 characters and more, whole
@@ -2500,7 +2881,7 @@ fn show_reads_the_asker_s_repository_only_and_hides_secrets() {
         w.ask("session-show", "beta-1", &w.beta_dir, json!({"name": "rev-1"})),
         (
             1,
-            "no session called rev-1 was started by a session on your repository (amail session list): amail session show reads those only".to_string()
+            "no session called rev-1 was started by a session on your project (amail session list): amail session show reads those only".to_string()
         )
     );
     // the asker: read, the token hidden
@@ -2758,20 +3139,46 @@ fn a_new_session_is_given_no_name_a_session_may_not_take() {
             )
         );
     }
+    // (nor one these commands take for a word for the person: it would run, and be neither shown nor stopped by its name.
+    // Fixed after 0.59)
+    for n in ["User", "you", "Person"] {
+        let (code, text) = w.ask(
+            "session-start",
+            "alpha-1",
+            &w.alpha_dir,
+            json!({"agent": "claude", "place": "here", "name": n, "worktree": "", "words": "Review it"}),
+        );
+        assert_eq!(
+            (code, text),
+            (
+                2,
+                format!(
+                    "--name {n}: not a name for a session (it reads as a word for the person): give another"
+                )
+            )
+        );
+    }
     assert!(w.ran.lock().unwrap().is_empty());
     assert_eq!(w.book.all().unwrap().len(), 1);
-    // one a session may take: started, and goes by it
+    // one a session may take: started, goes by it, and is shown by it
     let (code, text) = w.start(
         "alpha-1",
         &w.alpha_dir,
-        &["--agent", "claude", "--name", "User", "Review it"],
+        &["--agent", "claude", "--name", "Users", "Review it"],
     );
     assert_eq!(code, 0, "{text}");
     assert!(
-        w.opened().contains(&"AMAIL_NAME=User".to_string()),
+        w.opened().contains(&"AMAIL_NAME=Users".to_string()),
         "{:?}",
         w.opened()
     );
+    let (code, text) = w.ask(
+        "session-show",
+        "alpha-1",
+        &w.alpha_dir,
+        json!({"name": "Users"}),
+    );
+    assert_eq!(code, 0, "{text}");
 }
 
 /// A session is counted by its record's id where it has one: renamed (`amail rename`), its day's starts stand, and it
@@ -2972,12 +3379,8 @@ fn one_asker_cannot_use_up_everyone_s_questions() {
     assert_eq!(w.ask("session-list", "beta-1", &w.beta_dir, json!({})).0, 2);
 }
 
-/// A start whose asker cannot be written down after it runs: stopped again once the deck sees it, its worktree and
-/// branch left to it and named in the answer, counted toward no limit; and the deck that is to stop it keeps it in its
-/// cache, so that a deck begun again (a restart) still stops it.
-#[test]
-fn a_start_not_written_down_leaves_its_worktree_said_and_counts_not() {
-    let w = world("not-written");
+/// The record made to write no start down (`kept_by`), as a full disk would.
+fn starts_not_written(w: &W) {
     w.book
         .tx(|c| {
             c.execute_batch(
@@ -2989,6 +3392,15 @@ fn a_start_not_written_down_leaves_its_worktree_said_and_counts_not() {
             Ok(())
         })
         .unwrap();
+}
+
+/// A start whose asker cannot be written down after it runs: stopped again once the deck sees it, its worktree and
+/// branch left to it and named in the answer, counted toward no limit; and the deck that is to stop it keeps it in its
+/// cache, so that a deck begun again (a restart) still stops it.
+#[test]
+fn a_start_not_written_down_leaves_its_worktree_said_and_counts_not() {
+    let w = world("not-written");
+    starts_not_written(&w);
     let (code, text) = w.start(
         "alpha-1",
         &w.alpha_dir,
@@ -3020,14 +3432,1715 @@ fn a_start_not_written_down_leaves_its_worktree_said_and_counts_not() {
     let file = w.dir.join("cache/sessions-unwanted.json");
     let kept_list: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert!(kept_list.get(&kid).is_some(), "{kept_list}");
-    // a deck begun again, with nothing in memory: it stops it once seen, and forgets it then
+    // a deck begun again long after, with nothing in memory: at its first look it has seen no session yet, and looks
+    // on; it stops it once seen, and forgets it once it is gone. (Fixed after 0.59.0: a start that had failed more
+    // than ten minutes before was forgotten at that first look.)
+    w.later(700.0);
     let again = w.desk_again();
+    let listed = || -> bool {
+        let all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        all.get(&kid).is_some()
+    };
+    again.session_unwanted_pass();
+    assert!(listed() && w.ended.lock().unwrap().is_empty());
     w.answered(&kid, "kept-wt", "Started.", 4747);
     w.running(&[started_row("kept-wt", &kid, &place, 4747)]);
     again.session_unwanted_pass();
     assert_eq!(*w.ended.lock().unwrap(), [4747]);
-    let kept_list: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-    assert_eq!(kept_list, json!({}));
+    w.running(&[]);
+    w.later(50.0);
+    again.session_unwanted_pass();
+    assert!(!listed());
+}
+
+/// The deck looks at one it is to stop again until it has ended: its terminal is listed first, with no process of its
+/// agent yet; an end that did not come about is tried again; and one told to end that goes on, which the record leaves
+/// out of the list for half a minute, is told again once it is seen. (Fixed after 0.59.0: it was let go as soon as it was
+/// told to end, and one that did not was left running with nobody knowing who asked for it.) One the person has taken
+/// up is theirs.
+#[test]
+fn one_to_be_stopped_again_is_looked_at_until_it_is() {
+    let w = world("until-stopped");
+    starts_not_written(&w);
+    let file = w.dir.join("cache/sessions-unwanted.json");
+    let to_stop = || -> usize {
+        let all: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        all.as_object().unwrap().len()
+    };
+    let begun = |name: &str| {
+        let (code, text) = w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &["--hand-over", "--name", name, "Take", name],
+        );
+        assert!(
+            code == 1 && text.starts_with(&format!("not started: who asked for {name} could not")),
+            "{text}"
+        );
+        w.kid_of(name)
+    };
+    let kid = begun("lost-1");
+    // (as the collect lists a terminal just opened: known by its mark, no agent in it yet)
+    w.running(&[
+        json!({"id": "new:42", "name": "lost-1", "kind": "claude", "kept": kid, "state": "waiting", "starting": true,
+               "unknown": true, "cwd": w.alpha_dir, "pid": null}),
+    ]);
+    w.desk.session_unwanted_pass();
+    assert_eq!((w.ended.lock().unwrap().len(), to_stop()), (0, 1));
+    // its agent is there: told to end; and again, where the record could not say so
+    w.answered(&kid, "lost-1", "At it.", 4748);
+    let runs = [started_row("lost-1", &kid, &w.alpha_dir, 4748)];
+    w.running(&runs);
+    let full =
+        "CREATE TRIGGER full_terms BEFORE UPDATE ON terms BEGIN SELECT RAISE(ABORT, 'full'); END";
+    w.book.tx(|c| Ok(c.execute_batch(full)?)).unwrap();
+    w.later(6.0);
+    w.desk.session_unwanted_pass();
+    assert_eq!(
+        (w.ended.lock().unwrap().clone(), to_stop()),
+        (vec![4748], 1)
+    );
+    w.book
+        .tx(|c| Ok(c.execute_batch("DROP TRIGGER full_terms")?))
+        .unwrap();
+    // (not at every look: some seconds later)
+    w.desk.session_unwanted_pass();
+    assert_eq!(w.ended.lock().unwrap().len(), 1);
+    w.later(6.0);
+    w.desk.session_unwanted_pass();
+    assert_eq!(
+        (w.ended.lock().unwrap().clone(), to_stop()),
+        (vec![4748, 4748], 1)
+    );
+    // it goes on all the same: left out of the list for half a minute, then its terminal is opened again there
+    w.running(&runs);
+    w.later(31.0);
+    w.desk.session_unwanted_pass();
+    assert_eq!((w.ended.lock().unwrap().len(), to_stop()), (2, 1));
+    w.book
+        .tx(|c| Ok(c.execute("UPDATE terms SET ended = NULL, why = ''", [])?))
+        .unwrap();
+    w.running(&runs);
+    w.desk.session_unwanted_pass();
+    assert_eq!((w.ended.lock().unwrap().len(), to_stop()), (3, 1));
+    // and once it is gone, it is let go
+    w.running(&[]);
+    w.later(40.0);
+    w.desk.session_unwanted_pass();
+    assert_eq!(to_stop(), 1);
+    w.later(6.0);
+    w.desk.session_unwanted_pass();
+    assert_eq!((w.ended.lock().unwrap().len(), to_stop()), (3, 0));
+    // the person writes to it before the deck sees it run: it is theirs, and goes on
+    let kid = begun("lost-2");
+    assert_eq!(to_stop(), 1);
+    sturnus_mail::guard::person_spoke("lost-2", sturnus_base::now() + 1000.0);
+    w.answered(&kid, "lost-2", "At it.", 4749);
+    w.running(&[started_row("lost-2", &kid, &w.alpha_dir, 4749)]);
+    w.desk.session_unwanted_pass();
+    assert_eq!((w.ended.lock().unwrap().len(), to_stop()), (3, 0));
+}
+
+/// One to be stopped again starts nothing until then: no session, no work handed over or passed on, no team. Once the
+/// person has taken it up it is let go, and is theirs. (Fixed after 0.59.0, brief 68: with no word of who had started it,
+/// it was held to nothing, and what it handed over went on after it was stopped.)
+#[test]
+fn one_to_be_stopped_again_starts_nothing() {
+    let w = world("lost-chain");
+    starts_not_written(&w);
+    let (code, _) = w.start("alpha-1", &w.alpha_dir, &["--name", "lost", "Review it"]);
+    assert_eq!(code, 1);
+    let kid = w.kid_of("lost");
+    w.book
+        .tx(|c| Ok(c.execute_batch("DROP TRIGGER full_by")?))
+        .unwrap();
+    let (pid, born, _) = w.agent("lost");
+    w.term_open(&kid, pid, born);
+    // (told to end, it goes on)
+    let runs = [
+        json!({"id": "sid-lost", "name": "lost", "kind": "claude", "kept": kid, "state": "working", "cwd": w.alpha_dir}),
+    ];
+    w.running(&runs);
+    w.desk.session_unwanted_pass();
+    assert_eq!(*w.ended.lock().unwrap(), [pid]);
+    let why = "a session started you and the deck could not write down which, so it is stopping you again: one started so ";
+    let next = ["--hand-over", "--here", "--name", "next-1", "Go on with it"];
+    let tries = [
+        w.start("lost", &w.alpha_dir, &next),
+        w.start("lost", &w.alpha_dir, &["--name", "next-1", "Review it"]),
+        code_text(&w.pass("lost", &["beta", "Fix it"])),
+        code_text(&w.desk.team_answer(&Asked {
+            id: "1".repeat(32),
+            kind: "team-start".into(),
+            from: "lost".into(),
+            cwd: w.alpha_dir.clone(),
+            body: json!({"workflow": "build", "goal": "g", "n": 1, "inputs": {}, "pid": w.asker("lost")}),
+        })),
+    ];
+    for (code, text) in &tries {
+        assert!(*code == 1 && text.starts_with(why), "{text}");
+    }
+    assert!(tries[0].1.contains("starts none"), "{}", tries[0].1);
+    assert_eq!(
+        (w.kept_named("next-1"), kept::by_all(&w.book).unwrap().len()),
+        (0, 0)
+    );
+    // (the person speaks to it: it is let go, and theirs)
+    sturnus_mail::guard::person_spoke("lost", sturnus_base::now() + 1000.0);
+    w.book
+        .tx(|c| Ok(c.execute("UPDATE terms SET ended = NULL, why = ''", [])?))
+        .unwrap();
+    w.running(&runs);
+    w.later(6.0);
+    w.desk.session_unwanted_pass();
+    let (code, text) = w.start("lost", &w.alpha_dir, &next);
+    assert_eq!(code, 0, "{text}");
+}
+
+/// Two starts of one name, the second before the first is listed anywhere: the first has the name. (Fixed after 0.59.0:
+/// both went through, and by their name one of the two could not be read, stopped or told apart.)
+#[test]
+fn a_name_is_taken_as_soon_as_its_session_is_begun() {
+    let w = world("one-name");
+    let start = |args: &[&str]| w.start("alpha-1", &w.alpha_dir, args);
+    let (code, text) = start(&["--name", "docs", "Review the docs"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        start(&["--worktree", "--name", "docs", "Review them again"]),
+        (
+            1,
+            "docs is the name of a session already: give another with --name, or none and the deck gives one".to_string()
+        )
+    );
+    // (nor one that differs from it in capitals alone, which would have its mailbox on a Mac; so in the page's form,
+    // once it is on the board. Fixed after the third review: both ran, and read each other's mail)
+    assert_eq!(
+        start(&["--name", "Docs", "Review them again"]),
+        (
+            1,
+            "Docs differs from docs, the name of a session there is, in capitals alone, and the two would share one mailbox: give another with --name, or none and the deck gives one".to_string()
+        )
+    );
+    let entry = json!({"name": "docs", "kind": "claude", "session": "conv-docs", "said_at": 0.0, "named_at": 0.0});
+    sturnus_mail::put(&sturnus_mail::board_file("docs").unwrap(), &entry, None).unwrap();
+    let (ok, words) =
+        w.form(json!({"kind": "claude", "cwd": w.alpha_dir, "name": "DOCS", "prompt": "Go"}));
+    assert_eq!((ok, words.as_str()), (false, "docs 已经有会话在用了"));
+    assert_eq!((w.kept_named("docs"), w.watches().len()), (1, 1));
+    // (nor is a name taken while the worktree was made: by one the person opened, say)
+    hook(
+        &w,
+        "touch BEGUN; while [ ! -e GO ]; do sleep 0.05; done; rm BEGUN GO",
+    );
+    let place = format!("{}/.claude/worktrees/slow", w.alpha_dir);
+    let other = std::thread::scope(|t| {
+        let other = t.spawn(|| {
+            while !Path::new(&format!("{place}/BEGUN")).exists() {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let kid = w
+                .book
+                .add("The person's", &w.alpha_dir, "claude", None, "slow-1", None)
+                .unwrap();
+            std::fs::write(format!("{place}/GO"), "").unwrap();
+            kid
+        });
+        let (code, text) = start(&["--worktree", "slow", "--name", "slow-1", "Review it"]);
+        assert!(
+            code == 1 && text.starts_with("slow-1 is the name of a session already"),
+            "{text}"
+        );
+        other.join().unwrap()
+    });
+    assert_eq!(w.kid_of("slow-1"), other);
+    assert!(!w.worktree_left("slow"));
+    assert_eq!(sturnus_mail::guard::deck_started("slow-1"), 0.0);
+}
+
+/// Who the person has spoken to is told by the session, not by a name: one renamed since is not theirs because they
+/// speak to the next one of its first name; nor because they write to everyone; nor because its start was not known for
+/// the deck's (Codex's shared service). It starts no more than before, and the one that started it still stops it.
+/// (Fixed after 0.59.0: each of the three made it the person's, or half so: `stop` went by another rule than the limits.)
+#[test]
+fn a_session_is_the_person_s_once_they_speak_to_it_and_by_nothing_else() {
+    let w = world("spoken");
+    let (code, text) = w.start("alpha-1", &w.alpha_dir, &["--name", "docs", "Review it"]);
+    assert_eq!(code, 0, "{text}");
+    let kid = w.kid_of("docs");
+    w.answered(&kid, "docs", "Looks right.", 5200);
+    // (as its hook keeps it, its start taken for the person's by the guards alone; then renamed, and its row with it)
+    let entry = |name: &str, conv: &str, more: Value| {
+        let mut e = json!({"name": name, "kind": "claude", "session": conv, "said_at": 0.0,
+                           "person_at": sturnus_base::now() + 1.0});
+        for (k, v) in more.as_object().unwrap() {
+            e[k] = v.clone();
+        }
+        sturnus_mail::put(&sturnus_mail::board_file(name).unwrap(), &e, None).unwrap();
+    };
+    entry(
+        "review",
+        "conv-docs",
+        json!({"named_at": sturnus_base::now()}),
+    );
+    w.book
+        .tx(|c| Ok(c.execute("UPDATE kept SET name = 'review' WHERE id = ?", [&kid])?))
+        .unwrap();
+    // (another took its first name)
+    entry(
+        "docs",
+        "conv-other",
+        json!({"named_at": sturnus_base::now()}),
+    );
+    // (its row as the deck may end it; and as it asks for itself, under a stand-in agent of its own)
+    let runs = || {
+        w.running(&[
+            started_row("review", &kid, &w.alpha_dir, 5200),
+            json!({"id": "sid-other", "name": "docs", "kind": "claude", "state": "idle", "cwd": w.alpha_dir}),
+        ])
+    };
+    let hands_over = || {
+        w.running(&[
+            json!({"id": "sid-review", "name": "review", "kind": "claude", "kept": kid, "state": "idle", "cwd": w.alpha_dir}),
+        ]);
+        w.start(
+            "review",
+            &w.alpha_dir,
+            &["--hand-over", "--here", "--name", "next-1", "Go on with it"],
+        )
+    };
+    let stop = || {
+        runs();
+        w.ask(
+            "session-stop",
+            "alpha-1",
+            &w.alpha_dir,
+            json!({"name": "review"}),
+        )
+    };
+    let said_to = |name: &str, on: bool| {
+        let f = w
+            .dir
+            .join("mail/guard/person")
+            .join(sturnus_mail::guard::key(name));
+        if on {
+            sturnus_mail::guard::person_spoke(name, sturnus_base::now() + 5.0);
+        } else {
+            std::fs::remove_file(f).unwrap();
+        }
+    };
+    said_to("docs", true);
+    said_to("all", true);
+    let (code, text) = hands_over();
+    assert!(
+        code == 1 && text.starts_with("you were started by the session alpha-1 to answer it"),
+        "{text}"
+    );
+    // (a word to it, by the name it has: the person's, for what it may start and for who may stop it)
+    said_to("review", true);
+    let (code, text) = hands_over();
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = stop();
+    assert!(
+        code == 1 && text.contains("they have spoken to it since it was started"),
+        "{text}"
+    );
+    // (without that word: the one that started it stops it, whatever was said to the other and to all)
+    said_to("review", false);
+    let (code, text) = stop();
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(*w.ended.lock().unwrap(), [5200]);
+}
+
+/// Where an earlier version kept what the person said, it is not told to whom: a letter to everyone, or one to the
+/// session that had the name before. That lifts nothing of what holds a session; and its asker does not stop one that may
+/// be the person's, but tells them. (Fixed after 0.59.0, brief 68: either made it the person's.)
+#[test]
+fn what_an_earlier_version_kept_lifts_nothing_and_stops_nothing() {
+    for (tag, more) in [
+        ("person_at", json!({"person_at": 1.0})),
+        ("no named_at", json!({"person_at": 1.0, "said_at": 0.0})),
+        (
+            "kept now",
+            json!({"person_at": 1.0, "said_at": 0.0, "named_at": 1.0}),
+        ),
+    ] {
+        let w = world("old-board");
+        let (code, text) = w.start("alpha-1", &w.alpha_dir, &["--name", "docs", "Review it"]);
+        assert_eq!(code, 0, "{text}");
+        let kid = w.kid_of("docs");
+        w.answered(&kid, "docs", "Looks right.", 5200);
+        // (written to everyone, and to the one that was called `review` then; and this one was called so afterwards)
+        let mut e = json!({"name": "review", "kind": "claude", "session": "conv-docs"});
+        for (k, v) in more.as_object().unwrap() {
+            let after = if k == "named_at" { 3.0 } else { 1.0 };
+            e[k] = if v == 1.0 {
+                json!(sturnus_base::now() + after)
+            } else {
+                v.clone()
+            };
+        }
+        sturnus_mail::guard::person_spoke("all", sturnus_base::now() + 1.0);
+        if tag != "person_at" {
+            sturnus_mail::guard::person_spoke("review", sturnus_base::now() + 2.0);
+        }
+        sturnus_mail::put(&sturnus_mail::board_file("review").unwrap(), &e, None).unwrap();
+        w.book
+            .tx(|c| Ok(c.execute("UPDATE kept SET name = 'review' WHERE id = ?", [&kid])?))
+            .unwrap();
+        w.running(&[
+            json!({"id": "sid-review", "name": "review", "kind": "claude", "kept": kid, "state": "idle", "cwd": w.alpha_dir}),
+        ]);
+        let (code, text) = w.start(
+            "review",
+            &w.alpha_dir,
+            &["--hand-over", "--here", "--name", "next-1", "Go on with it"],
+        );
+        assert!(
+            code == 1 && text.starts_with("you were started by the session alpha-1 to answer it"),
+            "{tag}: {text}"
+        );
+        w.running(&[started_row("review", &kid, &w.alpha_dir, 5200)]);
+        let (code, text) = w.ask(
+            "session-stop",
+            "alpha-1",
+            &w.alpha_dir,
+            json!({"name": "review"}),
+        );
+        if tag == "kept now" {
+            assert_eq!(
+                (code, w.ended.lock().unwrap().clone()),
+                (0, vec![5200]),
+                "{text}"
+            );
+        } else {
+            assert!(
+                code == 1
+                    && text.starts_with("review may be the person's now: ")
+                    && text.ends_with("Tell them instead; it is theirs to stop"),
+                "{tag}: {text}"
+            );
+            assert!(w.ended.lock().unwrap().is_empty());
+        }
+    }
+}
+
+/// One the person deleted is started no more: it is in no list, by no name, and holds no place among those at once. Its
+/// start still counts toward the day's. (Fixed after 0.59.0: for two minutes it was listed as starting, and read by its
+/// name for as long as the day's count kept its row.)
+#[test]
+fn one_the_person_deleted_is_there_no_more() {
+    let w = world("deleted");
+    for name in ["gone-1", "gone-2"] {
+        let (code, text) = w.start("alpha-1", &w.alpha_dir, &["--name", name, "Review it"]);
+        assert_eq!(code, 0, "{text}");
+    }
+    let go = ["--name", "next-1", "Review it"];
+    let (code, text) = w.start("alpha-1", &w.alpha_dir, &go);
+    assert!(
+        code == 1 && text.starts_with("2 sessions started by sessions run on this project already"),
+        "{text}"
+    );
+    let gone = w.kid_of("gone-1");
+    w.book.set(&gone, &json!({"archived": true})).unwrap();
+    Book::drop(&w.book, &gone).unwrap();
+    w.running(&[]);
+    let (_, text) = w.ask("session-list", "alpha-1", &w.alpha_dir, json!({}));
+    assert!(
+        text.contains("gone-2  ") && !text.contains("gone-1"),
+        "{text}"
+    );
+    for (kind, want) in [
+        (
+            "session-show",
+            "no session called gone-1 was started by a session on your project",
+        ),
+        (
+            "session-stop",
+            "no session called gone-1 (amail session list)",
+        ),
+    ] {
+        let (code, text) = w.ask(kind, "alpha-1", &w.alpha_dir, json!({"name": "gone-1"}));
+        assert!(code == 1 && text.starts_with(want), "{text}");
+    }
+    let (code, text) = w.start("alpha-1", &w.alpha_dir, &go);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(kept::by_all(&w.book).unwrap().len(), 3);
+}
+
+/// A session is counted as beginning from when it runs, not from when it was asked for: the worktree it goes into may
+/// have taken longer than the moments it is given. (Fixed after 0.59.0.)
+#[test]
+fn a_start_is_counted_from_when_it_runs() {
+    let w = world("slow-start");
+    hook(&w, "sleep 1");
+    let asked = sturnus_base::now();
+    let (code, text) = w.start(
+        "alpha-1",
+        &w.alpha_dir,
+        &["--hand-over", "--name", "next-1", "Take the docs over"],
+    );
+    assert_eq!(code, 0, "{text}");
+    let by = kept::by_of(&w.book, &w.kid_of("next-1")).unwrap().unwrap();
+    assert!(by.at >= asked + 1.0, "{} {asked}", by.at);
+}
+
+/// While one start takes its time, whoever asks for anything else is answered, the next start waits its turn, and one
+/// that would wait too long is told so and begins nothing. (Fixed after 0.59.0: one loop did it all, and whoever asked
+/// meanwhile was told after ten seconds that no deck runs here.)
+#[test]
+fn a_slow_start_holds_up_only_the_starts_after_it() {
+    let w = world("slow");
+    let (_, beta) = w.in_beta("beta-1", "idle", 6402);
+    w.running(&[beta]);
+    let file = |n: &str| w.dir.join(n);
+    let sh = |n: &str| file(n).to_string_lossy().into_owned();
+    hook(
+        &w,
+        &format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+            sh("begun"),
+            sh("go")
+        ),
+    );
+    let pid = w.asker("alpha-1").unwrap();
+    let asked = |kind: &'static str, body: Value| {
+        let (mut body, cwd) = (body, w.alpha_dir.clone());
+        body["pid"] = json!(pid);
+        std::thread::spawn(move || {
+            let (taken, answered) = (Duration::from_secs(20), Duration::from_secs(60));
+            sturnus_mail::answered::ask(kind, "alpha-1", &cwd, &body, taken, answered)
+                .map(|v| code_text(&v))
+        })
+    };
+    let start = |args: &[&str]| {
+        asked(
+            "session-start",
+            session_cli::start_args(&words(args)).unwrap(),
+        )
+    };
+    let until = |what: &str, is: &dyn Fn() -> bool| {
+        let begun = std::time::Instant::now();
+        while !is() {
+            assert!(begun.elapsed() < Duration::from_secs(40), "{what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let loops = w.loops();
+    let slow = start(&["--worktree", "slow", "--name", "slow-1", "Review it"]);
+    until("the hook runs", &|| file("begun").exists());
+    let second = start(&["--name", "next-1", "Look at it"]);
+    let (code, text) = asked("session-list", json!({})).join().unwrap().unwrap();
+    assert!(
+        code == 0 && text.contains("(none on this project"),
+        "{text}"
+    );
+    let pass = pass_cli::pass_args(&words(&["beta", "Fix the parser"])).unwrap();
+    let (code, text) = asked(pass_cli::ASKED, pass).join().unwrap().unwrap();
+    assert!(
+        code == 0 && text.starts_with("passed to beta-1, "),
+        "{text}"
+    );
+    assert!(!slow.is_finished() && !second.is_finished());
+    std::fs::write(file("go"), "").unwrap();
+    let (code, text) = slow.join().unwrap().unwrap();
+    assert!(code == 0 && text.starts_with("started: slow-1 "), "{text}");
+    let (code, text) = second.join().unwrap().unwrap();
+    assert!(code == 0 && text.starts_with("started: next-1 "), "{text}");
+    drop(loops);
+    // taken, and its turn comes too late: nothing is begun
+    let ran = w.ran.lock().unwrap().len();
+    let late = start(&["--name", "late-1", "Look at it"]);
+    let waiting = || std::fs::read_dir(file("mail/asked")).unwrap().count();
+    until("it is asked", &|| waiting() == 1);
+    until("it is taken", &|| {
+        w.desk.session_asked_pass();
+        waiting() == 0
+    });
+    w.later(session_cli::STARTS_WAIT + 1.0);
+    w.desk.session_starts_pass();
+    let (code, text) = late.join().unwrap().unwrap();
+    assert!(
+        code == 1 && text.starts_with("not started: other starts were asked for before this one"),
+        "{text}"
+    );
+    assert_eq!(
+        (w.ran.lock().unwrap().len(), w.kept_named("late-1")),
+        (ran, 0)
+    );
+}
+
+/// The hook git runs once a worktree is made (`post-checkout`) put into alpha: the shell words DOES.
+fn hook(w: &W, does: &str) {
+    use std::os::unix::fs::PermissionsExt;
+    let at = format!("{}/.git/hooks/post-checkout", w.alpha_dir);
+    std::fs::create_dir_all(format!("{}/.git/hooks", w.alpha_dir)).unwrap();
+    std::fs::write(&at, format!("#!/bin/sh\n{does}\n")).unwrap();
+    std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// A worktree git made and whose hook then failed: no session is started in it, and it is taken away again with its
+/// branch, unless the hook left something there, which is said. (Fixed after 0.59: both stayed, and nothing said so.)
+#[test]
+fn a_worktree_whose_hook_failed_is_taken_away_or_said() {
+    let w = world("hook-fails");
+    let start = |name: &str| {
+        w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &["--worktree", name, "--name", name, "Review it"],
+        )
+    };
+    hook(&w, "echo 'no program for this' >&2; exit 3");
+    let (code, text) = start("one");
+    assert_eq!(
+        (code, text.as_str()),
+        (
+            1,
+            "not started: The worktree could not be made: the repository's own hook, post-checkout, failed (3): no program for this"
+        )
+    );
+    assert!(!w.worktree_left("one"));
+    // (what git ignores counts as something: it would go with the folder)
+    std::fs::write(format!("{}/.git/info/exclude", w.alpha_dir), "*.log\n").unwrap();
+    hook(&w, "echo half > made.log; exit 1");
+    let (code, text) = start("two");
+    let place = format!("{}/.claude/worktrees/two", w.alpha_dir);
+    assert_eq!(
+        (code, text),
+        (
+            1,
+            format!(
+                "not started: The worktree could not be made: the repository's own hook, post-checkout, failed (1). Its folder is still there: {place} (branch two), with no session in it"
+            )
+        )
+    );
+    assert!(Path::new(&format!("{place}/made.log")).exists() && w.worktree_left("two"));
+    // (and a file git does not know counts, also where the repository's settings hide it from git's status)
+    let hides = std::process::Command::new("git")
+        .args([
+            "-C",
+            &w.alpha_dir,
+            "config",
+            "status.showUntrackedFiles",
+            "no",
+        ])
+        .status();
+    assert!(hides.is_ok_and(|s| s.success()));
+    hook(&w, "echo half > made.txt; exit 1");
+    let (code, text) = start("three");
+    let place = format!("{}/.claude/worktrees/three", w.alpha_dir);
+    assert!(
+        code == 1
+            && text.contains(&format!(
+                "Its folder is still there: {place} (branch three)"
+            )),
+        "{text}"
+    );
+    assert!(Path::new(&format!("{place}/made.txt")).exists() && w.worktree_left("three"));
+    assert!(w.ran.lock().unwrap().is_empty(), "no terminal was opened");
+    assert_eq!(w.book.all().unwrap().len(), 1);
+    assert!(kept::by_all(&w.book).unwrap().is_empty());
+}
+
+/// A worktree made well, whose session could not be begun after all, is taken away again only where nothing would be
+/// lost with it: what the repository's own hook made there stays, with its branch, and the answer says where. The files
+/// the deck brought over (`.worktreeinclude`) are the main checkout's, and go. (Fixed after 0.59.0, brief 68: it went by
+/// force, the hook's files with it, and the answer said that nothing was left behind.)
+#[test]
+fn a_start_that_fails_after_its_worktree_keeps_what_the_hook_made() {
+    let w = world("late-fail");
+    let place = |name: &str| format!("{}/.claude/worktrees/{name}", w.alpha_dir);
+    let start = |name: &str, words: &str| {
+        w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &["--hand-over", "--worktree", name, "--name", name, words],
+        )
+    };
+    std::fs::write(
+        format!("{}/.git/info/exclude", w.alpha_dir),
+        "*.env\n*.log\n",
+    )
+    .unwrap();
+    std::fs::write(format!("{}/.worktreeinclude", w.alpha_dir), "*.env\n").unwrap();
+    std::fs::write(format!("{}/local.env", w.alpha_dir), "KIND=made up\n").unwrap();
+    // the terminal does not open. (the hook made nothing: gone, the file brought over with it)
+    let (code, text) = start("none", "FAIL-TERMINAL review");
+    assert!(code == 1 && text.starts_with("not started: "), "{text}");
+    assert!(
+        !text.contains("still there") && !w.worktree_left("none"),
+        "{text}"
+    );
+    // (it wrote a file git knows nothing of, or one git ignores, or changed one git has)
+    for (n, does) in [
+        "echo made > report.txt",
+        "echo made > made.log",
+        "echo more >> README.md",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let name = format!("late-{n}");
+        hook(&w, does);
+        let (code, text) = start(&name, "FAIL-TERMINAL review");
+        assert_eq!(code, 1);
+        assert!(
+            text.starts_with("not started: ")
+                && text.ends_with(&format!(
+                    ". Its folder is still there: {} (branch {name}), with no session in it",
+                    place(&name)
+                )),
+            "{text}"
+        );
+        assert!(
+            w.worktree_left(&name) && Path::new(&format!("{}/local.env", place(&name))).exists()
+        );
+        assert_eq!(
+            (
+                w.kept_named(&name),
+                sturnus_mail::guard::deck_started(&name)
+            ),
+            (0, 0.0)
+        );
+    }
+    // (it made a commit: the folder can be made again from the branch, the commit could not)
+    hook(&w, "git commit -q --allow-empty -m its");
+    let (code, text) = start("commits", "FAIL-TERMINAL review");
+    assert!(
+        code == 1 && text.ends_with(". Its branch commits is still there"),
+        "{text}"
+    );
+    assert!(!Path::new(&place("commits")).exists() && w.worktree_left("commits"));
+    // the record refuses the session: the same
+    hook(&w, "echo made > report.txt");
+    w.book
+        .tx(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER full_kept BEFORE INSERT ON kept BEGIN SELECT RAISE(ABORT, 'full'); END",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (code, text) = start("record", "Review it");
+    assert!(
+        code == 1
+            && text.contains("Its record could not be written just now")
+            && text.contains(&place("record")),
+        "{text}"
+    );
+    assert!(Path::new(&format!("{}/report.txt", place("record"))).exists());
+    assert!(kept::by_all(&w.book).unwrap().is_empty() && w.watches().is_empty());
+}
+
+/// A folder that is there when git makes the worktree is another's, whatever branch it is on: it is left as it is, and
+/// so is the branch. (Fixed after 0.59.0, brief 68: another worktree made on that branch in the same moment was taken for
+/// this one's with a hook that failed, and removed.)
+#[test]
+fn a_worktree_another_made_on_the_new_branch_stays() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world("raced");
+    let shim = w.dir.join("bin/git");
+    std::fs::write(
+        &shim,
+        "#!/bin/sh\nif [ \"$3\" = worktree ] && [ \"$4\" = add ]; then\n  /usr/bin/git -C \"$2\" worktree add \"$5\" >/dev/null 2>&1\nfi\nexec /usr/bin/git \"$@\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // (its name long: where it lies is said whole, however long the way there. The answer was cut at 400 characters, and
+    // in a checkout deeper down than another this test missed the branch)
+    let its = format!("docs-{}", "x".repeat(25)); // (30 characters, the most a worktree's name has)
+    let (code, text) = w.start(
+        "alpha-1",
+        &w.alpha_dir,
+        &["--hand-over", "--worktree", &its, "Check work"],
+    );
+    let place = format!("{}/.claude/worktrees/{its}", w.alpha_dir);
+    assert!(
+        code == 1
+            && text.starts_with("not started: The worktree could not be made: fatal: ")
+            && text.ends_with(&format!(
+                ". The folder that is there was left as it is: {place} (branch {its})"
+            )),
+        "{text}"
+    );
+    assert!(text.len() > 400, "{text}");
+    assert!(Path::new(&format!("{place}/README.md")).exists() && w.worktree_left(&its));
+    assert!(w.ran.lock().unwrap().is_empty());
+}
+
+/// The person's switches are looked at once more when the worktree is made, which may have taken a while: switched off
+/// meanwhile, no terminal is opened, and the worktree goes. (Fixed after 0.59.0, brief 68.)
+#[test]
+fn one_switched_off_while_its_worktree_is_made_is_not_begun() {
+    let w = world("switched");
+    let place = format!("{}/.claude/worktrees/slow", w.alpha_dir);
+    hook(
+        &w,
+        "touch BEGUN; while [ ! -e GO ]; do sleep 0.05; done; rm BEGUN GO",
+    );
+    let start = || {
+        w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &["--worktree", "slow", "--name", "slow-1", "Review it"],
+        )
+    };
+    for by_settings in [true, false] {
+        let (code, text) = std::thread::scope(|t| {
+            t.spawn(|| {
+                while !Path::new(&format!("{place}/BEGUN")).exists() {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                if by_settings {
+                    w.set(json!({"sessions_start": false}));
+                } else {
+                    *w.switches.0.lock().unwrap() = Some("paused");
+                }
+                std::fs::write(format!("{place}/GO"), "").unwrap();
+            });
+            start()
+        });
+        assert_eq!(code, 1, "{text}");
+        assert!(
+            text.ends_with("Tell the person instead; they can start one themselves"),
+            "{text}"
+        );
+        assert!(!w.worktree_left("slow") && w.ran.lock().unwrap().is_empty());
+        assert_eq!(
+            (
+                w.kept_named("slow-1"),
+                sturnus_mail::guard::deck_started("slow-1")
+            ),
+            (0, 0.0)
+        );
+        w.set(json!({"sessions_start": true}));
+        *w.switches.0.lock().unwrap() = None;
+    }
+}
+
+/// A session is there whole or not at all: where the setup command of its worktree cannot be written down, its record
+/// goes again too, and its name is free at once. (Fixed after 0.59.0, brief 68: an empty session stayed in the list, on
+/// a folder that was gone, and held its name for two minutes.)
+#[test]
+fn a_session_whose_setup_cannot_be_kept_leaves_no_record() {
+    let w = world("setup-fails");
+    w.set(json!({"worktree_setup": {(w.alpha_dir.clone()): "echo setup"}}));
+    w.book
+        .tx(|c| {
+            c.execute_batch(
+                "CREATE TABLE IF NOT EXISTS kept_setup (kept TEXT PRIMARY KEY, cmd TEXT NOT NULL, mark TEXT NOT NULL, \
+                 at REAL NOT NULL, code INTEGER);
+                 CREATE TRIGGER full_setup BEFORE INSERT ON kept_setup BEGIN SELECT RAISE(ABORT, 'full'); END",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let start = || {
+        w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &[
+                "--hand-over",
+                "--worktree",
+                "wt",
+                "--name",
+                "ghost",
+                "Review it",
+            ],
+        )
+    };
+    let (code, text) = start();
+    assert!(
+        code == 1 && text.starts_with("not started: Its record could not be written just now"),
+        "{text}"
+    );
+    assert!(!w.worktree_left("wt") && w.ran.lock().unwrap().is_empty());
+    assert_eq!((w.kept_named("ghost"), w.book.all().unwrap().len()), (0, 1));
+    w.book
+        .tx(|c| Ok(c.execute_batch("DROP TRIGGER full_setup")?))
+        .unwrap();
+    let (code, text) = start();
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(w.kept_named("ghost"), 1);
+    // (the page's own form goes the same way)
+    w.book
+        .tx(|c| {
+            c.execute_batch(
+                "CREATE TRIGGER full_starts BEFORE INSERT ON starts BEGIN SELECT RAISE(ABORT, 'full'); END",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let (ok, words) = w.form(json!({"kind": "claude", "cwd": w.alpha_dir, "name": "form-1", "worktree": "form", "prompt": "Go"}));
+    assert!(!ok && words.starts_with("它的记录现在写不进去"), "{words}");
+    assert!(w.kept_named("form-1") == 0 && !w.worktree_left("form"));
+}
+
+/// Work handed over, and work in a worktree, wait for git's word that there is a repository: where git does not say,
+/// nothing is started, for in the project's own folder it would write into what another session works on. (Fixed after
+/// 0.59: a git that failed was taken for a project without one.) One that answers in the asker's folder needs no git.
+#[test]
+fn where_git_does_not_say_nothing_is_started_in_the_project_s_folder() {
+    let w = world("git-silent");
+    let head = format!("{}/.git/HEAD", w.alpha_dir);
+    let was = std::fs::read(&head).unwrap();
+    std::fs::remove_file(&head).unwrap();
+    let not = |or: &str| {
+        format!(
+            "not started: git did not say whether {} is in a repository (fatal: not a git repository (or any of the parent directories): .git), so whether it can have a worktree of its own is not known. Ask again in a moment, or {or}",
+            w.alpha_dir
+        )
+    };
+    let here = "have it started in the folder you are in (--here)";
+    for (args, or) in [
+        (&["--hand-over", "Take the docs over"][..], here),
+        (&["--hand-over", "--worktree", "Take the docs over"], here),
+        (&["--worktree", "Review it"], "leave --worktree out"),
+    ] {
+        assert_eq!(
+            w.start("alpha-1", &w.alpha_dir, args),
+            (1, not(or)),
+            "{args:?}"
+        );
+    }
+    assert!(w.ran.lock().unwrap().is_empty());
+    assert_eq!(w.book.all().unwrap().len(), 1);
+    let (code, text) = w.start("alpha-1", &w.alpha_dir, &["--name", "rev-1", "Review it"]);
+    assert!(code == 0 && text.contains(", in your folder "), "{text}");
+    let args = ["--hand-over", "--here", "--name", "next-1", "Take it over"];
+    let (code, text) = w.start("alpha-1", &w.alpha_dir, &args);
+    assert!(code == 0 && text.contains(", in your folder "), "{text}");
+    w.book
+        .tx(|c| Ok(c.execute("DELETE FROM kept_by", [])?))
+        .unwrap();
+    // git answers again: a worktree of its own
+    std::fs::write(&head, was).unwrap();
+    let args = ["--hand-over", "--name", "next-2", "Take the docs over"];
+    let (code, text) = w.start("alpha-1", &w.alpha_dir, &args);
+    assert!(
+        code == 0 && text.contains(", in a new worktree of the repository, "),
+        "{text}"
+    );
+}
+
+// ---------- work handed over, names of several words, a model and an effort (new after 0.59: brief 68) ----------
+
+/// Work handed over goes to a new worktree off the main branch where the asker names no place; the new session is told
+/// that it is its own now, nobody waits for it, and its row says so. It may start one that answers it; it hands nothing
+/// over, passes nothing on and puts no team on anything until the person has spoken to it.
+#[test]
+fn work_is_handed_over_to_a_session_of_its_own() {
+    let w = world("hand-over");
+    let (code, text) = w.start(
+        "alpha-1",
+        &w.alpha_dir,
+        &["--hand-over", "--name", "next-1", "Take the docs over"],
+    );
+    assert_eq!(code, 0, "{text}");
+    let place = format!("{}/.claude/worktrees/take-the-docs-over", w.alpha_dir);
+    assert!(
+        text.starts_with(&format!(
+            "handed over: next-1 (Claude Code) on alpha, in a new worktree of the repository, {place} (branch take-the-docs-over, from main: what you have not merged there is not in it), with the person's own launch words."
+        )),
+        "{text}"
+    );
+    assert!(text.contains("you are not told when it stops"), "{text}");
+    assert_eq!(
+        w.runs(),
+        [
+            "claude",
+            "--dangerously-skip-permissions",
+            "--name",
+            "next-1",
+            session_cli::own_words("alpha-1", "Take the docs over").as_str()
+        ]
+    );
+    assert_eq!(w.opened_in(), place);
+    assert_eq!(w.watches(), [], "nobody waits for it");
+    let kid = w.kid_of("next-1");
+    let by = kept::by_of(&w.book, &kid).unwrap().unwrap();
+    assert_eq!(
+        (by.place.as_str(), by.own, by.how(), by.answers()),
+        ("worktree", true, "own", false)
+    );
+    assert!(kept::waited_for(&w.book).unwrap().is_empty());
+    let (pid, at, _) = w.agent("next-1");
+    w.term_open(&kid, pid, at);
+    let next = |state: &str| {
+        json!({"id": "sid-next", "name": "next-1", "kind": "claude", "kept": kid, "state": state, "cwd": place,
+               "at": sturnus_base::now()})
+    };
+    w.running(&[next("working")]);
+    assert_eq!(w.keep.kept_now()[&kid]["by"]["how"], "own");
+    let (_, listed) = w.ask("session-list", "alpha-1", &w.alpha_dir, json!({}));
+    assert!(
+        listed.contains("next-1  claude  at work  handed over by alpha-1  ")
+            && listed.contains("  worktree  Take the docs over"),
+        "{listed}"
+    );
+    let (_, shown) = w.ask(
+        "session-show",
+        "alpha-1",
+        &w.alpha_dir,
+        json!({"name": "next-1"}),
+    );
+    assert!(
+        shown.contains("session next-1 (claude): at work; handed over by the session alpha-1 at "),
+        "{shown}"
+    );
+    // --here chooses the asker's folder for it as well
+    let (code, text) = w.start(
+        "alpha-1",
+        &w.alpha_dir,
+        &["--hand-over", "--here", "--name", "next-2", "And the page"],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("handed over: next-2 (Claude Code) on alpha, in your folder "),
+        "{text}"
+    );
+    w.book
+        .tx(|c| Ok(c.execute("DELETE FROM kept_by WHERE name = 'next-2'", [])?))
+        .unwrap();
+    // what it may have started itself: one that answers it, and nothing more
+    let (code, text) = w.start("next-1", &place, &["--name", "look-1", "Look at my work"]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(w.watches(), [("next-1".to_string(), "look-1".to_string())]);
+    let not_yet = |what: &str| {
+        format!(
+            "you were started by the session alpha-1 (amail session start --hand-over) and the person has not spoken to you yet: until they have, you {what} (you may start a session that answers you: amail session start \"...\"). Say here what else is to be done, and the person decides"
+        )
+    };
+    let hand_over = || w.start("next-1", &place, &["--hand-over", "Take the rest"]);
+    let team = || {
+        let v = w.desk.team_answer(&Asked {
+            id: "1".repeat(32),
+            kind: "team-start".into(),
+            from: "next-1".into(),
+            cwd: place.clone(),
+            body: json!({"workflow": "build", "goal": "g", "n": 1, "inputs": {}, "pid": w.asker("next-1")}),
+        });
+        code_text(&v)
+    };
+    assert_eq!(hand_over(), (1, not_yet("hand nothing over")));
+    assert_eq!(
+        code_text(&w.pass("next-1", &["beta", "Fix the parser"])),
+        (1, not_yet("pass nothing on"))
+    );
+    assert_eq!(team(), (1, not_yet("start no team")));
+    // the person speaks to it: it is theirs as any other
+    sturnus_mail::guard::person_spoke("next-1", sturnus_base::now() + 1.0);
+    let (code, text) = hand_over();
+    assert_eq!(code, 0, "{text}");
+    // (and no longer its asker's to stop)
+    let (code, text) = w.ask(
+        "session-stop",
+        "alpha-1",
+        &w.alpha_dir,
+        json!({"name": "next-1"}),
+    );
+    assert!(
+        code == 1 && text.contains("they have spoken to it since it was started"),
+        "{text}"
+    );
+}
+
+/// Of those at once, one that answers counts until its terminal is closed (its answer had, it is to be stopped); one that
+/// goes on by itself, which may stay open for days, while it is at work, with what it left running too; none that the
+/// person has taken up.
+#[test]
+fn one_that_goes_on_by_itself_counts_while_it_is_at_work() {
+    let w = world("counts");
+    let mut kids = vec![];
+    for (name, words) in [("next-1", "Take the docs"), ("next-2", "Take the page")] {
+        let (code, text) = w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &["--hand-over", "--name", name, words],
+        );
+        assert_eq!(code, 0, "{text}");
+        let (kid, (pid, at, _)) = (w.kid_of(name), w.agent(name));
+        w.term_open(&kid, pid, at);
+        kids.push(kid);
+    }
+    w.book
+        .tx(|c| Ok(c.execute("UPDATE kept_by SET at = at - 3600", [])?))
+        .unwrap();
+    let rows = |state: &str, busy: bool| {
+        let all: Vec<Value> = ["next-1", "next-2"]
+            .iter()
+            .zip(&kids)
+            .map(|(name, kid)| {
+                json!({"id": format!("sid-{name}"), "name": name, "kind": "claude", "kept": kid, "state": state,
+                       "cwd": w.alpha_dir, "at": sturnus_base::now(), "busy_back": busy})
+            })
+            .collect();
+        w.running(&all);
+    };
+    let more = |name: &str| {
+        w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &["--agent", "codex", "--name", name, "Review it"],
+        )
+    };
+    let two = "2 sessions started by sessions run on this project already (next-2, next-1): nothing is started";
+    for (state, busy) in [("working", false), ("waiting", false), ("idle", true)] {
+        rows(state, busy);
+        let (code, text) = more("rev-1");
+        assert!(code == 1 && text.starts_with(two), "{state} {busy}: {text}");
+    }
+    // at rest: they stay open, and hold nothing up. Just started, one may not have begun on its words yet, and one the
+    // deck does not see yet counts longer. (Fixed after 0.59: one done within two minutes held the next one up)
+    let started = |ago: f64| {
+        w.book
+            .tx(|c| {
+                Ok(c.execute(
+                    "UPDATE kept_by SET at = ? - (name = 'next-1')",
+                    [sturnus_base::now() - ago],
+                )?)
+            })
+            .unwrap();
+    };
+    rows("idle", false);
+    started(5.0);
+    let (code, text) = more("rev-1");
+    assert!(code == 1 && text.starts_with(two), "{text}");
+    w.running(&[]);
+    started(60.0);
+    let (code, text) = more("rev-1");
+    assert!(code == 1 && text.starts_with(two), "{text}");
+    rows("idle", false);
+    let (code, text) = more("rev-1");
+    assert_eq!(code, 0, "{text}");
+    started(3600.0);
+    // at work, and one of them the person's: it counts no more
+    rows("working", false);
+    sturnus_mail::guard::person_spoke("next-1", sturnus_base::now() + 1.0);
+    w.book
+        .tx(|c| Ok(c.execute("DELETE FROM kept_by WHERE name = 'rev-1'", [])?))
+        .unwrap();
+    let (code, text) = more("rev-2");
+    assert_eq!(code, 0, "{text}");
+    let (code, text) = more("rev-3");
+    assert!(
+        code == 1 && text.contains("run on this project already (rev-2, next-2)"),
+        "{text}"
+    );
+    // renamed since, it is the person's by what they said to it under the name it goes by now. (Fixed after 0.59)
+    w.book
+        .tx(|c| Ok(c.execute("UPDATE kept SET name = 'docs-2' WHERE id = ?", [&kids[1]])?))
+        .unwrap();
+    let (pid, at, _) = w.agent("next-2");
+    w.running(&[
+        json!({"id": "sid-next-2", "name": "docs-2", "kind": "claude", "kept": kids[1], "state": "working",
+               "cwd": w.alpha_dir, "at": sturnus_base::now(), "pid": pid, "proc": pid, "pid_at": at}),
+    ]);
+    let (code, text) = more("rev-3");
+    assert!(
+        code == 1 && text.contains("run on this project already (rev-2, "),
+        "{text}"
+    );
+    sturnus_mail::guard::person_spoke("docs-2", sturnus_base::now() + 1.0);
+    let (code, text) = more("rev-3");
+    assert_eq!(code, 0, "{text}");
+}
+
+/// The sessions whose answer is waited for (`kept::waited_for`): those started to answer the one that asked, as long as the
+/// deck keeps its watch on them; not one stopped, one that waits for something to be reached, nor one whose watch is gone.
+#[test]
+fn one_started_to_answer_is_waited_for_while_the_watch_stands() {
+    let w = world("waited-for");
+    let waited = || -> Vec<String> {
+        kept::waited_for(&w.book)
+            .unwrap()
+            .into_iter()
+            .map(|b| b.name)
+            .collect()
+    };
+    assert!(waited().is_empty());
+    for name in ["rev-1", "rev-2"] {
+        let (code, text) = w.start(
+            "alpha-1",
+            &w.alpha_dir,
+            &["--agent", "claude", "--name", name, "Review it"],
+        );
+        assert_eq!(code, 0, "{text}");
+    }
+    assert_eq!(waited(), ["rev-2", "rev-1"]);
+    kept::by_stopped(&w.book, &w.kid_of("rev-2"), "alpha-1", sturnus_base::now()).unwrap();
+    assert_eq!(waited(), ["rev-1"]);
+    // (stopped, gone on with by the person, and asked again. Fixed after 0.59)
+    std::thread::sleep(Duration::from_millis(5));
+    sturnus_mail::watch("alpha-1", "rev-2", None, Some("Once more")).unwrap();
+    assert_eq!(waited(), ["rev-2", "rev-1"]);
+    let watches = w.dir.join("mail/watches");
+    for f in std::fs::read_dir(&watches).unwrap() {
+        std::fs::remove_file(f.unwrap().path()).unwrap();
+    }
+    assert!(waited().is_empty());
+    // (a wait for something to be reached is none for an answer; `amail ask` after the start is one again)
+    sturnus_mail::watch("alpha-1", "rev-1", Some("the tests pass"), None).unwrap();
+    assert!(waited().is_empty());
+    sturnus_mail::watch("alpha-1", "rev-1", None, Some("asked again")).unwrap();
+    assert_eq!(waited(), ["rev-1"]);
+}
+
+/// A session that goes by a name of several words, as `/rename` takes them, asks as any (new after 0.59: before, it was
+/// told to give its name): the name stands in double quotes wherever the deck writes it, and in the commands it tells.
+#[test]
+fn a_session_with_a_name_of_several_words_asks_as_any() {
+    let w = world("spaced");
+    let named = "修 Fix the parser";
+    let kid = w
+        .book
+        .add("The parser", &w.alpha_dir, "claude", None, named, None)
+        .unwrap();
+    let asks = json!({"id": "sid-spaced", "name": named, "kind": "claude", "kept": kid, "state": "working",
+                      "cwd": w.alpha_dir, "at": sturnus_base::now()});
+    w.running(std::slice::from_ref(&asks));
+    let (code, text) = w.start(
+        named,
+        &w.alpha_dir,
+        &["--agent", "claude", "--name", "rev-1", "Review it"],
+    );
+    assert_eq!(code, 0, "{text}");
+    let first = w.runs().last().unwrap().clone();
+    assert!(
+        first.starts_with("[amail] The session \"修 Fix the parser\" asked Sturnus")
+            && first.contains("amail send \"修 Fix the parser\" \"...\""),
+        "{first}"
+    );
+    assert_eq!(w.watches(), [(named.to_string(), "rev-1".to_string())]);
+    let rev = w.kid_of("rev-1");
+    w.answered(&rev, "rev-1", "Looks right.", 4242);
+    let rev_row = started_row("rev-1", &rev, &w.alpha_dir, 4242);
+    w.running(&[asks.clone(), rev_row.clone()]);
+    let (_, listed) = w.ask("session-list", named, &w.alpha_dir, json!({}));
+    assert!(
+        listed.contains("  started by \"修 Fix the parser\"  "),
+        "{listed}"
+    );
+    let (code, text) = w.ask(
+        "session-stop",
+        "alpha-1",
+        &w.alpha_dir,
+        json!({"name": "rev-1"}),
+    );
+    assert!(
+        code == 1
+            && text
+                .starts_with("rev-1 was started by the session \"修 Fix the parser\", not by you"),
+        "{text}"
+    );
+    // (a name of several words is named in quotes in what is asked of it, and read as one that is there or not)
+    let (code, text) = w.ask(
+        "session-show",
+        named,
+        &w.alpha_dir,
+        json!({"name": "no such one"}),
+    );
+    assert!(
+        code == 1 && text.starts_with("no session called \"no such one\" was started by a session"),
+        "{text}"
+    );
+    for bad in ["", "..", "a\"b", "a/b", "user"] {
+        let (code, text) = w.ask("session-stop", named, &w.alpha_dir, json!({"name": bad}));
+        assert_eq!(
+            (code, text.as_str()),
+            (
+                2,
+                "a session is named as amail session list has it: a name of more than one word in double quotes"
+            ),
+            "{bad:?}"
+        );
+    }
+    let (code, text) = w.ask(
+        "session-stop",
+        named,
+        &w.alpha_dir,
+        json!({"name": "rev-1"}),
+    );
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        text,
+        "stopped: rev-1 (started by the session \"修 Fix the parser\"). Its conversation is kept; the person can go on with it"
+    );
+    // work passed on to it goes to it by that name too
+    w.asker_open();
+    w.term_open(&kid, 6501, 1000.0);
+    let beta = json!({"id": "sid-beta", "name": "beta-1", "kind": "claude", "state": "working", "cwd": w.beta_dir});
+    let mut open = asks;
+    open["at"] = json!(sturnus_base::now() + 50.0);
+    w.book
+        .set(&kid, &json!({"at": sturnus_base::now() + 50.0}))
+        .unwrap();
+    w.running(&[open, beta]);
+    let body = pass_cli::pass_args(&words(&["alpha", "Fix it"])).unwrap();
+    let v = w
+        .answer(pass_cli::ASKED, "beta-1", &w.beta_dir, body)
+        .unwrap();
+    let (code, text) = code_text(&v);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(v["to"], named);
+    assert!(
+        text.starts_with("passed to \"修 Fix the parser\", the session open on alpha"),
+        "{text}"
+    );
+}
+
+/// The lists of models the agents keep on this machine, made up: Codex's two, and Claude Code's one version, which
+/// `opus` stands for and which needs a newer program than the one here (`NoAccounts`).
+fn lists(w: &W) {
+    let levels =
+        |all: &[&str]| -> Vec<Value> { all.iter().map(|e| json!({"effort": e})).collect() };
+    std::fs::create_dir_all(w.dir.join("home/.codex")).unwrap();
+    std::fs::write(
+        w.dir.join("home/.codex/models_cache.json"),
+        json!({"models": [
+            {"slug": "gpt-9-large", "display_name": "GPT-9 Large", "visibility": "list", "priority": 1,
+             "supported_reasoning_levels": levels(&["low", "medium", "high", "xhigh"])},
+            {"slug": "gpt-9-small", "display_name": "GPT-9 Small", "visibility": "list", "priority": 2,
+             "supported_reasoning_levels": levels(&["low", "medium"])},
+            {"slug": "gpt-9-plain", "display_name": "GPT-9 Plain", "visibility": "list", "priority": 3,
+             "supported_reasoning_levels": []}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let dir = w.dir.join("home/.claude/cache/model-catalog");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("made-up-cc.json"),
+        json!({"fetchedAt": 1, "catalog": {"config": {
+            "models": [
+                {"id": "claude-opus-9", "name": "Opus 9", "min_claude_code_version": "9.0.0",
+                 "runtime": {"effort_levels": ["low", "medium", "high", "xhigh", "max"]}},
+                {"id": "claude-opus-8", "name": "Opus 8", "min_claude_code_version": "8.0.0",
+                 "runtime": {"effort_levels": ["low", "medium", "high"]}},
+                {"id": "claude-opus-1", "name": "Opus 1", "disabled": true,
+                 "runtime": {"effort_levels": ["low"]}}
+            ],
+            "provider_alias_targets": {"opus": {"default": "claude-opus-9"}}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+}
+
+/// A model and an effort are named as the agent's own list on this machine has them, or not at all; what is not named is
+/// the person's own choice for the project, an effort the model named has not taken down to the nearest it has.
+#[test]
+fn a_model_and_an_effort_are_named_by_the_agent_s_own_list() {
+    let w = world("models");
+    let start = |args: &[&str]| {
+        w.book
+            .tx(|c| {
+                if sturnus_store::one(
+                    c,
+                    "SELECT 1 AS there FROM sqlite_master WHERE name = 'kept_by'",
+                    [],
+                )?
+                .is_some()
+                {
+                    c.execute("DELETE FROM kept_by", [])?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        w.start("alpha-1", &w.alpha_dir, args)
+    };
+    let none = |args: &[&str], want: &str| {
+        let before = w.ran.lock().unwrap().len();
+        let (code, text) = start(args);
+        assert_eq!((code, text.as_str()), (1, want), "{args:?}");
+        assert_eq!(w.ran.lock().unwrap().len(), before);
+    };
+    // no list of the agent's here: none can be named, and none named starts as ever
+    none(
+        &["--agent", "codex", "--model", "gpt-9-large", "Review it"],
+        "which models Codex has is not known on this machine (it keeps no list here yet): leave --model and --effort out, and the person's own choice holds. Nothing is started",
+    );
+    let (code, text) = start(&["--agent", "codex", "Review it"]);
+    assert_eq!(code, 0, "{text}");
+    lists(&w);
+    // the person's own choice: everywhere, and for beta alone (which is not this project's)
+    w.set(json!({"prefs": {
+        "all": {"codex": {"model": "gpt-9-large", "effort": "xhigh"}},
+        "projects": {w.beta(): {"codex": {"model": "gpt-9-plain"}}}
+    }}));
+    let first = session_cli::first_words("alpha-1", "Review it");
+    let effort = |e: &str| format!("model_reasoning_effort=\"{e}\"");
+    // (nothing named, and what the person has set goes together: as they set it. Where it does not, a model that takes
+    // no effort is given none, and one that has not the effort the nearest it has, as when it was named. Fixed after
+    // 0.59.0: with nothing named the two went through as they were)
+    for (model, runs, said) in [
+        (
+            "gpt-9-plain",
+            &["codex", "--yolo", "-m", "gpt-9-plain"][..],
+            "Codex",
+        ),
+        (
+            "gpt-9-small",
+            &[
+                "codex",
+                "--yolo",
+                "-m",
+                "gpt-9-small",
+                "-c",
+                &effort("medium"),
+            ],
+            "Codex at effort medium",
+        ),
+    ] {
+        w.set(json!({"prefs": {
+            "all": {"codex": {"model": "gpt-9-large", "effort": "xhigh"}},
+            "projects": {w.alpha.clone(): {"codex": {"model": model}}}
+        }}));
+        let (code, text) = start(&["--agent", "codex", "Review it"]);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains(&format!(" ({said}) on alpha, ")), "{text}");
+        let all = w.runs();
+        assert_eq!(all[..all.len() - 1], *runs, "{model}");
+    }
+    w.set(json!({"prefs": {
+        "all": {"codex": {"model": "gpt-9-large", "effort": "xhigh"}},
+        "projects": {w.beta(): {"codex": {"model": "gpt-9-plain"}}}
+    }}));
+    for (named, model, e, said) in [
+        (&[][..], "gpt-9-large", "xhigh", "Codex"),
+        (
+            &["--effort", "low"],
+            "gpt-9-large",
+            "low",
+            "Codex at effort low",
+        ),
+        (
+            &["--model", "gpt-9-small"],
+            "gpt-9-small",
+            "medium",
+            "Codex on gpt-9-small at effort medium",
+        ),
+        (
+            &["--model", "gpt-9-small", "--effort", "low"],
+            "gpt-9-small",
+            "low",
+            "Codex on gpt-9-small at effort low",
+        ),
+    ] {
+        let mut args = vec!["--agent", "codex"];
+        args.extend(named);
+        args.push("Review it");
+        let (code, text) = start(&args);
+        assert_eq!(code, 0, "{text}");
+        assert!(text.contains(&format!(" ({said}) on alpha, ")), "{text}");
+        assert_eq!(
+            w.runs(),
+            [
+                "codex",
+                "--yolo",
+                "-m",
+                model,
+                "-c",
+                effort(e).as_str(),
+                first.as_str()
+            ],
+            "{named:?}"
+        );
+    }
+    // (a model that takes no effort is given none, neither the one set for everywhere nor the start command's. Fixed
+    // after 0.59)
+    let launch = |codex: Value| w.set(json!({"launch": {"claude": ["claude"], "codex": codex}}));
+    let plain = ["--agent", "codex", "--model", "gpt-9-plain", "Review it"];
+    for words in [
+        json!(["codex", "--yolo"]),
+        json!(["codex", "-c", "model_reasoning_effort=high", "--yolo"]),
+    ] {
+        launch(words);
+        let (code, text) = start(&plain);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains(" (Codex on gpt-9-plain) on alpha, "),
+            "{text}"
+        );
+        assert_eq!(
+            w.runs(),
+            ["codex", "--yolo", "-m", "gpt-9-plain", first.as_str()]
+        );
+    }
+    launch(json!(["codex", "--yolo"]));
+    none(
+        &["--agent", "codex", "--model", "gpt-9-huge", "Review it"],
+        "\"gpt-9-huge\" is not a model Codex has on this machine. It has: gpt-9-large, gpt-9-small, gpt-9-plain. Nothing is started",
+    );
+    // (an effort alone is one of the model that holds: the person's)
+    none(
+        &["--agent", "codex", "--effort", "max", "Review it"],
+        "\"max\" is not an effort gpt-9-large has. It has: low, medium, high, xhigh. Nothing is started",
+    );
+    none(
+        &[
+            "--agent",
+            "codex",
+            "--model",
+            "gpt-9-plain",
+            "--effort",
+            "low",
+            "Review it",
+        ],
+        "gpt-9-plain takes no effort: leave --effort out. Nothing is started",
+    );
+    // What is not named is what it would run on anyway: with nothing set, by the start command, else by the agent's own
+    // settings. (Fixed after 0.59: only what is set in the deck was looked at, and an effort its model has not went
+    // through)
+    w.set(json!({"prefs": {}}));
+    launch(json!(["codex", "-m", "gpt-9-plain", "--yolo"]));
+    none(
+        &["--agent", "codex", "--effort", "low", "Review it"],
+        "gpt-9-plain takes no effort: leave --effort out. Nothing is started",
+    );
+    launch(json!(["codex", "--yolo"]));
+    std::fs::write(
+        w.dir.join("home/.codex/config.toml"),
+        "model = \"gpt-9-large\"\nmodel_reasoning_effort = \"xhigh\"\n",
+    )
+    .unwrap();
+    none(
+        &["--agent", "codex", "--effort", "max", "Review it"],
+        "\"max\" is not an effort gpt-9-large has. It has: low, medium, high, xhigh. Nothing is started",
+    );
+    let (code, text) = start(&["--agent", "codex", "--model", "gpt-9-small", "Review it"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains(" (Codex on gpt-9-small at effort medium) on alpha, "),
+        "{text}"
+    );
+    // Claude Code: a family's newest by its name, or one version by its own; not one that is no longer to be had, nor one
+    // that needs a newer program than the one here. The family's name stands for the newest the program here can run
+    // (Opus 8, by 8.1.0), and has that one's efforts. (Fixed after 0.59.0: it was given those of the newest there is)
+    none(
+        &[
+            "--agent",
+            "claude",
+            "--model",
+            "opus",
+            "--effort",
+            "max",
+            "Review it",
+        ],
+        "\"max\" is not an effort opus (claude-opus-8 with the Claude Code 8.1.0 here) has. It has: low, medium, high. Nothing is started",
+    );
+    w.set(json!({"prefs": {"all": {"claude": {"model": "opus"}}}}));
+    none(
+        &["--agent", "claude", "--effort", "max", "Review it"],
+        "\"max\" is not an effort opus (claude-opus-8 with the Claude Code 8.1.0 here) has. It has: low, medium, high. Nothing is started",
+    );
+    w.set(json!({"prefs": {}}));
+    let (code, text) = start(&[
+        "--agent",
+        "claude",
+        "--name",
+        "rev-c",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        "Review it",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with("started: rev-c (Claude Code on opus at effort high) on alpha, "),
+        "{text}"
+    );
+    let runs = w.runs();
+    for (k, v) in [("--model", "opus"), ("--effort", "high")] {
+        let i = runs.iter().position(|x| x == k).unwrap();
+        assert_eq!(runs[i + 1], v, "{runs:?}");
+    }
+    let (code, text) = start(&["--agent", "claude", "--model", "claude-opus-8", "Review it"]);
+    assert_eq!(code, 0, "{text}");
+    none(
+        &["--agent", "claude", "--model", "claude-opus-9", "Review it"],
+        "claude-opus-9 needs Claude Code 9.0.0, and this machine has 8.1.0: name another model, or none, or tell the person (the page of the agents updates it). Nothing is started",
+    );
+    let (code, text) = start(&["--agent", "claude", "--model", "claude-opus-1", "Review it"]);
+    assert!(
+        code == 1
+            && text.starts_with(
+                "\"claude-opus-1\" is not a model Claude Code has on this machine. It has: "
+            ),
+        "{text}"
+    );
+    assert!(
+        text.ends_with("claude-opus-9, claude-opus-8. Nothing is started"),
+        "{text}"
+    );
+}
+
+/// A list that does not say which version a family's name stands for today: it is the newest of that family this machine's
+/// program can run, as the program itself takes it; and where there is none, the name alone goes through, and an effort is
+/// not guessed at. (Fixed after 0.59.0, brief 68: any effort went through, `max` to a model that has none such.)
+#[test]
+fn a_family_whose_version_is_not_said_is_the_newest_this_program_runs() {
+    let w = world("no-targets");
+    lists(&w);
+    let f = w
+        .dir
+        .join("home/.claude/cache/model-catalog/made-up-cc.json");
+    let mut catalog: Value = serde_json::from_str(&std::fs::read_to_string(&f).unwrap()).unwrap();
+    let config = catalog["catalog"]["config"].as_object_mut().unwrap();
+    config.remove("provider_alias_targets");
+    std::fs::write(&f, catalog.to_string()).unwrap();
+    let start = |args: &[&str]| w.start("alpha-1", &w.alpha_dir, args);
+    let (code, text) = start(&[
+        "--agent",
+        "claude",
+        "--model",
+        "opus",
+        "--effort",
+        "max",
+        "Review it",
+    ]);
+    assert_eq!(
+        (code, text.as_str()),
+        (
+            1,
+            "\"max\" is not an effort opus (claude-opus-8 with the Claude Code 8.1.0 here) has. It has: low, medium, high. Nothing is started"
+        )
+    );
+    let has = |k: &str| {
+        let ran = w.runs();
+        ran.iter().position(|x| x == k).map(|i| ran[i + 1].clone())
+    };
+    let (code, text) = start(&[
+        "--agent",
+        "claude",
+        "--model",
+        "opus",
+        "--effort",
+        "high",
+        "Review it",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        (has("--model"), has("--effort")),
+        (Some("opus".into()), Some("high".into()))
+    );
+    // (every version wants a newer program than the one here)
+    let models = catalog["catalog"]["config"]["models"]
+        .as_array_mut()
+        .unwrap();
+    for m in models {
+        m["min_claude_code_version"] = json!("9.0.0");
+    }
+    std::fs::write(&f, catalog.to_string()).unwrap();
+    let (code, text) = start(&[
+        "--agent",
+        "claude",
+        "--model",
+        "opus",
+        "--effort",
+        "low",
+        "Review it",
+    ]);
+    assert!(
+        code == 1
+            && text.starts_with(
+                "which version \"opus\" stands for with the Claude Code 8.1.0 this machine has is not known, so neither are its efforts: leave --effort out, or name one version as the list has it ("
+            ),
+        "{text}"
+    );
+    let (code, text) = start(&[
+        "--agent",
+        "claude",
+        "--name",
+        "alone",
+        "--model",
+        "opus",
+        "Review it",
+    ]);
+    assert_eq!(code, 0, "{text}");
+    assert_eq!(
+        (has("--model"), has("--effort")),
+        (Some("opus".into()), None)
+    );
+}
+
+/// A project kept without git: what answers goes to the asker's folder or the project's own as anywhere; work handed over
+/// goes to the project's own folder, as no worktree can be made; one asked for in a worktree is refused, and so is a
+/// team.
+#[test]
+fn a_project_without_git_has_no_worktree_to_give() {
+    // (outside this repository: a folder in it, as the build's is, is this repository's)
+    let w = world_in(&std::env::temp_dir(), "no-git");
+    w.book
+        .space_add("work", &[w.p("work").as_str()], None, "", None)
+        .unwrap();
+    // (the workspaces' folders are told to the projects' part)
+    w.desk.matters.index(true, None, true, true).unwrap();
+    let notes = w.p("work/notes");
+    std::fs::create_dir_all(&notes).unwrap();
+    let mid = Matters::mid("repo", &notes);
+    w.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO matters (id, kind, key, title, made) VALUES (?, 'repo', ?, 'notes', ?)",
+                rusqlite::params![mid, notes, sturnus_base::now()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let kid = w
+        .book
+        .add("The notes", &notes, "claude", None, "notes-1", None)
+        .unwrap();
+    w.running(&[json!({"id": "sid-notes", "name": "notes-1", "kind": "claude", "kept": kid, "state": "working",
+                       "cwd": notes, "at": sturnus_base::now()})]);
+    let (code, text) = w.start("notes-1", &notes, &["--name", "rev-1", "Review it"]);
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "started: rev-1 (Claude Code) on notes, in your folder {notes} "
+        )),
+        "{text}"
+    );
+    let (code, text) = w.start(
+        "notes-1",
+        &notes,
+        &["--hand-over", "--name", "next-1", "Go on with it"],
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.starts_with(&format!(
+            "handed over: next-1 (Claude Code) on notes, in the project's own folder {notes},"
+        )),
+        "{text}"
+    );
+    assert_eq!(w.opened_in(), notes);
+    let (code, text) = w.start("notes-1", &notes, &["--worktree", "Review it"]);
+    assert_eq!(
+        (code, text),
+        (
+            1,
+            format!(
+                "notes has no git repository, so no worktree can be made: leave --worktree out, and it is started in the project's own folder ({notes})"
+            )
+        )
+    );
+    let v = w.desk.team_answer(&Asked {
+        id: "1".repeat(32),
+        kind: "team-start".into(),
+        from: "notes-1".into(),
+        cwd: notes.clone(),
+        body: json!({"workflow": "build", "goal": "g", "n": 1, "inputs": {}, "pid": w.asker("notes-1")}),
+    });
+    assert_eq!(
+        code_text(&v),
+        (
+            1,
+            "your project notes has no git repository: a team, which works in worktrees, cannot be put on it".to_string()
+        )
+    );
 }
 
 // ---------- work passed to another project (`amail pass`, new after 0.53: brief 60) ----------
@@ -3255,6 +5368,8 @@ fn work_is_passed_to_the_session_open_on_the_project() {
         &["--agent", "claude", "--name", "rev-1", "Review it"],
     );
     assert_eq!(code, 0, "{text}");
+    let (_, listed) = code_text(&w.pass("alpha-1", &[]));
+    assert!(!listed.contains("rev-1"), "{listed}");
     let rev = w.kid_of("rev-1");
     w.term_open(&rev, 6001, 1000.0);
     let (gamma_kid, gamma) = w.in_beta("beta-3", "idle", 6303);
@@ -3384,6 +5499,10 @@ fn with_none_open_a_session_is_started_in_the_project_s_folder() {
         (&watches[0]["by"], &watches[0]["on"]),
         (&json!("alpha-1"), &json!(name))
     );
+    assert_eq!(
+        (&watches[0]["by_kept"], &watches[0]["on_kept"]),
+        (&json!(w.asker_kid), &json!(kid))
+    );
     let about = watches[0]["about"].as_str().unwrap();
     assert!(
         about.starts_with("your words, through amail pass."),
@@ -3407,9 +5526,75 @@ fn with_none_open_a_session_is_started_in_the_project_s_folder() {
     assert_eq!(code, 0, "{text}");
     assert_eq!(w.runs()[..2], ["codex", "--yolo"]);
     std::fs::remove_file(w.p("bin/codex")).unwrap();
+    // (that one never showed up: after two minutes it is open there no more)
+    w.book
+        .tx(|c| Ok(c.execute("UPDATE kept SET made = made - 121", [])?))
+        .unwrap();
     let (code, text) = code_text(&w.pass("alpha-1", &["--agent", "codex", "beta", "Fix it"]));
     assert_eq!(code, 1, "{text}");
     assert!(text.starts_with("codex is not on this machine"), "{text}");
+}
+
+/// Work passed on twice in one moment goes to one session: the second mails the one the first had started, which the
+/// deck has not seen yet; so with one the person opened there a moment ago. Mail to a session whose agent has not begun
+/// waits in its mailbox. (Fixed after 0.59.0, brief 68: two sessions began in the same folder.)
+#[test]
+fn work_passed_on_twice_in_one_moment_goes_to_one_session() {
+    let w = world("pass-twice");
+    let pid = w.asker("alpha-1").unwrap();
+    let pass = |task: &str| {
+        let mut body = pass_cli::pass_args(&words(&["beta", task])).unwrap();
+        body["pid"] = json!(pid);
+        let cwd = w.alpha_dir.clone();
+        std::thread::spawn(move || {
+            let (taken, answered) = (Duration::from_secs(20), Duration::from_secs(60));
+            sturnus_mail::answered::ask(pass_cli::ASKED, "alpha-1", &cwd, &body, taken, answered)
+                .unwrap()
+        })
+    };
+    let asked = [pass("Update the parser"), pass("Update its tests")];
+    let begun = std::time::Instant::now();
+    while std::fs::read_dir(w.dir.join("mail/asked")).map_or(0, |d| d.count()) < 2 {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // (both taken, then their turns, with no look at the machine in between)
+    w.desk.session_asked_pass();
+    w.desk.session_starts_pass();
+    w.desk.session_starts_pass();
+    let answers = asked.map(|t| t.join().unwrap());
+    let begun = kept::by_all(&w.book).unwrap();
+    assert_eq!(begun.len(), 1);
+    let name = begun[0].name.clone();
+    let to: Vec<&Value> = answers.iter().filter_map(|a| a.get("to")).collect();
+    assert_eq!(to, [&json!(name)], "{answers:?}");
+    for a in &answers {
+        let (code, text) = code_text(a);
+        assert_eq!(code, 0, "{text}");
+        assert!(
+            text.contains("the session open on beta (starting)") == a.get("to").is_some(),
+            "{text}"
+        );
+    }
+    let (_, listed) = code_text(&w.pass("alpha-1", &[]));
+    assert!(
+        listed.contains(&format!("open: {name} (starting)")),
+        "{listed}"
+    );
+    // (seen, it is open as any; ended, it is not there any more, however lately it began)
+    let kid = w.kid_of(&name);
+    w.term_open(&kid, 6100, 1000.0);
+    w.running(&[started_row(&name, &kid, &w.beta_dir, 6100)]);
+    let (_, listed) = code_text(&w.pass("alpha-1", &[]));
+    assert!(listed.contains(&format!("open: {name} (idle)")), "{listed}");
+    w.running(&[]);
+    let (_, listed) = code_text(&w.pass("alpha-1", &[]));
+    assert!(!listed.contains(&name), "{listed}");
+    // (one the person opened there a moment ago)
+    w.book
+        .add("The person's", &w.beta_dir, "claude", None, "by-form", None)
+        .unwrap();
+    assert_eq!(w.pass("alpha-1", &["beta", "Fix it"])["to"], "by-form");
 }
 
 /// Every refusal says why and starts nothing: the asker's own project, a project that is not there or that two are
@@ -3501,6 +5686,15 @@ fn amail_pass_refuses_with_the_reason_and_starts_nothing() {
         );
     }
     *w.switches.0.lock().unwrap() = None;
+    // (and their switch over sessions that start sessions)
+    w.set(json!({"sessions_start": false}));
+    let (code, text) = refused(&["beta", "Fix it"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with("the person has switched off that sessions start sessions"),
+        "{text}"
+    );
+    w.set(json!({"sessions_start": true}));
     // (words too long for a start: said before anything is made)
     let long = "x".repeat(session_cli::FIRST_BYTES_MOST);
     let (code, text) = refused(&["beta", &long]);
@@ -3569,16 +5763,18 @@ fn a_session_started_for_passed_work_passes_on_once_the_person_has_it() {
         code_text(&w.answer(pass_cli::ASKED, from, &w.beta_dir, body).unwrap())
     };
     // (said before the project is so much as looked up: one that is not there gets the same answer)
-    for (from, to, through) in [
-        (passed.name.as_str(), "alpha", "amail pass"),
-        (passed.name.as_str(), "no-such-project", "amail pass"),
-        ("rev-1", "beta", "amail session start"),
-        ("rev-1", "no-such-project", "amail session start"),
+    let not_yet = "(amail pass) and the person has not spoken to you yet: until they have, you pass nothing on";
+    let answers = "to answer it (amail session start): one started so passes nothing on. Give alpha-1 your answer";
+    for (from, to, why) in [
+        (passed.name.as_str(), "alpha", not_yet),
+        (passed.name.as_str(), "no-such-project", not_yet),
+        ("rev-1", "beta", answers),
+        ("rev-1", "no-such-project", answers),
     ] {
         let (code, text) = ask(from, to);
         assert_eq!(code, 1, "{from}: {text}");
         assert!(
-            text.starts_with(&format!("you were started by the session alpha-1 ({through}): a session started by a session starts none")),
+            text.starts_with(&format!("you were started by the session alpha-1 {why}")),
             "{text}"
         );
     }
@@ -3601,15 +5797,21 @@ fn a_session_started_for_passed_work_passes_on_once_the_person_has_it() {
         text.starts_with("you were started by the session alpha-1 (amail pass)"),
         "{text}"
     );
-    // (nor does it start one to answer it)
+    // (it hands nothing over either; one that answers it, it may start, as any work wants another's look)
+    let (code, text) = w.start(&passed.name, &w.beta_dir, &["--hand-over", "Go on with it"]);
+    assert_eq!(code, 1, "{text}");
+    assert!(
+        text.starts_with("you were started by the session alpha-1 (amail pass) and the person has not spoken to you yet: until they have, you hand nothing over (you may start a session that answers you"),
+        "{text}"
+    );
     let (code, text) = w.start(
         &passed.name,
         &w.beta_dir,
-        &["--agent", "claude", "Review it"],
+        &["--agent", "claude", "--name", "look-1", "Review it"],
     );
-    assert_eq!(code, 1, "{text}");
+    assert_eq!(code, 0, "{text}");
     assert!(
-        text.starts_with("you were started by the session alpha-1 (amail pass)"),
+        text.starts_with("started: look-1 (Claude Code) on beta, in your folder"),
         "{text}"
     );
     // (the list is anyone's to read)
@@ -3619,12 +5821,14 @@ fn a_session_started_for_passed_work_passes_on_once_the_person_has_it() {
             .unwrap()["code"],
         0
     );
-    // (the person speaks to both: the one started for passed work is theirs now, the other answers its asker still)
+    // (the person speaks to both: each is theirs from then on, as any session of theirs)
+    let (code, text) = ask("rev-1", "beta");
+    assert_eq!(code, 1, "{text}");
     sturnus_mail::guard::person_spoke(&passed.name, sturnus_base::now() + 1.0);
     sturnus_mail::guard::person_spoke("rev-1", sturnus_base::now() + 1.0);
     rows();
     let (code, text) = ask("rev-1", "beta");
-    assert_eq!(code, 1, "{text}");
+    assert_eq!(code, 0, "{text}");
     let body = pass_cli::pass_args(&words(&["alpha", "Now the list"])).unwrap();
     let v = w
         .answer(pass_cli::ASKED, &passed.name, &w.beta_dir, body)
@@ -3681,17 +5885,7 @@ fn amail_pass_sends_the_asker_s_own_mail_to_the_open_session() {
         "{usage}"
     );
     w.deck_runs();
-    let (desk, stop) = (
-        w.desk.clone(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    );
-    let s2 = stop.clone();
-    let looping = std::thread::spawn(move || {
-        while !s2.load(std::sync::atomic::Ordering::Relaxed) {
-            desk.session_asked_pass();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    });
+    let loops = w.loops();
     let amail = w.amail();
     let (said, code) = p21::amail_runs(
         &amail,
@@ -3700,8 +5894,7 @@ fn amail_pass_sends_the_asker_s_own_mail_to_the_open_session() {
     );
     let (listed, lcode) = p21::amail_runs(&amail, &w.alpha_dir, &["pass"]);
     let (own, ocode) = p21::amail_runs(&amail, &w.alpha_dir, &["pass", "alpha", "Fix it"]);
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    looping.join().unwrap();
+    drop(loops);
     assert_eq!(code, 0, "{said}");
     assert!(
         said.starts_with("passed to beta-1, the session open on beta (idle): mail from you"),
@@ -3763,7 +5956,9 @@ fn the_command_asks_through_the_mail_home() {
     // what cannot be asked so, without asking
     for bad in [
         &["start", "--agent", "codex"][..],
-        &["start", "Review"],
+        &["start"],
+        &["start", "--permission-mode", "plan", "Review"],
+        &["start", "--model", "a b", "Review"],
         &["start", "--agent", "codex", "Through\u{1b}[2J the door"],
         &["start", "--agent", "codex", "--name", "user", "Review"],
         &["show"],
@@ -3784,17 +5979,7 @@ fn the_command_asks_through_the_mail_home() {
             .starts_with("usage: amail session start")
     );
     w.deck_runs();
-    let (desk, stop) = (
-        w.desk.clone(),
-        Arc::new(std::sync::atomic::AtomicBool::new(false)),
-    );
-    let s2 = stop.clone();
-    let looping = std::thread::spawn(move || {
-        while !s2.load(std::sync::atomic::Ordering::Relaxed) {
-            desk.session_asked_pass();
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    });
+    let loops = w.loops();
     // (this test's own process asks: it is no amail)
     let (refused, rcode) = session_cli::run(None, &w.alpha_dir, &words(&["list"]));
     let amail = w.amail();
@@ -3811,8 +5996,7 @@ fn the_command_asks_through_the_mail_home() {
         ],
     );
     let (listed, lcode) = p21::amail_runs(&amail, &w.alpha_dir, &["list"]);
-    stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    looping.join().unwrap();
+    drop(loops);
     assert_eq!(rcode, 1, "{refused}");
     assert!(
         refused.starts_with(&format!(

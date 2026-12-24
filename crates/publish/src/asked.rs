@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 use sturnus_base::{Lang, with_lang};
+use sturnus_deck::matters::asker;
 use sturnus_mail::answered::{self, Asked};
 
 use super::platforms::{self, Platform};
@@ -200,12 +201,17 @@ impl Publish {
                 );
             }
             let who = q.from.as_str();
-            if !sturnus_deck::know::learn::a_name(who)
-                || sturnus_deck::know::learn::not_a_name(who).is_some()
-            {
+            if let Some(why) = asker::name_why(who, "this") {
+                return said(2, why);
+            }
+            // (what stands here for the model's own writing, in the same place as a session's name)
+            if who == store::BY_MODEL {
                 return said(
                     2,
-                    "this is asked by a session that gives its own name (amail whoami)",
+                    format!(
+                        "\"{who}\" is how a draft says that the model wrote it, so a session of that name cannot be told from it. {}",
+                        asker::RENAMED
+                    ),
                 );
             }
             let got = match q.kind.as_str() {
@@ -610,7 +616,8 @@ impl Publish {
         if !v.proposed.is_empty() && matches!(v.state.as_str(), "ready" | "filling") {
             line.push_str(&format!(
                 "; {} said it is at {}: the person has not confirmed it",
-                v.proposed_by, v.proposed
+                asker::called(&v.proposed_by),
+                v.proposed
             ));
         }
         if let Ok(Some(post)) = self.book.read(|c| store::post_get(c, &v.id)) {
@@ -941,7 +948,7 @@ fn who(b: &str) -> String {
     match b {
         "" => "the person".to_string(),
         store::BY_MODEL => "the model".to_string(),
-        s => format!("the session {s}"),
+        s => format!("the session {}", asker::called(s)),
     }
 }
 

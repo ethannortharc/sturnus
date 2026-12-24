@@ -144,10 +144,13 @@ pub struct Desk {
     /// When the questions of those kinds refused for their asker were asked in the last minute: counted apart, so that
     /// they spend nothing of the others' (`session_cli`).
     pub(crate) session_refused: Mutex<VecDeque<f64>>,
+    /// The questions of those kinds that take a start, in the order they came, each with when it was taken: a loop of
+    /// its own starts them, one after the other (`session_cli::session_starts_pass`).
+    pub(crate) session_starts: Mutex<VecDeque<(f64, sturnus_mail::answered::Asked)>>,
     /// Sessions started at a session's word whose start could not be written down: stopped as soon as they are seen
-    /// running, by their record's id, with when that was asked (`session_cli`). Kept in the cache's
+    /// running, and until they are, by their record's id (`session_cli`). Kept in the cache's
     /// `sessions-unwanted.json` too, so that a restart does not lose them: None until it is first read there.
-    pub(crate) session_unwanted: Mutex<Option<HashMap<String, f64>>>,
+    pub(crate) session_unwanted: Mutex<Option<HashMap<String, session_cli::Unwanted>>>,
     /// `self.matters_tasks_at, self.matters_tasks_got`
     tasks_got: Mutex<(f64, Arc<Vec<Value>>)>,
     /// `self.matter_lock`: one sending at a time.
@@ -292,6 +295,7 @@ impl Desk {
             team_asks: Mutex::new(VecDeque::new()),
             session_asks: Mutex::new(VecDeque::new()),
             session_refused: Mutex::new(VecDeque::new()),
+            session_starts: Mutex::new(VecDeque::new()),
             session_unwanted: Mutex::new(None),
             tasks_got: Mutex::new((0.0, Arc::new(Vec::new()))),
             matter_lock: Mutex::new(()),

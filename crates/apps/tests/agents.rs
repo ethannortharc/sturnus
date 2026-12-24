@@ -878,9 +878,9 @@ fn the_rules_decide_before_anything_is_sent_and_every_call_is_kept() {
     );
 }
 
-/// A session whose name is of another script, as mail gives one, is asked its app's tools and calls one, and its calls
-/// are kept and shown under its name; one whose name is no name is refused before anything is sent, and told the
-/// rule. (By 0.53.0 a name that was not ASCII was refused as no name.)
+/// A session whose name is of another script or of several words, as mail gives one, is asked its app's tools and calls
+/// one, and its calls are kept and shown under its name; one whose name is no name is refused before anything is sent,
+/// and told the rule. (By 0.53.0 a name that was not ASCII was refused as no name, by 0.59.0 one of several words.)
 #[test]
 fn a_session_named_in_any_script_asks_for_tools_and_calls() {
     let w = W::new();
@@ -895,24 +895,24 @@ fn a_session_named_in_any_script_asks_for_tools_and_calls() {
     });
     assert_eq!(code(&v), 0, "{v}");
     assert_eq!(v["tools"][0]["name"], json!("status"), "{v}");
-    for who in ["评测台", "模型-看板_2", "claude-评测.v2"] {
+    for who in ["评测台", "模型-看板_2", "评测 台：claude"] {
         let v = call(&w.a, who, "看板", "status", json!({"x": "1"}));
         assert_eq!(code(&v), 0, "{who}: {v}");
     }
     assert_eq!(f.srv.calls(), 3);
     let over = "评".repeat(65);
     for who in [
-        "评测 台",
-        "评测：台",
+        "评测\"台",
+        "评测/台",
         "评测\u{200d}台",
-        "评测😀",
+        "评测  台",
         over.as_str(),
     ] {
         let v = call(&w.a, who, "看板", "status", json!({}));
         assert_eq!(code(&v), 2, "{who:?}: {v}");
         let msg = v["msg"].as_str().unwrap();
         assert!(
-            msg.contains("session's name") && msg.contains("of any script"),
+            msg.contains("session's name") && msg.contains("64 characters at most"),
             "{msg}"
         );
     }
@@ -925,7 +925,7 @@ fn a_session_named_in_any_script_asks_for_tools_and_calls() {
         .collect();
     assert_eq!(
         by[..3],
-        ["评测台", "模型-看板_2", "claude-评测.v2"],
+        ["评测台", "模型-看板_2", "评测 台：claude"],
         "{by:?}"
     );
     assert!(by[3..].iter().all(|b| b.starts_with('?')), "{by:?}");

@@ -1,0 +1,117 @@
+/* Sturnus: what the agents can use (the built-in plugin `tools`): the page 「工具」, and its cards on the desk. */
+
+/* ---------- the page ---------- */
+.tls { container: tls / inline-size; font-variant-numeric: tabular-nums; }
+.tls > .h-title h2 { flex: none; }
+.tls-g { margin-top: 14px; }
+.tls-g + .tls-g { margin-top: 20px; }
+.tls-gh { display: flex; align-items: baseline; gap: 8px; width: 100%; min-height: 32px; padding: 6px 2px; border: 0; border-radius: 8px; background: none; font: inherit; font-size: 13px; color: var(--ink); text-align: left; }
+.tls-gh b { font-weight: 650; }
+.tls-gh .n { color: var(--muted); }
+.tls-gh small { font-size: 12px; color: var(--muted); }
+button.tls-gh { cursor: pointer; align-items: center; }
+button.tls-gh:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.tls .chev { display: flex; align-items: center; color: var(--muted); opacity: .55; transition: transform .15s; }
+.tls .chev svg { width: 14px; height: 14px; }
+.tls-g.on > .tls-gh .chev, .tls-i.on > .tls-r .chev { transform: rotate(90deg); }
+.tls button:focus-visible, .tls a:focus-visible, .tls-doc:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.tls-t { border-radius: 14px; border: 1px solid var(--hair); background: var(--panel); overflow: hidden; }
+.tls-r { display: grid; grid-template-columns: minmax(0, 1.7fr) 60px minmax(0, 1fr) minmax(0, 1.5fr) 64px 104px 16px; gap: 18px; align-items: center; width: 100%; min-height: 46px; padding: 6px 16px; border: 0; background: none; font: inherit; font-size: 13px; color: var(--ink-2); text-align: left; }
+button.tls-r { cursor: pointer; }
+button.tls-r:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent); }
+.tls-r > span { min-width: 0; }
+.tls-r .r { text-align: right; }
+.tls-r.th { min-height: 34px; padding-block: 0; font-size: 11.5px; color: var(--muted); }
+.tls-i { border-top: 1px solid var(--hair-2); }
+.tls-i.on > .tls-r { background: color-mix(in srgb, var(--ink) 3.5%, transparent); }
+.tls-r .tls-c-nm { display: flex; align-items: baseline; gap: 12px; }
+.tls-r .tls-c-nm b { flex: 0 1 auto; min-width: 0; max-width: 60%; font-size: 13.5px; font-weight: 600; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tls-r .tls-c-nm .t { flex: 1 1 0; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tls-i.off .tls-c-nm b { color: var(--muted); font-weight: 500; }
+.tls-r .tls-c-ag { display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.tls-r .tls-c-ky, .tls-r .tls-c-ac { display: flex; align-items: center; gap: 6px; }
+.tls-r .a { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tls-r small { flex: none; font-size: 11.5px; color: var(--muted); }
+.tls-r em { flex: none; padding: 1px 7px; border-radius: 9px; font-size: 11.5px; font-style: normal; white-space: nowrap; color: var(--warn-ink); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.tls-r .tls-c-nm em { color: var(--muted); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.tls-r .no { font-style: normal; font-size: 12px; color: var(--muted); opacity: .75; }
+.tls-r .tls-c-ls { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* (one opened: how and where on the left, by whom, with which key and what for on the right) */
+.tls-o { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 40px; padding: 6px 16px 20px; background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
+.tls-c { min-width: 0; }
+.tls-o section { margin-top: 16px; }
+.tls-o h4 { margin: 0 0 7px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.tls-o p { margin: 0; max-width: 78ch; font-size: 13px; line-height: 1.7; color: var(--ink); overflow-wrap: anywhere; }
+.tls-o p.no { color: var(--muted); }
+.tls-o .tls-how { margin-top: 8px; font-size: 12.5px; color: var(--ink-2); }
+.tls-how code { display: inline-block; max-width: 100%; }
+.tls-how small { margin-right: 8px; white-space: nowrap; color: var(--muted); }
+.tls code, .dk .tls-how code { padding: 1px 6px; border-radius: 6px; font-size: 12px; background: color-mix(in srgb, var(--ink) 6%, transparent); overflow-wrap: anywhere; }
+.tls-more { margin-top: 8px; height: 28px; margin-left: -10px; padding: 0 10px; border: 0; border-radius: 8px; background: none; font: inherit; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.tls-more:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }
+.tls-doc { margin-top: 8px; max-height: 480px; padding: 4px 18px 14px; overflow: auto; border-radius: 10px; border: 1px solid var(--hair); background: var(--panel); font-size: 13px; }
+.tls-doc .md { overflow-wrap: anywhere; }
+.tls-o ul, .dk ul.tls-who, .dk ul.tls-ky, .dk ul.tls-ac { margin: 0; padding: 0; list-style: none; }
+.tls-in li { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; font-size: 12.5px; }
+.tls-in li > code, .tls-in li > b { flex: none; max-width: 46%; }
+.tls-in li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.tls-pl li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 0; font-size: 12.5px; }
+.tls-pl small { font-size: 12px; color: var(--muted); }
+
+.tls-who li { display: flex; align-items: center; gap: 10px; min-height: 34px; border-top: 1px solid var(--hair-2); font-size: 13px; }
+.tls-who li:first-child { border-top: 0; }
+.tls-who li > a, .tls-who li > span:first-child { flex: 0 1 auto; min-width: 0; max-width: 46%; display: flex; align-items: center; gap: 8px; color: var(--ink); }
+.tls-who li b { min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tls-who li > a:hover b { text-decoration: underline; text-underline-offset: 3px; }
+.tls-who .w { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tls-who .n { flex: none; color: var(--muted); font-size: 12.5px; }
+.tls-who time { flex: none; min-width: 74px; text-align: right; font-size: 12.5px; color: var(--muted); }
+.tls-who em, .tls-bad { flex: none; font-style: normal; font-size: 12px; color: var(--muted); }
+.tls-who .bad, .tls-bad { color: var(--bad); }
+.tls-ky li + li, .tls-ac li + li { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair-2); }
+.tls-ky b, .tls-ac b { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.tls-ky dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 3px 14px; margin: 5px 0 0; font-size: 12.5px; }
+.tls-ky dt { color: var(--muted); }
+.tls-ky dd { margin: 0; overflow-wrap: anywhere; }
+.tls-ac li { font-size: 12.5px; }
+.tls-ac li > span { display: block; margin-top: 3px; color: var(--muted); overflow-wrap: anywhere; }
+.tls-ac li > .ask { color: var(--warn-ink); }
+.tls-foot.old { grid-column: 1 / -1; margin-top: 0; }
+.tls-foot { margin: 16px 2px 0; max-width: 96ch; font-size: 12px; line-height: 1.65; color: var(--muted); }
+
+/* (less room, by the page's own width, not the window's: the keys and what is done outside stand under the name; then one column) */
+@container tls (max-width: 900px) {
+  .tls-r { grid-template-columns: minmax(0, 1fr) 60px minmax(0, 210px) 56px 96px 16px; gap: 14px; }
+  .tls-r > :nth-child(3) { display: none; }
+  .tls-o { grid-template-columns: minmax(0, 1fr); }
+}
+@container tls (max-width: 640px) {
+  .tls > .h-title { flex-wrap: wrap; gap: 4px 12px; }
+  .tls-r.th { display: none; }
+  .tls-r { grid-template-columns: minmax(0, 1fr) auto 14px; gap: 3px 10px; padding: 10px 14px; }
+  .tls-r > * { grid-row: 1; }
+  .tls-r .tls-c-nm { grid-column: 1; display: block; }
+  .tls-r .tls-c-nm b { display: block; max-width: none; }
+  .tls-r .tls-c-nm .t { display: block; margin-top: 2px; font-size: 12.5px; }
+  .tls-r .tls-c-nm em { display: inline-block; margin-top: 2px; }
+  .tls-r .tls-c-ls { grid-column: 2; align-self: start; line-height: 20px; }
+  .tls-r .chev { grid-column: 3; align-self: start; height: 20px; }
+  .tls-r .tls-c-ag, .tls-r .tls-c-us { display: none; }
+  .tls-r .tls-c-ac { grid-row: 2; grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
+  .tls-r .tls-c-ac:has(.no), .tls-r .tls-c-ac:empty { display: none; }
+  .tls-o { padding: 0 14px 16px; }
+  .tls-who li { flex-wrap: wrap; gap: 2px 10px; padding: 8px 0; }
+  .tls-who li > a, .tls-who li > span:first-child { flex: 1 1 100%; max-width: none; }
+}
+
+/* ---------- the desk ---------- */
+.dk .k-tool .dk-ths { margin-top: 14px; }
+.dk .tls-say { margin: 0; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.dk .tls-who li, .dk .tls-ky li + li, .dk .tls-ac li + li { border-color: var(--dk-hair); }
+.dk .tls-who li > a, .dk .tls-who li > span:first-child { color: var(--dk-ink) !important; }
+.dk .tls-who.sm .n { display: none; }
+.dk .tls-who.sm time { min-width: 0; }
+.dk .tls-ky dt, .dk .tls-who .w, .dk .tls-who time, .dk .tls-ac li > span { color: var(--dk-mut); }
+.dk .tls-ac li > .ask { color: var(--warn-ink); }
+.dk .tls-how { margin: 0; font-size: 12.5px; line-height: 1.8; }

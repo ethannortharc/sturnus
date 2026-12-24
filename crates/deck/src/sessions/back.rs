@@ -9,7 +9,10 @@
 //! - `busy_back`: true where its turn is over and something of the above goes on. The page, the phone, the desk, the
 //!   panes' titles and `amail status` say of it that it is at work (`util::standing`). Where only commands go on, not
 //!   of one that has not stirred for a day (`stale`): a server left running since then stands in its tab and is no work
-//!   going on.
+//!   going on;
+//! - `awaits` (new after 0.59), with `busy_back`: the ids in the record of the sessions it started to answer it
+//!   (`amail session start`) and still waits for, while they are at work (`awaiting`). They are sessions of their own: they
+//!   do not end with it, as the rest does.
 //!
 //! A command is one here because its process is there (`Terms::commands_of`); what it is for and when it began is
 //! what the conversation says of it (`sturnus_transcripts::left_running`), found by its command. One the agent waits
@@ -27,7 +30,8 @@ use sturnus_transcripts::{Kind, Left, Run, left_running};
 
 use super::{at, has, over, text_at};
 use crate::api::Obj;
-use crate::util::{subagents_all, transcript_of};
+use crate::kept::StartedBy;
+use crate::util::{standing, subagents_all, transcript_of};
 
 /// The conversation's times are read to the second.
 const TICK: f64 = 1.5;
@@ -40,6 +44,13 @@ const LONGEST_QUIET: f64 = 86_400.0;
 /// One whose last words ask for nothing more, and of which no end was said, for so long only: a pause, or the note of its
 /// end is missing. (What it left running is a command of the session's then, and is said as that.)
 const LONGEST_PAUSE: f64 = 1_800.0;
+/// For so long after the turn of a session was over, its answer may still be on its way to the one that waits for it: the
+/// watch on it lets its summary catch up first (`Minder::watch`: 90 seconds, looked at every four).
+const ON_ITS_WAY: f64 = 120.0;
+/// For so long after its start a Codex session is taken for at work though it is not registered yet (its window is up,
+/// and its card says it is ready): it registers with its first words, seconds after. Past that it stands at something in
+/// its terminal, a folder to be trusted, and only the person can go on with it.
+const BEGINNING: f64 = 20.0;
 /// Of a job's words in the state, which is asked for every two seconds.
 const SHORT: usize = 200;
 /// Of the command of a job the conversation says nothing of: the row is the only place that has it.
@@ -320,6 +331,73 @@ pub(crate) fn busy_backs(sessions: &mut [Obj], agents: &std::collections::HashSe
         let mut more = false;
         for s in sessions.iter_mut() {
             if free(s) && !has(s, "busy_back") && at_work.contains(text_at(s, "id")) {
+                goes_on(s);
+                more = true;
+            }
+        }
+        if !more {
+            break;
+        }
+    }
+}
+
+/// `awaits` and `busy_back` set on the row of every session whose turn is over and that waits for the answer of others it
+/// started for that (WAITED: `kept::waited_for`): the ids of those of them that are at work, or were a moment ago (the
+/// answer is on its way). Such a one works for the one that asked, as a sub-agent would; one that stands at a prompt of the
+/// person's does not, nor one whose terminal opened and whose agent asks there whether to trust the folder (`BEGINNING`).
+/// Rows are known by their ids in the record (`kept`), which stay when a session is renamed. `awaits_only`: nothing else goes on for it,
+/// so nothing at all ends with it (`busy_backs` came first, and said what does).
+pub(crate) fn awaiting(sessions: &mut [Obj], waited: &[StartedBy], now: f64) {
+    let on_it = |s: &Obj| {
+        !over(s)
+            && match standing(s).0 {
+                "working" => true,
+                "idle" => {
+                    let most = if has(s, "starting") {
+                        BEGINNING
+                    } else {
+                        ON_ITS_WAY
+                    };
+                    now - py::num0(at(s, "since")) < most
+                }
+                _ => false,
+            }
+    };
+    let own: std::collections::HashSet<String> = sessions
+        .iter()
+        .filter(|s| has(s, "busy_back"))
+        .map(|s| text_at(s, "id").to_string())
+        .collect();
+    // (one that is waited for may wait for another itself: as far as four down, as `busy_backs`)
+    for _ in 0..4 {
+        let at_work: std::collections::HashSet<String> = sessions
+            .iter()
+            .filter(|s| has(s, "kept") && on_it(s))
+            .map(|s| text_at(s, "kept").to_string())
+            .collect();
+        let mut more = false;
+        for s in sessions.iter_mut() {
+            // (a run of its own that has no window is listed under its id in the record too, and asked for nothing)
+            if text_at(s, "state") != "idle" || over(s) || has(s, "parent_id") {
+                continue;
+            }
+            // (one the record did not know when it asked is known by its name)
+            let mine = |b: &&StartedBy| match b.by_kept.as_str() {
+                "" => b.by == text_at(s, "name"),
+                kid => kid == text_at(s, "kept"),
+            };
+            let on: Vec<&str> = waited
+                .iter()
+                .filter(mine)
+                .map(|b| b.kept.as_str())
+                .filter(|k| at_work.contains(*k))
+                .collect();
+            let on = json!(on);
+            if on != json!([]) && at(s, "awaits") != &on {
+                s.insert("awaits".into(), on);
+                if !own.contains(text_at(s, "id")) {
+                    s.insert("awaits_only".into(), true.into());
+                }
                 goes_on(s);
                 more = true;
             }
@@ -784,6 +862,135 @@ mod tests {
             .map(|s| text_at(s, "id"))
             .collect();
         assert_eq!(busy, ["a", "e", "g", "g1", "j", "k"]);
+    }
+
+    /// One whose turn is over is at work while a session it started to answer it is: by the record's ids, a chain of them
+    /// too; not one that is asked nothing of, whose turn goes on, that is over, or that waits for one at the person's
+    /// prompt or at rest since its answer went.
+    #[test]
+    fn one_that_waits_for_the_answer_of_a_session_it_started_is_at_work() {
+        let now = 10_000.0;
+        let by = |kept: &str, by_kept: &str, by: &str| StartedBy {
+            kept: kept.into(),
+            by_kept: by_kept.into(),
+            by: by.into(),
+            ..StartedBy::default()
+        };
+        let of = |more: Value| {
+            let mut s = row(json!({"state": "idle", "since": 100.0}));
+            s.extend(row(more));
+            s
+        };
+        let mut all = vec![
+            of(json!({"id": "a", "kept": "ka"})),
+            of(json!({"id": "a1", "kept": "ka1", "state": "working"})),
+            of(json!({"id": "a2", "kept": "ka2", "state": "working"})),
+            // (its answer is on its way; and one whose answer has long gone)
+            of(json!({"id": "b", "kept": "kb"})),
+            of(json!({"id": "b1", "kept": "kb1", "since": now - 100.0})),
+            of(json!({"id": "c", "kept": "kc"})),
+            of(json!({"id": "c1", "kept": "kc1", "since": now - 130.0})),
+            // (at a prompt: the person's to answer, who sees that one's own row)
+            of(json!({"id": "d", "kept": "kd"})),
+            of(json!({"id": "d1", "kept": "kd1", "state": "waiting"})),
+            // (so is one whose agent asks in its new terminal whether to trust the folder, and has not registered)
+            of(json!({"id": "m", "kept": "km"})),
+            of(
+                json!({"id": "new:7", "kept": "km1", "state": "waiting", "starting": true, "unknown": true}),
+            ),
+            // (only its commands go on: at work by the deck's word)
+            of(json!({"id": "e", "kept": "ke"})),
+            of(json!({"id": "e1", "kept": "ke1", "busy_back": true, "jobs": [{"id": "b1"}]})),
+            // (asked by its name, before the record knew it; and one of that name in the record is another)
+            of(json!({"id": "f", "name": "eff"})),
+            of(json!({"id": "f1", "kept": "kf1", "state": "working"})),
+            // (one that waits for one that waits)
+            of(json!({"id": "g", "kept": "kg"})),
+            of(json!({"id": "g1", "kept": "kg1"})),
+            of(json!({"id": "g2", "kept": "kg2", "state": "working"})),
+            // (its own turn goes on; it is over; the one it waits for is over; its terminal is only just opening)
+            of(json!({"id": "h", "kept": "kh", "state": "working"})),
+            of(json!({"id": "i", "kept": "ki", "state": "gone"})),
+            of(json!({"id": "j", "kept": "kj"})),
+            of(json!({"id": "j1", "kept": "kj1", "state": "gone"})),
+            of(json!({"id": "k", "kept": "kk"})),
+            of(
+                json!({"id": "new:8", "kept": "kk1", "state": "working", "starting": true, "unknown": true}),
+            ),
+            // (runs of its own without a window, listed under its id: one that rests asked for nothing; one that goes on
+            // would end with it)
+            of(json!({"id": "a3", "kept": "ka", "parent_id": "a", "from": "claude"})),
+            of(json!({"id": "l", "kept": "kl", "busy_back": true})),
+            of(
+                json!({"id": "l1", "kept": "kl", "parent_id": "l", "from": "claude", "state": "working"}),
+            ),
+            of(json!({"id": "l2", "kept": "kl2", "state": "working"})),
+            // (Codex's, its window up and not registered: with its first words in a moment, or it asks something there)
+            of(json!({"id": "n", "kept": "kn"})),
+            of(
+                json!({"id": "new:9", "kept": "kn1", "starting": true, "unknown": true, "since": now - 12.0}),
+            ),
+            of(json!({"id": "o", "kept": "ko"})),
+            of(
+                json!({"id": "new:10", "kept": "ko1", "starting": true, "unknown": true, "since": now - 21.0}),
+            ),
+        ];
+        let waited = [
+            by("ka2", "ka", "a"),
+            by("ka1", "ka", "a"),
+            by("kb1", "kb", "b"),
+            by("kc1", "kc", "c"),
+            by("kd1", "kd", "d"),
+            by("ke1", "ke", "e"),
+            by("kf1", "", "eff"),
+            by("kg1", "kg", "g"),
+            by("kg2", "kg1", "g1"),
+            by("ka1", "kh", "h"),
+            by("ka1", "ki", "i"),
+            by("kj1", "kj", "j"),
+            by("kk1", "kk", "k"),
+            by("km1", "km", "m"),
+            by("kl2", "kl", "l"),
+            by("kn1", "kn", "n"),
+            by("ko1", "ko", "o"),
+        ];
+        awaiting(&mut all, &waited, now);
+        let on: Vec<(&str, String)> = all
+            .iter()
+            .filter(|s| has(s, "awaits"))
+            .map(|s| (text_at(s, "id"), at(s, "awaits").to_string()))
+            .collect();
+        let want = [
+            ("a", r#"["ka2","ka1"]"#),
+            ("b", r#"["kb1"]"#),
+            ("e", r#"["ke1"]"#),
+            ("f", r#"["kf1"]"#),
+            ("g", r#"["kg1"]"#),
+            ("g1", r#"["kg2"]"#),
+            ("k", r#"["kk1"]"#),
+            ("l", r#"["kl2"]"#),
+            ("n", r#"["kn1"]"#),
+        ];
+        assert_eq!(on, want.map(|(a, b)| (a, b.to_string())));
+        assert!(
+            all.iter()
+                .all(|s| has(s, "busy_back") == (has(s, "awaits") || text_at(s, "id") == "e1"))
+        );
+        // (what else goes on for one of them is told apart from the wait: it would end with it)
+        assert!(
+            all.iter()
+                .all(|s| has(s, "awaits_only") == (has(s, "awaits") && text_at(s, "id") != "l"))
+        );
+        // (each of them is at work wherever it is shown)
+        assert!(
+            all.iter()
+                .filter(|s| has(s, "awaits"))
+                .all(|s| standing(s).0 == "working")
+        );
+        // (nobody waited for: nothing set)
+        let mut none = vec![of(json!({"id": "a", "kept": "ka"}))];
+        awaiting(&mut none, &[], now);
+        assert!(!has(&none[0], "awaits") && !has(&none[0], "busy_back"));
     }
 
     #[test]

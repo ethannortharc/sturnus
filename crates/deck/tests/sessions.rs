@@ -1207,6 +1207,11 @@ fn the_person_posts_to_a_channel_and_starts_and_ends_a_discussion() {
 
 /// A hub in the test's world over a table of processes of its own, with nothing seeded.
 fn hub_over(w: &World, table: Vec<P>) -> (Arc<Hub>, Arc<Table>) {
+    hub_with(w, table, "/usr/bin/false")
+}
+
+/// `hub_over`, whose amail is the program AMAIL.
+fn hub_with(w: &World, table: Vec<P>, amail: &str) -> (Arc<Hub>, Arc<Table>) {
     let (terms, table, _) = terms(table);
     let hub = Arc::new(Hub::new(With {
         cfg: Arc::new(Config::load()),
@@ -1217,7 +1222,7 @@ fn hub_over(w: &World, table: Vec<P>) -> (Arc<Hub>, Arc<Table>) {
             manual: Mutex::default(),
         }),
         accounts: Arc::new(NoAccounts),
-        amail: vec!["/usr/bin/false".into()],
+        amail: vec![amail.into()],
     }));
     (hub, table)
 }
@@ -1525,6 +1530,94 @@ fn tui_thread(w: &World, name: &str, id: &str, began: f64, folder: &str) {
         &json!({"name": name, "kind": "codex", "session": id, "state": "idle", "since": now - 20.0,
                 "at": now - 10.0, "cwd": folder, "transcript": file}),
     );
+}
+
+/// A thread of Codex's shared service shows up under a name of the service's, and is given the one its session was
+/// started under, also by a deck begun again in between, which kept none in its memory; and amail is told since when that
+/// name is its own. One started under no name keeps its own, and so does one that has had a conversation since: its name
+/// was changed then. (Fixed after 0.59.0, brief 68: after a restart the session went by another name than the one its
+/// asker was told, and nobody was told of its answer.)
+#[test]
+fn a_thread_takes_the_name_its_session_was_started_under_after_a_restart_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = w.p("ws/demo");
+    // (a stand-in amail: it writes down what it is asked and since when, and gives the board's entry its new name)
+    let amail = w.dir.join("bin/amail-stand-in");
+    std::fs::create_dir_all(amail.parent().unwrap()).unwrap();
+    std::fs::write(
+        &amail,
+        "#!/bin/sh\necho \"$*, since $AMAIL_NAME_SINCE\" >> \"$0.log\"\ncd \"$AMAIL_HOME/board\" && test -e \"$2.json\" || exit 1\nsed \"s/$2/$4/\" \"$2.json\" > \"$4.json\" && rm \"$2.json\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&amail, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let asked =
+        || std::fs::read_to_string(w.dir.join("bin/amail-stand-in.log")).unwrap_or_default();
+    let id = |n: usize| format!("11111111-2222-7333-8444-0000000000b{n}");
+    let its = |n: usize| sturnus_mail::default_name("codex", &id(n));
+    // (three sessions started, and the deck begun again before any of them was seen)
+    let (first, _) = hub_over(&w, vec![]);
+    let mut windows = vec![];
+    let mut kids = vec![];
+    for (n, name) in ["helper", "", "earlier"].iter().enumerate() {
+        let (pid, marker) = (721 + n as i64, format!("0a1b2c3d4e5{n}"));
+        let kid = first
+            .book
+            .add("Review it", &folder, "codex", None, name, None)
+            .unwrap();
+        first
+            .book
+            .start(&marker, &kid, Some(now - 91.0 - n as f64))
+            .unwrap();
+        let mut win = codex_window(
+            &w,
+            pid,
+            &["codex", "resume", &id(n)],
+            &(n + 1).to_string(),
+            &folder,
+            now - 90.0,
+        );
+        for (k, v) in [
+            ("STURNUS_NEW", marker.as_str()),
+            ("STURNUS_SESSION", &kid),
+            ("AMAIL_NAME", name),
+        ] {
+            win.env.insert(k.into(), v.into());
+        }
+        tui_thread(&w, &its(n), &id(n), now - 80.0, &folder);
+        windows.push(win);
+        kids.push(kid);
+    }
+    first
+        .book
+        .tx(|c| Book::_seg(c, &kids[2], "codex", "conv-before", "", now - 50.0, "start"))
+        .unwrap();
+    drop(first);
+    let (hub, _) = hub_with(&w, windows, &amail.to_string_lossy());
+    for _ in 0..2 {
+        hub.collect().unwrap();
+    }
+    assert_eq!(
+        asked(),
+        format!("--as {} rename helper, since {}\n", its(0), now - 91.0)
+    );
+    let shown = |n: usize| py_s(&row(&hub, &format!("codex:{}", id(n)))["name"]);
+    assert_eq!(
+        [shown(0), shown(1), shown(2)],
+        ["helper".to_string(), its(1), its(2)]
+    );
+    // (and the record keeps the one it was started under)
+    let mut r = row(&hub, &format!("codex:{}", id(0)));
+    r.extend(obj(
+        json!({"proc": 721, "pid_at": now - 90.0, "mark": "0a1b2c3d4e50", "want": kids[0]}),
+    ));
+    let got = hub
+        .book
+        .bind(&[Value::Object(r)], Some(now), 0.0, None)
+        .unwrap();
+    assert_eq!(got[&format!("codex:{}", id(0))], kids[0]);
+    assert_eq!(hub.book.get(&kids[0]).unwrap().unwrap()["name"], "helper");
 }
 
 #[test]
@@ -2249,6 +2342,117 @@ fn a_session_whose_commands_and_sub_agents_go_on_is_at_work_and_they_are_listed(
     page_of_the_background(&first, &after);
 }
 
+/// The rows known in the record by their conversations, in the place of the workspaces' part (whose own rules `spaces.rs`
+/// holds it to).
+struct Known;
+
+impl api::Spaces for Known {
+    fn first_spaces(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn new_spaces(&self, _sessions: &[Obj], _now: f64) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn bind(&self, sessions: &mut [Obj], _born: &api::Born, _now: f64) -> anyhow::Result<()> {
+        for s in sessions {
+            let id = format!("k-{}", py_s(&s["session"]));
+            s.insert("kept".into(), json!(id));
+        }
+        Ok(())
+    }
+}
+
+/// One whose turn is over and that waits for the answer of a session it started (`amail session start`) is at work while
+/// that one is, as the state, the page and `amail status` have it (new after 0.59: before, it was shown as idle while the
+/// other worked for it). Not once the answer has long gone, once the deck keeps no watch on that one for it any more, nor
+/// once that one was stopped, unless it was asked again since.
+#[test]
+fn a_session_that_waits_for_the_answer_of_one_it_started_is_at_work() {
+    let w = world();
+    let now = sturnus_base::now();
+    let asks = i64::from(std::process::id());
+    let child = Sleeper(
+        std::process::Command::new("/bin/sleep")
+            .arg("600")
+            .spawn()
+            .unwrap(),
+    );
+    let helps = i64::from(child.0.id());
+    let listed = |pid: i64, conv: &str, name: &str, status: &str, ago: f64| {
+        put(
+            w.dir.join(format!("claude/{pid}.json")),
+            &json!({"pid": pid, "sessionId": conv, "name": name, "cwd": w.p("ws/demo"), "status": status,
+                    "kind": "interactive", "entrypoint": "cli", "startedAt": (now - 900.0) * 1000.0,
+                    "updatedAt": (now - ago) * 1000.0, "statusUpdatedAt": (now - ago) * 1000.0}),
+        );
+    };
+    listed(asks, "C-asks", "asker", "idle", 300.0);
+    listed(helps, "C-helps", "helper", "busy", 60.0);
+    let (hub, _) = hub_over(
+        &w,
+        vec![
+            in_pane(&w, proc(asks, "claude", &["claude"]), "1"),
+            in_pane(&w, proc(helps, "claude", &["claude"]), "3"),
+        ],
+    );
+    hub.spaces
+        .set(Some(Arc::new(Known) as Arc<dyn api::Spaces>));
+    let (its, helper) = ("k-C-asks".to_string(), "k-C-helps".to_string());
+    let stands = || {
+        hub.collect().unwrap();
+        let s = row(&hub, "claude:C-asks");
+        let v =
+            sturnus_base::get(w.dir.join("mail/deck.json")).unwrap()["sessions"]["asker"].clone();
+        (
+            s.get("awaits").cloned().unwrap_or(Value::Null),
+            s.get("busy_back").is_some(),
+            py_s(&v["state"]),
+        )
+    };
+    let rests = (Value::Null, false, "idle".to_string());
+    let waits = (json!([helper]), true, "working".to_string());
+    assert_eq!(stands(), rests);
+    let book = Book::new(Some(&w.dir.join("state/sessions.db"))).unwrap();
+    let by = sturnus_deck::kept::StartedBy {
+        kept: helper.clone(),
+        by: "asker".into(),
+        by_kept: its,
+        agent: "claude".into(),
+        place: "here".into(),
+        name: "helper".into(),
+        at: now - 120.0,
+        ..Default::default()
+    };
+    sturnus_deck::kept::by_put(&book, &by).unwrap();
+    assert_eq!(stands(), rests, "nobody is told when it stops");
+    sturnus_mail::watch("asker", "helper", None, Some("Review it")).unwrap();
+    assert_eq!(stands(), waits);
+    // (the one that works for it is at work by its own turn, and waits for nobody)
+    let h = row(&hub, "claude:C-helps");
+    assert_eq!(
+        (&h["state"], h.get("awaits"), h.get("busy_back")),
+        (&json!("working"), None, None)
+    );
+    // its turn over: the answer is on its way for a while
+    listed(helps, "C-helps", "helper", "idle", 30.0);
+    assert_eq!(stands(), waits);
+    listed(helps, "C-helps", "helper", "idle", 200.0);
+    assert_eq!(stands(), rests);
+    // at work again, and stopped by a session; or its watch gone
+    listed(helps, "C-helps", "helper", "busy", 10.0);
+    assert_eq!(stands(), waits);
+    sturnus_deck::kept::by_stopped(&book, &helper, "asker", sturnus_base::now()).unwrap();
+    assert_eq!(stands(), rests);
+    // (the person went on with it, and it is asked again: that is a wait, for all that it was stopped once)
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    sturnus_mail::watch("asker", "helper", None, Some("Once more")).unwrap();
+    assert_eq!(stands(), waits);
+    for f in std::fs::read_dir(w.dir.join("mail/watches")).unwrap() {
+        std::fs::remove_file(f.unwrap().path()).unwrap();
+    }
+    assert_eq!(stands(), rests);
+}
+
 /// The page over the two states: at work in the list, its head and under its conversation, its tab with what runs and
 /// what ended (`tests/back_page.js` draws it with the page's own functions); then idle.
 fn page_of_the_background(first: &Obj, after: &Obj) {
@@ -2366,6 +2570,109 @@ fn page_of_the_background(first: &Obj, after: &Obj) {
         ],
     );
     has("zh · stopped", &["这条会话停着"]);
+    // (its turn over, it waits for a session it started: at work, said so, and that one is the first of those it
+    // started, each with the way to it, what it is to this one and since when)
+    assert_eq!(
+        drawn("zh · waits standing"),
+        r#"[["working","工作中"],1,0]"#
+    );
+    has(
+        "zh · waits pill",
+        &[
+            "这一轮答完了，在等另一个会话回答",
+            "kspin",
+            "Made 2 &lt;b&gt;it&lt;/b&gt;",
+        ],
+    );
+    has(
+        "zh · waits head",
+        &["kchip working", "data-kback", "<b>1</b>"],
+    );
+    has(
+        "zh · waits tab",
+        &["它启动的会话<span class=\"n\">7</span>", "还有 2 个"],
+    );
+    not("zh · waits tab", &["正在跑</h3>", "后台没有在跑的东西"]);
+    let order = |what: &str| -> Vec<String> {
+        drawn(what)
+            .split("href=\"#/k/")
+            .skip(1)
+            .map(|x| x.split('"').next().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(order("zh · waits tab"), ["m2", "m1", "m3", "m4", "m5"]);
+    assert_eq!(
+        order("zh · waits all"),
+        ["m2", "m1", "m3", "m4", "m5", "m6", "m7"]
+    );
+    has("zh · waits all", &["只看最近 5 个"]);
+    // (one it waits for is in the list also where the record did not know this session yet when it asked for it. Fixed
+    // after 0.59: counted at the tab, and not to be found under it)
+    assert_eq!(
+        order("zh · waits unknown asker"),
+        ["m2", "m1", "m3", "m4", "m5"]
+    );
+    let row = |what: &str, id: &str| {
+        let all = drawn(what);
+        let from = all.find(&format!("href=\"#/k/{id}\"")).unwrap();
+        let end = from + all[from..].find("</a>").unwrap();
+        all[from..end].to_string()
+    };
+    for (id, words) in [
+        ("m2", ["工作中", "做完回答这条会话", "2 小时前"]),
+        ("m1", ["已停止", "交给它自己做", "1 小时前"]),
+        ("m3", ["已停止", "转给它的项目", "3 小时前"]),
+        ("m5", ["已停止", "做完回答这条会话", "5 小时前"]),
+    ] {
+        let r = row("zh · waits tab", id);
+        for x in words {
+            assert!(r.contains(x), "{id}: no {x} in {r}");
+        }
+        assert!(r.contains("&lt;b&gt;it&lt;/b&gt;"), "{r}");
+    }
+    // (the phone has no such tab: its page of a session says whom it waits for, with the way there)
+    has(
+        "zh · waits phone",
+        &[
+            "在等它启动的会话回答",
+            "data-go=\"claude:M2\"",
+            "Made 2 &lt;b&gt;it&lt;/b&gt;",
+            "工作中",
+        ],
+    );
+    has("en · waits phone", &["Waiting for an answer from"]);
+    assert_eq!(drawn("zh · waits phone not"), "");
+    // (something of its own goes on too: that is what is said, and both are counted; only its own ends with it)
+    has(
+        "zh · waits and runs pill",
+        &["这一轮答完了，后台还在跑", "Made 2", "等 3 项"],
+    );
+    has("zh · waits and runs", &["正在跑</h3>", "它启动的会话"]);
+    assert_eq!(drawn("zh · waits and runs count"), "[3,2]");
+    // (none it waits for: the ones it started are listed all the same, whether it runs or not)
+    assert_eq!(drawn("zh · waits not standing"), r#"[["idle","空闲"],0]"#);
+    has(
+        "zh · waits not",
+        &[
+            "后台没有在跑的东西",
+            "它启动的会话<span class=\"n\">7</span>",
+        ],
+    );
+    has("zh · waits stopped", &["这条会话停着", "它启动的会话"]);
+    has(
+        "en · waits pill",
+        &["This turn is over; waiting for another session’s answer"],
+    );
+    has(
+        "en · waits tab",
+        &[
+            "Sessions it started",
+            "answers this session",
+            "its own work now",
+            "passed on to its project",
+            "2 more",
+        ],
+    );
     has(
         "en · first tab open",
         &[

@@ -162,41 +162,45 @@ pub fn claude_limits(conf: &str, now: Option<f64>) -> Result<(Vec<Obj>, Value)> 
     let file = sturnus_mail::home()
         .join("limits")
         .join(format!("claude-{who}.json"));
-    let d = or_dict(get(&file.to_string_lossy()))?;
+    let d = or_dict(get(&file.to_string_lossy())).unwrap_or_default();
+    // (noted while another account was signed in there, or by a version that did not say which: nothing is known of this
+    // one's yet; nor where nobody can say who is signed in)
+    let of = d.get("who").and_then(Value::as_str);
+    if of.is_none() || of != sturnus_mail::statusline::account(conf).as_deref() {
+        return Ok((vec![], json!(0)));
+    }
     let windows = match d.get("windows") {
         Some(Value::Object(w)) => Some(w),
         _ => None,
     };
-    let mut out = vec![];
+    let (mut out, mut seen) = (vec![], 0.0f64);
     for (k, key, mins) in [("5h", "five_hour", 300), ("7d", "seven_day", 10080)] {
         let Some(Value::Object(w)) = windows.and_then(|ws| ws.get(key)) else {
             continue;
         };
-        let Some(used) = py::num(at(w, "used_percentage")) else {
+        // (one that cannot be read is left out, and the others stay)
+        let Some(used) = py::plain_num(at(w, "used_percentage")) else {
             continue;
         };
-        let resets = at(w, "resets_at");
-        if truthy(resets) {
-            let Some(r) = py::num(resets) else {
-                return Err(raise(
-                    "TypeError",
-                    format!(
-                        "'>' not supported between instances of '{}' and 'float'",
-                        py::py_type(resets)
-                    ),
-                ));
-            };
-            if r <= now || r.is_nan() {
-                continue;
-            }
+        let resets = match at(w, "resets_at") {
+            Value::Null => 0.0,
+            r => match py::plain_num(r) {
+                Some(r) => r,
+                None => continue,
+            },
+        };
+        if resets != 0.0 && resets <= now {
+            continue;
         }
-        out.push(window(k, mins, used, json!(float0(resets)?)));
+        out.push(window(k, mins, used, json!(resets)));
+        // (when what is shown was last heard: the file itself is written at every redraw of any session)
+        let heard = [at(w, "seen"), at(w, "heard")];
+        seen = heard
+            .iter()
+            .filter_map(|t| py::plain_num(t))
+            .fold(seen, f64::max);
     }
-    let at = if out.is_empty() {
-        json!(0)
-    } else {
-        json!(float0(at(&d, "at"))?)
-    };
+    let at = if seen > 0.0 { json!(seen) } else { json!(0) };
     Ok((out, at))
 }
 

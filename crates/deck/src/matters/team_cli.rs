@@ -24,18 +24,20 @@
 //!   project's word, which tells agents what to do and which tools they may use without asking, and is used only when
 //!   the person picks it. It is drafted for the person instead: the matter's team form shows it filled in, with who
 //!   asked; the person starts it, changes it, or drops it.
-//! - Every start obeys the overview's switches over what the deck spends by itself: packages switched off (the master
-//!   switch), this project held, a day's count used up (`api::Packs::spend_why`). The person's own start on the page
-//!   goes past them, as their own 「现在更新」 does.
+//! - Every start obeys the person's switches: that sessions start sessions (`config::sessions_start`, new after 0.59),
+//!   and the overview's over what the deck spends by itself: packages switched off (the master switch), this project
+//!   held, a day's count used up (`api::Packs::spend_why`). The person's own start on the page goes past them, as their
+//!   own 「现在更新」 does.
 //! - Limits a day (the last 24 hours): `TEAMS_A_DAY` teams asked for by one session's name, started or drafted, and
 //!   `TEAMS_A_DAY_ALL` by all sessions together. Names are a session's own word: the second bound is the one that
 //!   holds. One team at a time on a repository holds for every team.
 //! - A session stops only a team a session started (any session's); one the person started is the person's to stop.
 //! - **Who starts one is found out** (new after 0.49, as for `amail session start`: `asker`): the session `amail` runs
 //!   in, not a name it is given (`--as` names no other), checked by the deck to be a session that runs here whose agent
-//!   the asking process runs under; and on that session's own repository only (the folder it stands in must lie in
-//!   it). A session started by a session, an agent or the lead of a team, or a run another session's process started
-//!   starts no team (`Desk::chain_of`, the one rule of both commands).
+//!   the asking process runs under; and on a project of that session's own only (`Desk::asker_stands`: the one the
+//!   folder it stands in is in; standing in none, the one the deck lists it under, else its folder's), which has a git
+//!   repository. A session started by a session, an agent or the lead of a team, or a run another session's process
+//!   started starts no team (`Desk::chain_of`, the one rule of both commands), until the person has taken it up.
 
 use std::time::Duration;
 
@@ -45,11 +47,12 @@ use sturnus_mail::answered::{self, Asked, Failed};
 use sturnus_matters::Matters;
 use sturnus_teams::{LIVE, clip, guess_check};
 
-use super::asker;
+use super::asker::{self, Wants, called};
 use super::flows_cli::when;
 use super::{Desk, dict, lock};
 use crate::api::Obj;
 use crate::know::index::plain_text;
+use crate::{config, kept};
 
 /// The kinds of question this answers.
 pub const ASKED: [&str; 4] = ["team-start", "team-list", "team-show", "team-stop"];
@@ -71,15 +74,15 @@ pub const USAGE: &str = "usage: amail team start --workflow NAME [--project] --g
        amail team show ID
        amail team stop ID
 A team does one goal with several agents at once on the repository of the folder you are in (its matter on the
-person's desk): one agent plans and splits the work, each piece is done in a worktree of its own and merged into the
+person's desk; of a folder of no project, the project the desk has you under): one agent plans and splits the work, each piece is done in a worktree of its own and merged into the
 team's branch only when the check passes on the merged tree, one agent accepts the result; bringing it into the main
 branch is the person's. Every agent is a session the person can read and take over, and spends the person's
 allowance. amail workflow lists the workflows and says what each asks for (--input).
 start: with a workflow the program ships (its skills the program's own), or one the person let sessions use as it
 reads now (by starting a session's draft of it), the team is started at once; otherwise (one of the person's own that
 is new or changed, a check not seen, this project's own with --project) it is drafted for the person, who sees it on
-the matter's team form and starts it. Nothing is started while the person has switched the deck's spending off, holds this project, or a day's count is
-used up; one team at a time on a repository; 3 teams a day from one session (started or drafted), 10 from all.
+the matter's team form and starts it. Nothing is started while the person has switched off that sessions start sessions
+or the deck's spending, holds this project, or a day's count is used up; one team at a time on a repository; 3 teams a day from one session (started or drafted), 10 from all.
 --n is the head count (the workflow's, else 3); --check is run before each merge (the workflow's, else the
 repository's own as the deck guesses it). A session's team runs unseen only the repository's own check, one the
 person put a team on this matter with, or a shipped workflow's: any other (yours, or a workflow file's of the
@@ -415,23 +418,12 @@ impl Desk {
                 );
             }
             let who = q.from.as_str();
-            if !crate::know::learn::a_name(who) {
-                return said(
-                    2,
-                    "a team is asked for by a session that gives its name (amail whoami): one word of letters, digits, _, . and -",
-                );
-            }
-            if crate::know::learn::not_a_name(who).is_some() {
-                return said(
-                    2,
-                    format!(
-                        "\"{who}\" is a word for the person, not a session's name: a team asked for under it would pass for the person's. Ask with the session's own name (amail whoami)"
-                    ),
-                );
+            if let Some(why) = asker::name_why(who, "a team") {
+                return said(2, why);
             }
             let got = match q.kind.as_str() {
                 "team-start" => self.team_start_answer(who, &q.cwd, &q.body),
-                "team-list" => self.team_list_answer(&q.cwd, &q.body),
+                "team-list" => self.team_list_answer(who, &q.cwd, &q.body),
                 "team-show" => self.team_show_answer(&q.body),
                 _ => self.team_stop_answer(who, &q.body),
             };
@@ -445,8 +437,8 @@ impl Desk {
         })
     }
 
-    /// `amail team start`: a team started on the asker's own repository (the folder CWD it stands in lies in it), or
-    /// drafted for the person (a project's own workflow), or why not.
+    /// `amail team start`: a team started on a project of the asker's own (the one the folder CWD it stands in is in,
+    /// else the one it is listed under), or drafted for the person (a project's own workflow), or why not.
     fn team_start_answer(&self, who: &str, cwd: &str, b: &Value) -> anyhow::Result<Value> {
         let t = &self.teams;
         let word = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("").to_string();
@@ -461,37 +453,29 @@ impl Desk {
             Ok(a) => a,
             Err(why) => return Ok(said(1, why)),
         };
-        if let Some(why) = self.chain_of(&a.row, true)? {
+        if let Some(why) = self.chain_of(&a.row, Wants::Team)? {
             return Ok(said(1, why));
         }
-        // (its own repository, as the deck knows its session (`asker_matter`: the folder it is in, never where its words
-        // went); the folder it stands in must lie in it)
-        let mid = match self.asker_matter(&a)? {
-            Ok(m) if self.folder_in(cwd, &m) => m,
-            Ok(m) => {
-                return Ok(said(
-                    1,
-                    format!(
-                        "{} is not in your repository ({}): a team is put only on your own repository",
-                        clip(cwd, 200),
-                        self.title_of(&m)
-                    ),
-                ));
-            }
+        // (a project of its own: the one it stands in, or, standing in none, the one it is listed under)
+        let mid = match self.asker_stands(&a, cwd)? {
+            Ok(stand) => stand.mid,
             Err(why) => {
                 return Ok(said(
                     1,
-                    format!("{why}: a team is put only on your own repository"),
+                    format!("{why}: a team is put only on your own project"),
                 ));
             }
         };
         let rows = self.matters.rows()?;
         let row = rows.get(&mid).cloned().unwrap_or(Value::Null);
         let repo = py::text(py::get(&row, "key"));
-        if py::get(&row, "kind") != "repo" || !py::isdir(&repo) {
+        if py::get(&row, "kind") != "repo" || kept::repo_of(&repo).is_none() {
             return Ok(said(
                 1,
-                "this matter has no repository: a team cannot be put on it",
+                format!(
+                    "your project {} has no git repository: a team, which works in worktrees, cannot be put on it",
+                    clip(&self.title_of(&mid), 80)
+                ),
             ));
         }
         let now = self.now();
@@ -500,7 +484,8 @@ impl Desk {
             return Ok(said(
                 1,
                 format!(
-                    "{TEAMS_A_DAY} teams a day is the most one session asks for, started or drafted, and {who} has reached it: nothing is started. Tell the person instead; they can put a team on the matter themselves"
+                    "{TEAMS_A_DAY} teams a day is the most one session asks for, started or drafted, and {} has reached it: nothing is started. Tell the person instead; they can put a team on the matter themselves",
+                    called(who)
                 ),
             ));
         }
@@ -671,7 +656,14 @@ impl Desk {
                 ),
             ));
         }
-        // (every start a session asks for obeys the overview's switches over what the deck spends by itself)
+        // (every start a session asks for obeys the person's switches: over sessions that start sessions, and the
+        // overview's over what the deck spends by itself)
+        if !config::sessions_start(&self.cfg.all()) {
+            return Ok(said(
+                1,
+                "the person has switched off that sessions start sessions (on the page of the agents), and a team is several: none is started by a session. Tell the person instead; they can put a team on the matter themselves",
+            ));
+        }
         let why_not = match self.packs.get() {
             Some(p) => p.spend_why(&mid)?,
             None => Some("unknown"),
@@ -739,10 +731,17 @@ impl Desk {
         }
     }
 
-    /// `amail team list`: this matter's teams (with `all`: every one), and the matter's draft waiting for the person.
-    fn team_list_answer(&self, cwd: &str, b: &Value) -> anyhow::Result<Value> {
+    /// `amail team list`: this matter's teams (with `all`: every one), and the matter's draft waiting for the person. The
+    /// matter: the one of the folder CWD, else the one the session WHO is listed under.
+    fn team_list_answer(&self, who: &str, cwd: &str, b: &Value) -> anyhow::Result<Value> {
         let all = b.get("all").and_then(Value::as_bool).unwrap_or(false);
-        let mid = self.matter_of_folder(cwd);
+        let mid = match self.matter_of_folder(cwd) {
+            Some(mid) => Some(mid),
+            None => {
+                let s = self.sessions.find_name(who).unwrap_or_default();
+                self.listed_under(&py::text(py::at(&s, "kept")))?
+            }
+        };
         if !all && mid.is_none() {
             return Ok(said(
                 1,

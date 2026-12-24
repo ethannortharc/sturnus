@@ -64,9 +64,12 @@ async function plugAsk() {
   try { localStorage.removeItem('deck.plugins'); } catch {}
   store.set('deck.plugins', j.plugins.map(p => ({ id: p.id, on: !!p.on, name: p.name, about: p.about, styles: p.styles, scripts: p.scripts })));
   // (one this page has loaded and the deck no longer has on: the page without it is the page loaded anew)
-  if ([...PLUG.loaded].some(id => !j.plugins.some(p => p.id === id && p.on))) {
-    // (standing on one of its pages: that address means nothing any more; the desk is where it was reached from)
+  const off = [...PLUG.loaded].filter(id => !j.plugins.some(p => p.id === id && p.on));
+  if (off.length) {
+    // (standing on one of its pages: that address means nothing any more; the desk is where it was reached from, and for
+    // a page on the sessions' side, which goes by its plugin's name, their first page)
     if (DKPLUG.here.some(re => re.test(location.hash))) location.hash = '#/desk';
+    else if (off.includes(route.name)) location.hash = '#/';
     location.reload();
     return false;
   }

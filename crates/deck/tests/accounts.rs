@@ -192,23 +192,73 @@ fn test_claude_codes_limits_as_its_status_line_was_told() {
     let f = sturnus_mail::home()
         .join("limits")
         .join(format!("claude-{}.json", &hash[..10]));
-    write(
-        &f,
-        &json!({"at": now - 40.0, "windows": {"five_hour": {"used_percentage": 37.26, "resets_at": now + 600.0}, "seven_day": {"used_percentage": 62, "resets_at": now + 9000.0}}}),
-    );
+    let signed_in = |who: Option<&str>| {
+        let of = who.map(|w| json!({"accountUuid": w, "emailAddress": "me@example.com"}));
+        write(
+            &std::path::Path::new(&conf).join(".claude.json"),
+            &of.map_or(json!({}), |o| json!({"oauthAccount": o})),
+        )
+    };
+    signed_in(Some("one"));
+    let one = sturnus_mail::statusline::account(&conf).unwrap();
+    // (AT: when the file was written; WINDOWS as the status line notes them)
+    let note =
+        |at: f64, windows: Value| write(&f, &json!({"at": at, "who": one, "windows": windows}));
     let got = |conf: &str, now: f64| {
         let (w, at) = claude_limits(conf, Some(now)).unwrap();
         json!([w, at])
     };
+    let week = |seen: f64| json!({"used_percentage": 62, "resets_at": now + 9000.0, "heard": now - 7300.0, "seen": seen});
+    note(
+        now - 1.0,
+        json!({"five_hour": {"used_percentage": 37.26, "resets_at": now + 600.0, "heard": now - 40.0}, "seven_day": week(now - 300.0)}),
+    );
+    // (when they were heard, not when some session's line was drawn again)
     py_eq(
         &got(&conf, now),
         &json!([[{"k": "5h", "mins": 300, "pct": 37.3, "resets": now + 600.0}, {"k": "7d", "mins": 10080, "pct": 62.0, "resets": now + 9000.0}], now - 40.0]),
     );
-    // a window whose time has come has started anew
+    // a window whose time has come has started anew (and says nothing of when the other was heard)
     py_eq(
-        &got(&conf, now + 700.0)[0],
-        &json!([{"k": "7d", "mins": 10080, "pct": 62.0, "resets": now + 9000.0}]),
+        &got(&conf, now + 700.0),
+        &json!([[{"k": "7d", "mins": 10080, "pct": 62.0, "resets": now + 9000.0}], now - 300.0]),
     );
+    // (one that cannot be read is none, and the other stays)
+    for odd in [
+        json!({"used_percentage": true, "resets_at": now + 600.0}),
+        json!({"used_percentage": "37", "resets_at": now + 600.0}),
+        json!({"used_percentage": 37, "resets_at": "?"}),
+        json!([37]),
+    ] {
+        note(
+            now - 1.0,
+            json!({"five_hour": odd, "seven_day": week(now - 300.0)}),
+        );
+        py_eq(
+            &got(&conf, now),
+            &json!([[{"k": "7d", "mins": 10080, "pct": 62.0, "resets": now + 9000.0}], now - 300.0]),
+        );
+    }
+    for odd in [json!([1]), json!({"who": one, "windows": [1]})] {
+        write(&f, &odd);
+        py_eq(&got(&conf, now), &json!([[], 0]));
+    }
+    note(now - 1.0, json!({"seven_day": week(now - 300.0)}));
+    // (noted while another account was signed in there, or none that can be told: nothing is known of this one's)
+    for who in [Some("two"), None] {
+        signed_in(who);
+        py_eq(&got(&conf, now), &json!([[], 0]));
+    }
+    // (… or by a version that did not say which: not even where nobody can say who is signed in)
+    write(
+        &f,
+        &json!({"at": now - 1.0, "windows": {"seven_day": week(now - 300.0)}}),
+    );
+    py_eq(&got(&conf, now), &json!([[], 0]));
+    signed_in(Some("one"));
+    py_eq(&got(&conf, now), &json!([[], 0]));
+    note(now - 1.0, json!({"seven_day": week(now - 300.0)}));
+    py_eq(&got(&conf, now)[1], &json!(now - 300.0));
     let unheard = t.d.join("unheard").to_string_lossy().into_owned();
     py_eq(
         &json!([got(&conf, now + 9001.0), got(&unheard, now)]),
@@ -354,11 +404,16 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
     let t = case();
     let (home, now) = (t.d.join("lim"), now());
     std::fs::create_dir_all(&home).unwrap();
-    // (one session's status line, told this at its last answer, AGE seconds ago)
-    let tell = |pct: i64, resets: f64, who: &str, age: f64| -> i64 {
+    write(
+        &t.d.join("home/.claude.json"),
+        &json!({"oauthAccount": {"accountUuid": "one"}}),
+    );
+    // (one session's status line drawn: what it says of the limits, last answered AGE seconds ago, its answers having
+    // taken TOOK milliseconds in all)
+    let draw = |limits: Value, who: &str, age: f64, took: u64| -> String {
         let path = home.join(format!("{who}.jsonl"));
         utime(&path, now - age);
-        let mut told = json!({"rate_limits": {"seven_day": {"used_percentage": pct, "resets_at": resets}}, "transcript_path": path.to_string_lossy(), "version": "2.1.332", "model": {"display_name": "M"}});
+        let mut told = json!({"rate_limits": limits, "cost": {"total_api_duration_ms": took}, "transcript_path": path.to_string_lossy(), "version": "2.1.332", "model": {"display_name": "M"}});
         if who == "busy" {
             // (one of them is known by its id, as Claude Code names a session; the others by their files alone)
             told["session_id"] = json!("sess-busy-0001");
@@ -387,20 +442,30 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
             .unwrap();
         let out = child.wait_with_output().unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
+        assert_eq!(out.status.code(), Some(0));
         // (after the test harness's own words on the same line)
-        let line = said
-            .lines()
-            .find_map(|l| l.find("M ·").map(|i| &l[i..]))
-            .unwrap_or("");
-        // (its own line says what it was told, as before)
-        assert_eq!(
-            (out.status.code(), line),
-            (Some(0), format!("M · 7d {pct}%").as_str())
-        );
+        let line = said.lines().find_map(|l| l.find("M ·").map(|i| &l[i..]));
+        line.unwrap_or("").to_string()
+    };
+    let took = std::cell::RefCell::new(std::collections::HashMap::new());
+    // (… told this with its last answer; HEARD: that is new)
+    let tell = |pct: i64, resets: f64, who: &str, age: f64, heard: bool| -> i64 {
+        let mut took = took.borrow_mut();
+        // (it is drawn as the session begins, before any answer)
+        let took = took.entry(who.to_string()).or_insert_with(|| {
+            draw(Value::Null, who, age, 0);
+            0
+        });
+        *took += if heard { 500 } else { 0 };
+        let week = json!({"seven_day": {"used_percentage": pct, "resets_at": resets}});
+        let line = draw(week, who, age, *took);
         let f = sturnus_base::get(home.join("limits/claude-default.json")).unwrap();
-        f["windows"]["seven_day"]["used_percentage"]
+        let noted = f["windows"]["seven_day"]["used_percentage"]
             .as_f64()
-            .unwrap() as i64
+            .unwrap() as i64;
+        // (since 0.60 its line says the account's figure, as every session's does, and not what it was told itself)
+        assert_eq!(line, format!("M · 7d {noted}%"));
+        noted
     };
     let week = now + 3.0 * 86400.0;
     // (what sessions said long ago and what they said the other day, kept from before)
@@ -408,12 +473,12 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
     std::fs::create_dir_all(&said).unwrap();
     utime(&said.join("claude-long-gone.json"), now - 9.0 * 86400.0);
     utime(&said.join("claude-the-other-day.json"), now - 2.0 * 86400.0);
-    // (all three redraw; two were told long ago)
+    // (all three redraw; two were told long ago, and their word goes no further)
     assert_eq!(
         [
-            tell(21, week, "busy", 5.0),
-            tell(3, week, "idle-a", 40000.0),
-            tell(15, week, "idle-b", 9000.0)
+            tell(21, week, "busy", 5.0, true),
+            tell(3, week, "idle-a", 40000.0, false),
+            tell(15, week, "idle-b", 9000.0, false)
         ],
         [21, 21, 21]
     );
@@ -421,14 +486,14 @@ fn test_an_idle_session_s_old_figure_does_not_overwrite_a_newer_one() {
     // changed, not how high it is. The Python took a higher figure from whoever had it: after a window was started
     // anew ahead of its time, every idle session's old figure came back at its next redraw, and two sessions at work
     // a point apart took turns every few seconds)
-    assert_eq!(tell(22, week, "idle-b", 9000.0), 22); // (a session told something new: its figure changed)
-    assert_eq!(tell(20, week, "busy", 0.0), 20); // (… and so is one told a lower figure: the window began anew)
-    assert_eq!(tell(22, week, "idle-b", 9000.0), 20); // (one that only says its older, higher figure again does not bring it back)
-    assert_eq!(tell(90, now - 60.0, "idle-a", 40000.0), 20); // (a window whose time has come)
-    assert_eq!(tell(4, week - 86400.0, "busy", 0.0), 4); // (told of a window that ends sooner: the newest word all the same)
-    assert_eq!(tell(22, week, "idle-b", 9000.0), 4);
-    assert_eq!(tell(2, week + 7.0 * 86400.0, "busy", 0.0), 2); // (a new window begins low)
-    assert_eq!(tell(3, week, "idle-a", 40000.0), 2); // (… and the window before it, said again, is an idle session's memory)
+    assert_eq!(tell(22, week, "idle-b", 9000.0, true), 22); // (a session told something new: its figure changed)
+    assert_eq!(tell(20, week, "busy", 0.0, true), 20); // (… and so is one told a lower figure: the window began anew)
+    assert_eq!(tell(22, week, "idle-b", 9000.0, false), 20); // (one that only says its older, higher figure again does not bring it back)
+    assert_eq!(tell(90, now - 60.0, "idle-a", 40000.0, false), 20); // (a window whose time has come)
+    assert_eq!(tell(4, week - 86400.0, "busy", 0.0, true), 4); // (told of a window that ends sooner: the newest word all the same)
+    assert_eq!(tell(22, week, "idle-b", 9000.0, false), 4);
+    assert_eq!(tell(2, week + 7.0 * 86400.0, "busy", 0.0, true), 2); // (a new window begins low)
+    assert_eq!(tell(3, week, "idle-a", 40000.0, false), 2); // (… and the window before it, said again, is an idle session's memory)
     // (each session's own word is kept under its id, or with none under its conversation file; what is older than
     // any window lasts was swept as the first was written)
     let mut kept: Vec<String> = std::fs::read_dir(&said)
@@ -1310,7 +1375,7 @@ fn fixture(r: &Path, now: f64) {
     );
     j(
         "c/c/.claude.json",
-        json!({"oauthAccount": {"displayName": "Cy", "organizationType": 5}}),
+        json!({"oauthAccount": {"accountUuid": "cy", "displayName": "Cy", "organizationType": 5}}),
     );
     j(
         "c/c/.credentials.json",
@@ -1354,31 +1419,48 @@ fn fixture(r: &Path, now: f64) {
             .take(5)
             .collect()
     };
+    // (since 0.60 a note says whose account it is, and when each window was heard: without the one it is shown for none,
+    // and the other is told in place of when the file was written. A window that cannot be read is none, where the Python
+    // gives up the account: that is held to in the test of the limits alone)
+    let whose = |c: &Path, mut v: Value| {
+        if let (Some(who), Value::Object(o)) = (
+            sturnus_mail::statusline::account(&c.to_string_lossy()),
+            &mut v,
+        ) {
+            o.insert("who".into(), json!(who));
+        }
+        v
+    };
     j(
         "mail/limits/claude-default.json",
-        json!({"at": now - 30.0, "windows": {"five_hour": {"used_percentage": 12.25, "resets_at": now + 100.0}, "seven_day": {"used_percentage": true, "resets_at": 0}}}),
+        whose(
+            &r.join("home"),
+            json!({"at": now - 30.0, "windows": {"five_hour": {"used_percentage": 12.25, "resets_at": now + 100.0, "heard": now - 30.0}, "seven_day": {"used_percentage": 33, "resets_at": 0}}}),
+        ),
     );
     let lim = |name: &str, v: Value| {
         let c = r.join("c").join(name);
-        j(&format!("mail/limits/claude-{}.json", hash(&c)), v);
+        j(
+            &format!("mail/limits/claude-{}.json", hash(&c)),
+            whose(&c, v),
+        );
     };
     lim(
         "a",
-        json!({"at": "12.5", "windows": {"five_hour": {"used_percentage": 99.95, "resets_at": now - 1.0}, "seven_day": {"used_percentage": 0.05, "resets_at": now + 50.0}}}),
+        json!({"at": 12.5, "windows": {"five_hour": {"used_percentage": 99.95, "resets_at": now - 1.0}, "seven_day": {"used_percentage": 0.05, "resets_at": now + 50.0, "heard": 12.5}}}),
     );
     lim(
         "b",
-        json!({"at": "x", "windows": {"five_hour": {"used_percentage": 1}}}),
+        json!({"at": 7, "windows": {"five_hour": {"used_percentage": 1, "heard": 7}}}),
     );
     lim(
         "c",
-        json!({"windows": {"seven_day": {"used_percentage": 3, "resets_at": "soon"}}}),
+        json!({"at": 4.5, "windows": {"seven_day": {"used_percentage": 3, "resets_at": null, "seen": 4.5, "heard": 3}}}),
     );
-    lim("e", json!([1, 2]));
     lim("h", json!({"at": 5, "windows": ["five_hour"]}));
     lim(
         "j",
-        json!({"at": 5, "windows": {"five_hour": {"used_percentage": "50"}, "seven_day": {"used_percentage": 1.25, "resets_at": "1e12"}}}),
+        json!({"at": 5, "windows": {"five_hour": {"used_percentage": "50"}, "seven_day": {"used_percentage": 1.25, "resets_at": 1e12, "heard": 5}}}),
     );
     // (what the sessions cost, by day)
     let day = |back: f64| py::day_text(now - back * 86400.0, false);

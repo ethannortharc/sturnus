@@ -78,9 +78,14 @@ pub fn reference(name: &str) -> PathBuf {
 /// A folder of the test's own under the build's (no temporary folder of the system: a workspace under one is not
 /// lasting), as the system names it. Taken away when the guard goes.
 pub fn root(tag: &str) -> (tempfile::TempDir, PathBuf) {
+    root_in(Path::new(env!("CARGO_TARGET_TMPDIR")), tag)
+}
+
+/// One in the folder PARENT: for what must not lie in this repository, as the build's folder does.
+pub fn root_in(parent: &Path, tag: &str) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::Builder::new()
         .prefix(&format!("sturnus-{tag}-"))
-        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .tempdir_in(parent)
         .unwrap();
     let real = std::fs::canonicalize(dir.path()).unwrap();
     (dir, real)
@@ -187,15 +192,7 @@ impl Agent {
             line.trim().parse::<i64>().unwrap()
         };
         let (asker, other) = (pid(), pid());
-        // (the stand-in is known as amail once it runs its program, not while it is still the shell that started it)
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while sturnus_deck::matters::asker::program_name(asker) != "amail" {
-            assert!(
-                std::time::Instant::now() < end,
-                "the stand-in amail did not start"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        amail_up(asker);
         Agent { sh, asker, other }
     }
 
@@ -215,6 +212,85 @@ impl Drop for Agent {
         for p in [self.asker, self.other] {
             // SAFETY: a signal to a process of the test's own, by its number.
             unsafe { libc::kill(p as libc::pid_t, libc::SIGKILL) };
+        }
+        let _ = self.sh.kill();
+        let _ = self.sh.wait();
+    }
+}
+
+/// Waits until the stand-in amail PID is known as amail: once it runs its program, not while it is still the shell that
+/// started it.
+fn amail_up(pid: i64) {
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while sturnus_deck::matters::asker::program_name(pid) != "amail" {
+        assert!(
+            std::time::Instant::now() < end,
+            "the stand-in amail did not start"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+/// A stand-in for Codex's shared service, which runs the threads of every window and the commands of each: a `/bin/sh`
+/// with the word `app-server` on its command line and, for each of THREADS, a stand-in amail (`amail_at`) under it that
+/// has the thread in its environment, as the service gives it to each command it runs (`CODEX_THREAD_ID`; '': one that
+/// has none). All are ended by their numbers when it goes.
+pub struct Service {
+    sh: std::process::Child,
+    /// The stand-in amails under it, in the order of the threads.
+    pub askers: Vec<i64>,
+}
+
+impl Service {
+    pub fn new(amail: &Path, threads: &[&str]) -> Service {
+        use std::io::BufRead;
+        let mut sh = Command::new("/bin/sh")
+            .args([
+                "-c",
+                "shift; for t in \"$@\"; do if [ -n \"$t\" ]; then export CODEX_THREAD_ID=\"$t\"; \
+                 else unset CODEX_THREAD_ID; fi; \
+                 \"$0\" p21_as_amail --exact --test-threads=1 -q >/dev/null 2>&1 & echo $!; done; wait",
+            ])
+            .arg(amail)
+            .arg("app-server")
+            .args(threads)
+            .env("P21_AMAIL", "wait")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(sh.stdout.take().unwrap());
+        let askers: Vec<i64> = threads
+            .iter()
+            .map(|_| {
+                let mut line = String::new();
+                out.read_line(&mut line).unwrap();
+                line.trim().parse().unwrap()
+            })
+            .collect();
+        for p in &askers {
+            amail_up(*p);
+        }
+        Service { sh, askers }
+    }
+
+    /// The service's process.
+    pub fn pid(&self) -> i64 {
+        self.sh.id() as i64
+    }
+
+    /// When it started, as the deck reads it.
+    pub fn started(&self) -> f64 {
+        sturnus_base::procs::proc(self.pid()).map_or(0.0, |p| p.2)
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        for p in &self.askers {
+            // SAFETY: a signal to a process of the test's own, by its number.
+            unsafe { libc::kill(*p as libc::pid_t, libc::SIGKILL) };
         }
         let _ = self.sh.kill();
         let _ = self.sh.wait();

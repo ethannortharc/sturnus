@@ -626,13 +626,27 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
     );
     check!(statusline_of(&own) == "on" && !statusline_back(&mut own)); // (amail's alone, as the person set it: theirs to keep)
     // ... and what it does at a redraw: the limits noted, then the command it stands in front of, as it was
+    // (a made-up account signed in at each of two places: whose limits they are is asked of the sign-in, and the
+    // person's own, and what their shell says of a key or of another service, are not this test's)
+    let (person, place2) = (home.join("person"), home.join("other-sign-in"));
+    for (dir, who) in [(&person, "made-up-one"), (&place2, "made-up-two")] {
+        std::fs::create_dir_all(dir)?;
+        std::fs::write(
+            dir.join(".claude.json"),
+            json!({"oauthAccount": {"accountUuid": who}}).to_string(),
+        )?;
+    }
     let line = |args: &[&str], input: &str, conf: Option<&str>| -> anyhow::Result<(String, i32)> {
         // (by the name amail: the program that is amail may be one that answers to several names)
         let mut c = std::process::Command::new(me);
         std::os::unix::process::CommandExt::arg0(&mut c, "amail");
+        for k in crate::statusline::BY_ANOTHER {
+            c.env_remove(k);
+        }
         c.arg("statusline")
             .args(args)
             .env_remove("CLAUDE_CONFIG_DIR")
+            .env("HOME", &person)
             .env("AMAIL_HOME", home);
         if let Some(conf) = conf {
             c.env("CLAUDE_CONFIG_DIR", conf);
@@ -648,16 +662,26 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
         ))
     };
     let t0 = now();
-    let pay = pyjson::dumps(
-        &json!({"version": "2.1.326", "model": {"display_name": "Fable 5.2"}, "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": t0 + 600.0},
-                                                                                            "seven_day": {"used_percentage": 41.2, "resets_at": t0 + 6000.0}}}),
-        pyjson::ASCII,
-    );
+    // (what the session SID says, whose answers took TOOK milliseconds in all: its word is the account's once it was
+    // answered while that account was signed in)
+    let pay = |sid: &str, took: i64| {
+        pyjson::dumps(
+            &json!({"session_id": sid, "version": "2.1.326", "model": {"display_name": "Fable 5.2"}, "cost": {"total_api_duration_ms": took},
+                    "rate_limits": {"five_hour": {"used_percentage": 23.5, "resets_at": t0 + 600.0}, "seven_day": {"used_percentage": 41.2, "resets_at": t0 + 6000.0}}}),
+            pyjson::ASCII,
+        )
+    };
     let limits = home.join("limits").join("claude-default.json");
-    let r = line(&["cat; exit 3"], &pay, None)?;
+    let r = line(&["cat"], &pay("sess-lim-0001", 100), None)?;
+    check!(
+        r == (pay("sess-lim-0001", 100), 0)
+            && get(&limits).unwrap_or_default()["windows"] == json!({}),
+        "{r:?}"
+    ); // (met for the first time: nobody knows yet whose word that is)
+    let r = line(&["cat; exit 3"], &pay("sess-lim-0001", 200), None)?;
     let lim = get(&limits).unwrap_or_default();
     check!(
-        r == (pay.clone(), 3)
+        r == (pay("sess-lim-0001", 200), 3)
             && lim["version"] == "2.1.326"
             && lim["windows"]["five_hour"]["used_percentage"] == 23.5,
         "{r:?} {lim}"
@@ -666,11 +690,14 @@ fn run(me: &Path, home: &Path) -> anyhow::Result<String> {
     check!(r.0 == "mine\n" && get(&limits).unwrap_or_default() == lim); // (a session that has heard of no limits yet leaves what is known)
     let r = line(&["echo still; cat >/dev/null"], "not json", None)?;
     check!(r == ("still\n".to_string(), 0));
-    let r = line(&[], &pay, Some("/x/other"))?;
+    let place2 = place2.to_string_lossy();
+    line(&[], &pay("sess-lim-0002", 100), Some(&place2))?;
+    let r = line(&[], &pay("sess-lim-0002", 200), Some(&place2))?;
+    let files = listdir(&home.join("limits"))?;
     check!(
         py::strip(&r.0) == "Fable 5.2 · 5h 24% · 7d 41%"
-            && listdir(&home.join("limits"))?.len() == 2,
-        "{r:?}"
+            && files.iter().filter(|f| f.ends_with(".json")).count() == 2,
+        "{r:?} {files:?}"
     ); // (alone: a status line of its own; another sign-in, another file)
     // (what a session has cost, as Claude Code counts it: noted by session and by day, whether or not limits are heard of)
     let tap = |sid: Value, usd: Value| -> anyhow::Result<String> {

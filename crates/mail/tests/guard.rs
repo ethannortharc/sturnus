@@ -545,6 +545,236 @@ fn a_letter_to_everyone_is_no_word_to_one_session() {
     assert_eq!(guard::person_said_to(old), 77.0);
 }
 
+/// `amail --as OLD rename NEW`, in the test's own mail home.
+fn renamed(old: &str, new: &str) {
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_amail"))
+        .args(["--as", old, "rename", new])
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+}
+
+/// A start says nothing to a session, whoever made it. One the deck began at a session's word is not always known for
+/// that: Codex's shared service drops the window's name, so the thread begins under a name of its own, which the
+/// note of the start does not have, and the deck gives it the asked one afterwards; and an agent may begin long after
+/// the note. The guards take such a start for the person's as before (`person_at`); what lifts a limit for one session
+/// (`person_said_to`) waits for words. (Fixed after 0.59.0, brief 68: the start was taken for the person's word to it,
+/// went along with the rename, and the session was held to nothing from then on.)
+#[test]
+fn a_start_is_no_word_to_a_session_whoever_made_it() {
+    let _h = Home::new();
+    guard::deck_starts("helper", now());
+    hook("sess-123456", "SessionStart", json!({"source": "startup"}));
+    let its = [String::from("sess-123456")];
+    assert!(person_at("codex-123456") > 0.0);
+    assert_eq!(guard::person_said_to("codex-123456"), 0.0);
+    renamed("codex-123456", "helper");
+    assert_eq!(guard::person_said_to("helper"), 0.0);
+    assert_eq!(guard::person_said_to_conv(&its, "helper"), 0.0);
+    hook("sess-123456", "PostToolUse", json!({}));
+    assert_eq!(guard::person_said_to_conv(&its, "helper"), 0.0);
+    // (begun more than `STARTED_WITHIN` after the note: a long setup command)
+    guard::deck_starts("codex-654321", now() - guard::STARTED_WITHIN - 60.0);
+    hook("sess-654321", "SessionStart", json!({"source": "startup"}));
+    assert!(person_at("codex-654321") > 0.0);
+    assert_eq!(guard::person_said_to("codex-654321"), 0.0);
+    // (the person's words there are theirs)
+    hook(
+        "sess-123456",
+        "UserPromptSubmit",
+        json!({"prompt": "go on"}),
+    );
+    assert!(guard::person_said_to_conv(&its, "helper") > 0.0);
+}
+
+/// What the person says to a name is said to the session that has it then. One renamed takes along what was said to it
+/// under the name it leaves, seen by its hook or not; it hears nothing of what is said to the next one of that name,
+/// nor of what was said to its new name before it had it. (Fixed after 0.59.0, brief 68: a word to another session that
+/// had taken its first name counted as one to it.)
+#[test]
+fn what_is_said_to_a_name_is_said_to_the_session_that_has_it() {
+    let _h = Home::new();
+    let conv = |c: &str| [String::from(c)];
+    let (a, b) = (conv("sess-aaaa11"), conv("sess-bbbb22"));
+    for s in [&a[0], &b[0]] {
+        hook(s, "SessionStart", json!({}));
+    }
+    renamed("codex-aaaa11", "docs");
+    // (said to one called `review` long before this one takes the name)
+    guard::person_spoke("review", now() - 1.0);
+    renamed("docs", "review");
+    renamed("codex-bbbb22", "docs");
+    let t = now() + 5.0;
+    guard::person_spoke("docs", t);
+    let near = |x: f64, y: f64| (x - y).abs() < 0.001;
+    assert!(near(guard::person_said_to_conv(&b, "docs"), t));
+    assert_eq!(guard::person_said_to_conv(&a, "review"), 0.0);
+    // (nor by its first name, where that is all the deck knows it by)
+    assert_eq!(guard::person_said_to_conv(&a, "docs"), 0.0);
+    assert_eq!(guard::person_said_to("review"), 0.0);
+    // (its own hook takes neither for a word to it)
+    hook(&a[0], "PostToolUse", json!({}));
+    assert_eq!(guard::person_said_to_conv(&a, "review"), 0.0);
+    // mail to the name it has, not seen by its hook yet: its own, and it goes along with the next name
+    let t = now() + 7.0;
+    guard::person_spoke("review", t);
+    assert!(near(guard::person_said_to_conv(&a, "review"), t));
+    renamed("review", "notes");
+    assert!(near(guard::person_said_to_conv(&a, "notes"), t));
+    assert!(near(guard::person_said_to("notes"), t));
+    // a name the board does not have (its agent's own command gave it): mail to that is to it
+    let t = now() + 9.0;
+    guard::person_spoke("by-hand", t);
+    assert!(near(guard::person_said_to_conv(&a, "by-hand"), t));
+    assert!(near(guard::person_said_to_conv(&[], "by-hand"), t));
+    // (a session with neither has heard nothing)
+    assert_eq!(guard::person_said_to_conv(&[], ""), 0.0);
+}
+
+/// The entry of the session CONV by the name NAME as an earlier version left it, with MORE in it (null: not there).
+fn left_by_an_earlier(name: &str, conv: &str, more: Value) {
+    let mut e = json!({"name": name, "kind": "codex", "session": conv, "at": now()});
+    for (k, v) in more.as_object().unwrap() {
+        e[k] = v.clone();
+    }
+    sturnus_mail::put(&sturnus_mail::board_file(name).unwrap(), &e, None).unwrap();
+}
+
+/// What a session's entry has from 0.59.0 or before does not tell a word to it from a letter to everyone, from its own
+/// start, or from mail to the one that had its name before. So it is no word to it, which would lift what holds it; it
+/// may have been one, for who asks whether to leave it alone. Its first hook here, or a rename, keeps it so. (Fixed after
+/// 0.59.0, brief 68: that hook wrote the guess down as the person's word.)
+#[test]
+fn what_an_earlier_version_kept_may_have_been_a_word() {
+    let _h = Home::new();
+    let near = |x: f64, y: f64| (x - y).abs() < 0.001;
+    let conv = |c: &str| [String::from(c)];
+    let t = now() - 50.0;
+    for (n, more) in [
+        // (a letter to everyone, in the days before `said_at`)
+        json!({"person_at": t}),
+        // (its start, which 0.59.0 took for a word)
+        json!({"person_at": t, "said_at": t}),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (s, name) = (conv(&format!("sess-cccc{n}1")), format!("codex-cccc{n}1"));
+        left_by_an_earlier(&name, &s[0], more);
+        for hooked in [false, true] {
+            if hooked {
+                hook(&s[0], "PostToolUse", json!({}));
+            }
+            assert_eq!(guard::person_said_to_conv(&s, &name), 0.0, "{n} {hooked}");
+            assert!(near(guard::person_may_have_said(&s, &name), t));
+            assert!(near(guard::person_said_to(&name), t));
+        }
+        // (mail to its name from then on is to it)
+        guard::person_spoke(&name, now() + 3.0);
+        assert!(guard::person_said_to_conv(&s, &name) > now());
+    }
+    // renamed by the earlier version, which noted no moment: mail to its name then was another's, for all one can tell;
+    // and renamed again before any hook of this version ran
+    let s = conv("sess-dddd11");
+    left_by_an_earlier("review", &s[0], json!({"person_at": 0.0, "said_at": 0.0}));
+    guard::person_spoke("review", t);
+    assert_eq!(guard::person_said_to_conv(&s, "review"), 0.0);
+    assert!(near(guard::person_may_have_said(&s, "review"), t));
+    renamed("review", "notes");
+    assert_eq!(guard::person_said_to_conv(&s, "notes"), 0.0);
+    assert!(near(guard::person_may_have_said(&s, "notes"), t));
+    // (words typed there are said for sure, and what is sure is no less for who asks whether to leave it alone; and one
+    // begun in this version may have heard only what it has heard)
+    let begun = conv("sess-eeee11");
+    hook(&begun[0], "SessionStart", json!({"source": "startup"}));
+    guard::person_spoke("all", now());
+    hook(&begun[0], "PostToolUse", json!({}));
+    assert_eq!(guard::person_may_have_said(&begun, "codex-eeee11"), 0.0);
+    hook(&begun[0], "UserPromptSubmit", json!({"prompt": "go on"}));
+    let said = guard::person_said_to_conv(&begun, "codex-eeee11");
+    assert!(said > 0.0 && near(guard::person_may_have_said(&begun, "codex-eeee11"), said));
+}
+
+/// A name the deck kept for a session while it began (a window of Codex's shared service shows up under a name of the
+/// service's own) is its own from when it was kept: mail the person sent to it meanwhile was to this session. (Fixed
+/// after 0.59.0, brief 68: it was taken for mail to whoever had the name before.)
+#[test]
+fn a_name_kept_for_a_session_is_its_own_from_then() {
+    let _h = Home::new();
+    let s = [String::from("sess-ffff11")];
+    let (kept, wrote) = (now() - 30.0, now() - 20.0);
+    let rename = |old: &str, new: &str, since: &str| {
+        let o = std::process::Command::new(env!("CARGO_BIN_EXE_amail"))
+            .args(["--as", old, "rename", new])
+            .env(guard::NAME_SINCE, since)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    guard::person_spoke("helper", wrote);
+    hook(&s[0], "SessionStart", json!({"source": "startup"}));
+    rename("codex-ffff11", "helper", &kept.to_string());
+    assert!((guard::person_said_to_conv(&s, "helper") - wrote).abs() < 0.001);
+    hook(&s[0], "PostToolUse", json!({}));
+    assert!((guard::person_said_to_conv(&s, "helper") - wrote).abs() < 0.001);
+    // (kept for it after that mail: not to it; nor by a word that is no moment, or one that is not there yet)
+    for (n, since) in [
+        (now() - 10.0).to_string(),
+        "soon".into(),
+        "-1".into(),
+        (now() + 900.0).to_string(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let (s, name) = ([format!("sess-abab{n}2")], format!("other-{n}"));
+        guard::person_spoke(&name, wrote);
+        hook(&s[0], "SessionStart", json!({"source": "startup"}));
+        rename(&format!("codex-abab{n}2"), &name, since);
+        assert_eq!(guard::person_said_to_conv(&s, &name), 0.0, "{since}");
+    }
+}
+
+/// Two names that differ in capitals alone are one mailbox where the volume takes them for one (a Mac's own does), so a
+/// session may not take one beside another's anywhere; its own it may spell anew, and its place on the board and its mail
+/// are still there. (Fixed after 0.59.0, brief 68: the spelling took its entry off the board, and two sessions could have
+/// one mailbox.)
+#[test]
+fn a_name_in_other_capitals_is_the_same_name() {
+    let _h = Home::new();
+    hook("sess-aaaa21", "SessionStart", json!({}));
+    hook("sess-bbbb21", "SessionStart", json!({}));
+    renamed("codex-aaaa21", "docs");
+    let o = std::process::Command::new(env!("CARGO_BIN_EXE_amail"))
+        .args(["--as", "codex-bbbb21", "rename", "DOCS"])
+        .output()
+        .unwrap();
+    assert!(!o.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&o.stderr).trim(),
+        "amail: docs is taken"
+    );
+    assert_eq!(
+        sturnus_mail::name_held("DOCS").unwrap().as_deref(),
+        Some("docs")
+    );
+    assert_eq!(sturnus_mail::name_held("doc").unwrap(), None);
+    sturnus_mail::send("codex-bbbb21", "docs", "one note", Some("fyi"), false).unwrap();
+    renamed("docs", "Docs");
+    let board = sturnus_mail::board().unwrap();
+    let named = |n: &str| {
+        board
+            .get(n)
+            .and_then(|e| e["session"].as_str())
+            .map(String::from)
+    };
+    assert_eq!(
+        (named("Docs"), named("docs")),
+        (Some("sess-aaaa21".into()), None)
+    );
+    assert_eq!(sturnus_mail::unread("Docs").unwrap(), 1);
+}
+
 /// A session the deck started at another session's word (`amail session start`): neither its start nor its first
 /// words (the deck's line, which begins with amail's mark, then the asking session's words) are the person speaking to
 /// it. Mail held between it and the session that asked stays held through both, and is handed over at the person's

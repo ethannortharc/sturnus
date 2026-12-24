@@ -39,6 +39,8 @@ pub fn text_of(content: &Value) -> (String, Vec<String>) {
                 at(&i, "file_path"),
                 at(&i, "path"),
                 at(&i, "description"),
+                // (which skill was loaded: what the record has of a skill's use)
+                at(&i, "skill"),
             ]);
             let name = py_str(or_ref(at(x, "name"), &NULL));
             tools.push(format!("{name}({})", head(&what, 120)));

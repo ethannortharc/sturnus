@@ -16,6 +16,7 @@
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+use sturnus_deck::matters::asker;
 use sturnus_mail::answered::{self, Failed};
 
 use super::{
@@ -271,13 +272,22 @@ pub fn run(as_name: Option<&str>, args: &[String]) -> (String, i32) {
         };
     }
     // ---------- asking ----------
-    let me = match as_name {
+    let mut me = match as_name {
         Some(n) => n.to_string(),
         None => sturnus_mail::whoami(None)
             .ok()
             .flatten()
             .unwrap_or_else(|| "app".into()),
     };
+    // (under a name the deck cannot write, nothing could be told of what came of it: refused here, at once, with the
+    // way out, and not handed in to be let drop. By 0.59.0 it was handed in, and so was every name of several words.
+    // What a program says of itself is the app's own word, whoever runs it)
+    if super::routes::a_session(&me).is_none_or(|n| n != me || n.is_empty()) {
+        if what != "tell" {
+            return fail(&asker::name_why(&me, "this").unwrap_or_default());
+        }
+        me = "app".into();
+    }
     if matches!(what, "tools" | "call" | "check") {
         return asked(&me, what, a);
     }

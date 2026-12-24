@@ -184,7 +184,7 @@ impl Keep {
             if let Some(b) = by.get(text_at(&k, "id")) {
                 v.insert(
                     "by".into(),
-                    json!({"name": b.by, "kept": b.by_kept, "at": b.at}),
+                    json!({"name": b.by, "kept": b.by_kept, "at": b.at, "how": b.how()}),
                 );
             }
             // (only on the row of one whose work is on a project, and of one that goes on from another)

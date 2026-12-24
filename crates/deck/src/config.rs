@@ -250,6 +250,12 @@ pub fn pack_on(cfg: &Value) -> bool {
     !matches!(py::get(cfg, "pack_on"), Value::Bool(false))
 }
 
+/// The setting `sessions_start` as it holds: whether a session may have the deck start another (`amail session start`,
+/// `amail pass` where none is open on the project, `amail team start`). On unless it is set to `false`.
+pub fn sessions_start(cfg: &Value) -> bool {
+    !matches!(py::get(cfg, "sessions_start"), Value::Bool(false))
+}
+
 // ---------- going on after a usage limit ----------
 
 /// The words typed into a session whose usage limit started anew, to have it go on, when the settings name none.

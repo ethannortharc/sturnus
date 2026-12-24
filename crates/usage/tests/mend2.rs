@@ -245,6 +245,76 @@ fn a_built_in_plugin_s_action_is_counted_by_the_words_it_declares() {
     }));
 }
 
+/// Found by the whole check on a busy machine (2026-12-23), where the test above read an empty record: a pass takes what
+/// is held, then writes it; a deck that ended in between, while its first pass was at it, found nothing held and was
+/// over before it was written. Now the end waits for the pass that is under way.
+#[test]
+fn a_deck_that_ends_waits_for_the_pass_that_is_writing() {
+    let w = W::new();
+    let w = &w;
+    rt().block_on(sturnus_kernel::run(|root| async move {
+        let below = root.plugin(&w.below(), Value::Null).unwrap();
+        below.settled().await.unwrap();
+        // (the work over this mail home in hand, on a thread of its own: the loop's first pass waits for it)
+        let before = w.usage(&[]);
+        let (has, had) = std::sync::mpsc::channel();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let hand = std::thread::spawn(move || {
+            let _work = before.working();
+            has.send(()).unwrap();
+            let _ = wait.recv();
+        });
+        had.recv().unwrap();
+        let made: std::rc::Rc<std::cell::RefCell<Option<Usage>>> = Default::default();
+        let into = made.clone();
+        let fiber = root
+            .plugin(
+                &usage::routes::plugin_made(w.parts(), move |u: &Usage| {
+                    *into.borrow_mut() = Some(u.clone())
+                }),
+                Value::Null,
+            )
+            .unwrap();
+        fiber.settled().await.unwrap();
+        let u = made.borrow().clone().unwrap();
+        u.count("action", "say");
+        // the record taken for writing by another process: the pass takes what is held and waits to write it
+        let other = rusqlite::Connection::open(w.dir.join("state/sessions.db")).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        go.send(()).unwrap();
+        hand.join().unwrap();
+        until("the pass has taken what was held", || {
+            u.held.lock().unwrap().actions.is_empty()
+        })
+        .await;
+        let free = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            other.execute_batch("COMMIT").unwrap();
+        });
+        fiber.dispose().await;
+        assert_eq!(times_of(w, "action", "say"), 1);
+        free.join().unwrap();
+        below.dispose().await;
+    }));
+}
+
+/// The end waits so long and no longer: with a pass that does not come to its end, what is held is written all the same.
+#[test]
+fn a_deck_that_ends_does_not_wait_for_ever() {
+    let w = W::new();
+    let u = w.usage(&[]);
+    let work = u.working();
+    let t = Instant::now();
+    assert!(u.working_within(Duration::from_millis(200)).is_none());
+    let took = t.elapsed();
+    assert!(
+        took >= Duration::from_millis(200) && took < Duration::from_secs(5),
+        "{took:?}"
+    );
+    drop(work);
+    assert!(u.working_within(Duration::ZERO).is_some());
+}
+
 /// Finding 2: the seconds of a batch were bounded by entry (1,800 s each), so four batches of a hundred said 200 hours
 /// in a minute. Now a batch's seconds together are at most the time since that browser's batch before it (since the
 /// part began, for its first) and 60 s more, never over 1,800 s; what is over is taken from the longest entries first.

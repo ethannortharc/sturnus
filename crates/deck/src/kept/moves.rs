@@ -900,8 +900,9 @@ impl Keep {
         if !rest && !now {
             return Err("busy");
         }
-        // (its turn is over, and what it started would end with it)
-        if !now && (has(s, "jobs") || busy_back(s)) {
+        // (its turn is over, and what it started would end with it. A session it started and waits for does not, and the
+        // answer finds it where it goes on: it may be brought over when it only waits)
+        if !now && (has(s, "jobs") || (busy_back(s) && !has(s, "awaits_only"))) {
             return Err("background");
         }
         let Some(loc) = loc_of(s) else {

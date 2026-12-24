@@ -27,6 +27,22 @@ fn ask(p: &Publish, who: &str, cwd: &str, kind: &str, body: Value) -> (i64, Stri
     )
 }
 
+/// What a session writes says who wrote it, in the place where the model's own writing says so: a session named as that
+/// would be read as the model. It is told to take another name.
+#[test]
+fn a_session_named_as_the_model_is_writes_nothing() {
+    let w = W::new();
+    let (code, text) = ask(&w.p, "@model", "/", "list", json!({}));
+    assert_eq!(code, 2, "{text}");
+    assert!(
+        text.starts_with("\"@model\" is how a draft says that the model wrote it")
+            && text.contains("/rename"),
+        "{text}"
+    );
+    let (_, text) = ask(&w.p, "@models", "/", "list", json!({}));
+    assert!(!text.contains("the model wrote it"), "{text}");
+}
+
 /// A version for Hacker News made final by the person, as the page draws and sends it.
 fn ready_hn(w: &W) -> (String, String) {
     let p = w.piece("A thing", "What it does", "https://example.invalid/demo");

@@ -967,7 +967,7 @@ impl Apps {
             json!({"code": 2, "msg": n.en, "zh": n.zh, "app": app.name, "tool": kept.tool})
         };
         let Some(from) = from else {
-            let (zh, en) = super::routes::session_rule();
+            let (zh, en) = sturnus_deck::matters::asker::name_rule();
             return refuse(
                 &mut kept,
                 no(

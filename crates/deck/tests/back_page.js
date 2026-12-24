@@ -17,7 +17,7 @@ const real = [
   line(app, 'function draw('), stmt(app, 'const I = {'), stmt(app, 'const MARK = {'), line(app, 'const AT_REST = '),
   block(app, 'function mark('), block(app, 'function attention('), block(app, 'function standing('), line(app, 'const titleOf = '),
   line(app, 'const stopLine = '), line(app, 'const asking = '), line(app, 'const tt = '), line(app, 'const t = '), line(app, 'const big = '), line(app, 'const chev = '),
-  line(app, 'const kidsOf = '), line(app, 'const subsOn = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '),
+  line(app, 'const kidsOf = '), line(app, 'const subsOn = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '), line(app, 'const backOwn = '), block(app, 'function askedPanel('),
   line(app, 'const jobName = '), line(app, 'const jobKind = '), line(app, 'function spanT('), block(app, 'function subLabel('), line(app, 'const subWho = '),
   stmt(kept, 'const KV = '), stmt(kept, 'const KI = {'), line(kept, 'const KNEED = '), line(kept, 'Object.assign(KV, { sent:'), line(kept, 'KV.pages = '), block(kept, 'function kPage('),
   line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '), line(kept, 'const kStand = '), line(kept, 'const kNarrow = '), line(kept, 'const kInfoOn = '), line(kept, 'const kLone = '),
@@ -25,7 +25,7 @@ const real = [
   line(kept, 'const kModelName = '), line(kept, 'const kFast = '), block(kept, 'function kRow('), block(kept, 'function kDrawHead('),
   line(kept, 'const kSpan = '), line(kept, 'const kWorking = '), block(kept, 'function kBackPill('), block(kept, 'function kWorkHtml('),
   block(kept, 'async function kBackLoad('), line(kept, 'const kBackOf = '), line(kept, 'const KHOW = '), line(kept, 'const kHow = '), line(kept, 'const kSegs = '), line(kept, 'const kSince = '),
-  block(kept, 'function kJobRow('), line(kept, 'const kSubRow = '), block(kept, 'function kKidRow('), block(kept, 'function kDrawBack('), line(kept, 'const kSideTabs = '),
+  block(kept, 'function kJobRow('), line(kept, 'const kSubRow = '), block(kept, 'function kKidRow('), line(kept, 'const KMADE = '), block(kept, 'function kMadeRow('), block(kept, 'function kDrawBack('), line(kept, 'const kSideTabs = '),
 ].join('\n');
 
 const node = () => ({ innerHTML: '', scrollTop: 0, contains: () => false, querySelectorAll: () => [] });
@@ -72,6 +72,21 @@ __done = (async () => {
       put('keyboard ' + part, JSON.stringify(got));
     }
     fresh(); kDrawBack({ id: 'k2' }, null, N['#kpInfo']); put('stopped', N['#kpInfo'].innerHTML);
+    // (its turn is over, and it waits for a session it started; seven it started in all, one of them away from the list
+    // of those that run)
+    { const st = W.after, was = st.sessions.find(x => x.id === 'claude:C-bg'), now = Date.now() / 1000;
+      const s = { ...was, busy_back: true, awaits: ['m2'] }, k = { id: 'k1', kind: 'claude', title: 'A session', folder: '/r', show: '/r', live: s.id, conv: 'C-bg', at: s.at };
+      const made = (n, how) => ({ id: 'm' + n, kind: n % 2 ? 'codex' : 'claude', title: 'Made ' + n + ' <b>it</b>', folder: '/r', show: '/r', live: n === 2 ? 'claude:M2' : '', at: now, by: { name: 'x', kept: 'k1', at: now - n * 3600, how } });
+      const all = [made(1, 'own'), made(2, 'answer'), made(3, 'pass'), made(4, 'answer'), made(5, 'later-word'), made(6, 'answer'), made(7, 'answer'), { ...made(8, 'answer'), by: { name: 'x', kept: 'k9', at: now } }];
+      S = { ...st, sessions: [...st.sessions.filter(x => x.id !== s.id), s, { ...was, id: 'claude:M2', title: 'Made 2 <b>it</b>', state: 'working' }], kept: [k, ...all], spaces: [] }; KV.pages.clear(); route = { name: 'session', kept: 'k1', tab: 'chat' };
+      const tab = (what, of = s) => { fresh(); kDrawBack(k, of, N['#kpInfo']); put('waits ' + what, N['#kpInfo'].innerHTML); };
+      put('waits standing', JSON.stringify([standing(s), backN(s), backOwn(s)])); put('waits pill', kWorkHtml(s)); put('waits phone', askedPanel(s)); put('waits phone not', askedPanel(was)); fresh(); kDrawHead(k, s, 'chat'); put('waits head', N['#kpHead'].innerHTML);
+      tab('tab'); kBackOf(k).made = true; tab('all'); kBackOf(k).made = false;
+      // (one it waits for that the record did not know this session yet when it asked for: counted, so in the list too)
+      { const m2 = all[1], by = m2.by; m2.by = { ...by, kept: '' }; tab('unknown asker'); m2.by = by; }
+      const more = { ...s, jobs: W.first.sessions.find(x => x.id === 'claude:C-bg').jobs }; put('waits and runs pill', kWorkHtml(more)); tab('and runs', more); put('waits and runs count', JSON.stringify([backN(more), backOwn(more)]));
+      const rest = { ...was }; tab('not', rest); put('waits not standing', JSON.stringify([standing(rest), backN(rest)])); tab('stopped', null);
+      KV.pane = 'info'; }
   }
 })();
 `;

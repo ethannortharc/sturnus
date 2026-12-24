@@ -810,6 +810,22 @@ pub trait Kept: Send + Sync {
         Ok(vec![])
     }
 
+    /// The version of the agent KIND's program as it is installed here, as it was last asked for; '' when it is not
+    /// known (a stand-in part knows none). New after 0.59. Called by `matters` (a session a session starts on a model
+    /// it names: `session_cli`).
+    fn agent_version(&self, kind: &str) -> String {
+        let _ = kind;
+        String::new()
+    }
+
+    /// What a new session of KIND at the folder CWD, opened for the project MATTER, runs on when nothing is named for it:
+    /// `{model, effort, …}`, '' where nothing says (`Keep::given_new`; a stand-in part knows none). New after 0.59.
+    /// Called by `matters` (`session_cli`, as `agent_version`).
+    fn given_new(&self, kind: &str, cwd: &str, matter: &str) -> Value {
+        let _ = (kind, cwd, matter);
+        Value::Null
+    }
+
     /// Type into a session's pane as if at its keyboard (and press Enter). (6795) S: None when the session was not
     /// found (the action `type`). Called by `sessions` (`say`, 4566), `mind` (`wake_how`, 4059), `queue` (`deliver`,
     /// 4925) and `phone` (`phone_answer`, 7396).

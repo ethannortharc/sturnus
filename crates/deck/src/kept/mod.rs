@@ -31,10 +31,10 @@ use crate::util::transcript_of;
 
 pub use after::{after_all, after_put};
 pub use agents::update;
-pub use by::{StartedBy, by_all, by_of, by_put, by_stopped};
+pub use by::{StartedBy, by_all, by_of, by_put, by_stopped, waited_for};
 pub use git::{
-    Merged, changes, git_status, main_branch, repo_of, worktree_add, worktree_add_carried,
-    worktree_done, worktree_gone,
+    Merged, changes, git_status, in_repo, main_branch, repo_of, worktree_add, worktree_add_carried,
+    worktree_done, worktree_gone, worktree_undone,
 };
 pub use launch::{How, Launched, Started, agent_argv, how_kept, launch_session, with_more};
 pub use routes::{ACTS, Parts, plugin};
@@ -236,6 +236,17 @@ impl api::Kept for Keep {
 
     fn stop(&self, s: &Obj, kid: Option<&str>, why: &str) -> anyhow::Result<bool> {
         Keep::stop(self, s, kid, why)
+    }
+
+    fn agent_version(&self, kind: &str) -> String {
+        let all = self.accounts.agents_view();
+        all.iter()
+            .find(|a| text_at(a, "kind") == kind)
+            .map_or(String::new(), |a| text_at(a, "version").into())
+    }
+
+    fn given_new(&self, kind: &str, cwd: &str, matter: &str) -> Value {
+        Keep::given_new(self, kind, cwd, matter)
     }
 
     fn type_in(&self, s: Option<&Obj>, text: &str, enter: bool) -> (bool, String) {

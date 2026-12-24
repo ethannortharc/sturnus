@@ -21,6 +21,7 @@ fn builtin_list() -> Vec<builtins::Builtin> {
         sturnus_news::builtin(),
         sturnus_companion::builtin(),
         sturnus_machine::builtin(),
+        sturnus_tools::builtin(),
     ]
 }
 
@@ -38,7 +39,10 @@ fn more() -> sturnus_mail::help::More {
                 return Vec::new();
             }
             let config = sturnus_deck::config::Config::load();
-            triggers_of(&|b| b.on_in(&config))
+            triggers_of(
+                &|b| b.on_in(&config),
+                sturnus_deck::config::sessions_start(&config.all()),
+            )
         },
         topics: || {
             let config = sturnus_deck::config::Config::load();
@@ -52,13 +56,17 @@ fn more() -> sturnus_mail::help::More {
 }
 
 /// The clauses of the start's sentence of triggers beside the mailbox's own, those of the built-in plugins ON says
-/// are on: the teams', the sessions' sessions start, then each plugin's under its `amail` word.
-fn triggers_of(on: &dyn Fn(&builtins::Builtin) -> bool) -> Vec<(&'static str, &'static str)> {
-    let mut out = vec![
-        ("teams", matters::team_cli::CLAUSE),
-        ("sessions", matters::session_cli::CLAUSE),
-        ("pass", matters::pass_cli::CLAUSE),
-    ];
+/// are on: the teams', the sessions' sessions start (unless the person has switched that off: SESSIONS), then each
+/// plugin's under its `amail` word.
+fn triggers_of(
+    on: &dyn Fn(&builtins::Builtin) -> bool,
+    sessions: bool,
+) -> Vec<(&'static str, &'static str)> {
+    let mut out = vec![("teams", matters::team_cli::CLAUSE)];
+    if sessions {
+        out.push(("sessions", matters::session_cli::CLAUSE));
+    }
+    out.push(("pass", matters::pass_cli::CLAUSE));
     for b in builtin_list() {
         if let Some(word) = b.word().filter(|_| !b.blurb.is_empty() && on(&b)) {
             out.push((word, b.blurb));
@@ -520,11 +528,13 @@ mod tests {
             .collect();
         assert_eq!(words, ["app", "publish", "usage"]);
         let on = |_: &super::builtins::Builtin| true;
-        let ours = super::triggers_of(&on);
-        assert_eq!(
-            ours.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
-            ["teams", "sessions", "pass", "app", "publish"]
-        );
+        let named = |sessions| -> Vec<_> {
+            let ours = super::triggers_of(&on, sessions);
+            ours.iter().map(|(n, _)| *n).collect()
+        };
+        assert_eq!(named(false), ["teams", "pass", "app", "publish"]);
+        assert_eq!(named(true), ["teams", "sessions", "pass", "app", "publish"]);
+        let ours = super::triggers_of(&on, true);
         let topics = super::topics_of(&on);
         for (name, clause) in sturnus_mail::help::TRIGGERS_FIRST
             .iter()
@@ -588,7 +598,8 @@ mod tests {
                 ("push", true),
                 ("news", false),
                 ("companion", false),
-                ("machine", true)
+                ("machine", true),
+                ("tools", true)
             ]
         );
     }

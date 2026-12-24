@@ -12,7 +12,7 @@ use sturnus_base::{now, paths, py, py_slice, tx};
 
 use super::collect::obj;
 use super::world::loc_of;
-use super::{Hub, ME_NAME, at, has, over, pid_at};
+use super::{Hub, ME_NAME, at, has, over, pid_at, text_at};
 use crate::api::{Done, Obj, Sessions};
 use crate::util::{Run, repr_of, say_how};
 use crate::web::Reply;
@@ -392,11 +392,57 @@ impl Hub {
                 ),
             );
         };
-        let (ok, said) = self.rename(&s, &new)?;
+        let (ok, said) = self.rename(&s, &new, None)?;
         msg(ok, said)
     }
 
-    pub(crate) fn rename(&self, s: &Obj, new: &str) -> anyhow::Result<(bool, String)> {
+    /// The name the Codex thread of the row S is still to take, shown in the window opened with MARKER, and since when it
+    /// was kept for it: the one it was started under, which the service it runs in does not know. As this deck keeps it
+    /// (`pending`), else as the record has it, where the thread goes by the name amail gives one with none and the
+    /// session it was opened for has had no conversation yet. (After the third review of brief 68: a deck begun again
+    /// before the thread showed up knew of no name, and the session went by another than the one its asker was told.)
+    pub(crate) fn name_due(&self, marker: &str, s: &Obj) -> Option<(String, Option<f64>)> {
+        if marker.is_empty() {
+            return None;
+        }
+        let kept = |m: &str| self.pending.lock().unwrap().get(m).map(py::py_str);
+        let here = kept(marker).filter(|n| !n.is_empty());
+        let nameless =
+            text_at(s, "name") == sturnus_mail::default_name("codex", text_at(s, "session"));
+        if here.is_none() && !nameless {
+            return None;
+        }
+        let begun = self.book.read(|c| {
+            sturnus_store::one(
+                c,
+                "SELECT k.name AS name, s.at AS at, (SELECT COUNT(*) FROM segs WHERE kept = k.id) AS convs \
+                 FROM starts s JOIN kept k ON k.id = s.kept WHERE s.mark = ?",
+                [marker],
+            )
+        });
+        let begun = begun.ok().flatten();
+        let since = begun.as_ref().and_then(|b| py::num(at(b, "at")));
+        if let Some(name) = here {
+            return Some((name, since));
+        }
+        let b = begun.filter(|b| py::num0(at(b, "convs")) == 0.0 && has(b, "name"))?;
+        let name = text_at(&b, "name").to_string();
+        // (kept from here on: the record takes the name the thread shows at its next look)
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(marker.into(), name.clone().into());
+        Some((name, since))
+    }
+
+    /// The session of the row S called NEW. SINCE: from when that name is its own, where the deck kept it for the session
+    /// before (`guard::NAME_SINCE`); None: from now.
+    pub(crate) fn rename(
+        &self,
+        s: &Obj,
+        new: &str,
+        since: Option<f64>,
+    ) -> anyhow::Result<(bool, String)> {
         let (kind, name) = (py::py_str(at(s, "kind")), py::py_str(at(s, "name")));
         if kind == "claude" {
             return Ok((
@@ -408,12 +454,12 @@ impl Hub {
                 .into(),
             ));
         }
-        if sturnus_mail::rows()?.contains_key(new) {
+        if let Some(held) = sturnus_mail::name_held(new)?.filter(|n| *n != name || n == new) {
             return Ok((
                 false,
                 tx(
-                    &format!("{new} 已经有人用了"),
-                    &format!("{new} is already taken"),
+                    &format!("{held} 已经有人用了"),
+                    &format!("{held} is already taken"),
                 )
                 .into(),
             ));
@@ -432,7 +478,13 @@ impl Hub {
         }
         let mut argv = self.amail.clone();
         argv.extend(["--as", &name, "rename", new].map(String::from));
-        let r = Run::new(argv).go();
+        let mut run = Run::new(argv);
+        if let Some(since) = since {
+            let mut env: sturnus_base::run::Env = std::env::vars().collect();
+            env.insert(sturnus_mail::guard::NAME_SINCE.into(), since.to_string());
+            run = run.env(env);
+        }
+        let r = run.go();
         if r.returncode != 0 {
             let said = if r.stderr.is_empty() {
                 &r.stdout

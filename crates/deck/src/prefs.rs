@@ -299,18 +299,7 @@ pub fn given(argv: Vec<String>, kind: &str, p: &Pref) -> Vec<String> {
     if p.is_empty() || !KINDS.contains(&kind) {
         return argv;
     }
-    let mut out = Vec::with_capacity(argv.len() + 4);
-    let mut i = 0;
-    while i < argv.len() {
-        match says(kind, &argv[i], argv.get(i + 1).map(String::as_str), p) {
-            // (the program itself is no option)
-            _ if i == 0 => out.push(argv[i].clone()),
-            Says::Next => i += 1,
-            Says::Own => {}
-            Says::No => out.push(argv[i].clone()),
-        }
-        i += 1;
-    }
+    let mut out = without(&argv, kind, p);
     if !p.model.is_empty() {
         out.extend([
             if kind == "codex" { "-m" } else { "--model" }.to_string(),
@@ -326,6 +315,32 @@ pub fn given(argv: Vec<String>, kind: &str, p: &Pref) -> Vec<String> {
             ]),
             _ => {}
         }
+    }
+    out
+}
+
+/// ARGV, the command line of an agent of KIND, with no word of an effort in it: for a model that takes none.
+pub fn no_effort(argv: Vec<String>, kind: &str) -> Vec<String> {
+    let any = Pref {
+        effort: "any".into(),
+        ..Pref::default()
+    };
+    without(&argv, kind, &any)
+}
+
+/// ARGV without what in it says a model or an effort, where P says one too.
+fn without(argv: &[String], kind: &str, p: &Pref) -> Vec<String> {
+    let mut out = Vec::with_capacity(argv.len() + 4);
+    let mut i = 0;
+    while i < argv.len() {
+        match says(kind, &argv[i], argv.get(i + 1).map(String::as_str), p) {
+            // (the program itself is no option)
+            _ if i == 0 => out.push(argv[i].clone()),
+            Says::Next => i += 1,
+            Says::Own => {}
+            Says::No => out.push(argv[i].clone()),
+        }
+        i += 1;
     }
     out
 }
@@ -743,6 +758,32 @@ mod tests {
             );
         }
         assert_eq!(words_for(&json!({}), &["/w"]), Default::default());
+    }
+
+    /// For a model that takes none: every way a command line says an effort is taken out, and nothing else.
+    #[test]
+    fn a_command_line_says_no_effort() {
+        for (kind, words, want) in [
+            (
+                "claude",
+                "claude --effort high --model haiku",
+                "claude --model haiku",
+            ),
+            (
+                "claude",
+                "claude --effort=high --name a-1",
+                "claude --name a-1",
+            ),
+            (
+                "codex",
+                "codex -c model_reasoning_effort=high -m gpt-x -c k=1",
+                "codex -m gpt-x -c k=1",
+            ),
+            ("codex", "codex --yolo", "codex --yolo"),
+        ] {
+            let argv = words.split(' ').map(String::from).collect();
+            assert_eq!(no_effort(argv, kind).join(" "), want);
+        }
     }
 
     #[test]

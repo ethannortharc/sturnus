@@ -787,11 +787,15 @@ struct Gate {
 impl Gate {
     fn new(main: &Path, root: &Path) -> Gate {
         let fifo = root.join("excludes-fifo");
-        let c = std::ffi::CString::new(s(&fifo)).unwrap();
-        // SAFETY: mkfifo with a NUL-ended path of the test's own folder.
-        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        Gate::make(&fifo);
         git(main, &["config", "core.excludesFile", &s(&fifo)]);
         Gate { fifo }
+    }
+
+    fn make(at: &Path) {
+        let c = std::ffi::CString::new(s(at)).unwrap();
+        // SAFETY: mkfifo with a NUL-ended path of the test's own folder.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
     }
 
     /// The next git that waits on it let through: Ok once one did, Err when none came within ten seconds.
@@ -804,6 +808,11 @@ impl Gate {
                 .open(&self.fifo)
             {
                 Ok(f) => {
+                    // (another FIFO stands in its place before this git is let go: it may hold the old one open for a
+                    // while yet, and what is opened next is to be the git after it)
+                    let next = self.fifo.with_extension("next");
+                    Gate::make(&next);
+                    std::fs::rename(&next, &self.fifo).unwrap();
                     drop(f);
                     return Ok(());
                 }

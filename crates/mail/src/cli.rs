@@ -689,15 +689,31 @@ fn run(argv: &[String], out: &mut Out) -> anyhow::Result<i32> {
             out.print(&format!("{me} is already called {new}"));
             return Ok(0);
         }
-        if rows()?.contains_key(new) && new != me {
-            return Err(exit(format!("amail: {new} is taken")));
+        // (nor one that differs from another's in capitals alone, which is that one's mailbox on a Mac: `folded`)
+        if let Some(held) = crate::name_held(new)?.filter(|n| n != me) {
+            return Err(exit(format!("amail: {held} is taken")));
         }
         let Some(Value::Object(mut e)) = get(&crate::board_file(me)?).filter(py::truthy) else {
             return Err(exit(format!("amail: {me} is not on the board yet")));
         };
+        // (what the person said to it goes along: their mail to the name it leaves too, which is noted by name and may
+        // not have been seen by its hook yet. And from when it has the new one: mail to that name before was for the
+        // one that had it (`guard::mailed_as`), but where the deck kept the name for it (`guard::name_since`))
+        let at = now();
+        guard::sort_out(me, &mut e, at);
+        let said = guard::said_to(&e).max(guard::mailed_as(me, &e));
+        e.insert("said_at".into(), json!(said));
+        e.insert("named_at".into(), json!(guard::name_since(at)));
         e.insert("name".into(), json!(new));
-        put(&crate::board_file(new)?, &Value::Object(e), None)?;
-        std::fs::remove_file(crate::board_file(me)?)?;
+        let (was, its) = (crate::board_file(me)?, crate::board_file(new)?);
+        put(&its, &Value::Object(e), None)?;
+        // (two names that differ in capitals alone are one file on a Mac, and taking the old one away took the entry:
+        // there it is given its new spelling)
+        if crate::who::one_file(&was, &its) {
+            std::fs::rename(&was, &its)?;
+        } else {
+            std::fs::remove_file(&was)?;
+        }
         for box_ in ["new", "cur"] {
             // (its mail moves with it)
             let src = crate::dir(&["mail", me, box_])?;

@@ -12,15 +12,23 @@
 //!   by the file it runs, as the system gives it, not by the words it was started with), and runs under that
 //!   session's agent as the deck knows it (its row's `window_pid` and `pid`). The nearest agent above the asking
 //!   process, found as the hooks find the session that started a run (`procs::parent_of`), must be that one: not
-//!   another session's, nor an agent no session is known by (a run another session started, a sub-agent). A process
-//!   several sessions share (Codex's shared service, which runs every window's threads) tells none of them apart:
-//!   refused. A question with no process, one whose process is gone, or one that names another program's (a
-//!   long-lived child of a session, its MCP server) is refused.
-//! - **Its repository** (`Desk::asker_matter`): the one of the folder the deck knows the session to be in (its
-//!   record's, a worktree's being its repository's; else the one its program reports), never where its words went. A
-//!   folder a question names serves only to say where in that repository the asker stands.
-//! - **No chains** (`Desk::chain_of`): a session started at a session's word, an agent of a team (a piece's, a lead,
-//!   one a team told) or a run another session's process started starts neither a session nor a team.
+//!   another session's, nor an agent no session is known by (a run another session started, a sub-agent). Codex's
+//!   shared service runs the threads of every window: there the thread the asking command is one of, which Codex says
+//!   in the environment of each command it runs (`CODEX_THREAD_ID`, read from the system as `Terms::commands_of` reads
+//!   it), must be the session's (new after 0.59; before, none of them could ask). Any other process several sessions
+//!   share tells none of them apart: refused. A question with no process, one whose process is gone, or one that names
+//!   another program's (a long-lived child of a session, its MCP server) is refused.
+//! - **Its name** (`name_why`): one word, or several (as `/rename` takes them; new after 0.59), as long as it can stand
+//!   in double quotes, in a line of the deck's and in a command it tells (`called`).
+//! - **Its own projects** (`Desk::asker_projects`): the one the deck lists the session under (`Matters::of_sessions`:
+//!   where its work is, or where the person put it) and the one of the folder it was opened in. The folder the asking
+//!   command stands in says which of them a start is for, and never makes another project its own
+//!   (`Desk::asker_stands`). (Until 0.59 only the repository of its folder: a session opened in the folder that holds
+//!   all projects had none, and most are.)
+//! - **No chains** (`Desk::chain_of`): a session started to answer another, an agent of a team (a piece's, a lead,
+//!   one a team told) or a run another session's process started starts neither a session nor a team. One that goes on
+//!   by itself (the work was handed over to it, or passed on) may start one that answers it, and no more. One the person
+//!   has taken up is the person's, and none of this holds it.
 //!
 //! What this holds against is a session that asks through `amail` alone. One with a shell can always start an agent
 //! by itself, or write a question that names a process of its asker's.
@@ -29,13 +37,15 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 use sturnus_base::{procs, py};
+use sturnus_matters::Matters;
 use sturnus_teams::clip;
 
 use super::{Desk, lock};
 use crate::api::Obj;
 use crate::kept::by_of;
 use crate::know::index::plain_text;
-use crate::sessions::{at, over, pid_at};
+use crate::know::learn::{NAME_MOST, a_name};
+use crate::sessions::{at, over, pid_at, text_at};
 
 /// The key of a question's body that carries the number of the process that asked.
 pub const PID: &str = "pid";
@@ -62,6 +72,81 @@ pub fn asking_session(as_name: Option<&str>, what: &str) -> Result<String, Strin
     }
 }
 
+/// Whether NAME is a session's name the deck can write, in a line of its own and in a command it tells a session to run
+/// (`amail send NAME "..."`, in double quotes when it is more than a word: `called`): nothing in it ends the quotes or
+/// looks as if it did, is read by a shell inside them, leads to another folder (each name is a folder of the mail
+/// home), reads as an option, or is not to be seen. Several words have one space between two. One word of letters,
+/// digits, `_`, `.` and `-` (`learn::a_name`) that begins with none of the last two is one always.
+pub fn a_session_name(name: &str) -> bool {
+    (1..=NAME_MOST).contains(&name.chars().count())
+        && !name.starts_with(['-', '.', ' '])
+        && !name.ends_with(' ')
+        && !name.contains("  ")
+        && !name.chars().any(|c| {
+            c.is_control()
+                || sturnus_base::text::unseen(c)
+                || (c.is_whitespace() && c != ' ')
+                || matches!(
+                    c,
+                    '"' | '“' | '”' | '„' | '‟' | '″' | '＂' | '`' | '$' | '\\' | '!' | '/'
+                )
+        })
+}
+
+/// NAME as a line of the deck's and a command it tells have it: as it is when it is one word, else in double quotes.
+pub fn called(name: &str) -> String {
+    if a_name(name) {
+        name.to_string()
+    } else {
+        format!("\"{name}\"")
+    }
+}
+
+/// What a session's name must be (`a_session_name`), as a refusal says it: (in Chinese, in English).
+pub fn name_rule() -> (String, String) {
+    (
+        format!(
+            "最多 {NAME_MOST} 个字，不带引号、`、$、\\、!、/ 和看不见的字符，词与词之间一个空格，不以 - 或 . 开头"
+        ),
+        format!(
+            "{NAME_MOST} characters at most, without \" ` $ \\ ! / or signs that cannot be seen, one space between two words, and not beginning with - or ."
+        ),
+    )
+}
+
+/// Why no session asks for WHAT ("a session", "a team") under the name NAME, nor is sent work by it, in words; None: one
+/// may. It is a session's name the deck can write (`a_session_name`), and no word for the person, the deck, the mailbox
+/// or everyone.
+pub fn name_why(name: &str, what: &str) -> Option<String> {
+    if name.is_empty() || name.chars().all(|c| c == '.') {
+        return Some(format!(
+            "{what} is asked for by a session that gives its name (amail whoami)"
+        ));
+    }
+    if matches!(
+        name.trim().to_lowercase().as_str(),
+        "you" | "the person" | "你" | "person" | "user"
+    ) || sturnus_mail::guard::exempt(name)
+        || name == "all"
+    {
+        return Some(format!(
+            "\"{}\" is not a session's name (it stands for the person, the deck, the mailbox or everyone): ask with the session's own name (amail whoami)",
+            plain_text(name, 40)
+        ));
+    }
+    if !a_session_name(name) {
+        return Some(format!(
+            "{what} is asked for by a session whose name the deck can write into a command: {} (\"{}\" is not one). {RENAMED}",
+            name_rule().1,
+            plain_text(name, 80)
+        ));
+    }
+    None
+}
+
+/// How a session whose name is none the deck can write (`a_session_name`) comes to one.
+pub const RENAMED: &str = "The session is renamed first (amail rename NEW; one of Claude Code's by /rename, which the person types)";
+
 /// The programs a question is taken from: amail, which is the program `sturnus` under the name `amail` (a link to it).
 pub const AMAIL_PROGRAMS: [&str; 2] = ["amail", "sturnus"];
 
@@ -87,6 +172,33 @@ pub fn with_pid(mut body: Value) -> Value {
     body
 }
 
+/// The thread of Codex's that the command PID was run for, as Codex says it in its environment; None: it says none, or
+/// it cannot be read.
+fn codex_thread(pid: i64) -> Option<String> {
+    procs::proc_env(pid)
+        .remove("CODEX_THREAD_ID")
+        .filter(|t| !t.is_empty())
+}
+
+/// What a session asks to have started, as the rule against chains tells it apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wants {
+    /// One that answers it.
+    Answer,
+    /// One its work is handed over to.
+    HandOver,
+    /// Work passed on to another project.
+    Pass,
+    Team,
+}
+
+/// Where an asker stands: the project of its own a start is for, and whether the folder it stands in is in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Stand {
+    pub mid: String,
+    pub inside: bool,
+}
+
 /// The session that asked, as the deck found it out.
 #[derive(Debug, Clone)]
 pub struct Asker {
@@ -102,9 +214,10 @@ impl Desk {
     /// The session WHO that asked with BODY, found out: it runs here, and the process the question names runs under its
     /// agent and no other's. WHAT: what it asks for, in words ("a session", "a team"). Err: why not, in one line.
     pub(super) fn asker_of(&self, who: &str, body: &Value, what: &str) -> Result<Asker, String> {
+        let named = called(who);
         let Some(row) = self.sessions.find_name(who).filter(|s| !over(s)) else {
             return Err(format!(
-                "no session called {who} runs here (amail whoami): {what} is started at the word of a session that runs"
+                "no session called {named} runs here (amail whoami): {what} is started at the word of a session that runs"
             ));
         };
         let Some(pid) = body.get(PID).and_then(Value::as_i64).filter(|p| *p > 1) else {
@@ -137,7 +250,7 @@ impl Desk {
             .collect();
         if mine.is_empty() {
             return Err(format!(
-                "the deck does not know the process of {who} yet (it has not seen its agent run): ask again in a moment"
+                "the deck does not know the process of {named} yet (it has not seen its agent run): ask again in a moment"
             ));
         }
         // (every other session's processes by their numbers, as the hooks look for the session that started a run; the
@@ -162,35 +275,49 @@ impl Desk {
             Some((p, _)) if mine.contains(&p) => p,
             Some((_, Some(n))) => {
                 return Err(format!(
-                    "the process that asked runs under the session {n}, not under {who}: a session asks as itself"
+                    "the process that asked runs under the session {}, not under {named}: a session asks as itself",
+                    called(&n)
                 ));
             }
             Some((p, None)) => {
                 return Err(format!(
-                    "the process that asked runs under an agent no session here is known by (process {p}: a run another session or a program started), not under {who} itself: such a run asks for nothing"
+                    "the process that asked runs under an agent no session here is known by (process {p}: a run another session or a program started), not under {named} itself: such a run asks for nothing"
                 ));
             }
             None => {
                 return Err(format!(
-                    "the process that asked ({pid}) does not run under the agent of {who}: a session asks as itself, from inside it"
+                    "the process that asked ({pid}) does not run under the agent of {named}: a session asks as itself, from inside it"
                 ));
             }
         };
-        // (one process several sessions share tells none of them apart: Codex's shared service runs every window's
-        // threads, and the commands of each)
-        let shared = others.iter().any(|s| {
-            ["window_pid", "pid"]
-                .iter()
-                .any(|k| pid_at(s, k) == Some(p))
-        }) || procs::proc_args(p)
+        // (one process several sessions share tells none of them apart by itself. Codex's shared service runs every
+        // window's threads and the commands of each, and gives each command the thread it is one of)
+        let service = procs::proc_args(p)
             .unwrap_or_default()
             .iter()
             .skip(1)
             .any(|a| a == "app-server");
+        let shared = service
+            || others.iter().any(|s| {
+                ["window_pid", "pid"]
+                    .iter()
+                    .any(|k| pid_at(s, k) == Some(p))
+            });
         if shared {
-            return Err(format!(
-                "the process of {who} is one several sessions share (Codex's shared service runs the threads of every window): which of them asked cannot be told, so none of them asks for {what}. The person can start one"
-            ));
+            let thread = codex_thread(pid).filter(|_| text_at(&row, "kind") == "codex");
+            match thread {
+                Some(t) if t == text_at(&row, "session") => {}
+                Some(_) => {
+                    return Err(format!(
+                        "the command that asked is one of another thread of Codex's shared service, not of {named}: a session asks as itself"
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "the process of {named} is one several sessions share (Codex's shared service runs the threads of every window), and which of them asked cannot be told: none of them asks for {what} so. The person can start one"
+                    ));
+                }
+            }
         }
         // (the process the deck knew by that number, not another that has it now)
         if pid_at(&row, "proc") == Some(p)
@@ -198,7 +325,7 @@ impl Desk {
             && procs::proc(p).is_some_and(|x| x.2 != 0.0 && (x.2 - was).abs() > 2.0)
         {
             return Err(format!(
-                "the process the deck knew as {who}'s has ended (its number is another process's now): ask again in a moment"
+                "the process the deck knew as {named}'s has ended (its number is another process's now): ask again in a moment"
             ));
         }
         let kept = py::text(at(&row, "kept"));
@@ -209,54 +336,134 @@ impl Desk {
         })
     }
 
-    /// The matter of the asker A's own repository: the one of the folder the deck itself knows its session to be in.
-    /// That is its record's folder (a worktree's is its repository's); for a session the record does not keep, the
-    /// folder its own program reports, as the sessions' part has it (`home`: the folder it was opened in; else `cwd`).
-    /// Never where its words went (the record's `went` also counts what tools printed: a session in one repository that
-    /// read files of another was taken for that one's, refused in its own folder and given a worktree of the other),
-    /// nor anything else a tool's output can move. (Fixed after the first mending.) Err: why not, in one line: its
-    /// folder is not known, or it lies in no repository with a matter on the person's desk.
-    pub(super) fn asker_matter(&self, a: &Asker) -> anyhow::Result<Result<String, String>> {
-        let kept_folder = if a.kept.is_empty() {
-            String::new()
-        } else {
-            self.book
+    /// The project the folder FOLDER is in, as the desk has it (the one it was made one with, in the end): its
+    /// repository's, or that of a folder kept without git (`Roots::project`). FOLDER is taken as it really is: a link
+    /// leads where it leads. None: in none, or in one the desk does not have.
+    fn project_of_folder(&self, folder: &str) -> anyhow::Result<Option<String>> {
+        let rec = &self.matters;
+        let Some(root) = Some(py::realpath(folder))
+            .filter(|p| !folder.is_empty() && py::isdir(p))
+            .and_then(|p| rec.roots.project(&p))
+            .filter(|r| !r.is_empty())
+        else {
+            return Ok(None);
+        };
+        let rows = rec.rows()?;
+        let mid = rec.real(&rows, &Matters::mid("repo", &root));
+        Ok(rows.contains_key(&mid).then_some(mid))
+    }
+
+    /// The project the deck lists the session KID under now (`Matters::of_sessions`), when it is one with a folder of its
+    /// own.
+    pub(super) fn listed_under(&self, kid: &str) -> anyhow::Result<Option<String>> {
+        if kid.is_empty() {
+            return Ok(None);
+        }
+        let rows = self.matters.rows()?;
+        let of = self.matters.of_sessions()?;
+        let mid = of
+            .get(kid)
+            .map(|m| self.matters.real(&rows, &py::text(py::get(m, "id"))));
+        Ok(mid.filter(|m| rows.get(m).is_some_and(|r| py::get(r, "kind") == "repo")))
+    }
+
+    /// The projects the asker A works for, those with a folder of their own: the one the deck lists its session under
+    /// (`Matters::of_sessions`, what it said up to now gone through first), then the one of the folder it was opened in
+    /// (its record's; for a session the record does not keep, the one its own program reports: `home`, else `cwd`).
+    /// Mostly one and the same. Err: it has none, in one line.
+    pub(super) fn asker_projects(&self, a: &Asker) -> anyhow::Result<Result<Vec<String>, String>> {
+        let (mut mine, mut folder) = (vec![], String::new());
+        if !a.kept.is_empty() {
+            self.matters.index_one(&a.kept, None)?;
+            mine.extend(self.listed_under(&a.kept)?);
+            folder = self
+                .book
                 .get(&a.kept)?
                 .map(|k| py::text(py::at(&k, "folder")))
-                .unwrap_or_default()
-        };
-        let folder = [
-            kept_folder,
+                .unwrap_or_default();
+        }
+        if let Some(f) = [
+            folder,
             py::text(at(&a.row, "home")),
             py::text(at(&a.row, "cwd")),
         ]
         .into_iter()
         .find(|f| !f.is_empty())
-        .unwrap_or_default();
-        if folder.is_empty() {
-            return Ok(Err(format!(
-                "the deck does not know which folder {} is in (its record names none, nor has its program said one)",
-                a.name
-            )));
+        {
+            if let Some(mid) = self.project_of_folder(&f)?.filter(|m| !mine.contains(m)) {
+                mine.push(mid);
+            }
+            folder = f;
+        } else {
+            folder = String::new();
         }
-        Ok(self
-            .matter_of_folder(&py::realpath(&folder))
-            .ok_or_else(|| {
-                format!(
-                    "{} is in {}, which is in no repository that has a matter on the person's desk (one comes to be once the person has spoken to a session in it)",
-                    a.name,
-                    clip(&folder, 200)
-                )
-            }))
+        if !mine.is_empty() {
+            return Ok(Ok(mine));
+        }
+        let who = called(&a.name);
+        // (one the person named, which has none: its title)
+        let of = self.matters.of_sessions()?;
+        let no_folder = of.get(&a.kept).map(|m| py::text(py::get(m, "title")));
+        Ok(Err(if let Some(t) = no_folder.filter(|t| !t.is_empty()) {
+            format!(
+                "{who} works on {}, a project the person named that has no folder of its own",
+                clip(&t, 80)
+            )
+        } else if folder.is_empty() {
+            format!(
+                "the deck does not know which folder {who} is in (its record names none, nor has its program said one)"
+            )
+        } else {
+            format!(
+                "{who} is in {}, which is in no project on the person's desk, and its work is on none yet (one comes to be once the person has spoken to a session that works in its folder)",
+                clip(&folder, 200)
+            )
+        }))
     }
 
-    /// Whether the folder FOLDER (as the question gave it) lies in the matter MID: taken as it really is (a link inside
-    /// the repository leads nowhere else).
-    pub(super) fn folder_in(&self, folder: &str, mid: &str) -> bool {
-        let real = py::realpath(folder);
-        !folder.is_empty()
-            && py::isdir(&real)
-            && self.matter_of_folder(&real).as_deref() == Some(mid)
+    /// Which of the asker A's own projects a start is for, by the folder CWD the asking command stands in: the one that
+    /// folder is in (a worktree is its repository's); where it is in no project, as the folder that holds them all, the
+    /// one the deck lists the session under, else the one of its own folder. Err: it has no project, or it stands in one
+    /// that is not its own, in one line.
+    pub(super) fn asker_stands(
+        &self,
+        a: &Asker,
+        cwd: &str,
+    ) -> anyhow::Result<Result<Stand, String>> {
+        let mine = match self.asker_projects(a)? {
+            Ok(mine) => mine,
+            Err(why) => return Ok(Err(why)),
+        };
+        let root = Some(py::realpath(cwd))
+            .filter(|p| !cwd.is_empty() && py::isdir(p))
+            .and_then(|p| self.matters.roots.project(&p))
+            .filter(|r| !r.is_empty());
+        let Some(root) = root else {
+            return Ok(Ok(Stand {
+                mid: mine[0].clone(),
+                inside: false,
+            }));
+        };
+        let rows = self.matters.rows()?;
+        let mid = self.matters.real(&rows, &Matters::mid("repo", &root));
+        if mine.contains(&mid) {
+            return Ok(Ok(Stand { mid, inside: true }));
+        }
+        let own: Vec<String> = mine.iter().map(|m| clip(&self.title_of(m), 80)).collect();
+        Ok(Err(format!(
+            "{} is in another project ({}), and {} works for {}. That project's work is passed on to it (amail pass); for your own, ask from a folder of it",
+            clip(cwd, 200),
+            clip(
+                &if rows.contains_key(&mid) {
+                    self.title_of(&mid)
+                } else {
+                    crate::util::tilde(&root)
+                },
+                80
+            ),
+            called(&a.name),
+            own.join(" and ")
+        )))
     }
 
     /// The job of the team the session KID is an agent of (one of its pieces', or its lead): `Some("")` when it is
@@ -287,24 +494,38 @@ impl Desk {
         })
     }
 
-    /// Why the session S (as the sessions' part lists it) may not have a session or a team started at its word (TEAM:
-    /// a team): it was started at a session's word itself, it is a team's agent, or another session's process started
-    /// it (its row is under that one). None when it may. The one rule of both commands.
-    pub(super) fn chain_of(&self, s: &Obj, team: bool) -> anyhow::Result<Option<String>> {
-        let none = if team { "no team" } else { "none" };
-        let more = if team {
-            "the person can put a team on the matter"
-        } else {
-            "the person can start more"
+    /// Why the session S (as the sessions' part lists it) may not have started at its word what it asks for (WANTS). None
+    /// when it may. The one rule of `session`, `pass` and `team`:
+    ///
+    /// - a run another session's process started (its row is under that one), and an agent of a team, start nothing;
+    /// - one a session started to answer it starts nothing;
+    /// - one that goes on by itself (the work was handed over to it, or passed on to its project) may start one that
+    ///   answers it, as any work needs another's look before it is done, and hands over, passes on and puts teams on
+    ///   nothing;
+    /// - one a session started that the person has since taken up (`person_took_up`) is the person's session as any
+    ///   other: what a session started holds it no more;
+    /// - one whose start could not be written down, which the deck is to stop again (`session_unwanted`), starts nothing
+    ///   until then, or until it is let go as the person's. (After the third review of brief 68: with no word of who
+    ///   started it, it was taken for the person's own.)
+    pub(super) fn chain_of(&self, s: &Obj, wants: Wants) -> anyhow::Result<Option<String>> {
+        let none = match wants {
+            Wants::Team => "starts no team",
+            Wants::Pass => "passes nothing on",
+            Wants::Answer | Wants::HandOver => "starts none",
+        };
+        let more = match wants {
+            Wants::Team => "put a team on the matter",
+            Wants::Pass => "pass it on",
+            Wants::Answer | Wants::HandOver => "start more",
         };
         if py::truthy(at(s, "parent_id")) {
             let parent = py::text(at(s, "parent"));
             return Ok(Some(format!(
-                "you were started by the session {} (you run under its process): a session started by a session starts {none}. Answer it instead; {more}",
+                "you were started by the session {} (you run under its process): a session started by a session {none}. Answer it instead; the person can {more}",
                 if parent.is_empty() {
-                    "above you"
+                    "above you".to_string()
                 } else {
-                    &parent
+                    called(&parent)
                 }
             )));
         }
@@ -312,24 +533,32 @@ impl Desk {
         if kid.is_empty() {
             return Ok(None);
         }
-        // (one started for work passed to its project, that the person has since taken up, is the person's session of
-        // that project as any other: it is not held as the one that answers its asker)
-        if let Some(b) =
-            by_of(&self.book, &kid)?.filter(|b| !(b.place == "pass" && self.person_took_up(b)))
-        {
-            let more = if team {
-                "it or the person can put a team on the matter"
-            } else {
-                "it or the person can start more"
-            };
-            let through = if b.place == "pass" {
-                "amail pass"
-            } else {
-                "amail session start"
-            };
+        if let Some(b) = by_of(&self.book, &kid)?.filter(|b| !self.person_took_up(b)) {
+            let by = called(&b.by);
+            if b.answers() {
+                return Ok(Some(format!(
+                    "you were started by the session {by} to answer it (amail session start): one started so {none}. Give {by} your answer (amail send {by} \"...\"); it or the person can {more}"
+                )));
+            }
+            if wants != Wants::Answer {
+                let through = if b.how() == "pass" {
+                    "amail pass"
+                } else {
+                    "amail session start --hand-over"
+                };
+                let nothing = match wants {
+                    Wants::Team => "start no team",
+                    Wants::Pass => "pass nothing on",
+                    _ => "hand nothing over",
+                };
+                return Ok(Some(format!(
+                    "you were started by the session {by} ({through}) and the person has not spoken to you yet: until they have, you {nothing} (you may start a session that answers you: amail session start \"...\"). Say here what else is to be done, and the person decides"
+                )));
+            }
+        }
+        if self.to_be_stopped(&kid) {
             return Ok(Some(format!(
-                "you were started by the session {0} ({through}): a session started by a session starts {none}. Give {0} your answer (amail send {0} \"...\"); {more}",
-                b.by
+                "a session started you and the deck could not write down which, so it is stopping you again: one started so {none}. The person can {more}"
             )));
         }
         if let Some(job) = self.team_of_kept(&kid)? {
@@ -339,8 +568,11 @@ impl Desk {
                 format!("the team {job}")
             };
             return Ok(Some(format!(
-                "you are an agent of {which}: an agent of a team starts {}. Do your part of the team's work; {more}",
-                if team { "no team" } else { "no session" }
+                "you are an agent of {which}: an agent of a team {}. Do your part of the team's work; the person can {more}",
+                match wants {
+                    Wants::Answer | Wants::HandOver => "starts no session",
+                    _ => none,
+                }
             )));
         }
         Ok(None)

@@ -467,7 +467,7 @@ fn a_call_with_no_name_is_not_kept_as_the_person_s() {
     let a = w.add(
         json!({"name": "named", "url": format!("http://127.0.0.1:{}/", s.port), "agent": "/mcp"}),
     );
-    for from in ["", "two words"] {
+    for from in ["", "a \"quoted\" name"] {
         let v = w.a.call(&Asked {
             id: "0".repeat(32),
             kind: "app-call".into(),

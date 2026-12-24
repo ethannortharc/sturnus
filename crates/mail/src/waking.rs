@@ -33,6 +33,23 @@ pub fn watch(me: &str, on: &str, until: Option<&str>, about: Option<&str>) -> st
     Ok(w.as_object().cloned().unwrap_or_default())
 }
 
+/// `watch`, of a session the deck started at ME's word: kept by the session of the record BY_KEPT and on the one of
+/// ON_KEPT (the deck's own ids of the two: whom it tells, and of whom, whatever they are called by then). (After the
+/// third review of brief 68: it had their names alone, and a name goes to another session once it is free.)
+pub fn watch_started(
+    me: &str,
+    by_kept: &str,
+    on: &str,
+    on_kept: &str,
+    about: &str,
+) -> std::io::Result<Obj> {
+    let id = uid(10);
+    let w = json!({"id": id, "by": me, "by_kept": by_kept, "on": on, "on_kept": on_kept, "until": null,
+                   "about": about, "at": now()});
+    put(&path(&["watches", &format!("{id}.json")])?, &w, None)?;
+    Ok(w.as_object().cloned().unwrap_or_default())
+}
+
 /// A question to TO; I am told when it next stops, unless it answers first. What I am told now. One the guards hold
 /// (`guard`) is not queued, and nobody watches for its answer: what I am told is why. Exit: a guard refuses it.
 pub fn ask(me: &str, to: &str, text: &str) -> anyhow::Result<String> {

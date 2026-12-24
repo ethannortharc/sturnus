@@ -583,11 +583,17 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     if kind == "codex" && codex_sub_thread(&session, &py::text_opt(p.get("transcript_path")))? {
         return on_sub_event(&f, e, ev, p, now);
     }
+    // (an entry 0.59.0 or one before it wrote: what it cannot say of the person's word is not made up here)
+    crate::guard::sort_out(&me, &mut e, now);
     if !e.t("home") {
         // (the folder it was opened in: that of its first event)
         let first = e.is_empty();
         let home = p.get("cwd").filter(|_| first).cloned();
         e.insert("home".into(), home.unwrap_or(Value::Null));
+    }
+    if !e.contains_key("named_at") {
+        // (its first event: it has its name from its start)
+        e.insert("named_at".into(), json!(0.0));
     }
     e.insert("name".into(), json!(me));
     e.insert("kind".into(), json!(kind));
@@ -622,20 +628,17 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     // two `lstat`s, only where mail is handed over, and taken as the person's word there, at a stop or after a tool
     // as well)
     let hands = matches!(ev, "start" | "prompt" | "post" | "stop");
-    // (and, kept apart, when the person last spoke to this session itself: typed here, or mailed it by its name. A
-    // letter to everyone is not that (`guard::person_said_to`, which lifts what such a letter must not lift). An
-    // entry from before this was kept starts from what it has)
-    let said_before = e
-        .f("said_at")
-        .or_else(|| e.f("person_at"))
-        .filter(|t| t.is_finite())
-        .unwrap_or(0.0);
-    let said_at = if persons {
+    // (and, kept apart, when the person last spoke to this session itself: words typed here, or mail to it by its name
+    // (`guard::person_said_to`, which lifts what must not be lifted by less). A letter to everyone is not that. Nor is
+    // a start, whoever made it: it says nothing, and one the deck made at a session's word is not always known for it:
+    // Codex's shared service drops the window's name, so its thread begins under one the note of the start does not
+    // have, and a start may come long after its note (a setup command, a question in its terminal first))
+    let said_at = if persons && ev == "prompt" {
         now
     } else if hands {
-        said_before.max(crate::guard::person_mailed_it(&me))
+        crate::guard::said_to(&e).max(crate::guard::mailed_as(&me, &e))
     } else {
-        said_before
+        crate::guard::said_to(&e)
     };
     e.insert("said_at".into(), json!(said_at));
     let mailed = if hands {

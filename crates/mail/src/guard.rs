@@ -35,7 +35,7 @@
 //! against sessions that run on, not a wall: any program of this user can write into the mail home, and a log that
 //! cannot be read or written stops no mail.
 
-use crate::{Fields, at, hhmm, log_error, py, pyjson};
+use crate::{Fields, Obj, at, hhmm, log_error, py, pyjson};
 use serde_json::{Value, json};
 use sha1::{Digest, Sha1};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -488,20 +488,133 @@ pub fn person_at(name: &str) -> f64 {
     noted.max(person_mailed(name))
 }
 
-/// When the person last spoke to NAME itself (0 when never): what its hook noted (`said_at` in its entry on the
-/// board: words typed there, and their mail to it by its name) and their mail to it by its name since. Not their
-/// mail to all, which `person_at` takes too (the hook writes it into `person_at`): a letter to everyone is no word to
-/// this session. An entry from before `said_at` was kept answers by `person_at`, until its hook next runs.
+/// When the person last spoke to NAME itself (0 when never): what its hook noted (`said_to`) and their mail to it by
+/// its name since (`mailed_as`). Not their mail to all, which `person_at` takes too (the hook writes it into
+/// `person_at`): a letter to everyone is no word to this session. Nor its start, whoever made it. For an entry from
+/// before that was kept (`unsorted`), what may have been that (`may_have_said`).
+///
+/// By the name alone: what a session is held to for as long as it lives goes by `person_said_to_conv`.
 pub fn person_said_to(name: &str) -> f64 {
-    let noted = if file_name_ok(name) {
-        crate::get_obj(&at(&["board", &format!("{name}.json")]))
-            .and_then(|e| e.f("said_at").or_else(|| e.f("person_at")))
-            .filter(|t| t.is_finite())
-            .unwrap_or(0.0)
-    } else {
+    let e = file_name_ok(name)
+        .then(|| crate::get_obj(&at(&["board", &format!("{name}.json")])))
+        .flatten()
+        .unwrap_or_default();
+    may_have_said(name, &e)
+}
+
+/// When the person last spoke to one session itself (0 when never), the session told by its conversations CONVS and by
+/// the name it is known by now (NAME; '' for none). A name alone is not a session: one that is free again (`amail
+/// rename`) goes to another, and what the person says to that one is no word to this. So:
+///
+/// - what its hooks noted is taken from the board's entries of its own conversations, whatever they are filed under (a
+///   rename takes the entry along);
+/// - the person's mail, noted by name, counts for the names those entries are filed under, and for NAME, which the
+///   entries may not have (one its agent's own command gave it, or before its first hook), unless the board's entry
+///   of NAME tells of another conversation.
+///
+/// Only what surely was that: it lifts what a session is held to. What may have been it: `person_may_have_said`.
+pub fn person_said_to_conv(convs: &[String], name: &str) -> f64 {
+    of_conv(convs, name, |n, e| said_to(e).max(mailed_as(n, e)))
+}
+
+/// As `person_said_to_conv`, and where an entry from 0.59.0 or before does not tell, what may have been a word to it
+/// (`may_have_said`): for who asks whether to leave the session alone.
+pub fn person_may_have_said(convs: &[String], name: &str) -> f64 {
+    of_conv(convs, name, may_have_said)
+}
+
+/// The latest that WHEN says of the board's entries of the session of the conversations CONVS, called NAME now.
+fn of_conv(convs: &[String], name: &str, when: impl Fn(&str, &Obj) -> f64) -> f64 {
+    let board = crate::board().unwrap_or_default();
+    let conv = |e: &Obj| e.s("session").unwrap_or("").to_string();
+    let mut last = 0.0_f64;
+    for (n, e) in board.iter().filter_map(|(n, e)| Some((n, e.as_object()?))) {
+        let c = conv(e);
+        if !c.is_empty() && convs.contains(&c) {
+            last = last.max(when(n, e));
+        }
+    }
+    // (an entry that names no conversation is the name's)
+    let none = Obj::new();
+    let filed = board.get(name).and_then(Value::as_object).unwrap_or(&none);
+    if !name.is_empty() && conv(filed).is_empty() {
+        last = last.max(when(name, filed));
+    }
+    last
+}
+
+/// The moment K of the board's entry E (0 when it has none).
+fn moment(e: &Obj, k: &str) -> f64 {
+    e.f(k).filter(|t| t.is_finite()).unwrap_or(0.0)
+}
+
+/// Whether the board's entry E of a session is as 0.59.0 and those before it kept one: since when its name is its own is
+/// not in it (`named_at`: a rename left no trace, so mail to that name may have been for the one that had it before), and
+/// what it has as the person's word to it (`said_at`, or `person_at` alone) may have been its start or a letter to
+/// everyone.
+fn unsorted(e: &Obj) -> bool {
+    e.s("session").is_some_and(|c| !c.is_empty()) && !e.contains_key("named_at")
+}
+
+/// The board's entry E of the session NAME as it is kept from now on (NOW), where it is an `unsorted` one: what it has
+/// is kept as what may have been a word to it (`may_at`), and mail to its name counts for its own from now. (Fixed after
+/// 0.59.0, brief 68: the first hook that ran afterwards wrote a guess down as the person's word.)
+pub(crate) fn sort_out(name: &str, e: &mut Obj, now: f64) {
+    if unsorted(e) {
+        let may = may_have_said(name, e);
+        e.insert("may_at".into(), json!(may));
+        e.insert("said_at".into(), json!(0.0));
+        e.insert("named_at".into(), json!(now));
+    }
+}
+
+/// When the person last spoke to the session of the board's entry E, as its hook noted it (0 when never): `said_at`,
+/// words typed there and their mail to it by its name. Nothing sure in an `unsorted` one.
+pub(crate) fn said_to(e: &Obj) -> f64 {
+    if unsorted(e) {
         0.0
-    };
-    noted.max(person_mailed_it(name))
+    } else {
+        moment(e, "said_at")
+    }
+}
+
+/// When the person last mailed the session of the board's entry E by its name NAME (0 when never): not before it had
+/// that name for its own (`named_at`, which `amail rename` notes): what came until then was for the one that had it
+/// before. Nothing sure for an `unsorted` one.
+pub(crate) fn mailed_as(name: &str, e: &Obj) -> f64 {
+    let named = moment(e, "named_at");
+    Some(person_mailed_it(name))
+        .filter(|t| *t > named && !unsorted(e))
+        .unwrap_or(0.0)
+}
+
+/// When the person last spoke, or may have spoken, to the session of the board's entry E, called NAME (0 when never):
+/// `said_to` and `mailed_as`, and what an entry from before those were kept has (`unsorted`), its own or as it was kept
+/// from then on (`sort_out`).
+fn may_have_said(name: &str, e: &Obj) -> f64 {
+    let sure = said_to(e).max(mailed_as(name, e)).max(moment(e, "may_at"));
+    if unsorted(e) || !e.contains_key("said_at") {
+        sure.max(moment(e, "said_at"))
+            .max(moment(e, "person_at"))
+            .max(person_mailed_it(name))
+    } else {
+        sure
+    }
+}
+
+/// The variable in which the deck tells `amail rename` since when the name it gives a session was kept for it.
+pub const NAME_SINCE: &str = "AMAIL_NAME_SINCE";
+
+/// Since when the name a session is given at NOW is its own: from now, or from when the deck began it under that name,
+/// as the deck says (`NAME_SINCE`: a window of Codex's shared service shows up under a name of the service's, and the
+/// person may have mailed it by the name they were told meanwhile. Fixed after 0.59.0, brief 68: that mail counted for
+/// nobody).
+pub(crate) fn name_since(now: f64) -> f64 {
+    std::env::var(NAME_SINCE)
+        .ok()
+        .and_then(|t| t.trim().parse::<f64>().ok())
+        .filter(|t| *t > 0.0 && *t <= now)
+        .unwrap_or(now)
 }
 
 /// When the person last mailed NAME by its name (0 when never): not their mail to all.

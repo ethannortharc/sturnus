@@ -27,7 +27,7 @@ const real = [
   line(app, 'const FULL = '), line(app, 'const esc = '), line(app, 'const tt = '), stmt(app, 'const I = {'), stmt(app, 'const MARK = {'),
   block(app, 'function mark('), line(app, 'const chev = '), line(app, 'function draw('), line(app, 'const asking = '), line(app, 'const sayHow = '),
   line(app, 'const AT_REST = '), block(app, 'function attention('), block(app, 'function standing('), line(app, 'const wsOf = '), line(app, 'const t = '), line(app, 'const stopLine = '),
-  line(kept, 'const kSpace = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '), line(kept, 'const kStand = '), line(kept, 'const kHref = '),
+  block(app, 'function ago('), line(app, 'const agoT = '), line(kept, 'const kOf = '), line(kept, 'const kSpace = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '), line(kept, 'const kStand = '), line(kept, 'const kHref = '),
   line(kept, 'const kAt = '), line(kept, 'const kModelName = '), line(kept, 'const kFast = '), line(kept, 'const verNewer = '),
   line(app, 'const MODEL_HINTS = '), line(app, 'const MB = '), line(app, 'const mlabel = '), line(app, 'const mnow = '), block(app, 'function modelBlock('),
   read('agents.js').replace(/^'use strict';$/m, ''),
@@ -35,9 +35,9 @@ const real = [
 
 const heard = {}, calls = [], toasts = [], answers = [], waits = [];  // (WAITS: what the page does a moment later)
 const node = () => ({ innerHTML: '', contains: () => false, classList: { toggle() {} } });
-const nodes = { '#view': node(), '#agList': node(), '#agPrefs': node(), '#agMvs': node(), '#agWords': { value: '' }, '#agWordsN': node() };
+const nodes = { '#view': node(), '#agList': node(), '#agPrefs': node(), '#agMvs': node(), '#agStarts': node(), '#agWords': { value: '' }, '#agWordsN': node() };
 const given = {
-  window: {}, location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', KV: {}, KN: {}, route: { name: 'agents', project: '' },
+  window: {}, location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', KV: { full: {} }, KN: {}, route: { name: 'agents', project: '' },
   S: { kept: input.kept, spaces: input.spaces, sessions: input.sessions },
   document: { hidden: false, activeElement: null, addEventListener: (what, f) => { heard[what] = f; }, querySelector: () => null, querySelectorAll: () => [] },
   $: sel => nodes[sel] || null, setInterval() {}, setTimeout: f => waits.push(f), clearTimeout() {}, render() {}, load: async () => {}, confirm: () => true,
@@ -180,6 +180,36 @@ __done = (async () => {
     a.equal(agNewHtml('pi', __in.folder), '');
     await choose('agUse', 'claude:effort', 'low'); a.deepEqual(JSON.parse(JSON.stringify(KN.use)), { kind: 'claude', effort: 'low' });
     await choose('agUse', 'codex:model', 'gpt-x'); a.deepEqual(JSON.parse(JSON.stringify(KN.use)), { kind: 'codex', model: 'gpt-x' }, 'one agent’s choice is not another’s');
+
+    // sessions that sessions start: the switch, who started how many in a day, each of them with the way to it, the most
+    // there may be; and what switched off, or held by another switch, means
+    const starts = (more = {}) => { const was = AG.j.starts; AG.j.starts = { ...was, ...more }; delete sig.agstarts; kDrawAgents(); AG.j.starts = was; return safe(N['#agStarts'].innerHTML); };
+    { const h = starts(), zh = lang === 'zh';
+      a.match(h, /<input type="checkbox" data-ag-starts checked/); a.ok(!/<details class="ag-day" open/.test(h));
+      a.match(h, zh ? /最近 24 小时开了 3 条：[^<]* 2 个，&lt;i&gt;why&lt;.i&gt; 1 个</ : /3 in the last 24 hours, by [^<]* 2, &lt;i&gt;why&lt;.i&gt; 1</);
+      const li = h.split('<li ').slice(1); a.equal(li.length, 3);
+      a.ok(li[0].includes('&lt;i&gt;why&lt;/i&gt;') && li[0].includes('href="' + kHref(kids.inside) + '"') && !li[0].includes('href="#/k/"'), li[0]);
+      a.deepEqual(li.map(x => (x.match(zh ? /做完回答启动它的会话|交给它自己做|转给它的项目/ : /answers the one that started it|its own work now|passed on to its project/) || [''])[0]), zh ? ['转给它的项目', '交给它自己做', '做完回答启动它的会话'] : ['passed on to its project', 'its own work now', 'answers the one that started it']);
+      a.ok(li[2].includes('href="' + kHref(kids.older) + '"') && li[2].includes('href="' + kHref(kids.already) + '"'), li[2]);
+      a.match(h, zh ? /一条会话一天最多开 6 条，全部一天最多 20 条；同时在做的，一个项目最多 2 条，全部最多 4 条/ : /At most 6 a day from one session and 20 from all; at once 2 on a project and 4 in all/);
+      a.ok(!h.includes(zh ? '项目档案' : 'Packages')); a.match(starts({ held: true }), zh ? /「项目档案」关着/ : /“Packages” is off/);
+      const off = starts({ on: false, held: true, day: [] }); a.ok(!/data-ag-starts checked/.test(off) && !/最多|At most|项目档案|Packages/.test(off), off); a.match(off, zh ? /已关掉：[^<]*组队/ : /Off: [^<]*a team/); a.match(off, zh ? /没有会话开过新会话/ : /No session started one/); }
+    // (pulled open, it is so when it is drawn again)
+    { const d = { open: false }, tap = () => __heard.click({ target: { closest: x => (x === '[data-ag-day]' ? { dataset: {}, closest: () => d } : null) } });
+      await tap(); a.ok(/<details class="ag-day" open/.test(starts())); d.open = true; await tap(); a.ok(!/<details class="ag-day" open/.test(starts())); }
+    // (a link in the list of the day that has the keyboard has it after the list is drawn again, in its own row)
+    // (told by where it leads: the first link of the row was one too, and is none any more, its session deleted)
+    { const box = N['#agStarts'], day = AG.j.starts.day, got = [], link = (one, to) => ({ focus: () => got.push([one, to]), getAttribute: () => to, closest: q => q === '[data-ag-one]' ? { dataset: { agOne: one } } : null });
+      const [other, one] = [day[0].kept, day[1].kept], was = link(one, '#/k/by'), after = [link(other, '#/k/by'), link(one, '#/k/by')];
+      AG.day = true; delete sig.agstarts; document.activeElement = was;
+      box.contains = x => x === was; box.querySelectorAll = q => q === '[data-ag-one] a' ? after : []; box.querySelector = () => null;
+      kDrawAgents();
+      a.deepEqual(got, [[one, '#/k/by']]);
+      a.ok(day.every(d => N['#agStarts'].innerHTML.includes('data-ag-one="' + esc(d.kept) + '"')));
+      AG.day = false; delete sig.agstarts; document.activeElement = null; box.contains = () => false; delete box.querySelectorAll; delete box.querySelector; }
+    { sent(); __toasts.length = 0; const box = { dataset: { agStarts: '' }, checked: false, blur() {} };
+      __heard.change({ target: box }); await settle(); await settle(); a.deepEqual(sent(), [['agents', { do: 'starts', on: false }]]); a.equal(__toasts.length, 1); a.equal(box.checked, false);
+      __answers.push({ ok: false, msg: 'no' }); __heard.change({ target: box }); await settle(); await settle(); a.equal(box.checked, true, 'refused, the switch stands as it was'); sent(); }
 
     // an update: where others would be cut off the deck asks first, and only a yes goes on
     a.ok(!agUpHtml({ kind: 'claude', here: false })); a.match(safe(agUpHtml({ kind: 'claude', here: true, version: '2.0.0' })), /data-ag-update="claude"/);

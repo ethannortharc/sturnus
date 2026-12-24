@@ -835,7 +835,10 @@ class Norm:
         s = re.sub(r'/dev/(?:ttys?\d+|pts/\d+)', '/dev/TTY', s)  # (a terminal's device: a Mac's ttys012, a Linux's pts/12)
         s = re.sub(r'[pdw]-[0-9a-f]{12}|t-[0-9a-f]{6}|[sw]-[0-9a-f]{8}|(?<![0-9a-f-])[0-9a-f]{6,12}(?![0-9a-f-])',
                    lambda x: self.map.get(x.group(0), x.group(0)), s)
-        s = re.sub(r'(?<![\d.])\d{3,7}(?![\d.])', lambda x: f'PID:{self.pids[int(x.group(0))]}' if int(x.group(0)) in self.pids else x.group(0), s)
+        # (not in a word of hex with a letter in it, a commit's short hash or an id made at random: its digits are a process
+        # number of one of the two homes by chance, which a machine that has begun its numbers anew has of three digits)
+        s = re.sub(r'(?<![0-9a-f])(?=\d*[a-f])[0-9a-f]{6,40}(?![0-9a-f])|(?<![\d.])\d{3,7}(?![\d.])',
+                   lambda x: f'PID:{self.pids[int(x.group(0))]}' if x.group(0).isdigit() and int(x.group(0)) in self.pids else x.group(0), s)
         s = re.sub(r'(?<![\d.])1[5-9]\d{8}(\.\d+)?(?![\d.])', 'T', s)
         return s
 

@@ -6829,6 +6829,20 @@ fn a_running_session_is_brought_over_in_its_pane_when_its_turn_is_over() {
             empty,
             "它启动的命令或子 agent 还在后台跑",
         ),
+        // (it waits for the answer of a session it started, and a command of its own goes on as well; or a run of its own
+        // without a window, which only the deck's word tells of)
+        (
+            json!({"busy_back": true, "awaits": ["k-other"], "awaits_only": true, "jobs": [{"id": "b1"}]}),
+            "idle",
+            empty,
+            "它启动的命令或子 agent 还在后台跑",
+        ),
+        (
+            json!({"busy_back": true, "awaits": ["k-other"]}),
+            "idle",
+            empty,
+            "它启动的命令或子 agent 还在后台跑",
+        ),
         (
             json!({"state": "waiting", "prompting": true}),
             "permission",
@@ -6883,8 +6897,13 @@ fn a_running_session_is_brought_over_in_its_pane_when_its_turn_is_over() {
     assert!(m.ended.lock().unwrap().is_empty());
     std::fs::remove_dir_all(&subs).unwrap();
     std::fs::write(&conv, talk).unwrap();
-    // at rest: ended, and gone on with in the pane it had, by its name, on the new model
-    look(json!({}), "idle", empty);
+    // at rest: ended, and gone on with in the pane it had, by its name, on the new model. (One that only waits for the
+    // answer of a session it started is: that one does not end with it, and the answer finds it where it goes on)
+    look(
+        json!({"busy_back": true, "awaits": ["k-other"], "awaits_only": true}),
+        "idle",
+        empty,
+    );
     m.keep.moves_step().unwrap();
     assert_eq!(*m.ended.lock().unwrap(), [pid]);
     let argv = OPENED.lock().unwrap().clone();
@@ -7604,7 +7623,68 @@ fn the_page_of_the_agents_shows_what_the_deck_says() {
     record.index(false, None, true, true).unwrap();
     let theirs = sturnus_matters::Matters::mid("repo", &other);
     assert!(record.set(&theirs, None, None, Some(&mid), None).unwrap());
+    // (sessions that sessions start: may they, how many did in a day, and the most there may be)
+    let starts = |set: Value| {
+        let (ok, said) = act(&m, "agents", set.clone());
+        (
+            ok,
+            said,
+            m.keep.agents_page()["starts"]["on"].as_bool().unwrap(),
+        )
+    };
+    assert_eq!(
+        m.keep.agents_page()["starts"],
+        json!({"on": true, "held": false, "day": [], "one": 6, "all": 20, "project": 2, "once": 4})
+    );
+    assert!(!starts(json!({"do": "starts", "on": false})).2);
+    let (ok, said, on) = starts(json!({"do": "starts", "on": "yes"}));
+    assert!(!ok && said.contains("要说开还是关") && !on, "{said}");
+    assert!(starts(json!({"do": "starts", "on": true})).2);
+    for (i, (kept, by_kept, by, place, own, ago)) in [
+        (&older, already.as_str(), "already", "here", false, 300.0),
+        (
+            &rested,
+            already.as_str(),
+            "already",
+            "worktree",
+            true,
+            200.0,
+        ),
+        (&inside, "", "<i>why</i>", "pass", false, 100.0),
+        (&one, already.as_str(), "already", "here", false, 100_000.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let s = sturnus_deck::kept::StartedBy {
+            kept: kept.clone(),
+            by: by.into(),
+            by_kept: by_kept.into(),
+            matter: mid.clone(),
+            agent: "claude".into(),
+            place: place.into(),
+            name: format!("started-{i}"),
+            at: now - ago,
+            own,
+            ..Default::default()
+        };
+        sturnus_deck::kept::by_put(&m.book, &s).unwrap();
+    }
     let mut page = m.keep.agents_page();
+    let day: Vec<(&Value, &Value, &Value)> = page["starts"]["day"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| (&d["name"], &d["by_kept"], &d["how"]))
+        .collect();
+    assert_eq!(
+        day,
+        [
+            (&json!("started-2"), &json!(""), &json!("pass")),
+            (&json!("started-1"), &json!(already), &json!("own")),
+            (&json!("started-0"), &json!(already), &json!("answer")),
+        ]
+    );
     assert!(page["cannot"][&inside].is_string(), "{page}");
     assert_eq!(page["into"][&lib], json!(mid));
     let its = |id: &Value| {

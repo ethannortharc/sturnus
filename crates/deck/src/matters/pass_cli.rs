@@ -9,8 +9,8 @@
 //! `session-pass`), which answers in English, as it answers `amail session …` (`session_cli`), by the same rules:
 //!
 //! - **Who asks is found out** as for `amail session start` (`Desk::session_asker`): the session `amail` runs in.
-//! - **Not a session started by a session** (to answer it, or for passed work the person has not taken up) nor a
-//!   team's agent: such a one answers the one that started it and passes nothing on (`Desk::chain_of`).
+//! - **Not a session started by a session** (to answer it; or one it handed work over or passed work on to, which the
+//!   person has not taken up) nor a team's agent: such a one passes nothing on (`Desk::chain_of`).
 //! - **Which project.** One of the person's projects (a matter of kind `repo` or `hand`, not hidden, a merged one as
 //!   the one it is in now), named by its name as the desk shows it or by its folder. A name that two projects have is
 //!   not guessed at: the answer lists them by folder. The asker's own project is refused (its work is done here).
@@ -20,7 +20,7 @@
 //!   that says what it is. Nothing of this needs the deck to start anything, so a deck to try things on does it too.
 //! - **Else a new session** in the project's folder, by the start `amail session start` has (`Desk::session_started`):
 //!   the person's own launch words for the agent (the asker's own kind unless `--agent` names another), the person's
-//!   switches, the same limits (a day's starts, how many run at once), no chains, nothing on a deck to try things on.
+//!   switches, the same limits (a day's starts, how many are at once), no chains, nothing on a deck to try things on.
 //!   Its first words are the deck's line (who passed this on, from which project, that the words are a session's and
 //!   not the person's, how to answer), then the words set in by two spaces. Who asked is kept (`kept_by`, its place
 //!   `pass`) and said on its row. Once the person has taken it up (spoken to it, gone on with it) it is the person's
@@ -35,10 +35,10 @@ use sturnus_mail::answered::{self, Failed};
 use sturnus_teams::clip;
 
 use super::Desk;
-use super::asker::{self, Asker};
+use super::asker::{self, Asker, Wants, called};
 use super::session_cli::{ANSWERED_WITHIN, FIRST_BYTES_MOST, words_sent, words_too_long};
 use super::team_cli::said_of;
-use crate::kept::by_all;
+use crate::kept::{StartedBy, by_all};
 use crate::know::index::plain_text;
 use crate::know::open::indented;
 
@@ -206,14 +206,9 @@ pub fn run(as_name: Option<&str>, args: &[String]) -> (String, i32) {
     if code != 0 || to.is_empty() || mail.is_empty() {
         return (text, code);
     }
-    // (the name is the deck's word for a session: one a mail can go to, and no other word of the mailbox's; nor
-    // one made of dots alone, which names a folder above a mailbox)
-    if !crate::know::learn::a_name(to)
-        || to.chars().all(|c| c == '.')
-        || sturnus_mail::guard::exempt(to)
-        || to == "all"
-        || to == me
-    {
+    // (the name is the deck's word for a session: one a mail can go to, and no other word of the mailbox's; nor one
+    // that names a folder above a mailbox)
+    if asker::name_why(to, "a session").is_some() || to == me {
         return ("amail: pass: the deck named no session a mail can go to: nothing was sent. Tell the person instead".into(), 3);
     }
     let now = sturnus_mail::now();
@@ -245,6 +240,7 @@ pub const NAME_SHOWN: usize = 80;
 /// when it has none), to the project TO: the deck's line, which begins with amail's mark (so its hook does not take
 /// the words for the person's), then the WORDS, each line set in by two spaces.
 pub fn pass_words(asker: &str, from: &str, to: &str, words: &str) -> String {
+    let asker = called(asker);
     let from = if from.is_empty() {
         String::new()
     } else {
@@ -286,6 +282,14 @@ pub struct Passed {
     pub mid: String,
     pub title: String,
     pub from: String,
+}
+
+/// What a question of `amail pass` comes to.
+pub(super) enum PassTo {
+    /// Its answer.
+    Said(Value),
+    /// A new session on the project, asked for with these words (`Desk::session_started`).
+    Start(Value, Passed),
 }
 
 /// A project as the answers name it.
@@ -397,24 +401,52 @@ impl Desk {
     }
 
     /// The sessions open on each project now, by the project's id: `(name, how it stands, last active, kept id)`, the
-    /// one last active first. Open: a terminal open, not archived, with a name mail goes to; not one a session
-    /// started to answer it (`amail session start`), nor a team's agent.
+    /// one last active first. Open: a terminal open, or started a moment ago and not seen yet, not archived, with a name
+    /// mail goes to; not one a session started to answer it (`amail session start`; one it handed work over to is the
+    /// project's as any), nor a team's agent. (After the third review of brief 68: of two `amail pass` in one moment each
+    /// had a session started in the same folder. Mail to one whose agent has not begun waits for it.)
     fn pass_open(&self) -> anyhow::Result<OpenBy> {
         let of = self.matters.of_sessions()?;
         let kept = self.kept.kept();
         let live = self.matters_live();
         let helpers: std::collections::HashSet<String> = by_all(&self.book)?
             .into_iter()
-            .filter(|b| b.place != "pass")
+            .filter(StartedBy::answers)
             .map(|b| b.kept)
             .collect();
         let mut out: OpenBy = Default::default();
+        let project = |kid: &str| {
+            let of = of.get(kid).and_then(|m| m.get("id"));
+            of.and_then(Value::as_str).map(String::from)
+        };
+        for (kid, name, at) in self.begun()? {
+            let k = kept.get(&kid).and_then(Value::as_object);
+            // (one the deck has seen a terminal of is taken from its list, below: open there, or not any more)
+            let seen = k.is_some_and(|k| {
+                ["live", "nterms", "archived"]
+                    .iter()
+                    .any(|f| py::truthy(py::at(k, f)))
+            });
+            if seen
+                || asker::name_why(&name, "a session").is_some()
+                || helpers.contains(&kid)
+                || self.to_be_stopped(&kid)
+                || self.team_of_kept(&kid)?.is_some()
+            {
+                continue;
+            }
+            if let Some(mid) = project(&kid) {
+                out.entry(mid)
+                    .or_default()
+                    .push((name, "starting".into(), at, kid));
+            }
+        }
         for (kid, k) in kept.iter() {
             let Some(k) = k.as_object() else { continue };
             let name = py::text(py::at(k, "name"));
             if !py::truthy(py::at(k, "live"))
                 || py::truthy(py::at(k, "archived"))
-                || name.is_empty()
+                || asker::name_why(&name, "a session").is_some()
                 || helpers.contains(kid)
             {
                 continue;
@@ -422,11 +454,7 @@ impl Desk {
             if self.team_of_kept(kid)?.is_some() {
                 continue;
             }
-            let Some(mid) = of
-                .get(kid)
-                .and_then(|m| m.get("id"))
-                .and_then(Value::as_str)
-            else {
+            let Some(mid) = project(kid) else {
                 continue;
             };
             let st = match live
@@ -439,7 +467,7 @@ impl Desk {
                 Some("stopped") | None => continue, // (no terminal of it runs after all)
                 Some(_) => "idle",
             };
-            out.entry(mid.to_string()).or_default().push((
+            out.entry(mid).or_default().push((
                 name,
                 st.to_string(),
                 py::num0(py::at(k, "at")),
@@ -452,9 +480,9 @@ impl Desk {
         Ok(out)
     }
 
-    /// `amail pass`: the answer. With no project: the list. Else the session open on the project to mail (`to`,
+    /// `amail pass`: what it comes to. With no project: the list. Else the session open on the project to mail (`to`,
     /// `mail`: sent by the asker's own command), or a new session started there.
-    pub(super) fn session_pass_answer(&self, a: &Asker, b: &Value) -> anyhow::Result<Value> {
+    pub(super) fn session_pass_to(&self, a: &Asker, b: &Value) -> anyhow::Result<PassTo> {
         let word = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let (project, words) = (word("project"), word("words"));
         let all = self.pass_projects()?;
@@ -480,7 +508,7 @@ impl Desk {
                         "open: {}",
                         ss.iter()
                             .take(4)
-                            .map(|s| format!("{} ({})", s.0, s.1))
+                            .map(|s| format!("{} ({})", called(&s.0), s.1))
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
@@ -516,35 +544,35 @@ impl Desk {
                         .to_string(),
                 );
             }
-            return Ok(said(0, lines.join("\n")));
+            return Ok(PassTo::Said(said(0, lines.join("\n"))));
         }
         if words.trim().is_empty() {
-            return Ok(said(
+            return Ok(PassTo::Said(said(
                 2,
                 "WORDS are needed: what is asked of the other project",
-            ));
+            )));
         }
         let words = match words_sent(&words) {
             Ok(w) => w,
-            Err(why) => return Ok(said(2, why)),
+            Err(why) => return Ok(PassTo::Said(said(2, why))),
         };
         // (not one started by a session or a team: it answers the one that started it, and passes nothing on, by
         // mail or by a start)
-        if let Some(why) = self.chain_of(&a.row, false)? {
-            return Ok(said(1, why));
+        if let Some(why) = self.chain_of(&a.row, Wants::Pass)? {
+            return Ok(PassTo::Said(said(1, why)));
         }
         let p = match self.pass_project(project.trim(), &all) {
             Ok(i) => &all[i],
-            Err(why) => return Ok(said(1, why)),
+            Err(why) => return Ok(PassTo::Said(said(1, why))),
         };
         if p.id == mine {
-            return Ok(said(
+            return Ok(PassTo::Said(said(
                 2,
                 format!(
                     "{} is your own project: its work is done here, not passed on",
                     clip(&p.title, NAME_SHOWN)
                 ),
-            ));
+            )));
         }
         let from = all
             .iter()
@@ -556,51 +584,49 @@ impl Desk {
             .get(&p.id)
             .and_then(|ss| ss.iter().find(|s| s.3 != a.kept && s.0 != a.name))
         {
+            let to = called(name);
             let mut v = said(
                 0,
                 format!(
-                    "passed to {name}, the session open on {} ({st}): mail from you, for it to act on now. It is told to tell you when it is done. Tell the person that you passed this on to {name}, and go on with your own project's work",
+                    "passed to {to}, the session open on {} ({st}): mail from you, for it to act on now. It is told to tell you when it is done. Tell the person that you passed this on to {to}, and go on with your own project's work",
                     clip(&p.title, NAME_SHOWN)
                 ),
             );
             v["to"] = json!(name);
             v["mail"] = json!(pass_mail(&from, &p.title, &words));
-            return Ok(v);
+            return Ok(PassTo::Said(v));
         }
         // (none open: a new session in the project's folder, as `amail session start` starts one)
         if p.folder.is_empty() {
-            return Ok(said(
+            return Ok(PassTo::Said(said(
                 1,
                 format!(
                     "no session is open on {}, and it has no folder to start one in (a project the person named has no one folder of its own, whatever was put into it). Tell the person instead",
                     clip(&p.title, NAME_SHOWN)
                 ),
-            ));
+            )));
         }
         if sturnus_base::paths::dry() {
-            return Ok(said(
+            return Ok(PassTo::Said(said(
                 1,
                 format!(
                     "no session is open on {}, and this deck is a trial (STURNUS_DRY): it starts nothing, so none is started for it. Tell the person instead",
                     clip(&p.title, NAME_SHOWN)
                 ),
-            ));
+            )));
         }
         // (the agent: the one named, else the asker's own kind)
         let mut agent = word("agent");
         if agent.is_empty() {
             agent = py::text(py::at(&a.row, "kind"));
         }
-        let body = json!({"agent": agent, "words": words});
-        self.session_started(
-            a,
-            "",
-            &body,
-            Some(&Passed {
+        Ok(PassTo::Start(
+            json!({"agent": agent, "words": words}),
+            Passed {
                 mid: p.id.clone(),
                 title: p.title.clone(),
                 from,
-            }),
-        )
+            },
+        ))
     }
 }

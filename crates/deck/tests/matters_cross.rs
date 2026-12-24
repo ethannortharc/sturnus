@@ -903,6 +903,10 @@ fn what_is_said_at_the_line() {
         json!({"do": "ask", "id": "$j1"}),
         answers(json!([say_model(json!({"kind": "say", "matter": "m-none", "why": "unknown"}))])),
         tell("for nobody known"),
+        // (of no matter there is: worked out in the background, which asks the model once more. Waited for: on a busy
+        // machine that call took the answer the next step was given)
+        save("w0", json!([1, "ask"])),
+        json!({"do": "wait", "ask": "$w0"}),
         calls(),
         // (a question: answered from the record in the background; nothing found, then something)
         answers(json!([say_model(json!({"kind": "ask", "matter": "", "why": "about the record", "terms": ["nothing in here"], "days": 3}))])),

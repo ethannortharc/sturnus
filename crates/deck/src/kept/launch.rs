@@ -11,7 +11,7 @@ use sturnus_store::Book;
 use sturnus_terms::{Loc, NAME, Stands, Terms};
 use sturnus_transcripts::began_in;
 
-use super::git::{repo_of, worktree_add_carried, worktree_gone};
+use super::git::{repo_of, worktree_add_carried, worktree_undone};
 use super::moves::{pick_put, picked};
 use super::setup;
 use super::view::obj;
@@ -919,12 +919,15 @@ impl Keep {
                 ),
             );
         }
-        if !name.is_empty() && sturnus_mail::rows()?.contains_key(&name) {
+        if !name.is_empty()
+            && let Some(held) = sturnus_mail::name_held(&name)?
+        {
+            // (one that differs from it in capitals alone would have the same mailbox on this machine)
             return msg(
                 false,
                 tx(
-                    &format!("{name} 已经有会话在用了"),
-                    &format!("{name} is already used by a session"),
+                    &format!("{held} 已经有会话在用了"),
+                    &format!("{held} is already used by a session"),
                 ),
             );
         }
@@ -995,10 +998,24 @@ impl Keep {
             if mid.is_empty() && from.is_some() {
                 mid = self.project_now(&after);
             }
-            Pref::of_json(&Value::Object(b.clone())).or(&self.holds(&mid, &cwd, &kind))
+            let said = Pref::of_json(&Value::Object(b.clone())).or(&self.holds(&mid, &cwd, &kind));
+            // (`no_effort`: the model named takes none, so none is given it: neither one set for others, nor the start
+            // command's)
+            if has(&b, "no_effort") {
+                Pref {
+                    effort: String::new(),
+                    ..said
+                }
+            } else {
+                said
+            }
         };
         if !shell {
-            argv = match with_more(new_words(&cfg, &kind, &name, &pref), more) {
+            let mut words = new_words(&cfg, &kind, &name, &pref);
+            if has(&b, "no_effort") {
+                words = prefs::no_effort(words, &kind);
+            }
+            argv = match with_more(words, more) {
                 Ok(argv) => argv,
                 Err(why) => return msg(false, why),
             };
@@ -1041,7 +1058,8 @@ impl Keep {
         if !prompt.is_empty() && !shell {
             argv.push(prompt.clone());
         }
-        let mut wt: Option<(String, String)> = None;
+        // (its folder, its branch, and how many files were brought into it)
+        let mut wt: Option<(String, String, usize)> = None;
         // (what was said of the files brought into it: one line more where its making is told)
         let mut carried = String::new();
         if has(&b, "worktree") && !shell {
@@ -1052,7 +1070,7 @@ impl Keep {
                     Ok(made) => made,
                     Err(why) => return msg(false, why),
                 };
-            if let Some(c) = brought {
+            if let Some(c) = &brought {
                 let (zh, en) = c.words();
                 carried = tx(&zh, &en).to_string();
             }
@@ -1066,7 +1084,7 @@ impl Keep {
                 space = near; // (its workspace is the one of the folder it was asked for)
             }
             cwd = place.clone();
-            wt = Some((place, branch));
+            wt = Some((place, branch, brought.map_or(0, |c| c.copied)));
         }
         // (the first session in a worktree just made, this one's or a team's: the person's setup command for its
         // repository runs in its terminal before the agent)
@@ -1078,33 +1096,6 @@ impl Keep {
         } else {
             String::new()
         };
-        let mut kid: Option<String> = None;
-        if !shell {
-            let new = self.book.add(
-                &title,
-                &cwd,
-                &kind,
-                Some(space.as_str()).filter(|s| !s.is_empty()),
-                &name,
-                None,
-            )?;
-            if !more.is_empty() {
-                how_keep(&self.book, &new, &kind, more)?;
-            }
-            if let Some((place, branch)) = &wt {
-                // (the worktree made for it: the only one that is its to merge and clear away)
-                self.book
-                    .set(&new, &json!({"wt": place, "wt_branch": branch}))?;
-            }
-            if !title.is_empty() && !own {
-                // (called after its first ask for now: the summary's title takes over)
-                self.book.tx(|c| {
-                    Ok(c.execute("UPDATE kept SET titled = 0 WHERE id = ?", [&new])
-                        .map(|_| ())?)
-                })?;
-            }
-            kid = Some(new);
-        }
         let near = if space.is_empty() {
             sturnus_store::nearest(&spaces, &cwd).unwrap_or_default()
         } else {
@@ -1114,7 +1105,8 @@ impl Keep {
         let sp = rows_at(&state, "spaces")
             .find(|x| at(x, "id").as_str() == Some(&near))
             .map(|x| Value::Object(x.clone()));
-        if group.is_empty() {
+        // (its group: the one asked for, else as its place has one, the workspace's own preferred)
+        let near_group = if group.is_empty() {
             let g = sp
                 .as_ref()
                 .and_then(|sp| sp.get("group"))
@@ -1122,20 +1114,15 @@ impl Keep {
                 .unwrap_or("");
             let prefer = Some(g)
                 .filter(|g| !g.is_empty() && g.starts_with("tmux:") == (way.mux() == "tmux"));
-            group = bare(&way.group(sp.as_ref(), Some(&json!({"id": kid})), prefer)).to_string();
-        }
+            Some(prefer.map(String::from))
+        } else {
+            None
+        };
         let marker = marker();
-        let mut env = vec![format!("STURNUS_NEW={marker}")];
-        env.extend(kid.iter().map(|kid| format!("STURNUS_SESSION={kid}")));
-        if !name.is_empty() {
-            env.push(format!("AMAIL_NAME={name}"));
-        }
         let tab = if !name.is_empty() {
             name.clone()
-        } else if let Some(t) = kid
-            .as_ref()
-            .map(|_| sturnus_store::line(&title, 24))
-            .filter(|t| !t.is_empty())
+        } else if let Some(t) =
+            Some(sturnus_store::line(&title, 24)).filter(|t| !shell && !t.is_empty())
         {
             t
         } else {
@@ -1147,44 +1134,108 @@ impl Keep {
             };
             format!("{what}·{}", if base.is_empty() { "~" } else { &base })
         };
-        if !run_first.is_empty()
-            && let (Some(kid), Some(file)) = (&kid, setup::code_file(&marker))
-        {
-            // (this program first, in the terminal: it runs the command, writes how it ended, and becomes the agent)
-            setup::prepare();
-            setup::keep(&self.book, kid, &run_first, &marker)?;
-            argv = setup::wrapped(&run_first, &file.to_string_lossy(), argv);
-        }
-        // (the first process seen with this mark is the session's; what that one starts is not)
-        let sent_at = now();
-        let opened = kid
-            .as_ref()
-            .map_or(Ok(()), |kid| self.book.start(&marker, kid, None))
-            .and_then(|()| way.start(&self.terms, &group, &tab, &cwd, &env, &argv, &marker));
-        let (ok, made, loc) = opened.unwrap_or_else(|e| {
-            let e = crate::util::repr_of(&e);
-            (
-                false,
-                tx(
+        let mut sent_at = now();
+        let mut kid: Option<String> = None;
+        // (its record, what is kept with it, and its terminal: all of them, or none. Fixed after 0.59.0, brief 68: one
+        // whose setup command could not be written down left a session with no folder in the list, whose name was taken)
+        let opened = (|| -> anyhow::Result<(bool, String, Option<Loc>)> {
+            if !shell {
+                let new = &*kid.insert(self.book.add(
+                    &title,
+                    &cwd,
+                    &kind,
+                    Some(space.as_str()).filter(|s| !s.is_empty()),
+                    &name,
+                    None,
+                )?);
+                if !more.is_empty() {
+                    how_keep(&self.book, new, &kind, more)?;
+                }
+                if let Some((place, branch, _)) = &wt {
+                    // (the worktree made for it: the only one that is its to merge and clear away)
+                    self.book
+                        .set(new, &json!({"wt": place, "wt_branch": branch}))?;
+                }
+                if !title.is_empty() && !own {
+                    // (called after its first ask for now: the summary's title takes over)
+                    self.book.tx(|c| {
+                        Ok(c.execute("UPDATE kept SET titled = 0 WHERE id = ?", [new])
+                            .map(|_| ())?)
+                    })?;
+                }
+            }
+            if let Some(prefer) = &near_group {
+                let its = way.group(sp.as_ref(), Some(&json!({"id": kid})), prefer.as_deref());
+                group = bare(&its).to_string();
+            }
+            let mut env = vec![format!("STURNUS_NEW={marker}")];
+            env.extend(kid.iter().map(|kid| format!("STURNUS_SESSION={kid}")));
+            if !name.is_empty() {
+                env.push(format!("AMAIL_NAME={name}"));
+            }
+            if !run_first.is_empty()
+                && let (Some(kid), Some(file)) = (&kid, setup::code_file(&marker))
+            {
+                // (this program first, in the terminal: it runs the command, writes how it ended, and becomes the agent)
+                setup::prepare();
+                setup::keep(&self.book, kid, &run_first, &marker)?;
+                argv = setup::wrapped(
+                    &run_first,
+                    &file.to_string_lossy(),
+                    std::mem::take(&mut argv),
+                );
+            }
+            // (the first process seen with this mark is the session's; what that one starts is not)
+            sent_at = now();
+            if let Some(kid) = &kid {
+                self.book.start(&marker, kid, None)?;
+            }
+            let up = way.start(&self.terms, &group, &tab, &cwd, &env, &argv, &marker);
+            Ok(up.unwrap_or_else(|e| {
+                let e = crate::util::repr_of(&e);
+                let why = tx(
                     &format!("终端没开起来：{e}"),
                     &format!("The terminal could not be opened: {e}"),
                 )
-                .to_string(),
-                None,
+                .to_string();
+                (false, why, None)
+            }))
+        })();
+        let (ok, made, loc) = opened.unwrap_or_else(|e| {
+            let e = crate::util::repr_of(&e);
+            let why = tx(
+                &format!("它的记录现在写不进去（{e}），会话没有开起来，过一会儿再试"),
+                &format!(
+                    "Its record could not be written just now ({e}), so no session was opened. Try again in a moment"
+                ),
             )
+            .to_string();
+            (false, why, None)
         });
         if !ok {
+            let mut left = String::new();
             if let Some(kid) = &kid {
                 // (nothing was started for it: it never was)
-                self.book.set(kid, &json!({"archived": true}))?;
-                Book::drop(&self.book, kid)?;
+                let gone = self
+                    .book
+                    .set(kid, &json!({"archived": true}))
+                    .and_then(|()| Book::drop(&self.book, kid));
+                if let Err(e) = gone {
+                    let e = crate::util::repr_of(&e);
+                    left += tx(
+                        &format!("。它的记录没能删掉，还在列表里（{e}）"),
+                        &format!(
+                            ". Its record could not be taken away and is in the list still ({e})"
+                        ),
+                    );
+                }
             }
-            if let Some((place, branch)) = &wt {
-                worktree_gone(place, branch, true);
+            if let Some((place, branch, brought)) = &wt {
+                left += &worktree_undone(place, branch, *brought);
             } else if fresh {
                 sturnus_base::carry::made_new(&cwd); // (a team's: the next session started there is still the first)
             }
-            return msg(false, made);
+            return msg(false, format!("{made}{left}"));
         }
         if let Some(kid) = kid.as_ref().filter(|_| !pref.is_empty()) {
             // (gone on with later, it keeps the effort it was given: a conversation of Claude Code's does not)

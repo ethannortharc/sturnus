@@ -52,9 +52,10 @@ const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () =>
 // `here`, the addresses that are this side's and not the sessions' (tested on the hash); `cards`, its kinds of cards on
 // the desk (tested on a card's key; drawn from DKC like any card); `parts`, a section of its own on a page of the frame,
 // below the page's own ({ view: the route's name, key: one word, load: asks for what it needs, sig: what it is drawn
-// from, html }: dkPlugParts); `rows`, by the plugin's id, what it adds under its row in the settings. A plugin that is
+// from, html }: dkPlugParts); `rows`, by the plugin's id, what it adds under its row in the settings; `docks`, a card of
+// its own among what can be called up on the desk ({ key: the card's, href: its page, zh, en }). A plugin that is
 // off adds nothing: its way in is not there, and a card of its kind is not a card)
-const DKPLUG = { tabs: [], here: [], cards: [], parts: [], rows: {}, chips: [], pages: {} };
+const DKPLUG = { tabs: [], here: [], cards: [], parts: [], rows: {}, chips: [], pages: {}, docks: [] };
 const dkKey = k => DKS_KEY.test(k) || DKPLUG.cards.some(re => re.test(k));
 // (when each section's `load` was last called from a draw, and how often it may be: no more than once in five seconds,
 // whatever the section does, so that no plugin's script can make the page ask in a loop)
@@ -627,13 +628,14 @@ async function dkSend() {
 const DKW = matchMedia('(min-width: 1040px)');
 const dkWide = () => !phone() && DKW.matches;
 DKW.addEventListener('change', () => { if (S && route.name === 'desk') { build(); render(); } });  // (the desk in a wide window is another page than the column of a narrow one)
+const dkFoot = () => `<span>${tt('也可以直接说，或者点：', 'Say its name, or go to: ')}</span><a href="#/board">${tt('看板', 'Board')}</a><a href="#/said">${tt('说过的', 'Said')}</a><a href="#/mem">${tt('记住的', 'Remembered')}</a>${DKPLUG.docks.map(p => `<a href="${p.href}">${esc(tt(p.zh, p.en))}</a>`).join('')}<a href="#/model">${tt('后台', 'Back')}</a>`;
 function dkBuildDesk() {
   if (dkWide()) return void ($('#view').innerHTML = dkFrame(`<div class="dk-cmd"><canvas class="dk-flock" id="dkFlock" aria-hidden="true"></canvas><canvas class="dk-flock top" id="dkFlockTop" aria-hidden="true"></canvas>
     <header class="dk-sky"><div class="dk-says" id="dkTop" aria-label="Bot"></div><div class="dk-liveband" id="dkLive" hidden></div></header>
     <div class="dk-surf" id="dkSurf" aria-label="${tt('台面', 'The desk')}"></div><nav class="dk-dock" id="dkDock" aria-label="${tt('可以调出来的', 'What can be called up')}"></nav></div>`));
   $('#view').innerHTML = dkFrame(`<div class="dk-bot"><div class="dk-liveband" id="dkLive" hidden></div><div class="dk-botc"><div class="dk-botl" id="dkBot"><header class="dk-says" id="dkHero" aria-label="Bot"></header>
     <section class="dk-threads" id="dkMatters" aria-label="${tt('事', 'Matters')}"></section>
-    <nav class="dk-foot" aria-label="${tt('别的页面', 'Other pages')}"><span>${tt('也可以直接说，或者点：', 'Say its name, or go to: ')}</span><a href="#/board">${tt('看板', 'Board')}</a><a href="#/said">${tt('说过的', 'Said')}</a><a href="#/mem">${tt('记住的', 'Remembered')}</a><a href="#/model">${tt('后台', 'Back')}</a></nav></div>
+    <nav class="dk-foot" aria-label="${tt('别的页面', 'Other pages')}">${dkFoot()}</nav></div>
     <aside class="dk-aux" id="dkAux" aria-live="polite"></aside></div></div>`);
 }
 // (a thread: one line that says there is more, and gives it where it stands when pulled. Nothing is listed that was not asked for)
@@ -1113,6 +1115,8 @@ function dkSurfKeep() { DK.surfKept = true; DK.surf.pins = DK.surf.pins.filter(d
 // as it was left, unless the person has changed it in that moment; and the frame is drawn with what the plugin added)
 function dkPlugged() {
   if (!DK.surfKept) DK.surf = dkSurfRead();
+  const foot = $('.dk-foot');
+  if (foot) foot.innerHTML = dkFoot();
   if (S && dkOn()) render();
 }
 const dkSurfHas = key => DK.surf.piles.some(p => p.includes(key));
@@ -1466,10 +1470,10 @@ function dkDrawSurf() {
 function dkDrawCmd(d) {
   const h = dkHead(d);
   draw('dk-top', [h.head, h.k, LANG], () => { $('#dkTop').innerHTML = `<div class="k">${h.k}</div><h1>${esc(h.head)}</h1>`; });
-  draw('dk-dock', [h.n, h.you, h.done, d.today.length, DK.surf.piles, Object.keys(S.groups || {}).length, (t => t && Math.round(t.pct))(kAgentsTop()), LANG], () => {
+  draw('dk-dock', [h.n, h.you, h.done, d.today.length, DK.surf.piles, Object.keys(S.groups || {}).length, (t => t && Math.round(t.pct))(kAgentsTop()), DKPLUG.docks.length, LANG], () => {
     const call = (key, label, n = '', st = '') => `<button type="button" class="dk-call${dkSurfHas(key) || (key === 'board' && DK.surf.piles.some(p => p.some(k => k.startsWith('board:')))) ? ' on' : ''}" data-dk-card="${key}">${st ? dkDot(st) : ''}<span>${label}</span>${n ? `<b>${n}</b>` : ''}</button>`;
     $('#dkDock').innerHTML = `${h.you ? call('you', tt('停在你这', 'Waiting on you'), h.you, 'you') : ''}${h.done ? call('done', tt('做完了，还没看', 'Done, not read'), h.done, 'done') : ''}${h.you || h.done ? '<i class="sep"></i>' : ''}
-      ${call('matters', tt('事', 'Matters'), h.n)}${call('bot', tt('和 bot 说的', 'Said to the bot'))}${call('today', tt('今天说的', 'Said today'), d.today.length)}${call('board', tt('看板', 'Board'))}${call('clock', tt('定时', 'By the clock'))}${call('terms', tt('终端', 'Terminals'), Object.keys(S.groups || {}).length)}${call('agents', 'Agent', (t => (t ? Math.round(t.pct) + '%' : ''))(kAgentsTop()))}<i class="sep"></i>${call('said', tt('说过的', 'Said'))}${call('mem', tt('记住的', 'Remembered'))}${call('model', tt('后台', 'Back'))}`;
+      ${call('matters', tt('事', 'Matters'), h.n)}${call('bot', tt('和 bot 说的', 'Said to the bot'))}${call('today', tt('今天说的', 'Said today'), d.today.length)}${call('board', tt('看板', 'Board'))}${call('clock', tt('定时', 'By the clock'))}${call('terms', tt('终端', 'Terminals'), Object.keys(S.groups || {}).length)}${call('agents', 'Agent', (t => (t ? Math.round(t.pct) + '%' : ''))(kAgentsTop()))}${DKPLUG.docks.map(p => call(p.key, tt(p.zh, p.en))).join('')}<i class="sep"></i>${call('said', tt('说过的', 'Said'))}${call('mem', tt('记住的', 'Remembered'))}${call('model', tt('后台', 'Back'))}`;
   });
   dkDrawSurf();
   dkFlockStart();

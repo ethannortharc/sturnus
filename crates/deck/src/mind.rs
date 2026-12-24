@@ -29,6 +29,64 @@ use crate::sessions::{ME_NAME, at, has, over, text_at};
 use crate::util::{repr_of, standing, turn_standing};
 use crate::web::{Asked, Reply, Web};
 
+/// How the session of the row S stands, for those who wait for it to stop: by its turn (`turn_standing`), and one that
+/// has only been started, its card until it is registered (`starting`), as that: it has not begun yet, whatever its
+/// terminal shows. (Fixed after 0.59.0, brief 68: one that asked there whether to trust the folder was told as stopped,
+/// and the wait was over before it had begun.)
+fn waited_standing(s: &Obj) -> (&'static str, &'static str) {
+    if has(s, "starting") {
+        ("starting", "starting")
+    } else {
+        turn_standing(s)
+    }
+}
+
+/// Whether one that stood as WAS at the last look and stands as ST now (`waited_standing`) has stopped since: it was at
+/// work and is not. One that had only been started has not stopped by being registered, which its agent is before its
+/// first words: at rest, it has not begun; at a prompt, it has. (After the third review of brief 68: a start counted as
+/// work, and the first word of its hook ended the wait for its answer.)
+fn stopped_since(was: &str, st: &str) -> bool {
+    match was {
+        "working" => !matches!(st, "working" | "starting"),
+        "starting" => st == "waiting",
+        _ => false,
+    }
+}
+
+/// What the session of the row S is known by from one look to the next: its record's id, where it has one of its own,
+/// else its name, which another may have at the next look.
+fn known_by(s: &Obj) -> String {
+    match text_at(s, "kept") {
+        "" => text_at(s, "name").to_string(),
+        _ if has(s, "parent_id") => text_at(s, "name").to_string(),
+        kept => kept.to_string(),
+    }
+}
+
+/// Which of the rows of one record tells how its session stands: the least of these. One that runs before one that is
+/// over, and one its agent has registered before a terminal alone.
+fn tells(s: &Obj) -> (bool, bool) {
+    (over(s), has(s, "unknown"))
+}
+
+/// The session of the record KEPT among SS (not a run another started, which is listed with that one's id).
+fn of_record<'a>(ss: &'a Obj, kept: &str) -> Option<&'a Obj> {
+    ss.values()
+        .filter_map(Value::as_object)
+        .filter(|s| text_at(s, "kept") == kept && !has(s, "parent_id"))
+        .min_by_key(|s| tells(s))
+}
+
+/// The two sessions of a wait, as they are now (`Minder::both_of`).
+struct Both<'a> {
+    /// The one it is on, when it is among those there are.
+    on: Option<&'a Obj>,
+    /// What that one is called.
+    called: String,
+    /// The name of the one that waits. None: it is not there, and its name is another's now; nobody is told.
+    by: Option<String>,
+}
+
 // ---------- the prompts, character for character (taken from `sturnus` by a script) ----------
 
 pub const UNTIL: &str = "一个 AI 编码会话（{name}）在做事，另一个会话在等它：「{until}」。根据它现在的情况判断这件事是不是已经成立了。\n它现在：{label}。任务：{title}。进展：{summary}\n{report}它最后说的：{said}\n只输出一个 JSON：{{\"met\": true 或 false, \"why\": \"一句话，具体到版本、MR、提交这类可核对的事\"}}";
@@ -968,14 +1026,21 @@ impl Minder {
         }
         {
             // (who has just stopped)
+            let mut looks: HashMap<String, &Obj> = HashMap::new();
+            for s in ss.values().filter_map(Value::as_object) {
+                let its = looks.entry(known_by(s)).or_insert(s);
+                if tells(s) < tells(its) {
+                    *its = s;
+                }
+            }
             let mut own = lock(&self.own);
-            for (n, s) in &ss {
+            for (n, s) in looks {
                 // (by its turn: one that left something running has stopped)
-                let st = turn_standing(s.as_object().unwrap()).0;
-                if own.prev.get(n).is_some_and(|p| p == "working") && st != "working" {
+                let st = waited_standing(s).0;
+                if own.prev.get(&n).is_some_and(|was| stopped_since(was, st)) {
                     own.stopped.insert(n.clone(), now);
                 }
-                own.prev.insert(n.clone(), st.to_string());
+                own.prev.insert(n, st.to_string());
             }
             // (an odd file gone or put right is said again if it comes back)
             own.odd.retain(|f| std::path::Path::new(f).exists());
@@ -990,11 +1055,7 @@ impl Minder {
                     self.passed_over(f);
                     continue;
                 }
-                let t = item(&w, "on")?
-                    .as_str()
-                    .and_then(|on| ss.get(on))
-                    .and_then(Value::as_object);
-                self.watch(f, &w, t, now)?;
+                self.watch(f, &w, &self.both_of(&w, &ss), &ss, now)?;
             }
         }
         lock(&self.own).answers.retain(|f, _| watches.contains(f));
@@ -1201,12 +1262,44 @@ impl Minder {
         Ok(())
     }
 
+    /// The two sessions of the wait W among SS, the sessions there are now by their names. By their records' ids where
+    /// the wait has them (`sturnus_mail::watch_started`), whatever they go by now; one that has ended, which is tied to
+    /// its record no more, by the name the record has for it. Else, and where the record says nothing, by the names the
+    /// wait was written with.
+    fn both_of<'a>(&self, w: &Value, ss: &'a Obj) -> Both<'a> {
+        let of = |k: &str| py::text(py::get(w, k));
+        let row = |n: &str| ss.get(n).and_then(Value::as_object);
+        let one = |record: &str, first: &str| -> (Option<&'a Obj>, String) {
+            let first = of(first);
+            if record.is_empty() {
+                return (row(&first), first);
+            }
+            if let Some(s) = of_record(ss, record) {
+                return (Some(s), text_at(s, "name").to_string());
+            }
+            let name = self.kept.kept_of(record);
+            let name = name.map(|k| text_at(&k, "name").to_string());
+            let name = name.filter(|n| !n.is_empty()).unwrap_or(first);
+            (row(&name).filter(|s| !has(s, "kept")), name)
+        };
+        let (on, called) = one(&of("on_kept"), "on");
+        let (its, name) = one(&of("by_kept"), "by");
+        let anothers = its.is_none() && row(&name).is_some();
+        Both {
+            on,
+            called,
+            by: (!anothers).then_some(name),
+        }
+    }
+
     /// "One wait: told when its session stops (once the stop is in its summary), or once its condition holds."
-    /// F: its file; W: the wait; T: the session it is on, when it is among them.
-    pub fn watch(&self, f: &str, w: &Value, t: Option<&Obj>, now: f64) -> anyhow::Result<()> {
-        let on = py::py_str(item(w, "on")?);
+    /// F: its file; W: the wait; BOTH: the two sessions of it; SS: the sessions there are, by their names.
+    fn watch(&self, f: &str, w: &Value, both: &Both, ss: &Obj, now: f64) -> anyhow::Result<()> {
+        let (t, on, by) = (both.on, &both.called, &both.by);
         let done = |text: &str| -> anyhow::Result<()> {
-            self.watch_notice(&on, &py::py_str(item(w, "by")?), text)?;
+            if let Some(by) = by {
+                self.watch_notice(on, by, text)?;
+            }
             if py::exists(f) {
                 std::fs::remove_file(f)?;
             }
@@ -1223,13 +1316,16 @@ impl Minder {
             };
             return done(&format!("stopped watching {on} after a day{until}"));
         }
+        let Some(by) = by else {
+            return Ok(()); // (nobody to tell just now: whoever waits is not there, and its name is another's)
+        };
         let Some(t) = t.filter(|t| !t.is_empty()) else {
             if waited > 3600.0 {
                 done(&format!("{on} is nowhere to be seen; stopped watching it"))?;
             }
             return Ok(());
         };
-        let (st, label) = turn_standing(t);
+        let (st, label) = waited_standing(t);
         let asked = py::truthy(dget(w, "about")?);
         let about = if asked {
             format!(" (you asked it: {})", py::py_str(item(w, "about")?))
@@ -1253,15 +1349,21 @@ impl Minder {
             // its name and the answer's is after the watch's. No clock of the deck's: a look that fails, or a mail
             // moved in late under an older name, loses no answer. Fixed in 0.45.1: the Python read every mail the
             // keeper ever got, the read ones too, at every look)
-            let (by, on_v) = (py::py_str(item(w, "by")?), item(w, "on")?);
+            // (from the one it asked, by the name it has or had: not by one that is another's now)
+            let first = py::py_str(item(w, "on")?);
+            let had = ss
+                .get(&first)
+                .and_then(Value::as_object)
+                .is_none_or(|s| std::ptr::eq(s, t));
             let mut known = lock(&self.own).answers.get(f).cloned().unwrap_or_default();
             let since = number(w_at, "-")? - sturnus_mail::LOOK;
-            let (names, mail) = Self::mail_since(&by, since, &known)?;
+            let (names, mail) = Self::mail_since(by, since, &known)?;
             known.retain(|n| names.contains(n));
             for (mf, name, m) in mail {
                 match m {
                     Some(Value::Object(m)) => {
-                        if py::eq(at(&m, "from"), on_v) {
+                        let from = text_at(&m, "from");
+                        if from == on || (from == first && had) {
                             if py::num(at(&m, "at")).is_none() {
                                 self.passed_over(&mf);
                                 continue;
@@ -1281,8 +1383,16 @@ impl Minder {
             }
             lock(&self.own).answers.insert(f.to_string(), known);
         }
-        let stop = lock(&self.own).stopped.get(&on).copied().unwrap_or(0.0);
-        if st == "working" || (asked && stop <= number(w_at, "-")?) {
+        // (seen to stop here, or, where this deck was not there to see it (it was begun again meanwhile) or looked too
+        // seldom, by the end its own hook noted of its turn. Fixed after 0.59.0, brief 68: it was never told then, and
+        // the one that waits for a session it started waited for a day)
+        let seen = lock(&self.own)
+            .stopped
+            .get(&known_by(t))
+            .copied()
+            .unwrap_or(0.0);
+        let stop = seen.max(py::num0(at(t, "replied")));
+        if matches!(st, "working" | "starting") || (asked && stop <= number(w_at, "-")?) {
             return Ok(()); // (an asked one: told once it has worked on it and stopped)
         }
         if py::num0(&py::or(at(t, "summary_at"), 0)) < stop && now - stop < 90.0 {
@@ -1344,7 +1454,7 @@ impl Minder {
             let prompt = py::format(
                 UNTIL,
                 &[
-                    ("name", &on),
+                    ("name", on),
                     ("until", &py::py_str(until)),
                     ("label", label),
                     ("title", &py::text(at(t, "title"))),

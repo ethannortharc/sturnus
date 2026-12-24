@@ -17,5 +17,17 @@ class OwnOrder(unittest.TestCase):
         self.assertFalse(sd.own_order([row(30), 'what']))
 
 
+class ProcessNumbers(unittest.TestCase):
+    def test_a_process_number_is_put_in_words_and_the_same_digits_in_a_hash_are_not(self):
+        n = sd.Norm.__new__(sd.Norm)
+        n.root, n.bins, n.port, n.map, n.pids = '/made/up/home', '/made/up/bin', '1', {}, {232: 'C9', 41232: 'child'}
+        for said, want in (('claude (232)', 'claude (PID:C9)'), ('pid232, 41232', 'pidPID:C9, PID:child'),
+                           ('codex-window:41232', 'codex-window:PID:child'), ('进程232在', '进程PID:C9在'),
+                           ('83d232e', '83d232e'), ('at 0a1b2c232d.', 'at 0a1b2c232d.'), ('1.232', '1.232'), ('9232', '9232')):
+            self.assertEqual(n.text(said), want)
+        # (an id made at random stays one, whatever its digits)
+        self.assertEqual(n.value('0a1b232c3d', 0), 'ID')
+
+
 if __name__ == '__main__':
     unittest.main()

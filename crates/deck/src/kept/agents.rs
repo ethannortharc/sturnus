@@ -232,11 +232,38 @@ impl Keep {
             "words_most": prefs::WORDS_MOST,
             "old": old,
             "cannot": self.cannot_all(),
+            "starts": self.starts(&cfg),
+        })
+    }
+
+    /// What the page says of the sessions that sessions start by themselves (`matters::session_cli`): the person's switch
+    /// (`on`; `held`: the overview's switch of packages holds them), those started in the last day (`day`, the newest first: `{kept, name, by, by_kept, how, at}`), and the most
+    /// there may be (`one` session's a day, `all` in a day, at once on a `project`, `once` in all).
+    fn starts(&self, cfg: &Value) -> Value {
+        use crate::matters::session_cli as most;
+        let since = now() - 86_400.0;
+        let day: Vec<Value> = super::by_all(&self.book)
+            .unwrap_or_default()
+            .iter()
+            .filter(|b| b.at >= since)
+            .map(|b| {
+                json!({"kept": b.kept, "name": b.name, "by": b.by, "by_kept": b.by_kept, "how": b.how(), "at": b.at})
+            })
+            .collect();
+        json!({
+            "on": crate::config::sessions_start(cfg),
+            // (what the deck spends by itself, switched off whole on the overview, holds these too)
+            "held": !crate::config::pack_on(cfg),
+            "day": day,
+            "one": most::SESSIONS_A_DAY,
+            "all": most::SESSIONS_A_DAY_ALL,
+            "project": most::ALIVE_ON_REPO,
+            "once": most::ALIVE_ALL,
         })
     }
 
     /// The action `agents`: `do: set` (`kind`, `model`, `effort`, `project`: '' everywhere), `words` (`text`,
-    /// `project`), `update` (`kind`, `anyway`).
+    /// `project`), `update` (`kind`, `anyway`), `starts` (`on`: whether sessions start sessions by themselves).
     pub(crate) fn agents_act(&self, b: &Obj) -> anyhow::Result<Done> {
         let say = |ok, t: String| Ok((ok, Reply::Msg(t)));
         let project = Some(text_at(b, "project")).filter(|p| !p.is_empty());
@@ -319,6 +346,13 @@ impl Keep {
                     );
                 }
                 prefs::set_words(&self.cfg, &ids, &text, &folders)?;
+                Ok((true, Reply::Data(Obj::new())))
+            }
+            "starts" => {
+                let Some(on) = at(b, "on").as_bool() else {
+                    return say(false, tx("要说开还是关", "Say on or off").into());
+                };
+                self.cfg.set(obj(json!({"sessions_start": on})))?;
                 Ok((true, Reply::Data(Obj::new())))
             }
             "update" if matches!(kind, "claude" | "codex") => {

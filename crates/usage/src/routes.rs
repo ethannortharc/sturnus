@@ -14,7 +14,7 @@ use sturnus_store::Book;
 
 use super::store::{self, Count};
 use super::{
-    AWAY, BATCH_MOST, BATCH_SLACK, BATCHES_A_MINUTE, BOT_DAYS, BROWSERS_MOST, KEEP_DAYS,
+    AWAY, BATCH_MOST, BATCH_SLACK, BATCHES_A_MINUTE, BOT_DAYS, BROWSERS_MOST, END_WAITS, KEEP_DAYS,
     OPENED_MOST, PASS, RARE, STAY_MOST, TOP, USAGE, Usage, Work, cli, day_of, days_before, names,
     spend,
 };
@@ -1093,12 +1093,14 @@ pub fn plugin_made(parts: Parts, made: impl Fn(&Usage) + 'static) -> Rc<dyn Plug
             part::looping(ctx, "usage-asked", move || p.asked_pass())?;
             let p = part.clone();
             part::looping(ctx, "usage-spend", move || p.spend_loop())?;
-            // (a deck that ends keeps what it counted since the last pass, and when it was last seen running)
+            // (a deck that ends keeps what it counted since the last pass, and when it was last seen running: after a pass
+            // under way, which may have taken what was held and not written it yet)
             let p = part.clone();
             ctx.defer(move || {
                 if p.is_off() {
                     return;
                 }
+                let _work = p.working_within(END_WAITS);
                 if let Err(e) = p.flush() {
                     tracing::warn!("usage: what was counted could not be kept: {e:#}");
                 }

@@ -4,6 +4,33 @@
 use crate::{Fields, Obj, get, listdir, path, py};
 use serde_json::Value;
 
+/// NAME as names are told apart: a session's mailbox is a folder of its name and its entry on the board a file of it,
+/// and a volume may take a capital for the small letter (the Mac's own does), so `Docs` and `docs` are one there.
+pub fn folded(name: &str) -> String {
+    name.to_lowercase()
+}
+
+/// Whether A and B are one file: two names of it, or one name in two spellings.
+pub(crate) fn one_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let which = |p| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .map(|m| (m.dev(), m.ino()))
+    };
+    which(a).is_some_and(|x| which(b) == Some(x))
+}
+
+/// The name on the board whose place NAME would take: NAME itself, or one that differs from it in capitals alone.
+pub fn name_held(name: &str) -> std::io::Result<Option<String>> {
+    let (all, its) = (crate::rows()?, folded(name));
+    Ok(if all.contains_key(name) {
+        Some(name.to_string())
+    } else {
+        all.keys().find(|n| folded(n) == its).cloned()
+    })
+}
+
 /// Whether a Claude Code conversation entered this way is a person's own: at a terminal ('cli'), in the desktop app
 /// or an editor; not a run a program made ('sdk-cli' is `claude -p`, the others of that family the SDKs'). One that
 /// does not say how it was entered is taken as a person's.

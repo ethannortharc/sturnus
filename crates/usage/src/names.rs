@@ -221,6 +221,11 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("kept/title", "改会话标题", "Session retitled"),
     ("agents/set", "设 agent 用的模型", "Agent's model set"),
     (
+        "agents/starts",
+        "开关「会话自己开会话」",
+        "Sessions that start sessions switched",
+    ),
+    (
         "agents/update",
         "更新 agent 程序",
         "Agent's program updated",

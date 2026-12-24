@@ -507,17 +507,10 @@ impl Hub {
                 own.held
                     .insert((w.pid, w.start.to_bits()), py::py_str(at(&codex[h], "id")));
                 let marker = w.marker.clone().unwrap_or_default();
-                let want = self
-                    .pending
-                    .lock()
-                    .unwrap()
-                    .get(&marker)
-                    .filter(|v| py::truthy(v))
-                    .map(py::py_str);
-                if let Some(want) = want
+                if let Some((want, since)) = self.name_due(&marker, &codex[h])
                     && text_at(&codex[h], "name") != want
                 {
-                    let (ok, _) = self.rename(&codex[h], &want)?;
+                    let (ok, _) = self.rename(&codex[h], &want, since)?;
                     if ok {
                         self.pending.lock().unwrap().shift_remove(&marker);
                     }
@@ -975,6 +968,14 @@ impl Hub {
                 }
                 Err(e) => return Err(e),
             }
+        }
+        // (one that waits for the answer of a session it started is at work while that one is. Known by the record's ids,
+        // so after the rows are bound to them; a record that cannot be read was said above)
+        match crate::kept::waited_for(&self.book) {
+            Ok(waited) if !waited.is_empty() => back::awaiting(&mut sessions, &waited, now),
+            Ok(_) => {}
+            Err(e) if record_trouble(&e) => {}
+            Err(e) => return Err(e),
         }
         let (clients, tclients) = (t.zellij_clients(&ps), t.tmux().clients());
         let mut zs = Obj::new();

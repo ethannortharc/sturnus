@@ -335,6 +335,12 @@ fn test_where_a_product_can_be_seen_is_found_with_no_model() {
 
 // ---------- what the Python's tests do not hold ----------
 
+/// WORDS with the seconds they say something took as none: how many there are is the machine's (a busy one takes more).
+fn no_time(words: &str) -> String {
+    let secs = regex::Regex::new(r"\d+\.\d (秒|s)").unwrap();
+    secs.replace(words, "0.0 $1").into_owned()
+}
+
 /// The tools a job is given are the deck's own, each answered here, and nothing more: a job for `models_test` has
 /// `matters` alone; a tool of another name is refused, and a call past the job's most.
 #[test]
@@ -361,9 +367,10 @@ fn a_job_has_the_tools_it_was_given_and_no_more_calls_than_it_may_make() {
     assert_eq!(said[0], "no tool 'pages' here");
     assert!(said[1].starts_with("id | name | folder | how it stands"));
     assert_eq!(said[3], "no more calls: answer with what you have");
+    let told = p22::stand::said(&got);
     assert_eq!(
-        p22::stand::said(&got),
-        json!([true, "调通了（0.0 秒，用了 2 次工具）：2"])
+        (&told[0], no_time(told[1].as_str().unwrap()).as_str()),
+        (&json!(true), "调通了（0.0 秒，用了 2 次工具）：2")
     );
     let job = lock(&t.d.machine.jobs)[0].clone();
     assert_eq!(
@@ -684,7 +691,8 @@ fn the_plugin_lets_a_job_s_agent_reach_its_tools_and_goes_with_its_routes_and_it
         assert_eq!(ask("/api/matter", json!({"do": "add", "title": "x"}), &by_tok, "127.0.0.1").status, 401);
         go_tx.send(()).unwrap();
         let answer = job.join().unwrap();
-        assert_eq!(answer, json!({"ok": true, "msg": "Works (0.0 s, 1 tool call(s)): 2"}));
+        let words = no_time(answer["msg"].as_str().unwrap());
+        assert_eq!((&answer["ok"], words.as_str()), (&json!(true), "Works (0.0 s, 1 tool call(s)): 2"));
         // (the job over: its token is none)
         assert_eq!(ask("/api/agent/tools", json!({}), &by_tok, "127.0.0.1").status, 403);
         // (the action for a role done without tools: the model asked once)
@@ -695,7 +703,9 @@ fn the_plugin_lets_a_job_s_agent_reach_its_tools_and_goes_with_its_routes_and_it
             &[("Cookie", &cookie)],
             "127.0.0.1",
         );
-        assert_eq!(json_of(&a), json!({"ok": true, "msg": "调通了（0.0 秒）：好的"}));
+        let answer = json_of(&a);
+        let words = no_time(answer["msg"].as_str().unwrap());
+        assert_eq!((&answer["ok"], words.as_str()), (&json!(true), "调通了（0.0 秒）：好的"));
         let asked = lock(&t.d.model.asked).last().cloned().unwrap();
         assert_eq!((asked.0.as_str(), asked.1.as_str(), asked.3.as_deref()), ("summary", "只回复两个字：好的", Some("k-1")));
         assert_eq!(asked.2, Some(obj(json!({"source": "api", "model": "m", "url": "http://127.0.0.1:9/v1"}))));

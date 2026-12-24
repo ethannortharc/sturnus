@@ -1004,7 +1004,8 @@ fn a_session_s_start_says_when_to_reach_for_what() {
     assert!(first.starts_with(&paragraph), "{first}");
     let triggers = " Also here (amail help NAME): channels (amail post \"...\" tells every session of your project), \
                     wait (be told when another session stops), teams (a team of agents on this repository, by a \
-                    workflow), sessions (another agent here, to answer you), pass (one session works for one \
+                    workflow), sessions (another agent to look at your work, or to take over a separate piece: you may \
+                    start a session for it yourself, and choose where and how), pass (one session works for one \
                     project: work that is another project's is passed to it, not done here), app (a program this machine should keep running \u{2014} a monitor, a console, a web \
                     tool \u{2014} is sturnus's to run, not a background shell's), publish (a project's news drafted \
                     for the person's platforms), pack (the project's package), locks (a push lock).";
@@ -1030,11 +1031,23 @@ fn a_session_s_start_says_when_to_reach_for_what() {
     );
     assert!(
         off.ends_with(
-            "by a workflow), sessions (another agent here, to answer you), pass (one session works for one project: \
+            "by a workflow), sessions (another agent to look at your work, or to take over a separate piece: you may \
+             start a session for it yourself, and choose where and how), pass (one session works for one project: \
              work that is another project's is passed to it, not done here), pack (the project's package), locks (a \
              push lock)."
         ),
         "{off}"
+    );
+    // the person has switched off that sessions start sessions: none is told to
+    std::fs::write(
+        root.join("conf/config.json"),
+        json!({"tailnet": false, "port": 7791, "sessions_start": false}).to_string(),
+    )
+    .unwrap();
+    let none = told();
+    assert!(
+        !none.contains("sessions (") && none.contains("teams (") && none.contains("pass (one"),
+        "{none}"
     );
     // no deck: the mailbox's own clauses only
     std::fs::remove_file(root.join("mail/deck.json")).unwrap();

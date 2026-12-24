@@ -47,8 +47,8 @@ pub mod store;
 use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError};
+use std::time::{Duration, Instant};
 
 use sturnus_base::py;
 use sturnus_deck::api::{self, Late};
@@ -96,6 +96,8 @@ pub const BOT_DAYS: i64 = 3;
 /// How long the writes of a switch-off are tried for, on their own thread, while the record is busy: then they are
 /// given up with a warning.
 pub const REST_FOR: Duration = Duration::from_secs(60);
+/// How long a deck that ends waits for a pass under way, which may have taken what was held and not written it yet.
+pub const END_WAITS: Duration = Duration::from_secs(5);
 /// Seconds after the last pass within which a part made anew goes on counting the bot's sentences where the last one
 /// left off (a deck started anew, the plugin on all along). Past them, or once the person switched it off, it counts
 /// from its own start: what was said while it was off is never counted.
@@ -248,6 +250,23 @@ impl Usage {
     /// clearing: never while a try waits to be tried again.
     pub fn working(&self) -> MutexGuard<'_, ()> {
         self.work.lock.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `working`, waited for as long as MOST: None when it is not free by then.
+    pub fn working_within(&self, most: Duration) -> Option<MutexGuard<'_, ()>> {
+        let until = Instant::now() + most;
+        loop {
+            match self.work.lock.try_lock() {
+                Ok(held) => return Some(held),
+                Err(TryLockError::Poisoned(e)) => return Some(e.into_inner()),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(10)));
+        }
     }
 
     /// Told by the web's tables that KIND NAME was used (`Web::counter`): an action is held until the next pass, under

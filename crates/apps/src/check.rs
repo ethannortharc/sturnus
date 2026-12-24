@@ -2,7 +2,7 @@
 //! "The contract"), a line for each thing tried. The deck does it, since it has the app's key: the command leaves a
 //! question of the kind `app-check` in the mail home and waits for the answer, as `tools` and `call` do.
 //!
-//! Before anything is sent, what holds a call holds the check: the session's name is one word, the app exists,
+//! Before anything is sent, what holds a call holds the check: the session's name is one mail takes, the app exists,
 //! anything may go to it (`may_send`), one of its call slots is taken for as long as the check runs, and it counts as
 //! one of the session's calls a minute. Then one request after another, each given `ONE_WAIT`, all within
 //! `ALL_WAIT` (what was not reached by then is said as not tried); every one goes where `agent::where_to` says, or to
@@ -354,7 +354,7 @@ impl Apps {
                 2,
                 format!(
                     "who asks did not give a session's name ({})",
-                    super::routes::session_rule().1
+                    sturnus_deck::matters::asker::name_rule().1
                 ),
             );
         };

@@ -71,8 +71,10 @@ const kLive = k => (k && k.live && S.sessions.find(s => s.id === k.live)) || nul
 const kTitle = k => { const s = kLive(k); return k.title || (s && !s.starting ? s.title : '') || k.name || (s && s.name) || tt('还没有名字', 'Not named yet'); };
 const kStand = k => { const s = kLive(k); return s ? standing(s) : ['stopped', tt('已停止', 'Stopped')]; };
 const kHref = k => `#/k/${encodeURIComponent(k.id)}`;
-// (a session another session asked the deck for, with amail session start: which one, in a few words)
-const kBy = k => k.by && k.by.name ? tt(`由会话 ${k.by.name} 启动`, `Started by session ${k.by.name}`) : '';
+// (a session another session asked the deck for: which one, in a few words. `how`: `own`, the work was handed over to it;
+// `pass`, it was passed on from another project; else it answers the one that asked)
+const kBy = k => { const { name: n, how } = k.by || {}; return !n ? '' : how === 'own' ? tt(`会话 ${n} 交过来的`, `Handed over by session ${n}`) : how === 'pass' ? tt(`会话 ${n} 转过来的`, `Passed on by session ${n}`) : tt(`由会话 ${n} 启动`, `Started by session ${n}`); };
+const KBYHOW = { own: ['（它把这件事交给了这条会话，由这条会话自己往下做）', ' (it handed the work over: it is this session’s own now)'], pass: ['（这件事属于这个项目，它转过来的）', ' (this is this project’s work, so it passed it on)'], answer: ['（这条会话做完要回答它）', ' (this session answers it when it is done)'] };
 // (a session started to go on from another one: said on its row and its page)
 const kAfter = k => k.after && k.after.kept ? tt(`接着「${k.after.title || '…'}」做`, `Goes on from “${k.after.title || '…'}”`) : '';
 // (which matters of a list get a line of their own: those two or more of its sessions are on. Matter id -> its rows)
@@ -642,7 +644,7 @@ function kInfoW(w) {
 function kDrawNoTerm(k, s) {
   if (!$('#kNoTerm')) delete sig.knoterm;
   const app = s.kind === 'codex' && !s.proc, busy = KV.take === k.id, where = originT(s.origin || '');
-  draw('knoterm', [k.id, s.origin, s.kind, !!s.proc, s.state, backN(s), busy, LANG], () => {
+  draw('knoterm', [k.id, s.origin, s.kind, !!s.proc, s.state, backOwn(s), busy, LANG], () => {
     $('#tabBody').innerHTML = `<div class="knt" id="kNoTerm"><h3>${tt('这条会话没有能在这里打开的终端', 'This session has no terminal that can be opened here')}</h3>
       <p>${app ? tt('它是在 Codex 桌面应用里开的，一直在那个应用里跑，不在终端里。', 'It was started in the Codex desktop app and runs inside that app, not in a terminal.')
         : esc(tt(`它跑在${where || '一个终端窗口'}里，不在 Zellij 或 tmux 里，页面接不进去。`, `It runs in ${where ? where.charAt(0).toLowerCase() + where.slice(1) : 'a terminal window'}, outside Zellij and tmux, where the page cannot get in.`))}
@@ -650,7 +652,7 @@ function kDrawNoTerm(k, s) {
       <p>${app ? tt('要在终端里用它：把它搬过来，会在 Sturnus 的终端里用 codex resume 接上同一段对话。搬过来以后只在一处接着说（这里，或者 Codex 应用）：两边同时用，记录会混在一起。', 'To use it in a terminal: bring it here, and a Sturnus terminal goes on with the same conversation by codex resume. After that, go on in one place only (here, or the Codex app): used in both, the record gets mixed.')
         : tt('要在这里用它的终端：把它搬过来。会先结束它现在的进程，再在 Sturnus 的终端里接上同一段对话。', 'To use its terminal here: bring it here. Its present process is ended first, then a Sturnus terminal goes on with the same conversation.')}</p>
       <button class="btn primary" data-ktake ${busy || s.state === 'working' ? 'disabled' : ''}>${I.term}${busy ? tt('正在搬……', 'Bringing it here…') : tt('搬到这里的终端', 'Bring it to a terminal here')}</button>
-      ${s.state === 'working' ? `<p class="hint">${tt('它正在工作：等它停下来再搬。', 'It is at work: bring it here once it has come to rest.')}</p>` : backN(s) ? `<p class="hint">${esc(tt(`它后台还有 ${backN(s)} 项在跑：现在搬，它们会一起结束。`, `${backN(s)} of what it started still run in the background: bring it here now, and they end with it.`))}</p>` : ''}</div>`;
+      ${s.state === 'working' ? `<p class="hint">${tt('它正在工作：等它停下来再搬。', 'It is at work: bring it here once it has come to rest.')}</p>` : backOwn(s) ? `<p class="hint">${esc(tt(`它后台还有 ${backOwn(s)} 项在跑：现在搬，它们会一起结束。`, `${backOwn(s)} of what it started still run in the background: bring it here now, and they end with it.`))}</p>` : ''}</div>`;
   });
 }
 function kDrawKept() {
@@ -736,7 +738,7 @@ function acctBody(k) {
   const a = kAcct(k), wins = acctWins(a), ver = (k.model || {}).ver || '';
   const bar = w => `<span class="acct-bar"><i class="${acctLv(w.pct)}" style="width:${Math.max(0, Math.min(100, w.pct))}%"></i></span>`;
   const none = a.kind !== 'claude' ? tt('还没有读到额度：这个账号的 Codex 回复一次后就有。', 'No limits read yet: they are there once Codex has answered on this account.')
-    : a.tap === 'on' ? tt('还没有读到额度：Claude Code 的状态栏刷新一次后就有。', 'No limits read yet: they are there once Claude Code’s status line has been drawn again.')
+    : a.tap === 'on' ? tt('还没有读到额度：这个账号的 Claude Code 回复一次后就有。', 'No limits read yet: they are there once Claude Code has answered on this account.')
     : a.tap === 'off' ? tt('还没有读到额度。Claude Code 只把它交给状态栏：重新运行一次 sturnus install，就会接在你的状态栏前面，状态栏显示的不变。', 'No limits read yet. Claude Code gives them to its status line only: run sturnus install again, and they are noted in front of your status line, which shows what it showed.')
     : tt('读不到额度：Claude Code 只把它交给状态栏，而这里没有配置状态栏。在它的设置里把 statusLine 的命令设成 amail statusline 就有了。', 'The limits cannot be read: Claude Code gives them to its status line only, and none is set here. Set the statusLine command to amail statusline in its settings, and they are there.');
   return `<div class="acct-who">${mark(a.kind, '', 'xs')}<b title="${esc(a.name && a.who ? a.name + ' · ' + a.who : a.who || a.name)}">${esc(a.who || a.name || tt('已登录', 'Signed in'))}</b>${a.plan ? `<span class="acct-plan">${esc(a.plan)}</span>` : ''}</div>
@@ -764,7 +766,7 @@ function kAgentsHtml(up) {  // (up: with each program's update, on the page of t
   const account = (g, a) => {
     const none = g.kind !== 'claude' ? tt('还没有读到额度：这个账号的 Codex 回复一次后就有。', 'No limits read yet: they are there once Codex has answered on this account.')
       : !a.signed ? tt('没有订阅额度可读：这里的 Claude Code 没有登录账号（用的是 API key 或别的入口）。', 'No plan limits to read: Claude Code is not signed in to an account here (it runs by an API key, or by another way in).')
-      : a.tap === 'on' ? tt('还没有读到额度：Claude Code 的状态栏刷新一次后就有。', 'No limits read yet: they are there once Claude Code’s status line has been drawn again.')
+      : a.tap === 'on' ? tt('还没有读到额度：这个账号的 Claude Code 回复一次后就有。', 'No limits read yet: they are there once Claude Code has answered on this account.')
       : tt('读不到额度：Claude Code 只把它交给状态栏。重新运行一次 sturnus install 就会接上。', 'The limits cannot be read: Claude Code gives them to its status line only. Run sturnus install again to have them noted.');
     const cost = g.kind === 'claude'
       ? (a.cost ? `<div class="ag-cost"><span>${a.signed ? tt('按 API 标价折算', 'At API list price') : tt('API 费用（按标价估算）', 'API cost (estimated at list price)')}</span><b>${tt('今天', 'today')} ${usd(a.cost.today)}</b><b>${tt('近 7 天', '7 days')} ${usd(a.cost.week)}</b><b>${tt('近 30 天', '30 days')} ${usd(a.cost.month)}</b></div>${a.signed ? `<p class="ag-note">${tt('订阅不按这个收费；这是同样的用量按 API 价格算下来的数，由 Claude Code 自己估算，从这一版装上起开始记。', 'A subscription is not billed this: it is what the same use would cost at API prices, as Claude Code itself estimates it, noted from the day this version was installed.')}</p>` : ''}`
@@ -816,7 +818,7 @@ function kDrawHead(k, s, tab) {
         : `<div class="kh-t"><h1 data-krename title="${tt('点一下改名', 'Click to rename')}">${esc(kTitle(k))}</h1>${k.archived ? '' : `<button class="kh-model kh-proj${k.matter ? '' : ' none'}" data-kplace aria-haspopup="menu" aria-expanded="${!!KV.place}" title="${tt('这条会话在做哪个项目：按它动过的文件判断；点开去项目的各个页面，也可以改', 'The project this session works on, judged by the files it touched; open for the project’s pages, and to change it')}"><span class="nm">${esc(k.matter ? k.matter.title : tt('未归到项目', 'No project'))}</span>${chev(true)}</button>`}</div>`}
         <div class="sub">${mark(k.kind, '', 'xs')}<span>${esc(FULL[k.kind] || k.kind)}</span>${md.model ? `<button class="kh-model" data-kmodel aria-haspopup="menu" aria-expanded="${!!KV.model}" title="${tt('它用的模型、思考强度和速度；点开可以换', 'Its model, effort and speed; open to change them')}">${esc(kModelName(md.model))}${md.effort ? `<em>${esc(md.effort)}</em>` : ''}${kFast(md) ? `<em class="fast">↯ ${tt('快速', 'fast')}</em>` : ''}${chev(true)}</button>` : ''}${acctChip(k)}${kBy(k) ? `<i>·</i><span>${esc(kBy(k))}</span>` : ''}<i>·</i>${sp ? `<a href="#/w/${encodeURIComponent(sp.id)}">${esc(sp.name)}</a>` : `<span>${tt('未归入工作区', 'In no workspace')}</span>`}<i>·</i><span class="mono kh-where" title="${esc(k.show)}">${esc(folder(k.folder))}${k.branch ? ' / ' + esc(k.branch) : ''}</span></div>${kStopLine(s) ? `<div class="kh-stop ${esc(s.stop.kind)}" role="status"><span title="${esc(s.stop.text || '')}">${esc(kStopLine(s))}</span>${s.stop.cancel ? `<button type="button" class="kh-stop-no" data-kgoon="${esc(s.id)}" data-kgoonat="${esc(String(s.stop.at))}">${tt('不继续', 'Don’t continue')}</button>` : ''}</div>` : ''}${agHeadLine(k)}${su ? `<div class="kh-setup">${esc(kSetupSaid(su))}</div>` : ''}${KV.model && md.model ? kModelMenu(k, s, md) : ''}${KV.place && !k.archived ? kPlaceMenu(k) : ''}${KV.acct && kAcct(k) ? `<div class="acct-card" role="dialog" aria-label="${tt('账号与用量', 'Account and limits')}">${acctBody(k)}</div>` : ''}</div>
       <div class="r"><span class="kchip ${st}"><i></i>${esc(k.archived ? tt('已归档', 'Archived') : label)}</span>
-        ${backN(s) ? `<button class="kback${kInfoOn() && KV.pane === 'back' ? ' on' : ''}" data-kback title="${tt('后台在跑的命令和子 agent：点开看', 'Commands and sub-agents running in the background: click to see them')}">${KI.watch}${tt('后台', 'Background')}<b>${backN(s)}</b></button>` : ''}
+        ${backN(s) ? `<button class="kback${kInfoOn() && KV.pane === 'back' ? ' on' : ''}" data-kback title="${tt('后台在跑的命令、子 agent，和它在等的会话：点开看', 'Commands and sub-agents running in the background, and sessions it waits for: click to see them')}">${KI.watch}${tt('后台', 'Background')}<b>${backN(s)}</b></button>` : ''}
         ${!s && !k.archived ? `<button class="btn primary" ${kLone(k) ? 'data-khand' : 'data-kresume'}>${KI.play}${kLone(k) ? tt('换 agent 接着做', 'Go on with another agent') : tt('继续', 'Go on')}</button>` : ''}
         ${tabs.length > 1 ? `<nav class="seg ktabs">${tabs.map(([x, l]) => `<a href="${kHref(k)}${x === 'chat' ? '' : '/' + x}" class="${tab === x ? 'on' : ''}">${l}</a>`).join('')}</nav>` : ''}
         <button class="ks-ib${k.pinned ? ' on' : ''}" data-kpin aria-pressed="${!!k.pinned}" title="${k.pinned ? tt('取消置顶', 'Unpin') : tt('置顶', 'Pin')}" aria-label="${k.pinned ? tt('取消置顶', 'Unpin') : tt('置顶', 'Pin')}">${KI.pin}</button>
@@ -933,10 +935,10 @@ function kSent(k, text, how, state = 'sent') {
 const kSpan = n => (n < 60 ? tt(`${n} 秒`, `${n}s`) : n < 3600 ? tt(`${Math.floor(n / 60)} 分 ${n % 60} 秒`, `${Math.floor(n / 60)}m ${n % 60}s`) : tt(`${Math.floor(n / 3600)} 小时 ${Math.floor(n % 3600 / 60)} 分`, `${Math.floor(n / 3600)}h ${Math.floor(n % 3600 / 60)}m`));
 const kWorking = s => !!s && !s.starting && s.state === 'working';
 function kBackPill(s) {
-  const b = backOf(s), names = s && s.state === 'idle' ? [...b.subs.map(a => a.task || a.type), ...b.kids.map(titleOf), ...b.jobs.map(jobName)] : [];
+  const b = backOf(s), names = s && s.state === 'idle' ? [...b.asked.map(kTitle), ...b.subs.map(a => a.task || a.type), ...b.kids.map(titleOf), ...b.jobs.map(jobName)] : [];
   if (!names.length) return '';
-  const more = names.length - 2, still = !s.busy_back;
-  return `<button class="kwork kbg${still ? ' still' : ''}" data-kback title="${esc(names.join('\n'))}">${still ? '' : '<i class="kspin"></i>'}<b>${still ? tt('后台在跑', 'Running in the background') : tt('这一轮答完了，后台还在跑', 'This turn is over; still running in the background')}</b>${names.slice(0, 2).map(c => `<span class="tool">${esc(c)}</span>`).join('')}${more > 0 ? `<span>${tt(`等 ${names.length} 项`, `and ${more} more`)}</span>` : ''}</button>`;
+  const more = names.length - 2, still = !s.busy_back, only = b.asked.length === names.length;  // (only: another session works for it, and nothing else goes on)
+  return `<button class="kwork kbg${still ? ' still' : ''}" data-kback title="${esc(names.join('\n'))}">${still ? '' : '<i class="kspin"></i>'}<b>${still ? tt('后台在跑', 'Running in the background') : only ? tt('这一轮答完了，在等另一个会话回答', 'This turn is over; waiting for another session’s answer') : tt('这一轮答完了，后台还在跑', 'This turn is over; still running in the background')}</b>${names.slice(0, 2).map(c => `<span class="tool">${esc(c)}</span>`).join('')}${more > 0 ? `<span>${tt(`等 ${names.length} 项`, `and ${more} more`)}</span>` : ''}</button>`;
 }
 function kWorkHtml(s) {
   // (its turn is over and what it started goes on: said so, with what that is, so that nobody waits for words of it)
@@ -1203,7 +1205,7 @@ async function kBackLoad(k, s, force) {
   if (route.kept === k.id && kInfoOn() && KV.pane === 'back') render();
 }
 // (of the conversation it is in now: after /clear, say, it is another, with nothing of the last one's)
-const kBackOf = k => { const pg = kPage(k.id); if (pg.back && pg.back.of !== k.live) pg.back = null; return (pg.back = pg.back || { of: k.live, at: 0, busy: false, data: null, jobs: {}, open: new Set(), more: false }); };
+const kBackOf = k => { const pg = kPage(k.id); if (pg.back && pg.back.of !== k.live) pg.back = null; return (pg.back = pg.back || { of: k.live, at: 0, busy: false, data: null, jobs: {}, open: new Set(), more: false, made: false }); };
 const KHOW = { completed: ['做完了', 'Finished'], failed: ['出错', 'Failed'], killed: ['被停掉', 'Stopped'], stopped: ['被停掉', 'Stopped'] };
 const kHow = r => tt(...KHOW[r.how] || ['结束了', 'Ended']) + (r.code ? tt(`，退出码 ${r.code}`, `, exit code ${r.code}`) : '');
 // (what a row says under its name: broken between its parts, never inside one)
@@ -1225,22 +1227,32 @@ function kKidRow(c) {
   const [cst, cl] = standing(c), off = ['gone', 'ended'].includes(c.state);
   return `<div class="kb kid${cst === 'working' ? '' : ' was'}">${mark(c.kind, cst, 'sm')}<button class="kb-w" data-go="${esc(c.id)}"><b title="${esc(titleOf(c))}">${esc(titleOf(c))}</b><small>${esc(cl)} ${ago(c.since)}${c.summary ? ' · ' + esc(c.summary) : ''}</small></button>${off ? '' : `<button class="btn" data-stop="${esc(c.id)}">${t('停止')}</button>`}</div>`;
 }
+// (a session it started: how it stands, what it is to this one, and the way in. It is ended on its own page)
+const KMADE = { own: ['交给它自己做', 'its own work now'], pass: ['转给它的项目', 'passed on to its project'], answer: ['做完回答这条会话', 'answers this session'] };
+function kMadeRow(c) {
+  const [cst, cl] = kStand(c);
+  return `<a class="kb made${cst === 'working' ? '' : ' was'}" href="${kHref(c)}">${mark(c.kind, cst, 'sm')}<span class="kb-w"><b title="${esc(kTitle(c))}">${esc(kTitle(c))}</b><small>${kSegs([esc(cl), esc(tt(...KMADE[c.by.how] || KMADE.answer)), esc(agoT(c.by.at))])}</small></span>${chev(false)}</a>`;
+}
 function kDrawBack(k, s, box) {
   const B = kBackOf(k), up = s && !s.starting, b = backOf(up ? s : null), on = new Set([...b.subs, ...b.kids]), n = on.size + b.jobs.length;
+  // (the sessions it started, whether it runs or not: those it waits for first, then the latest. One it waits for is its own
+  // by the deck's word, also where the record did not know this session yet when it asked for that one)
+  const wait = new Set(b.asked.map(c => c.id)), made = (S.kept || []).filter(c => c.by && (c.by.kept === k.id || wait.has(c.id))).sort((x, y) => wait.has(y.id) - wait.has(x.id) || (y.by.at || 0) - (x.by.at || 0));
   if (up) kBackLoad(k, s);
   // (sub-agents and runs of it that rest or are over: the latest first)
   const rest = up ? [...(s.subs || []).filter(a => !on.has(a)).map(a => ({ at: a.at || 0, html: () => kSubRow(s, a), sig: [a.id, a.state] })), ...kidsOf(s).filter(c => !on.has(c)).map(c => ({ at: c.since || 0, html: () => kKidRow(c), sig: [c.id, c.state, c.busy_back, (c.jobs || []).length, c.status, c.title, c.summary] }))].sort((x, y) => y.at - x.at) : [];
   const live = new Set(b.jobs.map(j => j.id)), ended = up && B.data ? (B.data.ended || []).filter(r => r.kind !== 'agent' && !live.has(r.id)) : [];
   // (when one last wrote, where its row says so: it may have written since and rest again)
   const wrote = Object.entries((B.data || {}).written || {}).filter(([, t]) => Date.now() / 1000 - t > 60).map(([id, t]) => [id, Math.round(t)]);
-  draw('kinfo', ['back', k.id, !!up, b.jobs, wrote, b.subs.map(a => [a.id, a.state, a.task]), b.kids.map(c => [c.id, c.state, c.busy_back, (c.jobs || []).length, c.status, c.title, c.summary]), rest.map(r => r.sig), ended.map(r => [r.id, r.how]), !!B.data, [...B.open].map(id => [id, B.jobs[id]]), B.more, Math.floor(Date.now() / 60000), LANG], () => {
+  draw('kinfo', ['back', k.id, !!up, b.jobs, wrote, b.subs.map(a => [a.id, a.state, a.task]), b.kids.map(c => [c.id, c.state, c.busy_back, (c.jobs || []).length, c.status, c.title, c.summary]), rest.map(r => r.sig), made.map(c => [c.id, c.kind, kTitle(c), kStand(c), c.by.how]), wait.size, ended.map(r => [r.id, r.how]), !!B.data, [...B.open].map(id => [id, B.jobs[id]]), B.more, B.made, Math.floor(Date.now() / 60000), LANG], () => {
     // (written again while it is read: what was scrolled and what has the keyboard stay as they were)
     const pre = new Map([...box.querySelectorAll('details.kb[open]')].map(d => [d.dataset.kb, d.querySelector('.kb-o')]).filter(x => x[1]).map(([id, p]) => [id, p.scrollHeight - p.scrollTop - p.clientHeight < 12 ? null : p.scrollTop]));
     const cmds = new Map([...box.querySelectorAll('details.kb[open]')].map(d => [d.dataset.kb, (d.querySelector('.kb-c') || {}).scrollTop || 0]));
-    const HOLD = ['data-kb', 'data-kside', 'data-tab', 'data-go', 'data-stop', 'data-kbmore'], act = document.activeElement, top = box.scrollTop;
+    const HOLD = ['data-kb', 'data-kside', 'data-tab', 'data-go', 'data-stop', 'data-kbmore', 'data-kbmade', 'href'], act = document.activeElement, top = box.scrollTop;
     const at = act && box.contains(act) ? act.closest(HOLD.map(a => `[${a}]`).join()) : null, by = at && HOLD.find(a => at.hasAttribute(a)), key = by && at.getAttribute(by), part = ['.kb-o', '.kb-c'].find(q => act && act.closest(q)) || 'summary';
     box.innerHTML = kSideTabs(s) + (n ? `<section><h3>${tt('正在跑', 'Running')}</h3><div class="kb-l">${b.subs.map(a => kSubRow(s, a)).join('')}${b.kids.map(kKidRow).join('')}${b.jobs.map(j => kJobRow(B, j)).join('')}</div></section>`
-      : `<section><h3>${tt('正在跑', 'Running')}</h3><p class="hint">${up ? tt('后台没有在跑的东西。它让命令、监看或子 agent 在后台跑时，会列在这里。', 'Nothing runs in the background. Commands, watches and sub-agents it leaves running are listed here.') : tt('这条会话停着，后台没有它的东西在跑。', 'This session is stopped, with nothing of it running in the background.')}</p></section>`)
+      : wait.size ? '' : `<section><h3>${tt('正在跑', 'Running')}</h3><p class="hint">${up ? tt('后台没有在跑的东西。它让命令、监看或子 agent 在后台跑时，会列在这里。', 'Nothing runs in the background. Commands, watches and sub-agents it leaves running are listed here.') : tt('这条会话停着，后台没有它的东西在跑。', 'This session is stopped, with nothing of it running in the background.')}</p></section>`)
+      + (made.length ? `<section><h3>${tt('它启动的会话', 'Sessions it started')}<span class="n">${made.length}</span></h3><div class="kb-l">${made.slice(0, B.made ? made.length : 5).map(kMadeRow).join('')}</div>${made.length > 5 ? `<button class="lnk" data-kbmade>${B.made ? tt('只看最近 5 个', 'The latest 5 only') : tt(`还有 ${made.length - 5} 个`, `${made.length - 5} more`)}</button>` : ''}</section>` : '')
       + (rest.length ? `<section><h3>${tt('其他子 agent', 'Other sub-agents')}<span class="n">${rest.length}</span></h3><div class="kb-l">${rest.slice(0, B.more ? rest.length : 5).map(r => r.html()).join('')}</div>${rest.length > 5 ? `<button class="lnk" data-kbmore>${B.more ? tt('只看最近 5 个', 'The latest 5 only') : tt(`还有 ${rest.length - 5} 个`, `${rest.length - 5} more`)}</button>` : ''}</section>` : '')
       + (ended.length ? `<section><h3>${tt('最近结束的命令', 'Commands that ended lately')}</h3><div class="kb-l">${ended.map(r => kJobRow(B, r, true)).join('')}</div></section>` : '');
     for (const d of box.querySelectorAll('details.kb[open]')) { const p = d.querySelector('.kb-o'), was = pre.get(d.dataset.kb); if (p) p.scrollTop = was == null ? p.scrollHeight : was; const c = d.querySelector('.kb-c'); if (c) c.scrollTop = cmds.get(d.dataset.kb) || 0; }
@@ -1277,7 +1289,7 @@ function kDrawInfo(k, s) {
           <dt>${tt('目录', 'Folder')}</dt><dd class="mono">${esc(k.show)}</dd>
           ${k.branch ? `<dt>${tt('分支', 'Branch')}</dt><dd class="mono">${esc(k.branch)}</dd>` : ''}
           ${full && full.setup ? `<dt>${tt('准备命令', 'Setup')}</dt><dd class="ksu-bad">${esc(kSetupSaid(full.setup))}</dd>` : ''}
-          ${par ? `<dt>${tt('启动者', 'Started by')}</dt><dd><a data-go="${esc(par.id)}">${esc(titleOf(par))}</a></dd>` : k.by && k.by.name ? `<dt>${tt('启动者', 'Started by')}</dt><dd class="kby">${k.by.kept && kOf(k.by.kept) ? `<a href="${kHref({ id: k.by.kept })}">${esc(k.by.name)}</a>` : esc(k.by.name)}<span class="hint">${tt('（那个会话用 amail session start 请 Sturnus 开的）', ' (that session asked Sturnus for it, with amail session start)')}</span></dd>` : up && s.origin ? `<dt>${tt('启动方式', 'Started from')}</dt><dd>${esc(originT(s.origin))}</dd>` : ''}
+          ${par ? `<dt>${tt('启动者', 'Started by')}</dt><dd><a data-go="${esc(par.id)}">${esc(titleOf(par))}</a></dd>` : k.by && k.by.name ? `<dt>${tt('启动者', 'Started by')}</dt><dd class="kby">${k.by.kept && kOf(k.by.kept) ? `<a href="${kHref({ id: k.by.kept })}">${esc(k.by.name)}</a>` : esc(k.by.name)}<span class="hint">${esc(tt(...KBYHOW[k.by.how] || KBYHOW.answer))}</span></dd>` : up && s.origin ? `<dt>${tt('启动方式', 'Started from')}</dt><dd>${esc(originT(s.origin))}</dd>` : ''}
           ${k.name ? `<dt>${tt('名字', 'Name')}</dt><dd class="mono kname" title="${tt('会话之间写信用的名字', 'Its name when sessions write to each other')}">${KV.nameEd === k.id && up ? `<span class="inline"><input class="field" id="rName" value="${esc(k.name)}" aria-label="${tt('新名字', 'New name')}" placeholder="${t('新名字（字母、数字、_ . -）')}"><button class="btn" data-act="rename">${t('改名')}</button></span>`
             : `${esc(k.name)}${up ? `<button class="kv-ed" data-kname title="${k.kind === 'claude' ? tt('Claude 会话的名字由它自己定：点一下看怎么改', 'A Claude session names itself: click to see how') : tt('改这个名字', 'Change this name')}" aria-label="${tt('改名字', 'Change the name')}">${KI.pen}</button>` : ''}`}</dd>` : ''}
           ${k.conv ? `<dt>${tt('对话 ID', 'Conversation')}</dt><dd class="mono kconv"><span title="${esc(k.conv)}">${esc(k.conv)}</span><button class="kv-ed" data-kcopy="${esc(k.conv)}" title="${tt('复制', 'Copy')}" aria-label="${tt('复制对话 ID', 'Copy the conversation id')}">${KI.copy}</button></dd>` : ''}</dl></section>`
@@ -1519,7 +1531,7 @@ function kNotify() {
   for (const k of S.kept || []) {
     const a = was[k.id], b = now[k.id], s = kLive(k);
     if (!a || a === b || (document.hasFocus() && route.kept === k.id)) continue;
-    const title = NEED.includes(b) && !NEED.includes(a) ? tt(`${kTitle(k)}：停下来等你回答`, `${kTitle(k)}: stopped for your answer`) : a === 'working' && b === 'idle' ? (s && s.busy_back ? tt(`${kTitle(k)}：这一轮答完了，后台还在跑`, `${kTitle(k)}: finished its turn, with something still running`) : tt(`${kTitle(k)}：这一轮做完了`, `${kTitle(k)}: finished its turn`)) : '';
+    const title = NEED.includes(b) && !NEED.includes(a) ? tt(`${kTitle(k)}：停下来等你回答`, `${kTitle(k)}: stopped for your answer`) : a === 'working' && b === 'idle' ? (s && s.busy_back ? (s.awaits || []).length && !backOwn(s) ? tt(`${kTitle(k)}：这一轮答完了，在等另一个会话回答`, `${kTitle(k)}: finished its turn, and waits for another session’s answer`) : tt(`${kTitle(k)}：这一轮答完了，后台还在跑`, `${kTitle(k)}: finished its turn, with something still running`) : tt(`${kTitle(k)}：这一轮做完了`, `${kTitle(k)}: finished its turn`)) : '';
     if (!title) continue;
     try {
       const n = new Notification(title, { body: (s && (needOf(s) || s.summary)) || '', tag: k.id, icon: 'icon-180.png' });
@@ -1931,6 +1943,7 @@ document.addEventListener('click', async e => {
     KV.pane = off ? 'info' : 'back'; delete sig.khead; delete sig.kinfo; render(); fitTerm(); return;
   }
   if (q('[data-kbmore]')) { const k = kOf(route.kept); if (k) { const B = kBackOf(k); B.more = !B.more; render(); } return; }
+  if (q('[data-kbmade]')) { const k = kOf(route.kept); if (k) { const B = kBackOf(k); B.made = !B.made; render(); } return; }
   if (q('[data-kinfo]')) { if (kNarrow.matches) KV.over = !KV.over; else { KV.info = !KV.info; store.set('deck.kInfo', KV.info); } delete sig.khead; delete sig.kinfo; render(); fitTerm(); return; }
   if (q('[data-kmenu]')) { KV.menu = !KV.menu; delete sig.khead; render(); kInMenu(e, KV.menu, '.kmenu', '[data-kmenu]'); return; }
   if (q('[data-krename]')) { KV.menu = false; KV.rename = true; delete sig.khead; render(); return; }

@@ -19,6 +19,7 @@ use super::{
 };
 use sturnus_deck::api::{self, Done, Obj};
 use sturnus_deck::know::learn;
+use sturnus_deck::matters::asker::{self, called};
 use sturnus_deck::part;
 use sturnus_deck::web::{Answer, Asked, Reply, Web};
 
@@ -73,33 +74,22 @@ pub(crate) fn adders_only(app: &App, by: &str, zh: &str, en: &str) -> Result<(),
     ))
 }
 
-/// A session's name as mail takes it, without the blanks around it: one word of letters and digits (of any script),
-/// `_`, `.` and `-`, 1 to `learn::NAME_MOST` characters, by the one rule of the deck's parts (`learn::a_name`).
-/// Some("") for a blank one (no session: the person's, where a name is asked for), None for what is no name.
+/// A session's name as mail takes it, without the blanks around it: of any script and of one word or several, as
+/// `/rename` takes them, by the one rule of the deck's parts (`asker::a_session_name`); and one word that begins with `.`
+/// or `-`, which no other part takes but this one took until 0.59.0 (`learn::a_name`): such a session may have added an
+/// app, and be the one an app names to tell of its alerts. Some("") for a blank one (no session: the person's, where a
+/// name is asked for), None for what is no name.
 pub(crate) fn a_session(name: &str) -> Option<String> {
     let name = name.trim();
-    (name.is_empty() || learn::a_name(name)).then(|| name.to_string())
-}
-
-/// What a session's name is (`a_session`), as a refusal says it: (in Chinese, in English).
-pub(crate) fn session_rule() -> (String, String) {
-    let most = learn::NAME_MOST;
-    (
-        format!("一个词，由任何文字的字母、数字和 _ . - 组成，最多 {most} 个字"),
-        format!(
-            "one word of letters and digits (of any script), _, . and -, {most} characters at most"
-        ),
-    )
+    let is =
+        asker::a_session_name(name) || (learn::a_name(name) && !name.chars().all(|c| c == '.'));
+    (name.is_empty() || is).then(|| name.to_string())
 }
 
 /// Whether mail from the deck may go to TO: a session's name as it is (`a_session`), not the person's word or
-/// everyone's, and not of dots alone. (A mailbox is a folder by its name, and `.` or `..`, which the rule of a name
-/// lets by, would be the folder it is in or the one above.)
+/// everyone's. (A mailbox is a folder by its name: none of the names there are leads to another one.)
 fn a_mailbox(to: &str) -> bool {
-    a_session(to).is_some_and(|n| !n.is_empty() && n == to)
-        && to != "user"
-        && to != "all"
-        && !to.chars().all(|c| c == '.')
+    a_session(to).is_some_and(|n| !n.is_empty() && n == to) && to != "user" && to != "all"
 }
 
 /// A folder as it is kept: `~` put out, no slash at its end.
@@ -427,7 +417,7 @@ impl Apps {
         }
         if let Some(t) = given("tell") {
             a.tell = a_session(t).ok_or_else(|| {
-                let (zh, en) = session_rule();
+                let (zh, en) = asker::name_rule();
                 no(
                     format!("要告诉的会话写它的名字：{zh}"),
                     format!("The session to tell is given by its name: {en}"),
@@ -1351,7 +1341,8 @@ impl Apps {
                     (self.note)(
                         tx(
                             &format!(
-                                "会话 {from} {}了应用「{}」{}",
+                                "会话 {} {}了应用「{}」{}",
+                                called(&from),
                                 if old.is_some() { "改" } else { "加" },
                                 app.name,
                                 if app.runs() {
@@ -1361,7 +1352,8 @@ impl Apps {
                                 }
                             ),
                             &format!(
-                                "The session {from} {} the app “{}”{}",
+                                "The session {} {} the app “{}”{}",
+                                called(&from),
                                 if old.is_some() { "changed" } else { "added" },
                                 app.name,
                                 if app.runs() {
@@ -1437,21 +1429,21 @@ impl Apps {
             "cancel" => self.cancel(&app.id),
             "key" => {
                 // (only the path travelled; the session is told where the file is, never the key)
-                let (how, path) = (word("how"), word("path"));
+                let (how, path, who) = (word("how"), word("path"), called(&from));
                 match self.key_hand(&app, &from, how, path) {
                     Ok(said) => {
                         let (zh, en) = match how {
                             "write" => (
-                                format!("会话 {from} 给它做了一把新钥匙，写到了 {path}"),
-                                format!("The session {from} made it a new key, written to {path}"),
+                                format!("会话 {who} 给它做了一把新钥匙，写到了 {path}"),
+                                format!("The session {who} made it a new key, written to {path}"),
                             ),
                             "read" => (
-                                format!("会话 {from} 让 Sturnus 收下了 {path} 里的钥匙"),
-                                format!("The session {from} had Sturnus take the key in {path}"),
+                                format!("会话 {who} 让 Sturnus 收下了 {path} 里的钥匙"),
+                                format!("The session {who} had Sturnus take the key in {path}"),
                             ),
                             _ => (
-                                format!("会话 {from} 给它换了一把新钥匙"),
-                                format!("The session {from} gave it a new key"),
+                                format!("会话 {who} 给它换了一把新钥匙"),
+                                format!("The session {who} gave it a new key"),
                             ),
                         };
                         let _ = store::event(
@@ -1477,10 +1469,11 @@ impl Apps {
                 std::thread::spawn(move || {
                     let said = match me.drop(&app.id, &from) {
                         Ok(_) => {
+                            let who = called(&from);
                             (me.note)(
                                 tx(
-                                    &format!("会话 {from} 移除了应用「{}」", app.name),
-                                    &format!("The session {from} removed the app “{}”", app.name),
+                                    &format!("会话 {who} 移除了应用「{}」", app.name),
+                                    &format!("The session {who} removed the app “{}”", app.name),
                                 ),
                                 true,
                             );
@@ -2073,12 +2066,12 @@ pub fn plugin_made(parts: Parts, made: impl Fn(&Apps) + 'static) -> Rc<dyn Plugi
 mod tests {
     use super::*;
 
-    /// A session's name is mail's: of any script, as the deck's other parts take one (`learn::a_name`), counted in
-    /// characters; a blank one is none.
+    /// A session's name is mail's: of any script, of one word or several, as the deck's other parts take one
+    /// (`asker::a_session_name`), counted in characters; a blank one is none.
     #[test]
-    fn a_session_s_name_is_one_word_of_any_script() {
-        let wide = "评".repeat(learn::NAME_MOST);
-        assert_eq!(wide.len(), 3 * learn::NAME_MOST);
+    fn a_session_s_name_is_of_any_script_and_of_one_word_or_several() {
+        let wide = "评".repeat(64);
+        assert_eq!(wide.len(), 3 * 64);
         for ok in [
             "claude-a",
             "sess_1.2",
@@ -2088,6 +2081,15 @@ mod tests {
             "Ünïcode",
             "абв-1",
             wide.as_str(),
+            "评测 台",
+            "Fix the parser",
+            "a:b",
+            "评测：台",
+            "评测😀",
+            "a & b (2)",
+            // (taken until 0.59.0: an app may have one of these as the session that added it, or that it tells)
+            ".hidden",
+            "-x",
         ] {
             assert_eq!(a_session(ok).as_deref(), Some(ok), "{ok:?}");
             assert_eq!(
@@ -2099,58 +2101,48 @@ mod tests {
         for blank in ["", "  ", "\t\n"] {
             assert_eq!(a_session(blank).as_deref(), Some(""), "{blank:?}");
         }
-        let over = "评".repeat(learn::NAME_MOST + 1);
+        let over = "评".repeat(65);
         for bad in [
             over.as_str(),
-            "评测 台",
-            "a b",
+            "a  b",
             "a/b",
             "评测/..",
             "../x",
-            "评测：台",
-            "a:b",
+            ".",
+            "..",
+            "...",
+            ". x",
+            "-x y",
             "评测\u{200d}台",
             "a\u{200b}b",
             "评测\u{3000}台",
             "a\u{a0}b",
             "\u{202e}abc",
             "a\tb",
-            "评测😀",
-            "😀",
+            "a\nb",
             "a\\b",
             "a\"b",
-            "a<b",
-            "a@b",
+            "a”b",
+            "a`id`",
+            "$(id)",
+            "a!b",
         ] {
             assert_eq!(a_session(bad), None, "{bad:?}");
-        }
-        // (one rule with the deck's: the same answer for every name here, and for those of dots alone)
-        for n in [
-            "claude-a",
-            "评测台",
-            "模型-看板_2",
-            wide.as_str(),
-            over.as_str(),
-            "评测 台",
-            "评测：台",
-            "评测😀",
-            "a/b",
-            ".",
-            "..",
-            "...",
-        ] {
-            assert_eq!(
-                a_session(n).is_some_and(|s| !s.is_empty()),
-                learn::a_name(n),
-                "{n:?}"
-            );
         }
     }
 
     /// Mail goes only to a name that can be a mailbox's folder: a session's as it is, and none of dots alone.
     #[test]
     fn mail_goes_to_a_session_s_name_and_to_no_other_folder() {
-        for ok in ["claude-a", "评测台", "模型-看板_2", "a.b", ".hidden-ish"] {
+        for ok in [
+            "claude-a",
+            "评测台",
+            "模型-看板_2",
+            "a.b",
+            "评测 台",
+            "评测：台",
+            ".hidden-ish",
+        ] {
             assert!(a_mailbox(ok), "{ok:?}");
         }
         for bad in [
@@ -2165,22 +2157,9 @@ mod tests {
             "评测台\n",
             "a/b",
             "../x",
-            "评测 台",
-            "评测：台",
+            ". x",
         ] {
             assert!(!a_mailbox(bad), "{bad:?}");
         }
-    }
-
-    /// What a refusal says of the rule says no ASCII and the deck's number.
-    #[test]
-    fn the_rule_said_is_the_rule_kept() {
-        let (zh, en) = session_rule();
-        let most = learn::NAME_MOST.to_string();
-        assert!(zh.contains(&most) && en.contains(&most), "{zh} / {en}");
-        assert!(
-            en.contains("of any script") && zh.contains("任何文字"),
-            "{zh} / {en}"
-        );
     }
 }

@@ -1015,7 +1015,7 @@ fn names_ports_and_kinds_are_checked() {
             "begins with /",
         ),
         (
-            json!({"name": "n", "folder": folder, "run": "true", "tell": "a b"}),
+            json!({"name": "n", "folder": folder, "run": "true", "tell": "a\"b"}),
             "by its name",
         ),
         (json!({"name": "n"}), "command is needed"),
@@ -1265,7 +1265,7 @@ fn a_session_adds_and_deploys_and_changes_only_what_it_added() {
     );
     w.hand(
         "8.json",
-        json!({"do": "add", "from": "bad name", "cwd": folder, "name": "x", "run": "true"}),
+        json!({"do": "add", "from": "bad\"name", "cwd": folder, "name": "x", "run": "true"}),
     );
     w.until("it is stopped", || w.app(&a.id).pid == 0);
     assert!(w.app(&a.id).run.starts_with("echo x") && w.app(&a.id).by.is_empty());
@@ -1423,9 +1423,9 @@ fn logged(f: impl FnOnce()) -> Vec<(tracing::Level, String)> {
 }
 
 /// A session whose name is of another script, as mail gives one, hands in, is answered, is the one told of an app's
-/// alerts, and changes only what it added; one whose name is no name has nothing done and nobody written to, and the
-/// deck's log says so in one line that holds nothing of what was handed in but its word. (By 0.53.0 a name that was
-/// not ASCII was dropped without a word.)
+/// alerts, and changes only what it added; so does one of several words; one whose name is no name has nothing done and
+/// nobody written to, and the deck's log says so in one line that holds nothing of what was handed in but its word. (By
+/// 0.53.0 a name that was not ASCII was dropped without a word, by 0.59.0 one of several words.)
 #[test]
 fn a_session_named_in_any_script_hands_in_and_is_answered() {
     let w = W::new();
@@ -1505,24 +1505,67 @@ fn a_session_named_in_any_script_hands_in_and_is_answered() {
         w.mails_to("评测台")
     );
     assert!(store::get(&w.a.book, &a.id).unwrap().is_none());
-    // (the person names such a session on the page too; a name with a blank in it is refused, saying the rule)
+    // (the person names such a session on the page too, or one of several words; one that could not stand in quotes is
+    // refused, saying the rule)
     let b = w.add(json!({"name": "second", "url": "http://192.0.2.1/", "tell": "评测台"}));
     assert_eq!(b.tell, "评测台");
-    let (ok, said) = w.act(json!({"do": "set", "id": b.id, "tell": "评测 台"}));
+    let (ok, _) = w.act(json!({"do": "set", "id": b.id, "tell": " Fix the parser "}));
+    assert!(ok);
+    assert_eq!(w.app(&b.id).tell, "Fix the parser");
+    let (ok, said) = w.act(json!({"do": "set", "id": b.id, "tell": "评测\"台"}));
     let said = said["msg"].as_str().unwrap_or("").to_string();
     assert!(
-        !ok && said.contains("by its name") && said.contains("of any script"),
+        !ok && said.contains("by its name") && said.contains("64 characters at most, without \""),
         "{said}"
     );
-    assert_eq!(w.app(&b.id).tell, "评测台");
+    assert_eq!(w.app(&b.id).tell, "Fix the parser");
+    // a session of several words hands in, and is answered by its name; the notes have it in quotes
+    let spaced = "Look after 看板";
+    w.hand(
+        "6.json",
+        json!({"do": "add", "from": spaced, "name": "third", "url": "http://192.0.2.2/"}),
+    );
+    w.hand(
+        "7.json",
+        json!({"do": "stop", "from": spaced, "name": "second"}),
+    );
+    w.a.pass();
+    let told = w.mails_to(spaced);
+    assert!(
+        told[0].starts_with("app “third” is added")
+            && told[1] == "app “second”: stop asked of the deck",
+        "{told:?}"
+    );
+    assert_eq!(
+        store::named(&w.a.book, "third").unwrap().unwrap().by,
+        spaced
+    );
+    assert_eq!(
+        w.notes.lock().unwrap().last().unwrap().0,
+        "The session \"Look after 看板\" added the app “third”"
+    );
+    w.hand(
+        "8.json",
+        json!({"do": "remove", "from": spaced, "name": "third"}),
+    );
+    w.until(
+        "it is removed, its adder told and the person's note written",
+        || {
+            w.mails_to(spaced).len() == 3
+                && w.notes.lock().unwrap().last().unwrap().0
+                    == "The session \"Look after 看板\" removed the app “third”"
+        },
+    );
 
     // (a sender that gives no session's name: nothing done, nobody written to, one line in the log)
     let mails = w.mails.lock().unwrap().len();
     for from in [
-        json!("评测 台"),
-        json!("评测：台"),
+        json!("评测\"台"),
+        json!("评测/台"),
         json!("评测\u{200d}台"),
-        json!("😀"),
+        json!(".."),
+        json!(".评测 台"),
+        json!("评测`xx`"),
         json!("x".repeat(65)),
         json!(""),
         json!(7),
@@ -1538,12 +1581,12 @@ fn a_session_named_in_any_script_hands_in_and_is_answered() {
             line.contains("hand-in (add)") && line.contains("no session's name"),
             "{line}"
         );
-        for theirs in ["秘密", "NAME", "SECRET", "评测", "😀", "xx", "7"] {
+        for theirs in ["秘密", "NAME", "SECRET", "评测", "xx", "7"] {
             assert!(!line.contains(theirs), "{from}: {line}");
         }
     }
     // (a `do` word that is not a plain word is not written to the log either)
-    let r = json!({"do": "add\nINJECTED", "from": "评测 台", "name": "x"});
+    let r = json!({"do": "add\nINJECTED", "from": "评测/台", "name": "x"});
     let lines = logged(|| w.a.hand_in(r.as_object().unwrap()));
     assert!(
         lines.len() == 1 && lines[0].1.contains("hand-in (?)") && !lines[0].1.contains("INJECTED"),
@@ -2405,6 +2448,71 @@ fn amail_app_makes_a_folder_given_from_where_it_is_run_whole() {
         std::fs::canonicalize(format!("{parent}/sub")).unwrap()
     );
     assert!(app.folder.starts_with('/') && !app.folder.contains("/./"));
+}
+
+/// The command run in a session of several words hands in as any other's. (By 0.59.0 it said "handed to sturnus" and
+/// nothing was done, nor anybody told.) In one whose name the deck cannot write it says so at once, with the way out,
+/// and leaves nothing behind; what a program says of itself goes in all the same, under the app's own name.
+#[test]
+fn amail_app_takes_a_name_of_several_words_and_says_at_once_when_it_is_none() {
+    let w = W::new();
+    w.deck_runs();
+    let a = w.add(json!({"name": "watch", "url": "http://192.0.2.1/"}));
+    // (one word that begins with a dot or a dash was taken by 0.59.0, and may have added the app: it is still)
+    for old in [".ops", "-ops", "..评测"] {
+        let (said, code) = cli(old, &["restart", "watch"]);
+        assert_eq!(code, 0, "{old}: {said}");
+        w.a.pass();
+        let mails = w.mails_to(old);
+        assert!(
+            mails.len() == 1 && mails[0].starts_with("app “watch”: no restart: "),
+            "{old}: {mails:?}"
+        );
+    }
+    let spaced = "Look after 看板 (2)";
+    let (said, code) = cli(spaced, &["restart", "watch"]);
+    assert_eq!(code, 0, "{said}");
+    w.a.pass();
+    assert!(
+        w.mails_to(spaced)[0].starts_with("app “watch”: no restart: "),
+        "{:?}",
+        w.mails.lock().unwrap()
+    );
+    let left = || {
+        std::fs::read_dir(w.dir.path().join("mail/apps"))
+            .map(|d| d.count())
+            .unwrap_or(0)
+    };
+    let before = left();
+    let mails = w.mails.lock().unwrap().len();
+    for bad in ["a/b", "a\"b", "$(id)", "a  b", "-x y"] {
+        for args in [
+            &["restart", "watch"][..],
+            &["deploy", "watch"],
+            &["add", "--name", "n", "--url", "http://192.0.2.3/"],
+            &["tools", "watch"],
+        ] {
+            let (said, code) = cli(bad, args);
+            assert_eq!(code, 2, "{bad:?} {args:?}: {said}");
+            assert!(
+                said.starts_with("amail: this is asked for by a session whose name the deck can write into a command: 64 characters at most")
+                    && said.contains("amail rename NEW"),
+                "{said}"
+            );
+        }
+    }
+    assert_eq!(left(), before);
+    w.a.pass();
+    assert_eq!(w.mails.lock().unwrap().len(), mails);
+    assert_eq!(
+        cli(
+            "a/b",
+            &["tell", "--app", "watch", "--level", "ok", "all is well"]
+        ),
+        (String::new(), 0)
+    );
+    w.a.pass();
+    assert_eq!(w.app(&a.id).say, "all is well");
 }
 
 #[test]

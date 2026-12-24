@@ -217,16 +217,21 @@ def steps():
         cmd('install-git', '{REPO}'), cmd('install-git', '{REPO}'), cmd('uninstall-git', '{REPO}'), cmd('uninstall-git', '{REPO}'),
         cmd('install-git', '{ROOT}/elsewhere'),
         # Claude Code's status line: the limits and the cost noted, then the command it stands in front of
+        # (one session, answered between any two of these: the Rust takes its word for the account's from the second
+        # time it sees it on, and of two that take turns each sees it twice in four)
         {'argv': ['statusline', 'cat; exit 3'], 'stdin': 'PAY'},
+        {'argv': ['statusline'], 'stdin': 'PAY'},
+        {'argv': ['statusline', 'cat'], 'stdin': 'PAY'},
         {'argv': ['statusline'], 'stdin': 'PAY'},
         {'argv': ['statusline', 'echo mine'], 'stdin': '{"version": "2.1.330"}'},
         {'argv': ['statusline', 'echo still; cat >/dev/null'], 'stdin': 'not json'},
-        {'argv': ['statusline'], 'stdin': 'PAY', 'env': {'CLAUDE_CONFIG_DIR': '/x/other'}},
+        *[{'argv': ['statusline'], 'stdin': 'PAY', 'env': {'CLAUDE_CONFIG_DIR': '{ROOT}/other-sign-in'}}] * 4,
         {'argv': ['statusline', 'echo mine'], 'stdin': json.dumps({'session_id': 'sess-cost-0001', 'cost': {'total_cost_usd': 1.25}})},
         {'argv': ['statusline', 'echo mine'], 'stdin': json.dumps({'session_id': 'sess-cost-0001', 'cost': {'total_cost_usd': 2.0}})},
         {'argv': ['statusline', 'echo mine'], 'stdin': json.dumps({'session_id': 'sess-cost-0001', 'cost': {'total_cost_usd': 0.5}})},
         {'argv': ['statusline', 'echo mine'], 'stdin': json.dumps({'session_id': '../../x', 'cost': {'total_cost_usd': 1.0}})},
-        {'argv': ['statusline', 'wc -c; exit 4'], 'stdin': 'BIG'},
+        # (by a key: the Rust gives a session of the account's the account's limits, which the Python does not)
+        {'argv': ['statusline', 'wc -c; exit 4'], 'stdin': 'BIG', 'env': {'ANTHROPIC_API_KEY': 'made-up'}},
     ]
 
 
@@ -247,9 +252,11 @@ for line in sys.stdin:
 '''
 
 
-def pay():
+def pay(root, conf, took):
+    """What Claude Code hands its status line, of the session of the sign-in in CONF whose answers took TOOK ms in all."""
     t = time.time()
-    return json.dumps({'version': '2.1.326', 'model': {'display_name': 'Fable 5.2'}, 'rate_limits': {
+    return json.dumps({'version': '2.1.326', 'model': {'display_name': 'Fable 5.2'}, 'session_id': 'sess-other-0001' if conf else 'sess-usual-0001',
+                       'transcript_path': os.path.join(root, 'transcripts', 'claude.jsonl'), 'cost': {'total_api_duration_ms': took}, 'rate_limits': {
         'five_hour': {'used_percentage': 23.5, 'resets_at': t + 600}, 'seven_day': {'used_percentage': 41.2, 'resets_at': t + 6000}}})
 
 
@@ -275,6 +282,11 @@ def make_root(root):
     with open(os.path.join(root, 'home', '.claude', 'settings.json'), 'w') as f:
         json.dump({'model': 'opus', 'statusLine': {'type': 'command', 'command': "/usr/bin/python3 $HOME/sl.py --wide 'a b'", 'padding': 0},
                    'hooks': {'Stop': [{'hooks': [{'type': 'command', 'command': 'say done'}]}]}}, f, indent=2)
+    # (a made-up account signed in to Claude Code, and another at a place of its own)
+    os.makedirs(os.path.join(root, 'other-sign-in'))
+    for d, who in (('home', 'made-up-one'), ('other-sign-in', 'made-up-two')):
+        with open(os.path.join(root, d, '.claude.json'), 'w') as f:
+            json.dump({'oauthAccount': {'accountUuid': who}}, f, indent=2)
     with open(os.path.join(root, 'conf.json'), 'w') as f:
         json.dump({'addons': {'recorder': {'on': True, 'events': ['session_start', 'turn_end', 'session_end']}}}, f)
     now_ms = int(time.time() * 1000)
@@ -337,7 +349,7 @@ def run(impls, root, standin):
         prog = impls[i % len(impls)]
         # (a step the Rust is asked in its own words: the Rust is the one program run without an interpreter)
         argv = [fill(a, root, caught) for a in (st['rust'] if 'rust' in st and len(prog) == 1 else st['argv'])]
-        stdin = pay() if st.get('stdin') == 'PAY' else fill(st.get('stdin', ''), root, caught)
+        stdin = pay(root, 'env' in st, i) if st.get('stdin') == 'PAY' else fill(st.get('stdin', ''), root, caught)
         if stdin == 'BIG':  # (more than a pipe holds with nobody reading)
             stdin = json.dumps({'version': '2.1.326', 'pad': 'x' * 70000})
         env = environ(root, standin, {k: fill(v, root, caught) for k, v in st.get('env', {}).items()})
@@ -446,7 +458,7 @@ def left(root):
         (d, ds, fs, root) for d, ds, fs in os.walk(os.path.join(root, 'home')) if not os.path.relpath(d, root).startswith('home/Library')]
     for d, ds, fs, top in walk:
         rel = os.path.relpath(d, top)
-        if top == mail and rel.split(os.sep)[0] == GUARD:
+        if top == mail and (rel.split(os.sep)[0] == GUARD or rel == SAID):
             continue
         dirs.add(names.name(rel))
         for f in fs:
@@ -471,6 +483,10 @@ def left(root):
                 if r.startswith('board/') and isinstance(v, dict):
                     for k in PERSON_AT:
                         v.pop(k, None)
+                if r.startswith('limits/') and isinstance(v, dict):
+                    v.pop(WHO, None)
+                    for w in v.get('windows', {}).values():
+                        w.pop(HEARD_LAST, None)
                 files.append((r, 'JSON', json.dumps(names.value(v), sort_keys=True, ensure_ascii=False)))
             elif f.endswith('.log'):
                 with open(p) as o:
@@ -512,14 +528,19 @@ ADDED = ('  amail pack ', '  amail file ')
 CLOSED = '.closed'
 # The guards against mail that runs on between sessions (crates/mail/src/guard.rs, docs/design/briefs/51-mail-guards.md;
 # the Python has none): the Rust keeps each sender's mails and posts of the last day in the mailbox (`guard/`), notes on
-# a session's board entry when the person last spoke to it (`person_at`; and `said_at`, when they spoke to it itself and
-# not to everyone, brief 60; both of which the Python keeps as it keeps any field it does not know), and has a line of
-# help on them under `amail send` and one under `amail inbox` (`ADDED_LINES`). None of them is compared: the folder
+# a session's board entry when the person last spoke to it (`person_at`; and `said_at`, when they spoke to it itself, in
+# words and not to everyone, briefs 60 and 68; and `named_at`, since when it has the name it has; and `may_at`, what an
+# entry of 0.59.0 or before had of that: all of which the Python keeps as it keeps any field it does not know), and has a
+# line of help on them under `amail send` and one under `amail inbox` (`ADDED_LINES`). None of them is compared: the folder
 # and the fields are left out, the lines taken out of the help as printed. No step here
 # comes near a guard's numbers, so what is sent and handed over is compared as before; crates/mail/tests/guard.rs
 # holds the guards.
 GUARD = 'guard'
-PERSON_AT = ('person_at', 'said_at')
+PERSON_AT = ('person_at', 'said_at', 'named_at', 'may_at')
+# An account's limits, since 0.60.0: the Rust notes whose they are and when a figure was last heard, and beside them,
+# by session, what each says and by which answer (`limits/said/`): the Python has none of the three. They are not
+# compared, and the rest of an account's file is (tests/contract/test_statusline.py holds whose word is taken when).
+WHO, HEARD_LAST, SAID = 'who', 'seen', os.path.join('limits', 'said')
 ADDED_LINES = (' ' * 30 + 'The same text again or a burst is not sent; two sessions mailing on are held for the person\n',
                ' ' * 30 + 'held mail too, which otherwise waits until the person speaks to you or to its sender\n')
 HELP_HEAD = 'amail - mail and a status board'

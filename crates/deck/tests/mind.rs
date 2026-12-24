@@ -14,7 +14,7 @@
 mod p13;
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
@@ -314,6 +314,8 @@ impl api::Summaries for Summed {
 struct Typer {
     typed: Mutex<Vec<(String, String, bool)>>,
     can_type: AtomicBool,
+    /// What the record calls each session, by its id.
+    called: Mutex<HashMap<String, String>>,
 }
 
 impl Typer {
@@ -373,8 +375,9 @@ impl api::Kept for Typer {
     fn kept(&self) -> Arc<Obj> {
         unimplemented!()
     }
-    fn kept_of(&self, _kid: &str) -> Option<Obj> {
-        unimplemented!()
+    fn kept_of(&self, kid: &str) -> Option<Obj> {
+        let name = self.called.lock().unwrap().get(kid).cloned()?;
+        Some(obj(json!({"id": kid, "name": name})))
     }
 }
 
@@ -548,6 +551,7 @@ fn made_since(rows: Vec<Obj>, started: f64) -> Made {
     let typer = Arc::new(Typer {
         typed: Mutex::default(),
         can_type: AtomicBool::new(true),
+        called: Mutex::default(),
     });
     let (desk, model) = (Arc::new(Desk::default()), Arc::new(Answers::default()));
     let packer = Arc::new(Packer::default());
@@ -1752,6 +1756,303 @@ fn a_watch_tells_its_keeper_when_its_session_stops_or_the_thing_holds() {
     );
     // (its keeper is no session here: woken never, told by mail)
     assert!(m.typer.names().iter().all(|n| n != "lead"));
+    w.nothing_ran();
+}
+
+/// The one that asked a session it started for its answer is told once that one has stopped, and it has not stopped
+/// before it has begun: its card, until it is registered, is no session at rest, whatever its terminal asks. (Fixed
+/// after 0.59.0: at the question whether to trust the folder it was told as stopped, and nothing after.) A turn that ended
+/// while no deck looked is told too: by the end its hook noted.
+#[test]
+fn a_session_only_started_has_not_stopped_and_an_end_nobody_saw_is_told() {
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let asked = |on: &str, at: f64| {
+        sturnus_mail::put(
+            &sturnus_mail::path(&["watches", &format!("w-{on}.json")]).unwrap(),
+            &json!({"id": format!("w-{on}"), "by": "lead", "on": on, "until": null, "about": "Review it", "at": at}),
+            None,
+        )
+        .unwrap();
+    };
+    let told = || -> Vec<String> {
+        let mut t: Vec<String> = mails("lead", "new")
+            .into_iter()
+            .map(|(_, text, _)| text)
+            .collect();
+        t.sort();
+        t
+    };
+    // (its card, before it is registered: `sessions::collect`)
+    let card = |state: &str| {
+        row(
+            "docs",
+            state,
+            "claude",
+            pane(),
+            json!({"id": "new:7", "starting": true, "unknown": true, "summary": "Just started", "since": t0 - 10.0}),
+        )
+    };
+    let docs = |state: &str, more: Value| row("docs", state, "claude", pane(), more);
+    let m = made(vec![card("working")]);
+    asked("docs", t0 - 10.0);
+    // (one that only waits for it to stop is not told either)
+    sturnus_mail::put(
+        &sturnus_mail::path(&["watches", "w-plain.json"]).unwrap(),
+        &json!({"id": "w-plain", "by": "other", "on": "docs", "until": null, "about": null, "at": t0 - 10.0}),
+        None,
+    )
+    .unwrap();
+    m.mind.mind().unwrap();
+    m.rows.set(vec![card("waiting")]);
+    for _ in 0..2 {
+        m.mind.mind().unwrap();
+        m.mind.age(100.0);
+    }
+    assert_eq!(told(), Vec::<String>::new());
+    assert!(mails("other", "new").is_empty());
+    // the person has answered it there: it works, and stops
+    m.rows.set(vec![docs("working", json!({}))]);
+    m.mind.mind().unwrap();
+    m.rows.set(vec![docs(
+        "idle",
+        json!({"title": "Docs", "summary": "all read", "summary_at": now() + 5.0}),
+    )]);
+    m.mind.mind().unwrap();
+    let text = "docs has stopped: idle. Docs — all read (you asked it: Review it)";
+    assert_eq!(told(), [text]);
+    // a deck begun again: one that ended its turn meanwhile, one that ended its before it was asked, one at work
+    let ended = |name: &str, at: f64, state: &str| {
+        row(
+            name,
+            state,
+            "claude",
+            pane(),
+            json!({"title": "Docs", "summary": "all read", "replied": at, "summary_at": at + 1.0}),
+        )
+    };
+    let m = made(vec![
+        ended("meanwhile", t0 - 20.0, "idle"),
+        ended("before", t0 - 80.0, "idle"),
+        ended("at-it", t0 - 20.0, "working"),
+    ]);
+    for on in ["meanwhile", "before", "at-it"] {
+        asked(on, t0 - 60.0);
+    }
+    m.mind.mind().unwrap();
+    assert_eq!(
+        told(),
+        [
+            text,
+            "meanwhile has stopped: idle. Docs — all read (you asked it: Review it)"
+        ]
+    );
+    w.nothing_ran();
+}
+
+/// The wait of the session LEAD (its record `k-lead`) for the answer of HELPER (`k1`), which it started, as the deck
+/// writes it (`sturnus_mail::watch_started`), asked at AT; whether it is there still.
+fn waits(at: f64) -> impl Fn() -> bool {
+    let w = sturnus_mail::watch_started("lead", "k-lead", "helper", "k1", "Review it").unwrap();
+    let f =
+        sturnus_mail::path(&["watches", &format!("{}.json", w["id"].as_str().unwrap())]).unwrap();
+    let mut w = w;
+    w.insert("at".into(), json!(at));
+    sturnus_mail::put(&f, &Value::Object(w), None).unwrap();
+    move || f.exists()
+}
+
+/// One an agent has only just registered has not answered: it has not begun. (Fixed after 0.59.0, brief 68: to the wait
+/// its card was at work, so its first word, at rest, ended the wait, and its answer was never told.) What ends the wait
+/// is an end of a turn, seen or noted by its hook, or a question of its own to the person.
+#[test]
+fn one_just_registered_has_not_answered_yet() {
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let of = |state: &str, more: Value| {
+        let mut r = row(
+            "helper",
+            state,
+            "claude",
+            pane(),
+            json!({"kept": "k1", "title": "Docs"}),
+        );
+        r.extend(obj(more));
+        r
+    };
+    let card = of(
+        "waiting",
+        json!({"id": "new:42", "starting": true, "unknown": true}),
+    );
+    let told = || mails("lead", "new").len();
+    for (n, then) in [
+        // (its turn seen; its turn over between two looks; a question in its terminal)
+        vec![
+            of("working", json!({})),
+            of("idle", json!({"summary_at": t0 + 900.0})),
+        ],
+        vec![of("idle", json!({"replied": t0 - 1.0, "summary_at": t0}))],
+        vec![of("waiting", json!({"summary_at": t0 + 900.0}))],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let m = made(vec![card.clone()]);
+        let there = waits(t0 - 20.0);
+        m.mind.mind().unwrap();
+        for _ in 0..3 {
+            m.rows.set(vec![of("idle", json!({}))]);
+            m.mind.mind().unwrap();
+            m.mind.age(180.0);
+        }
+        assert_eq!(
+            (there(), told()),
+            (true, n),
+            "{n}: registered, and nothing more"
+        );
+        // (the question comes as its first turn, straight from the card)
+        if n == 2 {
+            m.rows.set(vec![card.clone()]);
+            m.mind.mind().unwrap();
+        }
+        for r in then {
+            m.rows.set(vec![r]);
+            m.mind.mind().unwrap();
+        }
+        assert_eq!((there(), told()), (false, n + 1), "{n}: it has stopped");
+    }
+    w.nothing_ran();
+}
+
+/// A wait is for the session that was started and for the one that asked, whatever the two are called by now: by their
+/// records' ids. A name one of them left goes to another session, whose end is not its answer, and which is not told
+/// what it did not ask. (Fixed after 0.59.0, brief 68: after a restart, the answer of another project's session that had
+/// the name was sent, and the wait was over.)
+#[test]
+fn a_wait_is_for_the_sessions_not_for_their_names() {
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let of = |name: &str, kept: &str, state: &str, more: Value| {
+        let mut r = row(name, state, "claude", pane(), json!({"kept": kept}));
+        r.extend(obj(more));
+        r
+    };
+    let done = |title: &str, said: &str| json!({"title": title, "summary": said, "replied": t0 - 2.0, "summary_at": t0 + 900.0});
+    let other = of("helper", "k2", "idle", done("Another project", "its own"));
+    let lead = || of("lead", "k-lead", "idle", json!({}));
+    let texts = |name: &str| -> Vec<String> {
+        mails(name, "new")
+            .into_iter()
+            .map(|(_, text, _)| text)
+            .collect()
+    };
+    // the one asked goes by `review` now, and works on; the name it had is another's, which has stopped
+    let there = waits(t0 - 20.0);
+    let m = made(vec![
+        other.clone(),
+        lead(),
+        of("review", "k1", "working", json!({})),
+    ]);
+    m.mind.mind().unwrap();
+    m.mind.age(180.0);
+    m.mind.mind().unwrap();
+    assert!(there() && texts("lead").is_empty());
+    // (the other writes to the one that waits: no answer of the one asked)
+    sturnus_mail::send("helper", "lead", "hello", None, false).unwrap();
+    m.mind.mind().unwrap();
+    assert!(there());
+    // it stops: told, by the name it has
+    m.rows.set(vec![
+        other.clone(),
+        lead(),
+        of("review", "k1", "idle", done("Docs", "all read")),
+    ]);
+    m.mind.mind().unwrap();
+    assert!(!there());
+    assert_eq!(
+        texts("lead")[1..],
+        ["review has stopped: idle. Docs — all read (you asked it: Review it)"]
+    );
+    // (its answer by mail, from the name it has now, ends the wait with nothing more to say)
+    let there = waits(t0 - 20.0);
+    m.rows.set(vec![
+        other.clone(),
+        lead(),
+        of("review", "k1", "working", json!({})),
+    ]);
+    sturnus_mail::send("review", "lead", "all read", None, false).unwrap();
+    m.mind.mind().unwrap();
+    assert!(!there());
+    // one that has ended is tied to its record no more: by the name the record has for it
+    let there = waits(t0 - 20.0);
+    m.typer
+        .called
+        .lock()
+        .unwrap()
+        .insert("k1".into(), "review".into());
+    m.rows.set(vec![
+        other.clone(),
+        lead(),
+        row(
+            "review",
+            "ended",
+            "claude",
+            pane(),
+            json!({"summary": "all read"}),
+        ),
+    ]);
+    m.mind.mind().unwrap();
+    assert!(!there());
+    assert_eq!(
+        texts("lead").last().unwrap(),
+        "review has exited (you asked it: Review it). Last: all read"
+    );
+    // the one that waits goes by `boss` now, and its name is another's: it is told, not the other
+    let there = waits(t0 - 20.0);
+    let before = texts("lead").len();
+    let stopped = || of("review", "k1", "idle", done("Docs", "all read"));
+    let not_it = of("lead", "k3", "idle", json!({}));
+    m.rows.set(vec![
+        not_it.clone(),
+        of("boss", "k-lead", "idle", json!({})),
+        stopped(),
+    ]);
+    m.mind.mind().unwrap();
+    assert!(!there());
+    assert_eq!((texts("boss").len(), texts("lead").len()), (1, before));
+    // (it is not there, and its name is another's: nobody is told, and the wait stands until it is back)
+    let there = waits(t0 - 20.0);
+    m.rows.set(vec![not_it.clone(), stopped()]);
+    m.mind.mind().unwrap();
+    assert!(there() && texts("lead").len() == before);
+    m.rows.set(vec![
+        not_it,
+        of("boss", "k-lead", "idle", json!({})),
+        stopped(),
+    ]);
+    m.mind.mind().unwrap();
+    assert_eq!((there(), texts("boss").len()), (false, 2));
+    // (two rows of one record, an old one that is over and the one that runs: the one that runs tells how it stands)
+    let there = waits(now());
+    let told = texts("lead").len();
+    for state in ["working", "working"] {
+        m.rows.set(vec![
+            lead(),
+            of("review", "k1", state, json!({})),
+            of("old", "k1", "ended", json!({})),
+        ]);
+        m.mind.mind().unwrap();
+        m.mind.age(180.0);
+    }
+    m.rows.set(vec![
+        lead(),
+        of("review", "k1", "idle", json!({"summary_at": t0 + 900.0})),
+    ]);
+    m.mind.mind().unwrap();
+    assert_eq!((there(), texts("lead").len()), (false, told + 1));
     w.nothing_ran();
 }
 

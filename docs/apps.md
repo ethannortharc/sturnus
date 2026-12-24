@@ -185,6 +185,8 @@ You may change and remove everything. A session may add an app, and change or re
 
 This keeps one session from changing another's app by a slip. It is no wall: `amail` takes a session's name on its word, and every session runs as you.
 
+A session's name may have several words, as Claude Code's `/rename` takes one. One the deck cannot write into a command (with `"`, `` ` ``, `$`, `\`, `!`, `/`, something unseen, or beginning with `-` or `.`) could not be told what came of what it asked for: `amail app` refuses it at once and says how the session takes another.
+
 ## Switching it off
 
 **Settings → Program & plugins**, under *Built-in plugins*: **Apps**. Switched off:

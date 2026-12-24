@@ -698,6 +698,7 @@ const originT = o => { if (LANG !== 'en' || !o) return o; const m = o.match(/^�
 const mlabel = s => (LANG === 'en' ? String(s || '').replace('OpenAI 兼容接口', 'OpenAI-compatible API').replace('默认模型', 'default model') : String(s || ''));
 
 Object.assign(EN, {  // (the phone's page)
+  '概要': 'Overview',
 "手机 App": "Phone app",
 "Sturnus 的 iPhone App 能同时连几台机器，把它们的会话放在一个列表里。用手机的相机扫下面的码，或者在 App 里点 + 输入地址和配对码。": "The Sturnus iPhone app connects to several machines at once and lists their sessions together. Scan the code below with the phone’s camera, or tap + in the app and type the address and pairing code.",
 "连一台手机": "Pair a phone",
@@ -1590,13 +1591,15 @@ const subsOn = s => (s.subs || []).filter(a => a.state !== 'done');
 // (at work: it writes, or nothing says that it ended, on a long command, say)
 const subOn = a => a.state === 'working' || (!!a.back && a.state !== 'done');
 // what goes on in the background of a session, by the deck's word: the commands and watches it left running, its
-// sub-agents at work, and the runs it started that have no window of their own
+// sub-agents at work, and the runs it started that have no window of their own; and the sessions it started whose answer
+// it waits for (`asked`), which are sessions of their own and do not end with it
 function backOf(s) {
   const up = s && !['gone', 'ended'].includes(s.state);
   // (one that wrote a moment ago after its turn was over, and that the deck does not say goes on: cut off with the turn)
-  return up ? { jobs: s.jobs || [], subs: (s.subs || []).filter(a => subOn(a) && (a.back || s.state === 'working')), kids: kidsOf(s).filter(c => (c.sub || c.from) && standing(c)[0] === 'working') } : { jobs: [], subs: [], kids: [] };
+  return up ? { jobs: s.jobs || [], subs: (s.subs || []).filter(a => subOn(a) && (a.back || s.state === 'working')), kids: kidsOf(s).filter(c => (c.sub || c.from) && standing(c)[0] === 'working'), asked: (s.awaits || []).map(id => kOf(id)).filter(Boolean) } : { jobs: [], subs: [], kids: [], asked: [] };
 }
-const backN = s => { const b = backOf(s); return b.jobs.length + b.subs.length + b.kids.length; };
+const backN = s => { const b = backOf(s); return b.jobs.length + b.subs.length + b.kids.length + b.asked.length; };
+const backOwn = s => backN(s) - backOf(s).asked.length;  // (those of them that end with it)
 const jobName = j => j.what || j.cmd || tt('一个命令', 'A command');
 const jobKind = j => (j.kind === 'watch' ? tt('持续监看', 'Watch') : tt('命令', 'Command'));
 function spanT(sec) { sec = Math.max(0, sec); return sec < 3600 ? t('{n} 分钟', { n: Math.max(1, Math.round(sec / 60)) }) : t('{n} 小时', { n: Math.floor(sec / 3600) }); }
@@ -1923,12 +1926,18 @@ function renderSession() {
   else drawMsgs(s);
 }
 
+// the sessions it started whose answer it waits for, on the phone (a wide window has them in the tab 「后台」)
+function askedPanel(s) {
+  const all = backOf(s).asked;
+  return all.length ? `<div class="panel"><h4>${tt('在等它启动的会话回答', 'Waiting for an answer from')}</h4><div class="kid-list">${all.map(c => { const [st, label] = kStand(c), l = kLive(c); return `
+        <div class="kid-row">${mark(c.kind, st, 'sm')}<div${l ? ` data-go="${esc(l.id)}"` : ''}><b>${esc(kTitle(c))}</b><p>${esc(label)}</p></div></div>`; }).join('')}</div></div>` : '';
+}
 function drawOverview(s, k) {
   const a = attention(s);
   const decs = (S.decisions || []).filter(d => d.sid === s.id), st = storyOf(s);
   const typing = document.activeElement && ['rText', 'rName'].includes(document.activeElement.id);
   if (typing && sig.ov) return drawSay(s);
-  draw('ov', [s.id, s.summary, s.needs_you, s.waiting_for, a, asksSig(s), s.said, s.loc, s.cwd, s.home, s.session, decs.length, st && [st.at, st.left, st.busy, st.asked], (S.storying || []).includes(s.id), s.summary_at && Math.floor(s.summary_at / 30), tick(), kidsOf(s).map(c => [c.id, c.state, c.busy_back, (c.jobs || []).length, c.status, c.summary]), (s.subs || []).map(x => [x.id, x.state, x.at, x.back]), (s.jobs || []).map(j => j.id), s.busy_back,
+  draw('ov', [s.id, s.summary, s.needs_you, s.waiting_for, a, asksSig(s), s.said, s.loc, s.cwd, s.home, s.session, decs.length, st && [st.at, st.left, st.busy, st.asked], (S.storying || []).includes(s.id), s.summary_at && Math.floor(s.summary_at / 30), tick(), kidsOf(s).map(c => [c.id, c.state, c.busy_back, (c.jobs || []).length, c.status, c.summary]), (s.subs || []).map(x => [x.id, x.state, x.at, x.back]), (s.jobs || []).map(j => j.id), s.busy_back, backOf(s).asked.map(c => [c.id, kTitle(c), kStand(c)]),
     s.project, s.workspace, s.attrib, s.work, s.branch, Object.keys(S.projects || {}).length, taskSig((S.tasks || []).filter(x => taskOpen(x) && (x.scope === (s.project || s.workspace) || x.sessions.some(l => l.name === s.name))))], () => {
     const keep = $('#rText') ? $('#rText').value : '';
     $('#tabBody').innerHTML = `<div class="s-body"><div class="s-grid"><div>
@@ -1936,6 +1945,7 @@ function drawOverview(s, k) {
         : `<div class="panel"><h4>${t('写给它')}</h4>${replyBox(s)}</div>`}
       <div class="panel"><h4>${t('现在在做')}<span class="r hint">${s.summary_at ? t('总结于 {t}前', { t: ago(s.summary_at) }) : ''}</span></h4><div class="now ${k === 'claude' ? 'serif' : k === 'codex' ? 'mono' : ''}">${esc(s.summary || t('还没有总结'))}</div></div>
       ${s.said ? `<div class="panel"><h4>${t('它最后说的话')}</h4><div class="said">${md(s.said)}</div></div>` : ''}
+      ${askedPanel(s)}
       ${(s.jobs || []).length ? `<div class="panel"><h4>${tt('后台在跑的命令', 'Commands running in the background')}<span class="r hint">${t('{n} 个', { n: s.jobs.length })}</span></h4><div class="kid-list">${s.jobs.map(j => `
         <div class="kid-row job"><span class="mark sm sub working">${I.term}</span><div><b>${esc(jobName(j))}</b><p>${jobKind(j)} · ${tt(`已跑 ${spanT(Date.now() / 1000 - j.start)}`, `for ${spanT(Date.now() / 1000 - j.start)}`)}</p></div></div>`).join('')}</div></div>` : ''}
       ${kidsOf(s).length || (s.subs || []).length ? `<div class="panel"><h4>${t('它启动的子 agent')}<span class="r hint">${t('{n} 个', { n: kidsOf(s).length + (s.subs || []).length })}</span></h4><div class="kid-list">${(s.subs || []).map(a => `
