@@ -9,6 +9,7 @@
 //! nothing), and none ends a process but one it started itself.
 
 mod p13;
+mod page;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -1745,7 +1746,7 @@ fn a_stopped_session_goes_on_in_a_new_terminal_and_another_agent_starts_it_anew(
         (mark, Value::Object(l)),
         (
             marker,
-            json!({"kind": "claude", "name": "Fix the list", "group": "tmux:work", "cwd": proj, "kept": kid})
+            json!({"kind": "claude", "name": "Fix the list", "group": "tmux:work", "cwd": proj, "kept": kid, "given": true})
         )
     );
     assert_eq!(
@@ -3780,6 +3781,10 @@ fn opened_since(m: &Made) -> Value {
         .iter()
         .map(|(_, n)| n.clone())
         .collect();
+    // (that its first words went with the start is this program's own: `sessions::collect`, `lasting`)
+    for (_, l) in m.rows.launched.lock().unwrap().iter_mut() {
+        assert!(l.shift_remove("given").is_none_or(|g| g == json!(true)));
+    }
     let out = json!({"asked": asked, "launched": values(&m.rows.launched), "pending": pending, "linking": linking, "notes": m.rows.notes()});
     m.ran.lock().unwrap().clear();
     m.rows.launched.lock().unwrap().clear();
@@ -6443,11 +6448,11 @@ fn the_form_says_what_a_session_begun_there_is_given() {
     // one's; set anew for that one it is said once)
     set(&mid(&lib), "opus", "");
     agents(json!({"do": "words", "project": mid(&lib), "text": "Of the library"}));
-    assert!(
-        record
-            .set(&mid(&lib), None, None, Some(&mid(&app)), None)
-            .unwrap()
-    );
+    let made_one = |id: &str, into: &str| {
+        assert!(record.set(id, None, None, Some(into), None).unwrap());
+        sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    };
+    made_one(&mid(&lib), &mid(&app));
     let both = "claude --model opus --effort max go";
     check(
         &app,
@@ -6476,8 +6481,1182 @@ fn the_form_says_what_a_session_begun_there_is_given() {
         json!([["fable", "set"], ["max", "set"], mid(&app)]),
         "claude --model fable --effort max go",
     );
-    let told = sturnus_deck::prefs::words_for(&Config::load().all(), &[&lib]);
-    assert_eq!(told, Default::default());
+    let told = |place: &str| sturnus_deck::prefs::words_for(&Config::load().all(), &[place]).1;
+    assert_eq!((told(&lib), told(&app)), Default::default());
+    // (words written for the one are its own: parted, the other has its own again, which stood under them)
+    agents(json!({"do": "words", "project": mid(&app), "text": "Of both"}));
+    assert_eq!(
+        (told(&lib), told(&app)),
+        ("Of both".into(), "Of both".into())
+    );
+    made_one(&mid(&lib), "");
+    assert_eq!(
+        (told(&lib), told(&app)),
+        ("Of the library".into(), "Of both".into())
+    );
+    agents(json!({"do": "words", "project": mid(&app), "text": ""}));
+    made_one(&mid(&lib), &mid(&app));
+    assert_eq!(told(&app), "Of the library");
+    agents(json!({"do": "words", "project": mid(&app), "text": ""}));
+    assert_eq!((told(&lib), told(&app)), Default::default());
+    made_one(&mid(&lib), "");
+    assert_eq!(
+        (told(&lib), told(&app)),
+        ("Of the library".into(), String::new())
+    );
+}
+
+/// What the page sends with a change of the line LINK, or to take it away, as `keep` shows it to that page now: the
+/// project, the line's words, and whose it is.
+fn as_drawn(m: &Made, id: &str, link: &str) -> Value {
+    let v = m.keep.material(id).unwrap();
+    let list = v["list"].as_array().unwrap();
+    let x = list.iter().find(|x| x["link"] == link).unwrap();
+    json!({"id": id, "link": link, "had": x["what"], "on": x["on"]})
+}
+
+/// A and B laid together, B's over A's.
+fn with(a: Value, b: Value) -> Value {
+    let mut a = obj(a);
+    a.extend(obj(b));
+    a.into()
+}
+
+/// The documents kept elsewhere that the person lists for a project (brief 69): put, changed, taken away and put back
+/// where it was, each refusal in words; what a session of the project is told; what of the words stands beside them;
+/// and all of it still so when two projects are made one.
+#[test]
+fn a_project_s_material_is_listed_by_the_person_and_told_to_its_sessions() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    let (a, l) = (mid(&app), mid(&lib));
+    let sent = |b: Value| answer(m.keep.act("material", &obj(b)));
+    let put = |id: &str, link: &str, what: &str| {
+        sent(json!({"do": "put", "id": id, "link": link, "what": what}))
+    };
+    let whats = |id: &str| -> Vec<String> {
+        m.keep.material(id).unwrap()["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["what"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let told_in = |place: &str| -> String {
+        let cfg = Config::load().all();
+        sturnus_deck::material::told(&sturnus_deck::prefs::material_for(&cfg, &[place]))
+    };
+    // (nothing yet: an empty list, of a project that has a folder)
+    let none = m.keep.material(&a).unwrap();
+    assert_eq!(
+        none,
+        json!({"ok": true, "id": a, "ids": [a], "folder": true, "most": 12, "what_most": 120, "list": []})
+    );
+    assert_eq!(m.keep.material("m-none"), None);
+    assert_eq!(m.keep.material(""), None);
+    // (put: kept without what Google adds to a copied link, and shown with what it leads to)
+    let folder = "https://drive.google.com/drive/folders/1AbC";
+    let (ok, r) = put(
+        &a,
+        &format!(" {folder}?usp=drive_link "),
+        " The  plans\nof the app ",
+    );
+    assert!(ok, "{r}");
+    assert_eq!(
+        r["list"],
+        json!([{"link": folder, "what": "The plans of the app", "kind": "drive-folder", "name": "Drive 文件夹",
+                "of": "google drive", "on": [a]}])
+    );
+    assert!(put(&a, "https://example.com/spec", "规格").0);
+    assert!(put(&a, "https://docs.google.com/document/d/9/edit", "会议记录").0);
+    // (saved: a deck started anew has it, and a session begun in the project's folder is told of it)
+    let line = format!("- The plans of the app (Google Drive folder): {folder}");
+    assert!(told_in(&format!("{app}/src")).contains(&line));
+    assert_eq!(told_in(&lib), "");
+    // (what is refused, and that nothing came of it)
+    for (b, says) in [
+        (
+            json!({"do": "put", "id": a, "link": "example.com/x", "what": "w"}),
+            "要一个完整的网址",
+        ),
+        (
+            json!({"do": "put", "id": a, "link": "javascript:alert(1)", "what": "w"}),
+            "要一个完整的网址",
+        ),
+        (
+            json!({"do": "put", "id": a, "link": "https://me:word@example.com/", "what": "w"}),
+            "要一个完整的网址",
+        ),
+        (
+            json!({"do": "put", "id": a, "link": "https://example.com/new", "what": " \n "}),
+            "写一句它是什么",
+        ),
+        (
+            json!({"do": "put", "id": a, "link": "https://example.com/new", "what": "x".repeat(121)}),
+            "写一句它是什么",
+        ),
+        (
+            json!({"do": "put", "id": a, "link": format!("{folder}?usp=sharing"), "what": "again"}),
+            "已经在列表里了",
+        ),
+        (
+            json!({"do": "put", "id": a, "link": "https://example.com/new", "what": "w", "was": "https://example.com/gone"}),
+            "已经不在了",
+        ),
+        (
+            json!({"do": "put", "id": a, "link": folder, "what": "w", "was": "https://example.com/spec"}),
+            "已经在列表里了",
+        ),
+        (
+            json!({"do": "drop", "id": a, "link": "https://example.com/gone"}),
+            "已经不在了",
+        ),
+        (
+            json!({"do": "put", "id": "m-none", "link": "https://example.com/new", "what": "w"}),
+            "没有这个项目",
+        ),
+        (
+            json!({"do": "put", "link": "https://example.com/new", "what": "w"}),
+            "没有这个项目",
+        ),
+        (json!({"do": "wash", "id": a}), "不认识的操作"),
+    ] {
+        let (ok, r) = sent(b.clone());
+        // (where the page had another list before it than there is, that is given with it)
+        let (msg, list) = (r.get("msg").unwrap_or(&r), r.get("list"));
+        assert!(!ok && msg.as_str().unwrap().contains(says), "{b}: {r}");
+        assert_eq!(list.is_some(), says == "已经不在了", "{b}");
+    }
+    assert_eq!(whats(&a), ["The plans of the app", "规格", "会议记录"]);
+    // (changed in its place: its line alone, or its link too)
+    let was = "https://example.com/spec";
+    let change = |link: &str, what: &str| {
+        let b = json!({"do": "put", "link": link, "what": what, "was": was});
+        sent(with(as_drawn(&m, &a, was), b)).0
+    };
+    let drop = |link: &str| sent(with(as_drawn(&m, &a, link), json!({"do": "drop"})));
+    assert!(change(was, "规格 v2"));
+    assert!(change("https://example.com/v3", "规格 v3"));
+    assert_eq!(whats(&a), ["The plans of the app", "规格 v3", "会议记录"]);
+    // (taken away, and put back where it was)
+    let v3 = "https://example.com/v3";
+    let (ok, r) = drop(v3);
+    let on = json!([{"id": a, "at": 1, "row": {"link": v3, "what": "规格 v3"}}]);
+    assert_eq!(
+        (ok, &r["gone"]),
+        (
+            true,
+            &json!({"link": v3, "what": "规格 v3", "at": 1, "on": on, "all": 3, "of": [a]})
+        )
+    );
+    assert_eq!(whats(&a), ["The plans of the app", "会议记录"]);
+    let back = json!({"do": "put", "back": true, "id": a});
+    let (ok, r) = sent(with(r["gone"].clone(), back));
+    assert_eq!((ok, &r["kept"], &r["to"]), (true, &json!(v3), &json!([])));
+    assert_eq!(whats(&a), ["The plans of the app", "规格 v3", "会议记录"]);
+    // (the words of a project and its material stand beside each other: neither takes the other away)
+    let words = |id: &str, text: &str| {
+        assert!(
+            act(
+                &m,
+                "agents",
+                json!({"do": "words", "project": id, "text": text})
+            )
+            .0
+        )
+    };
+    let words_in = |place: &str| sturnus_deck::prefs::words_for(&Config::load().all(), &[place]).1;
+    words(&a, "Test first");
+    words(&a, "");
+    assert_eq!((words_in(&app), whats(&a).len()), (String::new(), 3));
+    assert!(
+        told_in(&app).contains(&line),
+        "the project is still found by its folders"
+    );
+    words(&a, "Test first");
+    assert!(drop(v3).0);
+    assert_eq!((words_in(&app), whats(&a).len()), ("Test first".into(), 2));
+    // (two made one: what was listed for either is the one's, each once, told in the folders of both)
+    assert!(put(&l, "https://example.com/lib", "库的说明").0);
+    assert!(put(&l, folder, "The same folder").0);
+    assert!(record.set(&l, None, None, Some(&a), None).unwrap());
+    sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    for place in [&app, &lib] {
+        let said = told_in(place);
+        assert!(
+            said.contains(&line) && said.contains("- 库的说明 ("),
+            "{said}"
+        );
+        assert_eq!(words_in(place), "Test first");
+    }
+    let both = ["The plans of the app", "会议记录", "库的说明"];
+    assert_eq!(
+        (whats(&a), whats(&l)),
+        (
+            both.map(String::from).to_vec(),
+            both.map(String::from).to_vec()
+        )
+    );
+    assert!(put(&l, "https://example.com/more", "More").0);
+    for place in [&app, &lib] {
+        let said = told_in(place);
+        assert!(
+            said.contains(&line)
+                && said.contains("- 库的说明 (web page): https://example.com/lib")
+                && said.contains("- More "),
+            "{said}"
+        );
+        assert_eq!(words_in(place), "Test first");
+    }
+    // (no more than twelve)
+    for i in whats(&a).len()..12 {
+        assert!(put(&a, &format!("https://example.com/n{i}"), "One more").0);
+    }
+    let (ok, r) = put(&a, "https://example.com/too-many", "One too many");
+    assert!(!ok && r.as_str().unwrap().contains("最多 12 条"), "{r}");
+    // (the last taken away: nothing is left of it in the settings, and the words stay)
+    for x in m.keep.material(&a).unwrap()["list"].as_array().unwrap() {
+        assert!(drop(x["link"].as_str().unwrap()).0);
+    }
+    let mut left = Config::load().all()["prefs"]["projects"].clone();
+    let of = left[&a]["folders"].as_array_mut().unwrap();
+    of.sort_by_key(|f| f.to_string());
+    assert_eq!(
+        left,
+        json!({a.clone(): {"words": "Test first", "folders": [app, lib]}})
+    );
+    words(&a, "");
+    assert_eq!(Config::load().all()["prefs"]["projects"], json!({}));
+}
+
+/// Of two projects made one each keeps its own list, words and folders under the one they are shown and told as: parted
+/// again, each has its own, with what was changed meanwhile.
+#[test]
+fn what_is_listed_for_projects_made_one_is_each_s_own_again_when_they_are_parted() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    let (a, l) = (mid(&app), mid(&lib));
+    let link = |n: &str| format!("https://example.org/{n}");
+    let act = |b: Value| {
+        let (ok, r) = answer(m.keep.act("material", &obj(b.clone())));
+        assert!(ok, "{b}: {r}");
+        r
+    };
+    let put = |id: &str, n: &str| {
+        act(json!({"do": "put", "id": id, "link": link(n), "what": n}));
+    };
+    let words = |id: &str, text: &str| {
+        let (ok, r) = answer(m.keep.act(
+            "agents",
+            &obj(json!({"do": "words", "project": id, "text": text})),
+        ));
+        assert!(ok, "{r}");
+    };
+    let into = |x: &str| {
+        assert!(record.set(&l, None, None, Some(x), None).unwrap());
+        sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    };
+    // (what the page shows of a project, what a session is told in its folder, and its words there: the same list)
+    let told = |id: &str, place: &str| -> (String, String) {
+        let cfg = Config::load().all();
+        let start = sturnus_deck::prefs::material_for(&cfg, &[place]);
+        let start: Vec<&str> = start.iter().map(|x| x.what.as_str()).collect();
+        let v = m.keep.material(id).unwrap();
+        let list = v["list"].as_array().unwrap();
+        let page: Vec<&str> = list.iter().map(|x| x["what"].as_str().unwrap()).collect();
+        assert_eq!(start, page);
+        let words = sturnus_deck::prefs::words_for(&cfg, &[place]).1;
+        (page.join(" "), words)
+    };
+    let both = |list: &str, words: &str| {
+        for place in [&app, &lib] {
+            assert_eq!(told(&a, place), (list.to_string(), words.to_string()));
+        }
+    };
+    let each = |of_app: (&str, &str), of_lib: (&str, &str)| {
+        let own = |(x, y): (&str, &str)| (x.to_string(), y.to_string());
+        assert_eq!(told(&a, &app), own(of_app));
+        assert_eq!(told(&l, &lib), own(of_lib));
+    };
+    for (id, n) in [(&a, "app"), (&l, "lib")] {
+        put(id, n);
+        words(id, n);
+    }
+    put(&l, "lib2");
+    each(("app", "app"), ("lib lib2", "lib"));
+    into(&a);
+    both("app lib lib2", "app");
+    // (each line says whose it is; a new one is the first's)
+    let on = |v: &Value| -> Vec<Value> {
+        let list = v["list"].as_array().unwrap().iter();
+        list.map(|x| x["on"].clone()).collect()
+    };
+    assert_eq!(
+        on(&m.keep.material(&l).unwrap()),
+        [json!([a]), json!([l]), json!([l])]
+    );
+    put(&l, "together");
+    both("app together lib lib2", "app");
+    // (changed, and taken away and put back, on the list it stands on)
+    let of = |n: &str| as_drawn(&m, &a, &link(n));
+    act(with(
+        of("lib2"),
+        json!({"do": "put", "was": link("lib2"), "what": "lib3"}),
+    ));
+    let gone = act(with(of("lib"), json!({"do": "drop"})))["gone"].clone();
+    let on = json!([{"id": l, "at": 0, "row": {"link": link("lib"), "what": "lib"}}]);
+    assert_eq!(
+        gone,
+        json!({"link": link("lib"), "what": "lib", "at": 2, "on": on, "all": 4, "of": [a, l]})
+    );
+    both("app together lib3", "app");
+    act(with(gone, json!({"do": "put", "id": a, "back": true})));
+    both("app together lib lib3", "app");
+    into("");
+    each(("app together", "app"), ("lib lib3", "lib"));
+    // (one the record does not have is left as it is; and nothing is written where all is in line)
+    let conf = || std::fs::read_to_string(sturnus_base::paths::conf()).unwrap();
+    m.cfg
+        .part_saved("prefs", |p| {
+            let of = p["projects"].as_object_mut().unwrap();
+            of.insert(
+                "m-elsewhere".into(),
+                json!({"words": "x", "folders": ["/elsewhere"]}),
+            );
+        })
+        .unwrap();
+    let was = conf();
+    let at = std::fs::metadata(sturnus_base::paths::conf())
+        .unwrap()
+        .modified()
+        .unwrap();
+    sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    let now = std::fs::metadata(sturnus_base::paths::conf()).unwrap();
+    assert_eq!((conf(), now.modified().unwrap()), (was, at));
+    // (one without a folder, made one with one that has: what is written for it is that one's, whose sessions are told)
+    let topic = record.add("Moving house", None).unwrap().unwrap();
+    into(&topic);
+    put(&topic, "house");
+    words(&topic, "Of the house");
+    assert_eq!(told(&topic, &lib).1, "Of the house");
+    into("");
+    each(("app together", "app"), ("lib lib3 house", "Of the house"));
+    assert_eq!(m.keep.material(&topic).unwrap()["list"], json!([]));
+}
+
+/// Two pages open on one project: what each adds is there, however close together; a change of a line another page
+/// changed or took away is not made unseen, and the answer has the list as it is.
+#[test]
+fn what_two_pages_do_at_once_is_all_there_and_none_writes_over_the_other_unseen() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, _, _, record) = garden(&w, &m);
+    let one = stopped(&w, &m, &app, "conv-a", "Work", "conv-a");
+    told(
+        &m,
+        &one,
+        100.0,
+        "update it",
+        &format!("Edit({app}/main.py)"),
+    );
+    record.index(false, None, true, true).unwrap();
+    let a = sturnus_matters::Matters::mid("repo", &app);
+    let link = |n: &str| format!("https://example.org/{n}");
+    let act = |b: Value| answer(m.keep.act("material", &obj(b)));
+    let put = |n: &str| act(json!({"do": "put", "id": a, "link": link(n), "what": n})).0;
+    let words = |text: &str| {
+        let b = json!({"do": "words", "project": a, "text": text});
+        answer(m.keep.act("agents", &obj(b))).0
+    };
+    let saved = || {
+        let cfg = Config::load().all();
+        let list = sturnus_deck::prefs::material_for(&cfg, &[&app]);
+        let mut list: Vec<String> = list.into_iter().map(|x| x.what).collect();
+        list.sort();
+        (list, sturnus_deck::prefs::words_for(&cfg, &[&app]).1)
+    };
+    for i in 0..30 {
+        let (go, text) = (std::sync::Barrier::new(3), format!("round {i}"));
+        let all = std::thread::scope(|s| {
+            let some = ["one", "two"].map(|n| {
+                let (go, put) = (&go, &put);
+                s.spawn(move || {
+                    go.wait();
+                    put(n)
+                })
+            });
+            go.wait();
+            words(&text) && some.map(|t| t.join().unwrap()) == [true; 2]
+        });
+        assert!(all, "{text}");
+        assert_eq!(saved(), (vec!["one".into(), "two".into()], text));
+        for n in ["one", "two"] {
+            assert!(act(json!({"do": "drop", "id": a, "link": link(n), "had": n, "on": [a]})).0);
+        }
+    }
+    // (the page had other words before it than there are now)
+    assert!(put("plan"));
+    let change = |had: &str, what: &str| {
+        let l = link("plan");
+        act(json!({"do": "put", "id": a, "link": l, "was": l, "had": had, "on": [a], "what": what}))
+    };
+    assert!(change("plan", "The plan").0);
+    let (ok, r) = change("plan", "Another plan");
+    assert_eq!(
+        (ok, &r["msg"], &r["list"][0]["what"]),
+        (
+            false,
+            &json!("这一条刚在别处改成了「The plan」"),
+            &json!("The plan")
+        )
+    );
+    assert!(r["ok"].is_null(), "{r}");
+    // (the same words as there are: nothing to say)
+    assert!(change("plan", "The plan").0);
+    assert!(change("The plan", "Another plan").0);
+    // (nor is a line taken away that says something else than the page showed)
+    let drop = |had: Value| {
+        act(with(
+            json!({"do": "drop", "id": a, "link": link("plan"), "on": [a]}),
+            had,
+        ))
+    };
+    for had in [json!({"had": "The plan"}), json!({})] {
+        let (ok, r) = drop(had);
+        assert_eq!(
+            (ok, &r["msg"], &r["list"][0]["what"]),
+            (
+                false,
+                &json!("这一条刚在别处改成了「Another plan」"),
+                &json!("Another plan")
+            )
+        );
+    }
+    // (nor where it is not said whose it is, or what it said: a page from before that)
+    let l = link("plan");
+    let same = json!({"do": "put", "id": a, "link": l, "was": l, "what": "Another plan"});
+    for b in [
+        json!({"do": "drop", "id": a, "link": l, "had": "Another plan"}),
+        with(same.clone(), json!({"on": [a]})),
+    ] {
+        let (ok, r) = act(b.clone());
+        assert!(!ok && r["list"][0]["what"] == "Another plan", "{b}: {r}");
+    }
+    assert!(act(with(same, json!({"had": "The plan"}))).0);
+    assert!(drop(json!({"had": "Another plan"})).0);
+    let (ok, r) = change("Another plan", "x");
+    assert_eq!(
+        (ok, &r["msg"], &r["list"]),
+        (false, &json!("这一条已经不在了"), &json!([]))
+    );
+}
+
+/// Projects made one may have more than twelve lines together: all are kept and shown, no more can be added, and a
+/// session is told how many it is not told of.
+#[test]
+fn more_lines_than_one_project_may_have_are_kept_and_counted_when_projects_are_made_one() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    let (a, l) = (mid(&app), mid(&lib));
+    let act = |b: Value| answer(m.keep.act("material", &obj(b)));
+    let long = "x".repeat(200);
+    let link = |i: usize| format!("https://example.org/{i}/{long}");
+    let put = |id: &str, i: usize| {
+        act(json!({"do": "put", "id": id, "link": link(i), "what": format!("row-{i}")}))
+    };
+    for i in 0..24 {
+        assert!(put(if i < 12 { &a } else { &l }, i).0, "{i}");
+    }
+    assert!(!put(&l, 99).0);
+    assert!(record.set(&l, None, None, Some(&a), None).unwrap());
+    sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    let v = m.keep.material(&a).unwrap();
+    assert_eq!(
+        (v["list"].as_array().unwrap().len(), &v["most"]),
+        (24, &json!(12))
+    );
+    assert!(!put(&a, 99).0);
+    let cfg = Config::load().all();
+    let start = sturnus_deck::material::told(&sturnus_deck::prefs::material_for(&cfg, &[&lib]));
+    let lines = start.matches("\n- row-").count();
+    assert!(lines > 5 && lines < 24, "{lines}");
+    let rest = format!("\n({} more: amail find --here lists them all.)", 24 - lines);
+    assert!(start.ends_with(&rest), "{start}");
+    // (one taken away is put back though there are more than twelve)
+    let drop = |id: &str, i: usize| {
+        let (ok, r) = act(with(as_drawn(&m, id, &link(i)), json!({"do": "drop"})));
+        assert!(ok, "{r}");
+        with(
+            r["gone"].clone(),
+            json!({"do": "put", "id": id, "back": true}),
+        )
+    };
+    let back = drop(&a, 20);
+    assert!(act(back.clone()).0);
+    assert_eq!(m.keep.material(&a).unwrap()["list"], v["list"]);
+    let (ok, r) = act(back);
+    assert_eq!((ok, &r), (false, &json!("这个链接已经在列表里了")));
+    // (parted again each has twelve; the place one left was taken meanwhile: it is not put back over the limit, and
+    // is once there is room)
+    let back = drop(&a, 20);
+    assert!(record.set(&l, None, None, Some(""), None).unwrap());
+    sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    let count = |id: &str| {
+        m.keep.material(id).unwrap()["list"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert!(put(&l, 50).0);
+    assert_eq!((count(&a), count(&l)), (12, 12));
+    let (ok, r) = act(back.clone());
+    assert!(!ok && r.as_str().unwrap().contains("最多 12 条"), "{r}");
+    assert_eq!((count(&a), count(&l)), (12, 12));
+    drop(&l, 50);
+    assert!(act(back).0);
+    assert_eq!((count(&a), count(&l)), (12, 12));
+}
+
+/// Two projects made one may say each its own of the same link: a change is made where what was shown is said, and
+/// what the other says is not changed unseen; taken away and put back, each has its own again, also when they were
+/// parted meanwhile. And what the page showed holds only for the projects it was of then.
+#[test]
+fn what_two_projects_say_of_one_link_stays_each_s_own() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    let (a, l) = (mid(&app), mid(&lib));
+    let link = |n: &str| format!("https://example.org/{n}");
+    let act = |b: Value| answer(m.keep.act("material", &obj(b)));
+    let made_one = |x: &str| {
+        assert!(record.set(&l, None, None, Some(x), None).unwrap());
+        sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    };
+    let put = |id: &str, n: &str, what: &str| {
+        assert!(act(json!({"do": "put", "id": id, "link": link(n), "what": what})).0)
+    };
+    let said = |place: &str| -> Vec<String> {
+        let cfg = Config::load().all();
+        let list = sturnus_deck::prefs::material_for(&cfg, &[place]);
+        let name = |link: &str| link.rsplit('/').next().unwrap().to_string();
+        (list.iter())
+            .map(|x| format!("{}: {}", name(&x.link), x.what))
+            .collect()
+    };
+    let conf = || std::fs::read_to_string(sturnus_base::paths::conf()).unwrap();
+    put(&l, "notes", "Notes");
+    for (id, what) in [(&a, "of the app"), (&l, "of the library")] {
+        put(id, "plan", what);
+    }
+    put(&a, "same", "same");
+    put(&l, "same", "same");
+    made_one(&a);
+    let drawn = |n: &str| as_drawn(&m, &a, &link(n));
+    let change = |n: &str, to: &str, what: &str| {
+        let b = json!({"do": "put", "was": link(n), "link": link(to), "what": what});
+        act(with(drawn(n), b))
+    };
+    // (saved as it was: nothing is written)
+    let was = conf();
+    assert!(change("plan", "plan", "of the app").0);
+    assert_eq!(conf(), was);
+    // (other words: of the one that said what was shown; the same words of both: of both. Another link: wherever it is)
+    assert!(change("plan", "plan", "of the app, 2").0);
+    assert!(change("same", "same", "same, 2").0);
+    assert!(change("plan", "plan-2", "of the app, 3").0);
+    let of_app = ["plan-2: of the app, 3", "same: same, 2"];
+    let of_lib = ["notes: Notes", "plan-2: of the library", "same: same, 2"];
+    assert_eq!(said(&app), [&of_app[..], &of_lib[..1]].concat());
+    // (taken away and put back)
+    let (ok, r) = act(with(drawn("plan-2"), json!({"do": "drop"})));
+    assert!(ok, "{r}");
+    assert_eq!(said(&app), ["same: same, 2", "notes: Notes"]);
+    let back = |gone: &Value| {
+        let b = json!({"do": "put", "id": a, "back": true});
+        act(with(gone.clone(), b))
+    };
+    assert!(back(&r["gone"]).0);
+    made_one("");
+    assert_eq!(
+        (said(&app), said(&lib)),
+        (
+            of_app.map(String::from).to_vec(),
+            of_lib.map(String::from).to_vec()
+        )
+    );
+    // (a page that shows them made one takes a line away; they are parted before it is put back: each on its own list
+    // again, and that one of them is not shown here is said)
+    made_one(&a);
+    let gone =
+        ["plan-2", "notes"].map(|n| act(with(drawn(n), json!({"do": "drop"}))).1["gone"].clone());
+    made_one("");
+    assert_eq!(
+        (said(&app), said(&lib)),
+        (
+            vec!["same: same, 2".into()],
+            vec!["same: same, 2".to_string()]
+        )
+    );
+    for (gone, lines) in gone.iter().rev().zip([1, 2]) {
+        let (ok, r) = back(gone);
+        assert!(ok, "{r}");
+        assert_eq!(
+            (&r["to"], r["list"].as_array().unwrap().len()),
+            (&json!(["lib"]), lines)
+        );
+    }
+    assert_eq!(
+        (said(&app), said(&lib)),
+        (
+            of_app.map(String::from).to_vec(),
+            of_lib.map(String::from).to_vec()
+        )
+    );
+    // (what a page showed before they were made one, or before they were parted, was another line)
+    let (old, looks) = (drawn("same"), "合在一起的项目刚在别处变了：看一眼再点一次");
+    let refused = |b: &Value, more: Value| {
+        let (ok, r) = act(with(b.clone(), more));
+        assert_eq!((ok, &r["msg"]), (false, &json!(looks)), "{r}");
+        assert!(r["list"].as_array().is_some_and(|l| !l.is_empty()));
+    };
+    let new = json!({"do": "put", "was": link("same"), "what": "new"});
+    made_one(&a);
+    let both = drawn("same");
+    refused(&old, new.clone());
+    refused(&old, json!({"do": "drop"}));
+    made_one("");
+    refused(&both, new);
+    refused(&both, json!({"do": "drop"}));
+    assert_eq!(
+        (said(&app), said(&lib)),
+        (
+            of_app.map(String::from).to_vec(),
+            of_lib.map(String::from).to_vec()
+        )
+    );
+    // (never into another project's list: where the one it was listed for is no longer there, that is said)
+    let row = json!({"link": link("else"), "what": "x"});
+    for (on, says) in [
+        (
+            json!([{"id": "m-none", "at": 0, "row": row}]),
+            "它原来所在的项目已经没有了，放不回去",
+        ),
+        (
+            json!([{"id": a, "at": 0, "row": {"link": link("same"), "what": "x"}}]),
+            "没有可以放回去的",
+        ),
+        (json!([{"id": a, "at": 0}]), "没有可以放回去的"),
+        (json!([a]), "没有可以放回去的"),
+        (json!([]), "没有可以放回去的"),
+    ] {
+        let (ok, r) = back(&json!({"link": link("else"), "what": "x", "at": 0, "on": on}));
+        assert_eq!((ok, r), (false, json!(says)));
+    }
+}
+
+/// What a page shows is of the projects as they were made one then. Taken away for two and put back when one of them
+/// has been made one with a third: each of the two has its own again, though the third has the link too; and where one
+/// of the two has it again itself, nothing is put back and it is said, as often as it is tried. A line that is being
+/// changed as its project is parted is not added to the other in its place.
+#[test]
+fn a_line_goes_back_only_to_the_projects_it_was_taken_from() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let third = w.p("home/garden/third");
+    repo(&third);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [
+        ("conv-a", &app, "main.py"),
+        ("conv-b", &lib, "util.py"),
+        ("conv-c", &third, "c.py"),
+    ] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    let (a, l, c) = (mid(&app), mid(&lib), mid(&third));
+    let act = |b: Value| answer(m.keep.act("material", &obj(b)));
+    let made_one = |x: &str| {
+        assert!(record.set(&l, None, None, Some(x), None).unwrap());
+        sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    };
+    let link = "https://example.org/ref";
+    let put =
+        |id: &str, what: &str| act(json!({"do": "put", "id": id, "link": link, "what": what}));
+    let each = || {
+        let own = [&a, &l, &c].map(|id| m.keep.material(id).unwrap()["list"].clone());
+        own.map(|list| {
+            (list.as_array().unwrap().iter())
+                .map(|x| x["what"].clone())
+                .collect::<Vec<_>>()
+        })
+    };
+    for (id, what) in [(&a, "A"), (&l, "B"), (&c, "C")] {
+        assert!(put(id, what).0);
+    }
+    made_one(&a);
+    let drop = || act(with(as_drawn(&m, &a, link), json!({"do": "drop"}))).1["gone"].clone();
+    let back = |gone: &Value| {
+        act(with(
+            gone.clone(),
+            json!({"do": "put", "id": a, "back": true}),
+        ))
+    };
+    let gone = drop();
+    made_one(&c);
+    let (ok, r) = back(&gone);
+    assert!(ok, "{r}");
+    assert_eq!(r["to"], json!(["third"]));
+    made_one("");
+    assert_eq!(
+        each(),
+        [vec![json!("A")], vec![json!("B")], vec![json!("C")]]
+    );
+    // (the parted one has it again by now, in other words)
+    made_one(&a);
+    let gone = drop();
+    made_one("");
+    assert!(put(&l, "B, anew").0);
+    for _ in 0..2 {
+        let (ok, r) = back(&gone);
+        assert_eq!(
+            (ok, r),
+            (
+                false,
+                json!("项目「lib」的资料里又有这个链接了，所以没有放回去")
+            )
+        );
+        assert_eq!(each(), [vec![], vec![json!("B, anew")], vec![json!("C")]]);
+    }
+    assert!(act(with(as_drawn(&m, &l, link), json!({"do": "drop"}))).0);
+    assert!(back(&gone).0);
+    assert_eq!(
+        each(),
+        [vec![json!("A")], vec![json!("B")], vec![json!("C")]]
+    );
+    // (being changed on a page as its project is parted from the page's)
+    let one = "https://example.org/one";
+    assert!(act(json!({"do": "put", "id": l, "link": one, "what": "One"})).0);
+    let (ok, r) =
+        act(json!({"do": "put", "id": a, "link": one, "what": "Changed", "at": 1, "on": [l]}));
+    assert_eq!(
+        (ok, &r["msg"]),
+        (false, &json!("合在一起的项目刚在别处变了：看一眼再点一次"))
+    );
+    assert_eq!((each()[0].len(), &r["ids"]), (1, &json!([a])));
+}
+
+/// The settings are the person's to write too: what they wrote there by hand beside the running deck, for a project
+/// or for anything, is there after the deck brought the projects in line with the record; and what it cannot read of
+/// a list stays, whatever is changed on the page.
+#[test]
+fn what_the_person_wrote_in_the_settings_is_not_written_over() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    let (a, l) = (mid(&app), mid(&lib));
+    let link = |n: &str| format!("https://example.org/{n}");
+    let act = |b: Value| answer(m.keep.act("material", &obj(b)));
+    let put = |id: &str, n: &str| act(json!({"do": "put", "id": id, "link": link(n), "what": n})).0;
+    let made_one = |x: &str| {
+        assert!(record.set(&l, None, None, Some(x), None).unwrap());
+        sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    };
+    assert!(put(&a, "app") && put(&l, "lib"));
+    let conf = sturnus_base::paths::conf();
+    let read = || -> Value { serde_json::from_slice(&std::fs::read(&conf).unwrap()).unwrap() };
+    let mut mine = read();
+    mine["prefs"]["projects"][&l]["words"] = json!("written by hand");
+    mine["mine"] = json!("too");
+    let list = json!([{"link": link("lib"), "what": "lib", "note": "see page 3"}, {"link": link("later"), "what": ""}]);
+    mine["prefs"]["projects"][&l]["material"] = list.clone();
+    std::fs::write(&conf, mine.to_string()).unwrap();
+    // (all is in line: the file is not touched)
+    let at = || std::fs::metadata(&conf).unwrap().modified().unwrap();
+    let was = at();
+    for _ in 0..3 {
+        sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    }
+    assert_eq!((at(), read()), (was, mine.clone()));
+    // (made one: what is written is that, and the rest stands)
+    made_one(&a);
+    let of_lib = || read()["prefs"]["projects"][&l].clone();
+    let words = |place: &str| sturnus_deck::prefs::words_for(&m.cfg.all(), &[place]).1;
+    assert_eq!(
+        (&read()["mine"], &of_lib()["words"], words(&lib)),
+        (
+            &json!("too"),
+            &json!("written by hand"),
+            "written by hand".into()
+        )
+    );
+    assert!(put(&a, "more"));
+    assert_eq!(of_lib()["material"], list);
+    // (the line itself changed, taken away and put back: what else stands on that list is there)
+    let drawn = as_drawn(&m, &a, &link("lib"));
+    assert!(
+        act(with(
+            drawn,
+            json!({"do": "put", "was": link("lib"), "what": "lib 2"})
+        ))
+        .0
+    );
+    let mut want = list;
+    want[0]["what"] = json!("lib 2");
+    assert_eq!(of_lib()["material"], want);
+    assert!(act(with(as_drawn(&m, &a, &link("lib")), json!({"do": "drop"}))).0);
+    assert_eq!(of_lib()["material"], json!([want[1]]));
+    // (a link that stands twice on a list written by hand is one line of the page's; taken away and put back, both are
+    // there again, with whatever else stood in them)
+    let mut twice = read();
+    let rows = json!([{"link": link("two"), "what": "One of them", "n": 1}, {"link": link("later"), "what": ""},
+                      {"link": link("two"), "what": "The other", "n": 2}]);
+    twice["prefs"]["projects"][&l]["material"] = rows.clone();
+    std::fs::write(&conf, twice.to_string()).unwrap();
+    let (ok, r) =
+        act(json!({"do": "drop", "id": a, "link": link("two"), "had": "One of them", "on": [l]}));
+    assert!(ok, "{r}");
+    assert_eq!(of_lib()["material"], json!([rows[1]]));
+    assert!(
+        act(with(
+            r["gone"].clone(),
+            json!({"do": "put", "id": a, "back": true})
+        ))
+        .0
+    );
+    assert_eq!(of_lib()["material"], rows);
+    // (what was written there since the deck read it: the page is told, and what it reads next says the same)
+    let seen = as_drawn(&m, &a, &link("two"));
+    twice["prefs"]["projects"][&l]["material"][0]["what"] = json!("By hand");
+    std::fs::write(&conf, twice.to_string()).unwrap();
+    let (ok, r) = act(with(seen, json!({"do": "drop"})));
+    assert!(!ok && r["msg"].as_str().unwrap().contains("By hand"), "{r}");
+    assert_eq!(m.keep.material(&a).unwrap()["list"], r["list"]);
+    // (what is there and is not written as it is read here: said, with the place, and left. That of another project
+    // does not keep this one's from being changed)
+    let was = read();
+    for (at, wrong) in [
+        ("", rows.clone()),
+        (".material", json!("see the wiki")),
+        (".material", json!({"link": link("x"), "what": "x"})),
+    ] {
+        let mut odd = was.clone();
+        let of = &mut odd["prefs"]["projects"][&l];
+        match at {
+            "" => *of = wrong,
+            _ => of["material"] = wrong,
+        }
+        std::fs::write(&conf, odd.to_string()).unwrap();
+        for id in [&a, &l] {
+            let (ok, r) = act(json!({"do": "put", "id": id, "link": link("x"), "what": "x"}));
+            let says = format!("里的 prefs.projects.{l}{at} 不是这里认得的写法，先把它改好");
+            assert!(!ok && r.as_str().unwrap().contains(&says), "{r}");
+        }
+        assert_eq!(read(), odd);
+        // (the folders of a project the deck writes itself)
+        let mine = |v: Value| match v["prefs"]["projects"][&l].clone() {
+            Value::Object(o) => o["material"].clone(),
+            list => list,
+        };
+        made_one("");
+        assert!(put(&a, "own") && !put(&l, "x"));
+        assert!(act(with(as_drawn(&m, &a, &link("own")), json!({"do": "drop"}))).0);
+        assert_eq!(mine(read()), mine(odd.clone()));
+        made_one(&a);
+        assert_eq!(mine(read()), mine(odd.clone()));
+    }
+    std::fs::write(&conf, was.to_string()).unwrap();
+    sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    // (half written: nothing is put in its place, the page is told, and what was there is shown)
+    let half = read().to_string();
+    let half = &half[..half.len() / 2];
+    std::fs::write(&conf, half).unwrap();
+    let no = m.keep.act(
+        "material",
+        &obj(json!({"do": "put", "id": a, "link": link("x"), "what": "x"})),
+    );
+    assert!(no.is_err_and(|e| e.to_string().contains("先把它改好")));
+    assert_eq!(std::fs::read_to_string(&conf).unwrap(), half);
+    assert_eq!(
+        m.keep.material(&a).unwrap()["list"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+}
+
+/// The block of a project's own page that lists them (`web/material.js` on the whole page), over what the deck answers:
+/// tests/material_page.js says each case.
+#[test]
+fn the_page_lists_a_project_s_material_as_the_deck_has_it() {
+    let Some(node) = page::node() else { return };
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (_, app, lib, _, record) = garden(&w, &m);
+    let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    let (a, l) = (mid(&app), mid(&lib));
+    // (what the page sends is sent here, and what the deck answers is given to the page: the same bodies on both sides)
+    let act = |b: Value| {
+        let (ok, r) = answer(m.keep.act("material", &obj(b.clone())));
+        let j = match r {
+            Value::Object(mut o) => {
+                o.insert("ok".into(), json!(ok));
+                Value::Object(o)
+            }
+            msg => json!({"ok": ok, "msg": msg}),
+        };
+        json!([b, j])
+    };
+    let view = || m.keep.material(&a).unwrap();
+    let none = view();
+    let drive = "https://drive.google.com/drive/folders/1AbC";
+    let copied = format!("{drive}?usp=drive_link");
+    let what = "Plans <b>\"of\"</b> the app";
+    let put = |link: &str, what: &str| json!({"do": "put", "link": link, "what": what, "id": a});
+    let change = |link: &str, had: &str, what: &str| json!({"do": "put", "link": link, "what": what, "was": link, "had": had, "on": [a], "id": a});
+    let at = |x: &str| format!("https://example.com/{x}");
+    let mut acts = vec![act(put(&copied, what))];
+    let first = view();
+    acts.extend([
+        act(put("nowhere", "规格")),
+        act(put(&at("spec"), "规格")),
+        act(change(&at("spec"), "规格", "规格 v2")),
+        act(json!({"do": "drop", "link": drive, "had": what, "on": [a], "id": a})),
+        act(json!({"do": "put", "link": drive, "what": what, "at": 0,
+                   "on": [{"id": a, "at": 0, "row": {"link": drive, "what": what}}], "all": 2,
+                   "of": [a], "back": true, "id": a})),
+    ]);
+    for i in 0..5 {
+        act(put(&at(&i.to_string()), &format!("No. {i}")));
+    }
+    let seven = view();
+    let mut busy = vec![act(
+        json!({"do": "drop", "link": at("1"), "had": "No. 1", "on": [a], "id": a}),
+    )];
+    busy.push(act(with(
+        busy[0][1]["gone"].clone(),
+        json!({"do": "put", "back": true, "id": a}),
+    )));
+    // (another page at the same list meanwhile: it takes away the line this one is writing over, and changes another)
+    act(json!({"do": "drop", "link": at("1"), "had": "No. 1", "on": [a], "id": a}));
+    let dropped = view();
+    let held = act(change(&at("1"), "No. 1", "My words"));
+    let mut later = vec![act(
+        json!({"do": "put", "link": at("1"), "what": "My words", "at": 3, "on": [a], "id": a}),
+    )];
+    act(change(&at("2"), "No. 2", "Theirs"));
+    let stale = act(json!({"do": "drop", "link": at("2"), "had": "No. 2", "on": [a], "id": a}));
+    later.extend([
+        act(change(&at("2"), "No. 2", "Mine")),
+        act(change(&at("2"), "Theirs", "Mine")),
+        act(change(&at("3"), "No. 3", "First")),
+        act(change(&at("3"), "First", "First and more")),
+    ]);
+    for i in 7..12 {
+        act(put(&at(&i.to_string()), &format!("No. {i}")));
+    }
+    let full = view();
+    let matter = record
+        .view(&a, &json!({}), &[], None, true)
+        .unwrap()
+        .unwrap();
+    // (another project made one with it, which lists a link of its own and one this has too)
+    for (n, what) in [("theirs", "Theirs"), ("11", "The other's word for it")] {
+        act(with(put(&at(n), what), json!({"id": l})));
+    }
+    let made_one = |x: &str| {
+        assert!(record.set(&l, None, None, Some(x), None).unwrap());
+        sturnus_deck::prefs::in_line(&m.cfg, &record).unwrap();
+    };
+    made_one(&a);
+    let joined = view();
+    let theirs = at("theirs");
+    let new = json!({"do": "put", "was": theirs, "what": "Theirs, changed"});
+    let mut one = vec![act(with(as_drawn(&m, &a, &theirs), new))];
+    one.push(act(with(as_drawn(&m, &a, &theirs), json!({"do": "drop"}))));
+    made_one("");
+    one.push(act(with(
+        one[1][1]["gone"].clone(),
+        json!({"do": "put", "back": true, "id": a}),
+    )));
+    // (a page that was changing the other's line as they were parted: there is room for one, and it is its own)
+    act(json!({"do": "drop", "link": at("0"), "had": "No. 0", "on": [a], "id": a}));
+    let parted = view();
+    let ours = vec![act(put(&theirs, "Ours"))];
+    let mut more = matter.clone();
+    more["words"] = json!(more["words"].as_i64().unwrap() + 1);
+    let mut bare = none.clone();
+    bare["folder"] = json!(false);
+    let input = json!({"id": a, "matter": matter, "more": more, "none": none, "first": first, "seven": seven, "bare": bare, "acts": acts,
+                       "dropped": dropped, "later": later, "full": full, "held": held, "stale": stale, "joined": joined,
+                       "one": one, "parted": parted, "ours": ours, "busy": busy});
+    let d = page::run(&node, "material_page.js", input);
+    let row = [what, "Drive", drive];
+    assert_eq!(
+        d,
+        json!({
+            // (nothing yet: said in words, with the way to begin; pressed, a form with the keyboard in it)
+            "none": [true, 0, 1], "open": ["mtLink", 0],
+            // (no link, no word: said in the form, and what was typed is there)
+            "lacks": ["先贴上链接", "mtLink"], "wordless": ["写一句它是什么：会话靠这句话判断要不要去读", "mtWhat", copied],
+            // (drawn anew because something else on the page changed: the words, the keyboard and the mark are kept; while an
+            // input method composes, not drawn)
+            "anew": ["Plans", "mtWhat", [2, 4]], "composing": [true, false],
+            "added": [[row], 0, "[data-mt-add]"], "row": [true, "_blank", "noopener noreferrer"],
+            // (refused: in the deck's words, in the form, with what was typed)
+            "refused": ["要一个完整的网址，以 http:// 或 https:// 开头，不带用户名和密码，最多 1000 个字符", "nowhere", "规格", "mtWhat"],
+            "again": 2,
+            // (changed in its place: the keyboard is at the end of the words. Escape leaves it as it was)
+            "edit": [1, "规格", "mtWhat", 2, 0], "left": [2, 0], "changed": "规格 v2",
+            "gone": [["规格 v2"], true], "back": [[what, "规格 v2"], false],
+            "seven": [5, "还有 2 条"], "wide": [7, 0],
+            // (the line written over was taken away by another page: what is typed stays, with a word of it, and is
+            // added again in its place)
+            "lost": ["My words", "这一条刚在别处移除了：要留着就再加上，不要就取消", "加上", 0], "kept": ["My words", 0],
+            // (changed by another page: refused once, with what it says now, and then in its place)
+            "theirs": ["Mine", "这一条刚在别处改成了「Theirs」：保存会换成你写的", "保存", 1, "", "mtWhat"], "mine": ["Mine", 0, "other"],
+            // (typed on while it was on its way: that is not lost with the form)
+            "part": ["First and more", "刚才那样已经存好了，后来改的还没存", "保存", 1, "mtWhat"], "whole": ["First and more", 0],
+            // (a draft is not thrown away by 「改」 of another line: that is said, and it stands; taken away elsewhere as
+            // the button was held down: what the person saw is what is sent, so nothing is added unseen)
+            "draft": ["My words", "先保存或取消这一条，再改别的", "mtWhat", 1],
+            "held": [true, "My words", "这一条刚在别处移除了：要留着就再加上，不要就取消", "加上"], "then": "No. 2",
+            // (nor is a line taken away that another page wrote other words on)
+            "stale": [[["这一条刚在别处改成了「Theirs」", false]], "Theirs", false],
+            // (twelve and the other's one; changed there, taken away, and put back where it was: no more on this page)
+            "joined": [13, "Theirs, changed", 12, 12, false, [["放回去了，在项目「lib」的资料里：它们现在分开了", true]]],
+            "parted": ["合在一起的项目刚分开，这里没有这一条了：要在这里加一条就加上，不要就取消", "Ours", 0],
+            // (an answer on its way as the person begins to write over another line)
+            "writing": ["Being written", "mtWhat", 3, true], "written": ["Being written", "mtWhat", 3, false],
+            // (no more can be added: said in the place of the button)
+            "full": [0, "最多 12 条"],
+            // (an agent without a way to where they lie: said under them, once for each service, and only where it is known)
+            "lack": [0, 0, [["No <b>way</b> to it", "#/tools/connector%3Agoogle-drive", true]], ["[\"google drive\",1]"]],
+            // (a matter with no folder of its own has no such list; its address opens the page at the block, once)
+            "bare": 0, "at": [true, 1, 1],
+        })
+    );
+}
+
+/// What stands in the settings' file in the place of a preference, written in another form than is read here, is not
+/// written over: the person is told where it is, and the file stays as it is. What stands beside it is set. (Fixed after
+/// 0.61.0: a model written as a word was gone with the first press on the page.)
+#[test]
+fn a_preference_takes_the_place_of_nothing_written_in_another_form() {
+    use sturnus_deck::prefs;
+    let _w = world();
+    let file = sturnus_base::paths::conf();
+    let one = |model: &str| prefs::Pref::of_json(&json!({"model": model}));
+    let mine = ["m-1".to_string(), "m-2".to_string()];
+    let set = |cfg: &Config, at: &str| match at {
+        "claude" => prefs::set(cfg, &[], "claude", &one("opus")),
+        "words" => prefs::set_words(cfg, "Be brief"),
+        _ => prefs::set(cfg, &mine, "claude", &one("opus")),
+    };
+    for (written, by, at) in [
+        (json!({"prefs": "opus"}), "claude", "prefs"),
+        (json!({"prefs": {"all": "opus"}}), "claude", "prefs.all"),
+        (
+            json!({"prefs": {"all": {"claude": "opus"}}}),
+            "claude",
+            "prefs.all.claude",
+        ),
+        (
+            json!({"prefs": {"all": {"words": ["Be brief"]}}}),
+            "words",
+            "prefs.all.words",
+        ),
+        (
+            json!({"prefs": {"projects": []}}),
+            "project",
+            "prefs.projects",
+        ),
+        (
+            json!({"prefs": {"projects": {"m-2": "opus"}}}),
+            "project",
+            "prefs.projects.m-2",
+        ),
+        (
+            json!({"prefs": {"projects": {"m-1": {"claude": "opus"}}}}),
+            "project",
+            "prefs.projects.m-1.claude",
+        ),
+    ] {
+        let text = written.to_string();
+        std::fs::write(&file, &text).unwrap();
+        let cfg = Config::load();
+        let no = set(&cfg, by).unwrap_err().to_string();
+        assert!(
+            no.contains(&format!("里的 {at} 不是这里认得的写法，先把它改好")),
+            "{no}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+        assert_eq!(cfg.all()["prefs"], written["prefs"]);
+    }
+    // (what stands beside it, and what nobody wrote in another form)
+    let text = json!({"mine": 1, "prefs": {"all": {"claude": "opus", "note": [1]}, "projects": {"m-3": "x"}}});
+    std::fs::write(&file, text.to_string()).unwrap();
+    let cfg = Config::load();
+    set(&cfg, "words").unwrap();
+    prefs::set(&cfg, &[], "codex", &one("gpt-x")).unwrap();
+    set(&cfg, "project").unwrap();
+    let now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(
+        now,
+        json!({"mine": 1, "prefs": {
+            "all": {"claude": "opus", "note": [1], "words": "Be brief", "codex": {"model": "gpt-x", "effort": ""}},
+            "projects": {"m-3": "x", "m-1": {"claude": {"model": "opus", "effort": ""}}},
+        }})
+    );
+    assert_eq!(cfg.all()["prefs"], now["prefs"]);
 }
 
 #[test]

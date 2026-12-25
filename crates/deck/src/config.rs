@@ -2,11 +2,12 @@
 //! `config`, `save_config`, `MODEL_DEFAULT`, `ROLES`, `SOURCES`, `model_for`, `model_label`, `secret`, `put_secret`,
 //! `WORK_LANG`.)
 
+use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::{Mutex, MutexGuard, RwLock};
 
 use serde_json::{Map, Value, json};
-use sturnus_base::{paths, py};
+use sturnus_base::{paths, py, tx};
 
 use crate::access::write_private;
 
@@ -61,26 +62,73 @@ pub fn config_at(file: &Path) -> Value {
     c
 }
 
+/// What a settings file says, and its bytes (None: there is no such file).
+pub type Whole = (Map<String, Value>, Option<Vec<u8>>);
+
+/// The settings FILE as it is read to be changed. One that is there and is no whole table, as a rule because it is being
+/// changed by hand at this moment, is not taken for an empty one: what would be written in its place would be all that
+/// is left of it.
+pub fn read_whole(file: &Path) -> std::io::Result<Whole> {
+    let bytes = match std::fs::read(file) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok((Map::new(), None)),
+        read => read?,
+    };
+    if let Ok(Value::Object(c)) = serde_json::from_slice(&bytes) {
+        return Ok((c, Some(bytes)));
+    }
+    let at = file.display();
+    Err(said(
+        &format!("设置文件 {at} 现在不是完整的 JSON，先把它改好"),
+        &format!("the settings file {at} is no whole JSON now, mend it first"),
+    ))
+}
+
+fn said(zh: &str, en: &str) -> Error {
+    Error::new(ErrorKind::InvalidData, tx(zh, en).to_string())
+}
+
+/// E, as what kept a change from being saved.
+fn unsaved(e: Error) -> Error {
+    let why = tx(&format!("没有存：{e}"), &format!("Not saved: {e}")).to_string();
+    Error::new(e.kind(), why)
+}
+
+/// One change of the file at a time in this process: what it reads there and what it writes back are one step, so that
+/// it does not write over what another has just changed; they also share the file written before the rename.
+fn saving() -> MutexGuard<'static, ()> {
+    static SAVING: Mutex<()> = Mutex::new(());
+    SAVING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// How often a change is made anew where the file was written by another program between its reading and its writing.
+const TRIES: usize = 5;
+
+fn busy(file: &Path) -> Error {
+    let at = file.display();
+    unsaved(said(
+        &format!("设置文件 {at} 正在被别的程序改，过一会儿再来一次"),
+        &format!("another program is changing the settings file {at}, try again shortly"),
+    ))
+}
+
 /// A part of the settings saved: what the file held, with `patch` laid over it.
 pub fn save_config(patch: &Map<String, Value>) -> std::io::Result<()> {
     save_config_at(&paths::conf(), patch)
 }
 
 pub fn save_config_at(file: &Path, patch: &Map<String, Value>) -> std::io::Result<()> {
-    // (one save at a time in this process: what a save reads from the file and what it writes back are one step, so
-    // that a save does not write over what another has just changed; they also share the file written before the
-    // rename)
-    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _one = SAVING.lock().unwrap_or_else(|e| e.into_inner());
+    let _one = saving();
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let mut c = match sturnus_base::get(file) {
-        Some(Value::Object(c)) => c,
-        _ => Map::new(),
-    };
-    c.extend(patch.clone());
-    sturnus_base::put(file, &Value::Object(c), true)
+    for _ in 0..TRIES {
+        let (mut c, was) = read_whole(file).map_err(unsaved)?;
+        c.extend(patch.clone());
+        if sturnus_base::put_over(file, &c.into(), was.as_deref())? {
+            return Ok(());
+        }
+    }
+    Err(busy(file))
 }
 
 /// The settings a running deck holds: read once, changed in place, each change saved.
@@ -137,57 +185,110 @@ impl Config {
         Ok(())
     }
 
-    /// A plugin's settings (`plugins.ID`) changed, only once saved (as `set_saved`): CHANGE is given them as they
-    /// stand, under the lock the settings are written under, so that what another change saved a moment before, of
-    /// this plugin or of another, is not written over by a copy read earlier.
+    /// A switch, by PATCH: ON holds only once it is saved (`set_saved`); off holds at once, saved or not (`set`), and
+    /// the error says that it was not saved.
+    pub fn switch(&self, patch: Map<String, Value>, on: bool) -> std::io::Result<()> {
+        if on {
+            self.set_saved(patch)
+        } else {
+            self.set(patch)
+        }
+    }
+
+    /// What the settings have at AT (its name from their top), V, as a table: an empty one where there is nothing. What
+    /// is there and is none was written by hand, and is not written over: an error that says where it stands.
+    pub fn table(&self, at: &str, v: Option<&Value>) -> std::io::Result<Map<String, Value>> {
+        match v {
+            None | Some(Value::Null) => Ok(Map::new()),
+            Some(Value::Object(o)) => Ok(o.clone()),
+            Some(_) => Err(self.otherwise(at)),
+        }
+    }
+
+    /// That what stands at AT is of another form than is read here.
+    pub fn otherwise(&self, at: &str) -> Error {
+        let file = self.file.display();
+        unsaved(said(
+            &format!("设置文件 {file} 里的 {at} 不是这里认得的写法，先把它改好"),
+            &format!(
+                "{at} in the settings file {file} is not written as it is read here, mend it first"
+            ),
+        ))
+    }
+
+    /// A plugin's settings (`plugins.ID`) changed, only once saved, from what they are at this moment (`part_saved`):
+    /// what another change saved a moment before, of this plugin or of another, is not written over by a copy read
+    /// earlier.
     pub fn plugin_saved(
         &self,
         id: &str,
-        change: impl FnOnce(&mut Map<String, Value>),
+        mut change: impl FnMut(&mut Map<String, Value>),
     ) -> std::io::Result<()> {
-        let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
-        let mut plugins = match value.get("plugins") {
-            Some(Value::Object(p)) => p.clone(),
-            _ => Map::new(),
-        };
-        let mut mine = match plugins.get(id) {
-            Some(Value::Object(p)) => p.clone(),
-            _ => Map::new(),
-        };
-        change(&mut mine);
-        plugins.insert(id.into(), Value::Object(mine));
-        let mut patch = Map::new();
-        patch.insert("plugins".into(), Value::Object(plugins));
-        save_config_at(&self.file, &patch)?;
-        if let Some(c) = value.as_object_mut() {
-            c.extend(patch);
-        }
-        Ok(())
+        self.part_tried("plugins", |plugins| {
+            let mut mine = self.table(&format!("plugins.{id}"), plugins.get(id))?;
+            change(&mut mine);
+            plugins.insert(id.into(), Value::Object(mine));
+            Ok(())
+        })?
     }
 
-    /// A setting that is a table (KEY) changed, only once saved (as `set_saved`): CHANGE is given it as it stands,
-    /// under the lock the settings are written under.
+    /// A setting that is a table (KEY, one the usual ones say nothing of) changed, only once saved (as `set_saved`).
+    /// CHANGE is given it as the file has it at this moment, under the lock the settings are written under: what was
+    /// written there by hand since the deck began is not written over with what it was then; and what is written
+    /// there while it is being changed neither (CHANGE is then made once more, of that).
     pub fn part_saved(
         &self,
         key: &str,
-        change: impl FnOnce(&mut Map<String, Value>),
+        mut change: impl FnMut(&mut Map<String, Value>),
     ) -> std::io::Result<()> {
-        let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
-        let mut mine = match value.get(key) {
-            Some(Value::Object(p)) => p.clone(),
-            _ => Map::new(),
-        };
-        change(&mut mine);
-        let mut patch = Map::new();
-        patch.insert(key.into(), Value::Object(mine));
-        save_config_at(&self.file, &patch)?;
-        if let Some(c) = value.as_object_mut() {
-            c.extend(patch);
-        }
+        let done = self.part_tried(key, |part| {
+            change(part);
+            Ok::<(), std::convert::Infallible>(())
+        })?;
+        let Ok(()) = done;
         Ok(())
     }
 
-    /// Set some of them for the running deck, and save those (`self.cfg[k] = v; save_config({k: v})`).
+    /// The same by a CHANGE that may refuse: then nothing of it holds. Nothing is written where the table is as it was.
+    /// Either way what the file has holds in the running deck from then on: it is what CHANGE was made of, or refused by.
+    pub fn part_tried<T, E>(
+        &self,
+        key: &str,
+        mut change: impl FnMut(&mut Map<String, Value>) -> Result<T, E>,
+    ) -> std::io::Result<Result<T, E>> {
+        let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
+        let _one = saving();
+        for _ in 0..TRIES {
+            let read = read_whole(&self.file).map_err(unsaved);
+            let had = match &read {
+                Ok((c, _)) => c.get(key),
+                Err(_) => value.get(key),
+            };
+            let was = self.table(key, had)?;
+            let mut mine = was.clone();
+            let done = change(&mut mine);
+            if done.is_err() {
+                mine = was;
+            } else if mine != was {
+                let (mut c, bytes) = read?;
+                c.insert(key.into(), mine.clone().into());
+                if !sturnus_base::put_over(&self.file, &c.into(), bytes.as_deref())? {
+                    continue;
+                }
+            }
+            if let Some(c) = value.as_object_mut()
+                && !(mine.is_empty() && c.get(key).is_none())
+            {
+                c.insert(key.into(), mine.into());
+            }
+            return Ok(done);
+        }
+        Err(busy(&self.file))
+    }
+
+    /// Set some of them for the running deck, and save those (`self.cfg[k] = v; save_config({k: v})`): they hold there
+    /// also where they could not be saved, which is right for what switches something off, and for nothing else
+    /// (`switch`, `set_saved`).
     pub fn set(&self, patch: Map<String, Value>) -> std::io::Result<()> {
         {
             let mut value = self.value.write().unwrap_or_else(|e| e.into_inner());
@@ -485,6 +586,113 @@ mod tests {
                 .unwrap()
                 .contains("\n  \"port\": 7802")
         ); // (indented, as the Python writes it)
+    }
+
+    /// The file is the person's too: a part of it is changed from what stands there now, also where they wrote it by
+    /// hand beside the running deck, and one that is broken for the moment is not written over.
+    #[test]
+    fn a_part_is_changed_as_the_file_has_it_and_a_broken_file_is_left_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        let write = |v: &str| std::fs::write(&file, v).unwrap();
+        let read = || std::fs::read_to_string(&file).unwrap();
+        write(r#"{"port": 7801, "prefs": {"a": 1}}"#);
+        let cfg = Config::load_at(&file);
+        let put = |k: &str, v: i64| cfg.part_saved("prefs", |p| drop(p.insert(k.into(), json!(v))));
+        write(r#"{"port": 7801, "prefs": {"a": 2, "mine": "x"}, "other": true}"#);
+        put("b", 3).unwrap();
+        let want = json!({"port": 7801, "prefs": {"a": 2, "mine": "x", "b": 3}, "other": true});
+        assert_eq!(sturnus_base::get(&file).unwrap(), want);
+        assert_eq!(cfg.get("prefs"), want["prefs"]);
+        // (refused, and as it was: nothing is written; what the file has holds from then on)
+        let now = r#"{"prefs": {"a": 5}}"#;
+        write(now);
+        let no = cfg.part_tried("prefs", |p| {
+            p.clear();
+            Err::<(), &str>("no")
+        });
+        assert_eq!(
+            (no.unwrap(), read(), cfg.get("prefs")),
+            (Err("no"), now.to_string(), json!({"a": 5}))
+        );
+        cfg.part_saved("prefs", |_| {}).unwrap();
+        assert_eq!((read(), cfg.get("prefs")), (now.into(), json!({"a": 5})));
+        cfg.part_saved("none", |_| {}).unwrap();
+        assert_eq!((read(), cfg.get("none")), (now.into(), Value::Null));
+        // (half written: neither this nor any other save puts what little it knows in its place; an editor that has only
+        // just emptied it goes on with it too)
+        for broken in [r#"{"prefs": {"a": 5"#, "[1, 2]", ""] {
+            write(broken);
+            assert!(put("c", 1).is_err(), "{broken}");
+            let port = json!({"port": 1}).as_object().unwrap().clone();
+            assert!(cfg.set_saved(port).is_err(), "{broken}");
+            assert_eq!((&*read(), cfg.get("prefs")), (broken, json!({"a": 5})));
+        }
+        // (a part that is no table was written by hand: it is left, and said where it is)
+        write(r#"{"prefs": ["mine"]}"#);
+        assert!(put("c", 1).unwrap_err().to_string().contains("prefs"));
+        assert_eq!(read(), r#"{"prefs": ["mine"]}"#);
+        // (all of a part taken away that the deck did not know of yet)
+        write(r#"{"late": {"a": 1}}"#);
+        cfg.part_saved("late", Map::clear).unwrap();
+        assert_eq!(sturnus_base::get(&file).unwrap(), json!({"late": {}}));
+        // (none holds nothing that could be lost)
+        std::fs::remove_file(&file).unwrap();
+        put("c", 1).unwrap();
+        assert_eq!(
+            sturnus_base::get(&file).unwrap(),
+            json!({"prefs": {"c": 1}})
+        );
+    }
+
+    /// An editor that saves the file while the deck is changing it: the change is made of what the editor wrote.
+    #[test]
+    fn what_is_written_while_a_part_is_changed_is_not_written_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        std::fs::write(&file, r#"{"prefs": {"a": 1}}"#).unwrap();
+        let cfg = Config::load_at(&file);
+        let mut seen = vec![];
+        cfg.part_saved("prefs", |p| {
+            if seen.is_empty() {
+                std::fs::write(&file, r#"{"prefs": {"a": 2, "mine": "x"}, "other": 1}"#).unwrap();
+            }
+            seen.push(p.clone());
+            p.insert("b".into(), json!(3));
+        })
+        .unwrap();
+        assert_eq!(json!(seen), json!([{"a": 1}, {"a": 2, "mine": "x"}]));
+        let want = json!({"prefs": {"a": 2, "mine": "x", "b": 3}, "other": 1});
+        assert_eq!(sturnus_base::get(&file).unwrap(), want);
+        // (one that writes on and on is left to it, and nothing holds that was not saved)
+        let mut n = 0;
+        let no = cfg.part_saved("prefs", |p| {
+            n += 1;
+            std::fs::write(&file, json!({"prefs": {"a": n}}).to_string()).unwrap();
+            p.insert("c".into(), json!(4));
+        });
+        assert!(no.is_err() && cfg.get("prefs").get("c").is_none());
+        assert_eq!(
+            sturnus_base::get(&file).unwrap(),
+            json!({"prefs": {"a": n}})
+        );
+    }
+
+    #[test]
+    fn a_switch_is_on_once_it_is_saved_and_off_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("config.json");
+        std::fs::write(&file, "{").unwrap();
+        let cfg = Config::load_at(&file);
+        let to = |on: bool| cfg.switch(json!({"x": on}).as_object().unwrap().clone(), on);
+        assert!(to(true).is_err() && cfg.get("x").is_null());
+        assert!(to(false).is_err() && cfg.get("x") == false);
+        std::fs::remove_file(&file).unwrap();
+        to(true).unwrap();
+        assert_eq!(
+            (cfg.get("x"), sturnus_base::get(&file).unwrap()),
+            (json!(true), json!({"x": true}))
+        );
     }
 
     #[test]

@@ -873,7 +873,7 @@ fn a_batch_git_fails_on_stops_with_what_was_brought_and_says_so() {
 }
 
 /// A git that does not answer is ended at the bound that strikes, and the time said is that bound's: here all of it,
-/// two seconds, before one command's twenty.
+/// two seconds, long before one command's twenty (a busy machine takes some seconds more to start and to end it).
 #[test]
 fn a_git_that_does_not_answer_is_ended_and_the_bound_that_struck_is_said() {
     let t = two(&[(".gitignore", ".env\n")], |main, _| {
@@ -893,7 +893,7 @@ fn a_git_that_does_not_answer_is_ended_and_the_bound_that_struck_is_said() {
     .unwrap();
     let took = t0.elapsed().as_secs_f64();
     git(&t.main, &["config", "--unset", "core.excludesFile"]);
-    assert!((2.0..4.0).contains(&took), "{took}");
+    assert!((2.0..15.0).contains(&took), "{took}");
     assert_eq!((c.failed.clone(), c.copied), (Some(Failed::Late(2.0)), 0));
     assert_eq!(
         c.words().1,

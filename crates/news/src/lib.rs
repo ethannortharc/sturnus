@@ -174,8 +174,8 @@ impl News {
     /// first, and holding in the running deck once that held.
     pub fn setting_put(&self, key: &str, value: Option<serde_json::Value>) -> std::io::Result<()> {
         self.cfg.plugin_saved(NEWS, |mine| {
-            match value {
-                Some(v) => mine.insert(key.into(), v),
+            match &value {
+                Some(v) => mine.insert(key.into(), v.clone()),
                 None => mine.remove(key),
             };
         })

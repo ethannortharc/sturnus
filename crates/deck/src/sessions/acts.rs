@@ -596,7 +596,7 @@ impl Hub {
 
     pub(crate) fn act_titles(&self, b: &Obj) -> anyhow::Result<Done> {
         let on = has(b, "on");
-        self.cfg.set(obj(json!({"pane_titles": on})))?;
+        self.cfg.switch(obj(json!({"pane_titles": on})), on)?;
         msg(
             true,
             tx(

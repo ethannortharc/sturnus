@@ -292,11 +292,7 @@ impl Desk {
         };
         // (one process several sessions share tells none of them apart by itself. Codex's shared service runs every
         // window's threads and the commands of each, and gives each command the thread it is one of)
-        let service = procs::proc_args(p)
-            .unwrap_or_default()
-            .iter()
-            .skip(1)
-            .any(|a| a == "app-server");
+        let service = procs::codex_service("codex", &procs::proc_args(p).unwrap_or_default());
         let shared = service
             || others.iter().any(|s| {
                 ["window_pid", "pid"]

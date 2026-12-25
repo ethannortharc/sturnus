@@ -508,7 +508,8 @@ impl Know {
 }
 
 /// Every string of V with what looks like a secret hidden, each on its own, but the ids (the deck's own names of
-/// items, never a session's words).
+/// items, never a session's words) and a project's material (the person's own list: a link whose key is hidden opens
+/// nothing).
 pub fn hidden_json(v: &Value) -> Value {
     match v {
         Value::String(s) => Value::String(sturnus_base::text::hide_secrets(s)),
@@ -516,7 +517,8 @@ pub fn hidden_json(v: &Value) -> Value {
         Value::Object(o) => Value::Object(
             o.iter()
                 .map(|(k, v)| {
-                    let v = if k == "id" { v.clone() } else { hidden_json(v) };
+                    let as_it_is = k == "id" || k == "material";
+                    let v = if as_it_is { v.clone() } else { hidden_json(v) };
                     (k.clone(), v)
                 })
                 .collect(),

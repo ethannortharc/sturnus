@@ -11,17 +11,22 @@
 //! The part (`api::FILES`) answers the page (`GET /api/files`, `GET /api/file`, `POST /api/file`), takes the person's
 //! actions on an item from `matters` (`api::Files::file_act`, sent with the action `matter`), and takes in what
 //! sessions leave in the mail home from `mind`'s look (`api::Files::handed`). Its loop puts away what was removed
-//! more than ten minutes ago. The overview counts each matter's pages and files with `store::kept_all`.
+//! more than ten minutes ago. The overview counts each matter's pages and files with `store::kept_all`. A file can be
+//! saved to the person's Drive (`drive`).
 
+pub mod connector;
+pub mod drive;
 pub mod folder;
+pub mod print;
 pub mod routes;
 pub mod store;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
-use sturnus_base::py;
+use sturnus_base::{py, tx};
 use sturnus_matters::Matters;
 use sturnus_store::Book;
 
@@ -70,6 +75,18 @@ pub const HANDED_JSON_BYTES: u64 = 8192;
 /// else left there that is no hand-in.
 pub const LONE_FOR: f64 = 3600.0;
 
+/// A refusal in both languages: (zh, en).
+pub type No = (String, String);
+
+pub(crate) fn no(zh: impl Into<String>, en: impl Into<String>) -> No {
+    (zh.into(), en.into())
+}
+
+/// A refusal in the language of the one who asked.
+pub(crate) fn said(n: &No) -> String {
+    tx(&n.0, &n.1).to_string()
+}
+
 /// The matter's pages and files: the record, the matters it hangs on, the sessions that last (whose last words tie a
 /// hand-in to a matter), the deck's clock, the limits, the folder of the copies, and the gate one change passes at a
 /// time (the limits are counted and the change written under it).
@@ -83,6 +100,16 @@ pub struct MatterFiles {
     /// `files/` beside the sessions' record: one copy a kept file, under the name its row has for it (`Item::copy`).
     pub copies: PathBuf,
     pub gate: Arc<Mutex<()>>,
+    /// What a copy in Drive takes of this machine; nothing, until it is given (`saving`).
+    pub out: Arc<dyn drive::Outside>,
+    /// The copies on their way to Drive and the last ones that were not made, by the file's id; and their turn.
+    pub jobs: Arc<Mutex<HashMap<String, drive::Job>>>,
+    pub turn: Arc<Mutex<()>>,
+    /// Folders of a matter's that may have been made in Drive once too often, (matter, name): until it is said.
+    pub spare: Arc<Mutex<Vec<(String, String)>>>,
+    /// What a file of a folder held at the last version of it that was read to be compared, by the file's id: that
+    /// version, and the digest of its text.
+    pub sums: Arc<Mutex<HashMap<String, (String, String)>>>,
 }
 
 impl MatterFiles {
@@ -108,7 +135,17 @@ impl MatterFiles {
             limits,
             copies,
             gate: Arc::default(),
+            out: Arc::new(drive::Nothing),
+            jobs: Arc::default(),
+            turn: Arc::default(),
+            spare: Arc::default(),
+            sums: Arc::default(),
         })
+    }
+
+    /// The part with what a copy in Drive takes.
+    pub fn saving(self, out: Arc<dyn drive::Outside>) -> MatterFiles {
+        MatterFiles { out, ..self }
     }
 
     pub fn now(&self) -> f64 {

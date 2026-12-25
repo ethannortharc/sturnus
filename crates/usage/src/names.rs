@@ -149,6 +149,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("topic_close", "结束一个讨论", "Discussion closed"),
     ("jump", "在终端里切过去", "Switched to in the terminal"),
     ("agents", "agent 用什么", "What agents use"),
+    ("material", "项目的资料", "A project's material"),
     ("move", "给会话换模型", "Sessions' model"),
     ("wake", "叫醒会话", "Session woken"),
     ("rename", "改会话名字", "Session renamed"),
@@ -231,6 +232,12 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
         "Agent's program updated",
     ),
     ("agents/words", "写给 agent 的话", "Words for agents"),
+    ("material/drop", "移除一条资料", "Material removed"),
+    (
+        "material/put",
+        "加或改一条资料",
+        "Material added or changed",
+    ),
     ("move/drop", "不换模型了", "Change of model dropped"),
     ("move/now", "马上换模型", "Model changed now"),
     ("move/start", "给会话换模型", "Session's model changed"),
@@ -241,6 +248,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("matter/ask", "问记录", "Asked the record"),
     ("matter/check", "对齐时回答", "Answered at aligning"),
     ("matter/file_back", "放回一个文件", "File put back"),
+    ("matter/file_drive", "存一份到 Drive", "Copy saved to Drive"),
     ("matter/file_drop", "拿掉一个文件", "File taken away"),
     (
         "matter/file_move",

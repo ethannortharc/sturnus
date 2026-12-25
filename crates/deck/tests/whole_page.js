@@ -40,6 +40,8 @@ function frame(mobile, hash, { kept = {}, append } = {}) {
     location: { hash, origin: 'https://example.invalid', replace: nothing, reload: nothing }, matchMedia: q => ({ matches: q.includes('max-width') ? mobile : !mobile && q.includes('min-width'), addEventListener: nothing }),
     setInterval: nothing, clearInterval: nothing, setTimeout: nothing, clearTimeout: nothing, requestAnimationFrame: nothing, getComputedStyle: () => ({ getPropertyValue: () => '' }), addEventListener: listen, removeEventListener: nothing,
     innerWidth: mobile ? 390 : 1440, innerHeight: 844, performance, URL, Headers, AbortController, TextEncoder, TextDecoder, AbortSignal,
+    // (a value in a selector's quotes is read as it stands by the elements of small_page.js: nothing to escape)
+    CSS: { escape: String },
     // (what is asked of the deck waits until it is answered: named by its path, or by what it asks to be done)
     fetch: (url, o = {}) => new Promise(ok => { const sent = o.body ? JSON.parse(o.body) : null; asked.push(String(url)); waits.push({ what: (sent && sent.do) || String(url).split('?')[0], sent, ok }); }), Element, HTMLElement: Element,
     ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } });

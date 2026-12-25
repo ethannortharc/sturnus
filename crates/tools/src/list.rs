@@ -11,6 +11,7 @@ use sha1::{Digest, Sha1};
 use sturnus_base::paths;
 
 use crate::front::{self, Act, Front, Key};
+use crate::links::{Stands, Way};
 
 /// Bytes of a file's beginning that are read for what it says of itself.
 pub const HEAD: u64 = 65536;
@@ -67,6 +68,8 @@ pub enum Kind {
     Skill,
     Plugin,
     Script,
+    /// a service an agent is connected to (`links`)
+    Connector,
 }
 
 impl Kind {
@@ -75,6 +78,7 @@ impl Kind {
             Kind::Skill => "skill",
             Kind::Plugin => "plugin",
             Kind::Script => "script",
+            Kind::Connector => "connector",
         }
     }
 }
@@ -103,9 +107,11 @@ pub struct Tool {
     /// that its file was not read: it cannot be, or there were too many before it. What it says is not known then
     pub unread: bool,
     /// for a script, what tells its place from any other of the name: by a name alone one would stand for another
-    /// once the first is gone
+    /// once the first is gone. For a connector, its name as an address can have it
     pub place: String,
     pub text: String,
+    /// for a connector that is known by its name, what is kept there: in Chinese, in English
+    pub about: Option<(&'static str, &'static str)>,
     /// whether it is the person's own, by its files
     pub own: bool,
     /// where it was installed from, as far as is known
@@ -122,18 +128,23 @@ pub struct Tool {
     pub mcp: bool,
     /// a plugin that is switched off
     pub off: bool,
+    /// how each agent has the service, or how the servers of a plugin stand
+    pub ways: Vec<Way>,
+    /// projects whose material lies with the service
+    pub needs: usize,
     /// Claude Code's own count: times, and when last
     pub count: Option<(u64, f64)>,
 }
 
 impl Tool {
-    fn new(kind: Kind, name: &str) -> Tool {
+    pub(crate) fn new(kind: Kind, name: &str) -> Tool {
         Tool {
             kind,
             name: name.to_string(),
             unread: false,
             place: String::new(),
             text: String::new(),
+            about: None,
             own: false,
             from: String::new(),
             version: String::new(),
@@ -145,23 +156,35 @@ impl Tool {
             inside: Vec::new(),
             mcp: false,
             off: false,
+            ways: Vec::new(),
+            needs: 0,
             count: None,
         }
     }
 
     pub fn id(&self) -> String {
-        if self.kind != Kind::Script {
-            return format!("{}:{}", self.kind.word(), self.name);
+        match self.kind {
+            Kind::Skill | Kind::Plugin => format!("{}:{}", self.kind.word(), self.name),
+            Kind::Connector => format!("{}:{}", self.kind.word(), self.place),
+            Kind::Script => {
+                let name = self.name.split('@').next().unwrap_or_default();
+                format!("{}:{name}~{}", self.kind.word(), self.place)
+            }
         }
-        let name = self.name.split('@').next().unwrap_or_default();
-        format!("{}:{name}~{}", self.kind.word(), self.place)
     }
 
     pub fn agents(&self) -> Vec<&'static str> {
+        let of: Vec<&'static str> = match self.kind {
+            Kind::Connector => {
+                let there = |w: &&Way| !matches!(w.stands, Stands::Off | Stands::None);
+                self.ways.iter().filter(there).map(|w| w.agent).collect()
+            }
+            _ => self.places.iter().map(|p| p.agent).collect(),
+        };
         let mut out: Vec<&'static str> = Vec::new();
-        for p in self.places.iter().filter(|p| !p.agent.is_empty()) {
-            if !out.contains(&p.agent) {
-                out.push(p.agent);
+        for a in of {
+            if !a.is_empty() && !out.contains(&a) {
+                out.push(a);
             }
         }
         out
@@ -192,14 +215,14 @@ pub fn head(at: &Path, most: u64) -> Option<String> {
     Some(String::from_utf8_lossy(&got).into_owned())
 }
 
-fn json(at: &Path) -> Value {
+pub(crate) fn json(at: &Path) -> Value {
     shut(at)
         .then_some(Value::Null)
         .or_else(|| serde_json::from_str(&head(at, LIST)?).ok())
         .unwrap_or(Value::Null)
 }
 
-fn shut(at: &Path) -> bool {
+pub(crate) fn shut(at: &Path) -> bool {
     paths::is_shut_real(&at.to_string_lossy())
 }
 
@@ -220,7 +243,7 @@ fn names(folder: &Path) -> Vec<(String, PathBuf)> {
     out
 }
 
-fn written(at: &Path) -> f64 {
+pub(crate) fn written(at: &Path) -> f64 {
     std::fs::metadata(at)
         .and_then(|m| m.modified())
         .ok()
@@ -620,7 +643,7 @@ pub fn tools(at: &Places) -> Vec<Tool> {
                 count(&|k| k == name || k.strip_prefix("anthropic-skills:") == Some(name))
             }
             Kind::Plugin => count(&|k| k.split_once(':').is_some_and(|(p, _)| p == name)),
-            Kind::Script => None,
+            Kind::Script | Kind::Connector => None,
         };
     }
     let mut seen = HashSet::new();

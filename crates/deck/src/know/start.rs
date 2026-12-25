@@ -225,8 +225,9 @@ pub fn intro(me: &str, cwd: Option<&str>) -> String {
 }
 
 /// What the person wrote for their agents on the page (brief 61), as the session ME is told it last as it begins in
-/// CWD: everywhere's words, then its project's. From the settings, as the person's own files of instructions are: no
-/// file of the mail home is taken for their word. Empty where there are none, and while no deck runs here.
+/// CWD: everywhere's words, then its project's, then the documents they listed for the project (brief 69). From the
+/// settings, as the person's own files of instructions are: no file of the mail home is taken for their word. Empty
+/// where there are none, and while no deck runs here.
 pub fn persons_words(me: &str, cwd: Option<&str>) -> String {
     let Some(deck) = sturnus_mail::deck() else {
         return String::new();
@@ -239,7 +240,9 @@ pub fn persons_words(me: &str, cwd: Option<&str>) -> String {
         .unwrap_or("");
     let here = cwd.filter(|c| !c.is_empty()).map(py::realpath);
     let places = [project, here.as_deref().unwrap_or("")];
-    words_told(&crate::prefs::words_for(&crate::config::config(), &places))
+    let cfg = crate::config::config();
+    words_told(&crate::prefs::words_for(&cfg, &places))
+        + &crate::material::told(&crate::prefs::material_for(&cfg, &places))
 }
 
 /// Everywhere's words and a project's as a session is told them, whose words they are said first.

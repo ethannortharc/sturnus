@@ -5,7 +5,7 @@
 //! Nothing here is ever answered as something a browser runs: that is the routes' (`super::sent_as`).
 
 use std::io::Read;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use sturnus_base::paths::is_shut_real;
@@ -53,9 +53,37 @@ pub fn placed(folder: &str, rel: &str) -> Result<PathBuf, Fault> {
     Ok(real)
 }
 
+/// A plain file as it is at one moment: its size, when it was last written (seconds since 1970, 0 when the disk does
+/// not say), and what tells this state of it from every other one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct State {
+    pub size: u64,
+    pub changed: f64,
+    /// When it was written, how large it is, which file it is, and when anything of it last changed, which nobody sets
+    /// back: another text of the same length whose time was put back is another version all the same. (Another version
+    /// need not be another text.)
+    pub version: String,
+}
+
+impl State {
+    fn of(m: &std::fs::Metadata) -> State {
+        let at = |s: i64, n: i64| format!("{s}.{n:09}");
+        let (written, any) = (at(m.mtime(), m.mtime_nsec()), at(m.ctime(), m.ctime_nsec()));
+        State {
+            size: m.len(),
+            changed: m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0.0, |d| d.as_secs_f64()),
+            version: format!("{written}|{}|{any}|{}", m.len(), m.ino()),
+        }
+    }
+}
+
 /// PATH opened for reading as itself: never by way of a link at its last step, never waiting on a pipe; then what was
-/// opened asked: a plain file of MOST bytes at most. The open file, and its size.
-fn opened(path: &Path, most: u64) -> Result<(std::fs::File, u64), Fault> {
+/// opened asked: a plain file of MOST bytes at most. The open file, and its state.
+fn opened(path: &Path, most: u64) -> Result<(std::fs::File, State), Fault> {
     let f = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -68,11 +96,11 @@ fn opened(path: &Path, most: u64) -> Result<(std::fs::File, u64), Fault> {
     if m.len() > most {
         return Err(Fault::TooLarge);
     }
-    Ok((f, m.len()))
+    Ok((f, State::of(&m)))
 }
 
 /// What an open file holds, MOST bytes at most (one that grew past them while it was read is too large).
-fn bytes_of(f: std::fs::File, most: u64) -> Result<Vec<u8>, Fault> {
+fn bytes_of(f: &std::fs::File, most: u64) -> Result<Vec<u8>, Fault> {
     let mut b = Vec::new();
     f.take(most + 1)
         .read_to_end(&mut b)
@@ -84,55 +112,51 @@ fn bytes_of(f: std::fs::File, most: u64) -> Result<Vec<u8>, Fault> {
 }
 
 /// The bytes of REL in the folder FOLDER, read where it is at this moment and only when every guard holds (`placed`,
-/// then what is opened is a plain file of MOST bytes at most).
-pub fn read_in(folder: &str, rel: &str, most: u64) -> Result<Vec<u8>, Fault> {
-    let real = placed(folder, rel)?;
-    let (f, _) = opened(&real, most)?;
-    bytes_of(f, most)
+/// then what is opened is a plain file of MOST bytes at most); and the state of the file they are the bytes of: that of
+/// what was opened, the same before and after it was read. One written to meanwhile is read again; None where that
+/// did not end.
+pub fn read_in(folder: &str, rel: &str, most: u64) -> Result<(Vec<u8>, Option<State>), Fault> {
+    let mut bytes = vec![];
+    for _ in 0..3 {
+        let (f, was) = opened(&placed(folder, rel)?, most)?;
+        bytes = bytes_of(&f, most)?;
+        let now = State::of(&f.metadata().map_err(|_| Fault::Gone)?);
+        if now == was {
+            return Ok((bytes, Some(now)));
+        }
+    }
+    Ok((bytes, None))
 }
 
 /// The size of REL in the folder FOLDER at this moment, when every guard holds and it is a plain file of MOST bytes
 /// at most.
 pub fn size_in(folder: &str, rel: &str, most: u64) -> Result<u64, Fault> {
     let real = placed(folder, rel)?;
-    opened(&real, most).map(|(_, n)| n)
+    opened(&real, most).map(|(_, s)| s.size)
 }
 
 /// The bytes of a copy the deck keeps (or one a session left in the mail home): a plain file of its own, MOST bytes
 /// at most, opened by way of no link.
 pub fn read_copy(path: &Path, most: u64) -> Result<Vec<u8>, Fault> {
     let (f, _) = opened(path, most)?;
-    bytes_of(f, most)
+    bytes_of(&f, most)
 }
 
-/// When a file last changed, in seconds since 1970 (0 when the disk does not say).
-fn changed(m: &std::fs::Metadata) -> f64 {
-    m.modified()
-        .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0.0, |d| d.as_secs_f64())
-}
-
-/// Whether a file of a matter's folder is there at this moment, its size, and when it last changed (seconds since
-/// 1970): there as it would be read (`placed`: a link that leads out of the folder is not there). `(false, 0, 0.0)`
-/// for a path that is no path within. One that comes into a folder that is shut is not asked: None.
-pub fn seen(folder: &str, rel: &str) -> Option<(bool, u64, f64)> {
+/// The state of a file of a matter's folder at this moment, where it is there as it would be read (`placed`: a link
+/// that leads out of the folder is not there); `Some(None)` where it is not, or for a path that is no path within. One
+/// that comes into a folder that is shut is not asked: None.
+pub fn seen(folder: &str, rel: &str) -> Option<Option<State>> {
     let Some(rel) = within(rel) else {
-        return Some((false, 0, 0.0));
+        return Some(None);
     };
     let written = format!("{}/{rel}", folder.trim_end_matches('/'));
     if is_shut_real(folder) || is_shut_real(&written) {
         return None;
     }
     // (there as it would be read: where it really lies, and that inside the folder)
-    Some(
-        match placed(folder, rel)
-            .and_then(|real| std::fs::symlink_metadata(real).map_err(|_| Fault::Gone))
-        {
-            Ok(m) if m.is_file() => (true, m.len(), changed(&m)),
-            _ => (false, 0, 0.0),
-        },
-    )
+    let real = placed(folder, rel).ok();
+    let m = real.and_then(|real| std::fs::symlink_metadata(real).ok());
+    Some(m.filter(std::fs::Metadata::is_file).map(|m| State::of(&m)))
 }
 
 /// REL, the place of PATH within the folder FOLDER, when PATH made real (links followed) lies inside the folder made
@@ -204,7 +228,44 @@ mod tests {
             assert_eq!(rel_of(&f(&folder), &f(&p)), None, "{p:?}");
         }
         // (and the list says of that link what reading it would: not there)
-        assert_eq!(seen(&f(&folder), "docs/out.md"), Some((false, 0, 0.0)));
-        assert!(matches!(seen(&f(&folder), "docs/a.md"), Some((true, 1, t)) if t > 0.0));
+        assert_eq!(seen(&f(&folder), "docs/out.md"), Some(None));
+        let it = seen(&f(&folder), "docs/a.md").unwrap().unwrap();
+        assert!(it.size == 1 && it.changed > 0.0);
+    }
+
+    /// What is read is named by the very file it was read from: another text of the same length whose time was put back,
+    /// and another file put in its place, are other versions.
+    #[test]
+    fn a_version_names_the_file_that_was_read_whatever_its_time_says() {
+        let d = tempfile::tempdir().unwrap();
+        let top = std::fs::canonicalize(d.path()).unwrap();
+        let (folder, a) = (top.to_string_lossy().into_owned(), top.join("a.md"));
+        let now = || seen(&folder, "a.md").unwrap().unwrap();
+        let read = || read_in(&folder, "a.md", 100).unwrap();
+        let back = |t| {
+            let f = std::fs::File::options().write(true).open(&a).unwrap();
+            f.set_modified(t).unwrap();
+        };
+        std::fs::write(&a, "v1").unwrap();
+        let time = std::fs::metadata(&a).unwrap().modified().unwrap();
+        let (one, was) = (now(), read());
+        assert_eq!(was, (b"v1".to_vec(), Some(one.clone())));
+        // (read again, it is the same one)
+        assert_eq!((now(), read().1), (one.clone(), Some(one.clone())));
+        std::fs::write(&a, "v2").unwrap();
+        back(time);
+        let two = now();
+        assert_eq!((two.size, two.changed), (one.size, one.changed));
+        assert_ne!(two.version, one.version);
+        assert_eq!(read(), (b"v2".to_vec(), Some(two.clone())));
+        std::fs::write(top.join("b.md"), "v3").unwrap();
+        std::fs::rename(top.join("b.md"), &a).unwrap();
+        back(time);
+        let three = now();
+        assert!(![&one.version, &two.version].contains(&&three.version));
+        std::fs::write(&a, "more").unwrap();
+        assert_ne!(three.version, now().version);
+        assert_eq!(read_in(&folder, "a.md", 3), Err(Fault::TooLarge));
+        assert_eq!(read_in(&folder, "none.md", 3), Err(Fault::Gone));
     }
 }

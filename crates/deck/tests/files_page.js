@@ -96,7 +96,7 @@ for (const lang of ['zh', 'en']) {
         put('gone body ' + x.id, flBodyHtml(id, read({ ...of, there: false })));
         put('gone head ' + x.id, flViewHead(id, { ...of, there: false }));
         put('grown body ' + x.id, flBodyHtml(id, read({ ...of, size: 64 * 1024 * 1024 })));
-        put('same ' + x.id, String(flVer(id, read(of)) === flVer(id, { ...of, changed: 6 })));
+        put('same ' + x.id, String([{ changed: 6 }, { version: 'another' }].some(v => flVer(id, read(of)) === flVer(id, { ...of, ...v }))));
         const no = { ...of, changed: 7 };
         FS.txt[flVer(id, no)] = { busy: false, gone: false, why: __in.why, at: Date.now() };
         put('refused body ' + x.id, flBodyHtml(id, no));
@@ -107,7 +107,7 @@ for (const lang of ['zh', 'en']) {
         put('lost body ' + x.id, flBodyHtml(id, lost));
         const pic = { ...x, type: 'image', where: 'kept', path: '', changed: 0 };
         const src = y => (/src="([^"]*)"/.exec(flBodyHtml(id, y)) || [])[1] || '';
-        put('pic again ' + x.id, String(!!src(pic) && src(pic) !== src({ ...pic, at: (pic.at || 0) + 60 })));
+        put('pic again ' + x.id, String(!!src(pic) && src(pic) !== src({ ...pic, version: 'another' })));
       }
     }
     route.item = '';

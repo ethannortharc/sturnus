@@ -1,0 +1,62 @@
+/* Sturnus: a project's material (material.js): a block on the project's own page, in the look of the blocks beside it
+   (files.css .fl-brief). A line is cut with an ellipsis where it would leave its box, and said whole in its title. */
+
+.mt-brief { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; padding: 12px 14px; border-radius: 14px; background: var(--dk-still); border: var(--dk-still-line); }
+.mt-brief :focus-visible { outline: 2px solid var(--dk-go); outline-offset: 1px; border-radius: 6px; }
+.mt-brief h3 { display: flex; align-items: baseline; gap: 6px 9px; min-width: 0; margin: 0; font-size: 13px; line-height: 20px; font-weight: 700; }
+.mt-brief h3 .n { font-size: 12px; font-weight: 400; color: var(--dk-mut); }
+.mt-brief h3 .all { flex: none; margin-left: auto; font-weight: 400; }
+.mt-brief h3 small.all { font-size: 12px; color: var(--dk-faint); }
+.mt-brief ul { margin: 0 -8px; padding: 0; list-style: none; }
+.mt-brief li { position: relative; display: flex; align-items: center; min-width: 0; border-radius: 9px; }
+.mt-brief li:not(.edit):hover, .mt-brief li:not(.edit):focus-within { background: var(--dk-card); box-shadow: var(--dk-on-shade); }
+.mt-brief li > a, .mt-brief li > .a { flex: 1 1 auto; display: flex; align-items: flex-start; gap: 8px; min-width: 0; padding: 4px 8px; border-radius: 9px; font-size: 13px; line-height: 20px; }
+.mt-brief li .sg { flex: none; display: grid; place-items: center; width: 16px; height: 20px; color: var(--dk-mut); }
+.mt-brief li .sg svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round; }
+/* (the person's line has two lines of room: what is over that is in its title) */
+.mt-brief li .nm { flex: 1 1 auto; min-width: 0; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.mt-brief li small { flex: none; max-width: 40%; font-size: 11.5px; color: var(--dk-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (what can be done with a line comes with the pointer or the keys, over its end: nothing else moves for it) */
+.mt-brief li .acts { position: absolute; inset: 0 0 auto auto; display: flex; align-items: center; gap: 2px; height: 28px; padding: 0 6px 0 22px; border-radius: 9px; background: linear-gradient(to right, transparent, var(--dk-card) 20px); opacity: 0; pointer-events: none; }
+.mt-brief li:hover .acts, .mt-brief li:focus-within .acts { opacity: 1; pointer-events: auto; }
+.mt-brief li .acts button { flex: none; height: 22px; padding: 0 7px; border: 0; border-radius: 7px; background: none; font: inherit; font-size: 12px; color: var(--dk-mut); white-space: nowrap; cursor: pointer; }
+.mt-brief li .acts button:hover { background: var(--dk-track); color: var(--dk-ink); }
+@media (hover: none) {
+  .mt-brief li .acts { position: static; flex: none; padding-left: 0; background: none; opacity: 1; pointer-events: auto; }
+  .mt-brief li small { display: none; }
+}
+.mt-brief p { margin: 0; font-size: 12.5px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.mt-brief .dk-acts { margin-top: 2px; }
+.mt-brief .more { justify-self: start; color: var(--dk-mut) !important; }
+/* (an agent that has no way to where these lie) */
+.mt-brief .lack.warn span { color: var(--dk-you-ink); }
+.mt-brief .lack { display: flex; flex-wrap: wrap; gap: 0 8px; }
+.mt-brief .lack a { white-space: nowrap; }
+.mt-brief .gone { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.mt-brief .gone span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mt-brief .gone button { flex: none; }
+/* a line being written: the link, what it is, and that is all */
+.mt-brief li.edit { padding: 6px 8px 8px; background: var(--dk-card); box-shadow: var(--dk-on-shade); }
+.mt-form { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; min-width: 0; margin: 2px 0 0; }
+.mt-form input { width: 100%; min-width: 0; height: 32px; box-sizing: border-box; padding: 0 11px; border-radius: 10px; border: 1px solid var(--dk-hair); background: var(--dk-card); color: var(--dk-ink); font: inherit; font-size: 13px; text-overflow: ellipsis; }
+.mt-form input:focus-visible { outline: none; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dk-ink) 30%, transparent); border-radius: 10px; }
+.mt-form input::placeholder { color: var(--dk-faint); }
+.mt-form .err { color: var(--dk-you-ink); }
+.mt-form .b { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.mt-form .b small { flex: 1 1 140px; min-width: 0; font-size: 11.5px; line-height: 17px; color: var(--dk-faint); }
+.dk.ph .mt-form input { font-size: 16px; }
+/* (opened by its own address: the block is pointed at for a moment) */
+.mt-brief.at { animation: mt-at 1.6s ease-out 1; }
+@keyframes mt-at { 0%, 35% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--dk-go) 45%, transparent); } 100% { box-shadow: 0 0 0 2px transparent; } }
+@media (prefers-reduced-motion: reduce) { .mt-brief.at { animation: none; } }
+
+@media (max-width: 1180px) {
+  /* (the matter's block across the page: this one under its pages and files, what is done with it under both; its
+     package at the right, as tall as all of them) */
+  .dk-brief:has(> .pk-brief:not(.none)) > .mt-brief { grid-area: 3 / 1; }
+  .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .dk-bdo { grid-area: 4 / 1; }
+  .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .pk-brief { grid-area: 1 / 2 / 5 / 3; }
+}
+@media (max-width: 720px) {
+  .dk-brief:has(> .pk-brief:not(.none)) > .mt-brief, .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .dk-bdo, .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .pk-brief { grid-area: auto; }
+}

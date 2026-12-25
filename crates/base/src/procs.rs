@@ -88,13 +88,19 @@ pub fn pids() -> Vec<i64> {
 /// (command name, parent pid, start time) of a process, or None (on macOS another user's has start time 0).
 pub fn proc(pid: i64) -> Option<(String, i64, f64)> {
     #[cfg(target_os = "macos")]
-    {
-        mac::proc(pid)
-    }
+    let p = mac::proc(pid);
     #[cfg(not(target_os = "macos"))]
-    {
-        linux::proc(Path::new("/proc"), pid, *BOOT, *TICK)
+    let p = linux::proc(Path::new("/proc"), pid, *BOOT, *TICK);
+    p.map(|(name, parent, start)| (goes_by(name), parent, start))
+}
+
+/// The name an agent goes by, for the name of the file it runs from: npm puts Claude Code's program at `claude.exe` on
+/// every system, with a link `claude` to it, and macOS names a process by the file a link leads to.
+fn goes_by(name: String) -> String {
+    if name == "claude.exe" {
+        return "claude".into();
     }
+    name
 }
 
 /// Whether a process is in the front of its terminal: what is typed there goes to it (one put aside with Ctrl+Z still
@@ -205,7 +211,13 @@ pub fn is_agent(pid: i64, comm: &str) -> bool {
 /// Whether a command name and line are an agent's: Claude Code's and Codex's by their name (Codex's shared service
 /// aside).
 pub fn agent_line(comm: &str, args: &[String]) -> bool {
-    starts_things(comm) && !args.iter().any(|x| x.contains("app-server"))
+    starts_things(comm) && !codex_service(comm, args)
+}
+
+/// Whether a command name and line are of Codex's shared service (its app-server): by that word alone, as the first
+/// words given to an agent may speak of it.
+pub fn codex_service(comm: &str, args: &[String]) -> bool {
+    comm == "codex" && args.iter().skip(1).any(|x| x == "app-server")
 }
 
 /// Whether a command name is of a process whose children an agent started: an agent's (`agent_line`), and also
@@ -292,12 +304,7 @@ pub fn codex_shared() -> bool {
     else {
         return false;
     };
-    pid != 0
-        && proc_args(pid)
-            .unwrap_or_default()
-            .iter()
-            .skip(1)
-            .any(|x| x == "app-server")
+    pid != 0 && codex_service("codex", &proc_args(pid).unwrap_or_default())
 }
 
 /// The words on a command line that make a run one with no window of its own.
@@ -790,6 +797,9 @@ mod tests {
         let line = |xs: &[&str]| xs.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         let service = line(&["codex", "app-server", "--listen", "unix://"]);
         assert!(!agent_line("codex", &service) && starts_things("codex"));
+        for kind in ["claude", "codex"] {
+            assert!(agent_line(kind, &line(&[kind, "look into the app-server"])));
+        }
         assert!(agent_line("codex", &line(&["codex"])) && starts_things("claude"));
         assert!(!starts_things("zsh") && !starts_things("cursor-agent"));
         // (Cursor's CLI, which runs as node and was known by its line: an agent of Sturnus's no more)

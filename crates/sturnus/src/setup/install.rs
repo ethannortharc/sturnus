@@ -7,7 +7,7 @@ use regex::Regex;
 use serde_json::{Map, Value, json};
 use sturnus_base::py;
 use sturnus_base::run::Run;
-use sturnus_deck::config::{defaults, save_config_at};
+use sturnus_deck::config::{defaults, read_whole, save_config_at};
 use sturnus_deck::pages::{relays_off, serve_https};
 use sturnus_deck::tailnet::tailnet_urls;
 
@@ -447,6 +447,10 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
         ))
         .into());
     }
+    // (they are written once the new version is in its place: with settings that cannot be, it would end half way)
+    if let Err(e) = read_whole(s.conf.as_ref()) {
+        return Err(Exit(format!("sturnus: nothing was installed: {e}")).into());
+    }
     let ver = s.version.clone();
     let dest = py::pjoin(&py::pjoin(&s.share, "versions"), &ver);
     // (made beside its place and checked there, moved in only once its check has passed: a check that fails leaves
@@ -510,7 +514,7 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
     symlink(&py::pjoin(&cur, "sturnus"), &link)?;
     put_amail(s)?;
     let took = adopt(s, with_service)?;
-    let mut c = s.conf_file();
+    let mut c = Map::new();
     if !src.starts_with(&format!("{}/", py::realpath(&s.share))) {
         // (where upgrade looks: the folder last installed from, never the deck's own copy)
         c.insert("source".into(), json!(src));
@@ -524,7 +528,7 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
     let amail = py::pjoin(&cur, "amail");
     let hooks = (s.run)(&Run::new([amail.as_str(), "install"]).timeout(90.0));
     // (the push lock's git hook, in the repos it guards)
-    for repo in lock_repos(&c) {
+    for repo in lock_repos(&s.conf_file()) {
         let repo = s.expand(&repo);
         if py::isdir(&repo) {
             (s.run)(&Run::new([amail.as_str(), "install-git", repo.as_str()]));

@@ -143,7 +143,7 @@ pub fn remember(cfg: &Config, root: &str, cmd: &str) -> std::io::Result<()> {
     }
     let mut patch = Map::new();
     patch.insert(KEY.into(), Value::Object(map));
-    cfg.set(patch)
+    cfg.set_saved(patch)
 }
 
 /// The setups as the page lists them, by main checkout: [{repo, show, setup}].
@@ -188,6 +188,13 @@ pub fn done(book: &Book, mark: &str) -> bool {
             .unwrap_or(false)
 }
 
+/// Whether the process P is this program running a terminal's setup command, by its word: it becomes the agent once that
+/// has ended.
+pub fn is_wrapper(a: &dyn Procs, p: i64) -> bool {
+    let args = a.proc_args(p);
+    args.is_some_and(|args| args.get(1).map(String::as_str) == Some(WORD))
+}
+
 /// The processes still running the setup command of the terminals opened with MARKS, by mark: this program by its word,
 /// with the mark the terminal was opened under in its environment. Once it has become the agent it is that no longer.
 pub fn wrappers(a: &dyn Procs, marks: &[&str]) -> HashMap<String, Vec<i64>> {
@@ -195,12 +202,7 @@ pub fn wrappers(a: &dyn Procs, marks: &[&str]) -> HashMap<String, Vec<i64>> {
     if marks.is_empty() {
         return out;
     }
-    for p in a.pids() {
-        if a.proc_args(p)
-            .is_none_or(|args| args.get(1).map(String::as_str) != Some(WORD))
-        {
-            continue;
-        }
+    for p in a.pids().into_iter().filter(|p| is_wrapper(a, *p)) {
         if let Some(m) = a
             .proc_env(p)
             .get("STURNUS_NEW")

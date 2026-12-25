@@ -7,6 +7,8 @@
 //! - `mf_marks`: what pages lack in their own table (`pages`, the matters' record's, which this part never writes):
 //!   a line on a page and its pin, by the page's own row (its matter and its name).
 //! - `mf_gone`: what was removed, for ten minutes: what it takes to put it back.
+//! - `mf_drive`, `mf_drive_folders`: the copy last made of a file in the person's Drive, and the folders they lie in
+//!   (`drive`).
 //!
 //! The copies lie in one folder beside the record (`MatterFiles::copies`), each under a name of the shape of an
 //! item's id, which its row names (`copy`: a new file's is its own id; a file given again gets a new one, and the
@@ -37,6 +39,10 @@ CREATE TABLE IF NOT EXISTS mf_marks (matter TEXT NOT NULL, name TEXT NOT NULL, n
     pin INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (matter, name));
 CREATE TABLE IF NOT EXISTS mf_gone (undo TEXT PRIMARY KEY, matter TEXT NOT NULL, kind TEXT NOT NULL,
     item TEXT NOT NULL, body TEXT NOT NULL, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS mf_drive (item TEXT PRIMARY KEY, at REAL NOT NULL, form TEXT NOT NULL, name TEXT NOT NULL,
+    link TEXT NOT NULL, who TEXT NOT NULL, of TEXT NOT NULL, sum TEXT NOT NULL, within TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mf_drive_folders (matter TEXT PRIMARY KEY, id TEXT NOT NULL, agreed TEXT NOT NULL,
+    within TEXT NOT NULL);
 ";
 
 /// The part's tables made in the record where they are not yet.
@@ -171,7 +177,7 @@ pub fn family(rec: &Matters, rows: &Rows, mid: &str) -> (String, Vec<String>) {
     (real, all)
 }
 
-fn marks(n: usize) -> String {
+pub(super) fn marks(n: usize) -> String {
     vec!["?"; n].join(",")
 }
 
@@ -664,6 +670,7 @@ impl MatterFiles {
                 for g in &over {
                     c.execute("DELETE FROM mf_gone WHERE undo = ?", [&g.undo])?;
                 }
+                super::drive::sweep(c)?;
                 Ok(over)
             })?
         };

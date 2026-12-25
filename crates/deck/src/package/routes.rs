@@ -544,7 +544,7 @@ impl Pack {
             // (under the gate, as the switch and a hold are: a step is let through to its model before this is
             // acknowledged, or it sees it)
             let _gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            self.cfg.set(set)?;
+            self.cfg.switch(set, mode != "off")?;
             return Ok((true, Reply::Data(obj(json!({"mode": mode})))));
         }
         if what == "switch" {
@@ -554,14 +554,8 @@ impl Pack {
             let mut set = Map::new();
             set.insert("pack_on".into(), json!(on));
             let _gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
-            // (on holds only once it is saved: a switch that could not be written does not let the deck spend while
-            // the page still says off. Off holds in the running deck at once, saved or not: the error says that it
-            // was not saved)
-            if on {
-                self.cfg.set_saved(set)?;
-            } else {
-                self.cfg.set(set)?;
-            }
+            // (a switch that could not be written does not let the deck spend while the page still says off)
+            self.cfg.switch(set, on)?;
             return Ok((true, Reply::Data(obj(json!({"on": on})))));
         }
         if ["hold", "sort"].contains(&what.as_str()) {

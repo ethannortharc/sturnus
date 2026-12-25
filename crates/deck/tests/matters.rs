@@ -4323,3 +4323,31 @@ fn the_log_line_of_files_brought_over_is_in_the_page_s_language() {
     assert_eq!(said(sturnus_base::Lang::En), line["en"]);
     assert!(act_ok(&t, json!({"do": "team_stop", "team": jid})));
 }
+
+/// Projects made one, or parted, on the page: from that moment on their sessions are told accordingly, with nothing
+/// else done.
+#[test]
+fn projects_made_one_on_the_page_are_told_as_one_at_once() {
+    let _one = serial();
+    let t = team("told", &[]);
+    let other = t.d.repo("lib", &[]);
+    let lib = t.d.repo_matter(&other, "Lib");
+    let act = |b: Value| assert!(t.d.d.matter_act(&obj(b)).unwrap().0);
+    for (id, words) in [(&t.mid, "Of the app"), (&lib, "Of the library")] {
+        assert!(sturnus_deck::prefs::set_words_of(&t.d.cfg, &t.d.m, id, words).unwrap());
+    }
+    // (a project with no folder has no session that would be told)
+    assert!(!sturnus_deck::prefs::set_words_of(&t.d.cfg, &t.d.m, &t.talk, "x").unwrap());
+    let told = |place: &str| sturnus_deck::prefs::words_for(&t.d.cfg.all(), &[place]).1;
+    assert_eq!(told(&other), "Of the library");
+    act(json!({"do": "set", "id": lib, "into": t.mid}));
+    assert_eq!(
+        (told(&other), told(&t.repo)),
+        ("Of the app".into(), "Of the app".into())
+    );
+    act(json!({"do": "set", "id": lib, "into": ""}));
+    assert_eq!(
+        (told(&other), told(&t.repo)),
+        ("Of the library".into(), "Of the app".into())
+    );
+}

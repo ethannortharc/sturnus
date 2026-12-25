@@ -16,6 +16,7 @@ pub mod fetch;
 pub mod files;
 pub mod kept;
 pub mod know;
+pub mod material;
 pub mod matters;
 pub mod mind;
 pub mod models;

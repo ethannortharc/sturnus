@@ -4,8 +4,8 @@
 //! - `GET /api/file?id=MATTER&item=ID`: one file's bytes, with headers of a fixed table by its type: never as
 //!   something a browser runs under the deck's own address.
 //! - `POST /api/file?id=MATTER&name=NAME`: the person puts a file there; the body is the file.
-//! - the actions `file_name`, `file_pin`, `file_drop`, `file_back`, `file_move`, `file_ref`, `file_page`, sent
-//!   with the action `matter` (`api::Files::file_act`).
+//! - the actions `file_name`, `file_pin`, `file_drop`, `file_back`, `file_move`, `file_ref`, `file_page`, `file_drive`
+//!   (`drive`), sent with the action `matter` (`api::Files::file_act`).
 //! - what sessions leave in the mail home's `files/` (`amail file`), taken in at `mind`'s look (`api::Files::handed`).
 
 use std::collections::HashMap;
@@ -20,14 +20,15 @@ use sturnus_matters::{Matters, PAGES_MAX};
 use sturnus_store::Book;
 use sturnus_store::py::described;
 
+use super::drive::{self, Outside};
 use super::folder::{self, Fault};
 use super::store::{
     Gone, Item, Page, clear_marks, family, file_of, files_of, gone_of, mark_of, page_rows,
     pages_of, put_file, put_gone, set_mark, unused_id,
 };
 use super::{
-    HANDED_A_LOOK, HANDED_JSON_BYTES, LONE_FOR, Limits, MatterFiles, NAME_MOST, NOTE_MOST,
-    UNDO_FOR, new_undo, one_line, own_name, sent_as, shown_name, text_of, type_of,
+    HANDED_A_LOOK, HANDED_JSON_BYTES, LONE_FOR, Limits, MatterFiles, NAME_MOST, NOTE_MOST, No,
+    UNDO_FOR, new_undo, no, one_line, own_name, said, sent_as, shown_name, text_of, type_of,
 };
 use crate::api::{self, Done, Obj};
 use crate::part;
@@ -38,7 +39,7 @@ pub const ORDER: u32 = 200;
 pub const POST_ORDER: u32 = 60;
 
 /// The actions this part takes from `matter_act`.
-pub const ACTS: [&str; 7] = [
+pub const ACTS: [&str; 8] = [
     "file_name",
     "file_pin",
     "file_drop",
@@ -46,21 +47,11 @@ pub const ACTS: [&str; 7] = [
     "file_move",
     "file_ref",
     "file_page",
+    "file_drive",
 ];
 
-/// A refusal in both languages: (zh, en).
-type No = (String, String);
-
-fn no(zh: impl Into<String>, en: impl Into<String>) -> No {
-    (zh.into(), en.into())
-}
-
-fn said(n: &No) -> String {
-    tx(&n.0, &n.1).to_string()
-}
-
-/// A file's row found and what reading it came to; or why there is none.
-type Read = Result<(Item, Result<Vec<u8>, Fault>), No>;
+/// A file's row; which version of it was read ('' where that cannot be told); and what reading it came to.
+type Read = (Item, String, Result<Vec<u8>, Fault>);
 
 /// A matter as this part names it: the one it stands for (merged ones are its), every matter that stands for it, its
 /// title, and its folder when it has one.
@@ -232,8 +223,8 @@ impl MatterFiles {
         }))
     }
 
-    /// `GET /api/files?id=…`: the matter's pages and files, `{ok, id, title, folder, room, items}`; None for a matter
-    /// that is not there. What was removed ten minutes ago is put away first. A file of the folder is asked whether it
+    /// `GET /api/files?id=…`: the matter's pages and files, `{ok, id, title, folder, room, items}`; None for a
+    /// matter that is not there. What was removed ten minutes ago is put away first. A file of the folder is asked whether it
     /// is there and how large at this moment, once; in a folder that is shut nothing is asked, and it is there with
     /// the size last known.
     pub fn list(&self, id: &str) -> anyhow::Result<Option<Value>> {
@@ -241,36 +232,45 @@ impl MatterFiles {
         let Some(m) = self.found(id)? else {
             return Ok(None);
         };
-        let (pages, orphans, files, pages_all) = self.book.read(|c| {
+        // (before the record is read: a copy that is done in between is then on its way still, and not nowhere)
+        let jobs = self.jobs().clone();
+        let (pages, orphans, files, pages_all, saved) = self.book.read(|c| {
             let (pages, orphans) = pages_of(c, &m.family)?;
             Ok((
                 pages,
                 orphans,
                 files_of(c, &m.family)?,
                 page_rows(c, &m.family)?.len(),
+                drive::saved_of(c, &m.family)?,
             ))
         })?;
+        let can = self.can_save();
         let mut items: Vec<Value> = pages.iter().map(page_json).collect();
         let mut sizes = vec![];
         for x in &files {
             let mut v = file_json(x);
+            // (`version`: by which the page knows a text it has read from a newer one. That of a kept file is the name
+            // of its copy: a file given again gets a new one)
+            let (mut is, mut version) = (true, Some(x.copy.clone()));
             if !x.kept() {
-                // (in the folder of the matter it was listed in; `changed`: when the file itself last changed, by
-                // which the page knows a text it has read from a newer one)
-                let (there, size, changed) = match m.folder_of(x).map(|k| folder::seen(k, &x.path))
-                {
-                    None => (false, x.size, 0.0),
-                    Some(None) => (true, x.size, 0.0),
-                    Some(Some((true, n, t))) => (true, n, t),
-                    Some(Some((false, ..))) => (false, x.size, 0.0),
-                };
-                if there && size != x.size {
+                // (in the folder of the matter it was listed in; in one that is shut nothing is known of it)
+                let now = m.folder_of(x).map(|k| folder::seen(k, &x.path));
+                is = !matches!(now, None | Some(Some(None)));
+                let seen = now.flatten().flatten();
+                let size = seen.as_ref().map_or(x.size, |s| s.size);
+                if size != x.size {
                     sizes.push((x.id.clone(), size));
                 }
-                v["there"] = json!(there);
+                v["there"] = json!(is);
                 v["size"] = json!(size);
-                v["changed"] = json!(changed);
+                v["changed"] = json!(seen.as_ref().map_or(0.0, |s| s.changed));
+                version = seen.map(|s| s.version);
             }
+            v["version"] = json!(version.as_deref().unwrap_or(""));
+            let version = version.as_deref();
+            let saved = saved.get(&x.id);
+            let saved = saved.map(|s| (s, version.is_some_and(|v| self.older(&m, x, s, v))));
+            v["drive"] = drive::json_of(x, can, is, jobs.get(&x.id), saved, version);
             items.push(v);
         }
         // (what was seen is the size known from now on; a mark of a page no longer there is cleared)
@@ -303,9 +303,44 @@ impl MatterFiles {
         })))
     }
 
-    /// `GET /api/file?id=…&item=…`: the bytes of one file, by the row found for that matter and item (an item's id is
-    /// never used as a path before its row is found). A copy is read from the copies' folder; a file of the folder
-    /// where it is, at this moment, and only when every guard holds (`folder::read_in`).
+    /// One file of the matter M and its bytes, by the row found for that matter and item (an item's id is never used
+    /// as a path before its row is found): None where there is none. A copy is read from the copies' folder; a file
+    /// of the folder where it is, at this moment, and only when every guard holds (`folder::read_in`).
+    pub(super) fn read_item(&self, m: &Found, item: &str) -> anyhow::Result<Option<Read>> {
+        let Some(mut x) = self.book.read(|c| file_of(c, &m.family, item))? else {
+            return Ok(None);
+        };
+        if !x.kept() {
+            let none = String::new;
+            let Some(k) = m.folder_of(&x) else {
+                return Ok(Some((x, none(), Err(Fault::Gone))));
+            };
+            let read = folder::read_in(k, &x.path, self.limits.file_bytes);
+            return Ok(Some(match read {
+                Ok((bytes, was)) => (x, was.map_or_else(none, |s| s.version), Ok(bytes)),
+                Err(e) => (x, none(), Err(e)),
+            }));
+        }
+        let read = |x: &Item| match self.copy_of(&x.copy) {
+            Some(p) => folder::read_copy(&p, self.limits.file_bytes),
+            None => Err(Fault::Gone),
+        };
+        let mut bytes = read(&x);
+        // (given again in this very instant: its row names another copy now, and the one read for is gone.
+        // Once more, by the row as it now is)
+        if matches!(bytes, Err(Fault::Gone))
+            && let Some(y) = self.book.read(|c| file_of(c, &m.family, item))?
+            && y.kept()
+            && y.copy != x.copy
+        {
+            x = y;
+            bytes = read(&x);
+        }
+        let version = x.copy.clone();
+        Ok(Some((x, version, bytes)))
+    }
+
+    /// `GET /api/file?id=…&item=…`: the bytes of one file (`read_item`).
     pub fn read_answer(&self, req: &Req) -> Answer {
         let words =
             |code: u16, n: No| Answer::json(req, &json!({"ok": false, "msg": said(&n)}), code);
@@ -313,51 +348,26 @@ impl MatterFiles {
             req.query("id").unwrap_or_default(),
             req.query("item").unwrap_or_default(),
         );
-        let got = (|| -> anyhow::Result<Read> {
+        let got = (|| -> anyhow::Result<Result<Read, No>> {
             let Some(m) = self.found(&id)? else {
                 return Ok(Err(no("没有这件事", "No such matter")));
             };
-            let Some(mut x) = self.book.read(|c| file_of(c, &m.family, &item))? else {
-                return Ok(Err(no("没有这个文件", "No such file")));
-            };
-            let bytes = if x.kept() {
-                let read = |x: &Item| match self.copy_of(&x.copy) {
-                    Some(p) => folder::read_copy(&p, self.limits.file_bytes),
-                    None => Err(Fault::Gone),
-                };
-                let mut bytes = read(&x);
-                // (given again in this very instant: its row names another copy now, and the one read for is gone.
-                // Once more, by the row as it now is)
-                if matches!(bytes, Err(Fault::Gone))
-                    && let Some(y) = self.book.read(|c| file_of(c, &m.family, &item))?
-                    && y.kept()
-                    && y.copy != x.copy
-                {
-                    x = y;
-                    bytes = read(&x);
-                }
-                bytes
-            } else {
-                match m.folder_of(&x) {
-                    Some(k) => folder::read_in(k, &x.path, self.limits.file_bytes),
-                    None => Err(Fault::Gone),
-                }
-            };
-            Ok(Ok((x, bytes)))
+            let read = self.read_item(&m, &item)?;
+            Ok(read.ok_or_else(|| no("没有这个文件", "No such file")))
         })();
         match got {
-            Ok(Ok((x, Ok(body)))) => file_answer(&x, body),
-            Ok(Ok((x, Err(Fault::Gone)))) if !x.kept() => words(
+            Ok(Ok((x, _, Ok(body)))) => file_answer(&x, body),
+            Ok(Ok((x, _, Err(Fault::Gone)))) if !x.kept() => words(
                 404,
                 no(
                     "这个文件已经不在文件夹里了",
                     "This file is no longer in the folder",
                 ),
             ),
-            Ok(Ok((_, Err(Fault::Gone)))) => {
+            Ok(Ok((_, _, Err(Fault::Gone)))) => {
                 words(404, no("这个文件读不到了", "This file cannot be read"))
             }
-            Ok(Ok((_, Err(Fault::TooLarge)))) => words(
+            Ok(Ok((_, _, Err(Fault::TooLarge)))) => words(
                 413,
                 no(
                     "这个文件太大，不能显示（最多 32 MB）",
@@ -569,6 +579,7 @@ impl MatterFiles {
             ("file_ref", _) => self.act_ref(&m, b)?,
             ("file_back", _) => self.act_back(&m, b)?,
             ("file_page", _) => self.act_page(&m, b)?,
+            ("file_drive", _) => self.act_drive(&m, &item, b)?,
             (_, Some(name)) => self.page_act(&m, &what, name, b)?,
             _ => self.file_act_on(&m, &what, &item, b)?,
         };
@@ -1550,11 +1561,12 @@ impl api::Files for MatterFiles {
 
 // ---------- the part as a plugin ----------
 
-/// What the part is made with, beside what the kernel gives it: the deck's clock, and the limits (a test sets them
-/// low).
+/// What the part is made with, beside what the kernel gives it: the deck's clock, the limits (a test sets them low),
+/// and what a copy in Drive takes of this machine (a test gives its own).
 pub struct Parts {
     pub clock: Arc<dyn Fn() -> f64 + Send + Sync>,
     pub limits: Limits,
+    pub out: Arc<dyn Outside>,
 }
 
 impl Parts {
@@ -1563,6 +1575,7 @@ impl Parts {
         Parts {
             clock: Arc::new(sturnus_base::now),
             limits: Limits::default(),
+            out: Arc::new(drive::Real),
         }
     }
 }
@@ -1584,7 +1597,8 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 (*kept).clone(),
                 parts.clock.clone(),
                 parts.limits,
-            )?;
+            )?
+            .saving(parts.out.clone());
             ctx.provide(
                 api::FILES,
                 Arc::new(Arc::new(part.clone()) as Arc<dyn api::Files>),

@@ -28,8 +28,9 @@ use crate::util::{record_trouble, tilde, transcript_of};
 use crate::web::{Answer, Asked, Reply, Web};
 
 /// The actions this part answers.
-pub const ACTS: [&str; 10] = [
-    "dirs", "kept", "resume", "handover", "recover", "terminal", "new", "agents", "move", "type",
+pub const ACTS: [&str; 11] = [
+    "dirs", "kept", "resume", "handover", "recover", "terminal", "new", "agents", "material",
+    "move", "type",
 ];
 
 /// A sub-agent's id (`SUB`).
@@ -405,7 +406,8 @@ impl Keep {
                         ),
                     );
                 }
-                self.cfg.set(obj(json!({"rest_days": days})))?;
+                self.cfg
+                    .switch(obj(json!({"rest_days": days})), days > 0.0)?;
                 let d = py::format_g(days);
                 if days == 0.0 {
                     return msg(
@@ -439,7 +441,7 @@ impl Keep {
                         ),
                     );
                 };
-                self.cfg.set(obj(json!({"terminal": way.key()})))?;
+                self.cfg.set_saved(obj(json!({"terminal": way.key()})))?;
                 let label = way.label();
                 msg(
                     true,
@@ -454,6 +456,8 @@ impl Keep {
             "new" => self.new_session(b),
             // (what the agents are given for new work, and their programs)
             "agents" => self.agents_act(b),
+            // (the documents a project's agents are told of)
+            "material" => self.material_act(b),
             // (sessions brought over to another model)
             "move" => self.move_act(b),
             "type" => {
@@ -767,6 +771,16 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 Answer::json(a.req, &v, 200)
             };
             part::route_exact(ctx, &web, 185, "GET", "/api/agents", Arc::new(page))?;
+            let k = keep.clone();
+            let list = move |a: &Asked| match k.material(&a.req.query("id").unwrap_or_default()) {
+                Some(v) => Answer::json(a.req, &v, 200),
+                None => Answer::json(
+                    a.req,
+                    &json!({"ok": false, "msg": tx("没有这个项目", "No such project")}),
+                    404,
+                ),
+            };
+            part::route_exact(ctx, &web, 186, "GET", "/api/material", Arc::new(list))?;
 
             for what in ACTS {
                 let k = keep.clone();

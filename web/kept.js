@@ -254,11 +254,12 @@ function kGroup(key, label, lead, rows, plus = '', two = false, together = false
     ${parts ? kParts(key, parts, two) : shown.map(k => kRow(k, two)).join('')}${!shut && more > 0 ? `<button class="ks-more" data-kopen="${esc(key)}">${chev(open)}${open ? tt('收起', 'Fold') : tt(`还有 ${more} 条`, `${more} more`)}${news ? `<i class="ks-dot" title="${esc(tt('有新回复，还没看', 'Replied, not read yet'))}"></i>` : ''}</button>` : ''}</div>`;
 }
 // ---------- a project's own pages, one click away from wherever it is named ----------
-// (each with what is there to see when the overview has been read: how many issues are open, how many files it keeps)
+// (each with what is there to see when the overview has been read: how many issues are open, how many files it keeps,
+// how many documents kept elsewhere are listed for it)
 const kGoHref = id => `#/m/${encodeURIComponent(id)}`;
 function kGoWays({ id, kind }) {
   const h = kGoHref(id), r = ((OV.j || {}).rows || []).find(x => x.id === id) || {}, issues = r.pack && r.pack.issues ? r.pack.issues[0] : 0, files = r.kept ? (r.kept.pages || 0) + (r.kept.files || 0) : 0;
-  return [[h, tt('概览', 'Overview'), 0], [`${h}/board`, tt('看板', 'Board'), 0], [`${h}/pack`, tt('档案', 'Package'), 0], [`${h}/pack/life/~issues`, tt('问题', 'Issues'), issues], [`${h}/files`, tt('页面和文件', 'Pages and files'), files],
+  return [[h, tt('概览', 'Overview'), 0], [`${h}/board`, tt('看板', 'Board'), 0], [`${h}/pack`, tt('档案', 'Package'), 0], [`${h}/pack/life/~issues`, tt('问题', 'Issues'), issues], [`${h}/files`, tt('页面和文件', 'Pages and files'), files], ...(kind === 'repo' ? [[`${h}/material`, tt('资料', 'Material'), r.material || 0]] : []),
     [`${h}/product`, tt('产品', 'Product'), 0], ...(kind === 'repo' ? [[`${h}/team`, tt('队伍', 'Team'), 0]] : []), [`#/sync/${encodeURIComponent(id)}`, tt('对齐', 'Align'), 0], [`#/agents/${encodeURIComponent(id)}`, tt('agent 偏好', 'Agent preferences'), 0]];
 }
 const kGoSay = m => tt(`${m.title} 的概览、档案、问题、文件……`, `${m.title}: its overview, package, issues, files…`);

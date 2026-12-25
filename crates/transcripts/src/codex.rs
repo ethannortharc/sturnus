@@ -289,9 +289,13 @@ static ROLLOUT: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// The thread a Codex window began with, for a window its hooks never saw (opened before they were installed):
-/// Codex starts one as the window opens, in its folder: (its file, its id). ponytail: a later /new in that window is
-/// not followed.
-pub fn codex_launch_thread(start: f64, cwd: Option<&str>) -> Option<(String, String)> {
+/// Codex starts one as the window opens, in its folder: (its file, its id). Not one of those another window HAS.
+/// ponytail: a later /new in that window is not followed.
+pub fn codex_launch_thread(
+    start: f64,
+    cwd: Option<&str>,
+    has: &HashSet<String>,
+) -> Option<(String, String)> {
     use chrono::TimeZone;
     let day = chrono::Local
         .timestamp_opt(start.floor() as i64, 0)
@@ -302,7 +306,7 @@ pub fn codex_launch_thread(start: f64, cwd: Option<&str>) -> Option<(String, Str
     for f in glob(&under_home(&format!(
         ".codex/sessions/{day}/rollout-*.jsonl"
     ))) {
-        let Some(m) = ROLLOUT.captures(&f) else {
+        let Some(m) = ROLLOUT.captures(&f).filter(|m| !has.contains(&m[2])) else {
             continue;
         };
         // (a name whose time is no time: the Python raises there)

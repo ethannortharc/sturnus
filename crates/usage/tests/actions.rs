@@ -5,11 +5,11 @@
 //! caller could choose.
 //!
 //! **How the scripts' words are found.** The scripts are `web/app.js`, `desk.js`, `kept.js`, `files.js`, `over.js`,
-//! `pack.js`, `plug.js`. Every `do:` key in their code (outside strings and comments) is read, and must be read: one
+//! `material.js`, `pack.js`, `plug.js`. Every `do:` key in their code (outside strings and comments) is read, and must be read: one
 //! the test cannot read fails it, naming the place, so that a new way of sending cannot slip by. The action is the
 //! call it is written in, the innermost one of the page's senders around it (`SENDERS`: `api`, `post`, `kDo` take the
 //! action as their first argument; `dkAct`, `flAct`, `flSend` send to `matter`; `pkAct`, `pkSend`, `ovAct` to `pack`;
-//! `dkNoteDo` to `know`), else the first sender called after it on the same line (an object put together before it is
+//! `dkNoteDo` to `know`, `mtDo` to `material`), else the first sender called after it on the same line (an object put together before it is
 //! sent). The words of the `do:` (and of an action given as an argument) are read from these forms, and from no other:
 //!
 //! - a word in quotes: `do: 'add'`;
@@ -30,12 +30,13 @@ use sturnus_deck::api;
 use sturnus_deck::web::table::a_counted_word;
 use sturnus_usage::names;
 
-const SCRIPTS: [&str; 8] = [
+const SCRIPTS: [&str; 9] = [
     "app.js",
     "agents.js",
     "desk.js",
     "kept.js",
     "files.js",
+    "material.js",
     "over.js",
     "pack.js",
     "plug.js",
@@ -53,6 +54,7 @@ const SENDERS: &[(&str, Option<&str>)] = &[
     ("pkSend", Some("pack")),
     ("ovAct", Some("pack")),
     ("dkNoteDo", Some("know")),
+    ("mtDo", Some("material")),
     ("agDo", None),
 ];
 
@@ -588,7 +590,10 @@ fn each_sender_sends_where_the_test_says() {
             def.unwrap_or_else(|| panic!("{name} is defined in none of the scripts"));
         let ok = match to {
             Some(a) => {
-                body.contains(&format!("api('{a}', body)"))
+                // (with how long its answer is waited for, or without)
+                [")", ", "]
+                    .iter()
+                    .any(|e| body.contains(&format!("api('{a}', body{e}")))
                     || SENDERS.iter().any(|(o, t)| {
                         o != name && *t == Some(*a) && body.contains(&format!("{o}(body"))
                     })

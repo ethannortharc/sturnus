@@ -46,11 +46,13 @@ class El {
     for (const k of ['disabled', 'hidden', 'checked']) this[k] = k in attrs;
     this.value = this.defaultValue = attrs.value || '';
     this.classList = { toggle: (c, on) => { const all = new Set((this.attrs.class || '').split(/\s+/)); if (on ?? !all.has(c)) all.add(c); else all.delete(c); this.attrs.class = [...all].join(' '); } };
+    this.classList.add = c => this.classList.toggle(c, true); this.classList.remove = c => this.classList.toggle(c, false); this.classList.contains = c => this.is('.' + c);
   }
   get id() { return this.attrs.id || ''; }
   get name() { return this.attrs.name || ''; }
   get type() { return this.attrs.type || (this.tagName === 'BUTTON' ? 'submit' : this.tagName === 'INPUT' ? 'text' : ''); }
   get readOnly() { return 'readonly' in this.attrs; }
+  get form() { return this.closest('form'); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   *inside() { for (const k of this.kids) { yield k; yield* k.inside(); } }
   // (selectors: a tag, an id, classes, attributes there or begun, ended or filled by a value, `:not()` of one of these, and one inside another)

@@ -14,6 +14,7 @@ mod acts;
 pub(crate) mod back;
 mod collect;
 pub mod go_on;
+mod launched;
 mod routes;
 pub mod talk;
 mod views;
@@ -110,6 +111,8 @@ pub(crate) struct Own {
     /// (where sessions were opened, for picking where a new one runs; when that was last put together)
     pub dirs: Vec<String>,
     pub dirs_at: f64,
+    /// (the cards an earlier run of this deck left are among `launched` again)
+    pub again: bool,
     /// (the page's view of the channels: channel -> (what its folders said then, the view))
     pub boards_at: HashMap<String, (Value, Obj)>,
     /// (a Codex thread's file -> its size and time when read, and the error its last turn ended on: `go_on::mark`)
@@ -344,12 +347,14 @@ impl Hub {
         let Some(matters) = self.matters.get() else {
             return;
         };
-        let (record, err) = (matters.record(), self.record_err.clone());
+        let (record, err, cfg) = (matters.record(), self.record_err.clone(), self.cfg.clone());
         let spawned = std::thread::Builder::new()
             .name("record".into())
             .spawn(move || {
-                let e = match record.index(false, None, false, false) {
-                    Ok(_) => String::new(),
+                let gone = record.index(false, None, false, false);
+                // (and what the projects' sessions are told is in line with which of them are one now)
+                let e = match gone.and_then(|_| crate::prefs::in_line(&cfg, &record)) {
+                    Ok(()) => String::new(),
                     Err(e) => crate::util::repr_of(&e),
                 };
                 *err.lock()
@@ -465,6 +470,8 @@ impl api::Sessions for Hub {
     }
 
     fn launched_put(&self, marker: &str, l: Obj) {
+        // (where it cannot be kept, a deck begun again has no card for it)
+        let _ = launched::put(&self.book, marker, &l);
         self.launched
             .lock()
             .unwrap()

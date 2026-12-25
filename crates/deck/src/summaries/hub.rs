@@ -1027,7 +1027,7 @@ impl Hub {
             // (the language the models write in for the person)
             "work_lang" => {
                 let v = if at(b, "lang") == "en" { "en" } else { "zh" };
-                self.cfg.set(obj(json!({"work_lang": v})))?;
+                self.cfg.set_saved(obj(json!({"work_lang": v})))?;
                 // (what is written with no request behind it follows at once, as the Python reads it at each word)
                 sturnus_base::lang::set_work_lang(if v == "en" { Lang::En } else { Lang::Zh });
                 msg(
@@ -1091,7 +1091,8 @@ impl Hub {
                 }
                 _ => {}
             }
-            self.cfg.set(obj(json!({"review": r})))?;
+            let on = !matches!(set.get("on"), Some(v) if !py::truthy(v));
+            self.cfg.switch(obj(json!({"review": r})), on)?;
             return msg(true, tx("已保存", "Saved"));
         }
         let span = at(b, "span");
@@ -1136,7 +1137,7 @@ impl Hub {
             _ => Obj::new(),
         };
         models.insert(role.clone(), Value::Object(m));
-        self.cfg.set(obj(json!({"models": models})))?;
+        self.cfg.set_saved(obj(json!({"models": models})))?;
         if let Some(key) = key {
             config::put_secret_at(&self.world.secrets, &role, &key)?;
         }
@@ -1160,11 +1161,11 @@ impl Hub {
         if what == "voice" && b.contains_key("only_on") {
             // (the switch: at once, the rest as it was)
             let mut v = voice_cfg(&self.cfg.all());
-            v.insert("on".into(), json!(py::truthy(at(b, "only_on"))));
-            self.cfg.set(obj(json!({"voice": v})))?;
+            let on = py::truthy(at(b, "only_on"));
+            v.insert("on".into(), json!(on));
+            self.cfg.switch(obj(json!({"voice": v})), on)?;
             self.publish_voice(); // (the page reads it back at once)
             let label = voice_label(&v);
-            let on = py::truthy(at(&v, "on"));
             return msg(
                 true,
                 tx(
@@ -1283,7 +1284,7 @@ impl Hub {
                 ),
             );
         }
-        self.cfg.set(obj(json!({"voice": v})))?;
+        self.cfg.set_saved(obj(json!({"voice": v})))?;
         if let Some(key) = key {
             config::put_secret_at(&self.world.secrets, &format!("voice:{provider}"), &key)?;
         }

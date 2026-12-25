@@ -1199,14 +1199,15 @@ impl Terms {
 
     /// The place of the process started with STURNUS_NEW=marker, once it runs.
     pub fn marked(&self, marker: &str) -> Option<Loc> {
-        for p in self.a.pids() {
-            if self.a.proc_env(p).get("STURNUS_NEW").map(String::as_str) == Some(marker)
-                && let Some(loc) = self.place_of(p)
-            {
-                return Some(loc);
-            }
-        }
-        None
+        self.marked_as(marker, |_| true)
+    }
+
+    /// `marked`, of a process that IS says is the one that was started: what that one starts itself has the mark too,
+    /// and may go on without it.
+    pub fn marked_as(&self, marker: &str, is: impl Fn(i64) -> bool) -> Option<Loc> {
+        let own = |p: &i64| self.env_of(*p, "STURNUS_NEW").as_deref() == Some(marker) && is(*p);
+        let all = self.a.pids().into_iter().filter(own);
+        all.filter_map(|p| self.place_of(p)).next()
     }
 
     /// (a configuration per build, not per version: Zellij keeps a loaded plugin running, so a new build needs its own

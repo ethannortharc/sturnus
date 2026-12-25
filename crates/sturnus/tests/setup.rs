@@ -1296,6 +1296,33 @@ fn install_with_no_service_keeps_three_versions() {
     assert_eq!(versions, want);
 }
 
+/// With settings that are no whole JSON nothing is installed: they could not be written once the new version is in its
+/// place, and what was written there anew would be all that is left of them. (Fixed after 0.61.0.)
+#[test]
+fn an_install_over_settings_that_cannot_be_read_changes_nothing() {
+    for text in ["", "{\"port\": 78", "[]"] {
+        let (_dir, root) = base();
+        let mut files = [source(), in_use()].concat();
+        files.retain(|f| f["path"] != "conf/config.json");
+        files.push(file("conf/config.json", text));
+        let c = case(true, files, json!({"said": [check(0)]}));
+        lay(&root, &c["lay"]);
+        let before = left(&root);
+        let (s, rec) = setup_for(&c, &root);
+        let step = json!({"do": "install", "src": "<root>/src", "with_service": false});
+        let out = run_step(&s, &step, &root, &rec);
+        assert_eq!(out["code"], json!(1), "{out}");
+        let said = out["err"].as_str().unwrap();
+        assert!(
+            said.starts_with("sturnus: nothing was installed: ")
+                && said.contains("conf/config.json"),
+            "{said}"
+        );
+        assert_eq!(left(&root), before, "{text}");
+        assert_eq!(out["ran"], json!([]));
+    }
+}
+
 /// Fixed in 0.45.1: on macOS the service's program is a copy at one place for every version (macOS keeps what the
 /// person allowed a program by the place it is at: run from `versions/<version>/sturnus`, every version was asked
 /// about anew). An install with no service makes no such copy where there is none, and brings one that is there to

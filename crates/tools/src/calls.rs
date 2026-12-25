@@ -5,7 +5,8 @@
 //! What was given may be cut off anywhere: the record keeps only the beginning of it. It is then read as far as it goes.
 //! In a script, a call is told where it is surely made: not one within an `if`, a loop or a function of the script's,
 //! not one behind what may have ended the script, and not a command the script makes up of parts, beyond the parts it
-//! writes out.
+//! writes out. Of the agent's other tools, by name, also those called where the script is meant to come: a loop goes
+//! round, and a function of its is called where its name stands, or where it is handed on (`tools`).
 
 use crate::shell::{self, Line, UNKNOWN};
 
@@ -71,13 +72,28 @@ pub fn did(by: &str, given: &str, home: &str, cut: bool) -> Ran {
     }
 }
 
+/// The names of the agent's other tools that the script GIVEN calls (CUT: this is only the beginning of it): where it
+/// surely does, and in its loops and functions, which are meant to be come to; of a function that has a name, only
+/// where that stands in what is come to (in what is missing at the end, where this is only the beginning). Not behind
+/// an `if`, a `?`, a `&&`, nor behind the script's end: whether it came to those, it does not say. None of a script
+/// that cannot be read to its end.
+pub fn tools(by: &str, given: &str, cut: bool) -> Vec<String> {
+    if by != "exec" {
+        return Vec::new();
+    }
+    let c: Vec<char> = given.chars().collect();
+    let mut s = Script::of(&c, cut);
+    s.statements(None, Goes::Surely);
+    if s.odd { Vec::new() } else { s.others() }
+}
+
 /// The commands the step BY surely ran, and whether there is one, and nothing else that it can have run.
 fn calls(by: &str, given: &str, cut: bool) -> (Vec<Call>, bool) {
     let c: Vec<char> = given.chars().collect();
     // (`exec` was once given an object, as the others are; and a script may begin with a `{` as well)
     if by != "exec" || given.trim_start().starts_with('{') {
         let mut s = Script::of(&c, cut);
-        let v = s.expression(true, false);
+        let v = s.expression(Goes::Surely, false);
         let one = call(v).filter(|_| !s.odd);
         if by != "exec" || one.is_some() {
             let alone = one.is_some();
@@ -85,7 +101,7 @@ fn calls(by: &str, given: &str, cut: bool) -> (Vec<Call>, bool) {
         }
     }
     let mut s = Script::of(&c, cut);
-    s.statements(None, true);
+    s.statements(None, Goes::Surely);
     if s.odd {
         // (nothing of it is gone through where it cannot be read to its end)
         return (Vec::new(), false);
@@ -137,17 +153,34 @@ fn call(v: Value) -> Option<Call> {
     Some(Call { command, here, cut })
 }
 
-/// What a script may have left before what follows in it: the loop around, the function around, all of it.
+/// What a script may have left before what follows in it, each a bit: the loop around; the function around; what a
+/// `catch` would keep, by a `throw`; all of it.
+type Left = u8;
+const LOOP: Left = 1;
+const FUNCTION: Left = 2;
+const THROWN: Left = 4;
+const SCRIPT: Left = 8;
+
+/// Whether the script comes to what is read, where what stands before it has not left the script: GOES in what follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Left {
-    Nothing,
-    Loop,
-    Function,
-    Script,
+enum Goes {
+    /// only where something holds: behind an `if`, a `?`, a `&&`; what is caught
+    Maybe,
+    /// as it is meant to: within a loop; what a function does that is called
+    Likely,
+    Surely,
 }
 
-/// JavaScript (or JSON, which is some of it), as far as it is needed to find the calls in it. SURE, in what follows:
-/// what is read there is gone through, where what stands before it has not left the script.
+/// What the script itself does (the first), or a function of its that has a name.
+#[derive(Debug, Default)]
+struct Body {
+    name: String,
+    /// the other tools it calls, by name, and the names that stand in it, each where it likely comes to it
+    tools: Vec<String>,
+    says: Vec<String>,
+}
+
+/// JavaScript (or JSON, which is some of it), as far as it is needed to find the calls in it.
 struct Script<'a> {
     c: &'a [char],
     i: usize,
@@ -157,7 +190,14 @@ struct Script<'a> {
     found: Vec<Call>,
     /// it may run more than what was found
     more: bool,
+    /// what it may have left, and what it has left for all that is known
     left: Left,
+    over: Left,
+    bodies: Vec<Body>,
+    /// the one of them that is being read
+    of: usize,
+    /// the name that what is being read is given to
+    owner: Option<String>,
     /// it is none that is understood here, or none at all
     odd: bool,
 }
@@ -169,6 +209,10 @@ fn named(c: char) -> bool {
 /// What stands within an expression.
 enum Part {
     Value(Value),
+    /// a value by its name
+    Name(String),
+    /// `const`, `let`, `var`: a name comes next
+    New,
     /// what is done with the value before it: `(…)`, `[…]`, `.name`
     On,
     /// what stands before a value, or between two
@@ -184,7 +228,11 @@ impl<'a> Script<'a> {
             cut,
             found: Vec::new(),
             more: false,
-            left: Left::Nothing,
+            left: 0,
+            over: 0,
+            bodies: vec![Body::default()],
+            of: 0,
+            owner: None,
             odd: false,
         }
     }
@@ -199,15 +247,45 @@ impl<'a> Script<'a> {
         self.i = self.c.len();
     }
 
-    fn leaves(&mut self, what: Left) {
-        self.left = self.left.max(what);
+    /// WHAT is left here. (Behind what surely left it, nothing is come to that could leave it.)
+    fn leaves(&mut self, what: Left, goes: Goes) {
+        if self.over != 0 {
+            return;
+        }
+        self.left |= what;
+        if goes > Goes::Maybe {
+            self.over |= what;
+        }
     }
 
-    /// After what is left no further than WHAT, and what had been left BEFORE it.
-    fn past(&mut self, before: Left, what: Left) {
-        if self.left <= what {
-            self.left = before;
+    /// Behind what is left by WHAT and no further, with what had been left BEFORE it.
+    fn past(&mut self, before: (Left, Left), what: Left) {
+        self.left = (self.left & !what) | (before.0 & what);
+        self.over = (self.over & !what) | (before.1 & what);
+    }
+
+    /// Where the function (or the script) being read comes to what stands here: what is kept of it.
+    fn here(&mut self, goes: Goes) -> Option<&mut Body> {
+        let on = goes > Goes::Maybe && self.over == 0;
+        self.bodies.get_mut(self.of).filter(|_| on)
+    }
+
+    /// The other tools it calls, by name.
+    fn others(self) -> Vec<String> {
+        let mut on = vec![false; self.bodies.len()];
+        let mut next = vec![0];
+        while let Some(n) = next.pop() {
+            if std::mem::replace(&mut on[n], true) {
+                continue;
+            }
+            for (k, b) in self.bodies.iter().enumerate() {
+                if self.cut || self.bodies[n].says.contains(&b.name) {
+                    next.push(k);
+                }
+            }
         }
+        let called = self.bodies.into_iter().zip(on).filter(|(_, on)| *on);
+        called.flat_map(|(b, _)| b.tools).collect()
     }
 
     /// Past blanks and remarks; whether a line ended there.
@@ -272,7 +350,7 @@ impl<'a> Script<'a> {
     }
 
     /// The text that begins with the quote here. RAW: its `\` are letters as others.
-    fn text(&mut self, raw: bool, sure: bool) -> Value {
+    fn text(&mut self, raw: bool, goes: Goes) -> Value {
         let Some(quote) = self.at(0) else {
             return Value::Other;
         };
@@ -284,7 +362,7 @@ impl<'a> Script<'a> {
                 x if x == quote => return Value::Text(out, false),
                 '$' if quote == '`' && self.at(0) == Some('{') => {
                     self.i += 1;
-                    self.list('}', sure);
+                    self.list('}', goes);
                     out.push(UNKNOWN);
                 }
                 '\\' if raw => {
@@ -360,7 +438,7 @@ impl<'a> Script<'a> {
     }
 
     /// The statements up to END, which is passed (None: up to the script's own end).
-    fn statements(&mut self, end: Option<char>, sure: bool) {
+    fn statements(&mut self, end: Option<char>, goes: Goes) {
         loop {
             self.blank();
             match self.at(0) {
@@ -371,23 +449,23 @@ impl<'a> Script<'a> {
                     self.i += 1;
                     return;
                 }
-                _ => self.statement(sure),
+                _ => self.statement(goes),
             }
         }
     }
 
-    fn statement(&mut self, sure: bool) {
+    fn statement(&mut self, goes: Goes) {
         if self.deep >= DEEP {
             return self.odd();
         }
         self.deep += 1;
-        self.does(sure);
+        self.does(goes);
         self.deep -= 1;
     }
 
-    fn does(&mut self, sure: bool) {
+    fn does(&mut self, goes: Goes) {
         self.blank();
-        let (from, before) = (self.i, self.left);
+        let (from, before) = (self.i, (self.left, self.over));
         match self.at(0) {
             Some(';') => {
                 self.i += 1;
@@ -395,55 +473,67 @@ impl<'a> Script<'a> {
             }
             Some('{') => {
                 self.i += 1;
-                return self.statements(Some('}'), sure);
+                return self.statements(Some('}'), goes);
             }
             Some(x) if named(x) => {}
-            _ => return self.rest(sure),
+            _ => return self.rest(goes),
         }
         match &*self.name() {
-            "if" => loop {
-                self.asked(sure);
-                self.statement(false);
-                if !self.comes("else") {
-                    return;
+            "if" => {
+                self.asked(goes);
+                self.statement(Goes::Maybe);
+                while self.comes("else") {
+                    if !self.comes("if") {
+                        return self.statement(Goes::Maybe);
+                    }
+                    // (asked only where what was asked before does not hold)
+                    self.asked(Goes::Maybe);
+                    self.statement(Goes::Maybe);
                 }
-                if !self.comes("if") {
-                    return self.statement(false);
-                }
-            },
-            "for" => {
-                self.comes("await");
-                self.asked(sure);
-                self.statement(false);
-                self.past(before, Left::Loop);
             }
-            "while" | "switch" | "with" => {
-                self.asked(sure);
-                self.statement(false);
-                self.past(before, Left::Loop);
+            word @ ("for" | "while") => {
+                if word == "for" {
+                    self.comes("await");
+                }
+                self.asked(goes);
+                self.statement(goes.min(Goes::Likely));
+                self.past(before, LOOP);
+            }
+            "switch" | "with" => {
+                self.asked(goes);
+                self.statement(Goes::Maybe);
+                self.past(before, LOOP);
             }
             "do" => {
-                self.statement(sure);
+                self.statement(goes);
                 if !self.comes("while") {
                     return self.odd();
                 }
-                self.asked(sure);
-                self.past(before, Left::Loop);
+                self.asked(goes);
+                self.past(before, LOOP);
             }
             "try" => {
-                self.statement(sure);
+                self.statement(goes);
                 if self.comes("catch") {
+                    // (come to where something was thrown, and then no more of that is left)
+                    let thrown = self.over & !before.1 & THROWN != 0;
+                    self.past(before, THROWN);
                     if self.called() {
-                        self.list(')', false);
+                        self.list(')', Goes::Maybe);
                     }
-                    self.statement(false);
+                    self.statement(if thrown { goes } else { Goes::Maybe });
                 }
                 if self.comes("finally") {
-                    self.statement(sure);
+                    // (come to however the others were left, but for the script's end; what they left is left behind it)
+                    let (left, over) = (self.left, self.over);
+                    self.past(before, LOOP | FUNCTION | THROWN);
+                    self.statement(goes);
+                    self.left |= left;
+                    self.over |= over;
                 }
             }
             "case" => {
-                self.expression(false, false);
+                self.expression(Goes::Maybe, false);
                 if self.at(0) != Some(':') {
                     return self.odd();
                 }
@@ -453,49 +543,56 @@ impl<'a> Script<'a> {
                 // (to a name, on the same line: whatever that stands before)
                 let named = !self.blank() && self.at(0).is_some_and(named);
                 self.name();
-                self.leaves(if named { Left::Script } else { Left::Loop });
+                self.leaves(if named { SCRIPT } else { LOOP }, goes);
             }
             word @ ("return" | "throw") => {
                 let at = self.i;
                 if self.blank() {
                     self.i = at;
                 } else {
-                    self.rest(sure);
+                    self.rest(goes);
                 }
-                self.leaves(if word == "return" {
-                    Left::Function
-                } else {
-                    Left::Script
-                });
+                self.leaves(if word == "return" { FUNCTION } else { THROWN }, goes);
             }
-            "function" => self.function(),
-            "class" => self.class(),
+            "function" => self.function(true, goes),
+            "async" if self.declares() => self.function(true, goes),
+            "class" => self.class(true, goes),
             _ => {
                 // (`name: …`)
                 self.blank();
                 if self.at(0) == Some(':') {
                     self.i += 1;
-                    return self.statement(sure);
+                    return self.statement(goes);
                 }
                 self.i = from;
-                self.rest(sure);
+                self.rest(goes);
             }
         }
     }
 
+    /// Whether an `async` here is that of a `function` with a name, and not the first word of an expression.
+    fn declares(&mut self) -> bool {
+        let from = self.i;
+        let there = !self.blank() && self.comes("function");
+        if !there {
+            self.i = from;
+        }
+        there
+    }
+
     /// The question in `(…)`, or what a `for` goes over.
-    fn asked(&mut self, sure: bool) {
+    fn asked(&mut self, goes: Goes) {
         if self.called() {
-            self.list(')', sure);
+            self.list(')', goes);
         } else {
             self.odd();
         }
     }
 
     /// The expressions of a statement, up to its end.
-    fn rest(&mut self, sure: bool) {
+    fn rest(&mut self, goes: Goes) {
         loop {
-            self.expression(sure, true);
+            self.expression(goes, true);
             let line = self.blank();
             match self.at(0) {
                 Some(',') => self.i += 1,
@@ -512,7 +609,12 @@ impl<'a> Script<'a> {
     }
 
     /// The expressions up to END, which is passed. Of what a `for` has in its `(…;…;…)`, the first is come to.
-    fn list(&mut self, end: char, mut sure: bool) {
+    fn list(&mut self, end: char, goes: Goes) {
+        self.listed(end, goes, goes);
+    }
+
+    /// The same, where what stands behind a first `,` is gone through by REST.
+    fn listed(&mut self, end: char, mut goes: Goes, rest: Goes) {
         loop {
             self.blank();
             match self.at(0) {
@@ -520,14 +622,17 @@ impl<'a> Script<'a> {
                     self.i += 1;
                     return;
                 }
-                Some(',') => self.i += 1,
+                Some(',') => {
+                    self.i += 1;
+                    goes = goes.min(rest);
+                }
                 Some(';') if end == ')' => {
                     self.i += 1;
-                    sure = false;
+                    goes = goes.min(Goes::Likely);
                 }
                 _ => {
                     let from = self.i;
-                    self.expression(sure, false);
+                    self.expression(goes, false);
                     if self.i == from {
                         return self.odd();
                     }
@@ -538,22 +643,27 @@ impl<'a> Script<'a> {
 
     /// An expression, up to the `,`, `;`, `:` or bracket that ends it. LINE: or up to the line's end, where that ends it.
     /// What it is, where it is written out.
-    fn expression(&mut self, sure: bool, line: bool) -> Value {
+    fn expression(&mut self, goes: Goes, line: bool) -> Value {
         if self.deep >= DEEP {
             self.odd();
             return Value::Other;
         }
         self.deep += 1;
-        let v = self.parts(sure, line);
+        let owner = self.owner.clone();
+        let v = self.parts(goes, line);
+        self.owner = owner;
         self.deep -= 1;
         v
     }
 
-    fn parts(&mut self, sure: bool, line: bool) -> Value {
+    fn parts(&mut self, goes: Goes, line: bool) -> Value {
         // (whether a value just ended; whether what comes next is gone through; how many `… ? …` wait for their `:`)
-        let (mut value, mut sure, mut asks) = (false, sure, 0usize);
+        let (mut value, mut goes, mut asks) = (false, goes, 0usize);
         // (`"…" + x`)
         let (mut out, mut joined) = (None, false);
+        // (the name that just stood here, and whether it is kept as one that is come to; whether one is being declared;
+        // the name behind a `.` that just stood here)
+        let (mut last, mut new, mut member) = (None::<(String, bool)>, false, String::new());
         loop {
             let from = self.i;
             let over = self.blank();
@@ -565,9 +675,10 @@ impl<'a> Script<'a> {
                 self.i = from;
                 break;
             }
+            let to = std::mem::take(&mut member);
             let part = match (x, self.at(1)) {
-                ('"' | '\'', _) => Part::Value(self.text(false, sure)),
-                ('`', _) => match self.text(false, sure) {
+                ('"' | '\'', _) => Part::Value(self.text(false, goes)),
+                ('`', _) => match self.text(false, goes) {
                     _ if value => Part::On,
                     v => Part::Value(v),
                 },
@@ -576,16 +687,27 @@ impl<'a> Script<'a> {
                     Part::Value(Value::Other)
                 }
                 ('(', _) => {
-                    let (found, left) = (self.found.len(), self.left);
+                    let (found, left, over) = (self.found.len(), self.left, self.over);
+                    let bodies = self.bodies.len();
                     self.i += 1;
-                    self.list(')', sure);
+                    // (a function among what is called with is handed on: it goes by no name)
+                    let owner = if value { self.owner.take() } else { None };
+                    // (what is done once something was thrown: all a `.catch` is given, and the second of a `.then`)
+                    match &*to {
+                        "catch" => self.list(')', Goes::Maybe),
+                        "then" => self.listed(')', goes, Goes::Maybe),
+                        _ => self.list(')', goes),
+                    }
+                    self.owner = owner.or(self.owner.take());
                     let at = self.i;
                     self.blank();
                     if (self.at(0), self.at(1)) == (Some('='), Some('>')) {
                         // (those were a function's words, then)
                         self.more |= self.found.len() > found;
                         self.found.truncate(found);
-                        self.left = left;
+                        (self.left, self.over) = (left, over);
+                    } else if !value && self.at(0) == Some('(') {
+                        self.at_once(bodies, goes);
                     }
                     self.i = at;
                     if value {
@@ -597,20 +719,31 @@ impl<'a> Script<'a> {
                 ('[', _) => {
                     self.i += 1;
                     if value {
-                        self.list(']', sure);
+                        self.list(']', goes);
                         Part::On
                     } else {
-                        Part::Value(self.items(sure))
+                        Part::Value(self.items(goes))
                     }
                 }
                 ('{', _) if !value => {
                     self.i += 1;
-                    Part::Value(self.fields(sure))
+                    Part::Value(self.fields(goes))
                 }
                 ('=', Some('>')) if value => {
                     self.i += 2;
-                    self.body(line);
+                    self.body(line, goes);
                     Part::On
+                }
+                // (given something: that is no coming to it, and a function in what it is given goes by its name)
+                ('=', next) if value && next != Some('=') => {
+                    self.i += 1;
+                    if let Some((name, kept)) = last.take() {
+                        if kept {
+                            self.bodies[self.of].says.pop();
+                        }
+                        self.owner = Some(name);
+                    }
+                    Part::Sign(x)
                 }
                 ('.', Some('.')) if self.at(2) == Some('.') => {
                     self.i += 3;
@@ -618,20 +751,20 @@ impl<'a> Script<'a> {
                 }
                 ('?', Some('.')) if !self.at(2).is_some_and(|x| x.is_ascii_digit()) => {
                     self.i += 2;
-                    sure = false;
-                    self.member(sure);
+                    goes = goes.min(Goes::Likely);
+                    member = self.member(goes);
                     Part::On
                 }
                 ('.', _) => {
                     self.i += 1;
-                    self.member(sure);
+                    member = self.member(goes);
                     Part::On
                 }
                 ('?', next) => {
                     let two = next == Some('?');
                     self.i += if two { 2 } else { 1 };
                     asks += usize::from(!two);
-                    sure = false;
+                    goes = Goes::Maybe;
                     Part::Sign(x)
                 }
                 (':', _) => {
@@ -641,7 +774,7 @@ impl<'a> Script<'a> {
                 }
                 ('&' | '|', Some(next)) if next == x => {
                     self.i += 2;
-                    sure = false;
+                    goes = Goes::Maybe;
                     Part::Sign(x)
                 }
                 ('+' | '-', Some(next)) if next == x => {
@@ -655,7 +788,7 @@ impl<'a> Script<'a> {
                     self.i += 1;
                     Part::Sign(x)
                 }
-                (x, _) if named(x) => match self.word(value, sure) {
+                (x, _) if named(x) => match self.word(value, goes) {
                     Some(p) => p,
                     None => break,
                 },
@@ -664,7 +797,20 @@ impl<'a> Script<'a> {
                     break;
                 }
             };
+            let declared = std::mem::replace(&mut new, matches!(part, Part::New));
+            last = None;
+            let part = match part {
+                Part::Name(name) => {
+                    let kept = self.here(goes).filter(|_| !declared);
+                    let kept = kept.map(|b| b.says.push(name.clone())).is_some();
+                    last = Some((name, kept));
+                    Part::Value(Value::Other)
+                }
+                Part::New => Part::Sign(' '),
+                part => part,
+            };
             match part {
+                Part::Name(_) | Part::New => {}
                 Part::Value(_) if value => {
                     self.odd();
                     break;
@@ -713,7 +859,7 @@ impl<'a> Script<'a> {
     }
 
     /// The word here, behind a VALUE or not. None: it cannot stand there.
-    fn word(&mut self, value: bool, sure: bool) -> Option<Part> {
+    fn word(&mut self, value: bool, goes: Goes) -> Option<Part> {
         let name = self.name();
         if value {
             if matches!(&*name, "in" | "instanceof" | "of" | "as" | "from") {
@@ -723,8 +869,10 @@ impl<'a> Script<'a> {
             return None;
         }
         Some(match &*name {
-            "await" | "typeof" | "new" | "void" | "delete" | "yield" | "const" | "let" | "var"
-            | "import" | "export" => Part::Sign(' '),
+            "const" | "let" | "var" => Part::New,
+            "await" | "typeof" | "new" | "void" | "delete" | "yield" | "import" | "export" => {
+                Part::Sign(' ')
+            }
             "async" => {
                 let from = self.i;
                 let over = self.blank();
@@ -736,11 +884,11 @@ impl<'a> Script<'a> {
                 }
             }
             "function" => {
-                self.function();
+                self.function(false, goes);
                 Part::Value(Value::Other)
             }
             "class" => {
-                self.class();
+                self.class(false, goes);
                 Part::Value(Value::Other)
             }
             "if" | "else" | "for" | "while" | "do" | "switch" | "case" | "try" | "catch"
@@ -750,39 +898,40 @@ impl<'a> Script<'a> {
             }
             "String" if self.c[self.i..].starts_with(&['.', 'r', 'a', 'w', '`']) => {
                 self.i += 4;
-                Part::Value(self.text(true, sure))
+                Part::Value(self.text(true, goes))
             }
             "tools" => {
-                self.tool(sure);
+                self.tool(goes);
                 Part::Value(Value::Other)
             }
             _ => {
-                self.ends(&name, sure);
-                Part::Value(Value::Other)
+                self.ends(&name, goes);
+                Part::Name(name)
             }
         })
     }
 
     /// Behind the word NAME: where that is what ends a script, and is called, what follows may not be come to.
-    fn ends(&mut self, name: &str, sure: bool) {
+    fn ends(&mut self, name: &str, goes: Goes) {
         if matches!(name, "exit" | "quit" | "abort") && self.called() {
-            self.list(')', sure);
-            self.leaves(Left::Script);
+            self.list(')', goes);
+            self.leaves(SCRIPT, goes);
         }
     }
 
     /// The name behind a `.`.
-    fn member(&mut self, sure: bool) {
+    fn member(&mut self, goes: Goes) -> String {
         self.blank();
         if self.at(0) == Some('#') {
             self.i += 1;
         }
         let name = self.name();
-        self.ends(&name, sure);
+        self.ends(&name, goes);
+        name
     }
 
     /// Behind `tools`: whether it is the one that runs a command, and is called.
-    fn tool(&mut self, sure: bool) {
+    fn tool(&mut self, goes: Goes) {
         let from = self.i;
         self.blank();
         if self.at(0) == Some('.') {
@@ -791,13 +940,21 @@ impl<'a> Script<'a> {
                 self.blank();
                 let v = match self.at(0) {
                     Some(')') => Value::Other,
-                    _ => self.expression(sure, false),
+                    _ => self.expression(goes, false),
                 };
-                self.list(')', sure);
-                let one = call(v).filter(|_| sure && self.left == Left::Nothing);
+                self.list(')', goes);
+                let one = call(v).filter(|_| goes == Goes::Surely && self.left == 0);
                 self.more |= one.is_none();
                 self.found.extend(one);
                 return;
+            }
+            self.blank();
+            let name = self.name();
+            if !name.is_empty()
+                && self.called()
+                && let Some(b) = self.here(goes)
+            {
+                b.tools.push(name);
             }
         }
         // (another of them, or handed on: what comes of that is not known)
@@ -805,54 +962,98 @@ impl<'a> Script<'a> {
         self.more = true;
     }
 
-    /// What a function does, behind its `=>`: it is not done here.
-    fn body(&mut self, line: bool) {
-        let before = self.left;
-        self.blank();
-        if self.at(0) == Some('{') {
-            self.i += 1;
-            self.statements(Some('}'), false);
+    /// What a function does, which GO goes through, by the name it is called by. One that has none is handed on, or
+    /// called where it is written: what it does counts as done here, as far as the script comes to here (GOES).
+    fn done(&mut self, name: Option<String>, goes: Goes, go: impl FnOnce(&mut Self, Goes)) {
+        let before = (self.left, self.over);
+        if let Some(name) = name {
+            let body = Body {
+                name,
+                ..Body::default()
+            };
+            let (of, owner) = (self.of, self.owner.take());
+            self.of = self.bodies.len();
+            self.bodies.push(body);
+            self.over = 0;
+            go(self, Goes::Likely);
+            (self.of, self.owner) = (of, owner);
         } else {
-            self.expression(false, line);
+            go(self, goes.min(Goes::Likely));
         }
-        self.past(before, Left::Function);
+        self.over = before.1;
+        self.past(before, LOOP | FUNCTION);
     }
 
-    /// The same behind `function`, or behind a name in a class or an object: its words, and what it does.
-    fn function(&mut self) {
+    /// Of the functions read since there were BODIES of them, the one that is called where it is written, though what
+    /// comes of it is given a name.
+    fn at_once(&mut self, bodies: usize, goes: Goes) {
+        let once = format!("(…) {bodies}");
+        let mut any = false;
+        for b in self.bodies.iter_mut().skip(bodies) {
+            if self.owner.as_ref() == Some(&b.name) {
+                (b.name, any) = (once.clone(), true);
+            }
+        }
+        if let Some(b) = self.here(goes).filter(|_| any) {
+            b.says.push(once);
+        }
+    }
+
+    /// What a function does, behind its `=>`.
+    fn body(&mut self, line: bool, goes: Goes) {
+        self.blank();
+        let block = self.at(0) == Some('{');
+        self.done(self.owner.clone(), goes, |s, goes| {
+            if block {
+                s.i += 1;
+                s.statements(Some('}'), goes);
+            } else {
+                s.expression(goes, line);
+            }
+        });
+    }
+
+    /// The same behind `function`, or behind a name in a class or an object: its words, and what it does. DECLARED: it
+    /// is called by the name it has itself.
+    fn function(&mut self, declared: bool, goes: Goes) {
         self.blank();
         if self.at(0) == Some('*') {
             self.i += 1;
             self.blank();
         }
-        self.name();
-        let before = self.left;
-        self.asked(false);
+        let name = Some(self.name()).filter(|_| declared);
+        self.asked(Goes::Maybe);
         self.blank();
         if self.at(0) != Some('{') {
             return self.odd();
         }
         self.i += 1;
-        self.statements(Some('}'), false);
-        self.past(before, Left::Function);
+        self.done(name.or(self.owner.clone()), goes, |s, goes| {
+            s.statements(Some('}'), goes);
+        });
     }
 
-    fn class(&mut self) {
+    /// A class: what it does is done where its name stands (`new Name()`).
+    fn class(&mut self, declared: bool, goes: Goes) {
+        self.blank();
+        let name = Some(self.name()).filter(|_| declared);
         while let Some(x) = self.at(0).filter(|x| *x != '{') {
             self.i += 1;
             if x == '(' {
-                self.list(')', false);
+                self.list(')', Goes::Maybe);
             }
         }
         if self.at(0).is_none() {
             return self.odd();
         }
         self.i += 1;
-        self.fields(false);
+        self.done(name.or(self.owner.clone()), goes, |s, goes| {
+            s.fields(goes);
+        });
     }
 
     /// What stands in a list, up to its `]`.
-    fn items(&mut self, sure: bool) -> Value {
+    fn items(&mut self, goes: Goes) -> Value {
         let (mut out, mut known) = (Vec::new(), true);
         loop {
             self.blank();
@@ -874,7 +1075,7 @@ impl<'a> Script<'a> {
                     // (`...rest`: how many those are is not known)
                     known &= x != '.';
                     let from = self.i;
-                    out.push(self.expression(sure, false));
+                    out.push(self.expression(goes, false));
                     if self.i == from {
                         self.odd();
                         return Value::Other;
@@ -890,7 +1091,7 @@ impl<'a> Script<'a> {
     }
 
     /// What stands in an object, or a class, up to its `}`.
-    fn fields(&mut self, sure: bool) -> Value {
+    fn fields(&mut self, goes: Goes) -> Value {
         let mut out = Vec::new();
         loop {
             self.blank();
@@ -909,20 +1110,20 @@ impl<'a> Script<'a> {
                     continue;
                 }
                 Some('"' | '\'') => {
-                    if let Value::Text(t, false) = self.text(false, sure) {
+                    if let Value::Text(t, false) = self.text(false, goes) {
                         name = t;
                     }
                 }
                 Some(x) if named(x) => name = self.name(),
                 // (`...rest`, `[name]: …`: what comes of it is not known, nor what it stands in place of)
                 Some('.') => {
-                    self.expression(sure, false);
+                    self.expression(goes, false);
                     out.clear();
                     continue;
                 }
                 Some('[') => {
                     self.i += 1;
-                    self.list(']', sure);
+                    self.list(']', goes);
                     out.clear();
                 }
                 Some(_) => {
@@ -935,20 +1136,25 @@ impl<'a> Script<'a> {
             match self.at(0) {
                 Some(':') => {
                     self.i += 1;
-                    value = self.expression(sure, false);
+                    value = self.expression(goes, false);
                 }
                 // (a name given a value where there is none; or a class's own, for each that is made)
                 Some('=') => {
                     self.i += 1;
-                    self.expression(false, true);
+                    self.expression(goes.min(Goes::Likely), true);
                 }
-                Some('(') => self.function(),
+                Some('(') => self.function(false, goes),
                 // (`static { … }`)
                 Some('{') => {
                     self.i += 1;
-                    self.statements(Some('}'), false);
+                    self.statements(Some('}'), goes.min(Goes::Likely));
                 }
-                None | Some(',' | ';' | '}') => {}
+                // (`{ name }`: what goes by that name)
+                None | Some(',' | ';' | '}') => {
+                    if let Some(b) = self.here(goes) {
+                        b.says.push(name.clone());
+                    }
+                }
                 Some(_) if over => {}
                 // (`async go() { … }`)
                 Some(x)
@@ -1022,6 +1228,173 @@ mod tests {
         assert!(cut[0].cut);
         assert!(!found("exec_command", r#"{"cmd":"go","work"#, true)[0].cut);
         assert_eq!(found("exec_command", r#"{"cm"#, true), []);
+    }
+
+    #[test]
+    fn the_other_tools_of_a_script_are_those_it_is_meant_to_come_to() {
+        for (given, what) in [
+            ("text(await tools.a({}))", "a"),
+            (
+                "const r = await tools.a({q: `${await tools.b({})}`}); text(r)",
+                "a b",
+            ),
+            ("await Promise.all([tools.a({}), tools.b({})])", "a b"),
+            // a loop goes round
+            (
+                "for (const id of ids) { if (!id) continue; await tools.a({id}) }",
+                "a",
+            ),
+            ("for (let i = 0; i < 3; i++) await tools.a({i})", "a"),
+            (
+                "let r; do { r = await tools.a({}); if (r.done) break } while (await tools.b({}))",
+                "a b",
+            ),
+            (
+                "while (more) { r = await tools.a({}) } await tools.b({})",
+                "a b",
+            ),
+            ("for (const x of l) { break; tools.a({}) } tools.b({})", "b"),
+            // behind what need not hold
+            ("if (false) { await tools.a({}) } else { tools.b({}) }", ""),
+            ("if (await tools.a({})) tools.b({})", "a"),
+            (
+                "ok ? tools.a({}) : tools.b({}); ok && tools.c({}); ok || tools.d({}); ok ?? tools.e({})",
+                "",
+            ),
+            ("switch (await tools.a({})) { case 1: tools.b({}) }", "a"),
+            (
+                "try { await tools.a({}) } catch (e) { tools.b({}) } finally { tools.c({}) }",
+                "a c",
+            ),
+            (
+                "await tools.a({}).catch(e => tools.b({e})); await tools.c({}).catch(e => { throw e }); tools.d({})",
+                "a c d",
+            ),
+            (
+                "if (ok) { text(1) } else if (await tools.a({})) { text(2) }",
+                "",
+            ),
+            (
+                "await p.then(r => tools.a({r}), e => tools.b({e})); p?.then(null, () => tools.c({}))",
+                "a",
+            ),
+            // what is thrown goes no further than to its `catch`, which is then come to
+            (
+                "try { throw Error('x'); tools.a({}) } catch (e) { tools.b({}) } tools.c({})",
+                "b c",
+            ),
+            (
+                "try { throw 1 } catch (e) { return } finally { tools.a({}) } tools.b({})",
+                "a",
+            ),
+            ("try { throw 1 } finally { tools.a({}) } tools.b({})", "a"),
+            (
+                "try { return tools.a({}) } catch (e) { tools.b({}) } finally { tools.c({}) } tools.d({})",
+                "a c",
+            ),
+            ("try { exit() } finally { tools.a({}) }", ""),
+            (
+                "for (const x of l) { try { throw x } catch { continue } finally { tools.a({x}) } tools.b({}) } tools.c({})",
+                "a c",
+            ),
+            // behind the script's end
+            ("await tools.a({}); return 1; tools.b({})", "a"),
+            ("await tools.a({}); exit(); tools.b({})", "a"),
+            ("if (!q) return; await tools.a({})", "a"),
+            // a function by its name: where that stands
+            ("const go = q => tools.a({q}); text(42)", ""),
+            ("const go = q => tools.a({q}); text(await go('x'))", "a"),
+            (
+                "const go = async (q) => { return await tools.a({q}) }; await Promise.all(l.map(go))",
+                "a",
+            ),
+            ("async function go(q) { return tools.a({q}) } text(1)", ""),
+            (
+                "async function go(q) { return tools.a({q}) }\ntext(1)\nasync /* one */ function no() { tools.b({}) }",
+                "",
+            ),
+            (
+                "async function go(q) { return tools.a({q}) } await go(2)",
+                "a",
+            ),
+            ("const async = 1\nasync\nfunction go() { tools.a({}) }", ""),
+            ("async () => { await tools.a({}) }", "a"),
+            (
+                "text(await go(1)); async function go(q) { return tools.a({q}) }",
+                "a",
+            ),
+            (
+                "const go = async function run(q) { return tools.a({q}) }; text(1)",
+                "",
+            ),
+            (
+                "const go = async function run(q) { return tools.a({q}) }; go(1)",
+                "a",
+            ),
+            ("let go; go = q => tools.a({q}); text(1)", ""),
+            ("const a = 1, go = q => tools.a({q}); text(a)", ""),
+            ("const go = () => { go(); tools.a({}) }; text(1)", ""),
+            (
+                "const one = () => tools.a({}), two = () => one(); text(1)",
+                "",
+            ),
+            (
+                "const one = () => tools.a({}), two = () => one(); two()",
+                "a",
+            ),
+            ("const go = () => tools.a({}); if (ok) go()", ""),
+            ("const go = () => { throw 1 }; tools.a({})", "a"),
+            (
+                "const api = { get: id => tools.a({id}), async put(id) { return tools.b({id}) } }; text(1)",
+                "",
+            ),
+            (
+                "const api = { get: id => tools.a({id}), async put(id) { return tools.b({id}) } }; api.put(1)",
+                "a b",
+            ),
+            ("const go = q => tools.a({q}); run({ go })", "a"),
+            (
+                "class Box { static get() { return tools.a({}) } } text(1)",
+                "",
+            ),
+            (
+                "class Box { static get() { return tools.a({}) } } Box.get()",
+                "a",
+            ),
+            // one that is handed on, or called where it is written
+            ("const all = l.map(id => tools.a({id})); text(1)", "a"),
+            (
+                "const r = await Promise.all(l.map(async id => { const x = await tools.a({id}); return x })); text(r)",
+                "a",
+            ),
+            ("(async () => { await tools.a({}) })()", "a"),
+            (
+                "const r = await (async () => { return tools.a({}) })(); text(1)",
+                "a",
+            ),
+            (
+                "const r = (async () => { return tools.a({}) }); text(1)",
+                "",
+            ),
+            // not read to its end; none of these
+            ("await tools.a({}); )", ""),
+            (
+                "text('tools.a({})'); const f = tools.a; tools[name]({})",
+                "",
+            ),
+        ] {
+            assert_eq!(tools("exec", given, false).join(" "), what, "{given}");
+        }
+        // (what is missing at the end may come to it)
+        assert_eq!(
+            tools("exec", "const go = q => tools.a({q}); const l", true),
+            ["a"]
+        );
+        assert_eq!(
+            tools("exec", "if (ok) { tools.a({}); const l", true),
+            [""; 0]
+        );
+        assert_eq!(tools("Bash", "tools.a({})", false), [""; 0]);
     }
 
     #[test]

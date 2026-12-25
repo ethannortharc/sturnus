@@ -308,6 +308,21 @@ pub fn plain_env(more: Option<&[(String, String)]>) -> Vec<(OsString, OsString)>
     env
 }
 
+/// The environment Claude Code is started with to use the connections of the person's account: `plain_env`, signed in
+/// as the person's own sessions are. (A sign-in handed on in the environment is no account's: it has no connections.
+/// And what a session of the person's tells the programs it starts is not for this one.)
+pub fn account_env(more: Option<&[(String, String)]>) -> Vec<(OsString, OsString)> {
+    let more = more.unwrap_or_default();
+    let mut env = plain_env(None);
+    env.retain(|(k, _)| {
+        let k = k.to_string_lossy();
+        let session = k == "CLAUDECODE" || k.starts_with("CLAUDE_CODE_");
+        !(session || k == "ANTHROPIC_AUTH_TOKEN" || more.iter().any(|(m, _)| *m == k))
+    });
+    env.extend(more.iter().map(|(k, v)| (k.into(), v.into())));
+    env
+}
+
 /// When TIMEOUT seconds from now will be (None: never, for a time too long to count).
 fn deadline(timeout: f64) -> Option<Instant> {
     Duration::try_from_secs_f64(timeout.max(0.0))
@@ -385,8 +400,8 @@ fn asked_until(
     }
 }
 
-/// An agent's command line run to its end, the prompt on its input: its output lines. One that takes longer than
-/// TIMEOUT is stopped, with all it started.
+/// An agent's command line run to its end, the prompt on its input: its output lines, also where it failed and said
+/// something. One that takes longer than TIMEOUT is stopped, with all it started.
 pub fn run_cli(
     argv: &[String],
     text: &str,
@@ -394,6 +409,51 @@ pub fn run_cli(
     cwd: &Path,
     timeout: f64,
 ) -> Result<Vec<String>> {
+    let (code, out, err) = run_to_end(argv, text, env, cwd, timeout)?;
+    if code != 0 && strip(&out).is_empty() {
+        bail!(why_ended(code, &err));
+    }
+    Ok(splitlines(&out).into_iter().map(String::from).collect())
+}
+
+/// As `run_cli`, for a program whose exit alone says whether it did what it was started for.
+pub fn run_well(
+    argv: &[String],
+    env: &[(OsString, OsString)],
+    cwd: &Path,
+    timeout: f64,
+) -> Result<()> {
+    let (code, _, err) = run_to_end(argv, "", env, cwd, timeout)?;
+    if code != 0 {
+        bail!(why_ended(code, &err));
+    }
+    Ok(())
+}
+
+/// Why a program that ended with CODE did, by the end of its error output ERR.
+fn why_ended(code: i32, err: &str) -> String {
+    let words = err
+        .split(isspace)
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let n = py_len(&words);
+    let tail = py_slice(&words, n.saturating_sub(240), n);
+    if tail.is_empty() {
+        format!("exit {code}")
+    } else {
+        tail.to_string()
+    }
+}
+
+/// A program run to its end, TEXT on its input: how it ended (`returncode`), its output, its error output.
+fn run_to_end(
+    argv: &[String],
+    text: &str,
+    env: &[(OsString, OsString)],
+    cwd: &Path,
+    timeout: f64,
+) -> Result<(i32, String, String)> {
     let Some(prog) = argv.first() else {
         bail!("no program to run");
     };
@@ -557,21 +617,7 @@ pub fn run_cli(
     let code = returncode(status.ok_or_else(|| anyhow!("it was not waited for"))??);
     let out = newlines(&String::from_utf8_lossy(&out.unwrap_or_default()));
     let err = newlines(&String::from_utf8_lossy(&err.unwrap_or_default()));
-    if code != 0 && strip(&out).is_empty() {
-        let words = err
-            .split(isspace)
-            .filter(|w| !w.is_empty())
-            .collect::<Vec<_>>()
-            .join(" ");
-        let n = py_len(&words);
-        let tail = py_slice(&words, n.saturating_sub(240), n);
-        bail!(if tail.is_empty() {
-            format!("exit {code}")
-        } else {
-            tail.to_string()
-        });
-    }
-    Ok(splitlines(&out).into_iter().map(String::from).collect())
+    Ok((code, out, err))
 }
 
 /// The lines that are JSON objects, as objects; the rest passed over. (Read as json.loads reads them: a NaN in one is

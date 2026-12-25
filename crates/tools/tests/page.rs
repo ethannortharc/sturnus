@@ -16,8 +16,8 @@ fn root() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
 
-/// What the program answers for the list, and for one tool of it.
-fn answers() -> (Value, Value) {
+/// What the program answers for the list, for one tool of it, for one connection, and for a project's page.
+fn answers() -> [Value; 4] {
     let tmp = tempfile::tempdir().unwrap();
     let h = std::fs::canonicalize(tmp.path()).unwrap();
     let put = |p: &str, text: &str| {
@@ -54,6 +54,23 @@ fn answers() -> (Value, Value) {
         ".claude/plugins/cache/shop/browser/1.0/.claude-plugin/plugin.json",
         r#"{"name": "browser", "description": "Drives <a> browser."}"#,
     );
+    put(".claude/plugins/cache/shop/browser/1.0/.mcp.json", "{}");
+    // (what the agents are connected to)
+    put(".codex/config.toml", "model = \"x\"\n");
+    put(
+        ".claude.json",
+        r#"{"claudeAiMcpEverConnected": ["claude.ai Google Drive", "claude.ai Team <b>chat</b>"], "mcpServers": {"notes <i>x": {"url": "https://<u>host.example/mcp"}}}"#,
+    );
+    let app = |tool: &str, reads: bool| {
+        json!({"connector_id": "connector_2", "connector_name": "Google Drive", "tool_namespace": "codex_apps__google_drive",
+            "tool_name": tool, "tool": {"annotations": {"readOnlyHint": reads}}})
+    };
+    put(
+        ".codex/cache/codex_apps_tools/a.json",
+        &json!({"tools": [app("_get_<s>it", true), app("_share_file", false),
+            {"connector_id": "connector_openai_pets", "connector_name": "Pets <b>", "tool_name": "_x"}]})
+        .to_string(),
+    );
     put(
         ".claude/plugins/installed_plugins.json",
         &json!({"plugins": {"browser@shop": [{"installPath": p, "version": "1.0"}]}}).to_string(),
@@ -64,10 +81,20 @@ fn answers() -> (Value, Value) {
         c.execute_batch(
             "INSERT INTO kept (id, title, made, at) VALUES ('s-1', 'First <b>', 1, 1), ('s-2', 'Second <b>', 1, 1);",
         )?;
-        for (n, (kept, ago)) in [("s-2", 900.0), ("s-1", 500.0), ("s-1", 400.0)].iter().enumerate() {
+        let ran = "Bash(python3 ~/.claude/skills/ship/ship.py up)";
+        let searched = "mcp__claude_ai_Google_Drive__search_files(x)";
+        for (n, (kept, ago, step)) in [
+            ("s-2", 90_000.0, searched),
+            ("s-2", 900.0, ran),
+            ("s-1", 500.0, ran),
+            ("s-1", 400.0, ran),
+        ]
+        .iter()
+        .enumerate()
+        {
             c.execute(
-                "INSERT INTO said (kept, seg, n, who, text, at) VALUES (?1, 1, ?2, 'tool', 'Bash(python3 ~/.claude/skills/ship/ship.py up)', ?3)",
-                (kept, n as i64, now - ago),
+                "INSERT INTO said (kept, seg, n, who, text, at) VALUES (?1, 1, ?2, 'tool', ?3, ?4)",
+                (kept, n as i64, step, now - ago),
             )?;
         }
         Ok(())
@@ -83,8 +110,31 @@ fn answers() -> (Value, Value) {
             codex: h.join(".codex"),
             agents: h.join(".agents"),
         },
+    )
+    .asking(
+        Arc::new(|| {
+            let lines = [
+                "claude.ai Google Drive: x - ✔ Connected",
+                "claude.ai Team <b>chat</b>: x - ! Needs authentication",
+                "plugin:browser:browser: x - ✘ Failed to connect — HTTP <s>400",
+            ];
+            Ok(lines.map(String::from).to_vec())
+        }),
+        Arc::new(|| vec![("onenote", 2), ("google drive", 1)]),
     );
-    (t.view().unwrap(), t.one("skill:ship").unwrap().unwrap())
+    t.look(true);
+    let mut list = t.view().unwrap();
+    while list["links"]["asked"]["busy"] == true {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        list = t.view().unwrap();
+    }
+    let one = |id: &str| t.one(id).unwrap().unwrap();
+    [
+        list,
+        one("skill:ship"),
+        json!({"connector:google-drive": one("connector:google-drive"), "connector:onenote": one("connector:onenote")}),
+        t.reach(),
+    ]
 }
 
 /// What `tools_page.js` printed; None where there is no node.
@@ -97,7 +147,7 @@ fn drawn() -> Option<Value> {
         eprintln!("no node here: the page is not run");
         return None;
     }
-    let (list, one) = answers();
+    let [list, one, wires, reach] = answers();
     let here = env!("CARGO_MANIFEST_DIR");
     let mut p = std::process::Command::new("node")
         .arg(format!("{here}/tests/tools_page.js"))
@@ -106,7 +156,8 @@ fn drawn() -> Option<Value> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .expect("node");
-    let input = json!({"web": root().join("web"), "js": format!("{here}/web/tools.js"), "list": list, "one": one});
+    let input = json!({"web": root().join("web"), "js": format!("{here}/web/tools.js"), "list": list, "one": one,
+        "wires": wires, "reach": reach});
     p.stdin
         .take()
         .unwrap()
@@ -141,6 +192,13 @@ fn the_page_and_the_cards_are_drawn_from_what_the_program_answers() {
         "Second <b>",
         "<where>",
         "Drives <a>",
+        "Team <b>",
+        "notes <i>",
+        "<u>host",
+        "_<s>it",
+        "HTTP <s>",
+        "no <b>network",
+        "Pets <b>",
     ] {
         assert!(!all.contains(raw), "{raw}");
     }
@@ -195,7 +253,7 @@ fn the_page_and_the_cards_are_drawn_from_what_the_program_answers() {
     // (drawn anew while it is read: the place in the instructions, and the focus, on them and on a link)
     assert_eq!(d["held"], json!([true, 120, true, true]));
     assert_eq!(d["back"], json!(["", false]), "the chip leads to the list");
-    assert_eq!(d["over"], json!(["", "#/tools", ["/api/tools"]]));
+    assert_eq!(d["over"], json!(["", "#/tools", ["/api/tools?look=1"]]));
     assert_eq!(d["late"], json!([]));
     assert_eq!(d["closed"], json!(["#/tools", false]));
     assert!(text("gone").contains("First &lt;b&gt;") && !text("gone").contains("#/k/s-1"));
@@ -222,11 +280,11 @@ fn the_page_and_the_cards_are_drawn_from_what_the_program_answers() {
     assert_eq!(d["known"], json!([true, true, true, false, false]));
     assert_eq!(
         (&d["card"][1], &d["card"][2]),
-        (&json!("一天内用过 1 个"), &json!("#/tools"))
+        (&json!("一天内用过 2 个"), &json!("#/tools"))
     );
     let card = d["card"][3].as_str().unwrap();
     assert!(
-        card.contains("href=\"#/tools/skill%3Aship\"") && card.contains("全部 4 个"),
+        card.contains("href=\"#/tools/skill%3Aship\"") && card.contains("全部 8 个"),
         "{card}"
     );
     assert!(!card.contains(">plain<"), "never used: {card}");
@@ -288,7 +346,7 @@ fn the_page_and_the_cards_are_drawn_from_what_the_program_answers() {
     assert_eq!(d["nowhere"], json!([0, 0]));
     assert_eq!(
         d["race"],
-        json!([false, false, ["/api/tools"]]),
+        json!([false, false, ["/api/tools?look=1"]]),
         "asked for once more"
     );
     // (the session's name goes with the time that session used it)
@@ -322,12 +380,190 @@ fn the_page_and_the_cards_are_drawn_from_what_the_program_answers() {
 }
 
 #[test]
+fn the_connections_are_drawn_with_how_each_agent_has_them() {
+    let Some(d) = drawn() else { return };
+    let text = |k: &str| d[k].as_str().unwrap_or_else(|| panic!("{k}")).to_string();
+    // (the first group, not folded; a line each, the one used last before the others)
+    let folded = text("folded");
+    let group = &folded[..folded.find("你自己的").unwrap()];
+    assert!(
+        group.contains("连接器</b><span class=\"n\">4</span>"),
+        "{group}"
+    );
+    let at = |id: &str| {
+        let i = group.find(&format!("data-tls=\"connector:{id}\""));
+        i.unwrap_or_else(|| panic!("{id}: {group}"))
+    };
+    let row = |id: &str| {
+        let rest = &group[at(id)..];
+        rest[..rest.find("</button>").unwrap()].to_string()
+    };
+    assert!(
+        ["notes-i-x", "onenote", "team-b-chat-b"]
+            .iter()
+            .all(|x| at("google-drive") < at(x))
+    );
+    let drive = row("google-drive");
+    assert_eq!(drive.matches("tls-st on").count(), 2, "{drive}");
+    for want in ["云端的文件、文档和表格", "Second &lt;b&gt;", "1 次", "ago"] {
+        assert!(drive.contains(want), "{want}: {drive}");
+    }
+    let (chat, note) = (row("team-b-chat-b"), row("onenote"));
+    assert!(
+        chat.contains("Team &lt;b&gt;chat")
+            && chat.contains("tls-st sign")
+            && chat.contains("tls-st none"),
+        "{chat}"
+    );
+    assert_eq!(note.matches("tls-st none").count(), 2, "{note}");
+    assert!(
+        note.contains("2 个项目要用") && !drive.contains("个项目要用"),
+        "{note}"
+    );
+    assert!(row("notes-i-x").contains("tls-st set"));
+    assert!(
+        group.contains("两家自带的 1 个功能没有列") && group.contains("Pets &lt;b&gt;"),
+        "{group}"
+    );
+    // (one opened)
+    let link = text("link");
+    for want in [
+        "怎么连的",
+        "https://claude.ai/customize/connectors",
+        "ChatGPT 的「插件」页",
+        "能用它做 2 件事：1 件只是读，1 件会改东西",
+        "看它们的名字",
+        "1 个项目的「资料」里有它的链接",
+        "谁用过",
+        "search_files",
+    ] {
+        assert!(link.contains(want), "{want}: {link}");
+    }
+    assert!(
+        !link.contains("share_file")
+            && !link.contains("在哪里")
+            && !link.contains("Sturnus 不打开密钥"),
+        "{link}"
+    );
+    let all = text("link_all");
+    assert!(
+        all.contains("share_file") && all.contains("get_&lt;s&gt;it") && all.contains("收起"),
+        "{all}"
+    );
+    let none = text("link_none");
+    assert!(
+        none.contains("claude mcp add") && none.contains("codex mcp add"),
+        "{none}"
+    );
+    // (a plugin whose server cannot be reached says so where it is folded out)
+    let plugin = text("unfolded");
+    assert!(
+        plugin.contains("<em class=\"bad\" title=\"HTTP &lt;s&gt;400\">连不上</em>"),
+        "{plugin}"
+    );
+    // (how they stand was asked a while ago; is asked now; was asked, and not answered)
+    let bare: Vec<&str> = d["link_bare"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    let (none, dark) = ("还没有连上什么。", "的连接记录，不清楚连没连。");
+    let said = |i: usize, words: &[String]| {
+        let all = words.iter().all(|w| bare[i].contains(w));
+        let (n, k) = (bare[i].matches(none).count(), bare[i].matches(dark).count());
+        assert!(all && n + k == words.len(), "{i}: {}", bare[i]);
+    };
+    said(0, &[format!("没读到 Claude 和 Codex {dark}")]);
+    said(
+        1,
+        &[format!("Claude {none}"), format!("没读到 Codex {dark}")],
+    );
+    said(2, &[format!("Claude 和 Codex {none}")]);
+    said(3, &[format!("Codex {none}")]);
+    assert_eq!(bare[4], "");
+    let look: Vec<&str> = d["look"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    assert!(
+        look[0].contains("Claude 的连接 ago1800000000查过") && look[0].contains("再查一遍"),
+        "{look:?}"
+    );
+    assert!(
+        look[1].contains("正在问 Claude Code") && !look[1].contains("<button"),
+        "{look:?}"
+    );
+    assert!(
+        look[2].contains("没查到：no &lt;b&gt;network；下面是 ago1700000000查到的"),
+        "{look:?}"
+    );
+    assert_eq!(d["look_posted"], json!([["tools", {"look": true}]]));
+    // (a press that did not get there: the button is free again, and that is said, by what sent it where that knows why)
+    assert_eq!(
+        d["look_lost"],
+        json!([
+            [],
+            false,
+            ["没有发出去，再按一次试试"],
+            true,
+            false,
+            false,
+            1
+        ])
+    );
+    assert_eq!(
+        (&d["looked"], &d["look_soon"], &d["look_again"]),
+        (
+            &json!(["/api/tools?look=1"]),
+            &json!([]),
+            &json!(["/api/tools?look=1"])
+        )
+    );
+    // (a project's page: which agent has no way to where its material lies)
+    assert_eq!(
+        (&d["reach_first"], &d["reach_asked"]),
+        (&Value::Null, &json!([[], [], ["/api/tools?links=1"]]))
+    );
+    assert_eq!(
+        d["reach"],
+        json!([
+            {"say": "两个 agent 都没连 OneNote", "tip": "两个 agent 都没连 OneNote，多半读不到这里的 2 条", "warn": true, "href": "#/tools/connector%3Aonenote"},
+            null, null, null, null, null, null
+        ])
+    );
+    assert_eq!(d["reach_missed"], json!([1, 1, 1, 0, 0, 0]));
+    assert_eq!(
+        d["reach_odd"],
+        json!([
+            {"say": "两个 agent 都没连 Figma", "tip": "两个 agent 都没连 Figma，多半读不到这里的 1 条", "warn": true, "href": "#/tools/connector%3Afigma"},
+            {"say": "Claude 连不上 Slack", "tip": "Claude 连不上 Slack，多半读不到这里的 1 条", "warn": true, "href": "#/tools/connector%3Aslack"},
+            null,
+            {"say": "Codex 没连 GitHub", "tip": "Codex 没连 GitHub，多半读不到这里的 1 条", "warn": true, "href": "#/tools/connector%3Agithub"}
+        ])
+    );
+    // (the desk)
+    let wire = text("wire");
+    assert!(
+        wire.contains("Claude 已连上，Codex 已连上")
+            && wire.contains("能做什么")
+            && !wire.contains("对外操作"),
+        "{wire}"
+    );
+    assert!(text("wire_open").contains("连接器页</a>"));
+    // (the names of what it can do there: shown and put away by a press, for which the card is drawn anew)
+    assert_eq!(d["wire_names"], json!([false, true, true, true]));
+}
+
+#[test]
 fn the_deck_is_asked_only_while_it_is_looked_at_and_seldom() {
     let Some(d) = drawn() else { return };
     assert_eq!(d["elsewhere"], json!(0));
-    assert_eq!(d["first"], json!(["/api/tools"]));
+    assert_eq!(d["first"], json!(["/api/tools?look=1"]));
     assert_eq!((&d["soon"], &d["hidden"]), (&json!([]), &json!([])));
-    assert_eq!(d["later"], json!(["/api/tools"]));
+    assert_eq!(d["later"], json!(["/api/tools?look=1"]));
     assert_eq!(d["opened"], json!(["/api/tools?id=skill%3Aship"]));
 }
 

@@ -2802,10 +2802,15 @@ fn a_card_says_its_setup_runs_only_while_it_does_and_comes_back_after_the_deck_s
     // (no card was put up by this deck: it comes back from the record, as at work)
     assert_eq!(card(), ("working".into(), kid.clone(), running.clone()));
     // (the process has become the agent: starting, not setting up)
-    table.0.lock().unwrap()[0].args = vec!["claude".into()];
+    let becomes = |comm: &str, args: &[&str]| {
+        let mut table = table.0.lock().unwrap();
+        table[0].comm = comm.into();
+        table[0].args = args.iter().map(|a| a.to_string()).collect();
+    };
+    becomes("claude", &["claude"]);
     assert_ne!(card().2, running);
     // (how it ended is known, read and kept, its file taken away: the deck knows it ended, whatever runs there)
-    table.0.lock().unwrap()[0].args = vec!["/opt/made-up/sturnus".into(), "worktree-setup".into()];
+    becomes("sturnus", &["/opt/made-up/sturnus", "worktree-setup"]);
     assert_eq!(card().2, running);
     let file = sturnus_deck::kept::setup::code_file(mark).unwrap();
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -2816,6 +2821,338 @@ fn a_card_says_its_setup_runs_only_while_it_does_and_comes_back_after_the_deck_s
     );
     assert!(!file.exists());
     assert_ne!(card().2, running);
+}
+
+/// A session that was given its first words as it was started, and is none though its terminal is open, stands at a
+/// question of its agent's own there: its card says so once it had the time to begin, whichever agent it is, and stays
+/// under the name it was given for as long as the terminal does. One that was given nothing waits for the person's first
+/// words, as before; and what a setup command took is not its agent's time. (Fixed after 0.61.0: a Codex started by a
+/// session stood at the question whether to trust the folder; its card said it was ready for the person's first message,
+/// and after an hour it was gone, and the name with it.)
+#[test]
+fn one_that_does_not_begin_with_its_first_words_stands_at_a_question_of_its_own() {
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = w.p("ws/demo");
+    let mut table = vec![];
+    let mut put = |marker: &str, kind: &str, pid: i64| {
+        let mut p = codex_window(&w, pid, &[kind], &pid.to_string(), &folder, now - 9.0);
+        p.comm = kind.into();
+        p.env.insert("STURNUS_NEW".into(), marker.into());
+        table.push(p);
+    };
+    for (n, marker) in ["given", "bare", "claude", "odd"].iter().enumerate() {
+        let kind = match *marker {
+            "claude" => "claude",
+            "odd" => "pi",
+            _ => "codex",
+        };
+        put(marker, kind, 731 + n as i64);
+    }
+    let (hub, table) = hub_over(&w, table);
+    let launched = |marker: &str, ago: f64, more: Value| {
+        let kind = match marker {
+            "claude" => "claude",
+            "odd" => "pi",
+            _ => "codex",
+        };
+        let mut l = obj(
+            json!({"kind": kind, "name": format!("name-{marker}"), "group": "work", "cwd": folder,
+                   "at": sturnus_base::now() - ago, "kept": format!("k-{marker}")}),
+        );
+        l.extend(obj(more));
+        api::Sessions::launched_put(&*hub, marker, l);
+    };
+    let given = || json!({"given": true});
+    let card = |marker: &str| {
+        let c = row(&hub, &format!("new:{marker}"));
+        assert_eq!(py_s(&c["name"]), format!("name-{marker}"));
+        (
+            py_s(&c["state"]),
+            c.get("stands").is_some(),
+            py_s(&c["summary"]),
+            py_s(&c["needs_you"]).contains("答完它就开始做交给它的事"),
+        )
+    };
+    let is = |state: &str, stands: bool, said: &str| {
+        (state.to_string(), stands, said.to_string(), stands)
+    };
+    let begins = is("working", false, "开好了，正在开始做交给它的事");
+    let stands = is(
+        "waiting",
+        true,
+        "还没开始：它停在自己窗口里的一个提问上，等你回答",
+    );
+    let unsaid = is("waiting", false, "刚开起来，还没登记成会话");
+    // (twenty seconds after: it is beginning; one that was given nothing waits for its first words)
+    launched("given", 20.0, given());
+    launched("bare", 20.0, json!({}));
+    launched("claude", 20.0, given());
+    hub.collect().unwrap();
+    assert_eq!(card("given"), begins);
+    let (state, _, said, _) = card("bare");
+    assert_eq!(state, "idle");
+    assert!(said.starts_with("开好了，等你说第一句话"), "{said}");
+    assert_eq!(card("claude"), unsaid);
+    // (over a minute; an agent of which it is not known that it registers is said nothing of that is not known)
+    launched("given", 70.0, given());
+    launched("claude", 70.0, given());
+    launched("odd", 70.0, given());
+    hub.collect().unwrap();
+    assert_eq!(
+        [card("given"), card("claude")],
+        [stands.clone(), stands.clone()]
+    );
+    assert_eq!(card("odd"), unsaid);
+    // (hours later: its card is there as long as its terminal is; the others are not known to be any session)
+    for marker in ["given", "claude"] {
+        launched(marker, 40_000.0, given());
+    }
+    launched("bare", 3601.0, json!({}));
+    launched("odd", 3601.0, given());
+    hub.collect().unwrap();
+    assert_eq!(
+        [card("given"), card("claude")],
+        [stands.clone(), stands.clone()]
+    );
+    let there = |marker: &str| {
+        let id = format!("new:{marker}");
+        hub.everyone().iter().any(|s| s["id"] == json!(id))
+    };
+    assert!(!there("bare") && !there("odd"));
+    // (what the setup command took is not the agent's time: it has only just been started)
+    launched(
+        "given",
+        300.0,
+        json!({"given": true, "set_up": sturnus_base::now() - 5.0}),
+    );
+    hub.collect().unwrap();
+    assert_eq!(card("given"), is("working", false, "正在启动…"));
+    launched("given", 40_000.0, given());
+    // (its terminal is closed)
+    table.0.lock().unwrap().retain(|p| p.pid != 731);
+    hub.collect().unwrap();
+    assert!(!there("given") && there("claude"));
+}
+
+/// What an agent has started has its marks too, and may go on once it has ended: a command it left in the background, a
+/// run of its own kind without a window, Codex's shared service. No card is kept for that: nobody could answer there.
+#[test]
+fn what_an_agent_left_behind_is_not_the_agent() {
+    let w = world();
+    let folder = w.p("ws/demo");
+    let mark = "mark-left";
+    let ago = |t: f64| sturnus_base::now() - t;
+    let there = |kind: &str, table: Vec<P>| {
+        let marked = |mut p: P| {
+            p = in_pane(&w, p, "1");
+            p.env.insert("STURNUS_NEW".into(), mark.into());
+            p
+        };
+        let (hub, _) = hub_over(&w, table.into_iter().map(marked).collect());
+        let l = json!({"kind": kind, "name": "helper", "group": "work", "cwd": folder, "at": ago(7200.0),
+                       "kept": "k-1", "given": true});
+        api::Sessions::launched_put(&*hub, mark, obj(l));
+        hub.collect().unwrap();
+        let id = json!(format!("new:{mark}"));
+        hub.everyone().iter().any(|s| s["id"] == id)
+    };
+    let own = |kind: &str| proc(751, kind, &[kind, "Look into the app-server"]);
+    let left = || proc(752, "sleep", &["sleep", "9000"]);
+    for kind in ["codex", "claude"] {
+        assert!(there(kind, vec![own(kind)]) && there(kind, vec![left(), own(kind)]));
+        assert!(!there(kind, vec![]) && !there(kind, vec![left()]), "{kind}");
+    }
+    assert!(!there(
+        "claude",
+        vec![proc(753, "claude", &["claude", "-p", "x"])]
+    ));
+    assert!(!there(
+        "codex",
+        vec![proc(753, "codex", &["codex", "exec", "x"])]
+    ));
+    let service = ["codex", "app-server", "--listen", "unix://"];
+    assert!(!there("codex", vec![proc(755, "codex", &service)]));
+    // (the program that runs the setup command first becomes the agent)
+    let first = proc(754, "sturnus", &["/x/sturnus", "worktree-setup", "zh"]);
+    assert!(there("codex", vec![first]));
+}
+
+/// What was started a moment ago and is seen in no pane yet stands for no window: not for the one that is in none, as
+/// a Codex in a terminal of the person's own.
+#[test]
+fn one_just_started_hides_no_window_that_is_in_no_pane() {
+    let w = world();
+    let folder = w.p("ws/demo");
+    let began = sturnus_base::now() - 70.0;
+    let mut own = codex_window(&w, 752, &["codex"], "2", &folder, began);
+    own.env.retain(|k, _| !k.starts_with("ZELLIJ_"));
+    let (hub, _) = hub_over(&w, vec![own]);
+    let l = json!({"kind": "codex", "name": "helper", "at": sturnus_base::now() - 8.0, "cwd": folder, "given": true});
+    api::Sessions::launched_put(&*hub, "mark-new", obj(l));
+    hub.collect().unwrap();
+    let all: Vec<String> = hub.everyone().iter().map(|s| py_s(&s["id"])).collect();
+    assert_eq!(all.len(), 2, "{all:?}");
+    assert!(all.contains(&"codex-window:752".to_string()), "{all:?}");
+}
+
+/// Two windows in one folder: the first stands at a question of its agent's own, with no thread yet, and the second,
+/// opened half a minute later, has begun one. That is the second's, and tells nothing of the first: its card stays, and
+/// the name it was given; whether the second's thread is known by its hooks, by its own words, or by its file alone.
+#[test]
+fn the_thread_of_another_window_is_not_taken_for_one_s_own() {
+    let w = world();
+    let folder = w.p("ws/demo");
+    let (mark, id) = ("mark-first", "11111111-2222-7333-8444-0000000000b9");
+    let start = sturnus_base::now() - 150.0;
+    let began = start + 35.0;
+    // (its file has the name Codex gives one, by the time of day here)
+    let file = {
+        let had = rollout(
+            &w,
+            id,
+            began,
+            json!({"cwd": folder, "originator": "codex-tui", "source": "cli"}),
+        );
+        let t = sturnus_base::py::localtime(began);
+        let day = format!("{:04}-{:02}-{:02}", t.year, t.mon, t.mday);
+        let time = format!("{:02}-{:02}-{:02}", t.hour, t.min, t.sec);
+        let dir = w
+            .dir
+            .join("home/.codex/sessions")
+            .join(day.replace('-', "/"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("rollout-{day}T{time}-{id}.jsonl"));
+        std::fs::rename(had, &file).unwrap();
+        file
+    };
+    let first = || {
+        let mut p = codex_window(&w, 753, &["codex", "Review it"], "1", &folder, start);
+        p.env.insert("STURNUS_NEW".into(), mark.into());
+        p
+    };
+    let seen = |args: &[&str]| {
+        let second = codex_window(&w, 754, args, "2", &folder, began - 1.0);
+        let (hub, _) = hub_over(&w, vec![first(), second]);
+        let l = json!({"kind": "codex", "name": "helper", "at": start, "kept": "k-1", "cwd": folder, "given": true});
+        api::Sessions::launched_put(&*hub, mark, obj(l));
+        hub.collect().unwrap();
+        let card = row(&hub, &format!("new:{mark}"));
+        assert_eq!(
+            (&card["name"], &card["stands"]),
+            (&json!("helper"), &json!(true))
+        );
+        hub
+    };
+    for args in [&["codex"][..], &["codex", "resume", id]] {
+        assert_eq!(row(&seen(args), "codex-window:754")["session"], json!(id));
+    }
+    let now = sturnus_base::now();
+    put(
+        w.dir.join("mail/board/other.json"),
+        &json!({"name": "other", "kind": "codex", "session": id, "state": "idle", "since": began + 2.0, "at": now - 10.0,
+                "cwd": folder, "transcript": file}),
+    );
+    let known = row(&seen(&["codex"]), &format!("codex:{id}"));
+    assert_eq!(known["window_pid"], json!(754));
+}
+
+/// A deck begun again has the cards of what was started before and is no session yet, as they were: under the name it
+/// was given, and known to stand at a question of its agent's own. One whose terminal was closed meanwhile has none, nor
+/// one that is a session by then, and nothing of either is kept. (Fixed after 0.61.0: they were idle windows without a
+/// name, and the one that had asked for such a session waited for nobody.)
+#[test]
+fn a_deck_begun_again_has_the_cards_of_what_has_not_begun() {
+    let w = world();
+    let now = sturnus_base::now();
+    let folder = |n: usize| w.p(&format!("ws/demo/{n}"));
+    let marks = ["mark-a", "mark-b", "mark-c", "mark-d"];
+    let windows = |of: &[usize]| -> Vec<P> {
+        let one = |n: &usize| {
+            let (pid, pane) = (731 + *n as i64, n.to_string());
+            let mut p = codex_window(&w, pid, &["codex", "x"], &pane, &folder(*n), now - 99.0);
+            p.env.insert("STURNUS_NEW".into(), marks[*n].into());
+            p
+        };
+        of.iter().map(one).collect()
+    };
+    let cards = |hub: &Hub| -> Vec<String> {
+        hub.collect().unwrap();
+        let mut all: Vec<String> = (hub.everyone().iter())
+            .map(|s| {
+                let of = |k: &str| s.get(k).map(py_s).unwrap_or_default();
+                let stands = s.get("stands").is_some();
+                format!(
+                    "{} {} {} {stands} {}",
+                    of("id"),
+                    of("name"),
+                    of("state"),
+                    of("kept")
+                )
+            })
+            .collect();
+        all.sort();
+        all
+    };
+    let kept = |hub: &Hub| -> Vec<String> {
+        let rows = |c: &_| sturnus_store::dicts(c, "SELECT mark FROM kept_launched", []);
+        let rows = hub.book.read(|c| rows(c)).unwrap();
+        let mut all: Vec<String> = rows.iter().map(|r| py_s(&r["mark"])).collect();
+        all.sort();
+        all
+    };
+    let (hub, _) = hub_over(&w, windows(&[0, 1, 2, 3]));
+    for (n, ago, more) in [
+        (0, 7200.0, json!({"given": true})),
+        (1, 20.0, json!({})),
+        // (its setup command took ten minutes, and ended a moment ago)
+        (
+            2,
+            600.0,
+            json!({"given": true, "setup": "make", "set_up": now - 2.0}),
+        ),
+        (3, 90.0, json!({"given": true})),
+    ] {
+        let mut l = obj(
+            json!({"kind": "codex", "name": format!("name-{n}"), "group": "work", "cwd": folder(n),
+                   "at": now - ago, "kept": format!("k-{n}")}),
+        );
+        l.extend(obj(more));
+        api::Sessions::launched_put(&*hub, marks[n], l);
+    }
+    let a = "new:mark-a name-0 waiting true k-0";
+    let b = "new:mark-b name-1 idle false k-1";
+    let c = "new:mark-c name-2 working false k-2";
+    let d = "new:mark-d name-3 waiting true k-3";
+    assert_eq!(cards(&hub), [a, b, c, d]);
+    assert_eq!(kept(&hub), marks);
+    drop(hub);
+    // (begun again, and the last one's terminal closed meanwhile)
+    let (hub, _) = hub_over(&w, windows(&[0, 1, 2]));
+    for _ in 0..2 {
+        assert_eq!(cards(&hub), [a, b, c]);
+    }
+    assert_eq!(kept(&hub), marks[..3]);
+    // (the first has been answered: it is a session, and no card any more, here and in a deck begun again)
+    let id = "11111111-2222-7333-8444-0000000000d9";
+    tui_thread(&w, "name-0", id, sturnus_base::now() - 1.0, &folder(0));
+    let there = cards(&hub);
+    assert!(
+        there.iter().any(|s| s.starts_with(&format!("codex:{id} "))),
+        "{there:?}"
+    );
+    assert_eq!(
+        (there.len(), kept(&hub)),
+        (3, marks[1..3].iter().map(|m| m.to_string()).collect())
+    );
+    drop(hub);
+    let (hub, _) = hub_over(&w, windows(&[0, 1, 2]));
+    let there = cards(&hub);
+    assert!(!there.contains(&a.to_string()), "{there:?}");
+    assert!(
+        [b, c].iter().all(|x| there.contains(&x.to_string())),
+        "{there:?}"
+    );
 }
 
 // ---------- put right after 0.49.0: a session at work shown as stopped, then gone on with as another agent ----------

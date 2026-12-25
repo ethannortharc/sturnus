@@ -1,0 +1,45 @@
+<title>TITLE</title><style>
+@page { size: 1123px 1588px; margin: 12mm 0 }
+@media print {
+  *, *::before, *::after { transition: none !important; animation-duration: 0s !important; animation-delay: 0s !important }
+  :where(tr, img, svg, canvas, figure) { break-inside: avoid }
+  :where(h1, h2, h3, h4) { break-after: avoid }
+}
+</style><script>
+(() => {
+  // (put before the page's own words by print.rs: what a page needs to be read on paper as it is on a screen)
+  const own = document.currentScript.previousElementSibling, name = document.title;
+  // what shows itself once it is scrolled to: all of it is in sight
+  window.IntersectionObserver = class {
+    constructor(f) { this.f = f; }
+    observe(e) {
+      setTimeout(() => {
+        const r = e.getBoundingClientRect();
+        this.f([{ target: e, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r, rootBounds: null, time: 0 }], this);
+      });
+    }
+    unobserve() {}
+    disconnect() {}
+    takeRecords() { return []; }
+  };
+  addEventListener('beforeprint', () => {
+    // what is folded is opened
+    for (const d of document.querySelectorAll('details')) d.open = true;
+    // a link to a page beside this one leads nowhere from a print
+    for (const a of document.querySelectorAll('a[href]')) if (a.hostname === location.hostname && !a.hash) a.removeAttribute('href');
+    // what is scrolled within its own box is shown whole
+    for (const e of document.querySelectorAll('body *')) {
+      const s = getComputedStyle(e), wide = e.scrollWidth > e.clientWidth + 1, tall = e.scrollHeight > e.clientHeight + 1;
+      if (!/auto|scroll/.test(s.overflowX + s.overflowY) || !wide && !tall) continue;
+      e.style.setProperty('overflow', 'visible', 'important');
+      if (tall) { e.style.setProperty('max-height', 'none', 'important'); e.style.setProperty('height', 'auto', 'important'); }
+    }
+    // a sheet as wide as the page needs, of A4's shape, its margins in the page's own colour
+    const w = Math.min(3000, Math.max(1123, document.documentElement.scrollWidth));
+    const bg = [document.body, document.documentElement].map(e => getComputedStyle(e).backgroundColor).find(c => !/, 0\)$/.test(c)) || '#fff';
+    own.textContent += `@page { size: ${w}px ${Math.round(w * 1.4142)}px; background: ${bg} }`;
+    // (by its title the print is known to be of this page and no other)
+    document.title = name;
+  });
+})()
+</script>

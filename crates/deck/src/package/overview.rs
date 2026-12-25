@@ -23,6 +23,7 @@ use super::facts::{Asking, version};
 use super::routes::{done_of, open_of};
 use super::{Kept, Pack, Shown, text_of};
 use crate::config::{pack_all_per_day, pack_auto, pack_on, pack_per_day};
+use crate::prefs;
 
 /// The days of the person's words each row carries (the last one today).
 pub const DAYS: usize = 56;
@@ -656,7 +657,7 @@ impl Pack {
     /// `folder`, `none` for a matter with no folder, `unread` for a folder not read yet), whether the person holds
     /// it (`held`), its life's stage, and by its sort what its package says (`pack`), where its code stands (`git`)
     /// or which files it has (`files`), and what it holds of pages and files (`kept`: `{pages, files, at}`, the
-    /// newest `at` of them; zeros with none). `late` of a row: git did not say in time what the row was to show, and what
+    /// newest `at` of them; zeros with none; `material`: how many documents kept elsewhere are listed for it). `late` of a row: git did not say in time what the row was to show, and what
     /// is missing is not known (not nothing); `late` of the answer: so it is for one row at least. `weeks`: the day
     /// each of the eight weeks of `days` began on, `[month, day]` by the deck's calendar.
     pub fn overview(&self) -> anyhow::Result<Value> {
@@ -682,6 +683,17 @@ impl Pack {
         );
         // (what each matter holds of pages and files: one question to the record for all the rows)
         let kept = crate::files::kept_all(&record)?;
+        // (how many documents kept elsewhere are listed for each, by the few projects that have some: of projects made
+        // one, all that is listed for any of them)
+        let mut docs: HashMap<String, Vec<String>> = HashMap::new();
+        let with = prefs::with_material(&cfg);
+        if !with.is_empty() {
+            let all = record.rows()?;
+            for id in with {
+                let of = docs.entry(record.real(&all, id)).or_default();
+                of.push(id.clone());
+            }
+        }
         let keys: HashMap<String, Shown> = self
             .shown()?
             .into_iter()
@@ -819,6 +831,7 @@ impl Pack {
                     "pack": pack, "git": git, "files": files,
                     "kept": kept.get(&id).cloned()
                         .unwrap_or_else(|| json!({"pages": 0, "files": 0, "at": 0})),
+                    "material": docs.get(&id).map_or(0, |of| prefs::material(&cfg, of).len()),
                 })
                 .as_object()
                 .cloned()

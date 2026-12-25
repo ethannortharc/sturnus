@@ -464,6 +464,8 @@ struct Rec {
     queued: Mutex<Vec<(String, String)>>,
     viewed: Mutex<Vec<Value>>,
     queue_ok: AtomicBool,
+    /// Waking one by its queue fails, and not in words.
+    breaks: AtomicBool,
     seen: AtomicBool,
 }
 
@@ -473,6 +475,7 @@ impl mind::World for Rec {
             py::py_str(e.get("session").unwrap_or(&Value::Null)),
             text.into(),
         ));
+        anyhow::ensure!(!self.breaks.load(Ordering::SeqCst), "no queue here");
         Ok((self.queue_ok.load(Ordering::SeqCst), String::new()))
     }
 
@@ -560,6 +563,7 @@ fn made_since(rows: Vec<Obj>, started: f64) -> Made {
         queued: Mutex::default(),
         viewed: Mutex::default(),
         queue_ok: AtomicBool::new(true),
+        breaks: AtomicBool::new(false),
         seen: AtomicBool::new(false),
     });
     let mind = Arc::new(Minder::new(With {
@@ -1812,6 +1816,31 @@ fn a_session_only_started_has_not_stopped_and_an_end_nobody_saw_is_told() {
     }
     assert_eq!(told(), Vec::<String>::new());
     assert!(mails("other", "new").is_empty());
+    // (known to stand at a question of its agent's: both are told once, and wait on. Fixed after 0.61.0)
+    let mut at_it = card("waiting");
+    at_it.insert("stands".into(), true.into());
+    m.rows.set(vec![at_it]);
+    for _ in 0..3 {
+        m.mind.mind().unwrap();
+        m.mind.age(100.0);
+    }
+    let up_to = |about: &str| {
+        format!(
+            "docs has not begun yet{about}: it stands at a question of its own in its terminal (most often whether to trust the folder), which only the person can answer; their page says so. You are still told once it has stopped"
+        )
+    };
+    assert_eq!(told(), [up_to(" (you asked it: Review it)")]);
+    // (a deck begun again tells neither a second time)
+    let again = made(vec![m.rows.all.lock().unwrap()[0].clone()]);
+    again.mind.mind().unwrap();
+    assert_eq!(told().len(), 1);
+    assert_eq!(
+        mails("other", "new")
+            .into_iter()
+            .map(|(_, text, _)| text)
+            .collect::<Vec<_>>(),
+        [up_to("")]
+    );
     // the person has answered it there: it works, and stops
     m.rows.set(vec![docs("working", json!({}))]);
     m.mind.mind().unwrap();
@@ -1821,7 +1850,8 @@ fn a_session_only_started_has_not_stopped_and_an_end_nobody_saw_is_told() {
     )]);
     m.mind.mind().unwrap();
     let text = "docs has stopped: idle. Docs — all read (you asked it: Review it)";
-    assert_eq!(told(), [text]);
+    let begun = up_to(" (you asked it: Review it)");
+    assert_eq!(told(), [begun.as_str(), text]);
     // a deck begun again: one that ended its turn meanwhile, one that ended its before it was asked, one at work
     let ended = |name: &str, at: f64, state: &str| {
         row(
@@ -1844,11 +1874,102 @@ fn a_session_only_started_has_not_stopped_and_an_end_nobody_saw_is_told() {
     assert_eq!(
         told(),
         [
+            begun.as_str(),
             text,
             "meanwhile has stopped: idle. Docs — all read (you asked it: Review it)"
         ]
     );
     w.nothing_ran();
+}
+
+/// Told means written: a word that could not be put into the mailbox is sent at the next look, and one that is there is
+/// not sent again because its reader could not be woken for it. So for a session that stands at a question before it has
+/// begun, and for one that has stopped. (Fixed after 0.61.0.)
+#[test]
+fn a_word_to_the_one_that_waits_is_sent_until_it_is_written_and_then_no_more() {
+    let w = world();
+    let _in_use = InUse::new();
+    let t0 = now();
+    let stands = row(
+        "docs",
+        "waiting",
+        "claude",
+        pane(),
+        json!({"id": "new:7", "starting": true, "unknown": true, "stands": true, "since": t0 - 90.0}),
+    );
+    let stopped = row(
+        "docs",
+        "idle",
+        "claude",
+        pane(),
+        json!({"title": "Docs", "summary": "read", "replied": t0 - 2.0, "summary_at": t0 + 900.0}),
+    );
+    let there = waits(t0 - 90.0);
+    let lead = row("lead", "idle", "codex", pane(), json!({"kept": "k-lead"}));
+    let new = sturnus_mail::home().join("mail/lead/new");
+    for (n, on) in [stands, stopped].into_iter().enumerate() {
+        let mut on = on;
+        on.extend(obj(json!({"name": "helper", "kept": "k1"})));
+        let m = made(vec![on, lead.clone()]);
+        // (its mailbox is a file: nothing can be put there)
+        let away = new.with_extension("away");
+        let _ = std::fs::rename(&new, &away);
+        std::fs::create_dir_all(new.parent().unwrap()).unwrap();
+        std::fs::write(&new, b"no folder").unwrap();
+        assert!(m.mind.mind().is_err());
+        assert!(there());
+        std::fs::remove_file(&new).unwrap();
+        let _ = std::fs::rename(&away, &new);
+        // (it is there, and the one it is for cannot be woken)
+        m.rec.breaks.store(true, Ordering::SeqCst);
+        for _ in 0..3 {
+            m.mind.age(100.0);
+            assert!(m.mind.mind().is_err());
+        }
+        assert_eq!((mails("lead", "new").len(), there()), (n + 1, n == 0));
+    }
+    w.nothing_ran();
+}
+
+/// That it was told is kept with the wait, for a deck begun again. Where that could not be written it is at a later look,
+/// and the one that waits is told no second time; nor is anything else left undone for it.
+#[test]
+fn that_it_was_told_is_written_once_it_can_be() {
+    let _w = world();
+    let _in_use = InUse::new();
+    let stands = row(
+        "docs",
+        "waiting",
+        "claude",
+        pane(),
+        json!({"id": "new:7", "starting": true, "unknown": true, "stands": true, "since": now() - 90.0}),
+    );
+    let file = |by: &str| {
+        let at = sturnus_mail::path(&["watches", &format!("w-{by}.json")]).unwrap();
+        let w = json!({"id": format!("w-{by}"), "by": by, "on": "docs", "until": null, "about": null, "at": now() - 90.0});
+        sturnus_mail::put(&at, &w, None).unwrap();
+        at
+    };
+    let (first, second) = (file("a-lead"), file("b-lead"));
+    let noted = |f: &std::path::Path| sturnus_mail::get(f).unwrap()["stood"].is_number();
+    let told = || (mails("a-lead", "new").len(), mails("b-lead", "new").len());
+    // (nothing can be put in the first's place: a folder has the name its next writing goes under)
+    let next = format!("{}.{}.tmp", first.display(), std::process::id());
+    std::fs::create_dir(&next).unwrap();
+    let m = made(vec![stands.clone()]);
+    for _ in 0..2 {
+        m.mind.mind().unwrap();
+        m.mind.age(100.0);
+        assert_eq!(
+            (told(), noted(&first), noted(&second)),
+            ((1, 1), false, true)
+        );
+    }
+    std::fs::remove_dir(&next).unwrap();
+    m.mind.mind().unwrap();
+    assert!(noted(&first));
+    made(vec![stands]).mind.mind().unwrap();
+    assert_eq!(told(), (1, 1));
 }
 
 /// The wait of the session LEAD (its record `k-lead`) for the answer of HELPER (`k1`), which it started, as the deck

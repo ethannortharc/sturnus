@@ -129,7 +129,8 @@ fn call(c: &Value) -> Value {
             codex_run_elsewhere(&obj(&a["s"]), &obj(&a["t"]), &ps).into()
         }
         "codex_launch_thread" => {
-            codex_launch_thread(a["start"].as_f64().unwrap(), a["cwd"].as_str())
+            let none = Default::default();
+            codex_launch_thread(a["start"].as_f64().unwrap(), a["cwd"].as_str(), &none)
                 .map_or(Value::Null, |(f, t)| json!([f, t]))
         }
         "codex_asked" => {

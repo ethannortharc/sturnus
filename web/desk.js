@@ -45,8 +45,10 @@ const DI = {
 // (the pages of this frame. On a phone they are the same, in one column; only the reports keep the phone's own page)
 const DKP = ['desk', 'matter', 'said', 'answer', 'mem', 'flows', 'learned', 'sync', 'team', 'model', 'product'];
 // (what a script after this one adds to a matter where the matter is shown: a line on its card, a piece of its own
-// page, and what each is drawn from. pack.js gives the project's package)
-const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () => 0 };
+// page, and what each is drawn from; `hold`: whether that piece is not to be written anew just now; `reach`: what is to
+// be said of the service that N documents of its material lie with ({ say, tip, warn, href }, or null). pack.js gives the
+// project's package)
+const DKX = { line: () => '', lineSig: () => 0, brief: () => '', briefSig: () => 0, hold: () => false, reach: () => null };
 // (what a built-in plugin adds to this frame while it is on (plug.js loads its scripts): `tabs`, its way in on the top
 // bar after the overview ({ key, href, zh, en, at: the route names it is open at, more: what stands after its name });
 // `here`, the addresses that are this side's and not the sessions' (tested on the hash); `cards`, its kinds of cards on
@@ -1658,7 +1660,8 @@ function dkDrawMatter() {
     const el = $('#dkOrig'), same = el.dataset.sel === String(route.sel), top = el.scrollTop;
     el.innerHTML = dkOrigHtml(v); el.dataset.sel = String(route.sel); el.scrollTop = same ? top : 0;
   });
-  draw('dk-brief', [v.title, v.st, v.parts.map(p => p.stage), v.settled.length, v.open, v.words, v.sessions, v.ahead.length, v.hidden, v.merged, DKX.briefSig(v.id), LANG], () => { const el = $('#dkBrief'), top = el.scrollTop; el.innerHTML = dkBriefHtml(v); el.scrollTop = top; });
+  // (a form may be open in it: what had the keys has them after, by files.js, once that is there)
+  if (!DKX.hold()) draw('dk-brief', [v.title, v.st, v.parts.map(p => p.stage), v.settled.length, v.open, v.words, v.sessions, v.ahead.length, v.hidden, v.merged, DKX.briefSig(v.id), LANG], () => { const el = $('#dkBrief'), write = () => { el.innerHTML = dkBriefHtml(v); }; if (window.flKeep) flKeep(el, write); else write(); });
 }
 
 // ---------- what was said, by day ----------

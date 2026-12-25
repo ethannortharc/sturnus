@@ -19,7 +19,7 @@ use sturnus_transcripts::{
 };
 
 use super::world::{alike, came_up};
-use super::{Hub, ME_NAME, Own, Shown, at, back, has, over, pid_at, text_at, views};
+use super::{Hub, ME_NAME, Own, Shown, at, back, has, launched, over, pid_at, text_at, views};
 use crate::api::{Born, Obj, Sessions};
 use crate::config::model_label;
 use crate::util::{codex_others_file, record_trouble, subagents_all, transcript_of};
@@ -119,6 +119,92 @@ fn names_follow(own: &mut Own, sessions: &[Obj]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One that was given its first words as it was started begins with them by itself, and is a session a few seconds after.
+/// Where it is none after so long and its terminal is open, it stands at a question of its agent's own there (whether to
+/// trust the folder, a sign-in), which only the person can answer.
+const BEGUN: f64 = 60.0;
+
+/// Whether what was started (L) is known to begin with its first words by itself, and to be a session once it has: its
+/// card then stays for as long as its terminal is open, under the name it was given. (Fixed after 0.61.0: a Codex that a
+/// session had started stood at such a question; its card said it was ready for the person's first message, and after an
+/// hour it was gone, and the name with it.)
+fn lasting(l: &Obj) -> bool {
+    has(l, "given") && matches!(text_at(l, "kind"), "claude" | "codex")
+}
+
+/// The card of what was started under MARKER (L, as it was put), as long as it is no session. UP: a window of Codex's is
+/// seen in its terminal; SETUP: what runs there is still the person's setup command.
+fn starting_card(marker: &str, l: &Obj, now: f64, up: bool, setup: bool) -> Obj {
+    // (what the setup command took is not the agent's: it is started once that has ended)
+    let since = now - py::num0(at(l, "at")).max(py::num0(at(l, "set_up")));
+    let (state, summary, needs_you): (&str, String, &str) = if setup {
+        // (its terminal runs the person's setup command before the agent: at work, and nothing to look at yet)
+        let cmd = py::text(at(l, "setup"));
+        let said = tx(
+            &format!("在跑这个仓库的准备命令，跑完 agent 才开始：{cmd}"),
+            &format!(
+                "Running the repository's setup command; the agent starts once it ends: {cmd}"
+            ),
+        )
+        .to_string();
+        ("working", said, "")
+    } else if since <= 8.0 {
+        ("working", tx("正在启动…", "Starting…").into(), "")
+    } else if lasting(l) && since > BEGUN {
+        (
+            "waiting",
+            tx(
+                "还没开始：它停在自己窗口里的一个提问上，等你回答",
+                "Not begun: it stands at a question in its own window, for you to answer",
+            )
+            .into(),
+            tx(
+                "去它的窗格回答它的提问（多半是：是否信任这个目录），答完它就开始做交给它的事",
+                "Answer its question in its pane (most often: whether to trust this folder); it then begins with what it was given",
+            ),
+        )
+    } else if up && has(l, "given") {
+        // (its window is up: Codex registers a thread at its first message, which it was given)
+        let said = tx(
+            "开好了，正在开始做交给它的事",
+            "Up, and beginning with what it was given",
+        );
+        ("working", said.into(), "")
+    } else if up {
+        (
+            "idle",
+            tx(
+                "开好了，等你说第一句话（Codex 收到第一句话才登记成会话；窗格里若在问是否信任这个目录，先在那里回答）",
+                "Ready for your first message (Codex registers a session at its first message; if its pane asks whether to trust this folder, answer there first)",
+            )
+            .into(),
+            "",
+        )
+    } else {
+        (
+            "waiting",
+            tx(
+                "刚开起来，还没登记成会话",
+                "Just started, not registered as a session yet",
+            )
+            .into(),
+            tx(
+                "去它的窗格看一眼：多半在等你确认（比如是否信任这个目录）",
+                "Take a look at its pane: it is probably waiting for you to confirm (for example, whether to trust this folder)",
+            ),
+        )
+    };
+    let mut card = obj(json!({
+        "id": format!("new:{marker}"), "name": at(l, "name"), "kind": at(l, "kind"), "state": state,
+        "since": at(l, "at"), "at": now, "cwd": at(l, "cwd"), "loc": null, "unknown": true, "starting": true,
+        "kept": at(l, "kept"), "summary": summary, "needs_you": needs_you,
+    }));
+    if !setup && lasting(l) && since > BEGUN {
+        card.insert("stands".into(), true.into());
+    }
+    card
+}
+
 impl Hub {
     /// When a session began: its conversation's first timestamp, else its process's start, else when this deck first
     /// saw it.
@@ -138,6 +224,25 @@ impl Hub {
             .unwrap_or_else(now);
         own.born_at.insert(id, t);
         t
+    }
+
+    /// What was started before this deck was begun again, and was no session yet: its cards again (`launched`), once.
+    /// The time a setup command took was not kept with it: its agent has its time to begin from now on.
+    fn launched_again(&self, own: &mut Own) {
+        if own.again {
+            return;
+        }
+        let Ok(kept) = launched::all(&self.book) else {
+            return; // (looked at again at the next)
+        };
+        own.again = true;
+        let mut cards = self.launched.lock().unwrap();
+        for (mark, mut l) in kept {
+            if has(&l, "setup") {
+                l.insert("set_up".into(), now().into());
+            }
+            cards.entry(mark).or_insert(Value::Object(l));
+        }
     }
 
     /// The setup commands that run in terminals this deck has no card for (it started anew since it opened them): their
@@ -190,9 +295,8 @@ impl Hub {
             let windowed = pid_at(e, "pid")
                 .and_then(|p| ps.iter().find(|x| x.pid == p))
                 .is_some_and(|x| {
-                    let service = kind == "codex"
-                        && x.comm == "codex"
-                        && x.args.iter().any(|a| a.contains("app-server"));
+                    let service =
+                        kind == "codex" && sturnus_base::procs::codex_service(&x.comm, &x.args);
                     (service
                         || (sturnus_base::procs::agent_line(&x.comm, &x.args)
                             && !sturnus_base::procs::headless_line(&kind, &x.args)))
@@ -315,7 +419,7 @@ impl Hub {
                 continue;
             }
             if codex_asked(a).is_some_and(|w| CODEX_NOT_TUI.contains(&w.as_str()))
-                || a.iter().any(|x| x.contains("app-server"))
+                || sturnus_base::procs::codex_service(&p.comm, a)
             {
                 continue;
             }
@@ -498,6 +602,11 @@ impl Hub {
                 hits[k] = Some(h);
             }
         }
+        // (a thread is in one window at a time: those the windows were given, and those they were opened to go on with)
+        let named = tuis.iter().filter_map(|w| w.thread().map(String::from));
+        let given = codex.iter().filter(|s| has(s, "window_pid"));
+        let mut taken: HashSet<String> = given.map(|s| py::py_str(at(s, "session"))).collect();
+        taken.extend(named);
         for &k in &newest_first {
             let w = &tuis[k];
             if elsewhere[k] {
@@ -523,8 +632,11 @@ impl Hub {
                     .and_then(|th| transcript_of(&obj(json!({"kind": "codex", "session": th}))));
                 let (file, thread) = match went_on.filter(|f| !f.is_empty()) {
                     Some(f) => (Some(f), w.thread.clone()),
-                    None => match codex_launch_thread(w.start, w.cwd.as_deref()) {
-                        Some((f, th)) => (Some(f), Some(th)),
+                    None => match codex_launch_thread(w.start, w.cwd.as_deref(), &taken) {
+                        Some((f, th)) => {
+                            taken.insert(th.clone());
+                            (Some(f), Some(th))
+                        }
                         None => (None, None),
                     },
                 };
@@ -569,7 +681,8 @@ impl Hub {
         // (why a turn ended on an error: the board's word, or a Codex thread's file's: `go_on`)
         self.go_on_mark(own, &mut sessions, &raw);
         let now = now();
-        // (a setup command that still runs in a terminal the deck opened before it started anew: its card again)
+        // (what the deck opened before it started anew: its cards again, those of the setup commands that still run too)
+        self.launched_again(own);
         self.setups_seen();
         // (what this page started and is not a session yet: a card that says so)
         let launched: Vec<(String, Obj)> = self
@@ -592,69 +705,50 @@ impl Hub {
             let since = now - py::num0(at(&l, "at"));
             let forget = || {
                 self.launched.lock().unwrap().shift_remove(&marker);
+                // (one still kept is let go of again by a deck begun again)
+                let _ = launched::gone(&self.book, &marker);
             };
-            if since > 3600.0 {
-                forget();
-                continue;
-            }
-            let loc = t.marked(&marker);
+            // (the agent itself, or the program that is to become it. What the agent has started has the mark too, and
+            // may go on once it has ended, as Codex's shared service does: that is no window in which somebody could
+            // answer. How the process of an agent of another kind looks is not known)
+            let own = |p: i64| match text_at(&l, "kind") {
+                _ if crate::kept::setup::is_wrapper(&*t.a, p) => true,
+                "codex" => tuis.iter().any(|w| w.pid == p),
+                "claude" => {
+                    let bare = |a: Vec<String>| !sturnus_base::procs::headless_line("claude", &a);
+                    t.a.proc(p).is_some_and(|(comm, ..)| comm == "claude")
+                        && t.a.proc_args(p).is_none_or(bare)
+                }
+                _ => true,
+            };
+            let loc = (since <= 3600.0 || lasting(&l))
+                .then(|| t.marked_as(&marker, own))
+                .flatten();
             if loc.is_none() && since > 20.0 {
-                forget(); // (it ended, or never came up)
+                forget(); // (it ended, or never came up; or it is no session after an hour, whatever it is)
                 continue;
             }
             if came_up(loc.as_ref(), &sessions) {
                 forget();
                 continue;
             }
-            let slow = since > 8.0;
+            // (it stands for the window in its pane, which has no name yet. One whose place is not known yet stands
+            // for none, also for none that is in no pane)
             let lv = loc_value(loc.as_ref());
-            sessions.retain(|x| !(has(x, "unknown") && py::eq(at(x, "loc"), &lv)));
-            // (its terminal runs the person's setup command before the agent: at work, and nothing to look at yet)
-            let setting_up = setting.contains_key(&marker);
-            let mut card = obj(json!({
-                "id": format!("new:{marker}"), "name": at(&l, "name"), "kind": at(&l, "kind"),
-                "state": if slow { "waiting" } else { "working" },
-                "since": at(&l, "at"), "at": now, "cwd": at(&l, "cwd"), "loc": lv, "unknown": true, "starting": true,
-                "kept": at(&l, "kept"),
-                "summary": if slow { tx("刚开起来，还没登记成会话", "Just started, not registered as a session yet") } else { tx("正在启动…", "Starting…") },
-                "needs_you": if slow {
-                    tx("去它的窗格看一眼：多半在等你确认（比如是否信任这个目录）",
-                       "Take a look at its pane: it is probably waiting for you to confirm (for example, whether to trust this folder)")
-                } else { "" },
-            }));
-            if slow
-                && at(&l, "kind") == "codex"
+            if loc.is_some() {
+                sessions.retain(|x| !(has(x, "unknown") && py::eq(at(x, "loc"), &lv)));
+            }
+            let up = at(&l, "kind") == "codex"
                 && tuis
                     .iter()
-                    .any(|w| w.marker.as_deref() == Some(marker.as_str()))
+                    .any(|w| w.marker.as_deref() == Some(marker.as_str()));
+            let setup = setting.contains_key(&marker);
+            if setup && let Some(Value::Object(l)) = self.launched.lock().unwrap().get_mut(&marker)
             {
-                // (its window is up: Codex registers a thread at its first message)
-                set(&mut card, "state", "idle");
-                set(&mut card, "needs_you", "");
-                set(
-                    &mut card,
-                    "summary",
-                    tx(
-                        "开好了，等你说第一句话（Codex 收到第一句话才登记成会话；窗格里若在问是否信任这个目录，先在那里回答）",
-                        "Ready for your first message (Codex registers a session at its first message; if its pane asks whether to trust this folder, answer there first)",
-                    ),
-                );
+                l.insert("set_up".into(), now.into());
             }
-            if setting_up {
-                let cmd = py::text(at(&l, "setup"));
-                set(&mut card, "state", "working");
-                set(&mut card, "needs_you", "");
-                set(
-                    &mut card,
-                    "summary",
-                    tx(
-                        &format!("在跑这个仓库的准备命令，跑完 agent 才开始：{cmd}"),
-                        &format!(
-                            "Running the repository's setup command; the agent starts once it ends: {cmd}"
-                        ),
-                    ),
-                );
-            }
+            let mut card = starting_card(&marker, &l, now, up, setup);
+            card.insert("loc".into(), lv);
             sessions.push(card);
         }
         // (started to work on a task: once it is a session, that task's)

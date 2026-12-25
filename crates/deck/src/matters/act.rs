@@ -101,7 +101,7 @@ impl Desk {
             }
             // (an item of the matter's pages and files: the part of those has it; while it is not loaded, nobody)
             "file_name" | "file_pin" | "file_drop" | "file_back" | "file_move" | "file_ref"
-            | "file_page" => {
+            | "file_page" | "file_drive" => {
                 // (a page added there is held to what `product` holds an address to: never this deck's own)
                 if what == "file_page"
                     && self.pages.is_deck(py::at(b, "url").as_str().unwrap_or(""))
@@ -417,6 +417,14 @@ impl Desk {
                 let s = |k: &str| py::at(b, k).as_str();
                 let hidden = py::at(b, "hidden").as_bool();
                 let ok = m.set(&mid, s("title"), hidden, s("into"), s("before"))?;
+                // (projects made one, or parted: their sessions are told accordingly from now on. Not written now, it
+                // is as soon as the record is next gone through)
+                if ok
+                    && s("into").is_some()
+                    && let Err(e) = crate::prefs::in_line(&self.cfg, m)
+                {
+                    self.note(&e.to_string(), false);
+                }
                 Ok(ok_or(
                     ok,
                     tx(

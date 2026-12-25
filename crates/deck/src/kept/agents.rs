@@ -333,9 +333,11 @@ impl Keep {
                         );
                     }
                 };
-                // (a session's start knows its project by its folders: words for one without would never be told)
-                let folders = self.folders_of(ids.first().map(String::as_str));
-                if project.is_some() && folders.is_empty() && !text.is_empty() {
+                let set = match (project, self.matters.get()) {
+                    (Some(id), Some(m)) => prefs::set_words_of(&self.cfg, &m.record(), id, &text)?,
+                    _ => prefs::set_words(&self.cfg, &text).map(|()| true)?,
+                };
+                if !set {
                     return say(
                         false,
                         tx(
@@ -345,14 +347,13 @@ impl Keep {
                         .into(),
                     );
                 }
-                prefs::set_words(&self.cfg, &ids, &text, &folders)?;
                 Ok((true, Reply::Data(Obj::new())))
             }
             "starts" => {
                 let Some(on) = at(b, "on").as_bool() else {
                     return say(false, tx("要说开还是关", "Say on or off").into());
                 };
-                self.cfg.set(obj(json!({"sessions_start": on})))?;
+                self.cfg.switch(obj(json!({"sessions_start": on})), on)?;
                 Ok((true, Reply::Data(Obj::new())))
             }
             "update" if matches!(kind, "claude" | "codex") => {
@@ -399,20 +400,6 @@ impl Keep {
             .any(|id| !prefs::said(&cfg, Some(id), kind).is_empty());
         let project = ids.first().filter(|_| set).cloned().unwrap_or_default();
         json!({"ok": true, "model": model, "effort": effort, "by": {"model": by_model, "effort": by_effort}, "project": project})
-    }
-
-    /// The folders of a project: its own, and those of the projects merged into it.
-    fn folders_of(&self, project: Option<&str>) -> Vec<String> {
-        let (Some(id), Some(m)) = (project, self.matters.get()) else {
-            return vec![];
-        };
-        let rec = m.record();
-        let rows = rec.rows().unwrap_or_default();
-        rows.iter()
-            .filter(|(x, m)| rec.real(&rows, x) == id && py::get(m, "kind") == "repo")
-            .map(|(_, m)| py::text(py::get(m, "key")))
-            .filter(|k| !k.is_empty())
-            .collect()
     }
 
     fn agent_update(&self, kind: &str, anyway: bool) -> anyhow::Result<Done> {

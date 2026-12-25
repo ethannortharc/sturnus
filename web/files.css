@@ -87,6 +87,24 @@
 .fl-vh .meta { display: flex; gap: 2px 12px; min-width: 0; font-size: 12px; line-height: 18px; color: var(--dk-faint); }
 .fl-vh .meta span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fl-vh .meta .path { flex: 1 1 0; font-family: var(--pk-mono); font-size: 11.5px; }
+/* saving a copy to Drive: as what and the button, at the end of the name's line; how it stands, under all of the head:
+   what is said takes the room there is, and what can be done stands after it, or under it in a narrow place */
+.fl-vh .t:has(> .sv) { align-items: center; }
+.fl-vh .sv { flex: none; display: flex; align-items: center; gap: 2px; margin-left: auto; padding: 2px; border-radius: 999px; background: var(--dk-track); }
+.fl-root .sv select { height: 28px; padding: 0 4px 0 10px; border: 0; border-radius: 999px; background: none; font-size: 12px; cursor: pointer; }
+.fl-vh .sv .dk-btn { border-radius: 999px; box-shadow: var(--dk-on-shade); }
+.fl-vh .sv .dk-btn[aria-disabled="true"] { border-color: transparent; background: none; box-shadow: none; color: var(--dk-mut) !important; cursor: default; }
+.fl-dvs { min-width: 0; margin: 6px 0 0; font-size: 12.5px; line-height: 19px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.fl-dv { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 2px 8px; min-width: 0; margin-top: 8px; padding: 8px 12px 8px 10px; border-radius: 12px; border: var(--dk-still-line); background: var(--dk-still); font-size: 12.5px; line-height: 20px; color: var(--dk-ink); }
+.fl-dv .sg { flex: none; display: grid; place-items: center; width: 18px; height: 20px; color: var(--dk-mut); }
+.fl-dv .sg svg { width: 16px; height: 16px; }
+.fl-dv .w { flex: 1 1 260px; min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.fl-dv small { font-size: 12px; line-height: 18px; color: var(--dk-mut); }
+.fl-dv small.old, .fl-dv.no .w > span { color: var(--dk-you-ink); }
+.fl-dv .b { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; min-width: 0; }
+.fl-dv .b .dk-btn { height: 26px; border-color: var(--dk-hair); }
+.fl-dv .b .dk-lnk { display: inline-flex; align-items: center; }
+.fl-dv.go .sg { color: var(--dk-go-ink); }
 .fl-back { display: none; align-items: center; gap: 4px; align-self: flex-start; margin: 0 0 6px -4px; font-size: 12.5px; color: var(--dk-mut); }
 .fl-back svg { width: 15px; height: 15px; }
 .fl-back:hover { color: var(--dk-ink); }
@@ -170,4 +188,13 @@
 @media (max-width: 560px) {
   .fl-head .r { margin-left: 0; }
   .fl-head .up { max-width: 60vw; }
+  /* (saving a copy has a line of its own under the name) */
+  .fl-vh .t { flex-wrap: wrap; row-gap: 6px; }
+  .fl-vh .t:not(:has(> .dk-lnk)) .nm { flex-basis: 100%; }
+  .fl-vh .t:has(> .dk-lnk) .nm { max-width: calc(100% - 48px); }
+  .fl-vh .sv { flex: 1 1 100%; margin: 0 0 4px; }
+  .fl-root .sv select { flex: 1 1 0; height: 34px; }
+  .fl-vh .sv .dk-btn { height: 34px; }
+  .fl-dv .b { flex-basis: 100%; padding-left: 26px; }
+  .fl-dv .b .dk-lnk { min-height: 28px; }
 }

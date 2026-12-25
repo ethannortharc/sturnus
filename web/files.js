@@ -2,7 +2,8 @@
 // the pages it shows (`amail show`, or the person's own) and the files that belong to it (`amail file`, or put here by
 // the person). The matter's own page shows its first lines in a block; the list has a page of its own
 // (#/m/ID/files, and #/m/ID/files/ITEM with one item open beside it); the overview says in a row's grey line what a
-// matter holds (over.js).
+// matter holds (over.js). A file that is open can be saved to the person's Drive (docs/design/briefs/69-connectors.md):
+// one press beside its name, and how that stands under it.
 //
 // Loaded after over.js: it adds its page to the frame, wraps the three functions the scripts before it wrap, and puts
 // its block on the matter's page through `DKX.brief`.
@@ -11,8 +12,10 @@
 
 // (`gone`: what the person took out of a list in this browser, newest last, each to be taken back for ten minutes;
 // `edit`, `move`: the one row being renamed or moved, with what is typed or picked; `adding`: the form open under the
-// head ('url', 'file' or none); `y`: where each matter's list was scrolled to; `txt`: texts read, by item and version)
-const FS = { m: {}, gone: [], edit: null, move: null, adding: '', add: { url: '', name: '', path: '', pname: '' }, up: 0, going: new Map(), y: {}, txt: {}, bad: new Set(), focus: '' };
+// head ('url', 'file' or none); `y`: where each matter's list was scrolled to; `txt`: texts read, by item and version;
+// `as`: what the person picked an item to be saved to Drive as; `over`: the question about an item that they left by
+// picking; `soon`: how a copy stands is asked after shortly)
+const FS = { m: {}, gone: [], edit: null, move: null, adding: '', add: { url: '', name: '', path: '', pname: '' }, up: 0, going: new Map(), y: {}, txt: {}, bad: new Set(), focus: '', as: {}, over: {}, soon: 0 };
 const FS2 = { parseRoute: window.parseRoute, build: window.build, render: window.render, crumb: window.dkCrumb, brief: DKX.brief, briefSig: DKX.briefSig };
 DKP.push('files');
 
@@ -25,6 +28,7 @@ const FL_SIGN = {
   slides: '<svg viewBox="0 0 20 20"><rect x="3.5" y="4" width="13" height="9" rx="1.5"/><path d="M10 13v3M7 16.5h6"/></svg>',
 };
 const FL_BACK = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 5 6.5 10l5 5"/></svg>';
+const FL_CLOUD = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 15.5H6a3.3 3.3 0 0 1-.5-6.6 4.6 4.6 0 0 1 8.9-.4 3.6 3.6 0 0 1 .1 7H13M10 16.5v-6M7.8 12.4l2.2-2.2 2.2 2.2"/></svg>';
 const FL_TEXT_MOST = 512 * 1024, FL_FILE_MOST = 32 * 1024 * 1024, FL_UNDO = 600000, FL_ROWS_MOST = 1000;
 
 // ---------- addresses ----------
@@ -48,8 +52,9 @@ const flSign = x => FL_SIGN[x.kind === 'page' ? 'page' : { image: 'image', sheet
 const flWhen = ts => { if (!ts) return ''; const now = Date.now() / 1000; return ovDayN(now) === ovDayN(ts) ? tt(`今天 ${dkClock(ts)}`, `today ${dkClock(ts)}`) : ovWhen(ts, now); };
 // (in a narrow place only the day: the hour is in the line's title)
 const flDay = ts => { if (!ts) return ''; const now = Date.now() / 1000; return ovDayN(now) === ovDayN(ts) ? tt('今天', 'today') : ovWhen(ts, now); };
-// (one version of a file: what was read of it is kept under this. `changed`: when a file of the folder itself last changed)
-const flVer = (id, x) => `${id}|${x.id}|${x.at}|${x.size}|${x.changed || 0}`;
+// (one version of a file: what was read of it is kept under this. `version`: the deck's own word for it, '' where it
+// does not know)
+const flVer = (id, x) => `${id}|${x.id}|${x.at}|${x.size}|${x.changed || 0}|${x.version || ''}`;
 const flCut = (s, n) => { const a = [...String(s || '')]; return a.length > n ? a.slice(0, n - 1).join('') + '…' : a.join(''); };
 // (a row's grey words: what it is, how big, who gave it and when; a page out on the web that waits for the person's word says so)
 function flMeta(x, size) {
@@ -127,7 +132,8 @@ function flSend(body, ms) {
 // (one of a kind at a time for an item: a second press while the first is on its way does nothing. One that got no
 // answer stands in the way for twenty seconds, no longer, and the page asks how things stand)
 async function flAct(body, quiet) {
-  const key = `${body.do}|${body.id}|${body.item || ''}`, t = FS.going.get(key);
+  // (what there was to say of a copy put away, and the next one saved, are two things)
+  const key = `${body.do}|${body.id}|${body.item || ''}${body.off === undefined ? '' : '|off'}`, t = FS.going.get(key);
   if (t && Date.now() - t < 20000) return { ok: false };
   const mine = Date.now(), c = flState(body.id);
   FS.going.set(key, mine); c.gen++;
@@ -263,6 +269,125 @@ async function flUpload(id, files) {
   flLoad(id, true); render();
 }
 
+// ---------- a copy in the person's Drive ----------
+// (crates/deck/src/files/drive.rs: `forms`, what an item can be saved as, the best first; `of`, the version of it that
+// is shown, which a press gives back; `job`, a copy on its way, or one there is something to say of; `copy`, the last
+// one that was made)
+const FL_GOING = { waits: ['等着开始存', 'Waiting to start'], prints: ['正在打成 PDF', 'Printing it as a PDF'], looks: ['正在看 Drive 里的文件夹', 'Looking at the folder in Drive'], makes: ['正在 Drive 里建文件夹', 'Making the folder in Drive'], sends: ['正在传到 Drive', 'Sending it to Drive'] };
+const flDrive = x => x.drive || {};
+const flSaving = x => { const j = flDrive(x).job; return !!(j && FL_GOING[j.stand]); };
+const flEnds = (x, re) => re.test(String(x.file || ''));
+const flForms = x => (flDrive(x).forms || []).filter(f => f === 'pdf' || f === 'google' || f === 'raw');
+function flFormName(x, form) {
+  if (form === 'pdf') return 'PDF';
+  if (form === 'raw') return tt('原文件', 'The file itself');
+  return flEnds(x, /\.(csv|tsv|xlsx?)$/i) ? tt('Google 表格', 'Google Sheets') : flEnds(x, /\.pptx?$/i) ? tt('Google 幻灯片', 'Google Slides') : tt('Google 文档', 'Google Docs');
+}
+// (how a copy stands that is on its way, or what there is to say of the last one. A question is about the form it was
+// asked for, and over on this page once the person picks another)
+const flJob = x => { const j = flDrive(x).job; return j && !(j.stand === 'asks' && FS.over[x.id] === j.id) ? j : null; };
+const flAsks = x => (flJob(x) || {}).stand === 'asks';
+// (what is shown is what a press saves: the form the person is asked about, else the one they picked, else the one that
+// is spoken of, else as the last time, else the best)
+function flAs(x) {
+  const forms = flForms(x), job = flJob(x), { copy } = flDrive(x);
+  return [flAsks(x) && job.form, FS.as[x.id], job && job.form, copy && copy.form].find(f => forms.includes(f)) || forms[0] || '';
+}
+// (what is lost in a form that is not the best one: said before it is saved)
+function flFormSay(x, form) {
+  const page = flEnds(x, /\.html?$/i), bare = flDrive(x).unprinted ? tt('这台机器上没有能打印的浏览器（Chrome），存不成 PDF。', 'There is no browser here that prints (Chrome), so it cannot be saved as a PDF. ') : '';
+  if (page && form === 'raw') return bare + tt('Drive 不显示网页的样子，对方要下载下来再打开。', 'Drive does not show a page of HTML as it looks: the other person downloads it and opens it.');
+  if (page && form === 'google') return bare + tt('Google 文档只留得住文字和表格，样式和图会丢。', 'Google Docs keeps its text and tables; its look and its pictures are lost.');
+  if (flIsMd(x) && form === 'raw') return tt('在 Drive 里看到的是带符号的 Markdown 原文。', 'Drive shows the Markdown as it is written, signs and all.');
+  return '';
+}
+// (a group is said to be one: nobody tells how many are in it. NAMES of the people and the groups, where they are told)
+const flWho = w => {
+  const n = w.names || [], some = n.length ? tt(`（${n.join('、')}${w.people + w.groups > n.length ? '等' : ''}）`, ` (${n.join(', ')}${w.people + w.groups > n.length ? ', …' : ''})`) : '';
+  return [w.all ? tt('有链接的任何人', 'anyone with the link') : '', w.domain ? tt('你所在组织的人', 'everybody in your organization') : '', w.groups ? tt(`${w.groups} 个群组里的人`, `everybody in ${w.groups} ${w.groups === 1 ? 'group' : 'groups'}`) : '', w.people ? tt(`另外 ${w.people} 个人`, `${w.people} other ${w.people === 1 ? 'person' : 'people'}`) : ''].filter(Boolean).join(tt('、', ' and ')) + some;
+};
+const flSp = s => (LANG === 'zh' && /^\d/.test(s) ? ' ' : '') + s;  // (a number does not stand close to the word before it)
+// (in a row of the list, a few grey words: how the copy stands, or that there is one)
+function flDriveWord(x) {
+  const job = flJob(x), { copy } = flDrive(x), also = job && job.stand === 'also';
+  if (job && !also) return flSaving(x) ? tt('正在存到 Drive', 'being saved to Drive') : flAsks(x) ? tt('存到 Drive 前要问你一句', 'asks before it is saved to Drive') : job.stand === 'unsure' ? tt('说不准存到 Drive 没有', 'may be in Drive or not') : tt('没有存到 Drive', 'not saved to Drive');
+  return !copy ? (also ? tt('Drive 里有一份', 'a copy is in Drive') : '') : copy.old ? tt('Drive 里的是改之前的', 'the copy in Drive is an older one') : tt('Drive 里有一份', 'a copy is in Drive');
+}
+// (what a press sends is what stands beside the button: as what, and which version of the file, `OF` or the one shown.
+// What was read since, and is not drawn yet, is nothing the person has seen)
+const flPress = (x, as, of) => `data-fl-drive="${esc(x.id)}" data-as="${esc(as)}" data-of="${esc(of || flDrive(x).of || '')}"`;
+// (beside the name of the item that is open: as what, and the button)
+function flSaveHtml(x) {
+  const forms = flForms(x), as = flAs(x), copy = flDrive(x).copy;
+  if (!forms.length) return '';
+  return `<span class="sv">${forms.length > 1 ? `<label class="dk-hide" for="flAs">${tt('存成什么', 'Saved as')}</label><select id="flAs" data-fl-as="${esc(x.id)}">${forms.map(f => `<option value="${f}"${f === as ? ' selected' : ''}>${esc(flFormName(x, f))}</option>`).join('')}</select>` : ''}
+    <button type="button" class="dk-btn" ${flPress(x, as)}${flSaving(x) ? ' aria-disabled="true"' : ''} title="${tt('存一份到你的 Google Drive：放在 Sturnus 文件夹里，这件事自己的那个文件夹', 'Save a copy to your Google Drive: in the folder Sturnus, in this matter’s own folder there')}">${FL_CLOUD}<span>${copy ? tt('再存一份', 'Save another') : tt('存到 Drive', 'Save to Drive')}</span></button></span>`;
+}
+// (under its head: how the copy on its way stands, or what there is to say of it; then the last one that was made, and
+// who can see it)
+const flAway = (link, say, tip) => `<a class="dk-lnk" href="${esc(link)}" target="_blank" rel="noopener noreferrer"${tip ? ` title="${tip}"` : ''}>${say}</a>`;
+const flCopyLink = link => `<button type="button" class="dk-lnk" data-fl-copy="${esc(link)}">${tt('复制链接', 'Copy the link')}</button>`;
+function flDriveHtml(id, x) {
+  const job = flJob(x), { copy } = flDrive(x), as = flAs(x), out = [];
+  const line = (cls, say, does) => out.push(`<div class="fl-dv${cls}"><i class="sg" aria-hidden="true">${FL_CLOUD}</i><div class="w">${say}</div>${does ? `<div class="b">${does}</div>` : ''}</div>`);
+  const again = say => (as ? `<button type="button" class="dk-lnk" ${flPress(x, as)}>${say || tt('再试一次', 'Try again')}</button>` : ''), off = say => `<button type="button" class="dk-lnk" data-fl-driveoff="${esc(x.id)}" data-job="${esc(job.id || '')}">${say}</button>`;
+  if (job && flSaving(x)) line(' go', `<span class="dk-dots">${tt(...FL_GOING[job.stand])}</span>`);
+  else if (flAsks(x)) {
+    const who = esc(flSp(flWho(job.who || {}))), what = esc(flFormName(x, job.form));
+    line(' ask', `<span>${tt(`放这件事的 Drive 文件夹已经共享给${who}：存进去的这一份（${what}），这些人也能看到。`, `This matter’s folder in Drive is shared with ${who}: they will see this copy (${what}) too.`)}</span>`,
+      `<button type="button" class="dk-btn" ${flPress(x, job.form, job.of)} data-agreed="${esc((job.who || {}).key || '')}">${tt('照样存', 'Save it')}</button>${off(tt('不存了', 'Do not save'))}`);
+  } else if (job && job.stand === 'unlinked') {
+    const why = { sign: tt('Claude 要重新登录 Google Drive', 'Claude is signed out of Google Drive'), bad: tt('Claude 这次没连上 Google Drive', 'Claude did not reach Google Drive this time') }[job.link] || tt('Claude 还没连 Google Drive', 'Claude is not connected to Google Drive'), r = DKX.reach('google drive', 1);
+    line(' no', `<span>${why}${tt('，没有存。', ': nothing was saved.')}</span>`,
+      `<a class="dk-lnk" href="${r ? esc(r.href) : 'https://claude.ai/customize/connectors'}"${r ? '' : ' target="_blank" rel="noopener noreferrer"'}>${tt('怎么连', 'How to connect')}</a>${again()}${off(tt('知道了', 'Dismiss'))}`);
+  } else if (job && (job.stand === 'unsure' || job.stand === 'also')) {
+    // (it was sent, and is not known to be there; or it is there, and something is to be said of it)
+    const sure = job.stand === 'also', to = job.open || '';
+    line(sure ? ' ask' : ' no', `<span>${esc(job.msg || '')}</span>`,
+      `${!to ? '' : /\/folders\//.test(to) ? flAway(to, tt('打开文件夹', 'Open the folder')) : flAway(to, tt('打开', 'Open')) + flCopyLink(to)}${sure ? '' : again(tt('再存一次', 'Save it again'))}${off(tt('知道了', 'Dismiss'))}`);
+  } else if (job) line(' no', `<span>${esc(job.msg || tt('没有存成。', 'Not saved.'))}</span>${job.form === 'pdf' && flForms(x).length > 1 ? `<small>${tt('也可以在上面换一种格式再存。', 'You can also pick another form above.')}</small>` : ''}`, `${again()}${off(tt('知道了', 'Dismiss'))}`);
+  if (copy) {
+    // (who could see it then is said as it was written down; nothing, where that cannot be read)
+    const who = flWho(copy.who || {}), on = tt('要发给别人：打开它，点「共享」。', 'To pass it on: open it and press “Share”.');
+    line('', `<span title="${esc(copy.name)}">${tt('已存到 Drive', 'Saved to Drive')} · ${esc([flWhen(copy.at), flFormName(x, copy.form)].join(' · '))}</span>${copy.old ? `<small class="old">${tt('这个文件后来改过，Drive 里的是改之前的。', 'The file has changed since: the copy in Drive is from before.')}</small>` : ''}
+      <small>${who ? tt(`存好时${esc(flSp(who))}也能看到。`, `When it was saved, ${esc(who)} could see it too.`) : copy.who ? tt('存好时只有你能看到。', 'When it was saved, only you could see it. ') + on : on}</small>`,
+      `${flAway(copy.link, tt('打开', 'Open'))}${flCopyLink(copy.link)}${copy.folder ? flAway(copy.folder, tt('所在文件夹', 'Its folder'), tt('这一份就在这个文件夹里', 'This copy lies in this folder')) : ''}`);
+  }
+  // (what this form loses: once it is picked or asked about, and where the best one cannot be had here)
+  const lost = !flSaving(x) && (FS.as[x.id] === as || flAsks(x) || flDrive(x).unprinted) ? flFormSay(x, as) : '';
+  if (lost) out.unshift(`<p class="fl-dvs">${lost}</p>`);
+  return out.join('');
+}
+// (AS, OF: `flPress`. AGREED: whom the person was told can see the folder, and said to save it all the same)
+async function flSave(id, item, as, of, agreed) {
+  const at = () => ((flState(id).v || {}).items || []).find(y => y.id === item), x = at();
+  if (!x || flSaving(x)) return;
+  const j = await flAct({ do: 'file_drive', id, item, as, of, ...(agreed && { agreed }) }, true), y = at();
+  if (j.ok && y) y.drive = { ...flDrive(y), job: { stand: 'waits', form: as } };
+  render();
+}
+// (what there was to say of one copy, JOB, has been read)
+async function flSaveOff(id, item, job) {
+  const j = await flAct({ do: 'file_drive', id, item, off: job }, true), y = ((flState(id).v || {}).items || []).find(z => z.id === item);
+  if (j.ok && y && (flDrive(y).job || {}).id === job) { y.drive = { ...y.drive }; delete y.drive.job; }
+  FS.focus = `[data-fl-drive="${CSS.escape(item)}"]`;
+  render();
+}
+// (another form picked. It is drawn at once, also while the button of the mouse is still down: what is picked is what
+// the next press saves)
+function flPick(id, item, form) {
+  const x = ((flState(id).v || {}).items || []).find(y => y.id === item);
+  if (x && flAsks(x)) FS.over[item] = flJob(x).id;
+  FS.as[item] = form;
+  delete sig['fl-vh'];
+  render();
+}
+// (while a copy is on its way, how it stands is asked after about every second)
+function flSoon(id) {
+  if (FS.soon) return;
+  FS.soon = setTimeout(() => { FS.soon = 0; if (route.name === 'files' && route.id === id) flLoad(id, true); }, 1200);
+}
+
 // ---------- on the matter's own page: the first lines, and the way to all of them ----------
 function flBlockSig(id) { flLoad(id); const c = flState(id), v = c.v; return v ? [(v.items || []).slice(0, 5).map(x => [x.id, x.name, x.kind, x.type, x.by, x.at, x.pin, x.ask, x.url, x.there]), v.room, ovDayN(Date.now() / 1000)] : [c.none]; }
 function flBlock(id) {
@@ -295,7 +420,7 @@ function flBuild() {
 // (what names a control across two drawings: what it does and to which item (a form's own button by `data-fl-go`); a
 // field by its form and name; a link by where it leads)
 const flKey = x => {
-  const d = x.dataset || {}, k = Object.keys(d).find(n => n.startsWith('fl'));
+  const d = x.dataset || {}, k = Object.keys(d).find(n => /^(fl|mt)[A-Z]/.test(n));
   if (k) return `${k}=${d[k]}`;
   if (x.id) return '#' + x.id;
   if (x.name && x.form) return `${x.form.dataset.flForm || ''}|${x.name}`;
@@ -344,13 +469,13 @@ function flRowHtml(id, x) {
       <label><span>${tt('一句说明', 'One line on it')}</span><input name="note" type="text" maxlength="120" value="${esc(FS.edit.note)}" placeholder="${tt('它是什么，可以不写', 'What it is, if you like')}"></label>
       <span class="b"><button type="submit" class="dk-btn key" data-fl-go="edit">${tt('保存', 'Save')}</button><button type="button" class="dk-btn" data-fl-editx="${esc(x.id)}">${tt('取消', 'Cancel')}</button></span></form></li>`;
   }
-  const mv = FS.move && FS.move.id === id && FS.move.item === x.id, where = flWhere(x);
+  const mv = FS.move && FS.move.id === id && FS.move.item === x.id, where = flWhere(x), meta = [flMeta(x, true), flDriveWord(x)].filter(Boolean).join(' · ');
   const acts = [[`data-fl-pin="${esc(x.id)}"`, x.pin ? tt('取消置顶', 'Unpin') : tt('置顶', 'Pin'), x.pin ? tt('不再放在最前面', 'No longer first') : tt('放在列表最前面', 'Keep it first in the list')],
     [`data-fl-edit="${esc(x.id)}"`, tt('改名', 'Rename'), tt('改名字和说明', 'Change its name and its line')], [`data-fl-move="${esc(x.id)}" aria-expanded="${mv}"`, tt('移到别的事', 'Move'), tt('让它属于另一件事', 'Let it belong to another matter')],
     [`data-fl-drop="${esc(x.id)}"`, tt('移除', 'Remove'), tt('从列表里拿掉，十分钟内可以撤销', 'Take it out of the list; it can be taken back for ten minutes')]];
   return `<li class="fl-row${on ? ' on' : ''}${x.pin ? ' pin' : ''}" data-item="${esc(x.id)}"><i class="sg" aria-hidden="true">${flSign(x)}</i>
     <a class="go" href="${flHref(id, x.id)}"${on ? ' aria-current="true"' : ''} title="${esc(flSay(x))}"><b class="nm">${x.pin ? `<i class="pn" title="${tt('置顶', 'Pinned')}">${KI.pin}</i>` : ''}<span>${esc(nm)}</span></b>${x.note ? `<span class="note">${esc(x.note)}</span>` : ''}</a>
-    <div class="ml"><span class="meta" title="${esc(flMeta(x, true))}">${esc(flMeta(x, true))}</span>${where ? `<span class="path" title="${esc(where)}">${esc(where)}</span>` : ''}<span class="acts">${acts.map(([a, l, say]) => `<button type="button" ${a} title="${esc(say)}" aria-label="${esc(`${l}${tt('：', ': ')}${nm}`)}">${l}</button>`).join('')}</span></div>
+    <div class="ml"><span class="meta" title="${esc(meta)}">${esc(meta)}</span>${where ? `<span class="path" title="${esc(where)}">${esc(where)}</span>` : ''}<span class="acts">${acts.map(([a, l, say]) => `<button type="button" ${a} title="${esc(say)}" aria-label="${esc(`${l}${tt('：', ': ')}${nm}`)}">${l}</button>`).join('')}</span></div>
     ${mv ? flMoveHtml(id, x) : ''}</li>`;
 }
 function flMoveHtml(id, x) {
@@ -372,8 +497,8 @@ function flListHtml(id, v) {
 function flViewHead(id, x) {
   const where = flWhere(x), dl = x.kind === 'file' && flDrawn(x) && x.there !== false ? `<a class="dk-lnk" href="${esc(flFileUrl(id, x.id))}" download="${esc(x.file || flName(x))}">${tt('下载', 'Download')}</a>` : '';
   return `<div class="fl-vh"><a class="fl-back" href="${flHref(id)}">${FL_BACK}<span>${tt('页面和文件', 'Pages and files')}</span></a>
-    <div class="t"><b class="nm" title="${esc(flName(x))}">${esc(flName(x))}</b>${dl}</div>${x.note ? `<p class="note" title="${esc(x.note)}">${esc(x.note)}</p>` : ''}
-    <p class="meta"><span title="${esc(flMeta(x, true))}">${esc(flMeta(x, true))}</span>${where ? `<span class="path" title="${esc(x.path)}">${esc(where)}</span>` : ''}</p></div>`;
+    <div class="t"><b class="nm" title="${esc(flName(x))}">${esc(flName(x))}</b>${dl}${flSaveHtml(x)}</div>${x.note ? `<p class="note" title="${esc(x.note)}">${esc(x.note)}</p>` : ''}
+    <p class="meta"><span title="${esc(flMeta(x, true))}">${esc(flMeta(x, true))}</span>${where ? `<span class="path" title="${esc(x.path)}">${esc(where)}</span>` : ''}</p>${flDriveHtml(id, x)}</div>`;
 }
 // (what the deck sends for a browser to show as it is; everything else it sends as a download)
 const FL_SHOWN = new Set(['text', 'image', 'pdf']);
@@ -414,7 +539,7 @@ function flBodyHtml(id, x) {
   const k = flVer(id, x), gone = tt('这个文件现在读不到了：它可能已经不在文件夹里了。', 'This file cannot be read now: it may be gone from the folder.');
   // (a picture's address carries its version: one given again, or changed in the folder, is asked for anew, and not
   // drawn from the one the window has)
-  if (x.type === 'image') return FS.bad.has(k) ? flCard(id, x, x.where === 'folder' ? gone : tt('这张图片打不开。', 'This picture cannot be shown.')) : `<div class="fl-pic"><img class="fl-img" data-k="${esc(k)}" src="${esc(flFileUrl(id, x.id, x.changed || x.at || 0))}" alt="${esc(flName(x))}"></div>`;
+  if (x.type === 'image') return FS.bad.has(k) ? flCard(id, x, x.where === 'folder' ? gone : tt('这张图片打不开。', 'This picture cannot be shown.')) : `<div class="fl-pic"><img class="fl-img" data-k="${esc(k)}" src="${esc(flFileUrl(id, x.id, x.version || x.changed || x.at || 0))}" alt="${esc(flName(x))}"></div>`;
   if (!flDrawn(x)) return flCard(id, x, x.type === 'html' ? tt('网页文件不在这里打开。', 'A page of HTML is not opened here.') : '');
   if ((x.size || 0) > FL_TEXT_MOST) return flCard(id, x, tt(`它有 ${ovSize(x.size)}，太长，不在这里显示。`, `It is ${ovSize(x.size)}, too long to be shown here.`));
   const t = FS.txt[k];
@@ -450,15 +575,21 @@ function flDraw() {
   // (two panes and nothing asked for: the first of the list is open, so that the wide pane is never empty; in one pane
   // the list is what is shown)
   if (!route.item && (v.items || []).length && !FS.adding && matchMedia('(min-width: 901px)').matches) return location.replace(flHref(id, flFirst(v).id));
+  if ((v.items || []).some(flSaving)) flSoon(id);
   const x = route.item ? (v.items || []).find(y => y.id === route.item) : null, had = el.classList.contains('has-item');
   el.classList.toggle('has-item', !!route.item);
   draw('fl-head', [v.title, v.id, v.room, v.folder, FS.adding, FS.up > 0, !!c.err, LANG], () => flKeep($('#flHead'), () => { $('#flHead').innerHTML = flHead(v, !!c.err); }));
   draw('fl-add', [FS.adding, v.folder, LANG], () => flKeep($('#flAdd'), () => { const a = $('#flAdd'); a.innerHTML = flAddHtml(v); a.hidden = !a.innerHTML; }));
   const list = $('#flList');
-  draw('fl-list', [id, v.items, route.item, FS.edit && [FS.edit.id, FS.edit.item], FS.move && [FS.move.id, FS.move.item, FS.move.to, ((DK.d || {}).cards || []).length], ovDayN(Date.now() / 1000), LANG], () => flKeep(list, () => { list.innerHTML = flListHtml(id, v); }, '.fl-row'));
+  draw('fl-list', [id, v.items, FS.over, route.item, FS.edit && [FS.edit.id, FS.edit.item], FS.move && [FS.move.id, FS.move.item, FS.move.to, ((DK.d || {}).cards || []).length], ovDayN(Date.now() / 1000), LANG], () => flKeep(list, () => { list.innerHTML = flListHtml(id, v); }, '.fl-row'));
   // (one pane: back from an item to the list, which is where the person had it)
   if (had && !route.item && FS.y[id] && !list.scrollTop) list.scrollTop = FS.y[id];
-  if (FS.focus) { const f = document.querySelector(FS.focus); FS.focus = ''; if (f) f.focus({ preventScroll: true }); }
+  // (what the person did leaves the keys where they go on, unless they write somewhere by the time it is answered)
+  if (FS.focus) {
+    const f = document.querySelector(FS.focus), on = document.activeElement;
+    FS.focus = '';
+    if (f && !(on && /^(INPUT|TEXTAREA|SELECT|IFRAME)$/.test(on.tagName))) f.focus({ preventScroll: true });
+  }
   // (the item open: its place is made anew only when another is opened, so that a page in it is never loaded again by
   // a drawing; its head and, for a file, what it holds are drawn again when they change)
   const view = $('#flView'), today = ovDayN(Date.now() / 1000), vkey = route.item ? `${id}|${route.item}|${x ? x.kind : '-'}` : `none|${!!(v.items || []).length}|${LANG}`;
@@ -469,7 +600,7 @@ function flDraw() {
     delete sig['fl-vh']; delete sig['fl-vb'];
   }
   const vh = $('#flVH'), vb = $('#flVB');
-  if (vh) draw('fl-vh', [x && [x.name, x.note, x.kind, x.type, x.size, x.by, x.at, x.where, x.path, x.ask, x.file, x.there], today, LANG], () => flKeep(vh, () => { vh.innerHTML = x ? flViewHead(id, x) : flGoneHead(id); }));
+  if (vh) draw('fl-vh', [x && [x.name, x.note, x.kind, x.type, x.size, x.by, x.at, x.where, x.path, x.ask, x.file, x.there, x.drive, FS.as[x.id], FS.over[x.id], ((flDrive(x).job || {}).stand === 'unlinked' && DKX.reach('google drive', 1)) || 0], today, LANG], () => flKeep(vh, () => { vh.innerHTML = x ? flViewHead(id, x) : flGoneHead(id); }));
   // (a page: mounted as the desk's cards mount one, which asks its own way whether it can be shown, and is drawn
   // again only when that changes)
   if (vb && x && x.kind === 'page') {
@@ -534,6 +665,9 @@ document.addEventListener('click', e => {
   }
   if ((b = q('[data-fl-movex]'))) { FS.move = null; FS.focus = `[data-fl-move="${CSS.escape(b.dataset.flMovex)}"]`; render(); return; }
   if ((b = q('[data-fl-drop]'))) { flDrop(id, b.dataset.flDrop); return; }
+  if ((b = q('[data-fl-drive]'))) { if (b.getAttribute('aria-disabled') !== 'true') flSave(id, b.dataset.flDrive, b.dataset.as || '', b.dataset.of || '', b.dataset.agreed || ''); return; }
+  if ((b = q('[data-fl-driveoff]'))) { flSaveOff(id, b.dataset.flDriveoff, b.dataset.job || ''); return; }
+  if ((b = q('[data-fl-copy]'))) { const link = b.dataset.flCopy; toClipboard(link).then(ok => (ok ? toast(tt('链接复制好了', 'The link is copied')) : copyAsk(link))); return; }
   if (q('[data-fl-back]')) { const g = FS.gone.filter(x => x.id === id && Date.now() - x.at < FL_UNDO).pop(); if (g) flBack(g); return; }
   if (q('[data-fl-footx]')) { FS.gone = FS.gone.filter(x => x.id !== id); render(); return; }
 });
@@ -558,6 +692,7 @@ document.addEventListener('input', e => {
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'flPick' && flOn()) { const files = [...e.target.files]; e.target.value = ''; flUpload(route.id, files); return; }
+  if (e.target.id === 'flAs' && flOn()) { flPick(route.id, e.target.dataset.flAs, e.target.value); return; }
   const f = e.target.form;
   if (f && f.dataset.flForm === 'move' && FS.move) { FS.move.to = e.target.value; render(); }
 });

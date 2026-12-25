@@ -13,6 +13,7 @@ memchr.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
+sturnus-agents.workspace = true
 sturnus-base.workspace = true
 sturnus-deck.workspace = true
 sturnus-kernel.workspace = true

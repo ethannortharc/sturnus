@@ -1,7 +1,8 @@
 // The plugin's page (crates/tools/web/tools.js) run in node as the browser runs it, with the page's own `esc`, `tt`, `md`
 // (app.js) and `DKPLUG`, `dkGet`'s place (desk.js) and stand-ins for the rest of the frame it uses, for tests/page.rs.
 //
-// stdin: {"web": the page's folder, "js": the plugin's script, "list": what GET /api/tools answered, "one": … ?id=…}
+// stdin: {"web": the page's folder, "js": the plugin's script, "list": what GET /api/tools answered, "one": … ?id=…,
+//         "wires": by a connection's id … ?id=… of it, "reach": … ?links=1}
 // stdout: one object: each case's name → what was drawn or asked then
 
 const fs = require('fs');
@@ -12,7 +13,7 @@ const app = read('app.js'), desk = read('desk.js');
 const from = app.indexOf('function mdInline'), upto = app.indexOf('function md(src)');
 if (from < 0 || upto < from) throw new Error('md is not where it was in app.js');
 
-const env = { now: 1e6, asked: [], posted: [], list: input.list, one: input.one, hash: '#/', els: {}, on: [], renders: 0, plugs: 0, toasts: [], address: '', on_desk: new Set() };
+const env = { now: 1e6, asked: [], posted: [], list: input.list, one: input.one, wires: input.wires, reach: input.reach, hash: '#/', els: {}, on: [], renders: 0, plugs: 0, toasts: [], address: '', on_desk: new Set() };
 // (what is drawn has the nodes that can be found again by their key, each with a place it is scrolled to: made anew at
 // every drawing, as in a browser, where the old ones and the focus on them are lost)
 const El = class {
@@ -35,6 +36,7 @@ const body = `
 ${line(app, 'const esc = ')}
 ${line(app, 'const tt = ')}
 ${line(desk, 'const DKPLUG = ')}
+${line(desk, 'const DKX = ')}
 let LANG = 'zh';
 const md = s => '<div class="md">' + esc(s) + '</div>';
 const S = { sessions: [], kept: [{ id: 's-1', live: 'claude:a', kind: 'claude', title: 'A "<img src=x>"' }] };
@@ -45,18 +47,18 @@ const draw = (k, data, fn) => { const s = JSON.stringify(data); if (sig[k] === s
 const kTitle = k => k.title, dkK = id => '#/k/' + id, mark = k => '<mark ' + k + '>', agoT = at => 'ago' + Math.round(at), dkDur = s => 'dur', dkSurfHas = k => env.on_desk.has(k);
 const dkThread = (key, head, b) => '<th ' + esc(key) + '>' + head + (DK.th.has(key) ? b() : '');
 const dkPlugged = () => { env.plugged = true; };
-const dkGet = async p => { env.asked.push(p); const a = p.includes('?id=') ? env.one : env.list; if (env.hold) await env.hold; return a; };
-const plugLoad = () => { env.plugs += 1; }, toast = t => env.toasts.push(t), post = async (what, b) => { env.posted.push([what, b]); return { ok: true }; };
+const dkGet = async p => { env.asked.push(p); const a = p.includes('?links=') ? env.reach : p.includes('?id=connector') ? env.wires[decodeURIComponent(p.split('id=')[1])] : p.includes('?id=') ? env.one : env.list; if (env.hold) await env.hold; return a; };
+const plugLoad = () => { env.plugs += 1; }, toast = t => env.toasts.push(t), post = async (what, b) => { env.posted.push([what, b]); return 'answer' in env ? env.answer : { ok: true }; };
 const performance = { now: () => env.now }, location = { get hash() { return env.hash; } }, history = { replaceState: (a, b, h) => { env.hash = h; } };
 const window = { parseRoute: () => ({ name: 'home' }), dkCardKey: h => 'other:' + h };
 const parseRoute = () => window.parseRoute();
 const build = () => { if (route.name === 'tools') { env.els.view = new El(); DKPLUG.pages.tools.build(); env.els.tlList = new El(); } };
 const render = () => { env.renders += 1; if (route.name === 'tools') DKPLUG.pages.tools.draw(); };
 ${fs.readFileSync(input.js, 'utf8').replace("'use strict';", '')}
-return { TL, DKPLUG, DKC, key: h => window.dkCardKey(h), go: h => { env.hash = h; route = parseRoute(); build(); render(); }, link: h => { env.hash = h; if (h === routedAt) return; routedAt = h; route = parseRoute(); build(); render(); }, render, lang: l => { LANG = l; render(); }, drop: () => { S.kept = []; render(); }, known: k => DKPLUG.cards.some(r => r.test(k)) };
+return { TL, TLR, DKPLUG, DKC, DKX, bare: (here, known) => { const was = TL.links; TL.links = { here, known, apart: [] }; const h = tlLinkGroup([], ""); TL.links = was; return h; }, key: h => window.dkCardKey(h), go: h => { env.hash = h; route = parseRoute(); build(); render(); }, link: h => { env.hash = h; if (h === routedAt) return; routedAt = h; route = parseRoute(); build(); render(); }, render, lang: l => { LANG = l; render(); }, drop: () => { S.kept = []; render(); }, known: k => DKPLUG.cards.some(r => r.test(k)) };
 `;
 const settle = async () => { for (let i = 0; i < 8; i++) await Promise.resolve(); };
-const press = async data => { const k = Object.keys(data)[0], el = { dataset: data }; for (const f of env.on) f({ target: { closest: s => (s === '[data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()) + ']' ? el : null) } }); await settle(); };
+const press = async data => { const k = Object.keys(data)[0], el = { dataset: data }; for (const f of env.on) f({ target: { closest: s => (s === '[data-' + k.replace(/[A-Z]/g, c => '-' + c.toLowerCase()) + ']' ? el : null) } }); await settle(); return el; };
 const took = async f => { const n = env.asked.length; await f(); await settle(); return env.asked.slice(n); };
 (async () => {
   const out = {}, w = new Function('env', 'document', 'El', body)(env, document, El), html = () => env.els.tlList.html;
@@ -70,6 +72,31 @@ const took = async f => { const n = env.asked.length; await f(); await settle();
   document.hidden = true; out.hidden = await took(() => { env.now += 90_000; w.render(); }); document.hidden = false;
   out.later = await took(() => w.render());
   await press({ tlsGroup: 'skills' }); await press({ tlsGroup: 'plugins' }); out.unfolded = html();
+  // ---- the connections: one opened, with what it can do there; the list read again since does not lose that
+  await press({ tls: 'connector:google-drive' }); out.link = html(); await press({ tlsAll: 'connector:google-drive' });
+  env.now += 40_000; w.render(); await settle(); env.now += 100; w.TL.one['connector:google-drive'].came = 0; w.TL.open.add('x'); w.render(); w.TL.open.delete('x'); out.link_all = html();
+  await press({ tls: 'connector:onenote' }); out.link_none = html(); await press({ tls: 'connector:onenote' });
+  // ---- nothing in the list: which agent has none, and of which that is not known
+  out.link_bare = [[], ['claude'], ['claude', 'codex']].map(known => w.bare(['claude', 'codex'], known).replace(/<[^>]*>/g, '')); out.link_bare.push(w.bare(['codex'], ['codex']).replace(/<[^>]*>/g, ''), w.bare([], []));
+  // ---- while Claude Code is being asked the list is read again soon; asked for by a press; and why it did not answer
+  const calm = env.list, asking = JSON.parse(JSON.stringify(calm)), say = h => (/<span class="tls-ask">.*?<\/span>/.exec(h) || [''])[0];
+  asking.links.asked = { at: null, busy: true, why: '' }; env.list = asking; out.look = [say(html())];
+  // (a press that did not get there: the button is free again, and it is said; nothing is asked for on that account)
+  env.answer = { ok: false }; const drawn = html(), toasted = env.toasts.length; let look; out.look_lost = [await took(async () => { look = await press({ tlsLook: '' }); }), look.disabled, env.toasts.slice(toasted), html() === drawn];
+  env.answer = { ok: false, msg: 'x' }; look = await press({ tlsLook: '' }); env.answer = undefined; out.look_lost.push(look.disabled, (await press({ tlsLook: '' })).disabled, env.toasts.splice(toasted).length); delete env.answer; env.posted.splice(0);
+  out.looked = await took(() => press({ tlsLook: '' })); out.look.push(say(html())); out.look_posted = env.posted.splice(0);
+  out.look_soon = await took(() => { env.now += 2_000; w.render(); }); out.look_again = await took(() => { env.now += 600; w.render(); });
+  env.list = JSON.parse(JSON.stringify(calm)); env.list.links.asked = { at: 1_700_000_000, busy: false, why: 'no <b>network' }; env.now += 2_600; w.render(); await settle(); out.look.push(say(html()));
+  env.list = calm; env.now += 40_000; w.render(); await settle();
+  // ---- what a project's page is told of the services its material lies with
+  const reaches = async k => (await took(async () => { w.DKX.reach(k, 1); await settle(); })).filter(p => p.includes('links='));
+  out.reach_first = w.DKX.reach('onenote', 1); await settle();
+  out.reach_asked = [await reaches('onenote'), (env.now += 50_000, await reaches('onenote')), (env.now += 11_000, await reaches('onenote'))];
+  // (one the last answer had nothing of: asked for sooner, and not for ever)
+  out.reach_missed = []; for (let i = 0; i < 6; i++) { env.now += 2_000; out.reach_missed.push((await reaches('linear')).length); }
+  out.reach = ['onenote', 'google drive', 'notion', 'figma', 'slack', 'constructor', 'nobody'].map(k => w.DKX.reach(k, 2));
+  w.TLR.v = { figma: { id: 'connector:figma', name: 'Figma', claude: 'sign', codex: 'none' }, slack: { id: 'connector:slack', name: 'Slack', claude: 'bad' }, linear: { id: 'connector:li"near', name: 'x', claude: 'none' }, github: { id: 'connector:github', name: 'GitHub', claude: '', codex: 'none' } };
+  out.reach_odd = ['figma', 'slack', 'linear', 'github'].map(k => w.DKX.reach(k, 1));
   // ---- one opened: the address says which, and it is drawn once it has come
   out.opened = await took(() => press({ tls: 'skill:ship' })); out.address = env.hash; out.open = html();
   await press({ tlsDoc: 'skill:ship' }); out.doc = html();
@@ -100,6 +127,11 @@ const took = async f => { const n = env.asked.length; await f(); await settle();
   const one = () => w.DKC.tool('skill:ship'); out.one = [one().title, one().href, one().html()];
   for (const x of ['who', 'keys', 'acts', 'how']) env.th.add(`tl:${x}:skill:ship`); out.one_open = one().html();
   out.none = w.DKC.tool('skill:nobody').html();
+  // ---- the card of a connection
+  const wire = () => w.DKC.tool('connector:google-drive'); wire().load(); await settle(); out.wire = wire().html(); for (const x of ['ways', 'can']) env.th.add(`tl:${x}:connector:google-drive`); out.wire_open = wire().html();
+  // (its names shown at a press: so what is drawn says that it is to be drawn anew)
+  w.TL.all.delete('connector:google-drive'); const face = () => [JSON.stringify(wire().sig()), wire().html().includes('share_file')], folded = face(); await press({ tlsAll: 'connector:google-drive' }); const shown = face(); await press({ tlsAll: 'connector:google-drive' });
+  out.wire_names = [folded[1], shown[1], folded[0] !== shown[0], face()[0] === folded[0]];
   // ---- a card of a tool: read again and not come, what was there stays; gone, nothing of it does
   const load = async () => { env.now += 40_000; w.DKC.tool('skill:ship').load(); await settle(); return w.DKC.tool('skill:ship').html(); };
   const had = env.one; env.one = null; out.lost = await load(); env.one = { ok: true, tool: null }; out.deleted = await load(); env.one = had; out.again = await load();

@@ -34,8 +34,29 @@ button.tls-r:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent
 .tls-r small { flex: none; font-size: 11.5px; color: var(--muted); }
 .tls-r em { flex: none; padding: 1px 7px; border-radius: 9px; font-size: 11.5px; font-style: normal; white-space: nowrap; color: var(--warn-ink); background: color-mix(in srgb, var(--warn) 14%, transparent); }
 .tls-r .tls-c-nm em { color: var(--muted); background: color-mix(in srgb, var(--ink) 7%, transparent); }
+.tls-r .tls-c-nm em.sign { color: var(--warn-ink); background: color-mix(in srgb, var(--warn) 14%, transparent); }
+.tls-r .tls-c-nm em.bad { color: var(--bad); background: color-mix(in srgb, var(--bad) 11%, transparent); }
 .tls-r .no { font-style: normal; font-size: 12px; color: var(--muted); opacity: .75; }
 .tls-r .tls-c-ls { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* (the connections: a service, how each agent has it, and who used it last) */
+.tls-r.lk { grid-template-columns: minmax(0, 1.1fr) repeat(var(--n, 2), 104px) 64px minmax(0, 1fr) 16px; }
+.tls-st { display: flex; align-items: center; gap: 7px; min-width: 0; white-space: nowrap; }
+.tls-st i { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); }
+.tls-st.set i { background: none; box-shadow: inset 0 0 0 1.5px var(--ok); }
+.tls-st.sign { color: var(--warn-ink); }
+.tls-st.sign i { background: var(--warn); }
+.tls-st.bad { color: var(--bad); }
+.tls-st.bad i { background: var(--bad); }
+.tls-st.off, .tls-st.none, .tls-st.dark { color: var(--muted); }
+.tls-st.off i, .tls-st.none i, .tls-st.dark i { background: none; box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--ink) 24%, transparent); }
+.tls-st > .mark { display: none; }
+.tls-r .tls-c-by { display: flex; align-items: center; gap: 8px; }
+.tls-r .tls-c-by time { flex: none; margin-left: auto; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
+.tls-ask { display: flex; align-items: baseline; gap: 4px 6px; min-width: 0; margin-left: auto; }
+.tls-ask small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tls-ask .tls-more { flex: none; height: 24px; margin: 0; }
+.tls-g > .tls-foot { margin-top: 8px; }
 
 /* (one opened: how and where on the left, by whom, with which key and what for on the right) */
 .tls-o { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 8px 40px; padding: 6px 16px 20px; background: color-mix(in srgb, var(--ink) 1.5%, transparent); }
@@ -52,10 +73,19 @@ button.tls-r:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent
 .tls-more:hover { background: color-mix(in srgb, var(--ink) 6%, transparent); color: var(--ink); }
 .tls-doc { margin-top: 8px; max-height: 480px; padding: 4px 18px 14px; overflow: auto; border-radius: 10px; border: 1px solid var(--hair); background: var(--panel); font-size: 13px; }
 .tls-doc .md { overflow-wrap: anywhere; }
-.tls-o ul, .dk ul.tls-who, .dk ul.tls-ky, .dk ul.tls-ac { margin: 0; padding: 0; list-style: none; }
+.tls-o ul, .dk ul.tls-who, .dk ul.tls-ky, .dk ul.tls-ac, .dk ul.tls-wy { margin: 0; padding: 0; list-style: none; }
 .tls-in li { display: flex; align-items: baseline; gap: 10px; padding: 4px 0; font-size: 12.5px; }
 .tls-in li > code, .tls-in li > b { flex: none; max-width: 46%; }
 .tls-in li > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+.tls-in li.mcp > span:last-child { white-space: normal; overflow-wrap: anywhere; }
+.tls-in .tls-st > .mark, .tls-wy .tls-st > .mark { display: none; }
+.tls-wy { display: grid; grid-template-columns: max-content max-content minmax(0, 1fr); column-gap: 16px; }
+.tls-wy li { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; align-items: baseline; padding: 6px 0; border-top: 1px solid var(--hair-2); font-size: 13px; line-height: 1.7; }
+.tls-wy li:first-child { border-top: 0; padding-top: 0; }
+.tls-wy b { font-weight: 600; }
+.tls-wy .tls-st { align-items: center; }
+.tls-wy .s { min-width: 0; color: var(--ink-2); overflow-wrap: anywhere; }
+.tls-wy .s a { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; text-decoration-color: color-mix(in srgb, var(--ink) 30%, transparent); }
 .tls-pl li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 3px 0; font-size: 12.5px; }
 .tls-pl small { font-size: 12px; color: var(--muted); }
 
@@ -83,7 +113,9 @@ button.tls-r:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent
 /* (less room, by the page's own width, not the window's: the keys and what is done outside stand under the name; then one column) */
 @container tls (max-width: 900px) {
   .tls-r { grid-template-columns: minmax(0, 1fr) 60px minmax(0, 210px) 56px 96px 16px; gap: 14px; }
-  .tls-r > :nth-child(3) { display: none; }
+  .tls-r:not(.lk) > :nth-child(3) { display: none; }
+  .tls-r.lk { grid-template-columns: minmax(0, 1.3fr) repeat(var(--n, 2), 104px) minmax(0, 1fr) 16px; }
+  .tls-r.lk > .tls-c-us, .tls-r.lk.th > .r { display: none; }
   .tls-o { grid-template-columns: minmax(0, 1fr); }
 }
 @container tls (max-width: 640px) {
@@ -98,6 +130,22 @@ button.tls-r:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent
   .tls-r .tls-c-ls { grid-column: 2; align-self: start; line-height: 20px; }
   .tls-r .chev { grid-column: 3; align-self: start; height: 20px; }
   .tls-r .tls-c-ag, .tls-r .tls-c-us { display: none; }
+  /* (a connection: its name and when it was used last, then how the agents have it, one under the other in all lines) */
+  .tls-r.lk { display: flex; flex-wrap: wrap; gap: 5px 10px; }
+  .tls-r.lk.th { display: none; }
+  .tls-r.lk::after { content: ''; order: 1; flex: 0 0 100%; height: 0; margin-top: -5px; }
+  .tls-r.lk .tls-c-nm { flex: 1 1 0; display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+  .tls-r.lk .tls-c-nm em { margin: 0; }
+  .tls-r.lk .tls-c-nm .t { display: none; }
+  .tls-r.lk .tls-st { order: 2; flex: 0 0 min(150px, calc((100% - 10px * (var(--n, 2) - 1)) / var(--n, 2))); font-size: 12px; }
+  .tls-r.lk .tls-st > .mark { display: grid; }
+  .tls-r.lk .tls-c-by { flex: none; line-height: 20px; }
+  .tls-r.lk .tls-c-by > :not(time) { display: none; }
+  .tls-r.lk .chev { flex: none; width: 14px; }
+  .tls-gh:has(.tls-ask) { flex-wrap: wrap; gap: 0 8px; }
+  .tls-ask { flex: 1 1 100%; margin-left: 0; }
+  .tls-wy { grid-template-columns: max-content minmax(0, 1fr); }
+  .tls-wy .s { grid-column: 1 / -1; }
   .tls-r .tls-c-ac { grid-row: 2; grid-column: 1 / -1; font-size: 12px; color: var(--muted); }
   .tls-r .tls-c-ac:has(.no), .tls-r .tls-c-ac:empty { display: none; }
   .tls-o { padding: 0 14px 16px; }
@@ -114,4 +162,8 @@ button.tls-r:hover { background: color-mix(in srgb, var(--ink) 3.5%, transparent
 .dk .tls-who.sm time { min-width: 0; }
 .dk .tls-ky dt, .dk .tls-who .w, .dk .tls-who time, .dk .tls-ac li > span { color: var(--dk-mut); }
 .dk .tls-ac li > .ask { color: var(--warn-ink); }
+.dk .tls-wy li { border-color: var(--dk-hair); }
+.dk .tls-wy .s { grid-column: 1 / -1; color: var(--dk-mut); }
+.dk .tls-wy .s a { color: var(--dk-ink) !important; }
+.dk .tls-wy { grid-template-columns: max-content minmax(0, 1fr); }
 .dk .tls-how { margin: 0; font-size: 12.5px; line-height: 1.8; }

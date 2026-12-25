@@ -1529,7 +1529,8 @@ impl Hub {
             let Some(on) = on.as_bool() else {
                 return said(false, tx("要说开还是关", "Say on or off"));
             };
-            self.cfg.set(super::collect::obj(json!({"go_on": on})))?;
+            let set = super::collect::obj(json!({"go_on": on}));
+            self.cfg.switch(set, on)?;
             return said(
                 true,
                 if on {
@@ -1566,7 +1567,7 @@ impl Hub {
                 );
             }
             self.cfg
-                .set(super::collect::obj(json!({"go_on_words": w})))?;
+                .set_saved(super::collect::obj(json!({"go_on_words": w})))?;
             return said(true, tx("记住了", "Saved"));
         }
         let sid = py::text(at(b, "id"));

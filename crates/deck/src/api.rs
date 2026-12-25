@@ -268,6 +268,8 @@ pub const GET: &[Place] = &[
     at(180, "/api/transcript", KEPT, false, 8420),
     // (no branch of the Python's: the page of the agents, and what each kind is given for new work)
     at(185, "/api/agents", KEPT, true, 8444),
+    // (no branch of the Python's: the documents listed for a project)
+    at(186, "/api/material", KEPT, true, 8444),
     // (no branch of the Python's: after its chain, at the line where what no branch took goes to the page's files)
     at(190, "/api/pack", PACKAGE, true, 8444),
     at(190, "/api/packs", PACKAGE, true, 8444),
@@ -327,6 +329,7 @@ pub const ACTIONS: &[(&str, &str, u32)] = &[
     ("terminal", KEPT, 4697),
     ("new", KEPT, 4713),
     ("agents", KEPT, 4713),
+    ("material", KEPT, 4713),
     ("move", KEPT, 4713),
     ("queue", QUEUE, 4715),
     ("type", KEPT, 4717),
@@ -1382,7 +1385,7 @@ mod tests {
     #[test]
     fn every_action_has_one_part_and_the_routes_keep_the_chain_s_order() {
         let whats: HashSet<_> = ACTIONS.iter().map(|(w, _, _)| *w).collect();
-        assert_eq!((ACTIONS.len(), whats.len()), (47, 47));
+        assert_eq!((ACTIONS.len(), whats.len()), (48, 48));
         assert!(
             ACTIONS.windows(2).all(|w| w[0].2 <= w[1].2),
             "the actions go as act's chain does"

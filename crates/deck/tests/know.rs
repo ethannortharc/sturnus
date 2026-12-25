@@ -1661,6 +1661,90 @@ impl W {
     }
 }
 
+/// The documents the person listed for a project (brief 69), where a session looks: `amail find --here` says them
+/// first, a search says those that hold every word, a link whole though it holds what looks like a key; another
+/// project's never; and a session is told of them as it begins, after the person's words.
+#[test]
+fn a_project_s_material_is_found_and_told() {
+    let w = W::filled("material");
+    w.passed();
+    let doc = "https://docs.google.com/document/d/1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789/edit";
+    let conf = |v: Value| std::fs::write(w.d.at("conf/config.json"), v.to_string()).unwrap();
+    std::fs::create_dir_all(w.d.at("conf")).unwrap();
+    let (alpha, beta) = (w.alpha.clone(), w.beta.clone());
+    conf(json!({"prefs": {"all": {"words": "Be brief"}, "projects": {
+        alpha: {"folders": [w.alpha_dir], "material": [
+            {"link": doc, "what": "上线清单"},
+            {"link": "https://example.com/plan", "what": "The plan"},
+            {"link": "javascript:alert(1)", "what": "no link"},
+        ]},
+        beta: {"folders": [w.beta_dir], "material": [{"link": "https://example.com/beta", "what": "Beta's own plan"}]},
+    }}}));
+    let line = format!("- 上线清单 (Google document): {doc}");
+    let (code, text, j) = w.find(&["--here", "--limit", "50"]);
+    assert_eq!(code, 0);
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[0], FRAME);
+    assert_eq!(lines[1], sturnus_deck::know::find::MATERIAL_HEAD);
+    assert_eq!(
+        lines[2..5],
+        [
+            line.as_str(),
+            "- The plan (web page): https://example.com/plan",
+            ""
+        ]
+    );
+    assert!(
+        !text.contains("Beta's own") && !text.contains("javascript"),
+        "{text}"
+    );
+    assert_eq!(
+        j["material"],
+        json!([{"link": doc, "what": "上线清单"}, {"link": "https://example.com/plan", "what": "The plan"}])
+    );
+    assert!(!j["hits"].as_array().unwrap().is_empty());
+    // (words: those that hold every one, in the line, the kind or the link; found so, the answer is no empty one)
+    for (args, want) in [
+        (vec!["上线清单"], vec!["上线清单"]),
+        (vec!["google", "清单"], vec!["上线清单"]),
+        (vec!["plan"], vec!["The plan"]),
+        (vec!["--here", "example.com/plan"], vec!["The plan"]),
+        (vec!["plan", "清单"], vec![]),
+        // (where something else is asked for, a kind, a time, every project alike, they are no answer)
+        (vec!["plan", "--kind", "lesson"], vec![]),
+        (vec!["plan", "--days", "2"], vec![]),
+        (vec!["plan", "--all"], vec![]),
+    ] {
+        let (code, text, j) = w.find(&args);
+        let got: Vec<&str> = j["material"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["what"].as_str().unwrap())
+            .collect();
+        assert_eq!(got, want, "{args:?}: {text}");
+        assert!(want.is_empty() || code == 0, "{args:?}: {text}");
+    }
+    let (_, text, j) = w.find_in(&w.d.at("home"), &["plan"]);
+    assert_eq!(j["material"], json!([]), "a folder of no project: {text}");
+    // (as a session begins: nothing while no deck runs; then the person's words, then these)
+    let told = |cwd: &str| sturnus_deck::know::start::persons_words("writer-1", Some(cwd));
+    assert_eq!(told(&w.alpha_dir), "");
+    w.deck_runs(json!({}));
+    let said = told(&w.alpha_dir);
+    let (words, list) = (
+        said.find("Be brief").unwrap(),
+        said.find("This project's material, listed by the person")
+            .unwrap(),
+    );
+    assert!(
+        words < list && said.contains(&line) && !said.contains("Beta's own"),
+        "{said}"
+    );
+    assert!(told(&w.beta_dir).contains("- Beta's own plan (web page): https://example.com/beta"));
+    assert!(!told(&w.d.at("home")).contains("material"));
+}
+
 /// `amail learn` as a session runs it: the command on one thread, the part answering on another, through a mail home
 /// of the test's own. A note written is found by `amail find` at once (no pass has run) and opened by `amail open`;
 /// what cannot be asked so says why on the error output; with no deck, nothing is written.

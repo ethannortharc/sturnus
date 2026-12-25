@@ -3,6 +3,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde_json::{Value, json};
 use sturnus_deck::access::Access;
@@ -27,7 +28,9 @@ fn it_answers_while_it_is_on_to_who_is_let_in() {
         "---\ndescription: By hand.\n---\n",
     )
     .unwrap();
-    std::fs::write(dir.join("config.json"), "{}").unwrap();
+    let link = "https://www.notion.so/a-page";
+    let prefs = json!({"prefs": {"projects": {"m-1": {"folders": ["/w"], "material": [{"link": link, "what": "A page."}]}}}});
+    std::fs::write(dir.join("config.json"), prefs.to_string()).unwrap();
     std::fs::write(dir.join("web/index.html"), "<title>Sturnus</title>").unwrap();
     std::fs::write(dir.join("web/login.html"), "<title>sign in</title>").unwrap();
     let web = Arc::new(Web::new(
@@ -69,11 +72,18 @@ fn it_answers_while_it_is_on_to_who_is_let_in() {
         codex: dir.join(".codex"),
         agents: dir.join(".agents"),
     };
+    let times = Arc::new(AtomicUsize::new(0));
+    let asked = times.clone();
     let b = Builtin {
         plugin: Box::new(move || {
+            let n = asked.clone();
             plugin(Parts {
                 clock: Arc::new(|| 1000.0),
                 places: places.clone(),
+                ask: Arc::new(move || {
+                    n.fetch_add(1, Ordering::SeqCst);
+                    Ok(vec!["claude.ai Notion: x - ✔ Connected".into()])
+                }),
             })
         }),
         ..builtin()
@@ -138,10 +148,38 @@ fn it_answers_while_it_is_on_to_who_is_let_in() {
         ] {
             assert_eq!(post("/api/tools", wrong).1["ok"], json!(false));
         }
+        // (the connections: the list alone asks nobody; the page it is looked at on does, and a press; what a
+        // project's page is told is of the services its material lies with)
+        assert_eq!(times.load(Ordering::SeqCst), 0);
+        let of = |j: Value| j["links"]["notion"]["claude"].clone();
+        assert_eq!(of(get("/api/tools?links=1").1), json!(""));
+        assert_eq!(get("/api/tools?look=1").0, 200);
+        for _ in 0..500 {
+            if of(get("/api/tools?links=1").1) == "on" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(of(get("/api/tools?links=1").1), json!("on"));
+        assert_eq!(get("/api/tools?look=1").0, 200);
+        assert_eq!(times.load(Ordering::SeqCst), 1, "not again so soon");
+        assert_eq!(
+            post("/api/tools", json!({"look": true})).1["ok"],
+            json!(true)
+        );
+        for _ in 0..500 {
+            if times.load(Ordering::SeqCst) == 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert_eq!(times.load(Ordering::SeqCst), 2);
         // (not to one the deck does not let in)
         for (method, path) in [
             ("GET", "/api/tools"),
             ("GET", "/api/tools?id=skill%3Ahand"),
+            ("GET", "/api/tools?links=1"),
+            ("GET", "/api/tools?look=1"),
             ("POST", "/api/tools"),
         ] {
             let (st, j) = ask(

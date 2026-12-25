@@ -11,6 +11,7 @@ mod agents;
 mod by;
 mod git;
 mod launch;
+mod material;
 mod moves;
 mod routes;
 pub mod setup;

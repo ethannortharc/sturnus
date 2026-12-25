@@ -1,4 +1,5 @@
-//! Tools (`docs/design/briefs/67-tools.md`): what the agents of this machine can use beside what they bring with them.
+//! Tools (`docs/design/briefs/67-tools.md`): what the agents of this machine can use beside what they bring with them,
+//! and what they are connected to (`links`, brief 69).
 //! The person's words: "I should like to see the use of such tools of the system", first of a key and a skill made
 //! for uploads to TestFlight: where the key lies, how the skill is used, and how Sturnus keeps account of them.
 //!
@@ -10,16 +11,19 @@
 //! opened, nor looked for; and what looks like a secret in anything shown is hidden (`hide_secrets`).
 //!
 //! **What it costs.** Nothing while nobody looks: no loop, no table. Asked, the files' heads and 30 days of steps are
-//! read, and what was found is given again for `FRESH` seconds. Whether a run failed is looked for only for a tool
-//! that is opened, reads no more than `LOOK` bytes of conversations at a time (`ends`), and is kept once it is known;
-//! it is told only where the end of the whole command says it of the tool (`Known::failed`).
+//! read, and what was found is given again for `FRESH` seconds. While its own page is looked at, Claude Code is asked
+//! how its connections stand (`look`: a program of some seconds), at most every `ASKED` seconds. Whether a run failed is
+//! looked for only for a tool that is opened, reads no more than `LOOK` bytes of conversations at a time (`ends`), and
+//! is kept once it is known; it is told only where the end of the whole command says it of the tool (`Known::failed`).
 //!
 //! This crate is a **built-in plugin** of the deck (`sturnus_deck::builtins`): its route (`GET /api/tools`), its action
-//! (`POST /api/tools`: whose a tool is, by the person's word), its page (`web/tools.js`, `web/tools.css`).
+//! (`POST /api/tools`: whose a tool is, by the person's word; that the connections are looked at now), its page
+//! (`web/tools.js`, `web/tools.css`).
 
 pub mod calls;
 pub mod ends;
 pub mod front;
+pub mod links;
 pub mod list;
 pub mod routes;
 pub mod shell;
@@ -31,10 +35,12 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use sturnus_base::text::hide_secrets;
+use sturnus_base::tx;
 use sturnus_deck::util::tilde;
 use sturnus_store::Book;
 
 use ends::{Asked, End};
+use links::{Links, Stands, Told, Way};
 use list::{Kind, Places, Tool};
 pub use routes::{Parts, builtin, plugin};
 use uses::{Known, Use};
@@ -46,6 +52,8 @@ pub const TOOLS: &str = "tools";
 pub const DAYS: f64 = 30.0;
 /// Seconds within which what was found is given again rather than looked for anew.
 pub const FRESH: f64 = 20.0;
+/// Seconds after which Claude Code is asked again how its connections stand, while the page is looked at.
+pub const ASKED: f64 = 600.0;
 /// Sessions shown for a tool, and the last steps of each that are looked at for an error.
 pub const SESSIONS: usize = 20;
 pub const LOOKED: usize = 5;
@@ -63,10 +71,21 @@ const OWN: &str = "tools.own";
 
 /// The deck's clock (a test gives its own).
 pub type Clock = Arc<dyn Fn() -> f64 + Send + Sync>;
+/// Asks Claude Code how its connections stand: the lines it answers (`links::ask`; a test gives its own).
+pub type Ask = Arc<dyn Fn() -> anyhow::Result<Vec<String>> + Send + Sync>;
+/// The services the projects' material lies with, each with the number of those projects (`prefs::services`).
+pub type Services = Vec<(&'static str, usize)>;
+pub type Wanted = Arc<dyn Fn() -> Services + Send + Sync>;
+
+/// The connections as they were read: when, what was wanted then, and what there was.
+type Linked = (f64, Services, Arc<Links>);
 
 struct Found {
     at: f64,
+    /// what was wanted then: with another word on that it is looked for anew
+    wanted: Services,
     tools: Vec<Tool>,
+    links: Arc<Links>,
     known: Known,
     uses: HashMap<usize, Vec<Use>>,
 }
@@ -75,13 +94,31 @@ struct Found {
 /// tool: up to when that holds, and what was found (None: the step's end does not say it).
 type Ends = HashMap<(String, u64, String, usize, String), (f64, Option<bool>)>;
 
+/// What Claude Code answered when it was asked how its connections stand.
+#[derive(Default)]
+struct Answer {
+    /// it is being asked now
+    busy: bool,
+    /// when it was asked last, and when it last answered with what is `told`
+    asked: Option<f64>,
+    at: Option<f64>,
+    told: Option<Arc<Vec<Told>>>,
+    /// why it did not answer the last time
+    why: String,
+}
+
 /// The part.
 #[derive(Clone)]
 pub struct Tools {
     pub book: Arc<Book>,
     pub clock: Clock,
     pub places: Places,
+    ask: Ask,
+    wanted: Wanted,
+    // (each may be taken while one before it is held, never the other way)
     found: Arc<Mutex<Option<Arc<Found>>>>,
+    links: Arc<Mutex<Option<Linked>>>,
+    answer: Arc<Mutex<Answer>>,
     ends: Arc<Mutex<Ends>>,
 }
 
@@ -113,33 +150,146 @@ fn shown(text: &str, most: usize) -> String {
     hide_secrets(cut)
 }
 
+/// How the agents have the tool T, as the page draws it; WHOLE: with the names of a service's tools.
+fn ways(t: &Tool, whole: bool) -> Value {
+    let one = |w: &Way| {
+        let mut v = json!({"agent": w.agent, "stands": w.stands.word(), "named": shown(&w.named, 200),
+            "account": w.account, "at": shown(&w.at, 200), "why": shown(&w.why, 300)});
+        if whole {
+            v["reads"] = json!(w.reads);
+            v["changes"] = json!(w.changes);
+        }
+        v
+    };
+    t.ways.iter().map(one).collect()
+}
+
 impl Tools {
+    /// The part, with nobody to ask how the connections stand, and no project's material (`asking`).
     pub fn new(book: Arc<Book>, clock: Clock, places: Places) -> Tools {
         Tools {
             book,
             clock,
             places,
+            ask: Arc::new(|| anyhow::bail!("nobody is asked")),
+            wanted: Arc::new(Vec::new),
             found: Arc::default(),
+            links: Arc::default(),
+            answer: Arc::default(),
             ends: Arc::default(),
         }
+    }
+
+    pub fn asking(self, ask: Ask, wanted: Wanted) -> Tools {
+        Tools {
+            ask,
+            wanted,
+            ..self
+        }
+    }
+
+    /// What the agents are connected to, with the services WANTED: looked for anew when what is held is older than
+    /// `FRESH`, or others were wanted then.
+    fn links(&self, wanted: &Services) -> Arc<Links> {
+        let mut held = lock(&self.links);
+        let now = (self.clock)();
+        if let Some((at, then, l)) = held.as_ref()
+            && (now - at).abs() < FRESH
+            && then == wanted
+        {
+            return l.clone();
+        }
+        let told = lock(&self.answer).told.clone();
+        let told = told.as_deref().map(|t| &t[..]);
+        let l = Arc::new(links::links(&self.places, told, wanted));
+        *held = Some((now, wanted.clone(), l.clone()));
+        l
+    }
+
+    /// Claude Code asked how its connections stand, beside what goes on here: not while it is being asked, and unless
+    /// the person PRESSED for it no sooner than `ASKED` seconds after the last time.
+    pub fn look(&self, pressed: bool) {
+        let now = (self.clock)();
+        {
+            let mut a = lock(&self.answer);
+            let soon = |at: f64| (now - at).abs() < ASKED;
+            if a.busy || (!pressed && a.asked.is_some_and(soon)) {
+                return;
+            }
+            (a.busy, a.asked) = (true, Some(now));
+        }
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let got = (me.ask)().map(|lines| links::told(&lines));
+            let now = (me.clock)();
+            {
+                let mut a = lock(&me.answer);
+                a.why = String::new();
+                match got {
+                    // (nothing in it that is understood: what was known stays)
+                    Ok(told) if told.is_empty() => {
+                        a.why = tx(
+                            "它的回答里没有认出连接",
+                            "no connection was told in its answer",
+                        )
+                        .into();
+                    }
+                    Ok(told) => (a.told, a.at) = (Some(Arc::new(told)), Some(now)),
+                    Err(e) => a.why = shown(&format!("{e:#}"), 200),
+                }
+            }
+            *lock(&me.links) = None;
+            *lock(&me.found) = None;
+            // (it is over once what was found before is let go: who reads that it is reads what it brought)
+            lock(&me.answer).busy = false;
+        });
+    }
+
+    /// How the agents have the services that the projects' material lies with, by the name its kinds have them under:
+    /// what a project's page says beside a link.
+    pub fn reach(&self) -> Value {
+        let wanted = (self.wanted)();
+        let l = self.links(&wanted);
+        let mut out = Map::new();
+        for (of, _) in wanted {
+            let t = l.tools.iter().find(|t| links::key(&t.name) == of);
+            let mut v = json!({"id": t.map(Tool::id), "name": t.map(|t| &t.name)});
+            for agent in &l.here {
+                v[*agent] = l.stands(agent, of).map_or("", Stands::word).into();
+            }
+            out.insert(of.into(), v);
+        }
+        json!({"ok": true, "links": out})
     }
 
     /// What there is, looked for anew when what is held is older than `FRESH` (one asks at a time: the others wait
     /// for what it finds).
     fn found(&self) -> anyhow::Result<Arc<Found>> {
+        let wanted = (self.wanted)();
         let mut held = lock(&self.found);
         let now = (self.clock)();
         if let Some(f) = held.as_ref()
             && (now - f.at).abs() < FRESH
+            && f.wanted == wanted
         {
             return Ok(f.clone());
         }
-        let tools = list::tools(&self.places);
+        let links = self.links(&wanted);
+        let mut tools = list::tools(&self.places);
+        for t in tools.iter_mut().filter(|t| t.kind == Kind::Plugin) {
+            // (a plugin's server is `plugin:` with the plugin's name and its own)
+            let name = t.name.split('@').next().unwrap_or_default();
+            let its = |w: &&Way| w.named.split(':').nth(1) == Some(name);
+            t.ways = links.plugins.iter().filter(its).cloned().collect();
+        }
+        tools.extend(links.tools.iter().cloned());
         let known = Known::of(&tools, &self.places.home.to_string_lossy());
         let uses = uses::uses(&self.book, &known, now - DAYS * 86400.0)?;
         let f = Arc::new(Found {
             at: now,
+            wanted,
             tools,
+            links,
             known,
             uses,
         });
@@ -187,8 +337,9 @@ impl Tools {
         let id = t.id();
         let sessions: HashSet<&str> = uses.iter().map(|u| u.kept.as_str()).collect();
         let own = words.get(&id).copied().unwrap_or(t.own);
+        let text = t.about.map_or(&*t.text, |(zh, en)| tx(zh, en));
         let v = json!({
-            "id": id, "kind": t.kind.word(), "name": t.name, "text": shown(&t.text, TEXT), "unread": t.unread, "own": own,
+            "id": id, "kind": t.kind.word(), "name": t.name, "text": shown(text, TEXT), "unread": t.unread, "own": own,
             "from": shown(&t.from, 200), "version": shown(&t.version, 60), "off": t.off, "agents": t.agents(),
             "keys": t.keys.iter().map(|k| json!({"name": shown(&k.name, 200), "at": shown(&k.at, 300),
                 "backup": shown(&k.backup, 300), "can": shown(&k.can, 300)})).collect::<Vec<_>>(),
@@ -196,6 +347,7 @@ impl Tools {
             "uses": {"n": uses.len(), "sessions": sessions.len(), "day": uses.iter().filter(|u| now - u.at < 86400.0).count(),
                 "last": uses.last().map(|u| u.at), "by": uses.last().map(|u| u.kept.clone())},
             "count": t.count.map(|(n, at)| json!({"n": n, "last": at})),
+            "ways": ways(t, false), "needs": t.needs,
         });
         match v {
             Value::Object(o) => o,
@@ -221,13 +373,24 @@ impl Tools {
 
     /// The list, as the page draws it.
     pub fn view(&self) -> anyhow::Result<Value> {
+        // (first whether Claude Code is being asked, then what there is: see `look`)
+        let asked = {
+            let a = lock(&self.answer);
+            json!({"at": a.at, "busy": a.busy, "why": a.why})
+        };
         let (f, words, now) = (self.found()?, self.words()?, (self.clock)());
         let none = Vec::new();
         let of = |i: usize| f.uses.get(&i).unwrap_or(&none);
+        // (a service no agent has any more, that nobody used and no project's material needs, is none to speak of)
+        let there = |i: usize, t: &Tool| {
+            let had = t.ways.iter().any(|w| w.stands != Stands::None);
+            t.kind != Kind::Connector || had || t.needs > 0 || !of(i).is_empty()
+        };
         let rows: Vec<Value> = f
             .tools
             .iter()
             .enumerate()
+            .filter(|(i, t)| there(*i, t))
             .map(|(i, t)| Value::Object(Tools::row(t, of(i), &words, now)))
             .collect();
         let by: HashSet<&str> = f
@@ -236,7 +399,11 @@ impl Tools {
             .filter_map(|u| u.last())
             .map(|u| u.kept.as_str())
             .collect();
-        Ok(json!({"ok": true, "days": DAYS, "tools": rows, "names": self.names(&by)?}))
+        let l = &f.links;
+        let links = json!({"here": l.here, "known": l.known, "apart": l.apart, "asked": asked});
+        Ok(
+            json!({"ok": true, "days": DAYS, "tools": rows, "links": links, "names": self.names(&by)?}),
+        )
     }
 
     /// The tool ID, with all there is to say of it; None where there is none.
@@ -252,6 +419,7 @@ impl Tools {
             json!({"agent": p.agent, "path": tilde(&p.path), "leads": if p.leads.is_empty() { String::new() } else { tilde(&p.leads) }})
         });
         v.insert("places".into(), places.collect());
+        v.insert("ways".into(), ways(t, true));
         v.insert("files".into(), json!(t.files));
         v.insert("mcp".into(), t.mcp.into());
         let inside = t

@@ -223,6 +223,8 @@ pub fn how_kept(book: &Book, kid: &str, kind: &str) -> anyhow::Result<Result<Vec
 pub struct Started<'a> {
     pub carried: &'a str,
     pub setup: &'a str,
+    /// Its first words went with the start: it begins with them by itself.
+    pub given: bool,
 }
 
 /// What came of telling a session's process to end.
@@ -753,10 +755,13 @@ impl Keep {
             Ok(r) => r,
             Err(why) => return Ok(Err(why)),
         };
-        self.sessions.launched_put(
-            &r.marker,
-            obj(json!({"kind": r.kind, "name": r.tab, "group": r.group, "cwd": r.cwd, "at": now(), "kept": kid})),
+        let mut l = obj(
+            json!({"kind": r.kind, "name": r.tab, "group": r.group, "cwd": r.cwd, "at": now(), "kept": kid}),
         );
+        if !prompt.is_empty() {
+            l.insert("given".into(), true.into());
+        }
+        self.sessions.launched_put(&r.marker, l);
         self.book.set(kid, &json!({"archived": false}))?;
         self.sessions.note(&r.msg, true);
         Ok(Ok(r))
@@ -769,7 +774,7 @@ impl Keep {
             return vec![];
         };
         let rec = m.record();
-        let Ok(rows) = rec.rows() else {
+        let Ok(now) = prefs::Projects::of(&rec) else {
             return vec![];
         };
         let mid = if mid.is_empty() {
@@ -780,12 +785,7 @@ impl Keep {
         } else {
             mid.to_string()
         };
-        let mid = rec.real(&rows, &mid);
-        let merged = rows
-            .keys()
-            .filter(|id| **id != mid && rec.real(&rows, id) == mid)
-            .cloned();
-        std::iter::once(mid.clone()).chain(merged).collect()
+        now.ids(&mid)
     }
 
     /// The project the work of the session KID is on now, '' for none: what it said since the record was last gone
@@ -1274,6 +1274,7 @@ impl Keep {
         let how = Started {
             carried: &carried,
             setup: &run_first,
+            given: !prompt.is_empty(),
         };
         Ok(self.started(
             &b, &kind, &name, &tab, &group, &cwd, &marker, &made, loc, &how,
@@ -1360,6 +1361,9 @@ impl Keep {
         if !how.setup.is_empty() {
             // (its card says what it waits on until the agent is up)
             launched.insert("setup".into(), how.setup.into());
+        }
+        if how.given {
+            launched.insert("given".into(), true.into());
         }
         self.sessions.launched_put(marker, launched);
         if has(b, "task") {

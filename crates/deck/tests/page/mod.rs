@@ -5,15 +5,32 @@ use std::process::{Command, Stdio};
 
 use serde_json::{Value, json};
 
-/// What SCRIPT prints, given INPUT with `root`, the repository, in it; none where there is no node, and that is said.
-pub fn page(script: &str, mut input: Value) -> Option<Value> {
-    if Command::new("node").arg("--version").output().is_err() {
-        eprintln!("no node here: the page is not run");
-        return None;
+/// Where node is; none where there is no node, and that is said. (Asked before a test puts a `PATH` of its own in the
+/// place of this one, by which node would not be found and its page never run.)
+pub fn node() -> Option<String> {
+    let asked = Command::new("node")
+        .args(["-e", "process.stdout.write(process.execPath)"])
+        .output();
+    match asked {
+        Ok(o) if o.status.success() => String::from_utf8(o.stdout).ok(),
+        _ => {
+            eprintln!("no node here: the page is not run");
+            None
+        }
     }
+}
+
+/// What SCRIPT prints, given INPUT with `root`, the repository, in it; none where there is no node.
+#[allow(dead_code)]
+pub fn page(script: &str, input: Value) -> Option<Value> {
+    Some(run(&node()?, script, input))
+}
+
+/// The same, by the node that was found before.
+pub fn run(node: &str, script: &str, mut input: Value) -> Value {
     let here = env!("CARGO_MANIFEST_DIR");
     input["root"] = json!(format!("{here}/../.."));
-    let mut p = Command::new("node")
+    let mut p = Command::new(node)
         .arg(format!("{here}/tests/{script}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -29,5 +46,5 @@ pub fn page(script: &str, mut input: Value) -> Option<Value> {
         "{script}: {}",
         String::from_utf8_lossy(&out.stderr)
     );
-    Some(serde_json::from_slice(&out.stdout).unwrap())
+    serde_json::from_slice(&out.stdout).unwrap()
 }

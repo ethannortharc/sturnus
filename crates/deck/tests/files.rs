@@ -7,6 +7,7 @@
 //! `matter_act` as the page sends them.
 
 mod p21;
+mod page;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -14,8 +15,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde_json::{Value, json};
 use sturnus_deck::api;
+use sturnus_deck::files::connector::Call;
+use sturnus_deck::files::drive::{Nothing, Outside};
 use sturnus_deck::files::routes::{Give, Place};
-use sturnus_deck::files::{Limits, MatterFiles, kept_all};
+use sturnus_deck::files::{Limits, MatterFiles, No, kept_all};
 use sturnus_deck::web::{Answer, Reply, Req};
 
 use p21::serial;
@@ -274,14 +277,20 @@ fn a_matter_s_pages_and_files_come_in_one_answer_pinned_first_then_the_newest() 
                "ask": false, "made": NOW - 300.0, "at": NOW - 300.0, "by": "quelea-12", "pin": false})
     );
     assert_eq!(w.item(&a, "p:admin")["by"], "you");
+    let versioned = |item: &str| {
+        let mut x = w.item(&a, item);
+        let version = x.as_object_mut().unwrap().remove("version").unwrap();
+        assert!(version.as_str().is_some_and(|v| !v.is_empty()), "{version}");
+        x
+    };
     assert_eq!(
-        w.item(&a, &fid),
+        versioned(&fid),
         json!({"id": fid, "kind": "file", "name": "weekly", "note": "", "file": "weekly.md", "type": "text",
                "size": 11, "where": "kept", "path": "", "made": NOW - 200.0, "at": NOW - 200.0, "by": "you",
-               "pin": false})
+               "pin": false, "drive": {"forms": []}})
     );
     // (a file of the folder: whether it is there, and when it last changed, asked at this moment)
-    let mut of_folder = w.item(&a, &rid);
+    let mut of_folder = versioned(&rid);
     let changed = of_folder
         .as_object_mut()
         .unwrap()
@@ -293,7 +302,7 @@ fn a_matter_s_pages_and_files_come_in_one_answer_pinned_first_then_the_newest() 
         of_folder,
         json!({"id": rid, "kind": "file", "name": "README", "note": "", "file": "README.md", "type": "text",
                "size": 7, "where": "folder", "path": "README.md", "made": NOW, "at": NOW, "by": "you",
-               "pin": false, "there": true})
+               "pin": false, "there": true, "drive": {"forms": []}})
     );
     // (pinned: first, whatever its age; a page's pin and its line are kept beside it, not in its own table)
     let (ok, r) = w.act(json!({"do": "file_pin", "id": a, "item": "p:控制台", "on": true}));
@@ -1745,6 +1754,7 @@ fn the_part_is_a_plugin_whose_routes_answer_only_the_deck_s_own_page() {
         let part = plugin(Parts {
             clock: Arc::new(|| NOW),
             limits: Limits::default(),
+            out: Arc::new(Nothing),
         });
         let fiber = root.plugin(&part, Value::Null).unwrap();
         fiber.settled().await.unwrap();
@@ -2794,4 +2804,1570 @@ fn what_was_removed_in_one_matter_is_not_put_back_into_another() {
         assert!(ok, "{item}: {back}");
     }
     assert_eq!(w.ids(&a).len(), 2);
+}
+
+// ---------- a copy in the person's Drive ----------
+
+/// A thing in the made-up Drive.
+#[derive(Clone, Debug, Default)]
+struct Thing {
+    id: String,
+    title: String,
+    parent: String,
+    mime: String,
+    body: Vec<u8>,
+    trashed: bool,
+    /// who can see it beside its owner, as the connector tells them
+    who: Vec<Value>,
+}
+
+/// A Drive of the test's own, behind a made-up Claude Code that carries out what it is asked for as the real one does
+/// (the shapes and the words are those of real runs), and a made-up browser. Nothing real is started.
+#[derive(Default)]
+struct Sky {
+    things: Vec<Thing>,
+    /// the runs, each as the tools it was asked to call
+    runs: Vec<String>,
+    /// how the connector stands: `connected`
+    status: &'static str,
+    /// so many runs in which the model calls nothing
+    idle: usize,
+    /// the model changes what it was given
+    bent: bool,
+    /// how a run in which a file is sent goes wrong, or one in which a folder is made (`folder …`) (`Cloud::calls`)
+    astray: &'static str,
+    /// what lies in a folder that is in the trash does not say so yet
+    behind: bool,
+    /// in which folder a thing lies is not told
+    adrift: bool,
+    /// what every question about a thing itself is answered with
+    blind: &'static str,
+    /// what a new thing is refused with
+    refuse: &'static str,
+    /// the run itself fails
+    broken: bool,
+    /// who can see a thing is not told
+    mute: bool,
+    /// who can see what is made now, beside its owner
+    guests: Vec<Value>,
+    browser: bool,
+    /// what the browser prints; None where it fails
+    pdf: Option<Vec<u8>>,
+    printed: Vec<(String, Vec<u8>)>,
+}
+
+struct Cloud {
+    sky: Mutex<Sky>,
+    /// (so many prints and runs are let by, and the next one waits: what is on its way stands still there)
+    gate: (Mutex<usize>, std::sync::Condvar),
+}
+
+impl Cloud {
+    fn with<T>(&self, f: impl FnOnce(&mut Sky) -> T) -> T {
+        f(&mut self.sky.lock().unwrap())
+    }
+
+    fn let_by(&self, n: usize) {
+        *self.gate.0.lock().unwrap() = n;
+        self.gate.1.notify_all();
+    }
+
+    fn pass(&self) {
+        let left = self.gate.0.lock().unwrap();
+        let mut left = self.gate.1.wait_while(left, |n| *n == 0).unwrap();
+        *left -= usize::from(*left < usize::MAX);
+    }
+
+    /// The runs since the last time this was asked.
+    fn runs(&self) -> Vec<String> {
+        self.with(|s| std::mem::take(&mut s.runs))
+    }
+
+    /// Everything in it: title, the title of what it lies in, and what it is.
+    fn tree(&self) -> Vec<(String, String, String)> {
+        self.with(|s| {
+            let of = |id: &str| s.things.iter().find(|t| t.id == id);
+            let short = |m: &str| m.rsplit(['/', '.']).next().unwrap().to_string();
+            s.things
+                .iter()
+                .map(|t| {
+                    let parent = of(&t.parent).map_or(String::new(), |p| p.title.clone());
+                    (t.title.clone(), parent, short(&t.mime))
+                })
+                .collect()
+        })
+    }
+
+    fn thing(&self, title: &str, f: impl Fn(&mut Thing)) {
+        self.with(|s| f(s.things.iter_mut().find(|t| t.title == title).unwrap()));
+    }
+}
+
+impl Sky {
+    /// What the connector answers, and whether it calls that an error.
+    fn answer(&mut self, call: &Call, input: &Value, dir: &Path) -> (String, bool) {
+        let text = |k: &str| input[k].as_str().unwrap_or("").to_string();
+        let gone = ("Entity not found.".to_string(), true);
+        let find = |id: &str| self.things.iter().find(|t| t.id == id);
+        // (what lies in a folder that is in the trash is in the trash, and says so, some seconds later)
+        let trashed = |t: &Thing| {
+            let way = std::iter::successors(Some(t), |t| find(&t.parent).filter(|_| !self.behind));
+            way.take(9).any(|t| t.trashed)
+        };
+        let meta = |t: &Thing| {
+            let made = t.mime.strip_prefix("application/vnd.google-apps.");
+            let size = if made.is_some() { 1 } else { t.body.len() };
+            let link = match made {
+                Some("document") => format!("https://docs.google.com/document/d/{}/edit", t.id),
+                Some("spreadsheet") => {
+                    format!("https://docs.google.com/spreadsheets/d/{}/edit", t.id)
+                }
+                _ => format!("https://drive.google.com/file/d/{}/view", t.id),
+            };
+            let mut v = json!({"id": t.id, "title": t.title, "mimeType": t.mime, "parentId": t.parent,
+                               "trashed": trashed(t), "owner": "person@example.invalid",
+                               "fileSize": size.to_string(),
+                               "viewUrl": format!("{link}?usp=drivesdk&ouid=10001")});
+            if self.adrift {
+                v.as_object_mut().unwrap().shift_remove("parentId");
+            }
+            v
+        };
+        match call.tool {
+            "get_file_metadata" if !self.blind.is_empty() => (self.blind.into(), true),
+            "get_file_metadata" => {
+                find(&text("fileId")).map_or(gone, |t| (meta(t).to_string(), false))
+            }
+            "get_file_permissions" => {
+                let Some(t) = find(&text("fileId")) else {
+                    return gone;
+                };
+                if self.mute {
+                    return ("The caller does not have permission".into(), true);
+                }
+                let mut all = vec![
+                    json!({"id": "owner-1", "role": "owner", "type": "user", "displayName": "Person",
+                           "emailAddress": "person@example.invalid"}),
+                ];
+                all.extend(t.who.iter().cloned());
+                (json!({"permissions": all}).to_string(), false)
+            }
+            "create_file" => {
+                if !self.refuse.is_empty() {
+                    return (self.refuse.into(), false);
+                }
+                let parent = text("parentId");
+                if !parent.is_empty() && find(&parent).is_none() {
+                    return gone;
+                }
+                let mut mime = text("contentMimeType");
+                let mut body = vec![];
+                if input["base64Content"].is_string() {
+                    // (the bytes are taken by their place, only from the run's own folder and only as they were named)
+                    let all = text("base64Content");
+                    let (digest, path) = all
+                        .strip_prefix("sha256:")
+                        .and_then(|r| r.split_once(':'))
+                        .unwrap();
+                    let path = Path::new(path);
+                    assert!(path.starts_with(dir.canonicalize().unwrap()), "{path:?}");
+                    body = std::fs::read(path).unwrap();
+                    use sha2::Digest;
+                    let own = sha2::Sha256::digest(&body);
+                    let own: String = own.iter().map(|b| format!("{b:02x}")).collect();
+                    assert_eq!(digest, own);
+                    if input["disableConversionToGoogleType"] != true {
+                        let table = mime == "text/csv";
+                        let made = if table { "spreadsheet" } else { "document" };
+                        mime = format!("application/vnd.google-apps.{made}");
+                    }
+                }
+                let t = Thing {
+                    id: format!("made-{:04}", self.things.len() + 1),
+                    title: text("title"),
+                    parent,
+                    mime,
+                    body,
+                    who: self.guests.clone(),
+                    ..Thing::default()
+                };
+                let told = meta(&t).to_string();
+                self.things.push(t);
+                (told, false)
+            }
+            other => panic!("{other} is not what a copy takes"),
+        }
+    }
+}
+
+impl Outside for Cloud {
+    fn claude(&self) -> bool {
+        true
+    }
+
+    fn calls(&self, calls: &[Call], dir: &Path) -> anyhow::Result<Vec<String>> {
+        self.pass();
+        self.with(|s| {
+            let tools: Vec<&str> = calls.iter().map(|c| c.tool).collect();
+            s.runs.push(tools.join(" + "));
+            if s.broken {
+                anyhow::bail!("exit status 1: no space left");
+            }
+            let on = s.status == "connected";
+            let named = |c: &Call| format!("mcp__claude_ai_Google_Drive__{}", c.tool);
+            let tools: Vec<String> = calls.iter().filter(|_| on).map(named).collect();
+            let servers = match s.status {
+                "" => json!([]),
+                status => json!([{"name": "claude.ai Google Drive", "status": status}]),
+            };
+            let mut out = vec![
+                json!({"type": "system", "subtype": "init", "tools": tools, "mcp_servers": servers}),
+            ];
+            // (a run in which something is made can go wrong as real ones may: made twice; refused, and made when it
+            // was called for again; made, and the stream cut short before the answer; made, and the run stopped for
+            // taking too long; made, and answered with too little, about something else, or in words that leave it open)
+            let sends = calls[0].input["base64Content"].is_string();
+            let astray = match s.astray.strip_prefix("folder ") {
+                Some(astray) if !sends && calls[0].tool == "create_file" => astray,
+                None if sends => s.astray,
+                _ => "",
+            };
+            let two = [calls[0].clone(), calls[0].clone()];
+            let calls = match astray {
+                "twice" | "again" => &two,
+                _ => calls,
+            };
+            if on && s.idle == 0 {
+                for (i, c) in calls.iter().enumerate() {
+                    let (mut input, key) = (c.input.clone(), format!("toolu_{i}"));
+                    if s.bent {
+                        input["fields"] = json!("all");
+                    }
+                    out.push(json!({"type": "assistant", "message": {"content": [
+                        {"type": "tool_use", "id": key, "name": named(c), "input": input}]}}));
+                    let (mut text, mut bad) = match astray {
+                        "again" if i == 0 => ("Nothing was uploaded: x".to_string(), true),
+                        _ => s.answer(c, &input, dir),
+                    };
+                    match astray {
+                        "late" => anyhow::bail!("took longer than 120 s"),
+                        "cut" => return Ok(out.iter().map(Value::to_string).collect()),
+                        "bare" => {
+                            let all: Value = serde_json::from_str(&text).unwrap();
+                            text = json!({"id": all["id"], "viewUrl": all["viewUrl"]}).to_string();
+                        }
+                        "other" => {
+                            let mut all: Value = serde_json::from_str(&text).unwrap();
+                            all["mimeType"] = json!("image/png");
+                            text = all.to_string();
+                        }
+                        "words" => {
+                            (text, bad) = ("MCP error -32001: Request timed out".into(), true)
+                        }
+                        _ => {}
+                    }
+                    let bad = if bad { json!(true) } else { Value::Null };
+                    out.push(json!({"type": "user", "message": {"content": [
+                        {"type": "tool_result", "tool_use_id": key, "content": text, "is_error": bad}]}}));
+                }
+            }
+            s.idle = s.idle.saturating_sub(1);
+            out.push(json!({"type": "result", "subtype": "success", "is_error": false, "result": "done"}));
+            Ok(out.iter().map(Value::to_string).collect())
+        })
+    }
+
+    fn browser(&self) -> Option<String> {
+        self.with(|s| s.browser.then(|| "/made-up/browser".to_string()))
+    }
+
+    fn print(&self, browser: &str, title: &str, html: &[u8], dir: &Path) -> Result<Vec<u8>, No> {
+        self.pass();
+        assert!(browser == "/made-up/browser" && dir.is_dir());
+        self.with(|s| {
+            s.printed.push((title.to_string(), html.to_vec()));
+            let why = ("没有打成 PDF：x", "It was not printed as a PDF: x");
+            s.pdf.clone().ok_or((why.0.into(), why.1.into()))
+        })
+    }
+}
+
+/// A world whose part can save to a Drive: the made-up one.
+fn world_and_cloud(tag: &str) -> (W, Arc<Cloud>) {
+    let mut w = world(tag);
+    let cloud = Arc::new(Cloud {
+        sky: Mutex::new(Sky {
+            status: "connected",
+            browser: true,
+            pdf: Some(b"%PDF-1.4 printed".to_vec()),
+            ..Sky::default()
+        }),
+        gate: (Mutex::new(usize::MAX), std::sync::Condvar::new()),
+    });
+    w._env
+        .unset("STURNUS_DRY")
+        .set("STURNUS_CACHE", w.d.at("cache"));
+    w.f = w.f.clone().saving(cloud.clone());
+    let f = Arc::new(w.f.clone()) as Arc<dyn api::Files>;
+    w.d.d.files.set(Some(f));
+    (w, cloud)
+}
+
+impl W {
+    fn put_one(&self, id: &str, name: &str, bytes: &[u8]) -> String {
+        let r = self.put(id, name, bytes);
+        r["item"]["id"].as_str().unwrap().to_string()
+    }
+
+    /// The button pressed, on the version of the file that the list tells where MORE names none: whether it was taken,
+    /// and what was said.
+    fn press(&self, id: &str, item: &str, more: Value) -> (bool, Value) {
+        let mut b = json!({"do": "file_drive", "id": id, "item": item});
+        let more = obj(more);
+        if !more.contains_key("off") {
+            b["of"] = self.item(id, item)["drive"]["of"].clone();
+        }
+        b.as_object_mut().unwrap().extend(more);
+        self.act(b)
+    }
+
+    /// What the list says of the item's copy once nothing is on its way.
+    fn settled(&self, id: &str, item: &str) -> Value {
+        for _ in 0..1000 {
+            let d = self.item(id, item)["drive"].clone();
+            let stand = d["job"]["stand"].as_str().unwrap_or("").to_string();
+            if !["waits", "prints", "looks", "makes", "sends"].contains(&stand.as_str()) {
+                return d;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        panic!("the copy is still on its way");
+    }
+
+    /// Put away: what there was to say of the last copy of the item, or of the one of this ID.
+    fn read(&self, id: &str, item: &str, job: Option<Value>) {
+        let job = job.unwrap_or_else(|| self.item(id, item)["drive"]["job"]["id"].clone());
+        assert!(job.is_string() && self.press(id, item, json!({"off": job})).0);
+    }
+
+    /// The button pressed, and waited for. (Without the versions of the file, which are the deck's own.)
+    fn save(&self, id: &str, item: &str, more: Value) -> Value {
+        let (ok, r) = self.press(id, item, more);
+        assert!(ok, "{r}");
+        no_version(self.settled(id, item))
+    }
+}
+
+/// What the list says of an item and Drive, without which version of it that is about, and which copy.
+fn no_version(mut d: Value) -> Value {
+    let all = d.as_object_mut().unwrap();
+    assert!(all.shift_remove("of").is_some_and(|v| v != ""));
+    if let Some(j) = all.get_mut("job").and_then(Value::as_object_mut) {
+        for k in ["of", "id"] {
+            assert!(j.shift_remove(k).is_some_and(|v| v != ""), "{k}");
+        }
+    }
+    d
+}
+
+const LOOK: &str = "get_file_metadata + get_file_permissions";
+const LOOK_TWO: &str =
+    "get_file_metadata + get_file_permissions + get_file_metadata + get_file_permissions";
+
+#[test]
+fn a_copy_lies_in_the_matter_s_own_folder_in_drive_and_the_next_beside_it() {
+    let (w, cloud) = world_and_cloud("drive");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "周报.md", b"# the week\n");
+    assert_eq!(
+        no_version(w.item(&a, &id)["drive"].clone()),
+        json!({"forms": ["google", "raw"]})
+    );
+    // (with no word of what as: its best form. The two folders are made, and the document in the second, once it is
+    // known who can see that)
+    let nobody = json!({"people": 0, "groups": 0, "domain": false, "all": false, "key": "0"});
+    assert_eq!(
+        w.save(&a, &id, json!({})),
+        json!({"forms": ["google", "raw"], "copy": {
+            "at": NOW, "form": "google", "name": "周报", "who": nobody, "old": false,
+            "link": "https://docs.google.com/document/d/made-0003/edit",
+            "folder": "https://drive.google.com/drive/folders/made-0002"}})
+    );
+    assert_eq!(
+        cloud.runs(),
+        ["create_file", "create_file", LOOK, "create_file"]
+    );
+    let of = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
+    assert_eq!(
+        cloud.tree(),
+        [
+            of("Sturnus", "", "folder"),
+            of("Alpha", "Sturnus", "folder"),
+            of("周报", "Alpha", "document")
+        ]
+    );
+    assert_eq!(cloud.with(|s| s.things[2].body.clone()), b"# the week\n");
+    // (the next, as it is: both folders are asked after, neither is made again; with the day in its name, and the
+    // time where that name was the last one's)
+    let day = sturnus_base::py::day_text(NOW, false);
+    let time = sturnus_base::py::day_text(NOW, true).replace(':', ".");
+    let d = w.save(&a, &id, json!({"as": "raw"}));
+    assert_eq!(
+        (&d["copy"]["form"], &d["copy"]["name"], &d["copy"]["link"]),
+        (
+            &json!("raw"),
+            &json!(format!("周报 {day}.md")),
+            &json!("https://drive.google.com/file/d/made-0004/view")
+        )
+    );
+    assert_eq!(cloud.runs(), [LOOK_TWO, "create_file"]);
+    let d = w.save(&a, &id, json!({"as": "raw"}));
+    assert_eq!(d["copy"]["name"], format!("周报 {time}.md"));
+    // (another matter has a folder of its own in the same one)
+    let b = w.d.add("Beta");
+    let other = w.put_one(&b, "x.bin", b"\x00\x01");
+    let d = w.save(&b, &other, json!({}));
+    assert_eq!(
+        (&d["forms"], &d["copy"]["name"]),
+        (&json!(["raw"]), &json!("x.bin"))
+    );
+    let tree = cloud.tree();
+    assert_eq!(
+        tree[5..],
+        [
+            of("Beta", "Sturnus", "folder"),
+            of("x.bin", "Beta", "octet-stream")
+        ]
+    );
+    // (a table is made one of Google's own, which has another size than what was sent)
+    let table = w.put_one(&b, "t.csv", b"a,b\n1,2\n");
+    let d = w.save(&b, &table, json!({"as": "google"}));
+    assert_eq!(
+        (&d["job"], &d["copy"]["form"], &d["copy"]["link"]),
+        (
+            &json!(null),
+            &json!("google"),
+            &json!("https://docs.google.com/spreadsheets/d/made-0008/edit")
+        )
+    );
+    // (nothing of any of them is left on this machine)
+    assert!(!w.d.dir.join("cache/drive").exists());
+}
+
+#[test]
+fn a_page_of_html_goes_as_it_looks_and_not_at_all_where_it_cannot_be_printed() {
+    let (w, cloud) = world_and_cloud("drive-html");
+    let a = w.d.add("Alpha");
+    let page = b"<!doctype html><title>Its own</title><p>words";
+    let id = w.put_one(&a, "report.html", page);
+    let d = w.save(&a, &id, json!({}));
+    assert_eq!(d["forms"], json!(["pdf", "raw", "google"]));
+    assert_eq!(
+        (&d["copy"]["form"], &d["copy"]["name"]),
+        (&json!("pdf"), &json!("report.pdf"))
+    );
+    let (printed, sent) = cloud.with(|s| (s.printed.clone(), s.things[2].clone()));
+    assert_eq!(printed, [("report".to_string(), page.to_vec())]);
+    assert_eq!(
+        (sent.mime.as_str(), sent.body.as_slice()),
+        ("application/pdf", &b"%PDF-1.4 printed"[..])
+    );
+    // (one that is not printed is not saved as something else: nothing is sent, and it is said why)
+    cloud.runs();
+    cloud.with(|s| s.pdf = None);
+    let d = w.save(&a, &id, json!({"as": "pdf"}));
+    assert_eq!(
+        d["job"],
+        json!({"stand": "failed", "form": "pdf", "msg": "没有打成 PDF：x"})
+    );
+    assert_eq!(d["copy"]["name"], "report.pdf");
+    // (one whose print is more than the connector takes: known only once it is printed)
+    cloud.with(|s| s.pdf = Some([b"%PDF-".to_vec(), vec![b'x'; 7_600_000]].concat()));
+    let d = w.save(&a, &id, json!({"as": "pdf"}));
+    assert_eq!(
+        d["job"]["msg"],
+        "打成 PDF 有 7.6 MB，Drive 的连接器一次最多收大约 7 MB"
+    );
+    assert!(cloud.runs().is_empty());
+    // (where there is no browser it is not offered, and refused of a page that has not heard of that)
+    cloud.with(|s| s.browser = false);
+    let d = w.item(&a, &id)["drive"].clone();
+    assert_eq!(
+        (&d["forms"], &d["unprinted"]),
+        (&json!(["raw", "google"]), &json!(true))
+    );
+    let (ok, r) = w.press(&a, &id, json!({"as": "pdf"}));
+    assert_eq!((ok, &r["msg"]), (false, &json!("这个文件不能存成这种格式")));
+}
+
+#[test]
+fn a_folder_that_is_gone_or_in_the_trash_is_made_anew() {
+    let (w, cloud) = world_and_cloud("drive-gone");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "x.pdf", b"%PDF-");
+    let names =
+        |t: Vec<(String, String, String)>| -> Vec<String> { t.into_iter().map(|x| x.0).collect() };
+    w.save(&a, &id, json!({}));
+    assert_eq!(names(cloud.tree()), ["Sturnus", "Alpha", "x.pdf"]);
+    // (its own in the trash: it alone, in the same one)
+    cloud.thing("Alpha", |t| t.trashed = true);
+    cloud.runs();
+    w.save(&a, &id, json!({}));
+    assert_eq!(cloud.runs(), [LOOK_TWO, "create_file", LOOK, "create_file"]);
+    cloud.with(|s| {
+        assert_eq!(
+            (&*s.things[3].title, &*s.things[3].parent),
+            ("Alpha", "made-0001")
+        );
+        assert_eq!(s.things[4].parent, "made-0004");
+        assert_eq!(s.things.len(), 5);
+    });
+    // (the one it lies in in the trash, or gone: it is gone with it. It says so itself, but some seconds later; and
+    // one that does not tell where it lies is not taken either)
+    for (away, adrift) in [
+        ("trash", false),
+        ("trash of now", false),
+        ("trash of now", true),
+        ("gone", false),
+    ] {
+        let had = cloud.with(|s| {
+            (s.behind, s.adrift) = (away == "trash of now", adrift);
+            let i = s.things.iter().rposition(|t| t.title == "Sturnus").unwrap();
+            if away == "gone" {
+                s.things[i].id = "gone-for-good".into();
+            } else {
+                s.things[i].trashed = true;
+            }
+            s.things.len()
+        });
+        cloud.runs();
+        let d = w.save(&a, &id, json!({}));
+        let new = names(cloud.tree()).split_off(had);
+        assert_eq!(new[..1], ["Sturnus"], "{away}");
+        assert_eq!(cloud.runs()[0], LOOK_TWO, "{away}");
+        if adrift {
+            // (nor is one just made, whose answer does not tell where it was put)
+            assert_eq!((&d["job"]["stand"], new.len()), (&json!("failed"), 2));
+            cloud.with(|s| (s.behind, s.adrift) = (false, false));
+            assert!(w.save(&a, &id, json!({}))["job"].is_null());
+            continue;
+        }
+        assert!(d["job"].is_null(), "{away}: {d}");
+        assert_eq!((&*new[1], new.len()), ("Alpha", 3), "{away}");
+    }
+    // (how it stands is not found out: nothing is saved, and none is made beside it)
+    let had = cloud.with(|s| {
+        s.blind = "Internal error encountered.";
+        s.things.len()
+    });
+    let d = w.save(&a, &id, json!({}));
+    let why = "没查到 Drive 里那个文件夹，所以没有存：Internal error encountered.";
+    assert_eq!((&d["job"]["msg"], cloud.tree().len()), (&json!(why), had));
+    cloud.with(|s| s.blind = "");
+    // (one the person put somewhere else is used where it is, whatever became of the other)
+    cloud.with(|s| {
+        s.things.push(Thing {
+            id: "elsewhere-1".into(),
+            title: "Elsewhere".into(),
+            ..Thing::default()
+        });
+        let own = s.things.iter().rposition(|t| t.title == "Alpha").unwrap();
+        s.things[own].parent = "elsewhere-1".into();
+        let top = s.things.iter().rposition(|t| t.title == "Sturnus").unwrap();
+        s.things[top].trashed = true;
+    });
+    cloud.runs();
+    w.save(&a, &id, json!({}));
+    assert_eq!(cloud.runs(), [LOOK_TWO, "get_file_metadata", "create_file"]);
+    // (what it lies in is asked after with it from then on. That in the trash: gone with it, though it does not say so
+    // yet; and made anew where they lie, which is made anew itself)
+    let looks = format!("{LOOK_TWO} + get_file_metadata");
+    w.save(&a, &id, json!({}));
+    assert_eq!(cloud.runs(), [&looks, "create_file"]);
+    cloud.thing("Elsewhere", |t| t.trashed = true);
+    cloud.with(|s| s.behind = true);
+    let had = names(cloud.tree()).len();
+    assert!(w.save(&a, &id, json!({}))["job"].is_null());
+    assert_eq!(cloud.runs()[0], looks);
+    let new = names(cloud.tree()).split_off(had);
+    assert_eq!(
+        (new.len(), &new[..2]),
+        (3, &["Sturnus", "Alpha"].map(String::from)[..])
+    );
+    // (put into another that is in the trash at once: nor is it taken the first time it is seen there)
+    cloud.with(|s| {
+        let own = s.things.iter().rposition(|t| t.title == "Alpha").unwrap();
+        s.things[own].parent = "elsewhere-1".into();
+    });
+    let had = names(cloud.tree()).len();
+    assert!(w.save(&a, &id, json!({}))["job"].is_null());
+    assert_eq!(names(cloud.tree()).split_off(had)[0], "Alpha");
+}
+
+/// Two matters' folders lie in the one at the top. That in the trash, and made anew for the first of them: the second's
+/// lies in the old one still, in the trash with it, and is made anew too, in the new one.
+#[test]
+fn a_matter_s_folder_is_gone_with_the_one_at_the_top_also_after_that_was_made_anew() {
+    let (w, cloud) = world_and_cloud("drive-gone-two");
+    let all = ["Alpha", "Beta", "Gamma", "Delta"].map(|n| {
+        let m = w.d.add(n);
+        let f = w.put_one(&m, &format!("{n}.pdf"), b"%PDF-");
+        w.save(&m, &f, json!({}));
+        (m, f)
+    });
+    // (which folder the last thing lies in, and which that lies in)
+    let way = || {
+        cloud.with(|s| {
+            let of = |id: &str| s.things.iter().find(|t| t.id == id).unwrap().clone();
+            let own = of(&s.things.last().unwrap().parent);
+            (own.title.clone(), own.id.clone(), of(&own.parent))
+        })
+    };
+    let save = |n: usize| {
+        let d = w.save(&all[n].0, &all[n].1, json!({}));
+        assert!(d["job"].is_null(), "{d}");
+        let (title, id, top) = way();
+        assert_eq!(title, ["Alpha", "Beta", "Gamma", "Delta"][n]);
+        assert!(!top.trashed, "{top:?}");
+        (id, top)
+    };
+    // (the third's was put somewhere else by the person: it stays the one)
+    cloud.with(|s| {
+        s.things.push(Thing {
+            id: "elsewhere-1".into(),
+            title: "Elsewhere".into(),
+            ..Thing::default()
+        });
+    });
+    cloud.thing("Gamma", |t| t.parent = "elsewhere-1".into());
+    cloud.thing("Sturnus", |t| t.trashed = true);
+    let first = save(0);
+    assert_eq!(save(1).1.id, first.1.id);
+    assert_eq!(save(2).1.id, "elsewhere-1");
+    let tops = || {
+        cloud
+            .tree()
+            .into_iter()
+            .filter(|t| t.0 == "Sturnus")
+            .count()
+    };
+    assert_eq!(tops(), 2);
+    // (the old one is taken out of the trash again: what lies in it is as it was, and none is made beside it)
+    cloud.thing("Sturnus", |t| t.trashed = false);
+    let old = w.item(&all[3].0, &all[3].1)["drive"]["copy"]["folder"].clone();
+    let had = cloud.tree().len();
+    let (id, top) = save(3);
+    assert_eq!((old, top.id), (json!(folder_at(&id)), "made-0001".into()));
+    assert_eq!((cloud.tree().len(), tops()), (had + 1, 2));
+    // (and put there again: what lies in it is gone with it at once, before it says so itself)
+    cloud.with(|s| {
+        s.things[0].trashed = true;
+        s.behind = true;
+    });
+    assert_eq!(save(3).1.id, first.1.id);
+    cloud.with(|s| {
+        s.things[0].trashed = false;
+        s.behind = false;
+    });
+    let id = way().1;
+    // (put by the person into the new one, which goes to the trash then: gone with it)
+    cloud.with(|s| {
+        let own = s.things.iter().position(|t| t.id == id).unwrap();
+        s.things[own].parent = first.1.id.clone();
+        let top = s.things.iter().position(|t| t.id == first.1.id).unwrap();
+        s.things[top].trashed = true;
+    });
+    assert_ne!(save(3).0, id);
+    assert_eq!(tops(), 3);
+}
+
+/// The address of a folder in Drive.
+fn folder_at(id: &str) -> String {
+    format!("https://drive.google.com/drive/folders/{id}")
+}
+
+#[test]
+fn a_copy_others_would_see_is_made_only_on_the_person_s_word() {
+    let (w, cloud) = world_and_cloud("drive-shared");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "x.pdf", b"%PDF-");
+    w.save(&a, &id, json!({}));
+    let one = |id: &str, kind: &str| json!({"id": id, "role": "reader", "type": kind, "displayName": format!("N {id}")});
+    let made = || cloud.with(|s| s.things.len());
+    let but_names = |who: &Value| {
+        let mut who = who.clone();
+        assert!(who.as_object_mut().unwrap().shift_remove("names").is_some());
+        who
+    };
+    cloud.thing("Alpha", |t| {
+        t.who = vec![one("p-2", "user"), one("p-3", "group")]
+    });
+    let d = w.save(&a, &id, json!({}));
+    let who = d["job"]["who"].clone();
+    assert_eq!(
+        (&d["job"]["stand"], &d["job"]["form"]),
+        (&json!("asks"), &json!("raw"))
+    );
+    // (a group is no person: it is said to be one, and both by name)
+    let mut told = who.clone();
+    assert!(told["key"].take().as_str().unwrap().starts_with("1g1-"));
+    assert_eq!(
+        told,
+        json!({"people": 1, "groups": 1, "domain": false, "all": false, "key": null, "names": ["N p-2", "N p-3"]})
+    );
+    assert_eq!(made(), 3);
+    // (a word for others than those is none)
+    let d = w.save(&a, &id, json!({"agreed": "1g1-00000000"}));
+    assert_eq!((&d["job"]["stand"], made()), (&json!("asks"), 3));
+    let d = w.save(&a, &id, json!({"agreed": who["key"]}));
+    assert!(d["job"].is_null(), "{d}");
+    assert_eq!((&d["copy"]["who"], made()), (&but_names(&who), 4));
+    // (kept: the next is not asked about, until it is others who see it)
+    let d = w.save(&a, &id, json!({}));
+    assert!(d["job"].is_null() && made() == 5, "{d}");
+    cloud.thing("Alpha", |t| t.who[1] = one("p-4", "user"));
+    let d = w.save(&a, &id, json!({}));
+    assert_eq!((&d["job"]["stand"], made()), (&json!("asks"), 5));
+    // (it is those of before again by the time the person answers: their word is for the ones they were asked about,
+    // and the one they gave before was over with that question)
+    let others = d["job"]["who"]["key"].clone();
+    cloud.thing("Alpha", |t| t.who[1] = one("p-3", "group"));
+    let d = w.save(&a, &id, json!({"agreed": others}));
+    assert_eq!(
+        (&d["job"]["stand"], &d["job"]["who"], made()),
+        (&json!("asks"), &who, 5)
+    );
+    // (no longer shared, and shared again: asked again)
+    cloud.thing("Alpha", |t| t.who.clear());
+    let d = w.save(&a, &id, json!({}));
+    assert_eq!((&d["copy"]["who"]["key"], made()), (&json!("0"), 6));
+    cloud.thing("Alpha", |t| {
+        t.who = vec![one("p-2", "user"), one("p-3", "group")]
+    });
+    let d = w.save(&a, &id, json!({}));
+    assert_eq!((&d["job"]["stand"], made()), (&json!("asks"), 6));
+    // (a folder not there yet would lie in one that others see: asked before it is made)
+    cloud.thing("Sturnus", |t| {
+        t.who = vec![one("anyoneWithLink", "anyone"), one("d-1", "domain")]
+    });
+    let b = w.d.add("Beta");
+    let other = w.put_one(&b, "y.pdf", b"%PDF-");
+    let d = w.save(&b, &other, json!({}));
+    let who = &d["job"]["who"];
+    assert_eq!(
+        (&who["people"], &who["domain"], &who["all"]),
+        (&json!(0), &json!(true), &json!(true))
+    );
+    assert_eq!(made(), 6);
+    let d = w.save(&b, &other, json!({"agreed": who["key"]}));
+    assert!(d["job"].is_null() && made() == 8, "{d}");
+    // (where it is not told who sees it, it is not saved)
+    cloud.with(|s| s.mute = true);
+    let d = w.save(&a, &id, json!({}));
+    let msg = d["job"]["msg"].as_str().unwrap();
+    assert!(msg.starts_with("没查到") && made() == 8, "{msg}");
+}
+
+/// Two files of a matter are asked about, one while one person sees the folder and one while another does. A yes to a
+/// question is about those it named and nobody else, also where these others were agreed to for the other file.
+#[test]
+fn a_yes_is_about_the_people_it_was_asked_about() {
+    let (w, cloud) = world_and_cloud("drive-two-questions");
+    let a = w.d.add("Alpha");
+    let (x, y) = (
+        w.put_one(&a, "x.pdf", b"%PDF-x"),
+        w.put_one(&a, "y.pdf", b"%PDF-y"),
+    );
+    w.save(&a, &x, json!({}));
+    let sees = |id: &str| {
+        let one = json!({"id": id, "role": "reader", "type": "user", "displayName": id});
+        cloud.thing("Alpha", |t| t.who = vec![one.clone()]);
+    };
+    let asked = |d: Value| -> Value {
+        assert_eq!(d["job"]["stand"], "asks", "{d}");
+        d["job"]["who"]["key"].clone()
+    };
+    let there = || cloud.tree().len();
+    sees("p-2");
+    let first = asked(w.save(&a, &x, json!({})));
+    sees("p-3");
+    let other = asked(w.save(&a, &y, json!({})));
+    let d = w.save(&a, &y, json!({"agreed": other}));
+    assert!(d["job"].is_null() && there() == 4, "{d}");
+    // (the question about the first file is still the one about the first person)
+    let d = w.item(&a, &x)["drive"].clone();
+    assert_eq!(asked(d), first);
+    assert_eq!(asked(w.save(&a, &x, json!({"agreed": first}))), other);
+    assert_eq!(there(), 4);
+    // (nor does a word that answers no question that stands: it asks. What was agreed to for the folder is not over
+    // with that, and holds for a press that is no answer)
+    assert_eq!(asked(w.save(&a, &y, json!({"agreed": first}))), other);
+    assert!(w.save(&a, &y, json!({}))["job"].is_null() && there() == 5);
+    assert!(w.save(&a, &x, json!({"agreed": other}))["job"].is_null());
+    assert_eq!(there(), 6);
+}
+
+/// That only the person sees a copy is said once it was asked, also of a folder that was made just now.
+#[test]
+fn nothing_is_put_into_a_new_folder_before_it_is_told_who_sees_it() {
+    let (w, cloud) = world_and_cloud("drive-mute");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "z.pdf", b"%PDF-");
+    cloud.with(|s| s.mute = true);
+    let d = w.save(&a, &id, json!({}));
+    let msg = d["job"]["msg"].as_str().unwrap();
+    assert!(msg.starts_with("没查到") && d["copy"].is_null(), "{msg}");
+    assert_eq!(cloud.runs(), ["create_file", "create_file", LOOK]);
+    // (told again: it goes into that one, and none is made beside it)
+    cloud.with(|s| s.mute = false);
+    assert!(w.save(&a, &id, json!({}))["job"].is_null());
+    assert_eq!(cloud.runs(), [LOOK_TWO, "create_file"]);
+}
+
+/// A press is about the file as the page shows it, and the person's word about what they were asked: another version of
+/// the file, or another form, is not sent on it.
+#[test]
+fn what_is_saved_is_what_the_person_had_before_them() {
+    let (w, cloud) = world_and_cloud("drive-shown");
+    let a = w.d.add("Alpha");
+    let one = gives(&w, &a, "wk", "weekly.md", b"v1").unwrap().id;
+    let of = || w.item(&a, &one)["drive"]["of"].clone();
+    let sent = || {
+        cloud.with(|s| {
+            let last = s.things.iter().rev().find(|t| !t.body.is_empty());
+            last.map(|t| (t.body.clone(), t.mime.contains("google")))
+        })
+    };
+    let first = of();
+    let again = gives(&w, &a, "wk", "weekly.md", b"v2").unwrap().id;
+    assert!(again == one && first != of());
+    let (ok, r) = w.press(&a, &one, json!({"of": first}));
+    assert_eq!(
+        (ok, &r["msg"]),
+        (
+            false,
+            &json!("这个文件刚换过一版，所以没有存：看一眼现在的，再存")
+        )
+    );
+    assert!(cloud.runs().is_empty() && w.item(&a, &one)["drive"]["job"].is_null());
+    w.save(&a, &one, json!({"of": of()}));
+    assert_eq!(sent(), Some((b"v2".to_vec(), true)));
+    // (asked about, and changed before the answer: that answer is about the one before. The question is over)
+    let two = json!({"id": "p-2", "role": "reader", "type": "user"});
+    cloud.thing("Alpha", |t| t.who = vec![two.clone()]);
+    let (ok, _) = w.press(&a, &one, json!({"of": of()}));
+    let asks = w.settled(&a, &one)["job"].clone();
+    assert!(ok && asks["stand"] == "asks" && asks["of"] == of());
+    gives(&w, &a, "wk", "weekly.md", b"v3").unwrap();
+    let word = json!({"of": asks["of"], "agreed": asks["who"]["key"]});
+    assert!(!w.press(&a, &one, word).0);
+    assert!(w.item(&a, &one)["drive"]["job"].is_null());
+    assert_eq!(sent(), Some((b"v2".to_vec(), true)));
+    // (asked about one form, and answered for another: asked again)
+    let agreed = json!({"agreed": asks["who"]["key"]});
+    let asks = |d: &Value| (d["job"]["stand"].clone(), d["job"]["form"].clone());
+    let d = w.save(&a, &one, agreed.clone());
+    assert_eq!(asks(&d), (json!("asks"), json!("google")));
+    let raw = json!({"as": "raw", "agreed": agreed["agreed"]});
+    let d = w.save(&a, &one, raw.clone());
+    assert_eq!(asks(&d), (json!("asks"), json!("raw")));
+    assert_eq!(sent(), Some((b"v2".to_vec(), true)));
+    assert!(w.save(&a, &one, raw)["job"].is_null());
+    assert_eq!(sent(), Some((b"v3".to_vec(), false)));
+    // (what there is to say of one that was sent is not over with a press on a version of before, whether it is about
+    // the file as it is or that has changed since)
+    let third = of();
+    cloud.with(|s| s.astray = "cut");
+    let d = w.save(&a, &one, json!({"as": "raw"}));
+    assert_eq!(d["job"]["stand"], "unsure");
+    cloud.runs();
+    let (ok, _) = w.press(&a, &one, json!({"of": first}));
+    assert!(!ok && w.item(&a, &one)["drive"]["job"]["stand"] == "unsure");
+    gives(&w, &a, "wk", "weekly.md", b"v4").unwrap();
+    // (and without a version nothing is sent)
+    for of in [third, json!(""), Value::Null] {
+        let (ok, r) = w.press(&a, &one, json!({"of": of}));
+        assert!(
+            !ok && r["msg"].as_str().unwrap().contains("刚换过一版"),
+            "{r}"
+        );
+        assert_eq!(w.item(&a, &one)["drive"]["job"]["stand"], "unsure");
+    }
+    assert!(cloud.runs().is_empty());
+}
+
+/// A file of the matter's folder that was written over is another one, also where its size and its time are those of
+/// before (as a tool that keeps the times leaves them), and its copy an older one; not where its rights alone changed,
+/// or it was written over with what it held. One whose version cannot be told is not saved.
+#[test]
+fn a_file_of_the_folder_is_known_by_more_than_its_time() {
+    let (w, cloud) = world_and_cloud("drive-time");
+    let (repo, a) = w.repo("proj", &[("plan.txt", "v1")]);
+    let (ok, r) = w.act(json!({"do": "file_ref", "id": a, "path": "plan.txt", "name": ""}));
+    assert!(ok, "{r}");
+    let id = r["item"]["id"].as_str().unwrap().to_string();
+    let path = Path::new(&repo).join("plan.txt");
+    let tell = || {
+        let x = w.item(&a, &id);
+        (x["version"].clone(), x["drive"].clone())
+    };
+    let (version, first) = tell();
+    assert!(w.save(&a, &id, json!({"of": first["of"]}))["job"].is_null());
+    let time = std::fs::metadata(&path).unwrap().modified().unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(tell().1["copy"]["old"], false);
+    let write = |text: &[u8], at: std::time::SystemTime| {
+        std::fs::write(&path, text).unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(at).unwrap();
+        tell()
+    };
+    let later = time + std::time::Duration::from_secs(60);
+    for (text, at, old) in [
+        (b"v2", time, true),
+        (b"v1", later, false),
+        (b"v2", time, true),
+    ] {
+        let now = write(text, at);
+        assert!(now.0 != version && now.1["of"] != first["of"], "{now:?}");
+        assert_eq!(now.1["copy"]["old"], old, "{now:?}");
+    }
+    let now = tell();
+    let sent = cloud.tree().len();
+    let (ok, r) = w.press(&a, &id, json!({"of": first["of"]}));
+    assert!(
+        !ok && r["msg"].as_str().unwrap().contains("刚换过一版"),
+        "{r}"
+    );
+    assert_eq!(cloud.tree().len(), sent);
+    let d = w.save(&a, &id, json!({"of": now.1["of"]}));
+    assert!(d["job"].is_null() && d["copy"]["old"] == false, "{d}");
+    assert_eq!(cloud.with(|s| s.things.last().unwrap().body.clone()), b"v2");
+    // (its folder is shut: which version it is, is not known. There is nothing to press then, and nothing said of the
+    // copy but that it is there)
+    let shown = {
+        let _s = Shut::these(&[Path::new(&repo)]);
+        tell()
+    };
+    assert_eq!(
+        (&shown.0, &shown.1["forms"], &shown.1["copy"]["old"]),
+        (&json!(""), &json!([]), &json!(false))
+    );
+    let sent = cloud.tree().len();
+    write(b"v3", time);
+    let (ok, r) = w.press(&a, &id, json!({"of": shown.1["of"]}));
+    assert!(!ok && cloud.tree().len() == sent, "{r}");
+}
+
+/// Something was sent, and Drive's answer is missing or does not say what it is about: nobody knows whether it lies
+/// there. That is said, with the way to the folder, and nothing is sent again by itself; nor is it when it lies there
+/// twice, or could not be written down here.
+#[test]
+fn what_was_sent_without_a_clear_answer_is_said_to_be_so_and_not_sent_again() {
+    let (w, cloud) = world_and_cloud("drive-unsure");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "Week-1.txt", b"report");
+    let folder = "https://drive.google.com/drive/folders/made-0002";
+    let there = || cloud.with(|s| s.things.iter().filter(|t| !t.body.is_empty()).count());
+    for (n, (astray, why)) in [
+        ("cut", "没有收到 Drive 的回执"),
+        ("late", "Claude Code 等了两分钟也没有做完"),
+        ("bare", "Drive 的回执说的不是这一份"),
+        ("other", "Drive 的回执说的不是这一份"),
+        ("words", "只收到一句「MCP error -32001: Request timed out」"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        cloud.with(|s| s.astray = astray);
+        let d = w.save(&a, &id, json!({}));
+        let msg =
+            format!("{why}，说不准存进去没有：先打开 Drive 里的文件夹看一眼，没有的话再存一次。");
+        assert_eq!(
+            d["job"],
+            json!({"stand": "unsure", "form": "raw", "msg": msg, "open": folder}),
+            "{astray}"
+        );
+        assert!(d["copy"].is_null() && there() == n + 1, "{astray}");
+    }
+    // (the model sends it under another name, or in another way: as little is known)
+    cloud.runs();
+    cloud.with(|s| (s.astray, s.bent) = ("", true));
+    let d = w.save(&a, &id, json!({}));
+    assert_eq!(d["job"]["stand"], "failed", "{d}");
+    cloud.with(|s| s.bent = false);
+    // (what it was refused, and then did: it is there, once, and there is nothing to say)
+    cloud.with(|s| s.astray = "again");
+    let had = there();
+    let d = w.save(&a, &id, json!({}));
+    assert!(d["job"].is_null() && d["copy"]["link"].is_string(), "{d}");
+    assert_eq!(there(), had + 1);
+    // (twice: it is there, and the one too many is said)
+    cloud.with(|s| s.astray = "twice");
+    let had = there();
+    let d = w.save(&a, &id, json!({}));
+    assert_eq!(
+        d["job"],
+        json!({"stand": "also", "form": "raw", "open": folder,
+               "msg": "存好了，不过 Claude 可能多存了一份：打开文件夹看看，多出来的可以删掉。"})
+    );
+    assert!(d["copy"]["link"].is_string() && there() == had + 2, "{d}");
+    // (there, and not written down here: where it lies is told while it is known)
+    cloud.with(|s| s.astray = "");
+    refuse(&w, "saved", "INSERT ON mf_drive");
+    let before = d["copy"].clone();
+    let d = w.save(&a, &id, json!({}));
+    let last = cloud.with(|s| s.things.last().unwrap().id.clone());
+    assert_eq!(
+        (&d["job"]["stand"], &d["job"]["open"]),
+        (
+            &json!("also"),
+            &json!(format!("https://drive.google.com/file/d/{last}/view"))
+        )
+    );
+    let msg = d["job"]["msg"].as_str().unwrap();
+    assert!(
+        msg.starts_with("已经存到 Drive 了，但这边没记下来（"),
+        "{msg}"
+    );
+    assert_eq!((&d["copy"], there()), (&before, had + 3));
+    // (read, and put away; not by a page that shows what there was to say of the one before)
+    let last = w.item(&a, &id)["drive"]["job"].clone();
+    w.save(&a, &id, json!({}));
+    for before in [last["id"].clone(), json!("x")] {
+        w.read(&a, &id, Some(before));
+        assert_eq!(w.item(&a, &id)["drive"]["job"]["stand"], "also");
+    }
+    w.read(&a, &id, None);
+    assert!(w.item(&a, &id)["drive"]["job"].is_null());
+}
+
+/// A folder that may have been made twice: the copy is in the one that was told, and the other is said, by its name,
+/// once it is saved. Of one that is not known to be made nothing is kept, and nothing is saved.
+#[test]
+fn a_folder_too_many_is_said_with_the_copy() {
+    let (w, cloud) = world_and_cloud("drive-folders");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "x.pdf", b"%PDF-");
+    cloud.with(|s| s.astray = "folder words");
+    let d = w.save(&a, &id, json!({}));
+    assert_eq!(
+        (&d["job"]["stand"], &d["job"]["msg"]),
+        (
+            &json!("failed"),
+            &json!(
+                "只收到一句「MCP error -32001: Request timed out」，所以没有存：Drive 里可能多了一个空的文件夹「Sturnus」，可以删掉。再试一次"
+            )
+        )
+    );
+    assert_eq!((cloud.tree().len(), &d["copy"]), (1, &json!(null)));
+    cloud.with(|s| s.astray = "folder twice");
+    let d = w.save(&a, &id, json!({}));
+    let empty = |name: &str| {
+        format!("Drive 里可能多了一个空的文件夹「{name}」：这一份不在那里面，可以把它删掉")
+    };
+    let msg = format!("存好了，不过 {}；{}。", empty("Sturnus"), empty("Alpha"));
+    let own = cloud.with(|s| s.things.last().unwrap().parent.clone());
+    assert_eq!(
+        d["job"],
+        json!({"stand": "also", "form": "raw", "msg": msg, "open": folder_at(&own)})
+    );
+    let names: Vec<String> = cloud.tree().into_iter().map(|t| t.0).collect();
+    assert_eq!(
+        names[1..],
+        ["Sturnus", "Sturnus", "Alpha", "Alpha", "x.pdf"]
+    );
+    // (the next goes into the same one, and there is nothing to say of that)
+    let d = w.save(&a, &id, json!({}));
+    assert!(
+        d["job"].is_null() && d["copy"]["folder"] == folder_at(&own),
+        "{d}"
+    );
+    // (others see the new one, so the person is asked before anything lies in it: the other is said once it does)
+    let b = w.d.add("Beta");
+    let two = w.put_one(&b, "y.pdf", b"%PDF-");
+    cloud.with(|s| s.guests = vec![json!({"id": "p-2", "role": "reader", "type": "user"})]);
+    let d = w.save(&b, &two, json!({}));
+    assert_eq!(d["job"]["stand"], "asks", "{d}");
+    cloud.with(|s| (s.guests, s.astray) = (vec![], ""));
+    let d = w.save(&b, &two, json!({"agreed": d["job"]["who"]["key"]}));
+    let msg = format!("存好了，不过 {}。", empty("Beta"));
+    assert_eq!(
+        (&d["job"]["stand"], &d["job"]["msg"]),
+        (&json!("also"), &json!(msg))
+    );
+    assert!(w.save(&b, &two, json!({}))["job"].is_null());
+}
+
+/// What is kept of a copy and cannot be read any more takes nothing else with it: who could see it is not known then,
+/// which is not nobody; a row that is none is as no copy at all.
+#[test]
+fn a_damaged_row_of_a_copy_does_not_hide_the_files() {
+    let (w, _cloud) = world_and_cloud("drive-damage");
+    let a = w.d.add("Alpha");
+    let (x, y) = (w.put_one(&a, "x.txt", b"x"), w.put_one(&a, "y.txt", b"y"));
+    w.save(&a, &x, json!({}));
+    let update = |q: &str| {
+        w.d.book
+            .tx(|c| {
+                c.execute_batch(q)?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    update("UPDATE mf_drive SET who = 'unknown'");
+    let copy = w.item(&a, &x)["drive"]["copy"].clone();
+    assert!(copy["who"].is_null() && copy["link"].is_string(), "{copy}");
+    update("UPDATE mf_drive SET at = 'unknown'");
+    assert_eq!(w.ids(&a).len(), 2);
+    assert!(w.item(&a, &x)["drive"]["copy"].is_null());
+    assert!(w.item(&a, &y)["drive"]["forms"].is_array());
+}
+
+#[test]
+fn a_connection_that_is_not_there_and_every_refusal_is_said_and_nothing_is_saved() {
+    let (w, cloud) = world_and_cloud("drive-no");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "x.pdf", b"%PDF-");
+    for (status, link) in [
+        ("needs-auth", "sign"),
+        ("failed", "bad"),
+        ("pending", "bad"),
+        ("disabled", "none"),
+        ("", "none"),
+    ] {
+        cloud.with(|s| s.status = status);
+        let d = w.save(&a, &id, json!({}));
+        assert_eq!(
+            d,
+            json!({"forms": ["raw"], "job": {"stand": "unlinked", "form": "raw", "link": link}}),
+            "{status}"
+        );
+    }
+    assert_eq!(cloud.runs().len(), 5);
+    cloud.with(|s| s.status = "connected");
+    // (a model that did nothing is asked once more; one that did something else is not taken at its word)
+    cloud.with(|s| s.idle = 2);
+    let d = w.save(&a, &id, json!({}));
+    let astray = "Claude 没有照着做，所以没有存成：再试一次";
+    assert_eq!((&d["job"]["msg"], cloud.runs().len()), (&json!(astray), 2));
+    // (what it made instead, if anything, is a folder: that one may be left there is said)
+    cloud.with(|s| s.bent = true);
+    let d = w.save(&a, &id, json!({}));
+    let left = "没有收到 Drive 的回执，所以没有存：Drive 里可能多了一个空的文件夹「Sturnus」，可以删掉。再试一次";
+    assert_eq!((&d["job"]["msg"], cloud.runs().len()), (&json!(left), 1));
+    cloud.with(|s| (s.bent, s.things) = (false, vec![]));
+    for (refuse, broken, says) in [
+        (
+            "Nothing was uploaded: the file is over the limit",
+            false,
+            "Drive 没有收：Nothing was uploaded: the file is over the limit",
+        ),
+        (
+            "",
+            true,
+            "Claude Code 没有做成：exit status 1: no space left",
+        ),
+    ] {
+        cloud.with(|s| (s.refuse, s.broken) = (refuse, broken));
+        let d = w.save(&a, &id, json!({}));
+        assert_eq!(
+            d["job"],
+            json!({"stand": "failed", "form": "raw", "msg": says})
+        );
+    }
+    assert!(cloud.tree().is_empty());
+    // (read, and put away by the person)
+    w.read(&a, &id, None);
+    assert!(w.item(&a, &id)["drive"]["job"].is_null());
+    // (once: the first run's folder is known, and the second goes on from there)
+    cloud.with(|s| (s.broken, s.idle) = (false, 1));
+    let d = w.save(&a, &id, json!({}));
+    assert!(d["job"].is_null(), "{d}");
+    assert_eq!(cloud.tree().len(), 3);
+}
+
+#[test]
+fn what_cannot_be_saved_is_said_at_once_and_nothing_is_started() {
+    let (mut w, cloud) = world_and_cloud("drive-refused");
+    let (repo, a) = w.repo("proj", &[("docs/plan.md", "# plan\n")]);
+    w.page(&a, "http://127.0.0.1:8790/", "控制台", "", NOW);
+    assert!(w.item(&a, "p:控制台")["drive"].is_null());
+    let large = w.put_one(&a, "a.zip", &vec![b'x'; 7_500_001]);
+    let small = w.put_one(&a, "b.md", b"# b");
+    let (ok, r) = w.act(json!({"do": "file_ref", "id": a, "path": "docs/plan.md", "name": ""}));
+    assert!(ok, "{r}");
+    let plan = r["item"]["id"].as_str().unwrap().to_string();
+    std::fs::write(Path::new(&repo).join("none.txt"), "").unwrap();
+    let (ok, r) = w.act(json!({"do": "file_ref", "id": a, "path": "none.txt", "name": ""}));
+    assert!(ok, "{r}");
+    let empty = r["item"]["id"].as_str().unwrap().to_string();
+    let refused = |item: &str, more: Value| {
+        let (ok, r) = w.press(&a, item, more);
+        assert!(!ok, "{item}: {r}");
+        r["msg"].as_str().unwrap().to_string()
+    };
+    assert_eq!(
+        refused(&large, json!({})),
+        "它有 7.5 MB，Drive 的连接器一次最多收大约 7 MB"
+    );
+    assert_eq!(
+        refused(&small, json!({"as": "pdf"})),
+        "这个文件不能存成这种格式"
+    );
+    assert_eq!(
+        refused(&small, json!({"as": "x"})),
+        "这个文件不能存成这种格式"
+    );
+    assert_eq!(
+        refused(&empty, json!({})),
+        "这个文件是空的，Drive 的连接器不收"
+    );
+    assert_eq!(refused("f-none", json!({})), "没有这个文件了");
+    assert_eq!(refused("p:控制台", json!({})), "没有这个文件了");
+    std::fs::remove_file(Path::new(&repo).join("docs/plan.md")).unwrap();
+    assert_eq!(w.item(&a, &plan)["drive"]["forms"], json!([]));
+    assert_eq!(refused(&plan, json!({})), "这个文件读不到了");
+    // (a deck to try things on saves nothing; nor does one with no Claude Code beside it)
+    w._env.set("STURNUS_DRY", "1");
+    let (ok, r) = w.press(&a, &small, json!({}));
+    assert_eq!(
+        (ok, &r["msg"]),
+        (false, &json!("（试用）这里不会真的存到 Drive"))
+    );
+    w._env.unset("STURNUS_DRY");
+    let none = Arc::new(w.f.clone().saving(Arc::new(Nothing))) as Arc<dyn api::Files>;
+    w.d.d.files.set(Some(none));
+    let (ok, r) = w.press(&a, &small, json!({}));
+    assert!(
+        !ok && r["msg"].as_str().unwrap().contains("没有找到 Claude Code"),
+        "{r}"
+    );
+    assert!(cloud.runs().is_empty());
+    for x in [&large, &small, &plan, &empty] {
+        assert!(w.item(&a, x)["drive"]["job"].is_null());
+    }
+}
+
+#[test]
+fn copies_are_made_one_after_another_and_each_says_how_it_stands() {
+    let (w, cloud) = world_and_cloud("drive-turns");
+    let a = w.d.add("Alpha");
+    let ids: Vec<String> = (0..10)
+        .map(|i| w.put_one(&a, &format!("{i}.pdf"), b"%PDF-"))
+        .collect();
+    let stand = |i: usize| w.item(&a, &ids[i])["drive"]["job"]["stand"].clone();
+    cloud.let_by(0);
+    let (ok, r) = w.press(&a, &ids[0], json!({}));
+    assert_eq!((ok, &r["msg"]), (true, &json!("")));
+    for _ in 0..1000 {
+        if stand(0) == "makes" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    for id in &ids[1..8] {
+        assert!(w.press(&a, id, json!({})).0);
+    }
+    assert_eq!(
+        (stand(0), stand(1), stand(7)),
+        (json!("makes"), json!("waits"), json!("waits"))
+    );
+    // (pressed again while it is on its way: one copy; put away meanwhile: it is not. And there is an end to the row)
+    assert!(w.press(&a, &ids[1], json!({})).0);
+    w.read(&a, &ids[1], None);
+    assert_eq!(stand(1), "waits");
+    let (ok, r) = w.press(&a, &ids[8], json!({}));
+    assert_eq!(
+        (ok, &r["msg"]),
+        (false, &json!("前面还有 8 份在存，等一下再存"))
+    );
+    cloud.let_by(usize::MAX);
+    for id in &ids[..8] {
+        assert!(w.settled(&a, id)["job"].is_null());
+    }
+    // (the folders made once, and each file once)
+    let mut names: Vec<String> = cloud.tree().into_iter().map(|t| t.0).collect();
+    assert_eq!(names[..2], ["Sturnus", "Alpha"]);
+    names.sort();
+    assert_eq!(names.len(), 10);
+    assert_eq!(names[..3], ["0.pdf", "1.pdf", "2.pdf"]);
+}
+
+/// The list is read while copies end: one is on its way or it is there, never neither (which the page would take for
+/// nothing having been pressed).
+#[test]
+fn a_copy_that_ends_while_the_list_is_read_is_never_nowhere() {
+    let (w, _cloud) = world_and_cloud("drive-ends");
+    let a = w.d.add("Alpha");
+    let id = w.put_one(&a, "x.pdf", b"%PDF-");
+    for i in 1..=80 {
+        w.at(NOW + f64::from(i));
+        let d = w.save(&a, &id, json!({}));
+        assert_eq!(d["copy"]["at"], NOW + f64::from(i), "{i}: {d}");
+    }
+}
+
+#[test]
+fn a_copy_of_a_file_that_changed_since_is_an_older_one_and_goes_with_the_file() {
+    let (w, cloud) = world_and_cloud("drive-old");
+    let (repo, a) = w.repo("proj", &[("docs/plan.md", "# plan\n")]);
+    let (ok, r) = w.act(json!({"do": "file_ref", "id": a, "path": "docs/plan.md", "name": ""}));
+    assert!(ok, "{r}");
+    let plan = r["item"]["id"].as_str().unwrap().to_string();
+    let kept = gives(&w, &a, "wk", "report.pdf", b"%PDF-1").unwrap().id;
+    let old = |id: &str| w.item(&a, id)["drive"]["copy"]["old"].clone();
+    for id in [&plan, &kept] {
+        let d = w.save(&a, id, json!({}));
+        assert_eq!(d["copy"]["old"], false, "{d}");
+    }
+    std::fs::write(Path::new(&repo).join("docs/plan.md"), "# another plan\n").unwrap();
+    assert_eq!((old(&plan), old(&kept)), (json!(true), json!(false)));
+    let again = gives(&w, &a, "wk", "report.pdf", b"%PDF-2").unwrap().id;
+    assert_eq!((again == kept, old(&kept)), (true, json!(true)));
+    assert_eq!(w.save(&a, &kept, json!({}))["copy"]["old"], false);
+    // (renamed, it is the same file)
+    let (ok, _) =
+        w.act(json!({"do": "file_name", "id": a, "item": kept, "name": "周报", "note": ""}));
+    assert!(ok && old(&kept) == false);
+    // (gone from the folder: it cannot be saved, and where the last copy lies is still said)
+    std::fs::remove_file(Path::new(&repo).join("docs/plan.md")).unwrap();
+    let d = w.item(&a, &plan)["drive"].clone();
+    assert_eq!(
+        (&d["forms"], &d["copy"]["name"]),
+        (&json!([]), &json!("plan"))
+    );
+    // (moved to another matter, it takes with it what is known of its copy, and the next lies in that one's folder)
+    let b = w.d.add("Beta");
+    let (ok, r) = w.act(json!({"do": "file_move", "id": a, "item": kept, "to": b}));
+    assert!(ok, "{r}");
+    // (its copy lies where it was put, which is not that matter's folder)
+    let folder = || {
+        let link = w.item(&b, &kept)["drive"]["copy"]["folder"].clone();
+        let id = link
+            .as_str()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string();
+        cloud.with(|s| s.things.iter().find(|t| t.id == id).unwrap().title.clone())
+    };
+    let own = cloud.tree()[1].0.clone();
+    assert_eq!(folder(), own);
+    w.save(&b, &kept, json!({}));
+    assert_eq!(folder(), "Beta");
+    let last = cloud.tree().pop().unwrap();
+    assert!(last.0.starts_with("周报 ") && last.1 == "Beta", "{last:?}");
+    // (removed, and put back within its ten minutes; after them nothing is kept of it)
+    let rows = || -> i64 {
+        let n = |c: &rusqlite::Connection| {
+            c.query_row("SELECT count(*) FROM mf_drive", [], |r| r.get(0))
+        };
+        w.d.book.read(|c| Ok(n(c)?)).unwrap()
+    };
+    let drop = || w.act(json!({"do": "file_drop", "id": b, "item": kept})).1["undo"].clone();
+    let undo = drop();
+    w.f.sweep(NOW + 60.0).unwrap();
+    assert!(w.act(json!({"do": "file_back", "id": b, "undo": undo})).0);
+    assert!(w.item(&b, &kept)["drive"]["copy"]["link"].is_string());
+    drop();
+    assert_eq!(rows(), 2);
+    w.f.sweep(NOW + 700.0).unwrap();
+    assert_eq!(rows(), 1);
+}
+
+/// A file that is open on the whole page, saved to Drive, over what the deck's own code answers at each step:
+/// tests/drive_page.js says each case.
+#[test]
+fn the_page_sends_what_was_pressed_and_says_how_the_copy_stands() {
+    const MARK: &str = "<xss a=\"1\">&";
+    const REFUSED: &str = "Nothing was uploaded: <xss a=\"1\">&";
+    let Some(node) = page::node() else { return };
+    let (mut w, cloud) = world_and_cloud("drive-page");
+    let a = w.d.add(MARK);
+    let file = format!("{MARK}.html");
+    let id = gives(&w, &a, "wk", &file, b"<p>one").unwrap().id;
+    let mut lists = serde_json::Map::new();
+    let mut acts = vec![];
+    {
+        // (what the page sends is sent here, and what the deck answers is given to the page)
+        let mut send = |more: Value| {
+            let mut b = json!({"do": "file_drive", "id": a, "item": id});
+            b.as_object_mut().unwrap().extend(obj(more));
+            let drive = w.item(&a, &id)["drive"].clone();
+            if b["off"] == true {
+                b["off"] = drive["job"]["id"].clone();
+            } else if b["of"].is_null() {
+                // (about the version the list tells, which is the one that is shown)
+                b["of"] = drive["of"].clone();
+            }
+            let (ok, r) = w.act(b.clone());
+            let mut r = if r.is_object() { r } else { json!({"msg": r}) };
+            r["ok"] = json!(ok);
+            acts.push(json!([b, r]));
+            ok
+        };
+        let mut list = |name: &str| drop(lists.insert(name.into(), w.list(&a)));
+        // (held at a step until the list was read there; and once nothing is on its way)
+        let held = |stand: &str| {
+            let there = || w.item(&a, &id)["drive"]["job"]["stand"] == stand;
+            let mut turns = 0;
+            while !there() {
+                turns += 1;
+                assert!(turns < 1000, "it never stood at {stand}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        };
+        let pdf = || json!({"as": "pdf"});
+        list("fresh");
+        cloud.let_by(0);
+        assert!(send(pdf()));
+        for (stand, more) in [("prints", 1), ("makes", 3), ("sends", usize::MAX)] {
+            held(stand);
+            list(stand);
+            cloud.let_by(more);
+        }
+        w.settled(&a, &id);
+        list("done");
+        let who = json!([{"id": "p-2", "role": "reader", "type": "user", "displayName": MARK},
+                         {"id": "p-3", "role": "reader", "type": "group"}]);
+        cloud.with(|s| s.things[1].who = who.as_array().unwrap().clone());
+        cloud.let_by(1);
+        assert!(send(pdf()));
+        held("looks");
+        list("looks");
+        cloud.let_by(usize::MAX);
+        w.settled(&a, &id);
+        list("asks");
+        // (another form picked, and saved as that at once: the next question is about that form)
+        assert!(send(json!({"as": "raw"})));
+        let asks = w.settled(&a, &id);
+        list("asks raw");
+        assert!(send(
+            json!({"as": "raw", "agreed": asks["job"]["who"]["key"]})
+        ));
+        w.settled(&a, &id);
+        list("shared");
+        // (another version comes while the button is pressed on the one before)
+        let before = w.item(&a, &id)["drive"]["of"].clone();
+        gives(&w, &a, "wk", &file, b"<p>two").unwrap();
+        list("old");
+        assert!(!send(json!({"as": "raw", "of": before})));
+        for (status, name) in [("needs-auth", "sign"), ("failed", "bad"), ("", "none")] {
+            cloud.with(|s| s.status = status);
+            assert!(send(pdf()));
+            w.settled(&a, &id);
+            list(name);
+        }
+        cloud.with(|s| (s.status, s.refuse) = ("connected", REFUSED));
+        assert!(send(pdf()));
+        w.settled(&a, &id);
+        list("failed");
+        assert!(send(json!({"off": true})));
+        list("put away");
+        // (refused once more, and put away; and the next is saved before that is answered)
+        assert!(send(pdf()));
+        w.settled(&a, &id);
+        list("failed again");
+        assert!(send(json!({"off": true})));
+        // (sent, and no answer; sent twice; there, and not written down here)
+        cloud.with(|s| s.refuse = "");
+        for (astray, name) in [("cut", "unsure"), ("twice", "also")] {
+            cloud.with(|s| s.astray = astray);
+            assert!(send(pdf()));
+            w.settled(&a, &id);
+            list(name);
+        }
+        cloud.with(|s| s.astray = "");
+        refuse(&w, "saved", "INSERT ON mf_drive");
+        assert!(send(pdf()));
+        w.settled(&a, &id);
+        list("not written");
+        // (what the page has not heard of yet: no browser there any more)
+        cloud.with(|s| s.browser = false);
+        assert!(!send(pdf()));
+        list("unprinted");
+    }
+    w.f = w.f.clone().saving(Arc::new(Nothing));
+    lists.insert("bare".into(), w.list(&a));
+    let d = page::run(
+        &node,
+        "drive_page.js",
+        json!({"id": a, "item": id, "lists": lists, "acts": acts}),
+    );
+    let folder = "https://drive.google.com/drive/folders/made-0002";
+    let link = "https://drive.google.com/file/d/made-0003/view";
+    let kept = |form: &str, who: &str| {
+        json!([
+            format!("已存到 Drive · WHEN · {form} 存好时{who}"),
+            ["打开", "复制链接", "所在文件夹"],
+            ""
+        ])
+    };
+    let alone = kept("PDF", "只有你能看到。要发给别人：打开它，点「共享」。");
+    let asks = |form: &str| {
+        let said = format!(
+            "放这件事的 Drive 文件夹已经共享给 1 个群组里的人、另外 1 个人（{MARK}等）：存进去的这一份（{form}），这些人也能看到。"
+        );
+        json!([said, ["照样存", "不存了"], "ask"])
+    };
+    let last = "https://drive.google.com/file/d/made-0008/view";
+    let raw = "Drive 不显示网页的样子，对方要下载下来再打开。";
+    let no = |why: &str| {
+        let at = "#/tools/connector%3Agoogle-drive";
+        json!([
+            [
+                format!("Claude {why} Google Drive，没有存。"),
+                ["怎么连", "再试一次", "知道了"],
+                "no"
+            ],
+            ["https://claude.ai/customize/connectors", "_blank"],
+            [at, null]
+        ])
+    };
+    let going = |say: &str| json!([[say], 1, 0, "flDrive"]);
+    assert_eq!(
+        d,
+        json!({
+            // (its best form first; what another loses is said once it is picked)
+            "fresh": [[["pdf", "PDF"], ["raw", "原文件"], ["google", "Google 文档"]], "pdf", "存到 Drive", [], false],
+            "lost": [["google", "Google 文档只留得住文字和表格，样式和图会丢。", "flAs"],
+                     ["raw", "Drive 不显示网页的样子，对方要下载下来再打开。", "flAs"], ["pdf", "", "flAs"]],
+            // (said at once, before the list is read again; pressed again, nothing is sent)
+            "pressed": [[["等着开始存", [], "go"]], "正在存到 Drive", "true", "flDrive"], "twice": 0,
+            // (each step in its words; the list asked for again after it, once; the keyboard still on the button)
+            "way": [going("正在打成 PDF"), going("正在 Drive 里建文件夹"), going("正在传到 Drive")],
+            "done": [[alone], "Drive 里有一份", "再存一份", null, 0, "flDrive"],
+            "links": [[[link, "_blank", "noopener noreferrer"], [folder, "_blank", "noopener noreferrer"]], [link], ["链接复制好了"]],
+            "looks": ["正在看 Drive 里的文件夹", alone[0]],
+            // (others see its folder: asked with whom and as what, and the word sent is for just these)
+            "asks": [asks("PDF"), "存到 Drive 前要问你一句", 2, "pdf"],
+            // (another form picked: the question is over at once. The next is about that one, which is what is shown,
+            // also on a page that was not there when it was picked)
+            "picked": [[[alone[0]], "raw", raw, "flAs"], [[alone[0]], "Drive 里有一份"]],
+            "asks raw": [asks("原文件"), "raw", raw],
+            "shared": [[kept("原文件", " 1 个群组里的人、另外 1 个人也能看到。")], "flDrive"],
+            // (what is sent is the version that was drawn, not the one that was read while the button was down)
+            "under": [1, false, ["no: 这个文件刚换过一版，所以没有存：看一眼现在的，再存"]],
+            "old": ["已存到 Drive · WHEN · 原文件这个文件后来改过，Drive 里的是改之前的。 存好时 1 个群组里的人、另外 1 个人也能看到。", "Drive 里的是改之前的", 1],
+            // (no way to Drive: claude.ai's own page of them, or this deck's where it knows of the lack)
+            "unlinked": [no("要重新登录"), no("这次没连上"), no("还没连")],
+            "failed": [[format!("Drive 没有收：{REFUSED}也可以在上面换一种格式再存。"), ["再试一次", "知道了"], "no"], "没有存到 Drive"],
+            // (put away: the last copy is still said, and the keyboard is on the button)
+            "off": [[""], "flDrive"],
+            // (a name is written when that is answered: the keys stay there; and one saved meanwhile goes its own way)
+            "meanwhile": [2, "name: 周报, 1", [""], 1],
+            // (not known to be there; there twice; there, and not written down: each with the way to it)
+            "unsure": [["没有收到 Drive 的回执，说不准存进去没有：先打开 Drive 里的文件夹看一眼，没有的话再存一次。",
+                        ["打开文件夹", "再存一次", "知道了"], "no"], "说不准存到 Drive 没有", folder],
+            "also": [["存好了，不过 Claude 可能多存了一份：打开文件夹看看，多出来的可以删掉。", ["打开文件夹", "知道了"], "ask"], "Drive 里有一份", folder],
+            "not written": [["已经存到 Drive 了，但这边没记下来（refused: Error code 1811: A RAISE function within a trigger fired）：要用的话，现在打开它，或者复制链接。", ["打开", "复制链接", "知道了"], "ask"],
+                            "Drive 里有一份", last],
+            "refused": [["no: 这个文件不能存成这种格式"], ["ask", ""], null],
+            "unprinted": [[["raw", "原文件"], ["google", "Google 文档"]], format!("这台机器上没有能打印的浏览器（Chrome），存不成 PDF。{raw}")], "left": [0, 0],
+            // (where nothing can be saved there is nothing to press, and where the last copy lies is still said)
+            "bare": [0, 2],
+        })
+    );
 }

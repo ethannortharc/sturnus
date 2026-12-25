@@ -379,6 +379,9 @@ struct Own {
     checked: HashMap<String, (Value, f64)>,
     /// (a watch's file -> the names of its keeper's mail read and found to be no answer)
     answers: HashMap<String, HashSet<String>>,
+    /// The waits (their files) whose keeper was told that the one they are on stands at a question before it has begun: as
+    /// the wait itself says (`stood`), and here, should that not have been written.
+    stood: HashSet<String>,
     /// (files in the mailbox not as amail writes them, passed over: each said once while it is there)
     odd: HashSet<String>,
     /// (the push locks at the last look; none before the first)
@@ -588,7 +591,20 @@ impl Minder {
     /// for the mail's guards a mail from ON to BY (`World::notice`). BY is woken for it unless the guards held it: it
     /// then waits for a turn the person starts with BY, as held mail does.
     pub fn watch_notice(&self, on: &str, by: &str, text: &str) -> anyhow::Result<()> {
+        self.watch_word(on, by, text, || Ok(()))
+    }
+
+    /// The same, with WRITTEN done as soon as the word is in BY's mailbox: what keeps it from being sent again. Before
+    /// that nothing was said; after it, that BY could not be woken is no reason to say it twice.
+    fn watch_word(
+        &self,
+        on: &str,
+        by: &str,
+        text: &str,
+        written: impl FnOnce() -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
         let sent = self.world.notice(on, by, text, "question")?;
+        written()?;
         if !sent.names.is_empty() && sent.said.is_none() {
             self.wake(by, false)?;
         }
@@ -1058,7 +1074,11 @@ impl Minder {
                 self.watch(f, &w, &self.both_of(&w, &ss), &ss, now)?;
             }
         }
-        lock(&self.own).answers.retain(|f, _| watches.contains(f));
+        {
+            let mut own = lock(&self.own);
+            own.answers.retain(|f, _| watches.contains(f));
+            own.stood.retain(|f| watches.contains(f));
+        }
         // (mail that should not wait — a question, a block, one sent to wake — wakes an idle reader. What the mail's
         // guards held wakes nobody while it is held; once the person has spoken to its sender it is released
         // (`sturnus_mail::Release`) and is mail as any, a question among it too: else the question would wait with an
@@ -1297,13 +1317,16 @@ impl Minder {
     fn watch(&self, f: &str, w: &Value, both: &Both, ss: &Obj, now: f64) -> anyhow::Result<()> {
         let (t, on, by) = (both.on, &both.called, &both.by);
         let done = |text: &str| -> anyhow::Result<()> {
-            if let Some(by) = by {
-                self.watch_notice(on, by, text)?;
+            let over = || {
+                if py::exists(f) {
+                    std::fs::remove_file(f)?;
+                }
+                Ok(())
+            };
+            match by {
+                Some(by) => self.watch_word(on, by, text, over),
+                None => over(),
             }
-            if py::exists(f) {
-                std::fs::remove_file(f)?;
-            }
-            Ok(())
         };
         let w_at = item(w, "at")?;
         let waited = now - number(w_at, "-")?;
@@ -1342,6 +1365,31 @@ impl Minder {
         };
         if st == "gone" || st == "ended" {
             return done(&format!("{on} has exited{about}. Last: {}", last("-")));
+        }
+        // (its keeper was told whom it is up to: kept with the wait, for a deck begun again. Where it cannot be written
+        // there it is known here, and written at a later look: that is no reason to look at nothing else meanwhile)
+        let noted = || {
+            lock(&self.own).stood.insert(f.to_string());
+            let mut w = w.clone();
+            if let Some(w) = w.as_object_mut().filter(|_| py::exists(f)) {
+                w.insert("stood".into(), now.into());
+                let _ = sturnus_mail::put(std::path::Path::new(f), &w.clone().into(), None);
+            }
+        };
+        let kept = py::truthy(dget(w, "stood")?);
+        let told = kept || lock(&self.own).stood.contains(f);
+        if told && !kept {
+            noted();
+        }
+        if st == "starting" && has(t, "stands") && !told {
+            // (not begun, so not stopped either: the wait goes on, and its keeper knows meanwhile. Told once)
+            let text = format!(
+                "{on} has not begun yet{about}: it stands at a question of its own in its terminal (most often whether to trust the folder), which only the person can answer; their page says so. You are still told once it has stopped"
+            );
+            self.watch_word(on, by, &text, || {
+                noted();
+                Ok(())
+            })?;
         }
         if asked {
             // (its keeper's mail, each read once: one read and found to be no answer is not read again, and one named

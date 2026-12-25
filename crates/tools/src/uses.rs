@@ -41,6 +41,8 @@ pub struct Known {
     files: HashMap<usize, Vec<String>>,
     /// (a plugin's name without its market, its place), the longer names first
     plugins: Vec<(String, usize)>,
+    /// (what the names of a connection's tools begin with, its place), the longer first
+    links: Vec<(String, usize)>,
     /// the last names of those paths that do not say what they are (`skills`, `scripts`)
     odd: Vec<String>,
     /// where a path that is none of these leads
@@ -74,6 +76,7 @@ impl Known {
             scripts: HashMap::new(),
             files: HashMap::new(),
             plugins: Vec::new(),
+            links: Vec::new(),
             odd: Vec::new(),
             leads: Mutex::default(),
         };
@@ -93,9 +96,14 @@ impl Known {
                     let name = t.name.split_once('@').map_or(&*t.name, |(n, _)| n);
                     k.plugins.push((name.to_string(), i));
                 }
+                Kind::Connector => {
+                    let calls = t.ways.iter().flat_map(|w| &w.calls);
+                    k.links.extend(calls.map(|c| (c.clone(), i)));
+                }
             }
         }
         k.plugins.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
+        k.links.sort_by_key(|(n, _)| std::cmp::Reverse(n.len()));
         let odd = k.folders.keys().chain(k.scripts.keys());
         k.odd = odd
             .filter(|p| !says(p))
@@ -144,6 +152,7 @@ impl Known {
     pub fn may(&self, step: &str) -> bool {
         step.starts_with("Skill(")
             || step.starts_with("mcp__plugin_")
+            || (!self.links.is_empty() && step.contains("mcp__"))
             || says(step)
             || self.odd.iter().any(|n| step.contains(&**n))
     }
@@ -164,10 +173,21 @@ impl Known {
                 }),
             };
         }
-        let rest = by.strip_prefix("mcp__plugin_")?;
+        let Some(rest) = by.strip_prefix("mcp__plugin_") else {
+            return self.linked(by);
+        };
         let of = |n: &str| rest.strip_prefix(n).is_some_and(|r| r.starts_with('_'));
         let (_, i) = self.plugins.iter().find(|(n, _)| of(n))?;
         Some((*i, rest.rsplit_once("__").map_or("", |(_, tool)| tool)))
+    }
+
+    /// The connection whose tool is called by the name BY, with the tool's own name.
+    fn linked<'a>(&self, by: &'a str) -> Option<(usize, &'a str)> {
+        let of = |(begins, i): &(String, usize)| Some((*i, by.strip_prefix(&**begins)?));
+        self.links
+            .iter()
+            .find_map(of)
+            .filter(|(_, n)| !n.is_empty())
     }
 
     /// The tool whose program was started, by DID, with the program's name.
@@ -204,6 +224,14 @@ impl Known {
         }
         let most = if by == "Bash" { KEPT.0 } else { KEPT.1 };
         let cut = given.chars().count() >= most;
+        // (Codex calls the tools of its connections within its scripts)
+        if given.contains("mcp__") {
+            for name in calls::tools(by, given, cut) {
+                if let Some((i, what)) = self.linked(&name) {
+                    put(i, what);
+                }
+            }
+        }
         for line in calls::did(by, given, &self.home, cut).lines {
             for d in &line.did {
                 if let Some((i, name)) = self.ran(d) {
