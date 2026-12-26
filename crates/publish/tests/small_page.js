@@ -19,7 +19,7 @@ class Page {
   listen(type, f) { (this.on[type] = this.on[type] || []).push(f); }
   fire(type, target, more) { for (const f of this.on[type] || []) f({ target, preventDefault() {}, ...more }); }
   // ---- what a person does
-  type(el, text) { el.focus(); el.value = text; this.fire('input', el); }
+  type(el, text) { el.focus(); if (el.readOnly) return; el.value = text; this.fire('input', el); }
   tick(el) { el.focus(); el.checked = !el.checked; this.fire('click', el); this.fire('input', el); this.fire('change', el); }
   choose(el, value) { el.focus(); el.value = value; el.was = value; this.fire('input', el); this.fire('change', el); }
   press(el) {
@@ -52,8 +52,10 @@ class El {
   get name() { return this.attrs.name || ''; }
   get type() { return this.attrs.type || (this.tagName === 'BUTTON' ? 'submit' : this.tagName === 'INPUT' ? 'text' : ''); }
   get readOnly() { return 'readonly' in this.attrs; }
+  set readOnly(on) { if (on) this.attrs.readonly = ''; else delete this.attrs.readonly; }
   get form() { return this.closest('form'); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
+  get attributes() { return Object.entries(this.attrs).map(([name, value]) => ({ name, value })); }
   *inside() { for (const k of this.kids) { yield k; yield* k.inside(); } }
   // (selectors: a tag, an id, classes, attributes there or begun, ended or filled by a value, `:not()` of one of these, and one inside another)
   is(sel) { return sel.split(',').some(one => { const chain = one.trim().split(/\s+/), last = chain.pop(); if (!this.isOne(last)) return false; let at = this.up; for (const want of chain.reverse()) { while (at && !at.isOne(want)) at = at.up; if (!at) return false; at = at.up; } return true; }); }

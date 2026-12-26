@@ -14,8 +14,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::params;
 use rusqlite::types::ValueRef;
+use rusqlite::{Connection, params};
 use sturnus_store::Book;
 
 use super::read::{Key, Place};
@@ -68,7 +68,7 @@ fn count(v: ValueRef) -> i64 {
 }
 
 /// A whole number as a file's place is read back: one of 0 or more, else 0.
-fn place_of(v: ValueRef) -> u64 {
+pub(crate) fn place_of(v: ValueRef) -> u64 {
     match v {
         ValueRef::Integer(i) if i >= 0 => i as u64,
         _ => 0,
@@ -78,10 +78,10 @@ fn place_of(v: ValueRef) -> u64 {
 /// A device's or an inode's number as it is kept and read back: its 64 bits as they are (a file system may use them
 /// all; cut to what a signed column holds, the number read back would never be the file's again, and the file would
 /// be taken for another at every pass). Anything that is no whole number reads as 0, "not known".
-fn bits_in(n: u64) -> i64 {
+pub(crate) fn bits_in(n: u64) -> i64 {
     i64::from_ne_bytes(n.to_ne_bytes())
 }
-fn bits_of(v: ValueRef) -> u64 {
+pub(crate) fn bits_of(v: ValueRef) -> u64 {
     match v {
         ValueRef::Integer(i) => u64::from_ne_bytes(i.to_ne_bytes()),
         _ => 0,
@@ -89,7 +89,7 @@ fn bits_of(v: ValueRef) -> u64 {
 }
 
 /// Text as a name is read back, or None.
-fn text(v: ValueRef) -> Option<String> {
+pub(crate) fn text(v: ValueRef) -> Option<String> {
     match v {
         ValueRef::Text(t) => std::str::from_utf8(t).ok().map(str::to_string),
         _ => None,
@@ -183,7 +183,7 @@ pub fn write(
 }
 
 fn write_in(
-    c: &rusqlite::Connection,
+    c: &Connection,
     rows: &HashMap<Key, Tokens>,
     ids: &[(i64, i64)],
     places: &[Place],
@@ -345,12 +345,10 @@ pub fn first_day(book: &Book) -> anyhow::Result<Option<String>> {
     })
 }
 
-/// The counts and the ids taken away, and the files' places set to PLACES (each at its end).
-pub fn clear(book: &Book, places: &[Place]) -> anyhow::Result<()> {
-    book.tx(|c| {
-        c.execute("DELETE FROM us_spend", [])?;
-        c.execute("DELETE FROM us_ids", [])?;
-        c.execute("DELETE FROM us_files", [])?;
-        write_in(c, &HashMap::new(), &[], places, &[], None)
-    })
+/// Through C the counts and the ids taken away, and the files' places set to PLACES (each at its end).
+pub fn clear_in(c: &Connection, places: &[Place]) -> anyhow::Result<()> {
+    c.execute("DELETE FROM us_spend", [])?;
+    c.execute("DELETE FROM us_ids", [])?;
+    c.execute("DELETE FROM us_files", [])?;
+    write_in(c, &HashMap::new(), &[], places, &[], None)
 }

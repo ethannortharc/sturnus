@@ -205,7 +205,7 @@ pub fn plain(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-'))
 }
 
-fn digest(s: &str) -> String {
+pub(crate) fn digest(s: &str) -> String {
     Sha1::digest(s.as_bytes())
         .iter()
         .map(|b| format!("{b:02x}"))

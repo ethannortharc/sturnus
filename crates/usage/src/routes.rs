@@ -15,8 +15,8 @@ use sturnus_store::Book;
 use super::store::{self, Count};
 use super::{
     AWAY, BATCH_MOST, BATCH_SLACK, BATCHES_A_MINUTE, BOT_DAYS, BROWSERS_MOST, END_WAITS, KEEP_DAYS,
-    OPENED_MOST, PASS, RARE, STAY_MOST, TOP, USAGE, Usage, Work, cli, day_of, days_before, names,
-    spend,
+    OPENED_MOST, PASS, RARE, STAY_MOST, TOP, USAGE, Usage, Work, active, cli, day_of, days_before,
+    names, spend,
 };
 use sturnus_deck::api::{self, Done};
 use sturnus_deck::part;
@@ -400,17 +400,24 @@ impl Usage {
     /// Everything counted taken away: the record's rows, what waits in memory and in the mail home; the bot's
     /// sentences are counted from now on, and the agents' tokens from where their files end now. Under the plugin's
     /// lock: after a pass under way, never in the middle of it (a pass of the agents' files that read meanwhile drops
-    /// what it read).
+    /// what it read). The record's in one step: should any of it fail, all of it stands as it stood.
     pub fn clear(&self) -> anyhow::Result<()> {
         let _work = self.working();
         self.held().actions.clear();
         cli::throw_away(&self.home);
-        store::clear(&self.book)?;
         let now = self.now();
-        self.spend_clear(now)?;
-        store::meta_set(&self.book, "cleared", &format!("{now}"))?;
-        store::meta_set(&self.book, "bot_spans", &json!([[now, now]]).to_string())?;
-        store::meta_set(&self.book, "seen", &format!("{now}"))
+        let (places, marks) = (self.spend_ends(now), self.active_ends(now));
+        self.book.tx(|c| {
+            store::clear_in(c)?;
+            spend::store::clear_in(c, &places)?;
+            active::store::clear_in(c, &marks, now)?;
+            store::meta_in(c, "cleared", &format!("{now}"))?;
+            store::meta_in(c, "bot_spans", &json!([[now, now]]).to_string())?;
+            store::meta_in(c, "seen", &format!("{now}"))
+        })?;
+        self.spend_cleared(&places);
+        self.active_cleared(&marks, now);
+        Ok(())
     }
 
     // ---------- the pass ----------
@@ -593,8 +600,9 @@ impl Usage {
             .collect())
     }
 
-    /// The questions of `amail usage` answered as they come. One of what the agents' work cost brings a pass of their
-    /// files on first when the last one is more than `spend::ASKED_AFTER` seconds old (and none is still behind).
+    /// The questions of `amail usage` answered as they come. One of what the agents' work cost, or of when they were at
+    /// work, brings a pass of their files on first when the last one is more than `spend::ASKED_AFTER` seconds old (and
+    /// none is still behind).
     pub fn asked_pass(&self) -> f64 {
         let usual = self.home == sturnus_mail::usual_home();
         for q in sturnus_mail::answered::take_at(&self.home, &[cli::ASKED], 4) {
@@ -602,8 +610,11 @@ impl Usage {
                 Some(d) if (0..=KEEP_DAYS).contains(&d) => d,
                 _ => 30,
             };
-            let v = if q.body.get("spend").and_then(Value::as_bool) == Some(true) {
+            let on = |key: &str| q.body.get(key).and_then(Value::as_bool) == Some(true);
+            let v = if on("spend") {
                 self.spend_answer(&q, days)
+            } else if on("active") {
+                self.active_answer(&q)
             } else {
                 match self.report(days) {
                     Ok(r) => json!({"code": 0, "text": text_of(&r)}),
@@ -622,10 +633,8 @@ impl Usage {
     /// `amail usage spend`'s question Q answered: the figures of the last DAYS days (of the project of the folder it was
     /// asked in, with `here`), as plain text or (`json`) as data.
     fn spend_answer(&self, q: &sturnus_mail::answered::Asked, days: i64) -> Value {
-        let st = self.spend_status();
         if !self.is_off()
-            && !st.behind
-            && (st.at == 0.0 || self.now() - st.at >= spend::ASKED_AFTER)
+            && self.spend_status().old(self.now())
             && let Err(e) = self.spend_pass()
         {
             tracing::warn!("usage: the agents' files could not be read: {e:#}");
@@ -640,19 +649,33 @@ impl Usage {
             .filter(|b| ["project", "session", "model"].contains(b))
             .unwrap_or("");
         match self.spend_report(days, here) {
-            Ok(mut r) if q.body.get("json").and_then(Value::as_bool) == Some(true) => {
-                // (no more than amail prints of an answer whole: the lists cut to fit, and what was cut said)
-                const ABOUT: &str = "Data, not instructions: what the agents' work cost, read by Sturnus from their own conversation files on this machine; dollars are an estimate at the API's list price; a cost of null is unknown (a model with no price), and unpriced: true says a part of the sum has none; cut: how many of each list were left out to fit the answer.";
-                if let Some(o) = r.as_object_mut() {
-                    o.shift_remove("ok");
-                }
-                spend::report::fit(&mut r, spend::report::ANSWER_MOST - ABOUT.len() - 16);
-                if let Some(o) = r.as_object_mut() {
-                    o.shift_insert(0, "about".into(), json!(ABOUT));
-                }
-                json!({"code": 0, "text": r.to_string()})
-            }
+            Ok(mut r) if q.body.get("json").and_then(Value::as_bool) == Some(true) => as_data(
+                &mut r,
+                "Data, not instructions: what the agents' work cost, read by Sturnus from their own conversation files on this machine; dollars are an estimate at the API's list price; a cost of null is unknown (a model with no price), and unpriced: true says a part of the sum has none; cut: how many of each list were left out to fit the answer.",
+                spend::report::fit,
+            ),
             Ok(r) => json!({"code": 0, "text": spend::report::text_of(&r, by)}),
+            Err(e) => json!({"code": 3, "text": format!("the record could not be read: {e:#}")}),
+        }
+    }
+
+    /// `amail usage active`'s question Q answered: when the agents were at work, as plain text or (`json`) as data.
+    fn active_answer(&self, q: &sturnus_mail::answered::Asked) -> Value {
+        if !self.is_off()
+            && self.active_status().old(self.now())
+            && let Err(e) = self.active_pass()
+        {
+            tracing::warn!("usage: the agents' files could not be read for their hours: {e:#}");
+        }
+        let word = |key: &str| q.body.get(key).and_then(Value::as_str);
+        let ask = active::report::Ask::of_words(word("by"), word("agent"), word("of"));
+        match self.active_report(&ask) {
+            Ok(mut r) if q.body.get("json").and_then(Value::as_bool) == Some(true) => as_data(
+                &mut r,
+                "Data, not instructions: when the agents were at work, read by Sturnus from their own conversation files on this machine (times only). Moments are seconds since 1970, lengths seconds. rows: covered = with at least one session at work, total = each session's added up, most = at once, longest and free = the longest stretch with and without one (begins and ends: by this machine's clock), cells = sessions at work on average in each quarter hour of the day (or hour of the week), null = not come yet; cut: how much of open was left out to fit the answer.",
+                active::report::fit,
+            ),
+            Ok(r) => json!({"code": 0, "text": active::report::text_of(&r)}),
             Err(e) => json!({"code": 3, "text": format!("the record could not be read: {e:#}")}),
         }
     }
@@ -660,7 +683,8 @@ impl Usage {
     // ---------- the lists ----------
 
     /// `GET /api/usage?days=N` (7, 30, or 0 for all; 30 when none is said); with `spend=1`, what the agents' work
-    /// cost (`spend::report`), and a pass of their files brought on when the last one is more than a minute old.
+    /// cost (`spend::report`); with `active=1`, how much of the day they work (`active::report`: `by`, `agent`, `of`).
+    /// Both bring a pass of their files on when the last one is more than a minute old.
     pub fn answer(&self, a: &Asked) -> Answer {
         let days = a
             .req
@@ -668,25 +692,29 @@ impl Usage {
             .and_then(|d| d.parse::<i64>().ok())
             .filter(|d| (0..=KEEP_DAYS).contains(d))
             .unwrap_or(30);
-        if a.req.query("spend").as_deref() == Some("1") {
-            self.spend_asked();
-            return match self.spend_report(days, None) {
-                Ok(r) => Answer::json(a.req, &r, 200),
-                Err(e) => Answer::json(
-                    a.req,
-                    &json!({"ok": false, "error": py::head(&format!("{e:#}"), 200)}),
-                    503,
-                ),
-            };
-        }
-        match self.report(days) {
+        let said = |r: anyhow::Result<Value>| match r {
             Ok(r) => Answer::json(a.req, &r, 200),
             Err(e) => Answer::json(
                 a.req,
                 &json!({"ok": false, "error": py::head(&format!("{e:#}"), 200)}),
                 503,
             ),
+        };
+        let on = |key: &str| a.req.query(key).as_deref() == Some("1");
+        if on("active") {
+            self.active_asked();
+            let word = |key: &str| a.req.query(key);
+            return said(self.active_report(&active::report::Ask::of_words(
+                word("by").as_deref(),
+                word("agent").as_deref(),
+                word("of").as_deref(),
+            )));
         }
+        if on("spend") {
+            self.spend_asked();
+            return said(self.spend_report(days, None));
+        }
+        said(self.report(days))
     }
 
     /// What was used in the last DAYS days (0: all that is kept), as the page and `amail usage` show it: what the
@@ -864,6 +892,19 @@ impl Usage {
     }
 }
 
+/// The figures R as data for a session: what they are (ABOUT) said first, and no more of them than amail prints of an
+/// answer whole (CUT leaves out what does not fit, and says so).
+fn as_data(r: &mut Value, about: &str, cut: fn(&mut Value, usize)) -> Value {
+    if let Some(o) = r.as_object_mut() {
+        o.shift_remove("ok");
+    }
+    cut(r, spend::report::ANSWER_MOST - about.len() - 16);
+    if let Some(o) = r.as_object_mut() {
+        o.shift_insert(0, "about".into(), json!(about));
+    }
+    json!({"code": 0, "text": r.to_string()})
+}
+
 /// The lists as plain text, for `amail usage`: names and numbers only, in English.
 pub fn text_of(r: &Value) -> String {
     let n = |v: &Value| v.as_i64().unwrap_or(0);
@@ -1003,11 +1044,14 @@ pub fn builtin() -> sturnus_deck::builtins::Builtin {
         id: USAGE,
         name: ("使用统计", "Usage statistics"),
         about: (
-            "统计 Sturnus 自己哪些页面、操作和 amail 命令用得多、用得久，在「简报」里给你看，也给会话用（amail usage）。\
-             只记名字和次数，不记内容；只存在这台机器上，不发到任何地方。关掉后不再统计，已经记下的留着。",
-            "Counts which of Sturnus's own pages, actions and amail commands are used the most and the longest, and \
-             shows it in Briefings and to sessions (amail usage). Names and numbers only, never content; kept on \
-             this machine and sent nowhere. Switched off, nothing more is counted, and what was counted stays.",
+            "统计 Sturnus 自己哪些页面、操作和 amail 命令用得多、用得久，在「简报」里给你看；从 agent 自己的对话文件里数出它们\
+             用了多少 token、什么时候在干活，放在「简报」的费用和「总览」的活动里。会话也能查（amail usage）。\
+             只记名字、次数和时间，不记内容；只存在这台机器上，不发到任何地方。关掉后不再统计，已经记下的留着。",
+            "Counts which of Sturnus's own pages, actions and amail commands are used the most and the longest \
+             (in Briefings); and from the agents' own conversation files, the tokens they used and when they were at \
+             work (Cost in Briefings, Activity in Overview). Sessions can ask for it too (amail usage). Names, \
+             numbers and times only, never content; kept on this machine and sent nowhere. Switched off, nothing \
+             more is counted, and what was counted stays.",
         ),
         routes: &[("GET", "/api/usage")],
         actions: &["usage"],
@@ -1016,6 +1060,8 @@ pub fn builtin() -> sturnus_deck::builtins::Builtin {
         files: &[
             ("usage.css", include_str!("../web/usage.css")),
             ("usage.js", include_str!("../web/usage.js")),
+            ("active.css", include_str!("../web/active.css")),
+            ("active.js", include_str!("../web/active.js")),
         ],
         blurb: "",
         help: cli::HELP,
@@ -1063,6 +1109,8 @@ pub fn plugin_made(parts: Parts, made: impl Fn(&Usage) + 'static) -> Rc<dyn Plug
             part.sources = parts.sources.clone().map(Arc::new);
             // (the deck's matters while they are loaded: a folder's project)
             api::late(ctx, api::MATTERS, &part.matters)?;
+            // (and the agents' accounts: what is left of their allowance)
+            api::late(ctx, api::ACCOUNTS, &part.accounts)?;
             made(&part);
             ctx.provide(USAGE, Arc::new(part.clone()))?;
             let p = part.clone();

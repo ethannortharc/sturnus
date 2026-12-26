@@ -131,6 +131,44 @@ static EXIT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"exit code (-?\d{1,5
 static OUT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(/[^\s"<>]+/tasks/[A-Za-z0-9_-]{4,60}\.output)"#).unwrap());
 
+/// A run that ended, as a note says it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub id: String,
+    /// `completed`, `failed`, or `stopped`.
+    pub how: &'static str,
+    pub code: Option<i64>,
+}
+
+/// The runs that WORDS given to an agent say have ended: one note (`<task-notification>`) or several, one after
+/// another, each with a status (an event of a watch gives none). Words that only speak of one say nothing.
+pub fn ends_noted(words: &str) -> Vec<Ended> {
+    let (mut out, mut rest) = (Vec::new(), words);
+    while let Some((note, after)) = rest.split_once("</task-notification>") {
+        rest = after;
+        if !note.trim_start().starts_with("<task-notification>") {
+            break; // (also those after a real one)
+        }
+        // (what the run said stands after its summary, and may hold anything)
+        let top = note.split("<result>").next().unwrap_or("");
+        let top = top.split("<event>").next().unwrap_or("");
+        let named = top.split("<summary>").next().unwrap_or("");
+        let how = match NOTE_STATUS.captures(named).map(|m| m[1].to_string()) {
+            Some(x) if x == "completed" => "completed",
+            Some(x) if x == "failed" => "failed",
+            Some(x) if ["killed", "stopped", "cancelled"].contains(&x.as_str()) => "stopped",
+            _ => continue, // (a word on one that goes on)
+        };
+        let code = EXIT.captures(top).and_then(|m| m[1].parse().ok());
+        out.extend(NOTE_ID.captures_iter(named).map(|m| Ended {
+            id: m[1].to_string(),
+            how,
+            code,
+        }));
+    }
+    out
+}
+
 /// What the conversation in the file PATH says of its background now.
 pub fn left_running(path: &str) -> Left {
     let reader = {
@@ -339,30 +377,10 @@ impl Reader {
         }
     }
 
-    /// A note's words: the runs it names ended, where it gives a status (an event of a watch gives none).
+    /// A note's words: the runs it names ended.
     fn noted(&mut self, words: &Value, when: f64) {
-        let mut rest = words.as_str().unwrap_or("");
-        while let Some((note, after)) = rest.split_once("</task-notification>") {
-            rest = after;
-            if !note.trim_start().starts_with("<task-notification>") {
-                break; // (words that only speak of one, also those after a real one)
-            }
-            // (what the run said stands after its summary, and may hold anything)
-            let top = note.split("<result>").next().unwrap_or("");
-            let top = top.split("<event>").next().unwrap_or("");
-            let named = top.split("<summary>").next().unwrap_or("");
-            let Some(how) = NOTE_STATUS.captures(named).map(|m| m[1].to_string()) else {
-                continue;
-            };
-            let how = match how.as_str() {
-                "completed" | "failed" => how.as_str(),
-                "killed" | "stopped" | "cancelled" => "stopped",
-                _ => continue, // (a word on one that goes on)
-            };
-            let code = EXIT.captures(top).and_then(|m| m[1].parse().ok());
-            for m in NOTE_ID.captures_iter(named) {
-                self.end(&m[1], how, code, when);
-            }
+        for e in ends_noted(words.as_str().unwrap_or("")) {
+            self.end(&e.id, e.how, e.code, when);
         }
     }
 

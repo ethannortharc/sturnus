@@ -623,7 +623,8 @@ impl Matters {
         Ok(())
     }
 
-    fn place_roots(&self) -> Result<()> {
+    /// Tell what finds the project of a folder the workspaces' folders, and those of the projects there are.
+    pub fn place_roots(&self) -> Result<()> {
         let spaces = self.book.spaces()?;
         let paths: Vec<String> = spaces
             .iter()

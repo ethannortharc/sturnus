@@ -205,7 +205,10 @@ fn a_setup_ended_while_it_runs_is_ended_with_what_it_started_and_no_agent_starts
         .remove(&mark)
         .unwrap_or_default();
     assert_eq!(tops, [i64::from(own.child.id())]);
-    sturnus_deck::kept::setup::end(&a, &sturnus_deck::kept::sigterm, &tops);
+    let tops = [(tops[0], sturnus_terms::Procs::proc(&a, tops[0]).unwrap().2)];
+    let end = sturnus_deck::sessions::world::end_all;
+    let told = end(&a, &sturnus_deck::kept::sigterm, &tops, &|_| true);
+    assert_eq!(told, tops);
     use std::os::unix::process::ExitStatusExt;
     let ended = own.child.wait().unwrap();
     assert_eq!(ended.signal(), Some(libc::SIGTERM));

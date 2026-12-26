@@ -13,7 +13,8 @@ use super::launch::{new_folder, new_words, own_pid};
 use super::view::obj;
 use crate::api::{Done, Obj};
 use crate::catalog::{self, codex_file, own_files};
-use crate::prefs::{self, KINDS, Pref};
+use crate::prefs::standing::{Review, Subs};
+use crate::prefs::{self, KINDS, Near, Pref, Scope};
 use crate::sessions::{at, has, over, text_at};
 use crate::web::Reply;
 
@@ -31,6 +32,15 @@ pub(crate) struct Update {
     pub from: String,
     pub to: String,
     pub out: String,
+}
+
+/// The projects as the pages list them: `{id, title, path, show, paths}`, and the ids each goes by, its own first; and
+/// which of the others is which of them.
+#[derive(Default)]
+pub(super) struct ProjectsAll {
+    pub projects: Vec<Value>,
+    pub ids: Vec<Vec<String>>,
+    pub into: Obj,
 }
 
 /// EXE told to bring itself up to date: whether it did, and what it printed (its end). It writes into a file: what it
@@ -158,82 +168,63 @@ impl Keep {
                 Value::Object(a)
             })
             .collect();
-        // (every project, one put away from the desk too: its line in the list leads here as any other's does. A
-        // session's own matter is none. One made one with another is that one: `into`)
-        let rows = self
-            .matters
-            .get()
-            .and_then(|m| {
-                let rec = m.record();
-                Some((rec._titles_now().ok()?, rec.rows().ok()?))
-            })
-            .unwrap_or_default();
-        let (mut projects, mut into) = (vec![], Obj::new());
-        let mut paths: HashMap<String, Vec<String>> = HashMap::new();
-        for m in &rows.0 {
-            let id = py::text(py::get(m, "id"));
-            if py::get(m, "kind") == "talk" {
-                continue;
-            }
-            let repo = py::get(m, "kind") == "repo";
-            let (key, title) = (py::text(py::get(m, "key")), py::text(py::get(m, "title")));
-            let to = match self.matters.get() {
-                Some(rec) if py::truthy(py::get(m, "into_")) => rec.record().real(&rows.1, &id),
-                _ => id.clone(),
-            };
-            if repo && !key.is_empty() {
-                paths.entry(to.clone()).or_default().push(key.clone());
-            }
-            if to != id {
-                into.insert(id, to.into());
-                continue;
-            }
-            let title = if title.is_empty() {
-                py::basename(&key).to_string()
-            } else {
-                title
-            };
-            let path = if repo { key } else { String::new() };
-            projects.push(
-                json!({"id": id, "title": title, "path": path, "show": crate::util::tilde(&path)}),
-            );
-        }
-        // (its folders, with those of the projects made one with it: a session started in any of them is given its choice)
-        for p in &mut projects {
-            p["paths"] = json!(
-                paths
-                    .remove(p["id"].as_str().unwrap_or(""))
-                    .unwrap_or_default()
-            );
-        }
-        // (what was set for one made one with another counts for that one)
-        let set = py::get(py::get(&cfg, "prefs"), "projects");
-        let set: Vec<Vec<String>> = projects
-            .iter()
-            .filter_map(|p| p["id"].as_str())
-            .map(|id| {
-                let merged = rows
-                    .1
-                    .keys()
-                    .filter(|x| into.get(*x).is_some_and(|t| t == id));
-                std::iter::once(id)
-                    .chain(merged.map(String::as_str))
-                    .filter(|x| *x == id || py::truthy(py::get(set, x)))
-                    .map(String::from)
-                    .collect()
-            })
-            .collect();
+        let all = self.projects_all();
+        let spaces = self.book.spaces().unwrap_or_default();
+        let spaces: Vec<String> = spaces.iter().map(|s| text_at(s, "id").into()).collect();
         json!({
             "ok": true,
             "agents": agents,
-            "prefs": prefs::shown(&cfg, &set),
-            "projects": projects,
-            "into": into,
+            "prefs": prefs::shown(&cfg, &all.ids, &spaces),
+            "projects": all.projects,
+            "into": all.into,
             "words_most": prefs::WORDS_MOST,
             "old": old,
             "cannot": self.cannot_all(),
             "starts": self.starts(&cfg),
         })
+    }
+
+    /// Every project, one put away from the desk too: its line in the list leads to these pages as any other's does. A
+    /// session's own matter is none. One made one with another is that one.
+    pub(super) fn projects_all(&self) -> ProjectsAll {
+        let mut out = ProjectsAll::default();
+        let Some(rec) = self.matters.get().map(|m| m.record()) else {
+            return out;
+        };
+        let (Ok(all), Ok(now)) = (rec._titles_now(), prefs::Projects::of(&rec)) else {
+            return out;
+        };
+        let joined = now.joined();
+        let into: HashMap<&String, &String> = (joined.iter())
+            .flat_map(|(first, ids)| ids[1..].iter().map(move |id| (id, first)))
+            .collect();
+        for m in &all {
+            let id = py::text(py::get(m, "id"));
+            if py::get(m, "kind") == "talk" {
+                continue;
+            }
+            if let Some(first) = into.get(&id) {
+                out.into.insert(id, json!(first));
+                continue;
+            }
+            let (key, title) = (py::text(py::get(m, "key")), py::text(py::get(m, "title")));
+            let title = if title.is_empty() {
+                py::basename(&key).to_string()
+            } else {
+                title
+            };
+            let path = Some(key).filter(|_| py::get(m, "kind") == "repo");
+            let path = path.unwrap_or_default();
+            // (its folders, with those of the projects made one with it: a session started in any of them is given its
+            // choice; and what was set for one of those counts for it)
+            let ids = joined.get(&id).cloned().unwrap_or_else(|| vec![id.clone()]);
+            out.projects.push(json!({
+                "id": id, "title": title, "path": path, "show": crate::util::tilde(&path),
+                "paths": now.folders(&ids),
+            }));
+            out.ids.push(ids);
+        }
+        out
     }
 
     /// What the page says of the sessions that sessions start by themselves (`matters::session_cli`): the person's switch
@@ -262,8 +253,9 @@ impl Keep {
         })
     }
 
-    /// The action `agents`: `do: set` (`kind`, `model`, `effort`, `project`: '' everywhere), `words` (`text`,
-    /// `project`), `update` (`kind`, `anyway`), `starts` (`on`: whether sessions start sessions by themselves).
+    /// The action `agents`: `do: set` (`kind`, `model`, `effort`), `words` (`text`), `review` and `subs` (`rule`: all of
+    /// it, as the settings keep it: `prefs::standing`), each for a `project`, a `space` or everywhere; `update` (`kind`,
+    /// `anyway`), `starts` (`on`: whether sessions start sessions by themselves).
     pub(crate) fn agents_act(&self, b: &Obj) -> anyhow::Result<Done> {
         let say = |ok, t: String| Ok((ok, Reply::Msg(t)));
         let project = Some(text_at(b, "project")).filter(|p| !p.is_empty());
@@ -276,25 +268,45 @@ impl Keep {
         {
             return say(false, tx("没有这个项目", "No such project").into());
         }
+        let space = Some(text_at(b, "space")).filter(|s| !s.is_empty());
+        if let Some(id) = space
+            && !self.book.spaces()?.iter().any(|s| text_at(s, "id") == id)
+        {
+            return say(false, tx("没有这个工作区", "No such workspace").into());
+        }
         let ids = project.map_or(vec![], |id| self.project_ids(id, ""));
+        let scope = match (project, space) {
+            (Some(_), _) => Scope::Project(&ids),
+            (None, Some(id)) => Scope::Space(id),
+            (None, None) => Scope::All,
+        };
+        // (a name no model and no effort has: said, and nothing is set)
+        let odd = |v: &Value| {
+            let of = |w: &str| py::text(py::get(v, w));
+            ["model", "effort"]
+                .iter()
+                .any(|w| !prefs::word_ok(w, py::strip(&of(w))))
+        };
+        let is_none = || {
+            say(
+                false,
+                tx(
+                    "这不像一个模型或强度的名字",
+                    "That is no name of a model or an effort",
+                )
+                .into(),
+            )
+        };
         let kind = text_at(b, "kind");
         match text_at(b, "do") {
             "set" if KINDS.contains(&kind) => {
-                for w in ["model", "effort"] {
-                    if !prefs::word_ok(w, py::strip(text_at(b, w))) {
-                        return say(
-                            false,
-                            tx(
-                                "这不像一个模型或强度的名字",
-                                "That is no name of a model or an effort",
-                            )
-                            .into(),
-                        );
-                    }
+                let b = Value::Object(b.clone());
+                if odd(&b) {
+                    return is_none();
                 }
-                let p = Pref::of_json(&Value::Object(b.clone()));
-                prefs::set(&self.cfg, &ids, kind, &p)?;
-                if project.is_some() {
+                let p = Pref::of_json(&b);
+                prefs::set(&self.cfg, scope, kind, &p)?;
+                if !matches!(scope, Scope::All) {
                     return Ok((true, Reply::Data(Obj::new())));
                 }
                 // (everywhere's also stands in the agent's own settings: a session opened by hand in a terminal takes
@@ -318,6 +330,22 @@ impl Keep {
                     ),
                 }
             }
+            what @ ("review" | "subs") => {
+                let rule = at(b, "rule");
+                if ["by", "other", "claude", "codex"]
+                    .iter()
+                    .any(|k| odd(py::get(rule, k)))
+                {
+                    return is_none();
+                }
+                let rule = match what {
+                    "review" => Review::of_json(rule).to_json(),
+                    _ => Subs::of_json(rule).to_json(),
+                };
+                let rec = self.matters.get().map(|m| m.record());
+                prefs::set_rule(&self.cfg, rec.as_deref(), scope, what, rule)?;
+                Ok((true, Reply::Data(Obj::new())))
+            }
             "words" => {
                 let text = match prefs::clean_words(&py::text(at(b, "text"))) {
                     Ok(t) => t,
@@ -335,7 +363,7 @@ impl Keep {
                 };
                 let set = match (project, self.matters.get()) {
                     (Some(id), Some(m)) => prefs::set_words_of(&self.cfg, &m.record(), id, &text)?,
-                    _ => prefs::set_words(&self.cfg, &text).map(|()| true)?,
+                    _ => prefs::set_words(&self.cfg, scope, &text).map(|()| true)?,
                 };
                 if !set {
                     return say(
@@ -370,16 +398,24 @@ impl Keep {
         }
     }
 
-    /// `/api/agents?kind=KIND&cwd=CWD&matter=ID`: what a new session of KIND at the folder CWD (as the person wrote it),
-    /// opened for the project MATTER where one is given, will run on when the form says nothing:
-    /// `{model, effort, by: {model, effort}, project}`. By the very words it would be started with (`new_words`), and
-    /// where they say nothing the agent's own settings. `by`: `set` (a preference), `launch` (the start command in the
-    /// settings), `own` (the agent's), '' (its own default). `project`: the one whose preference it is, '' for none.
-    /// (Asked for as it is read, and no action: the form asks it by itself, and what is used is counted by actions.)
-    pub fn given_new(&self, kind: &str, cwd: &str, matter: &str) -> Value {
+    /// `/api/agents?kind=KIND&cwd=CWD&matter=ID&space=ID`: what a new session of KIND at the folder CWD (as the person
+    /// wrote it), opened for the project MATTER and in the workspace SPACE where these are given, will run on when the
+    /// form says nothing: `{model, effort, by: {model, effort}, of}`. By the very words it would be started with
+    /// (`new_words`), and where they say nothing the agent's own settings. `by`: `set` (a preference), `launch` (the start
+    /// command in the settings), `own` (the agent's), '' (its own default). `of`: whose preference it is, as the page of
+    /// the rules names it (`p:ID`, `w:ID`, '' for everywhere's and for none). (Asked for as it is read, and no action: the
+    /// form asks it by itself, and what is used is counted by actions.)
+    pub fn given_new(&self, kind: &str, cwd: &str, matter: &str, space: &str) -> Value {
         let (cwd, cfg) = (new_folder(cwd), self.cfg.all());
         let ids = self.project_ids(matter, &cwd);
-        let pref = prefs::holds(&cfg, ids.iter().map(String::as_str), kind);
+        let space = match space {
+            "" => {
+                let all = self.book.spaces().unwrap_or_default();
+                sturnus_store::nearest(&all, &cwd).unwrap_or_default()
+            }
+            named => named.to_string(),
+        };
+        let pref = Near::by_ids(&cfg, &ids, &space).pref(kind);
         let words = prefs::read(&new_words(&cfg, kind, "", &pref), kind);
         let (claude, codex) = own_files();
         let own = match kind {
@@ -395,11 +431,15 @@ impl Keep {
         };
         let (model, by_model) = one(&pref.model, &words.model, &own.model);
         let (effort, by_effort) = one(&pref.effort, &words.effort, &own.effort);
-        let set = ids
-            .iter()
-            .any(|id| !prefs::said(&cfg, Some(id), kind).is_empty());
-        let project = ids.first().filter(|_| set).cloned().unwrap_or_default();
-        json!({"ok": true, "model": model, "effort": effort, "by": {"model": by_model, "effort": by_effort}, "project": project})
+        let says = |scope: Scope| prefs::own(&cfg, scope).contains_key(kind);
+        let of = if says(Scope::Project(&ids)) {
+            format!("p:{}", ids[0])
+        } else if says(Scope::Space(&space)) {
+            format!("w:{space}")
+        } else {
+            String::new()
+        };
+        json!({"ok": true, "model": model, "effort": effort, "by": {"model": by_model, "effort": by_effort}, "of": of})
     }
 
     fn agent_update(&self, kind: &str, anyway: bool) -> anyhow::Result<Done> {

@@ -1929,8 +1929,11 @@ fn a_session_kept_of_cursor_s_is_read_and_handed_over_and_not_gone_on_with() {
         assert!(!argv.iter().any(|x| x == "--resume" || x == "conv-1"));
     }
 
-    // put away, and deleted
-    assert!(act(&m, "kept", json!({"id": kid, "do": "archive"})).0);
+    // put away (not while its terminal is only being opened: it would come up all the same), and deleted
+    let put_away = || act(&m, "kept", json!({"id": kid, "do": "archive"}));
+    assert_eq!(put_away(), (false, "它的终端还在打开，过几秒再归档".into()));
+    m.rows.launched.lock().unwrap().clear();
+    assert!(put_away().0);
     assert!(get(&m)["archived"].as_f64().is_some());
     assert!(act(&m, "kept", json!({"id": kid, "do": "delete"})).0);
     assert!(m.book.get(&kid).unwrap().is_none());
@@ -2541,6 +2544,52 @@ fn a_session_s_agent_is_ended_with_what_it_started_and_no_other_process() {
     let gone = session(json!({"pid": 999}));
     assert!(m.keep.stop(&gone, None, "stopped").unwrap());
     assert_eq!(*m.ended.lock().unwrap(), [600]);
+}
+
+/// An agent told to end takes a moment, and writes its conversation until it has: gone on with right after, its terminal
+/// is opened once it has gone (by its own name), and not at all while it stays.
+#[test]
+fn a_session_just_stopped_is_gone_on_with_once_its_process_has_gone() {
+    let w = world();
+    let _in_use = InUse::new();
+    let mut agent = proc(500, 1, 70.0);
+    let m = made(&w, vec![agent.clone()], tmux_opens);
+    let (row, kid) = at_rest(&w, &m, 500, json!({}));
+    let stays = |p: &P| {
+        assert!(m.keep.stop(&row, Some(&kid), "stopped").unwrap());
+        m.table.0.lock().unwrap().push(p.clone());
+        m.ran.lock().unwrap().clear();
+    };
+    let go_on = || line(m.keep.launch(&kid, "", "tmux:work", "", false));
+    stays(&agent);
+    assert_eq!(
+        go_on(),
+        (false, "它上一个进程还没退出：过几秒再点「继续」".into())
+    );
+    assert!(m.ran.lock().unwrap().is_empty());
+    // (it goes while that is waited for)
+    let began = std::time::Instant::now();
+    let goes = {
+        let table = m.table.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(600));
+            table.end(500);
+        })
+    };
+    let (ok, said) = go_on();
+    assert!(ok, "{said}");
+    assert!(began.elapsed().as_millis() >= 600);
+    goes.join().unwrap();
+    let argv = opened(&m.ran);
+    assert!(argv.contains(&"AMAIL_NAME=work-1".to_string()), "{argv:?}");
+    // (its number is another process's by then: that one is not waited for)
+    m.rows.launched.lock().unwrap().clear();
+    m.table.0.lock().unwrap().push(agent.clone());
+    agent.start = 900.0;
+    stays(&agent);
+    m.table.0.lock().unwrap().retain(|p| p.start > 800.0);
+    let (ok, said) = go_on();
+    assert!(ok, "{said}");
 }
 
 /// T as a conversation's lines have it.
@@ -5412,7 +5461,7 @@ fn another_agent_goes_on_beside_a_session_with_a_note_of_where_it_stands() {
         let set = json!({"do": "set", "kind": "claude", "project": mid(project), "model": model});
         assert!(answer(m.keep.act("agents", &obj(set))).0);
     }
-    let model = |of: &str| m.keep.given_new("claude", &lib, of)["model"].clone();
+    let model = |of: &str| m.keep.given_new("claude", &lib, of, "")["model"].clone();
     assert_eq!(
         [model(""), model(&mid(&app))],
         [json!("opus"), json!("sonnet")]
@@ -6204,7 +6253,7 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
                 format!("#/m/{id}/product"),
                 format!("#/m/{id}/team"),
                 format!("#/sync/{id}"),
-                format!("#/agents/{id}"),
+                format!("#/rules/p/{id}"),
             ] {
                 assert!(html.contains(&format!("<a href=\"{to}\">")), "{what}: {to}");
             }
@@ -6381,8 +6430,9 @@ fn the_form_says_what_a_session_begun_there_is_given() {
     let w = world();
     let _no_temp = NoTemp::new();
     let m = made(&w, vec![], tmux_opens);
-    let (_, app, lib, _, record) = garden(&w, &m);
+    let (_, app, lib, space, record) = garden(&w, &m);
     let mid = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    let of_app = format!("p:{}", mid(&app));
     for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
         let one = stopped(&w, &m, dir, conv, "Work", conv);
         told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
@@ -6402,10 +6452,10 @@ fn the_form_says_what_a_session_begun_there_is_given() {
     };
     // (what the form says, and the words a session started from it has)
     let check = |cwd: &str, says: Value, words: &str| {
-        let said = m.keep.given_new("claude", cwd, "");
+        let said = m.keep.given_new("claude", cwd, "", "");
         let of = |k: &str| json!([said[k], said["by"][k]]);
         assert_eq!(
-            json!([of("model"), of("effort"), said["project"]]),
+            json!([of("model"), of("effort"), said["of"]]),
             says,
             "{cwd}"
         );
@@ -6429,14 +6479,14 @@ fn the_form_says_what_a_session_begun_there_is_given() {
     set(&mid(&app), "", "max");
     check(
         &app,
-        json!([["sonnet", "launch"], ["max", "set"], mid(&app)]),
+        json!([["sonnet", "launch"], ["max", "set"], of_app]),
         "claude --model sonnet --effort max go",
     );
     start(&["claude"]);
     set("", "fable", "high");
     check(
         "~/garden/app",
-        json!([["fable", "set"], ["max", "set"], mid(&app)]),
+        json!([["fable", "set"], ["max", "set"], of_app]),
         "claude --model fable --effort max go",
     );
     check(
@@ -6444,6 +6494,23 @@ fn the_form_says_what_a_session_begun_there_is_given() {
         json!([["fable", "set"], ["high", "set"], ""]),
         "claude --model fable --effort high go",
     );
+    // (the workspace's goes before everywhere's and after the project's; the form names it, or the folder does)
+    let of_space = |model: &str| {
+        agents(json!({"do": "set", "kind": "claude", "space": space, "model": model}));
+        m.keep.given_new("claude", "~", "", &space)["of"].clone()
+    };
+    assert_eq!(of_space("haiku"), json!(format!("w:{space}")));
+    check(
+        &lib,
+        json!([["haiku", "set"], ["high", "set"], format!("w:{space}")]),
+        "claude --model haiku --effort high go",
+    );
+    check(
+        &app,
+        json!([["haiku", "set"], ["max", "set"], of_app]),
+        "claude --model haiku --effort max go",
+    );
+    assert_eq!(of_space(""), json!(""));
     // (one made one with another: what was set for either holds in the folders of both, and the page shows it as the
     // one's; set anew for that one it is said once)
     set(&mid(&lib), "opus", "");
@@ -6454,16 +6521,8 @@ fn the_form_says_what_a_session_begun_there_is_given() {
     };
     made_one(&mid(&lib), &mid(&app));
     let both = "claude --model opus --effort max go";
-    check(
-        &app,
-        json!([["opus", "set"], ["max", "set"], mid(&app)]),
-        both,
-    );
-    check(
-        &lib,
-        json!([["opus", "set"], ["max", "set"], mid(&app)]),
-        both,
-    );
+    check(&app, json!([["opus", "set"], ["max", "set"], of_app]), both);
+    check(&lib, json!([["opus", "set"], ["max", "set"], of_app]), both);
     let shown = || m.keep.agents_page()["prefs"]["projects"].clone();
     let claude = json!({"model": "opus", "effort": "max"});
     assert_eq!(
@@ -6478,10 +6537,14 @@ fn the_form_says_what_a_session_begun_there_is_given() {
     );
     check(
         &lib,
-        json!([["fable", "set"], ["max", "set"], mid(&app)]),
+        json!([["fable", "set"], ["max", "set"], of_app]),
         "claude --model fable --effort max go",
     );
-    let told = |place: &str| sturnus_deck::prefs::words_for(&Config::load().all(), &[place]).1;
+    let told = |place: &str| {
+        sturnus_deck::prefs::Near::by_places(&Config::load().all(), "", "", &[place])
+            .words()
+            .project
+    };
     assert_eq!((told(&lib), told(&app)), Default::default());
     // (words written for the one are its own: parted, the other has its own again, which stood under them)
     agents(json!({"do": "words", "project": mid(&app), "text": "Of both"}));
@@ -6552,7 +6615,9 @@ fn a_project_s_material_is_listed_by_the_person_and_told_to_its_sessions() {
     };
     let told_in = |place: &str| -> String {
         let cfg = Config::load().all();
-        sturnus_deck::material::told(&sturnus_deck::prefs::material_for(&cfg, &[place]))
+        sturnus_deck::material::told(
+            &sturnus_deck::prefs::Near::by_places(&cfg, "", "", &[place]).material(),
+        )
     };
     // (nothing yet: an empty list, of a project that has a folder)
     let none = m.keep.material(&a).unwrap();
@@ -6673,7 +6738,11 @@ fn a_project_s_material_is_listed_by_the_person_and_told_to_its_sessions() {
             .0
         )
     };
-    let words_in = |place: &str| sturnus_deck::prefs::words_for(&Config::load().all(), &[place]).1;
+    let words_in = |place: &str| {
+        sturnus_deck::prefs::Near::by_places(&Config::load().all(), "", "", &[place])
+            .words()
+            .project
+    };
     words(&a, "Test first");
     words(&a, "");
     assert_eq!((words_in(&app), whats(&a).len()), (String::new(), 3));
@@ -6775,13 +6844,15 @@ fn what_is_listed_for_projects_made_one_is_each_s_own_again_when_they_are_parted
     // (what the page shows of a project, what a session is told in its folder, and its words there: the same list)
     let told = |id: &str, place: &str| -> (String, String) {
         let cfg = Config::load().all();
-        let start = sturnus_deck::prefs::material_for(&cfg, &[place]);
+        let start = sturnus_deck::prefs::Near::by_places(&cfg, "", "", &[place]).material();
         let start: Vec<&str> = start.iter().map(|x| x.what.as_str()).collect();
         let v = m.keep.material(id).unwrap();
         let list = v["list"].as_array().unwrap();
         let page: Vec<&str> = list.iter().map(|x| x["what"].as_str().unwrap()).collect();
         assert_eq!(start, page);
-        let words = sturnus_deck::prefs::words_for(&cfg, &[place]).1;
+        let words = sturnus_deck::prefs::Near::by_places(&cfg, "", "", &[place])
+            .words()
+            .project;
         (page.join(" "), words)
     };
     let both = |list: &str, words: &str| {
@@ -6887,10 +6958,15 @@ fn what_two_pages_do_at_once_is_all_there_and_none_writes_over_the_other_unseen(
     };
     let saved = || {
         let cfg = Config::load().all();
-        let list = sturnus_deck::prefs::material_for(&cfg, &[&app]);
+        let list = sturnus_deck::prefs::Near::by_places(&cfg, "", "", &[&app]).material();
         let mut list: Vec<String> = list.into_iter().map(|x| x.what).collect();
         list.sort();
-        (list, sturnus_deck::prefs::words_for(&cfg, &[&app]).1)
+        (
+            list,
+            sturnus_deck::prefs::Near::by_places(&cfg, "", "", &[&app])
+                .words()
+                .project,
+        )
     };
     for i in 0..30 {
         let (go, text) = (std::sync::Barrier::new(3), format!("round {i}"));
@@ -7002,7 +7078,9 @@ fn more_lines_than_one_project_may_have_are_kept_and_counted_when_projects_are_m
     );
     assert!(!put(&a, 99).0);
     let cfg = Config::load().all();
-    let start = sturnus_deck::material::told(&sturnus_deck::prefs::material_for(&cfg, &[&lib]));
+    let start = sturnus_deck::material::told(
+        &sturnus_deck::prefs::Near::by_places(&cfg, "", "", &[&lib]).material(),
+    );
     let lines = start.matches("\n- row-").count();
     assert!(lines > 5 && lines < 24, "{lines}");
     let rest = format!("\n({} more: amail find --here lists them all.)", 24 - lines);
@@ -7069,7 +7147,7 @@ fn what_two_projects_say_of_one_link_stays_each_s_own() {
     };
     let said = |place: &str| -> Vec<String> {
         let cfg = Config::load().all();
-        let list = sturnus_deck::prefs::material_for(&cfg, &[place]);
+        let list = sturnus_deck::prefs::Near::by_places(&cfg, "", "", &[place]).material();
         let name = |link: &str| link.rsplit('/').next().unwrap().to_string();
         (list.iter())
             .map(|x| format!("{}: {}", name(&x.link), x.what))
@@ -7322,7 +7400,11 @@ fn what_the_person_wrote_in_the_settings_is_not_written_over() {
     // (made one: what is written is that, and the rest stands)
     made_one(&a);
     let of_lib = || read()["prefs"]["projects"][&l].clone();
-    let words = |place: &str| sturnus_deck::prefs::words_for(&m.cfg.all(), &[place]).1;
+    let words = |place: &str| {
+        sturnus_deck::prefs::Near::by_places(&m.cfg.all(), "", "", &[place])
+            .words()
+            .project
+    };
     assert_eq!(
         (&read()["mine"], &of_lib()["words"], words(&lib)),
         (
@@ -7597,9 +7679,9 @@ fn a_preference_takes_the_place_of_nothing_written_in_another_form() {
     let one = |model: &str| prefs::Pref::of_json(&json!({"model": model}));
     let mine = ["m-1".to_string(), "m-2".to_string()];
     let set = |cfg: &Config, at: &str| match at {
-        "claude" => prefs::set(cfg, &[], "claude", &one("opus")),
-        "words" => prefs::set_words(cfg, "Be brief"),
-        _ => prefs::set(cfg, &mine, "claude", &one("opus")),
+        "claude" => prefs::set(cfg, prefs::Scope::All, "claude", &one("opus")),
+        "words" => prefs::set_words(cfg, prefs::Scope::All, "Be brief"),
+        _ => prefs::set(cfg, prefs::Scope::Project(&mine), "claude", &one("opus")),
     };
     for (written, by, at) in [
         (json!({"prefs": "opus"}), "claude", "prefs"),
@@ -7646,7 +7728,7 @@ fn a_preference_takes_the_place_of_nothing_written_in_another_form() {
     std::fs::write(&file, text.to_string()).unwrap();
     let cfg = Config::load();
     set(&cfg, "words").unwrap();
-    prefs::set(&cfg, &[], "codex", &one("gpt-x")).unwrap();
+    prefs::set(&cfg, prefs::Scope::All, "codex", &one("gpt-x")).unwrap();
     set(&cfg, "project").unwrap();
     let now: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(
@@ -7973,6 +8055,51 @@ impl<'a> Over<'a> {
     fn sql(&self, set: &str) {
         self.m.book.tx(|c| Ok(c.execute(set, [])?)).unwrap();
         self.m.keep.kept_refresh().unwrap();
+    }
+}
+
+/// Stopped or put away while it is being brought over, between its old process and its new one, or while that still
+/// waits: it is not opened again, and takes the model up when the person goes on with it. (Its new terminal was opened a
+/// moment later, and it was not put away any more.)
+#[test]
+fn one_stopped_or_put_away_while_it_is_brought_over_is_not_opened_again() {
+    for (what, stage) in [
+        ("archive", "ending"),
+        ("stop", "ending"),
+        ("archive", "starting"),
+        ("archive", "wait"),
+        ("stop", "wait"),
+    ] {
+        let w = world();
+        let x = Over::new(&w);
+        let m = &x.m;
+        x.look(json!({}), "idle", AT_REST);
+        assert!(x.start().0);
+        if stage != "wait" {
+            x.under_way(stage, "alone", 30.0);
+        }
+        assert_eq!(x.state().0, stage);
+        let done = act(m, "kept", json!({"id": x.kid, "do": what}));
+        assert_eq!(done, (true, String::new()), "{what}, {stage}");
+        assert_eq!(*m.ended.lock().unwrap(), [x.pid], "{what}, {stage}");
+        // (nothing of it is left to go on with, before the deck has even seen the process gone)
+        assert_eq!(x.state().0, "", "{what}, {stage}");
+        m.rows.set(vec![]);
+        m.keep.kept_refresh().unwrap();
+        assert!(x.step().is_empty());
+        assert!(OPENED.lock().unwrap().is_empty(), "{what}, {stage}");
+        assert_eq!(x.state().0, "", "{what}, {stage}");
+        let archived = &m.book.get(&x.kid).unwrap().unwrap()["archived"];
+        assert_eq!(!archived.is_null(), what == "archive", "{stage}");
+        let (ok, said) = line(m.keep.launch(&x.kid, "", "", "", false));
+        assert!(ok, "{what}, {stage}: {said}");
+        let ran = m.ran.lock().unwrap();
+        let tab = ran.iter().rfind(|a| a.iter().any(|x| x == "new-tab"));
+        let layout = std::fs::read_to_string(tab.unwrap().last().unwrap()).unwrap();
+        assert!(
+            layout.contains(r#""--model" "opus""#),
+            "{what}, {stage}: {layout}"
+        );
     }
 }
 
@@ -8642,8 +8769,764 @@ fn an_agent_is_brought_up_to_date_by_its_own_command() {
     assert_eq!((&page["ok"], &page["old"]), (&json!(true), &json!([])));
 }
 
-/// The page of the agents (`web/agents.js`, run in node as the browser runs it) given what the deck answers: what is
-/// set, which sessions are ticked, what each choice sends (tests/agents_page.js says each).
+/// What the sessions it starts by itself run on is given to the program of a session: in its environment to Claude
+/// Code, on its command line to Codex, to one that begins and to one gone on with, as the nearest place says; a terminal
+/// without an agent is given none.
+#[test]
+fn a_session_is_begun_with_what_its_sub_agents_run_on() {
+    let w = world();
+    let file = w.dir.join("state/sessions.db");
+    let m = made_with(&file, vec![], tmux_opens, |book| {
+        let of = sturnus_deck::accounts::Accounts::with(
+            book,
+            "",
+            Arc::new(|_: &str| None),
+            Arc::new(|_job| {}),
+        );
+        of.st().latest = obj(json!({"claude": "2.1.357", "codex": "0.173.0"}));
+        Arc::new(of)
+    });
+    let (_, app, _, space, _) = garden(&w, &m);
+    let set = |b: Value| assert!(act(&m, "agents", b).0);
+    let subs = json!({"claude": {"model": "opus", "effort": "high"}, "codex": {"effort": "low"}});
+    set(json!({"do": "subs", "rule": subs}));
+    set(json!({"do": "subs", "rule": {"claude": {"model": "sonnet"}}, "space": space}));
+    set(json!({"do": "review", "rule": {"by": {"kind": "codex", "model": "gpt-6.2-sol"}}}));
+    // (the environment it is opened with, the marks of the start aside; its command)
+    let begun = || {
+        let all = opened(&m.ran);
+        let env = all.windows(2).filter(|w| w[0] == "-e").map(|w| &w[1]);
+        let env: Vec<&str> = env
+            .filter(|v| v.starts_with("CLAUDE_CODE_"))
+            .map(String::as_str)
+            .collect();
+        m.rows.launched.lock().unwrap().clear();
+        (env.join(" "), runs(&m).join(" "))
+    };
+    let new = |kind: &str, cwd: &str| {
+        let form = json!({"kind": kind, "cwd": cwd, "group": "tmux:work", "prompt": "go"});
+        let (ok, r) = answer(m.keep.new_session(&obj(form)));
+        assert!(ok, "{r}");
+        begun()
+    };
+    let effort = "CLAUDE_CODE_SUBAGENT_EFFORT=high";
+    let codex =
+        "-c agents.default_subagent_reasoning_effort=\"low\" -c review_model=\"gpt-6.2-sol\"";
+    let there = format!("CLAUDE_CODE_SUBAGENT_MODEL=sonnet {effort}");
+    let other = w.folder("home/other");
+    assert_eq!(new("claude", &app), (there.clone(), "claude go".into()));
+    assert_eq!(
+        new("claude", &other),
+        (
+            format!("CLAUDE_CODE_SUBAGENT_MODEL=opus {effort}"),
+            "claude go".into()
+        )
+    );
+    assert_eq!(
+        new("codex", &app),
+        (String::new(), format!("codex {codex} go"))
+    );
+    let shell = json!({"kind": "shell", "cwd": app, "group": "tmux:work"});
+    let (ok, r) = answer(m.keep.new_session(&obj(shell)));
+    assert!(ok, "{r}");
+    assert_eq!(begun().0, "");
+    let kid = stopped(&w, &m, &app, "conv-1", "Fix the list", "fixer");
+    m.keep.kept_refresh().unwrap();
+    let go = |kind: &str| {
+        let (ok, r) = answer(m.keep.launch(&kid, "", "tmux:work", kind, false));
+        assert!(ok, "{r}");
+        begun()
+    };
+    assert_eq!(
+        go(""),
+        (there, "claude --resume conv-1 --name fixer".into())
+    );
+    let (env, line) = go("codex");
+    assert!(
+        env.is_empty() && line.starts_with(&format!("codex {codex}")),
+        "{line}"
+    );
+    // (gone on with where no deck is asked: the same, and nobody is asked for a version when nothing is set)
+    let alone = |cfg: &Value, version: &str| {
+        let place = |_: &str| Some("/x/claude".to_string());
+        let version = |_: &str| version.to_string();
+        let how = sturnus_deck::kept::how_alone(&m.book, cfg, &kid, &place, &version);
+        how.unwrap().begins.env.join(" ")
+    };
+    let set_now = m.cfg.all();
+    assert_eq!(alone(&set_now, "2.1.357"), go("").0);
+    assert_eq!(alone(&set_now, ""), "");
+    assert_eq!(alone(&json!({"launch": set_now["launch"]}), "2.1.357"), "");
+    // (another program started for it than the one whose version is known: it has the rules in words alone)
+    let wrapped = json!({"launch": {"claude": ["/none/wrapped", "--fast"]}});
+    m.cfg.set(obj(wrapped)).unwrap();
+    assert_eq!(alone(&m.cfg.all(), "2.1.357"), "");
+    assert_eq!(
+        new("claude", &app),
+        (String::new(), "/none/wrapped --fast go".into())
+    );
+}
+
+/// Of several projects made one with another, each with a rule of its own, one holds: the same on the page, in what a
+/// session is begun with, and in what it is told, whichever of their folders it is in.
+#[test]
+fn of_projects_made_one_the_page_shows_the_rule_a_session_goes_by() {
+    use sturnus_deck::prefs::{Near, in_line, tell};
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let file = w.dir.join("state/sessions.db");
+    let m = made_with(&file, vec![], tmux_opens, |book| {
+        let none = Arc::new(|_: &str| None);
+        let of = sturnus_deck::accounts::Accounts::with(book, "", none, Arc::new(|_job| {}));
+        of.st().latest = obj(json!({"codex": "0.173.0"}));
+        Arc::new(of)
+    });
+    let (ws, app, lib, _, record) = garden(&w, &m);
+    let more = ["tools", "book"].map(|n| format!("{ws}/{n}"));
+    more.iter().for_each(|p| repo(p));
+    let all = [&app, &lib, &more[0], &more[1]];
+    let id = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    for (i, p) in all.iter().enumerate() {
+        let kid = stopped(&w, &m, p, &format!("conv-{i}"), "Work", "");
+        told(&m, &kid, 500.0 - 100.0 * i as f64, "go on", "");
+    }
+    record.index(false, None, true, true).unwrap();
+    for (i, p) in all.iter().enumerate().skip(1) {
+        let rule = json!({"by": {"kind": "codex", "model": format!("gpt-9.{i}")}});
+        assert!(
+            act(
+                &m,
+                "agents",
+                json!({"do": "review", "rule": rule, "project": id(p)})
+            )
+            .0
+        );
+        let into = id(&app);
+        assert!(record.set(&id(p), None, None, Some(&into), None).unwrap());
+    }
+    in_line(&m.cfg, &record).unwrap();
+    let page = m.keep.rules_page(&format!("p:{}", id(&app)), "").unwrap();
+    let by = page.unwrap()["own"]["review"]["by"]["model"].clone();
+    let by = by.as_str().expect("one of them holds").to_string();
+    for p in all {
+        let form = json!({"kind": "codex", "cwd": p, "group": "tmux:work"});
+        let (ok, r) = answer(m.keep.new_session(&obj(form)));
+        assert!(ok, "{r}");
+        m.rows.launched.lock().unwrap().clear();
+        let begun = runs(&m).join(" ");
+        assert_eq!(begun, format!("codex -c review_model=\"{by}\""), "{p}");
+        let cfg = Config::load().all();
+        let words = tell::text(&Near::by_places(&cfg, "", "", &[p]), "claude");
+        assert!(words.contains(&by), "{p}: {words}");
+    }
+}
+
+/// Where a session is started for is said in its environment only where it would be told other rules without: a
+/// workspace or a project named for a folder of none, or of another; a workspace the deck's view does not have yet; a
+/// name that view has at another place. `sturnus open`, which asks no deck, begins it as the page does.
+#[test]
+fn a_session_is_told_where_it_is_started_for_where_it_would_not_know() {
+    use sturnus_deck::kept::{how_alone, launch_session};
+    use sturnus_mail::place::{AT, started};
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made(&w, vec![], tmux_opens);
+    let (ws, app, lib, space, record) = garden(&w, &m);
+    let other = w.folder("home/other");
+    let mid = |r: &str| sturnus_matters::Matters::mid("repo", r);
+    let a = stopped(&w, &m, &app, "conv-a", "Fix the list", "fixer");
+    let b = stopped(&w, &m, &lib, "conv-b", "Read the book", "reader");
+    let d = stopped(&w, &m, &lib, "conv-d", "Index the book", "");
+    for (i, (kid, words)) in [(&a, "fix"), (&b, "read"), (&d, "index")]
+        .iter()
+        .enumerate()
+    {
+        told(&m, kid, 100.0 * i as f64, words, "");
+    }
+    record.index(false, None, true, true).unwrap();
+    // (what the deck wrote last, a moment ago)
+    let view = |sessions: Value, spaces: Value| {
+        let deck = json!({"at": sturnus_base::now(), "sessions": sessions, "spaces": spaces});
+        std::fs::write(w.dir.join("mail/deck.json"), deck.to_string()).unwrap();
+    };
+    let known = json!({&space: [ws]});
+    view(json!({}), known.clone());
+    // (what the last terminal has of it, all but the time, and the name it gives; and what that is to be)
+    let timeless = |at: &str| at.rsplit_once(',').unwrap().0.to_string();
+    let given = || {
+        m.rows.launched.lock().unwrap().clear();
+        let call = opened(&m.ran);
+        let at = call.iter().find(|w| w.starts_with(AT));
+        let name = call.iter().find_map(|w| w.strip_prefix("AMAIL_NAME="));
+        (at.map(|at| timeless(at)), name.unwrap_or("").to_string())
+    };
+    let is_for = |matter: &str, space: &str, folder: &str| {
+        let name = given().1;
+        Some(timeless(&started(matter, space, &name, folder)))
+    };
+    let new = |more: Value| {
+        let mut form = obj(json!({"kind": "claude", "group": "tmux:work"}));
+        form.extend(obj(more));
+        let (ok, r) = answer(m.keep.new_session(&form));
+        assert!(ok, "{r}");
+        given().0
+    };
+    let on = |kid: &str| {
+        let (ok, r) = answer(m.keep.launch(kid, "", "tmux:work", "", false));
+        assert!(ok, "{r}");
+        given().0
+    };
+    let for_app = json!({"cwd": lib, "matter": mid(&app)});
+    assert_eq!(new(for_app.clone()), None, "there are no rules");
+    let set = |b: Value| assert!(act(&m, "agents", b).0);
+    set(json!({"do": "words", "text": "Words of app.", "project": mid(&app)}));
+    set(json!({"do": "words", "text": "Words of the garden.", "space": space}));
+    set(
+        json!({"do": "set", "kind": "claude", "model": "opus", "effort": "", "project": mid(&app)}),
+    );
+    // its folder says both, or nobody said either
+    assert_eq!(new(json!({"cwd": app})), None);
+    let both = json!({"cwd": app, "space": space, "matter": mid(&app)});
+    assert_eq!(new(both), None);
+    assert_eq!(new(json!({"cwd": other})), None);
+    // its folder is in neither, or in another
+    let there = new(json!({"cwd": other, "space": space}));
+    assert!(there.is_some() && there == is_for("", &space, &other));
+    assert_eq!(new(for_app), is_for(&mid(&app), &space, &lib));
+    // one gone on with, that the person put on another project; one in its project's folder; and one whose conversation
+    // began in another, where it is opened
+    for kid in [&b, &d] {
+        let to = json!({"id": kid, "do": "place", "to": mid(&app)});
+        assert!(act(&m, "kept", to).0);
+    }
+    m.keep.kept_refresh().unwrap();
+    assert_eq!(on(&b), is_for(&mid(&app), &space, &lib));
+    assert_eq!(on(&a), None);
+    let c = stopped(&w, &m, &app, "conv-c", "Fix it again", "");
+    let file = w.p("home/.claude/projects/-p/conv-c.jsonl");
+    let said = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, said.replace(&app, &other)).unwrap();
+    m.keep.kept_refresh().unwrap();
+    assert_eq!(on(&c), is_for(&mid(&app), &space, &other));
+    // the same, with no deck asked: one with its conversation, and one that begins anew, on the project's model
+    std::fs::remove_file(w.p("home/.claude/projects/-p/conv-d.jsonl")).unwrap();
+    m.keep.kept_refresh().unwrap();
+    for kid in [&a, &b, &c, &d] {
+        let page = (on(kid), runs(&m));
+        let cfg = m.cfg.all();
+        let how = how_alone(&m.book, &cfg, kid, &|_| None, &|_| String::new()).unwrap();
+        let ran = m.ran.clone();
+        let run = move |argv: &[String], _: u64, _: Option<&Env>| {
+            ran.lock().unwrap().push(argv.to_vec());
+            tmux_opens(argv)
+        };
+        let cache = sturnus_base::paths::cache();
+        let none = cache.join("none.wasm");
+        let terms = sturnus_terms::setup(Arc::new(|| json!({})), &cache, none, "0.0.0")
+            .with_run(Arc::new(run));
+        let taken = Default::default();
+        m.ran.lock().unwrap().clear();
+        let made = launch_session(
+            &terms,
+            &m.book,
+            &cfg,
+            kid,
+            "",
+            "tmux:work",
+            "",
+            &taken,
+            "",
+            &how,
+        );
+        assert!(made.unwrap().is_ok());
+        assert_eq!((given().0, runs(&m)), page);
+        let anew = kid == &d;
+        assert_eq!(page.1.join(" ").contains("--model opus"), anew, "{page:?}");
+    }
+    // what the session itself would go by says otherwise: the workspace is new, or the name was another's
+    view(json!({}), json!({}));
+    assert_eq!(new(json!({"cwd": app})), is_for(&mid(&app), &space, &app));
+    view(
+        json!({"fixer": {"space": "", "matter": mid(&lib), "folder": lib}}),
+        known,
+    );
+    assert_eq!(on(&a), is_for(&mid(&app), &space, &app));
+    assert_eq!(given().1, "fixer");
+}
+
+/// A deck every agent is there for, by its own reading of them; none is asked for its version.
+fn made_with_agents(w: &World) -> Made {
+    made_with(
+        &w.dir.join("state/sessions.db"),
+        vec![],
+        tmux_opens,
+        |book| {
+            Arc::new(sturnus_deck::accounts::Accounts::with(
+                book,
+                "",
+                Arc::new(|name: &str| Some(format!("/none/{name}"))),
+                Arc::new(|_job| {}),
+            ))
+        },
+    )
+}
+
+/// The page of the rules (`web/rules.js` on the whole page) over what the deck's own code answers. Each step is done here
+/// and pressed there: the page is to send what was done here, and is given what the deck answered (tests/rules_page.js
+/// says each).
+#[test]
+fn the_page_of_the_rules_sends_what_the_deck_takes() {
+    let Some(node) = page::node() else { return };
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let put = |file: &str, text: &str| {
+        let f = w.dir.join(file);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, text).unwrap();
+        f
+    };
+    let one = |id: &str, name: &str| json!({"id": id, "name": name});
+    let models = [
+        one("claude-opus-5-6", "Opus 5.6"),
+        one("claude-sonnet-5-5", "Sonnet 5.5"),
+    ];
+    put("home/.claude/cache/model-catalog/a-cc.json", &json!({"fetchedAt": 1, "catalog": {"config": {"models": models, "provider_alias_targets": {"opus": {"default": "claude-opus-5-6"}}}}}).to_string());
+    let efforts = json!([{"effort": "medium"}, {"effort": "high"}, {"effort": "xhigh"}]);
+    put("home/.codex/models_cache.json", &json!({"models": [{"slug": "gpt-6.2-sol", "display_name": "gpt-6.2-sol", "visibility": "list", "priority": 1, "supported_reasoning_levels": efforts}]}).to_string());
+    let mine = put(
+        "home/.claude/CLAUDE.md",
+        &format!(
+            "# Mine\n\n## Reviews\n\nAll of them by Codex, `gpt-6.2-sol` at effort xhigh, without Fast. At most 3 rounds.\n\n- If it cannot run: `worker-opus`.\n\n## Sub-agents\n\n`worker-sonnet` reads for you.\n\n## {MT}\n\nSay {ST} in plain words.\n"
+        ),
+    );
+    let first = std::fs::read_to_string(&mine).unwrap();
+    put(
+        "home/.codex/config.toml",
+        "model = \"gpt-6.2-sol\"\nreview_model = \"gpt-6.3-astra\"\n",
+    );
+    let reader = put(
+        "home/.claude/agents/reader.md",
+        "---\nname: reader\ndescription: Reads a lot, says little.\nmodel: claude-sonnet-5-5\n---\n\nRead only.\n",
+    );
+    let m = made_with_agents(&w);
+    let (ws, app, lib, space, record) = garden(&w, &m);
+    put(
+        "home/garden/app/AGENTS.md",
+        "Tests\n-----\n\nRun `make check`.\n\n## Later\n\nTODO.\n\n## Docs\n\nIn English.\n\n## Later\n\nTODO.\n",
+    );
+    let dash = |c: char| if c.is_ascii_alphanumeric() { c } else { '-' };
+    let notes = format!(
+        "home/.claude/projects/{}/memory",
+        ws.chars().map(dash).collect::<String>()
+    );
+    put(
+        &format!("{notes}/MEMORY.md"),
+        "- [Reviews by another maker](reviews.md) — app is reviewed by gpt-6.3-astra\n",
+    );
+    put(
+        &format!("{notes}/reviews.md"),
+        "---\nname: reviews\ndescription: app is reviewed by gpt-6.3-astra\nmetadata:\n  type: feedback\n---\n\nEach change of app is reviewed by gpt-6.3-astra.\n",
+    );
+    for (conv, dir, file) in [("conv-a", &app, "main.py"), ("conv-b", &lib, "util.py")] {
+        let one = stopped(&w, &m, dir, conv, "Work", conv);
+        told(&m, &one, 100.0, "update it", &format!("Edit({dir}/{file})"));
+    }
+    record.index(false, None, true, true).unwrap();
+    // (the library made one with the app)
+    let id = |p: &str| sturnus_matters::Matters::mid("repo", p);
+    let (project, also) = (id(&app), id(&lib));
+    assert!(record.set(&also, None, None, Some(&project), None).unwrap());
+    let places = [String::new(), format!("w:{space}"), format!("p:{project}")];
+    let page = |of: &str| m.keep.rules_page(of, "").unwrap().unwrap();
+    assert_eq!(page(&format!("p:{also}"))["of"], json!(places[2]));
+    assert!(m.keep.rules_page("p:m-none", "").unwrap().is_none());
+    let now = || {
+        let mut pages: Vec<(String, Value)> =
+            places.iter().map(|of| (of.clone(), page(of))).collect();
+        pages.push((format!("p:{also}"), page(&format!("p:{also}"))));
+        let mut wholes = serde_json::Map::new();
+        for p in pages
+            .iter()
+            .flat_map(|(_, j)| j["pieces"].as_array().unwrap())
+        {
+            let id = p["id"].as_str().unwrap();
+            let whole = m.keep.rules_page("", id).unwrap();
+            wholes.insert(id.into(), whole.unwrap());
+        }
+        json!({"agents": m.keep.agents_page(), "pages": Value::Object(pages.into_iter().collect()), "wholes": wholes})
+    };
+    let begun = now();
+    let steps = std::cell::RefCell::new(vec![]);
+    let step = |what: &str, sent: Value| {
+        let (ok, r) = answer(m.keep.act(what, &obj(sent.clone())));
+        let mut said = match r {
+            Value::Object(o) => o,
+            msg => obj(json!({"msg": msg})),
+        };
+        said.insert("ok".into(), json!(ok));
+        steps
+            .borrow_mut()
+            .push(json!({"what": what, "sent": sent, "said": said, "now": now()}));
+        ok
+    };
+    // (everywhere: what the files say made the rule, and then more of it)
+    let mut rule = json!({"by": begun["pages"][""]["guess"]["by"], "rounds": 3});
+    assert_eq!(
+        rule["by"],
+        json!({"kind": "codex", "model": "gpt-6.2-sol", "effort": "xhigh", "fast": false})
+    );
+    assert!(step("agents", json!({"do": "review", "rule": rule})));
+    rule["when"] = json!("each");
+    assert!(step("agents", json!({"do": "review", "rule": rule})));
+    rule["other"] = json!({"kind": "claude"});
+    assert!(step("agents", json!({"do": "review", "rule": rule})));
+    rule["other"]["model"] = json!("opus");
+    assert!(step("agents", json!({"do": "review", "rule": rule})));
+    assert!(step(
+        "agents",
+        json!({"do": "subs", "rule": {"claude": {"model": "opus"}}})
+    ));
+    assert!(step(
+        "agents",
+        json!({"do": "set", "kind": "claude", "model": "", "effort": "high"})
+    ));
+    assert!(step("agents", json!({"do": "words", "text": MT})));
+    assert!(step(
+        "agents",
+        json!({"do": "subs", "rule": {"when": "spare"}, "space": space})
+    ));
+    // (the project: a part of its own, then the reviewer the wider place names, on another effort)
+    let mut own = json!({"rounds": 1});
+    assert!(step(
+        "agents",
+        json!({"do": "review", "rule": own, "project": project})
+    ));
+    own["by"] = rule["by"].clone();
+    assert!(step(
+        "agents",
+        json!({"do": "review", "rule": own, "project": project})
+    ));
+    own["by"]["effort"] = json!("high");
+    assert!(step(
+        "agents",
+        json!({"do": "review", "rule": own, "project": project})
+    ));
+    let there = page(&places[2]);
+    assert_eq!(
+        (
+            &there["holds"]["review"],
+            &there["from"]["review"],
+            &there["from"]["subs"]
+        ),
+        (
+            &json!({"when": "each", "rounds": 1, "by": own["by"], "other": {"kind": "claude", "model": "opus"}}),
+            &json!({"when": "", "rounds": places[2], "by": places[2], "other": ""}),
+            &json!({"when": places[1], "claude": "", "claude.model": ""}),
+        )
+    );
+    let piece_at = |of: &str, title: &str| {
+        let all = page(of);
+        let all = all["pieces"].as_array().unwrap();
+        let id = &all.iter().find(|p| p["title"] == title).expect(title)["id"];
+        let whole = m
+            .keep
+            .rules_page("", id.as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        (id.clone(), whole["mark"].clone())
+    };
+    let piece = |title: &str| piece_at("", title);
+    // (two sections of one name that say the same: the first is taken out, then the other changed; both put back)
+    let tests = w.dir.join("home/garden/app/AGENTS.md");
+    {
+        let _used = InUse::new();
+        let had = std::fs::read_to_string(&tests).unwrap();
+        let (it, mark) = piece_at(&places[2], "Later");
+        assert!(step(
+            "rules",
+            json!({"do": "drop", "piece": it, "mark": mark})
+        ));
+        let (it, mark) = piece_at(&places[2], "Later");
+        assert!(step(
+            "rules",
+            json!({"do": "write", "piece": it, "mark": mark, "text": "## Later\n\nBy May.\n"})
+        ));
+        assert!(
+            std::fs::read_to_string(&tests)
+                .unwrap()
+                .ends_with("check`.\n\n## Docs\n\nIn English.\n\n## Later\n\nBy May.\n")
+        );
+        assert!(step("rules", json!({"do": "undo"})));
+        assert!(step("rules", json!({"do": "undo"})));
+        assert_eq!(std::fs::read_to_string(&tests).unwrap(), had);
+    }
+    // (the files: a trial changes none; else one is changed where it stands, unless it was written since, and put back)
+    let (it, mark) = piece("Reviews");
+    let write =
+        json!({"do": "write", "piece": it, "mark": mark, "text": "## Reviews\n\nBy nobody.\n"});
+    assert!(!step("rules", write.clone()));
+    let read = |f: &Path| std::fs::read_to_string(f).unwrap();
+    assert_eq!(read(&mine), first);
+    {
+        let _used = InUse::new();
+        let (ok, said) = act(
+            &m,
+            "rules",
+            json!({"do": "write", "piece": it, "mark": "0", "text": "x"}),
+        );
+        assert!(!ok && said.contains("刚被别处改过"), "{said}");
+        assert!(step("rules", write));
+        let changed = read(&mine);
+        assert!(
+            changed.starts_with("# Mine\n\n## Reviews\n\nBy nobody.\n"),
+            "{changed}"
+        );
+        assert!(changed.ends_with(&first[first.find("## Sub-agents").unwrap()..]));
+        let (other, mark) = piece("Sub-agents");
+        assert!(step(
+            "rules",
+            json!({"do": "write", "piece": other, "mark": mark, "text": "## Helpers\n\nNone at all.\n"})
+        ));
+        assert!(step("rules", json!({"do": "undo"})));
+        assert_eq!(read(&mine), changed);
+        assert!(step("rules", json!({"do": "undo"})));
+        assert_eq!(read(&mine), first);
+        let (it, mark) = piece("reader");
+        assert!(step(
+            "rules",
+            json!({"do": "field", "piece": it, "mark": mark, "model": "opus", "effort": ""})
+        ));
+        assert!(read(&reader).contains("\nmodel: opus\n---\n\nRead only."));
+        let (it, mark) = piece("reader");
+        assert!(step(
+            "rules",
+            json!({"do": "field", "piece": it, "mark": mark, "model": "opus", "effort": "high"})
+        ));
+        assert!(read(&reader).contains("\nmodel: opus\neffort: high\n---\n\nRead only."));
+        let (it, mark) = piece(MT);
+        assert!(step(
+            "rules",
+            json!({"do": "drop", "piece": it, "mark": mark})
+        ));
+        let rest = first[..first.find("## <img").unwrap()].trim_end();
+        assert_eq!(read(&mine), format!("{rest}\n"));
+    }
+    let input = json!({"now": begun, "steps": steps.into_inner(), "space": places[1], "project": places[2], "also": format!("p:{also}"), "raw": [MT, ST]});
+    assert_eq!(page::run(&node, "rules_page.js", input), json!("ok"));
+}
+
+/// What is typed over a section on the page of the rules goes with that section, however its file changes meanwhile, by
+/// the page itself or by somebody else. Where nobody can tell which section it was, or a link leads to another file, it
+/// is kept and cannot be saved. Each step is done here and pressed there (tests/rules_draft.js says each).
+#[test]
+fn what_is_typed_over_a_section_goes_with_it() {
+    let Some(node) = page::node() else { return };
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let m = made_with_agents(&w);
+    let _used = InUse::new();
+    let file = Path::new(&w.folder("home/.claude")).join("CLAUDE.md");
+    let same = |body: &str| format!("## Same\n\n{body}\n\n");
+    let (todo, tail) = (same("TODO."), "## Tail\n\nEnd.\n");
+    let three = format!("{todo}{todo}{todo}{tail}");
+    std::fs::write(&file, &three).unwrap();
+    let page = || m.keep.rules_page("", "").unwrap().unwrap();
+    let now = || {
+        let all = page();
+        let ids = all["pieces"].as_array().unwrap().iter().map(|p| &p["id"]);
+        let whole = |id: &str| m.keep.rules_page("", id).unwrap().unwrap();
+        let ids = ids.map(|id| id.as_str().unwrap());
+        let wholes: serde_json::Map<String, Value> =
+            ids.map(|id| (id.to_string(), whole(id))).collect();
+        json!({"agents": m.keep.agents_page(), "pages": {"": all}, "wholes": wholes})
+    };
+    let begun = now();
+    let steps = std::cell::RefCell::new(vec![]);
+    let step = |sent: Value| {
+        let (ok, r) = answer(m.keep.act("rules", &obj(sent.clone())));
+        assert!(ok, "{sent}: {r}");
+        let mut said = obj(r);
+        said.insert("ok".into(), json!(true));
+        steps
+            .borrow_mut()
+            .push(json!({"what": "rules", "sent": sent, "said": said, "now": now()}));
+        std::fs::read_to_string(&file).unwrap()
+    };
+    // (the section called TITLE that is the Nth of that name, for a change of it)
+    let nth = |what: &str, title: &str, n: usize| {
+        let all = page();
+        let all = all["pieces"].as_array().unwrap().iter();
+        let mut all: Vec<&Value> = all.filter(|p| p["title"] == title).collect();
+        all.sort_by_key(|p| p["line"].as_i64());
+        json!({"do": what, "piece": all[n]["id"], "mark": all[n]["mark"]})
+    };
+    let drop = |title: &str, n: usize| step(nth("drop", title, n));
+    let put = |title: &str, n: usize, text: &str| {
+        let mut sent = nth("write", title, n);
+        sent["text"] = json!(text);
+        step(sent)
+    };
+    let write =
+        |title: &str, n: usize, body: &str| put(title, n, &format!("## {title}\n\n{body}\n"));
+    let undo = || step(json!({"do": "undo"}));
+    // (the file changed by somebody else; what was read of it a moment ago does not count)
+    let outside = |change: &dyn Fn()| {
+        change();
+        let gone = json!({"do": "drop", "piece": "none"});
+        assert!(!answer(m.keep.act("rules", &obj(gone))).0);
+        steps.borrow_mut().push(json!({"sent": null, "now": now()}));
+    };
+    let is = |text: &str| outside(&|| std::fs::write(&file, text).unwrap());
+
+    // three that say the same: the second is being changed, and the first is taken out
+    assert_eq!(drop("Same", 0), format!("{todo}{todo}{tail}"));
+    let mine = same("Mine.");
+    assert_eq!(write("Same", 0, "Mine."), format!("{mine}{todo}{tail}"));
+    undo();
+    assert_eq!(undo(), three);
+    // the first is taken out, the one that is the first by then is being changed, and the other comes back
+    drop("Same", 0);
+    undo();
+    let changed = format!("{todo}{mine}{todo}{tail}");
+    assert_eq!(write("Same", 1, "Mine."), changed);
+    undo();
+    // the first is taken out and comes back, the second is being changed, and the last is taken out: the file is then
+    // as it was without the first
+    let two_left = drop("Same", 0);
+    undo();
+    assert_eq!(drop("Same", 2), two_left);
+    assert_eq!(write("Same", 1, "Mine."), format!("{todo}{mine}{tail}"));
+    undo();
+    // the last is being changed, and a block of code is begun in the first that nobody ends: all after it is in that
+    is(&three);
+    let changed = format!("## Same\n\n```\n\n{todo}{todo}{tail}");
+    assert_eq!(write("Same", 0, "```"), changed);
+    undo();
+    write("Tail", 0, "Mine.");
+    // two of one name, the second is being changed: the first is made to say what that says, then goes by another name
+    let (one, renamed) = (same("One."), "## Other\n\nOne.\n\n");
+    is(&format!("{one}{todo}{tail}"));
+    assert_eq!(write("Same", 0, "TODO."), two_left);
+    let changed = format!("{renamed}{todo}{tail}");
+    assert_eq!(put("Same", 0, "## Other\n\nOne.\n"), changed);
+    let changed = format!("{renamed}{mine}{tail}");
+    assert_eq!(write("Same", 0, "Mine."), changed);
+    // three that begin alike: somebody else takes the first one out
+    let [one, two, last] = ["One.", "Two.", "Three."].map(|t| same(&format!("Alike.\n\n{t}")));
+    is(&format!("{one}{two}{last}{tail}"));
+    is(&format!("{two}{last}{tail}"));
+    let changed = format!("{mine}{last}{tail}");
+    assert_eq!(write("Same", 0, "Mine."), changed);
+    // the same by somebody else with three that say the same: which one it was cannot be told, until it is back
+    let later = same("Later.");
+    let alike = format!("{later}{later}{later}{tail}");
+    is(&alike);
+    is(&format!("{later}{later}{tail}"));
+    is(&alike);
+    let changed = format!("{later}{mine}{later}{tail}");
+    assert_eq!(write("Same", 1, "Mine."), changed);
+    undo();
+    // the second of the three is being changed, and there are two, then one: nor can that one be told by its being left
+    is(&format!("{later}{later}{tail}"));
+    is(&format!("{later}{tail}"));
+    is(&alike);
+    assert_eq!(write("Same", 1, "Mine."), changed);
+    undo();
+    // two of the three are: each stands where it stood while there is such a place, then by itself
+    is(&format!("{later}{later}{tail}"));
+    is(&format!("{later}{tail}"));
+    is(&alike);
+    let first = same("Other.");
+    let changed = format!("{first}{later}{later}{tail}");
+    assert_eq!(write("Same", 0, "Other."), changed);
+    let changed = format!("{first}{mine}{later}{tail}");
+    assert_eq!(write("Same", 1, "Mine."), changed);
+    // the very one that is being changed is taken out, one of that name with other words comes, and it is back
+    is(&three);
+    is(&format!("{todo}{todo}{todo}"));
+    is(&format!("{todo}{todo}{todo}## Tail\n\nOther.\n"));
+    is(&three);
+    // it is changed, and says again what it said beside another change: it alone says that
+    let other = same("Two.");
+    is(&format!("{one}{tail}"));
+    is(&format!("{other}{tail}"));
+    is(&format!("{one}## Tail\n\nOther.\n"));
+    let changed = format!("{mine}## Tail\n\nOther.\n");
+    assert_eq!(write("Same", 0, "Mine."), changed);
+    // but not where that was written over another section from here
+    is(&format!("{one}{tail}"));
+    is(&format!("{other}{tail}"));
+    let changed = format!("{other}## Same\n\nOne.\n");
+    assert_eq!(put("Tail", 0, "## Same\n\nOne.\n"), changed);
+    is(&format!("{one}{tail}"));
+    // a link that leads to another file, one that says the same
+    let [a, b] = ["a.md", "b.md"].map(|f| Path::new(&w.folder("home/rules")).join(f));
+    let both = || {
+        for f in [&a, &b] {
+            std::fs::write(f, &three).unwrap();
+        }
+    };
+    let leads = |to: &Path| {
+        outside(&|| {
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(to, &file).unwrap();
+        });
+    };
+    let says = |f: &Path| std::fs::read_to_string(f).unwrap();
+    both();
+    leads(&a);
+    leads(&b);
+    leads(&a);
+    write("Tail", 0, "Mine.");
+    assert_eq!(says(&b), three);
+    // it leads to the other one, which the list on the page does not say yet, and the section is opened
+    both();
+    leads(&a);
+    leads(&b);
+    write("Tail", 0, "Mine.");
+    assert_eq!(says(&a), three);
+
+    let input = json!({"now": begun, "steps": steps.into_inner()});
+    assert_eq!(page::run(&node, "rules_draft.js", input), json!("ok"));
+}
+
+/// What is typed on the page over a section is saved over that very section or not at all, and no more is held back than
+/// has to be, whatever is done to the file from there and by somebody else (tests/rules_follow.js says how): in some
+/// thousand made-up files, and in the few that were found to try what hardly any other does.
+#[test]
+fn what_is_typed_is_saved_over_its_own_section_only() {
+    let runs = [
+        (1, 5000),
+        (159_128, 1),
+        (1_284_811, 1),
+        (1_825_049, 1),
+        (1_965_657, 1),
+        (2_120_953, 1),
+    ];
+    for (from, rounds) in runs {
+        let input = json!({"from": from, "rounds": rounds});
+        let Some(seen) = page::page("rules_follow.js", input) else {
+            return;
+        };
+        if rounds > 1 {
+            let tried = |what: &str| seen[what].as_i64().unwrap_or(0);
+            let all = [
+                "over one of several that say the same",
+                "both at once",
+                "found again",
+                "still lost",
+                "by itself",
+                "undone",
+                "taken back",
+                "saved",
+            ];
+            assert!(all.iter().all(|x| tried(x) > 100), "{seen}");
+        }
+    }
+}
+
+/// The page of the agents (`web/agents.js`, run in node as the browser runs it) given what the deck answers: the models
+/// there are, which sessions are ticked, what each choice sends (tests/agents_page.js says each).
 #[test]
 fn the_page_of_the_agents_shows_what_the_deck_says() {
     let node = match std::process::Command::new("node")
@@ -8690,20 +9573,7 @@ fn the_page_of_the_agents_shows_what_the_deck_says() {
         list(3.0, "claude-opus-5-5"),
     )
     .unwrap();
-    // (every agent is there, by the deck's own reading of them; none is asked for its version)
-    let m = made_with(
-        &w.dir.join("state/sessions.db"),
-        vec![],
-        tmux_opens,
-        |book| {
-            Arc::new(sturnus_deck::accounts::Accounts::with(
-                book,
-                "",
-                Arc::new(|name: &str| Some(format!("/none/{name}"))),
-                Arc::new(|_job| {}),
-            ))
-        },
-    );
+    let m = made_with_agents(&w);
     let (_ws, app, other, _space, record) = garden(&w, &m);
     let mid = sturnus_matters::Matters::mid("repo", &app);
     let now = sturnus_base::now();
@@ -8905,7 +9775,7 @@ fn the_page_of_the_agents_shows_what_the_deck_says() {
     );
     page["agents"][0]["version"] = json!("9.1.0"); // (which is not asked here)
     let input = json!({"web": format!("{}/../../web", env!("CARGO_MANIFEST_DIR")), "page": page, "kept": kept, "spaces": rows(&spaces),
-        "sessions": rows(&live), "project": mid, "merged": lib, "byhand": hand, "folder": app, "other": other, "raw": [MT, ST, "Say <b>", "<i>why", "alert(1)>", "alert(2)>"]});
+        "sessions": rows(&live), "project": mid, "folder": app, "other": other, "raw": [MT, ST, "Say <b>", "<i>why", "alert(1)>", "alert(2)>"]});
     let mut node = std::process::Command::new(&node)
         .arg(format!(
             "{}/tests/agents_page.js",

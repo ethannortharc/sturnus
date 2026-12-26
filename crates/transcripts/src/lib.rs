@@ -23,7 +23,7 @@ mod py;
 mod read;
 mod stop;
 
-pub use back::{ENDED_KEPT, FURTHEST_BACK, Kind, Left, Run, left_running};
+pub use back::{ENDED_KEPT, Ended, FURTHEST_BACK, Kind, Left, Run, ends_noted, left_running};
 pub use codex::{
     CODEX_NOT_TUI, CODEX_VALUED, CodexSub, codex_asked, codex_family, codex_fileless,
     codex_launch_thread, codex_meta, codex_run_elsewhere, codex_sub,

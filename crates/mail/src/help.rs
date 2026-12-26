@@ -18,6 +18,7 @@
 use std::sync::OnceLock;
 
 use crate::cli::HELP;
+use crate::place::Place;
 
 /// A topic of `amail help`.
 pub struct Topic {
@@ -39,8 +40,9 @@ pub struct More {
     /// Told to a session as it begins, after the tasks' sentence and before the triggers: given the session's name
     /// and the folder it begins in.
     pub intro: fn(&str, Option<&str>) -> String,
-    /// Told last of all: the person's own standing words for their agents, from their settings.
-    pub last: fn(&str, Option<&str>) -> String,
+    /// The person's own rules for their agents, from their settings, as a session is told them after all else: given
+    /// its kind and where it is. '' where there are none.
+    pub rules: fn(&str, &Place) -> String,
     /// The clauses of the start's sentence of triggers that hold now, each with the name `amail help` takes for it,
     /// in order. Asked as a session begins: what is not there (no deck runs here, a plugin is off) is left out.
     pub triggers: fn() -> Vec<(&'static str, &'static str)>,
@@ -109,7 +111,7 @@ const OWN: &[Own] = &[
     },
     Own {
         name: "setup",
-        about: "the agents' hooks, the status line, the self-test, where mail lives: install, uninstall, statusline, hook, selftest",
+        about: "the agents' hooks, where mail lives: install, uninstall, statusline, hook, selftest",
         words: &["install", "uninstall", "statusline", "hook", "selftest"],
         entries: &["install", "statusline", "hook", "selftest"],
     },
@@ -318,8 +320,12 @@ pub fn start(me: &str, cwd: Option<&str>) -> String {
         " Also here (amail help NAME): {}.",
         clauses.join(", ")
     ));
-    out.push_str(&more.map(|m| (m.last)(me, cwd)).unwrap_or_default());
     out
+}
+
+/// The person's rules for their agents as a session of KIND that is AT a place is told them (`More::rules`).
+pub fn rules(kind: &str, at: &Place) -> Option<String> {
+    Some((MORE.get()?.rules)(kind, at))
 }
 
 #[cfg(test)]

@@ -145,6 +145,9 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
         .unset("LANG")
         .unset("LC_ALL")
         .unset("LC_CTYPE")
+        // (as from a session's own shell, `sturnus open`: the server that begins keeps nothing of that one)
+        .set("AMAIL_NAME", "outer")
+        .set("STURNUS_AT", "m-1,w-1,x,1")
         .set("HOME", d.to_str().unwrap());
     let mine = Arc::new(Mine {
         server: Mutex::new(None),
@@ -334,6 +337,15 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
         },
         "the window's process was not found",
     );
+    // (it has its own environment, and nothing of what the first one of the group was given)
+    assert_eq!(
+        (
+            t.env_of(in_it, "AMAIL_NAME"),
+            t.env_of(in_it, "STURNUS_AT"),
+            t.env_of(in_it, "COLORTERM").as_deref()
+        ),
+        (None, None, Some("truecolor"))
+    );
     assert_eq!(
         t.cwd_of(in_it).map(|c| sturnus_base::py::realpath(&c)),
         Some(sturnus_base::py::realpath(&odd))
@@ -459,4 +471,24 @@ fn a_group_its_windows_and_the_browser_s_terminal_on_a_tmux_server_of_the_test_s
         !ok && why == "No terminal is attached to tmux. Run in a terminal: tmux attach -t agents",
         "{why}"
     );
+
+    // a group with a dot in its name is one group under the name tmux gives it, and keeps nothing of its first window's
+    for (mark, given) in [("mk6", vec!["AMAIL_NAME=x"]), ("mk7", vec![])] {
+        let new = format!("STURNUS_NEW={mark}");
+        let given = [vec![new.as_str()], given].concat();
+        let (ok, made, at) = TmuxWindow
+            .start(&t, "work.dev", mark, &cwd, &sv(&given), &agent(), mark)
+            .unwrap();
+        assert!(ok, "{made}");
+        assert_eq!(at.unwrap().session, "tmux:work_dev");
+        let in_it = until(
+            || {
+                let mut all = t.a.pids().into_iter();
+                all.find(|&p| t.env_of(p, "STURNUS_NEW").as_deref() == Some(mark))
+            },
+            "the window's process was not found",
+        );
+        let name = Some("x").filter(|_| mark == "mk6");
+        assert_eq!(t.env_of(in_it, "AMAIL_NAME").as_deref(), name);
+    }
 }

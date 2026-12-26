@@ -21,6 +21,7 @@ pub mod hooks;
 pub mod install;
 pub mod locks;
 pub mod mailbox;
+pub mod place;
 pub mod selftest;
 pub mod statusline;
 pub mod stops;

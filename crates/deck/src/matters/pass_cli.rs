@@ -82,7 +82,8 @@ pub const CLAUSE: &str = "one session works for one project: work that is anothe
 pub fn topic() -> sturnus_mail::help::Topic {
     sturnus_mail::help::Topic {
         name: "pass",
-        about: "work that belongs to another project, passed to its session or to a new one there: pass".into(),
+        about: "work that belongs to another project, passed to its session or to a new one there"
+            .into(),
         words: &[],
         text: HELP_MORE.trim_start_matches('\n').to_string(),
         command: "",

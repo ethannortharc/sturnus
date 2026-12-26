@@ -61,7 +61,8 @@ use sturnus_terms::Procs;
 
 use super::Keep;
 use crate::config::Config;
-use crate::sessions::text_at;
+use crate::sessions::world::{One, end_all};
+use crate::sessions::{has, text_at};
 use crate::util::tilde;
 
 /// The settings' key: the main checkout's real path -> its command line.
@@ -534,26 +535,6 @@ fn short(cmd: &str) -> String {
 
 // ---------- running, stopped, ended at the bound ----------
 
-/// The processes TOPS (`wrappers`) ended by KILL, then what they started: all of them found before the first is told
-/// to end (once one is gone, what it started has no process above it to be known by), and they first, so that none
-/// goes on to become an agent once the command it waits on is gone.
-pub fn end(a: &dyn Procs, kill: &dyn Fn(i64), tops: &[i64]) {
-    let under: Vec<i64> = a
-        .pids()
-        .into_iter()
-        .filter(|p| {
-            !tops.contains(p)
-                && a.ancestors(Some(*p))
-                    .iter()
-                    .skip(1)
-                    .any(|(up, _)| tops.contains(up))
-        })
-        .collect();
-    for p in tops.iter().copied().chain(under) {
-        kill(p);
-    }
-}
-
 impl Keep {
     /// The processes that run the setup command of the session KID now, before its agent (`wrappers`); none when no
     /// setup of it runs, or when its agent runs (`agent_runs`). A session whose setup command runs is a session that
@@ -574,9 +555,11 @@ impl Keep {
     /// Whether the agent of the session whose setup K the record still has open runs, as the page's row and Stop see
     /// it (`kept_live`). Where it does, its setup has ended (this program became the agent) and a process that looks
     /// like it is not that setup: K is closed, with the code its terminal wrote, else with none known (`LOST`: not
-    /// late, not stopped, and nothing said), once.
+    /// late, not stopped, and nothing said), once. The card of a session that starts is no agent: it is there because
+    /// this program is. (Fixed after 0.62.0: it was taken for one, so a setup counted as ended at the clock's first
+    /// pass, its bound held for nothing, and a stop found nothing to end.)
     fn agent_runs(&self, k: &Setup) -> anyhow::Result<bool> {
-        if self.kept_live(&k.kid).is_none() {
+        if self.kept_live(&k.kid).is_none_or(|s| has(&s, "starting")) {
             return Ok(false);
         }
         let code = code_file(&k.mark)
@@ -614,9 +597,12 @@ impl Keep {
             );
             return Ok(Some(false));
         }
-        self.end_setup(&tops);
+        if !self.end_setup(kid, &k.mark, &tops) {
+            return Ok(None); // (it has ended just now: what became of it is an agent to stop)
+        }
         end_kept(&self.book, kid, &k.mark, STOPPED)?;
         self.book.close(kid, why, None)?;
+        self.sessions.launched_over(&k.mark);
         Ok(Some(true))
     }
 
@@ -630,9 +616,19 @@ impl Keep {
             .unwrap_or_default()
     }
 
-    /// The processes TOPS ended with what they started (`end`), by this part's way of ending a process.
-    fn end_setup(&self, tops: &[i64]) {
-        end(&*self.terms.a, &*self.kill, tops);
+    /// The processes TOPS, which run the setup command of the session KID in the terminal opened under MARK, ended with
+    /// what they started; whether any was. One that has ended its command meanwhile is an agent by now, or about to be:
+    /// it is left alone.
+    fn end_setup(&self, kid: &str, mark: &str, tops: &[i64]) -> bool {
+        let a = &*self.terms.a;
+        let born = |p: &i64| Some((*p, a.proc(*p)?.2));
+        let tops: Vec<One> = tops.iter().filter_map(born).collect();
+        let its = |p| a.proc_env(p).get("STURNUS_NEW").is_some_and(|m| m == mark);
+        let ended = || code_file(mark).and_then(|f| read_code(&f)).is_some();
+        let runs = |p| is_wrapper(a, p) && its(p) && !ended();
+        let told = end_all(a, &*self.kill, &tops, &runs);
+        self.goes(kid, &told);
+        !told.is_empty()
     }
 
     /// One pass of the deck's clock at NOW over the setups not known to have ended: one that runs past `MOST_SECONDS`
@@ -660,11 +656,13 @@ impl Keep {
             }
             match running.get(&k.mark) {
                 Some(tops) if now - k.at > MOST_SECONDS && !paths::dry() => {
-                    self.end_setup(tops);
-                    if !end_kept(&self.book, &k.kid, &k.mark, LATE)? {
+                    if !self.end_setup(&k.kid, &k.mark, tops)
+                        || !end_kept(&self.book, &k.kid, &k.mark, LATE)?
+                    {
                         continue;
                     }
                     self.book.close(&k.kid, "ended", None)?;
+                    self.sessions.launched_over(&k.mark);
                     let title = self.title_of(&k.kid);
                     let (m, cmd) = ((MOST_SECONDS / 60.0) as i64, short(&k.cmd));
                     self.sessions.note(
@@ -682,6 +680,9 @@ impl Keep {
                 }
                 None => {}
             }
+        }
+        if !out.is_empty() {
+            self.kept_refresh()?; // (their rows in the list were made with the cards that have gone)
         }
         Ok(out)
     }

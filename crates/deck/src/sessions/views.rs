@@ -2,7 +2,7 @@
 //! channels (`boards_view`, 3767), a window the hooks never saw (`window`, 3794), the panes' titles (`retitle`,
 //! 3808), amail's view (`publish`, 3922), the locks to let go (`lock_issues`, 3938).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Value, json};
 use sturnus_base::{now, paths, py, py_slice, tx};
@@ -12,7 +12,7 @@ use sturnus_transcripts::last_said;
 use super::collect::{loc_value, obj};
 use super::world::{loc_of, post_at};
 use super::{Hub, ME_NAME, Own, at, has, order_rank, over, text_at};
-use crate::api::Obj;
+use crate::api::{Obj, Sessions as _};
 use crate::util::{busy_back, standing, ws_name};
 
 /// `loc["session"].removeprefix("tmux:")`
@@ -380,6 +380,12 @@ impl Hub {
     /// The deck's view for amail (amail status, waits): how each session stands, what it is on, its report.
     pub(crate) fn publish(&self, sessions: &[Obj]) -> anyhow::Result<()> {
         let mut out = Obj::new();
+        // (which project's and which workspace's rules a session goes by, `prefs::tell`: as the page's list has it)
+        let state = self.state();
+        let listed = |k: &str| at(&state, k).as_array().into_iter().flatten();
+        let kept: HashMap<&str, &Value> = listed("kept")
+            .filter_map(|k| Some((py::get(k, "id").as_str()?, k)))
+            .collect();
         for s in sessions {
             if has(s, "starting") || (has(s, "unknown") && !has(s, "summary")) {
                 continue;
@@ -411,6 +417,15 @@ impl Hub {
             if busy_back(s) {
                 row.insert("back".into(), true.into());
             }
+            if let Some(k) = kept.get(text_at(s, "kept")) {
+                for w in ["space", "folder"] {
+                    row.insert(w.into(), py::text(py::get(k, w)).into());
+                }
+                let on = py::get(py::get(k, "matter"), "id");
+                row.insert("matter".into(), py::text(on).into());
+                // (whose word this is: another session may go by the name by the time it is read)
+                row.insert("session".into(), at(s, "session").clone());
+            }
             out.insert(py::py_str(at(s, "name")), Value::Object(row));
         }
         let mut reps = Obj::new();
@@ -423,7 +438,16 @@ impl Hub {
                 }
             }
         }
-        let view = json!({"at": now(), "sessions": out, "reports": reps});
+        // (and where each workspace is, for a session that begins there, before it is listed)
+        let spaces: Obj = listed("spaces")
+            .filter(|sp| !py::truthy(py::get(sp, "archived")))
+            .filter_map(|sp| {
+                let places = py::get(sp, "places").as_array()?.iter();
+                let paths: Vec<&Value> = places.map(|p| py::get(p, "path")).collect();
+                Some((py::get(sp, "id").as_str()?.to_string(), json!(paths)))
+            })
+            .collect();
+        let view = json!({"at": now(), "sessions": out, "reports": reps, "spaces": spaces});
         sturnus_mail::put(&sturnus_mail::path(&["deck.json"])?, &view, None)?;
         Ok(())
     }

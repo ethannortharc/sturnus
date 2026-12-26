@@ -170,6 +170,11 @@
 .ov-old .ov-lnk { color: var(--dk-faint); white-space: nowrap; }
 .ov-old .ov-lnk:hover { color: var(--dk-ink); }
 .ov-late { margin: -6px 0 14px; }
+/* (what built-in plugins add, below the counts: over.js's ovDraw keeps the lists in their place when it grows, so the
+   browser is not to do so a second time) */
+.ov-body { overflow-anchor: none; }
+.ov-plug { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.ov-plug:empty { display: none; }
 
 /* ---------- with less room ---------- */
 @container ov (max-width: 1060px) {

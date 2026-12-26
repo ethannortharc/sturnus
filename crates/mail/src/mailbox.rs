@@ -23,13 +23,19 @@ pub fn kind_of(text: &str, kind: Option<&str>) -> String {
 
 /// sturnus's view of the sessions (what each is doing and how it stands), when it runs: else None.
 pub fn deck() -> Option<Obj> {
+    deck_last().filter(deck_runs)
+}
+
+/// Whether the one that wrote the view D runs.
+pub fn deck_runs(d: &Obj) -> bool {
+    let t = d.get("at").map(py::num).unwrap_or(Some(0.0));
+    t.is_some_and(|t| now() - t < 30.0)
+}
+
+/// The last view it wrote, however long ago that was.
+pub fn deck_last() -> Option<Obj> {
     let d = get(&path(&["deck.json"]).ok()?)?;
-    let d = d.as_object()?;
-    if d.is_empty() {
-        return None;
-    }
-    let t = d.get("at").map(py::num).unwrap_or(Some(0.0))?;
-    (now() - t < 30.0).then(|| d.clone())
+    d.as_object().filter(|d| !d.is_empty()).cloned()
 }
 
 /// `((deck() or {}).get('sessions') or {}).get(me) or {}`: sturnus's view of one session.

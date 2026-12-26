@@ -20,6 +20,7 @@ sturnus-kernel.workspace = true
 sturnus-mail.workspace = true
 sturnus-matters.workspace = true
 sturnus-store.workspace = true
+sturnus-transcripts.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -38,7 +38,7 @@ const usNow = () => Date.now();
 // ---------- the names of views ----------
 // (route names of the page's own scripts → the name counted; those with tabs keep the tab when it is one of theirs)
 const US_PLAIN = { desk: 'desk', over: 'over', review: 'brief', said: 'intel/said', sync: 'intel/align', mem: 'intel/mem', flows: 'intel/flows', learned: 'intel/learned', model: 'intel/model',
-  answer: 'answer', team: 'matter/team', product: 'matter/product', files: 'matter/files', home: 'home', need: 'need', all: 'sessions', plans: 'plans', agents: 'agents',
+  answer: 'answer', team: 'matter/team', product: 'matter/product', files: 'matter/files', home: 'home', need: 'need', all: 'sessions', plans: 'plans', agents: 'agents', rules: 'rules',
   workspaces: 'workspaces', boards: 'channels', board: 'channel', gterm: 'term', talk: 'talk', tasks: 'tasks', reports: 'reports', queue: 'queue' };
 const US_TABS = { session: ['chat', 'overview', 'term', 'msgs', 'sub'], space: ['sessions', 'dash', 'tasks', 'boards', 'folders', 'new'], ws: ['dash', 'projects', 'works'],
   project: ['overview', 'tasks', 'board', 'sessions'], pack: ['arch', 'api', 'run', 'trace', 'life'] };
@@ -353,6 +353,7 @@ document.addEventListener('click', async e => {
     try { j = await api('usage', { do: 'clear', sure: true }); } catch {}
     toast((j && j.msg) || tt('没有清空', 'Not cleared'), !!(j && j.ok));
     US.j = null; US.at = 0; US.fails = 0; US.out = new Map(); SP.j = null; SP.at = 0; SP.fails = 0;
+    acForget();
     drawSettings();
   }
 }, { passive: true });

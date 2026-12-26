@@ -1,6 +1,8 @@
 //! The front matter of a `SKILL.md`: its name, its description, and what the tool says of its keys and of what it
-//! does outside the machine, under `metadata`. Not all of YAML: the ways a description is written (plain, over
-//! several lines, quoted, a block after `|` or `>`), and one level of fields below a field.
+//! does outside the machine, under `metadata` (`sturnus_base::front` reads the fields).
+
+pub use sturnus_base::front::body;
+use sturnus_base::front::{fields, head, under, value};
 
 /// A key a tool needs, as the tool says it: never the key.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -33,11 +35,7 @@ pub const LINES: usize = 20;
 pub fn front(text: &str) -> Front {
     let fields = head(text).map(fields).unwrap_or_default();
     let of = |k: &str| value(&fields, k);
-    let meta = fields
-        .iter()
-        .find(|(k, ..)| k == "metadata")
-        .map(|(_, _, under)| self::fields(&dedent(under)))
-        .unwrap_or_default();
+    let meta = under(&fields, "metadata");
     Front {
         name: of("name"),
         description: of("description"),
@@ -56,139 +54,6 @@ pub fn front(text: &str) -> Front {
             })
             .collect(),
     }
-}
-
-/// What follows the front matter of TEXT (all of it, where it has none).
-pub fn body(text: &str) -> &str {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    match head(text) {
-        Some(h) => {
-            let end = h.as_ptr() as usize - text.as_ptr() as usize + h.len();
-            text[end..]
-                .split_once('\n')
-                .map_or("", |(_, rest)| rest)
-                .trim_start_matches(['\r', '\n'])
-        }
-        None => text,
-    }
-}
-
-/// The lines between the first `---` and the next.
-fn head(text: &str) -> Option<&str> {
-    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
-    let first = text.find('\n')?;
-    if text[..first].trim_end() != "---" {
-        return None;
-    }
-    let mut at = first + 1;
-    for line in text[at..].split_inclusive('\n') {
-        if line.trim_end() == "---" {
-            return Some(&text[first + 1..at]);
-        }
-        at += line.len();
-    }
-    None
-}
-
-/// The fields of LINES: each name that begins a line, what stands after it, and the lines set in under it.
-fn fields(lines: &str) -> Vec<(String, String, String)> {
-    let mut out: Vec<(String, String, String)> = Vec::new();
-    for line in lines.lines() {
-        let line = line.trim_end();
-        if line.starts_with([' ', '\t']) || line.is_empty() {
-            if let Some((.., under)) = out.last_mut() {
-                under.push_str(line);
-                under.push('\n');
-            }
-            continue;
-        }
-        if line.starts_with('#') {
-            continue;
-        }
-        let named = line.split_once(':').filter(|(k, v)| {
-            !k.is_empty()
-                && k.chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
-                && (v.is_empty() || v.starts_with([' ', '\t']))
-        });
-        if let Some((k, v)) = named {
-            out.push((k.to_string(), v.trim().to_string(), String::new()));
-        } else if let Some((.., under)) = out.last_mut() {
-            // (a list may stand at the depth of its field)
-            under.push_str(line);
-            under.push('\n');
-        }
-    }
-    out
-}
-
-/// LINES without what they are all set in by.
-fn dedent(lines: &str) -> String {
-    let deep = lines
-        .lines()
-        .filter(|l| !l.trim().is_empty())
-        .map(|l| l.len() - l.trim_start_matches([' ', '\t']).len())
-        .min()
-        .unwrap_or(0);
-    lines
-        .lines()
-        .map(|l| l.get(deep..).unwrap_or("").to_string() + "\n")
-        .collect()
-}
-
-/// The text field K of FIELDS has ('' none; the first, where it is there twice).
-fn value(fields: &[(String, String, String)], k: &str) -> String {
-    let Some((_, v, under)) = fields.iter().find(|(n, ..)| n == k) else {
-        return String::new();
-    };
-    let block = v
-        .strip_prefix(['|', '>'])
-        .is_some_and(|rest| rest.chars().all(|c| matches!(c, '-' | '+' | '1'..='9')));
-    if block {
-        let text = dedent(under);
-        return if v.starts_with('|') {
-            text.trim_matches('\n').to_string()
-        } else {
-            joined(text.lines())
-        };
-    }
-    if v.is_empty() {
-        return dedent(under).trim_matches('\n').to_string();
-    }
-    let whole = joined(std::iter::once(v.as_str()).chain(under.lines()));
-    unquoted(&whole)
-}
-
-fn joined<'a>(lines: impl Iterator<Item = &'a str>) -> String {
-    lines
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
-fn unquoted(v: &str) -> String {
-    if let Some(v) = v.strip_prefix('\'').and_then(|v| v.strip_suffix('\'')) {
-        return v.replace("''", "'");
-    }
-    let Some(v) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) else {
-        return v.to_string();
-    };
-    let (mut out, mut esc) = (String::new(), false);
-    for c in v.chars() {
-        match (esc, c) {
-            (false, '\\') => esc = true,
-            (true, 'n' | 't') => {
-                out.push(' ');
-                esc = false;
-            }
-            (_, c) => {
-                out.push(c);
-                esc = false;
-            }
-        }
-    }
-    out
 }
 
 /// The items of TEXT, one to a line (a `- ` before it, as a list has, is let go): what stands before the first `|`,

@@ -23,9 +23,10 @@ use std::sync::Arc;
 use serde_json::Value;
 use sturnus_base::run::{Ran, Run};
 use sturnus_base::{Lang, paths, with_lang};
+use sturnus_deck::accounts::tool_version;
 use sturnus_deck::api::Model;
 use sturnus_deck::config::{Config, config_at, save_config_at};
-use sturnus_deck::kept::{How, Launched, launch_session};
+use sturnus_deck::kept::{Launched, how_alone, launch_session};
 use sturnus_deck::models::{self, Models};
 use sturnus_deck::summaries::{AmailTasks, TaskStore};
 use sturnus_deck::tailnet::{self, NoTailnet, Tailnet, Tailscale};
@@ -116,18 +117,9 @@ impl World {
             enter: Arc::new(|t: &Terms, loc: &Loc| t.enter(loc)),
             launch: Arc::new(
                 |t: &Terms, book: &Book, cfg: &Value, kid: &str, prefer: &str| {
-                    launch_session(
-                        t,
-                        book,
-                        cfg,
-                        kid,
-                        "",
-                        "",
-                        prefer,
-                        &HashSet::new(),
-                        "",
-                        &How::default(),
-                    )
+                    let (which, version) = (&sturnus_base::run::which, &tool_version);
+                    let how = how_alone(book, cfg, kid, which, version)?;
+                    launch_session(t, book, cfg, kid, "", "", prefer, &HashSet::new(), "", &how)
                 },
             ),
             run: Arc::new(|r: &Run| r.go()),

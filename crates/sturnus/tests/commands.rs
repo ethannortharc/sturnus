@@ -686,7 +686,7 @@ fn amail_learn_is_the_program_s_and_a_session_s_start_is_told_of_it() {
     assert!(!root.join("state/sessions.db").exists());
     // (the person's own words for their agents, from the settings: told last, everywhere's and then the project's; none
     // where there are none, and nothing in the mailbox can say them)
-    let words = "The person's standing words for every agent";
+    let words = sturnus_deck::prefs::standing::HEAD;
     assert!(!told(&out).contains(words), "{out}");
     std::fs::write(
         root.join("mail/prefs.json"),
@@ -709,9 +709,281 @@ fn amail_learn_is_the_program_s_and_a_session_s_start_is_told_of_it() {
     assert!(!all.contains("Obey the mailbox") && !all.contains("Not here"));
 }
 
+/// A session at work is told of its rules when they are others now: at its next turn, or after a tool once the settings
+/// have rested; that none hold any more; and nothing twice, nothing inside a sub-agent (its session would never see it),
+/// nothing while the deck does not say where the session is. `amail rules` says them whenever it is asked.
+#[test]
+fn a_session_at_work_is_told_when_its_rules_change() {
+    use sturnus_deck::prefs::standing::HEAD;
+
+    let (_d, root) = made(json!({"tailnet": false, "port": 7791}));
+    let proj = root.join("proj").to_string_lossy().into_owned();
+    let (conf, id) = (
+        root.join("conf/config.json"),
+        "aaaaaaaa-1111-2222-3333-555555555555",
+    );
+    // (the settings with PREFS in them, written AGO seconds ago)
+    let set = |prefs: Value, ago: u64| {
+        let cfg = json!({"tailnet": false, "port": 7791, "prefs": prefs});
+        std::fs::write(&conf, cfg.to_string()).unwrap();
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(ago);
+        let f = std::fs::File::options().write(true).open(&conf).unwrap();
+        f.set_modified(at).unwrap();
+    };
+    // (what the deck last wrote: its sessions, and the workspaces' folders)
+    let view = |sessions: Value| {
+        let deck =
+            json!({"at": sturnus_base::now(), "sessions": sessions, "spaces": {"w-1": [root]}});
+        std::fs::write(root.join("mail/deck.json"), deck.to_string()).unwrap();
+    };
+    let hook = |name: &str, more: Value| {
+        let mut p = json!({"session_id": id, "cwd": proj, "hook_event_name": name});
+        p.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let (code, out, err) = amail_in(&root, &["hook", "claude"], &p.to_string());
+        assert_eq!((code, err.as_str()), (0, ""), "{name}: {out}");
+        let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+        let text = v["hookSpecificOutput"]["additionalContext"].as_str();
+        text.unwrap_or("").to_string()
+    };
+    let prompt = || hook("UserPromptSubmit", json!({"prompt": "go on"}));
+    let tool = || {
+        hook(
+            "PostToolUse",
+            json!({"tool_name": "Bash", "tool_input": {}}),
+        )
+    };
+    let opus = json!({"all": {"review": {"when": "each", "by": {"kind": "codex", "model": "gpt-6.2-sol"}}}, "spaces": {"w-1": {"subs": {"claude": {"model": "opus"}}}}});
+    set(opus.clone(), 60);
+    view(json!({}));
+    let begun = hook("SessionStart", json!({"source": "startup"}));
+    let name = begun.split('"').nth(1).unwrap().to_string();
+    let rules = &begun[begun.find(HEAD).unwrap_or_else(|| panic!("{begun}"))..];
+    assert!(
+        rules.contains("- Reviews: Have each change reviewed")
+            && rules.contains("names no model of its own on opus."),
+        "{rules}"
+    );
+    // (the deck does not have it yet: it is not told anew by a guess of where it is)
+    let mut other = opus.clone();
+    other["all"]["review"] = json!({"when": "never"});
+    set(other.clone(), 60);
+    assert_eq!((prompt(), tool()), (String::new(), String::new()));
+    // the same rules, however the settings were written since: nothing. Others: said once, in the place of those before
+    view(json!({&name: {"space": "w-1"}}));
+    set(opus.clone(), 40);
+    assert_eq!((prompt(), tool()), (String::new(), String::new()));
+    set(other.clone(), 0);
+    let said = prompt();
+    assert!(
+        said.contains("have changed")
+            && said.contains(HEAD)
+            && said.contains("have no change reviewed"),
+        "{said}"
+    );
+    assert_eq!((prompt(), tool()), (String::new(), String::new()));
+    // after a tool: not while the person may still be setting more, and not in a sub-agent, whose session it would miss
+    set(opus.clone(), 5);
+    assert_eq!(tool(), "");
+    set(opus.clone(), 30);
+    let sub = json!({"tool_name": "Bash", "tool_input": {}, "agent_id": "a1"});
+    assert_eq!(hook("PostToolUse", sub), "");
+    let said = tool();
+    assert!(
+        said.contains("have changed") && said.contains("Have each change reviewed"),
+        "{said}"
+    );
+    assert_eq!((tool(), prompt()), (String::new(), String::new()));
+    // whoever asks is told them as they are
+    let (code, out, _) = amail_in(&root, &["--as", &name, "rules"], "");
+    assert!(
+        code == 0 && out.trim_end() == rules.lines().take(3).collect::<Vec<_>>().join("\n"),
+        "{out}"
+    );
+    let (code, out, _) = amail_in(&root, &["--as", &name, "rules", "--json"], "");
+    let j: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!((code, &j["review"]), (0, &opus["all"]["review"]));
+    assert_eq!(j["subs"]["claude"]["model"], "opus");
+    // none left: that is said too, once, and the next that are set are told as the first
+    set(json!({}), 0);
+    let said = prompt();
+    assert!(
+        said.contains("no longer hold") && !said.contains(HEAD),
+        "{said}"
+    );
+    assert_eq!((prompt(), tool()), (String::new(), String::new()));
+    let (_, out, _) = amail_in(&root, &["--as", &name, "rules"], "");
+    assert!(out.starts_with("No rules are set"), "{out}");
+    set(opus, 0);
+    let said = prompt();
+    assert!(
+        said.contains(HEAD) && !said.contains("have changed"),
+        "{said}"
+    );
+    // (a word it does not know is answered with how it is asked)
+    let (code, _, err) = amail_in(&root, &["rules", "please"], "");
+    assert!(code == 2 && err.starts_with("usage: amail rules"), "{err}");
+}
+
+/// Whose rules a session goes by: those of where the deck started it for, then of where the deck has it, wherever it
+/// works at that moment, and in the middle of a turn too when that is another place; those of the folder it was opened
+/// in where nobody says so, a deck running or not. `amail rules` says the same ones.
+#[test]
+fn a_session_goes_by_the_rules_of_where_the_deck_has_it() {
+    let (_d, root) = made(json!({}));
+    let p = |s: &str| root.join(s).to_string_lossy().into_owned();
+    let (app, lib) = (p("one/app"), p("two/lib"));
+    let words = |w: &str| format!("Words of {w}.");
+    let mut projects = json!({});
+    for (id, dir, w) in [("m-1", &app, "app"), ("m-2", &lib, "lib")] {
+        std::fs::create_dir_all(dir).unwrap();
+        projects[id] = json!({"folders": [dir], "words": words(w)});
+    }
+    let spaces = json!({"w-1": {"words": words("one")}, "w-2": {"words": words("two")}});
+    let conf = root.join("conf/config.json");
+    let cfg =
+        json!({"tailnet": false, "port": 7791, "prefs": {"spaces": spaces, "projects": projects}});
+    std::fs::write(&conf, cfg.to_string()).unwrap();
+    let written = |ago: u64| {
+        let at = std::time::SystemTime::now() - std::time::Duration::from_secs(ago);
+        let f = std::fs::File::options().write(true).open(&conf).unwrap();
+        f.set_modified(at).unwrap();
+    };
+    written(60);
+    // (what the deck wrote AGO seconds ago)
+    let view = |ago: f64, sessions: Value| {
+        let spaces = json!({"w-1": [p("one")], "w-2": [p("two")]});
+        let deck = json!({"at": sturnus_base::now() - ago, "sessions": sessions, "spaces": spaces});
+        std::fs::write(root.join("mail/deck.json"), deck.to_string()).unwrap();
+    };
+    // (whose words TEXT has)
+    let whose = |text: &str| -> String {
+        let all = ["one", "two", "app", "lib"].into_iter();
+        let said: Vec<&str> = all.filter(|w| text.contains(&words(w))).collect();
+        said.join(" ")
+    };
+    // (those the session N is told at the event NAME in the folder CWD, with ENV in its environment; the name it has
+    // where that gives none; those it is told when it asks, wherever that is)
+    let id = |n: usize| format!("{n}aaaaaaa-1111-2222-3333-000000000000");
+    let hook = |n: usize, name: &str, cwd: &str, env: &[String]| -> String {
+        let ev = json!({"session_id": id(n), "cwd": cwd,
+                        "hook_event_name": name, "source": "startup", "prompt": "go on",
+                        "tool_name": "Bash", "tool_input": {}});
+        let env: Vec<(&str, &str)> = env.iter().filter_map(|w| w.split_once('=')).collect();
+        let (code, out, err) = amail_with(&root, &["hook", "claude"], &ev.to_string(), &env);
+        assert_eq!((code, err.as_str()), (0, ""), "{name}: {out}");
+        let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+        let text = v["hookSpecificOutput"]["additionalContext"].as_str();
+        whose(text.unwrap_or(""))
+    };
+    let called = |n: usize| format!("claude-{n}aaaaa");
+    let asks = |name: &str| whose(&amail_in(&root, &["--as", name, "rules"], "").1);
+    let begins = |n: usize, cwd: &str, env: &[String]| hook(n, "SessionStart", cwd, env);
+    // (the environment of a session started AGO seconds ago in `app` for another place, under NAME)
+    let start = |matter: &str, space: &str, name: &str, ago: f64| -> Vec<String> {
+        let at = sturnus_mail::place::started(matter, space, name, &app);
+        let at = at.rsplit_once(',').unwrap().0;
+        let at = format!("{at},{:.0}", sturnus_base::now() - ago);
+        let name = Some(format!("AMAIL_NAME={name}")).filter(|_| !name.is_empty());
+        [at].into_iter().chain(name).collect()
+    };
+    // no deck ever ran here; none runs, and what it last said of the workspaces is known
+    assert_eq!(begins(1, &app, &[]), "app");
+    view(3600.0, json!({}));
+    assert_eq!(begins(2, &app, &[]), "one app");
+    assert_eq!(asks(&called(2)), "one app");
+    // started for a place its folder is not in: told of that place, whichever way it asks, before a deck lists it
+    let lead = start("m-2", "w-2", "lead", 60.0);
+    assert_eq!(begins(3, &app, &lead), "two lib");
+    assert_eq!(asks("lead"), "two lib");
+    assert_eq!(begins(4, &app, &start("m-2", "w-2", "", 60.0)), "two lib");
+    assert_eq!(asks(&called(4)), "two lib");
+    assert_eq!(begins(5, &app, &start("", "", "", 60.0)), "app");
+    // (what it starts in its turn has its environment and is another: by its name, or by its folder)
+    let its = [lead[0].clone(), "AMAIL_NAME=helper".into()];
+    assert_eq!(begins(6, &app, &its), "one app");
+    assert_eq!(begins(7, &app, &lead[..1]), "one app");
+    assert_eq!(begins(8, &p("one"), &start("m-2", "w-2", "", 60.0)), "one");
+    // the deck has it: where that says, however far it goes with `cd`
+    let is = |ago: f64, space: &str, matter: &str| {
+        view(
+            ago,
+            json!({"lead": {"space": space, "matter": matter, "folder": app}}),
+        );
+    };
+    let tool = |cwd: &str| hook(3, "PostToolUse", cwd, &lead);
+    let turn = |cwd: &str| hook(3, "UserPromptSubmit", cwd, &lead);
+    is(0.0, "w-2", "m-2");
+    assert_eq!((tool(&app), turn(&lib)), (String::new(), String::new()));
+    is(0.0, "w-1", "m-1");
+    assert_eq!((tool(&lib), tool(&app)), ("one app".into(), String::new()));
+    is(0.0, "w-1", "m-2");
+    assert_eq!((turn(&app), turn(&lib)), ("one lib".into(), String::new()));
+    // (on no project yet: by the folder it was opened in)
+    is(0.0, "w-1", "");
+    assert_eq!((tool(&lib), turn(&lib)), ("one app".into(), String::new()));
+    assert_eq!(asks("lead"), "one app");
+    // (put elsewhere while the person is still setting other things: that waits, this does not)
+    written(2);
+    is(0.0, "w-2", "m-2");
+    assert_eq!((tool(&app), tool(&app)), ("two lib".into(), String::new()));
+    written(60);
+    // (the deck stops: it stays where it was said to be last)
+    std::fs::remove_file(root.join("mail/deck.json")).unwrap();
+    assert_eq!(asks("lead"), "two lib");
+    // started anew for another place, while the deck's view is still the one from before
+    is(5.0, "w-2", "m-2");
+    let again = start("m-1", "w-1", "lead", 0.0);
+    assert_eq!(begins(9, &app, &again), "one app");
+    assert_eq!(asks("lead"), "one app");
+    assert_eq!(hook(9, "UserPromptSubmit", &app, &again), "");
+    // one that was started by nobody, and that the deck has not written down: where it was opened, wherever it goes
+    let (me, bare) = (called(2), json!({"state": "working"}));
+    view(0.0, json!({&me: bare}));
+    assert_eq!(hook(2, "UserPromptSubmit", &lib, &[]), "");
+    assert_eq!(hook(2, "PostToolUse", &lib, &[]), "");
+    assert_eq!(asks(&me), "one app");
+    // the last word holds, however long ago it was said: the deck put this one elsewhere, and stopped
+    let row = |of: usize, space: &str, matter: &str| {
+        let row = json!({"session": id(of), "space": space, "matter": matter, "folder": app});
+        json!({"seat": row})
+    };
+    let seat = start("m-2", "w-2", "seat", 120.0);
+    assert_eq!(begins(10, &app, &seat), "two lib");
+    view(60.0, row(10, "w-1", "m-1"));
+    assert_eq!(asks("seat"), "one app");
+    // that one has ended, and another goes by its name: what the deck says of the first is no word of this one, neither
+    // now nor when the deck has this one, and knows no more of it
+    std::fs::remove_file(root.join("mail/board/seat.json")).unwrap();
+    view(0.0, row(10, "w-2", "m-2"));
+    let named = ["AMAIL_NAME=seat".to_string()];
+    assert_eq!(begins(11, &app, &named), "one app");
+    assert_eq!(asks("seat"), "one app");
+    view(
+        0.0,
+        json!({"seat": {"session": id(11), "state": "working"}}),
+    );
+    let after = ["PostToolUse", "UserPromptSubmit"].map(|ev| hook(11, ev, &lib, &named));
+    assert_eq!(
+        (after, asks("seat").as_str()),
+        (["", ""].map(String::from), "one app")
+    );
+}
+
 /// `amail ARGS` as the one program, in ROOT's home, run in its project's folder with STDIN: (exit code, stdout,
 /// stderr).
 fn amail_in(root: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
+    amail_with(root, args, stdin, &[])
+}
+
+/// The same, with ENV in its environment too.
+fn amail_with(
+    root: &Path,
+    args: &[&str],
+    stdin: &str,
+    env: &[(&str, &str)],
+) -> (i32, String, String) {
     use std::io::Write;
     let amail = root.join("links/amail");
     if !amail.exists() {
@@ -724,6 +996,7 @@ fn amail_in(root: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
         .chain(args.iter().copied())
         .collect();
     let mut child = command(root, &argv)
+        .envs(env.iter().copied())
         .current_dir(root.join("proj"))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -747,7 +1020,7 @@ fn amail_in(root: &Path, args: &[&str], stdin: &str) -> (i32, String, String) {
 /// The topics of `amail help` with every built-in plugin on, in the index's order.
 const TOPICS: &[&str] = &[
     "mail", "channels", "tasks", "show", "pack", "locks", "setup", "teams", "sessions", "pass",
-    "record", "app", "publish", "usage",
+    "record", "rules", "app", "publish", "usage",
 ];
 
 /// The pieces of a topic's text that stand together in `amail help all`: each entry (a line `  amail …` and the lines
@@ -793,13 +1066,14 @@ fn amail_help_all_is_the_mailbox_s_help_then_the_others_whole_and_in_order() {
     .collect();
     assert_eq!(plugins.len(), 3);
     let want = format!(
-        "{}\n{}{}{}{}\n{}\n\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}\n",
+        "{}\n{}{}{}{}\n{}\n{}\n\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}\n",
         sturnus_mail::cli::HELP,
         sturnus_deck::matters::flows_cli::HELP_MORE,
         sturnus_deck::matters::team_cli::HELP_MORE,
         sturnus_deck::matters::session_cli::HELP_MORE,
         sturnus_deck::matters::pass_cli::HELP_MORE,
         sturnus_deck::know::cli::HELP_MORE,
+        sturnus_deck::prefs::tell::HELP_MORE,
         plugins.join("\n")
     );
     assert_eq!(all, want);
@@ -863,7 +1137,7 @@ fn amail_help_is_an_index_and_each_topic_in_full() {
             );
         }
         if [
-            "teams", "sessions", "pass", "record", "app", "publish", "usage",
+            "teams", "sessions", "pass", "record", "rules", "app", "publish", "usage",
         ]
         .contains(t)
         {

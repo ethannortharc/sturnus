@@ -43,9 +43,10 @@ function frame(mobile, hash, { kept = {}, append } = {}) {
     // (a value in a selector's quotes is read as it stands by the elements of small_page.js: nothing to escape)
     CSS: { escape: String },
     // (what is asked of the deck waits until it is answered: named by its path, or by what it asks to be done)
-    fetch: (url, o = {}) => new Promise(ok => { const sent = o.body ? JSON.parse(o.body) : null; asked.push(String(url)); waits.push({ what: (sent && sent.do) || String(url).split('?')[0], sent, ok }); }), Element, HTMLElement: Element,
+    fetch: (url, o = {}) => new Promise(ok => { const sent = o.body ? JSON.parse(o.body) : null; asked.push(String(url)); waits.push({ what: (sent && sent.do) || String(url).split('?')[0], url: String(url), sent, ok }); }), Element, HTMLElement: Element,
     ResizeObserver: class { observe() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} } });
   world.window = world;
+  world.history = { replaceState: (_, __, to) => { world.location.hash = to; } };
   const run = (src, filename = 'test') => vm.runInContext(src, world, { filename }), load = f => run(read(f), f);
   for (const f of scripts) load(f);
   for (const p of input.plugins) load(`crates/${p}/web/${p}.js`);
@@ -56,15 +57,18 @@ function frame(mobile, hash, { kept = {}, append } = {}) {
     const page = new Page(), was = document.querySelector;
     page.body.innerHTML = Object.entries(markup).map(([id, html]) => `<div id="${id}">${html}</div>`).join('');
     page.fire = (type, target, more) => tell(type, { target, preventDefault: nothing, ...more });
-    document.querySelector = s => (/^#[\w-]+$/.test(s) && page.body.querySelector(s)) || was(s);
+    document.querySelector = s => (/^(#[\w-]+|\[data-[\w-]+\])$/.test(s) && page.body.querySelector(s)) || was(s);
+    document.querySelectorAll = s => (/^\[data-[\w-]+\]$/.test(s) ? page.body.querySelectorAll(s) : []);
     document.getElementById = id => page.body.querySelector('#' + id) || ids[id] || null;
     Object.defineProperty(document, 'activeElement', { get: () => page.active, set: nothing });
     return page;
   };
   const of = what => waits.filter(w => w.what === what);
-  return { world, run, load, ids, asked, focused, body, document, tell, real, waiting: what => of(what).length,
-    // (V answers the oldest of what waits by that name, or the NTH after it. Answers what was sent with it)
-    answer: async (what, v, nth = 0) => { const w = of(what)[nth]; if (!w) throw new Error(`${what} was not asked for`); waits.splice(waits.indexOf(w), 1); w.ok({ ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(v)) }); for (let n = 0; n < 6; n++) await new Promise(f => setImmediate(f)); return w.sent; },
+  return { world, run, load, ids, asked, focused, body, document, tell, real, waiting: what => of(what).length, urls: what => of(what).map(w => w.url),
+    // (until what was begun has come to where it waits for something)
+    quiet: async () => { for (let n = 0; n < 6; n++) await new Promise(f => setImmediate(f)); },
+    // (V answers the oldest of what waits by that name, or the NTH after it, with STATUS. Answers what was sent with it)
+    answer: async (what, v, nth = 0, status = 200) => { const w = of(what)[nth]; if (!w) throw new Error(`${what} was not asked for`); waits.splice(waits.indexOf(w), 1); w.ok({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(v)), text: async () => JSON.stringify(v) }); for (let n = 0; n < 6; n++) await new Promise(f => setImmediate(f)); return w.sent; },
     // (the mouse pressed on the page, and let go: then what a press does (ACT), then what the page had put off until after it)
     down: (target = body) => tell('pointerdown', { pointerType: 'mouse', button: 0, target }),
     up: (target = body, act = nothing) => { const was = world.setTimeout, later = []; world.setTimeout = (f, ms) => { if (!ms) later.push(f); }; tell('pointerup', { pointerType: 'mouse', button: 0, target }); act(); world.setTimeout = was; for (const f of later) f(); },

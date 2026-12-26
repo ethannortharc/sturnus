@@ -57,6 +57,7 @@ pub const VIEWS: &[(&str, &str, &str)] = &[
     ("sessions", "会话 · 全部", "Sessions · all"),
     ("plans", "定时", "By the clock"),
     ("agents", "agent 和账号", "Agents and accounts"),
+    ("rules", "agent 的规则", "Rules for agents"),
     (
         "session/chat",
         "一个会话 · 对话",
@@ -149,6 +150,7 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("topic_close", "结束一个讨论", "Discussion closed"),
     ("jump", "在终端里切过去", "Switched to in the terminal"),
     ("agents", "agent 用什么", "What agents use"),
+    ("rules", "改各处写着的规则", "Written rules changed"),
     ("material", "项目的资料", "A project's material"),
     ("move", "给会话换模型", "Sessions' model"),
     ("wake", "叫醒会话", "Session woken"),
@@ -220,18 +222,28 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
         "Taken into a terminal of Sturnus",
     ),
     ("kept/title", "改会话标题", "Session retitled"),
+    ("agents/review", "设复查的规则", "Rule on reviews set"),
     ("agents/set", "设 agent 用的模型", "Agent's model set"),
     (
         "agents/starts",
         "开关「会话自己开会话」",
         "Sessions that start sessions switched",
     ),
+    ("agents/subs", "设子 agent 的规则", "Rule on sub-agents set"),
     (
         "agents/update",
         "更新 agent 程序",
         "Agent's program updated",
     ),
     ("agents/words", "写给 agent 的话", "Words for agents"),
+    ("rules/drop", "删掉一条写着的规则", "Written rule taken out"),
+    (
+        "rules/field",
+        "改子 agent 定义里的模型",
+        "Model in a sub-agent's definition set",
+    ),
+    ("rules/undo", "撤销改过的规则", "Change of a rule undone"),
+    ("rules/write", "改一条写着的规则", "Written rule changed"),
     ("material/drop", "移除一条资料", "Material removed"),
     (
         "material/put",
@@ -422,6 +434,7 @@ pub const AMAIL: &[(&str, &[&str])] = &[
     ("find", &[]),
     ("open", &[]),
     ("learn", &[]),
+    ("rules", &[]),
     (
         "app",
         &[
@@ -430,12 +443,12 @@ pub const AMAIL: &[(&str, &[&str])] = &[
         ],
     ),
     ("publish", &[]),
-    ("usage", &["spend"]),
+    ("usage", &["spend", "active"]),
     (
         "help",
         &[
             "all", "mail", "channels", "tasks", "show", "pack", "locks", "setup", "teams",
-            "sessions", "pass", "record", "app", "publish", "usage",
+            "sessions", "pass", "record", "rules", "app", "publish", "usage",
         ],
     ),
     ("install", &[]),

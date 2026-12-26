@@ -1,0 +1,16 @@
+[package]
+name = "sturnus-rules"
+description = "The rules agents work by as files hold them: their instructions, their memory, the definitions of sub-agents, their settings. Found, read and changed. Part of Sturnus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+sturnus-base.workspace = true
+regex.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

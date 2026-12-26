@@ -1479,26 +1479,49 @@ impl Book {
     /// A session's open terminal marked over — the person stopped it ('stopped'), it rested too long ('rested'), it is
     /// being moved into another ('moved') — without the deck waiting to see it gone.
     pub fn close(&self, kid: &str, why: &str, now: Option<f64>) -> Result<()> {
+        self.close_of(kid, why, now, None)
+    }
+
+    /// `close`, of a session whose process PROC (its number, and when it began; 0 when that is not known) was told to
+    /// end: while that one goes it is not the session running again, whether the record had seen it (a session stopped
+    /// before it was one has no terminal here yet) or not. What runs it since, in a process begun later, is not closed.
+    pub fn close_of(
+        &self,
+        kid: &str,
+        why: &str,
+        now: Option<f64>,
+        proc: Option<(i64, f64)>,
+    ) -> Result<()> {
         let now = or_now(now);
-        let t = self.tx(|c| {
+        // (the record has when a process began by whole seconds)
+        let by = proc
+            .filter(|p| p.1 > 0.0)
+            .map_or(i64::MAX, |p| p.1 as i64 + 2);
+        let closed = self.tx(|c| {
             let t = one(
                 c,
-                "SELECT pid FROM terms WHERE kept = ? AND ended IS NULL",
-                [kid],
+                "SELECT pid FROM terms WHERE kept = ? AND ended IS NULL AND COALESCE(pid_at, 0) <= ?",
+                params![kid, by],
             )?;
             c.execute(
-                "UPDATE terms SET ended = ?, why = ? WHERE kept = ? AND ended IS NULL",
-                params![now, why, kid],
+                "UPDATE terms SET ended = ?, why = ? WHERE kept = ? AND ended IS NULL AND COALESCE(pid_at, 0) <= ?",
+                params![now, why, kid, by],
             )?;
+            let open = "SELECT n FROM terms WHERE kept = ? AND ended IS NULL";
+            if one(c, open, [kid])?.is_some() {
+                return Ok(None);
+            }
             c.execute("UPDATE kept SET state = 'stopped' WHERE id = ?", [kid])?;
-            Ok(t)
+            Ok(Some(t))
         })?;
+        let Some(t) = closed else { return Ok(()) };
         lock(&self.missing).remove(kid);
         let mut stopping = lock(&self.stopping);
         stopping.retain(|_, v| now - v.0 < 30.0);
+        let had = t.map_or(Value::Null, |t| at(&t, "pid").clone());
         stopping.insert(
             kid.to_string(),
-            (now, t.map_or(Value::Null, |t| at(&t, "pid").clone())),
+            (now, proc.map_or(had, |p| Value::from(p.0))),
         );
         Ok(())
     }

@@ -1,7 +1,7 @@
 // Sturnus: the agents of this machine (brief 61). One page for what goes together when a maker brings out a new model:
-// each agent's program (its version, an update from here), what new sessions are given (a model, an effort, some words;
-// for everything, or for one project), and the sessions there are, brought over to another model one at a time. The
-// same choice stands in two more places, next to what it is of: the form for a new session, and a session's head.
+// each agent's program (its version, an update from here), and the sessions there are, brought over to another model
+// one at a time; what new sessions are given stands with the other rules on its second half (rules.js). A choice of a
+// model stands in two more places, next to what it is of: the form for a new session, and a session's head.
 //
 // Loaded before kept.js, which draws its first page as it is read (`#/agents` may be that page) and has the rest of
 // what is used here by the time any of it is called. What it asks the deck is GET /api/agents (`agAsk`), read only
@@ -9,11 +9,10 @@
 
 'use strict';
 
-const AG = { j: null, at: 0, busy: false, gen: 0, given: null, scope: '', words: null, target: {}, pick: new Map(), rest: false, day: false, more: false, want: {}, saving: Promise.resolve() };
+const AG = { j: null, at: 0, busy: false, gen: 0, given: null, target: {}, pick: new Map(), rest: false, day: false };
 const AGK = ['claude', 'codex'];
 const AG_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const agE = encodeURIComponent;
-const agHref = id => `#/agents${id ? '/' + agE(id) : ''}`;
 
 // ---------- reading ----------
 // (an answer asked for before the person changed something says what was: it is not shown, and the page asks again)
@@ -50,14 +49,7 @@ setInterval(() => { if (AG.j && !document.hidden && AG.j.agents.some(a => a.upda
 // ---------- what is known ----------
 const agOf = kind => ((AG.j || {}).agents || []).find(a => a.kind === kind) || null;
 const agModels = kind => (agOf(kind) || {}).models || [];
-// (a choice made here and not yet kept counts already: the next one builds on it)
-const agPrefs = (kind, project) => { const w = AG.want[`${project || ''}:${kind}`]; if (w) return w; const p = (AG.j || {}).prefs || {}; return ((project ? (p.projects || {})[project] : p.all) || {})[kind] || {}; };
-// (the project a way in names: one made one with another is that one; one that is gone is none)
-function agScope(id) {
-  const j = AG.j || {}, at = ((j.into || {})[id]) || id || '';
-  return (j.projects || []).some(p => p.id === at) ? at : '';
-}
-const agWords = project => { const p = (AG.j || {}).prefs || {}; return String(((project ? (p.projects || {})[project] : p.all) || {}).words || ''); };
+const agPrefs = kind => (((AG.j || {}).prefs || {}).all || {})[kind] || {};  // (what is set for everything)
 // (a model in the words its maker uses: `opus` and `claude-opus-5-6` are Opus and Opus 5.6)
 // (what M wants of the agent's program, where the one here is older: `opus` is an older Opus until it is updated)
 const agLate = (kind, m) => { const ver = (agOf(kind) || {}).version; return m && m.needs && ver && verNewer(m.needs, ver) ? m.needs : ''; };
@@ -120,7 +112,7 @@ function agModelOpts(kind, v, first) {
   const all = agModels(kind), list = all.filter(m => !m.gone || m.id === v);
   const opt = m => { const needs = !m.alias && agLate(kind, m); return `<option value="${esc(m.id)}"${m.id === v ? ' selected' : needs ? ' disabled' : ''}>${esc(agFull(kind, m.id))}${needs ? esc(tt(`（要先更新到 ${needs}）`, ` (needs ${needs})`)) : ''}${m.gone ? tt('（已停用）', ' (retired)') : ''}</option>`; };
   const part = (label, xs) => (xs.length ? `<optgroup label="${esc(label)}">${xs.map(opt).join('')}</optgroup>` : '');
-  return `${first == null ? '' : `<option value=""${v ? '' : ' selected'}>${esc(first)}</option>`}${v && !all.some(m => m.id === v) ? `<option value="${esc(v)}" selected>${esc(v)}</option>` : ''}${list.some(m => m.alias)
+  return `${first == null ? '' : `<option value=""${v ? '' : ' selected'}>${esc(first)}</option>`}${v && !all.some(m => m.id === v) ? `<option value="${esc(v)}" selected>${esc(agFull(kind, v))}</option>` : ''}${list.some(m => m.alias)
     ? part(tt('总用最新版（括号里是现在的）', 'Always the newest (now, in brackets)'), list.filter(m => m.alias)) + part(tt('固定在一个版本', 'One version, kept'), list.filter(m => !m.alias)) : list.map(opt).join('')}`;
 }
 function agSelects(kind, p, names, attr) {
@@ -146,36 +138,16 @@ function agUpHtml(g, runs = '') {
     ${u && u.running ? '' : `<button type="button" class="btn sm" data-ag-update="${g.kind}">${newer ? tt('更新', 'Update') : tt('检查并更新', 'Check and update')}</button>`}</div>`;
 }
 
-// ---------- what new sessions are given ----------
-function agPrefsHtml() {
-  const j = AG.j, id = agScope(AG.scope), proj = (j.projects || []).find(p => p.id === id), set = Object.keys((j.prefs || {}).projects || {}).filter(x => (j.projects || []).some(p => p.id === x));
-  const chip = (x, name, title = '') => `<button type="button" data-ag-scope="${esc(x)}" aria-pressed="${x === id}" class="${x === id ? 'on' : ''}"${title ? ` title="${esc(title)}"` : ''}>${esc(name)}</button>`;
-  const shown = id && !set.includes(id) ? [...set, id] : set, others = (j.projects || []).filter(p => !shown.includes(p.id));
-  const rows = AGK.filter(k => (agOf(k) || {}).here).map(kind => {
-    const p = agPrefs(kind, id), all = agPrefs(kind), own = (agOf(kind) || {}).own || {};
-    const own_ = x => own[x] ? tt(`它自己的：${x === 'model' ? agFull(kind, own.model) : own.effort}`, `Its own: ${x === 'model' ? agFull(kind, own.model) : own.effort}`) : tt('它自己的', 'Its own');
-    const first = x => !id ? own_(x) : all[x] ? tt(`跟全局：${x === 'model' ? agFull(kind, all.model) : all.effort}`, `Everywhere: ${x === 'model' ? agFull(kind, all.model) : all.effort}`) : tt('跟全局', 'As everywhere');
-    return `<div class="ag-pr"><span class="who">${mark(kind, '', 'xs')}<b>${esc(FULL[kind])}</b></span>${agSelects(kind, p, { model: first('model'), effort: first('effort'), of: (id && all.model) || own.model }, 'data-ag-set')}</div>`;
-  }).join('');
-  const words = AG.words && AG.words.id === AG.scope ? AG.words.text : agWords(id), most = j.words_most || 2000, dirty = words.trim() !== agWords(id).trim();
-  return `<div class="ag-scope"><div class="ag-chips" role="group" aria-label="${tt('对哪里生效', 'What it is for')}">${chip('', tt('全局', 'Everywhere'))}${shown.map(x => { const p = j.projects.find(q => q.id === x); return chip(x, p.title, p.show); }).join('')}</div>
-      ${others.length ? `<select class="ag-sel add" data-ag-scopeto aria-label="${tt('给一个项目单独设', 'Set it for one project')}"><option value="">${tt('给一个项目单独设…', 'Set it for one project…')}</option>${others.map(p => `<option value="${esc(p.id)}">${esc(p.title)}</option>`).join('')}</select>` : ''}</div>
-    <p class="ag-lead">${proj ? tt(`在 <b>${esc(proj.title)}</b> 里开的新会话用它；没单独设的跟全局。`, `New sessions in <b>${esc(proj.title)}</b> are given this; what is not set here is as everywhere.`) : tt('从这里开的新会话用它。也写进 agent 自己的设置，你在终端里手动开的也一样；只有 Claude Code 的强度写不进去，手动开时它用自己的。', 'New sessions started from here are given this. It is written into the agent’s own settings too, for those you open by hand in a terminal; only Claude Code’s effort cannot be, and there it uses its own.')}</p>
-    <div class="ag-prs"><div class="ag-pr hd"><span></span><span>${tt('模型', 'Model')}</span><span>${tt('思考强度', 'Effort')}</span></div>${rows}</div>
-    ${proj && !proj.path ? `<p class="ag-note">${tt('这个项目没有自己的文件夹，给它的话没法送到它的会话里：写在全局里。', 'This project has no folder of its own, so words for it would not reach its sessions: write them for everywhere.')}</p>` : `<label class="ag-w"><span>${proj ? tt('给这个项目里所有 agent 的话', 'Words for every agent on this project') : tt('给所有 agent 的话', 'Words for every agent')}</span>
-      <textarea class="area" id="agWords" rows="4" maxlength="${most * 2}" placeholder="${tt('例如：先跑测试再说做完；提交说明用英文；界面文案不用比喻', 'e.g. Run the tests before you call it done. Commit messages in English.')}">${esc(words)}</textarea></label>
-    <div class="ag-wf"><span class="hint">${tt('每条新会话开始时会读到，哪种 agent 都一样。当场说的话比它优先。', 'Every new session reads it as it begins, whichever agent it is. What you say in the session goes before it.')}</span><span class="n" id="agWordsN">${[...words].length > most * .8 ? `${[...words].length} / ${most}` : ''}</span><button type="button" class="btn primary" data-ag-words ${dirty ? '' : 'disabled'}>${tt('保存', 'Save')}</button></div>`}`;
-}
-
 // ---------- sessions that sessions start ----------
-// (the person's switch over it, what came of it in the last day, a line to pull open, and the most there may be)
+// (a rule on the page's second half, for everywhere: the person's switch over it, what came of it in the last day, a line
+// to pull open, and the most there may be)
 const AGHOW = { own: ['交给它自己做', 'its own work now'], pass: ['转给它的项目', 'passed on to its project'], answer: ['做完回答启动它的会话', 'answers the one that started it'] };
 function agStartsHtml() {
   const x = (AG.j || {}).starts || { day: [] }, by = new Map(), n = x.day.length;
   const link = (id, name) => { const k = id && kOf(id); return k ? `<a href="${kHref(k)}" title="${esc(kTitle(k))}">${esc(kTitle(k))}</a>` : esc(name); };
   for (const d of x.day) { const at = d.by_kept || `~${d.by}`, k = d.by_kept && kOf(d.by_kept), was = by.get(at) || { name: k ? kTitle(k) : d.by, n: 0 }; was.n++; by.set(at, was); }
   const who = [...by.values()].sort((a, b) => b.n - a.n), few = who.slice(0, 3).map(w => (who.length > 1 ? tt(`${w.name} ${w.n} 个`, `${w.name} ${w.n}`) : w.name)).join(tt('，', ', ')) + (who.length > 3 ? tt(' 等', ' and more') : '');
-  return `<div class="agp-h"><h3>${tt('会话自己开会话', 'Sessions that start sessions')}</h3><label class="switch"><input type="checkbox" data-ag-starts ${x.on ? 'checked' : ''} aria-label="${tt('会话可以自己开新会话', 'A session may start another one by itself')}"></label></div>
+  return `<div class="agp-h"><span>${tt('会话可以自己开新会话', 'A session may start another one by itself')}</span><label class="switch"><input type="checkbox" data-ag-starts ${x.on ? 'checked' : ''} aria-label="${tt('会话可以自己开新会话', 'A session may start another one by itself')}"></label></div>
     <p class="ag-lead">${x.on ? tt('要另一个 agent 复查，或者有一块能单独往下做的活时，会话可以自己开一条新会话：什么时候开、开在哪、用哪个 agent 和模型，都由它判断，开完告诉你一声。新会话列在它的项目下面，写明是谁开的，你随时可以接过去或停掉。', 'When its work wants another agent’s look, or a piece of it can go on by itself, a session may start a new one: when, where, with which agent and model is its own judgment, and it tells you afterwards. The new one is listed under its project and says who started it; you can take it over or stop it.')
       : tt('已关掉：会话不能自己开新会话，也不能组队，或为了把活转给别的项目而开新会话。给开着的会话发消息照常。', 'Off: no session starts another one, a team, or one on another project to pass work on to it. Messages to open sessions go as before.')}</p>
     ${x.on && x.held ? `<p class="ag-note">${tt('总览里的「项目档案」关着：它关着的时候，会话也开不了新会话。', '“Packages” is off on the overview: while it is, sessions cannot start sessions either.')}</p>` : ''}
@@ -224,31 +196,18 @@ function agMovesHtml() {
 // ---------- the page ----------
 function kBuildAgents() {
   AG.at = 0;
-  $('#view').innerHTML = `<div class="page agp"><div class="h-title"><h2>Agent</h2><span class="sub">${tt('更新程序，设新会话用什么，把已有会话换到新模型', 'Update the programs, set what new sessions use, bring sessions over to a new model')}</span></div>
+  $('#view').innerHTML = `<div class="page agp"><div class="h-title"><h2>Agent</h2>${agTabs('')}<span class="sub">${tt('更新程序，看账号的额度，把已有会话换到新模型', 'Update the programs, see the accounts’ limits, bring sessions over to a new model')}</span></div>
     <div class="ag-list" id="agList"></div>
-    <div class="agp-2"><div class="agp-l"><section class="agp-s"><h3>${tt('新会话用什么', 'What new sessions use')}</h3><div id="agPrefs"></div></section>
-    <section class="agp-s" id="agStarts"></section></div>
-    <section class="agp-s" id="agMoves"><h3>${tt('已有会话换模型', 'Change the model of the sessions there are')}</h3><p class="ag-lead">${tt('一条一条来：等它这一轮做完，在原来的窗格里结束再接着原来的对话开。输入框里有没发出的字、停在提示上的，会等着；Claude Code 在后台还有命令没跑完的也等。', 'One at a time: once its turn is over, each is ended and goes on with its own conversation in the pane it had. One with words not sent or at a prompt is waited for; so is a Claude Code session with a command still running in the background.')}</p><div id="agMvs"></div></section></div></div>`;
+    <section class="agp-s wide" id="agMoves"><h3>${tt('已有会话换模型', 'Change the model of the sessions there are')}</h3><p class="ag-lead">${tt('一条一条来：等它这一轮做完，在原来的窗格里结束再接着原来的对话开。输入框里有没发出的字、停在提示上的，会等着；Claude Code 在后台还有命令没跑完的也等。', 'One at a time: once its turn is over, each is ended and goes on with its own conversation in the pane it had. One with words not sent or at a prompt is waited for; so is a Claude Code session with a command still running in the background.')}</p><div id="agMvs"></div></section></div>`;
 }
-const agPageSig = () => [AG.j, AG.scope, AG.target, [...AG.pick], AG.rest, LANG, agList().on.concat(AG.rest ? agList().off : []).map(k => [k.id, kTitle(k), kStand(k)[1], k.model, k.moving, k.next, k.matter && k.matter.title, k.space]), agList().off.length];
+const agPageSig = () => [AG.j, AG.target, [...AG.pick], AG.rest, LANG, agList().on.concat(AG.rest ? agList().off : []).map(k => [k.id, kTitle(k), kStand(k)[1], k.model, k.moving, k.next, k.matter && k.matter.title, k.space]), agList().off.length];
 function kDrawAgents() {
   const held = () => document.activeElement;
   agAsk();
-  if (AG.scope !== (route.project || '') && route.name === 'agents') { AG.scope = route.project || ''; AG.words = null; }
   draw('agents', [kAgentsSig(), AG.j && [AG.j.agents.map(a => [a.update, a.newest]), AG.j.old]], () => { $('#agList').innerHTML = kAgentsHtml(true); });
-  if (!AG.j) { draw('agprefs', ['none', LANG], () => { $('#agPrefs').innerHTML = $('#agMvs').innerHTML = $('#agStarts').innerHTML = `<p class="ag-note">${tt('正在读…', 'Reading…')}</p>`; }); return; }
-  draw('agstarts', [AG.j.starts, AG.day, ((AG.j.starts || {}).day || []).map(d => [d.kept, d.by_kept].map(x => { const k = x && kOf(x); return k && kTitle(k); })), Math.floor(Date.now() / 60000), LANG], () => {
-    // (what has the keyboard keeps it: the switch, the list's own line, or the same link in the same row of it)
-    const act = held() && $('#agStarts').contains(held()) ? held() : null, at = act && ['[data-ag-starts]', '[data-ag-day]'].find(x => act.closest(x));
-    const row = act && act.closest('[data-ag-one]'), one = row && row.dataset.agOne, to = row && act.getAttribute('href');
-    $('#agStarts').innerHTML = agStartsHtml();
-    // (the same link by where it leads: one whose session was deleted is a link no more, and the row has one less)
-    const el = at ? $('#agStarts').querySelector(at) : row ? [...$('#agStarts').querySelectorAll('[data-ag-one] a')].find(x => x.closest('[data-ag-one]').dataset.agOne === one && x.getAttribute('href') === to) : null;
-    if (el) el.focus({ preventScroll: true });
-  });
+  if (!AG.j) { draw('agmoves', ['none', LANG], () => { $('#agMvs').innerHTML = `<p class="ag-note">${tt('正在读…', 'Reading…')}</p>`; }); return; }
   // (a list opened, or words being written, are not taken from under the hand: drawn again once it is left)
   const inside = x => held() && $(x) && $(x).contains(held()) && /^(SELECT|INPUT|TEXTAREA)$/.test(held().tagName) && held().type !== 'checkbox';
-  if (!inside('#agPrefs')) draw('agprefs', [AG.j.prefs, AG.j.projects, AG.j.into, AG.j.agents.map(a => [a.kind, a.here, a.own, a.models]), AG.scope, AG.words && AG.words.id, LANG], () => { $('#agPrefs').innerHTML = agPrefsHtml(); });
   if (!inside('#agMvs')) draw('agmoves', agPageSig(), () => {
     const at = held() && $('#agMvs').contains(held()) && held().dataset.agPick;  // (the box just ticked keeps the keyboard)
     $('#agMvs').innerHTML = agMovesHtml();
@@ -274,7 +233,7 @@ function kModelMenu(k, s, md) {
       ${rest.length ? `<details class="kmodel-old"><summary>${tt('别的版本', 'Other versions')}</summary>${rest.map(m => opt('model', m.id, m.name, md.model === m.id)).join('')}</details>` : ''}` : ''}
     <div class="ks-mh">${tt('思考强度', 'Effort')}</div><div class="kmodel-row">${eff.map(v => opt('effort', v, v, md.effort === v)).join('')}</div>
     ${k.kind === 'claude' ? `<div class="ks-mh">${tt('速度', 'Speed')}</div>${opt('fast', 'off', tt('标准', 'Standard'), !fast, typed)}${opt('fast', 'on', tt('快速（不在订阅额度里，按用量另外计费）', 'Fast (outside the plan: billed from usage credits)'), fast, typed)}` : ''}
-    <p class="kmodel-note">${esc(say)}</p><a class="ks-mlink" href="${agHref()}">${tt('一次换多条，或改新会话的默认', 'Change several, or what new sessions use')}</a></div>`;
+    <p class="kmodel-note">${esc(say)}</p><a class="ks-mlink" href="#/agents">${tt('一次换多条', 'Change several')}</a><a class="ks-mlink" href="${rlHref('')}/~model">${tt('改新会话的默认', 'Change what new sessions use')}</a></div>`;
 }
 function agHeadLine(k) {
   const m = agMoving(k);
@@ -289,23 +248,24 @@ const agTyped = (k, s) => !!s && !s.starting && k.kind === 'claude' && !((AG.j |
 // ---------- the form for a new session ----------
 // (what this one is given: what is set for its project, else everywhere, said in the first choice; another picked here
 // is for this one session)
-function agNewHtml(kind, cwd, matter = '') {
+function agNewHtml(kind, cwd, matter = '', space = '') {
   agAsk();
   if (!AG.j || !AGK.includes(kind)) return '';
-  const g = agGiven(kind, String(cwd || ''), matter), by = (g || {}).by || {}, use = KN.use && KN.use.kind === kind ? KN.use : {};
+  const g = agGiven(kind, String(cwd || ''), matter, space), by = (g || {}).by || {}, use = KN.use && KN.use.kind === kind ? KN.use : {};
   const first = x => { const v = (g || {})[x] || '', n = x === 'model' && v ? agFull(kind, v) : v;
     return !g ? tt('默认', 'Default') : { set: tt(`按你设的：${n}`, `As you set it: ${n}`), launch: tt(`启动命令里写的：${n}`, `In the start command: ${n}`), own: tt(`它自己的设置：${n}`, `Its own setting: ${n}`) }[by[x]] || tt('它自己的默认', 'Its own default'); };
-  return `<span class="l">${tt('模型', 'Model')}</span><div class="kn-ch ag-use">${agSelects(kind, use, { model: first('model'), effort: first('effort'), of: (g || {}).model }, 'data-ag-use')}<a class="lnk" href="${agHref((g || {}).project || '')}">${tt('改默认', 'Change the default')}</a></div>`;
+  return `<span class="l">${tt('模型', 'Model')}</span><div class="kn-ch ag-use">${agSelects(kind, use, { model: first('model'), effort: first('effort'), of: (g || {}).model }, 'data-ag-use')}<a class="lnk" href="${rlHref((g || {}).of || '')}/~model">${tt('改默认', 'Change the default')}</a></div>`;
 }
-// (what a session of KIND begun at CWD, for the project MATTER, would run on: the deck says it, by the words it would start it with. Asked again
-// once the folder's name rests, the preferences changed or some seconds passed; null until it has answered)
-function agGiven(kind, cwd, matter) {
-  const of = `${AG.gen}\n${kind}\n${cwd}\n${matter}`, had = AG.given || {};
+// (what a session of KIND begun at CWD, for the project MATTER and in the workspace SPACE, would run on: the deck says
+// it, by the words it would start it with. Asked again once the folder's name rests, the preferences changed or some
+// seconds passed; null until it has answered)
+function agGiven(kind, cwd, matter, space) {
+  const of = `${AG.gen}\n${kind}\n${cwd}\n${matter}\n${space}`, had = AG.given || {};
   if (had.of !== of || Date.now() - had.at > 8000) {
     const same = had.of === of, g = AG.given = { of, at: Date.now(), j: same ? had.j : null };
     clearTimeout(AG.givenT);
     AG.givenT = setTimeout(async () => {
-      const j = await fetch(`/api/agents?kind=${agE(kind)}&cwd=${agE(cwd)}${matter ? `&matter=${agE(matter)}` : ''}`, { cache: 'no-store', headers: { 'X-Lang': LANG } }).then(r => r.json()).catch(() => null);
+      const j = await fetch(`/api/agents?kind=${agE(kind)}&cwd=${agE(cwd)}${matter ? `&matter=${agE(matter)}` : ''}${space ? `&space=${agE(space)}` : ''}`, { cache: 'no-store', headers: { 'X-Lang': LANG } }).then(r => r.json()).catch(() => null);
       if (AG.given === g && j && j.ok) { g.j = j; render(); }
     }, same ? 0 : 200);
   }
@@ -315,13 +275,7 @@ function agGiven(kind, cwd, matter) {
 // ---------- what the person does ----------
 document.addEventListener('change', e => {
   const el = e.target, d = el.dataset || {};
-  if (d.agSet) {
-    const [kind, what] = d.agSet.split(':'), project = agScope(AG.scope), at = `${project}:${kind}`, p = { ...agPrefs(kind, project), [what]: el.value.trim() };
-    el.blur();
-    AG.want[at] = p;
-    // (one after another: the last choice is the one kept)
-    AG.saving = AG.saving.then(() => agDo('agents', { do: 'set', kind, project, model: p.model || '', effort: p.effort || '' })).then(j => { if (AG.want[at] === p) delete AG.want[at]; render(); if (j.ok && !j.msg) toast(tt('已保存，新会话开始用它', 'Saved: new sessions use it'), true); });
-  } else if (d.agTarget) {
+  if (d.agTarget) {
     const [kind, what] = d.agTarget.split(':');
     AG.target[kind] = { ...AG.target[kind], [what]: el.value.trim() };
     el.blur(); render();
@@ -334,15 +288,6 @@ document.addEventListener('change', e => {
     const on = el.checked;
     agDo('agents', { do: 'starts', on }).then(j => { if (!j.ok) el.checked = !on; else toast(on ? tt('会话可以自己开新会话了', 'Sessions may start sessions') : tt('会话不再自己开新会话', 'Sessions no longer start sessions'), true); });
   }
-  else if ('agScopeto' in d && el.value) { const to = el.value; el.blur(); location.hash = agHref(to); }
-});
-document.addEventListener('input', e => {
-  if (e.target.id !== 'agWords') return;
-  const most = (AG.j || {}).words_most || 2000, n = [...e.target.value].length, b = document.querySelector('[data-ag-words]');
-  AG.words = { id: AG.scope, text: e.target.value };
-  $('#agWordsN').textContent = n > most * .8 ? `${n} / ${most}` : '';
-  $('#agWordsN').classList.toggle('bad', n > most);
-  if (b) b.disabled = n > most || e.target.value.trim() === agWords(agScope(AG.scope)).trim();
 });
 document.addEventListener('click', async e => {
   const q = x => e.target.closest && e.target.closest(x);
@@ -352,11 +297,7 @@ document.addEventListener('click', async e => {
     let j = await agDo('agents', { do: 'update', kind });
     if (j.ask && confirm(`${j.msg}\n${tt('现在就更新？', 'Update now?')}`)) await agDo('agents', { do: 'update', kind, anyway: true });
   } else if (q('[data-ag-tosessions]')) { $('#agMoves').scrollIntoView({ block: 'start', behavior: 'smooth' }); }
-  else if ((el = q('[data-ag-scope]'))) location.hash = agHref(el.dataset.agScope);
-  else if (q('[data-ag-words]')) {
-    const j = await agDo('agents', { do: 'words', project: agScope(AG.scope), text: $('#agWords').value });
-    if (j.ok) { AG.words = null; delete sig.agprefs; render(); toast(tt('已保存，新会话开始时会读到', 'Saved: new sessions read it as they begin'), true); }
-  } else if (q('[data-ag-rest]')) { AG.rest = !AG.rest; render(); }
+  else if (q('[data-ag-rest]')) { AG.rest = !AG.rest; render(); }
   else if ((el = q('[data-ag-day]'))) AG.day = !el.closest('details').open;  // (the browser opens and closes it itself: kept for the next time it is drawn)
   else if (q('[data-ag-go]')) {
     const { on, off } = agList(), ids = [...on, ...off].filter(agTicked);

@@ -4286,6 +4286,37 @@ fn a_team_s_stop_stops_the_running_agent_whatever_was_found_of_a_setup() {
     );
 }
 
+/// A team stopped while the terminal of its session is only being opened: that one is ended as soon as the deck sees it
+/// run. (The team was over, and its session came up and worked on.)
+#[test]
+fn a_team_stopped_before_its_session_is_up_has_it_ended_once_it_runs() {
+    let _one = serial();
+    let t = team("early", &[]);
+    let d = &t.d;
+    let done =
+        d.d.team_act(&obj(
+            json!({"do": "team", "id": t.mid, "goal": "add a thing", "n": 1, "check": "true"}),
+        ))
+        .unwrap();
+    let jid = r(&done)["team"].as_str().unwrap().to_string();
+    let lead = py::text(&d.d.teams.job(&jid).unwrap().unwrap()["lead"]);
+    lock(&d.sessions.awaited).push(lead.clone());
+    assert!(act_ok(&t, json!({"do": "team_stop", "team": jid})));
+    assert_eq!(
+        d.d.teams.job(&jid).unwrap().unwrap()["state"],
+        json!("stopped")
+    );
+    d.d.session_unwanted_pass();
+    assert!(lock(&d.kept.stopped).is_empty());
+    lock(&d.sessions.awaited).clear();
+    d.running(&lead, "claude:late", "working", json!({}));
+    d.d.session_unwanted_pass();
+    assert_eq!(
+        *lock(&d.kept.stopped),
+        [("claude:late".to_string(), Some(lead))]
+    );
+}
+
 /// New with `.worktreeinclude`: the line of a team's log that says what was brought into one of its worktrees is shown
 /// in the page's language, as the page's own words for the other lines are; agents read it in English.
 #[test]
@@ -4338,7 +4369,11 @@ fn projects_made_one_on_the_page_are_told_as_one_at_once() {
     }
     // (a project with no folder has no session that would be told)
     assert!(!sturnus_deck::prefs::set_words_of(&t.d.cfg, &t.d.m, &t.talk, "x").unwrap());
-    let told = |place: &str| sturnus_deck::prefs::words_for(&t.d.cfg.all(), &[place]).1;
+    let told = |place: &str| {
+        sturnus_deck::prefs::Near::by_places(&t.d.cfg.all(), "", "", &[place])
+            .words()
+            .project
+    };
     assert_eq!(told(&other), "Of the library");
     act(json!({"do": "set", "id": lib, "into": t.mid}));
     assert_eq!(

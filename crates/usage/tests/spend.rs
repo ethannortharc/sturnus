@@ -16,47 +16,12 @@ use sturnus_deck::api;
 use sturnus_usage::prices::{Own, Prices};
 use sturnus_usage::spend::{self, read, report, store as sp};
 use sturnus_usage::{self as usage, cli, day_of};
-use w::{W, rt, until};
+use w::{W, add, aged, claude_file, codex_file, iso, put, rt, until};
 
 const MARKUP: &str = "<img src=x onerror=alert(1)>";
 
 fn s(words: &[&str]) -> Vec<String> {
     words.iter().map(|x| x.to_string()).collect()
-}
-
-/// The days from 1970-01-01 to a date, the other way (`civil_from_days`).
-fn civil(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        if m <= 2 {
-            yoe + era * 400 + 1
-        } else {
-            yoe + era * 400
-        },
-        m,
-        d,
-    )
-}
-
-/// A moment as the agents write it (UTC).
-fn iso(t: f64) -> String {
-    let secs = t.floor() as i64;
-    let ms = ((t - t.floor()) * 1000.0).round() as i64;
-    let (y, m, d) = civil(secs.div_euclid(86_400));
-    let r = secs.rem_euclid(86_400);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z",
-        r / 3600,
-        r % 3600 / 60,
-        r % 60
-    )
 }
 
 /// Claude Code's usage of one answer.
@@ -116,36 +81,6 @@ fn codex_count(t: f64, total: [i64; 6], last: [i64; 6]) -> String {
         "info": {"total_token_usage": figs(total), "last_token_usage": figs(last), "model_context_window": 272000},
         "rate_limits": null}})
     .to_string()
-}
-
-fn put(path: &Path, lines: &[String]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut text = lines.join("\n");
-    text.push('\n');
-    std::fs::write(path, text).unwrap();
-}
-
-fn add(path: &Path, text: &str) {
-    use std::io::Write;
-    let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
-    f.write_all(text.as_bytes()).unwrap();
-}
-
-fn aged(path: &Path, t: f64) {
-    let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
-    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs_f64(t))
-        .unwrap();
-}
-
-fn claude_file(w: &W, folder: &str, session: &str) -> PathBuf {
-    w.dir
-        .join(format!("home/.claude/projects/{folder}/{session}.jsonl"))
-}
-
-fn codex_file(w: &W, id: &str) -> PathBuf {
-    w.dir.join(format!(
-        "home/.codex/sessions/2026/03/10/rollout-2026-03-10T10-00-00-{id}.jsonl"
-    ))
 }
 
 /// The counts kept, all days.
@@ -575,6 +510,36 @@ fn a_codex_sub_agent_s_thread_counts_in_the_session_that_started_it() {
         (parent, "sub")
     );
     assert_eq!((unknown.1.input, unknown.1.output), (20, 4));
+    // (a sub-agent's own sub-agent: of the session both belong to, which its first line names; a thread of the
+    // person's names itself there)
+    let deep = "0198cccc-0000-7000-8000-0000000000dd";
+    let main = "0198cccc-0000-7000-8000-0000000000ee";
+    for (id, model, more) in [
+        (
+            deep,
+            "gpt-6-sol",
+            json!({"session_id": parent, "source": {"subagent": {"thread_spawn": {
+                "parent_thread_id": child, "depth": 2, "agent_role": "worker"}}}}),
+        ),
+        (main, "gpt-6.2-sol", json!({"session_id": main})),
+    ] {
+        put(
+            &codex_file(&w, id),
+            &[
+                codex_meta(t, id, P2, more),
+                codex_turn(t, model, None),
+                codex_count(t + 1.0, [100, 0, 0, 10, 0, 110], [100, 0, 0, 10, 0, 110]),
+            ],
+        );
+    }
+    u.spend_pass().unwrap();
+    let rows = kept(&w);
+    let of = |model: &str| {
+        let r = rows.iter().find(|(k, _)| k.model == model).unwrap();
+        (r.0.session.clone(), r.0.sub.clone())
+    };
+    assert_eq!(of("gpt-6-sol"), (parent.to_string(), "worker".to_string()));
+    assert_eq!(of("gpt-6.2-sol"), (main.to_string(), String::new()));
 }
 
 #[test]
@@ -831,12 +796,26 @@ fn clearing_takes_the_counts_away_and_counting_starts_from_now() {
             ),
         ],
     );
+    // (nor one of an older version, which begins with a turn's context and has no line of its own)
+    let th3 = "0198ffff-0000-7000-8000-0000000000aa";
+    let x3 = codex_file(&w, th3);
+    put(
+        &x3,
+        &[
+            codex_turn(t0, "gpt-6-luna", Some("priority")),
+            codex_count(
+                t0 + 1.0,
+                [9000, 0, 0, 90, 0, 9090],
+                [9000, 0, 0, 90, 0, 9090],
+            ),
+        ],
+    );
     w.later(10.0);
     let j = w.act(&u, json!({"do": "clear", "sure": true}), "b");
     assert_eq!(j["ok"], json!(true), "{j}");
     assert!(kept(&w).is_empty());
     let places = sp::places(&w.book).unwrap();
-    assert_eq!(places.len(), 3);
+    assert_eq!(places.len(), 4);
     assert!(places.values().all(|p| p.at == p.size));
     assert_eq!(places[&x2.to_string_lossy().to_string()].session, th2);
     // (after it: the new is counted; what an older line says, carried into a new file, is not; a thread's next request
@@ -864,11 +843,28 @@ fn clearing_takes_the_counts_away_and_counting_starts_from_now() {
             codex_count(t1, [7500, 0, 0, 75, 0, 7575], [500, 0, 0, 5, 0, 505])
         ),
     );
+    add(
+        &x3,
+        &format!(
+            "{}\n",
+            codex_count(t1, [9200, 0, 0, 92, 0, 9292], [200, 0, 0, 2, 0, 202])
+        ),
+    );
     u.spend_pass().unwrap();
     let rows = kept(&w);
-    assert_eq!(sum(&rows).requests, 2, "{rows:?}");
-    let c = rows.iter().find(|(k, _)| k.agent == "codex").unwrap();
-    assert_eq!((c.0.session.as_str(), c.1.input, c.1.output), (th2, 500, 5));
+    assert_eq!(sum(&rows).requests, 3, "{rows:?}");
+    let of = |model: &str| {
+        let r = rows.iter().find(|(k, _)| k.model == model).unwrap();
+        (
+            r.0.session.as_str(),
+            r.0.speed.as_str(),
+            r.1.input,
+            r.1.output,
+        )
+    };
+    // (which model a thread never read is on, its next turn says; the older kind of file says no session's id)
+    assert_eq!(of("unknown"), (th2, "", 500, 5));
+    assert_eq!(of("gpt-6-luna"), ("", "fast", 200, 2));
 }
 
 #[test]

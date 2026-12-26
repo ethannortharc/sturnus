@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use serde_json::{Value, json};
 use sturnus_deck::access::Access;
@@ -264,6 +265,76 @@ impl W {
     }
 }
 
+/// The days from 1970-01-01 to a date, the other way (`civil_from_days`).
+fn civil(z: i64) -> (i64, i64, i64) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (
+        if m <= 2 {
+            yoe + era * 400 + 1
+        } else {
+            yoe + era * 400
+        },
+        m,
+        d,
+    )
+}
+
+/// A moment as the agents write it (UTC).
+pub fn iso(t: f64) -> String {
+    let secs = t.floor() as i64;
+    let ms = ((t - t.floor()) * 1000.0).round() as i64;
+    let (y, m, d) = civil(secs.div_euclid(86_400));
+    let r = secs.rem_euclid(86_400);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.{ms:03}Z",
+        r / 3600,
+        r % 3600 / 60,
+        r % 60
+    )
+}
+
+/// A file of LINES.
+pub fn put(path: &Path, lines: &[String]) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut text = lines.join("\n");
+    text.push('\n');
+    std::fs::write(path, text).unwrap();
+}
+
+/// TEXT put at the end of a file.
+pub fn add(path: &Path, text: &str) {
+    use std::io::Write;
+    let mut f = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    f.write_all(text.as_bytes()).unwrap();
+}
+
+/// A file last written at T.
+pub fn aged(path: &Path, t: f64) {
+    let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs_f64(t))
+        .unwrap();
+}
+
+/// A Claude Code conversation's file in the test's home.
+pub fn claude_file(w: &W, folder: &str, session: &str) -> PathBuf {
+    w.dir
+        .join(format!("home/.claude/projects/{folder}/{session}.jsonl"))
+}
+
+/// A Codex thread's file in the test's home.
+pub fn codex_file(w: &W, id: &str) -> PathBuf {
+    w.dir.join(format!(
+        "home/.codex/sessions/2026/03/10/rollout-2026-03-10T10-00-00-{id}.jsonl"
+    ))
+}
+
 /// Whether HAYSTACK holds NEEDLE.
 pub fn holds(haystack: &[u8], needle: &str) -> bool {
     haystack
@@ -285,7 +356,34 @@ pub async fn until(what: &str, cond: impl Fn() -> bool) {
         if cond() {
             return;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("it did not come about: {what}");
+}
+
+/// A test script of this folder (`tests/NAME`) run in node on INPUT, and what it printed; None where there is no node.
+pub fn node(name: &str, input: &Value) -> Option<Value> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    if Command::new("node").arg("--version").output().is_err() {
+        eprintln!("no node here: the page is not run");
+        return None;
+    }
+    let mut p = Command::new("node")
+        .arg(format!("{}/tests/{name}", env!("CARGO_MANIFEST_DIR")))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("node");
+    let mut to = p.stdin.take().unwrap();
+    to.write_all(input.to_string().as_bytes()).unwrap();
+    drop(to);
+    let out = p.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    Some(serde_json::from_slice(&out.stdout).unwrap())
 }

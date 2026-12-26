@@ -3435,3 +3435,41 @@ fn the_page_s_files_are_loaded_over_the_desk_s() {
     assert!(desk.contains("${dkHref(c.id)}/pack"));
     assert!(!read("pack.css").is_empty());
 }
+
+#[test]
+fn a_part_of_the_page_drawn_anew_leaves_the_focus_and_the_list_where_they_were() {
+    let Some(d) = page::page("redraw_page.js", json!({})) else {
+        return;
+    };
+    // (the control the person was on, by what it is; the page is not scrolled to it)
+    assert_eq!(
+        d["focus"],
+        json!([
+            ["the same control", "first 2"],
+            ["of several alike the one in its place", "second 2"],
+            ["a way by where it leads", "way 2"],
+            ["one of them is left", "first 2"],
+            ["it is gone", null],
+            ["elsewhere on the page", null],
+            ["on the section itself", null],
+            ["nowhere", null],
+        ])
+    );
+    // (what came in above the row the person has in sight moves the list by as much; what they opened themselves opens
+    // where it stands, for the two seconds in which it can come)
+    assert_eq!(
+        d["stay"],
+        json!([
+            ["what is above grew", 500, 800],
+            ["it shrank", 500, 400],
+            ["a row came in above", 500, 540],
+            ["in the folded list", 1300, 1600],
+            ["at the top", 0, 0],
+            ["above the lists", 50, 50],
+            ["the row is gone", 500, 500],
+            ["a panel grew by itself", 500, 800],
+            ["the person opened something in it", 500, 500],
+            ["that was a while ago", 500, 800],
+        ])
+    );
+}

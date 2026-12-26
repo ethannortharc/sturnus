@@ -227,7 +227,7 @@ pub const CLAUSE: &str = "another agent to look at your work, or to take over a 
 pub fn topic() -> sturnus_mail::help::Topic {
     sturnus_mail::help::Topic {
         name: "sessions",
-        about: "one more session on this project, to answer you or to take work over, when you judge it due: session"
+        about: "one more session on this project, to answer you or to take work over, when you judge it due"
             .into(),
         words: &["session"],
         text: HELP_MORE.trim_start_matches('\n').to_string(),
@@ -889,7 +889,7 @@ impl Desk {
                     theirs = self.taken_up(&kid).unwrap_or(false)
                         || self.spoken_to(&kid, "", w.since) != Spoken::No;
                     let s = (!theirs).then(|| self.sessions.find(&live)).flatten();
-                    match s.map(|s| self.kept.stop(&s, Some(&kid), "stopped")) {
+                    match s.map(|s| self.kept.stop_kept(&kid, Some(&s), "stopped")) {
                         Some(Ok(told)) => w.told |= told,
                         Some(Err(e)) => {
                             tracing::warn!("sessions: {kid} could not be stopped again: {e:#}");
@@ -1125,7 +1125,7 @@ impl Desk {
     }
 
     /// The session KID to be stopped again as soon as the deck sees it run (`session_unwanted_pass`).
-    fn session_stop_soon(&self, kid: &str) {
+    pub(super) fn session_stop_soon(&self, kid: &str) {
         let now = self.now();
         let mut u = self.unwanted();
         if let Some(u) = u.as_mut() {
@@ -2137,22 +2137,18 @@ impl Desk {
             .kept_of(&sb.kept)
             .map(|k| py::text(py::at(&k, "live")))
             .unwrap_or_default();
-        let Some(s) = (!live.is_empty())
+        let s = (!live.is_empty())
             .then(|| self.sessions.find(&live))
-            .flatten()
-        else {
-            return Ok(said(
-                1,
-                format!("{shown} is not running: no terminal runs it"),
-            ));
-        };
-        if !self.kept.stop(&s, Some(&sb.kept), "stopped")? {
-            return Ok(said(
-                1,
-                format!(
-                    "{shown} could not be ended just now: its process is not the deck's to end"
-                ),
-            ));
+            .flatten();
+        if !self.kept.stop_kept(&sb.kept, s.as_ref(), "stopped")? {
+            let why = if self.sessions.launched_kept(&sb.kept) {
+                "could not be ended just now: its terminal is only being opened. Ask again in a few seconds"
+            } else if s.is_none() {
+                "is not running: no terminal runs it"
+            } else {
+                "could not be ended just now: its process is not the deck's to end"
+            };
+            return Ok(said(1, format!("{shown} {why}")));
         }
         by_stopped(&self.book, &sb.kept, who, self.now())?;
         Ok(said(

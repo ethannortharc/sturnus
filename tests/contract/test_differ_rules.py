@@ -29,5 +29,26 @@ class ProcessNumbers(unittest.TestCase):
         self.assertEqual(n.value('0a1b232c3d', 0), 'ID')
 
 
+class GoesBy(unittest.TestCase):
+    def test_the_rules_a_session_goes_by_are_said_by_what_the_state_has(self):
+        state = {
+            'kept': [{'id': 'k1', 'space': 'w1', 'folder': '/a/x', 'matter': {'id': 'm1'}},
+                     {'id': 'k2', 'space': '', 'matter': None}],
+            'sessions': [{'name': 'one', 'kept': 'k1', 'session': 'c1'}, {'name': 'two', 'kept': 'k2'}, {'name': 'three'},
+                         {'name': 'four', 'kept': 'gone'}, {'name': 'hidden', 'kept': 'k1'}],
+            'spaces': [{'id': 'w1', 'places': [{'path': '/a'}, {'path': '/b'}]}, {'id': 'w2', 'places': [], 'archived': 1}],
+        }
+        deck = {'sessions': {n: {} for n in ('one', 'two', 'three', 'four', 'ended', 'old')}}
+        # (of one the state lists the other deck is not asked: what it says otherwise there shows)
+        other = {'sessions': {'one': {'space': 'w9'}, 'three': {'space': 'w9'}, 'ended': {'space': 'w1', 'folder': '/r/b', 'matter': '', 'session': 'c9', 'at': 1}}}
+        sd.goes_by(state, deck, other, ('/r/', '/'))
+        self.assertEqual(deck, {
+            'sessions': {'one': {'space': 'w1', 'folder': '/a/x', 'matter': 'm1', 'session': 'c1'},
+                         'two': {'space': '', 'folder': '', 'matter': '', 'session': None},
+                         'three': {}, 'four': {}, 'ended': {'space': 'w1', 'folder': '/b', 'matter': '', 'session': 'c9'}, 'old': {}},
+            'spaces': {'w1': ['/a', '/b']}})
+        sd.goes_by(state, None, None)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -3,6 +3,7 @@
 //! and leave a line for Sturnus's add-ons. They run on every tool call of every session: nothing is done that is not
 //! needed, no process is started, and whatever goes wrong, the agent is never stood in the way of.
 
+use crate::place::{self, Place};
 use crate::{Fields, Obj, board_file, get, log_error, now, obj_or_empty, path, put, py, pyjson};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -511,6 +512,70 @@ fn more_intro(me: &str, cwd: Option<&str>) -> String {
 /// said by `amail help TOPIC`, when asked.
 const INTRO: &str = "[amail] You are \"{me}\" on amail, the mailbox of the Claude Code and Codex sessions on this machine; mail to you shows up here. Send: amail --as {me} send <name|all|user> \"text\" (user is the person; a note waits for the reader's next turn, a question or --wake reaches it now). Who is doing what: amail status. Those waiting on you are told when you stop; no DONE notes needed. A web page the person should see is not opened in a browser: amail show URL puts it on their desk; a file made for them to read is handed in with amail file PATH. Each of these and what follows is said in full by amail help TOPIC, when you need it.";
 
+/// How long the settings have rested before a session at work is told that its rules are others now: a person who sets
+/// five things one after the other says one thing.
+const RESTED: f64 = 20.0;
+
+/// The person's rules, at the event EV of the session ME of KIND (its conversation is SID), which stands in CWD: what it
+/// is told of them ('' for nothing), and what its entry keeps of that (`rules`: `told`, by which the same words are known
+/// again; `file`, when the settings were last written, in milliseconds; and where it is, see `Place`). HAD is its entry as
+/// it was, empty where that was another's. As it begins it is told them all; with its next turn, or after a tool, when
+/// they are no longer those it was told last. None where there is nothing to tell and nothing to keep.
+fn rules_now(
+    kind: &str,
+    (me, sid): (&str, &str),
+    cwd: &str,
+    ev: &str,
+    had: &Obj,
+    now: f64,
+) -> Option<(String, Value)> {
+    let file = std::fs::metadata(sturnus_base::paths::conf())
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as u64);
+    let deck = crate::deck_last();
+    let begun = (ev == "start").then(|| Place::begun(kind, me, cwd));
+    let at = Place::of(deck.as_ref(), me, sid, had, begun.flatten(), cwd);
+    let of = at.word();
+    // (one at work is told nothing anew while no deck runs that has it: where it is may be a guess)
+    let runs = deck.as_ref().filter(|d| crate::deck_runs(d));
+    let listed = !place::row(runs, me, sid, had).is_empty();
+    let had = had.get("rules");
+    let kept = |k: &str| had.and_then(|h| h.get(k));
+    let elsewhere =
+        had.is_some() && !of.is_empty() && kept("of").and_then(Value::as_str) != Some(&of);
+    let written = kept("file").is_some_and(|t| t.as_u64() != Some(file))
+        && now - file as f64 / 1000.0 >= RESTED;
+    match ev {
+        "start" => {}
+        "prompt" if listed => {}
+        // (at every tool's end: gone into no further where the settings are as they were, and the session where it was)
+        "post" if listed && (elsewhere || written) => {}
+        _ => return None,
+    }
+    let text = crate::help::rules(kind, &at)?;
+    let hash = match text.as_str() {
+        "" => String::new(),
+        text => crate::guard::digest(text)[..16].to_string(),
+    };
+    let told = kept("told").and_then(Value::as_str);
+    let mark = json!({"told": hash, "file": file, "of": of, "folder": at.folder, "since": at.said});
+    let say = match told {
+        _ if ev == "start" => text,
+        Some(t) if t == hash => String::new(),
+        // (one that began before this was kept, or was told nothing)
+        None | Some("") => text,
+        Some(_) if text.is_empty() => {
+            "[amail] The person's standing rules for agents that were told here before no longer hold: none are set for this session now.".into()
+        }
+        Some(_) => format!(
+            "[amail] The person's standing rules for this session have changed. As they are now, in place of those told here before:\n{text}"
+        ),
+    };
+    (!say.is_empty() || had != Some(&mark)).then_some((say, mark))
+}
+
 /// One event of a session (KIND: claude, codex; EV: what it means here): its entry on the board kept, and what
 /// it is to be handed (its mail, its channels' posts, at its start a word of welcome), in the shape its agent reads.
 pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<Value>> {
@@ -583,6 +648,11 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     if kind == "codex" && codex_sub_thread(&session, &py::text_opt(p.get("transcript_path")))? {
         return on_sub_event(&f, e, ev, p, now);
     }
+    // (what its entry says of the rules and the place of an earlier session under this name, neither its conversation
+    // nor its process, is not this one's)
+    let its = e.s("session") == Some(session.as_str())
+        || agent.is_some() && e.f("pid").map(|p| p as i64) == agent;
+    let before = if its { e.clone() } else { Obj::new() };
     // (an entry 0.59.0 or one before it wrote: what it cannot say of the person's word is not made up here)
     crate::guard::sort_out(&me, &mut e, now);
     if !e.t("home") {
@@ -627,7 +697,10 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     // reply, a word to a session in no pane, `amail send` as the person): the person spoke to it too. Looked at, by
     // two `lstat`s, only where mail is handed over, and taken as the person's word there, at a stop or after a tool
     // as well)
-    let hands = matches!(ev, "start" | "prompt" | "post" | "stop");
+    // (a tool a sub-agent of Claude Code's ran ends in that one's thread: what is handed over there the session itself
+    // never sees)
+    let sub = kind == "claude" && p.t("agent_id");
+    let hands = matches!(ev, "start" | "prompt" | "post" | "stop") && !sub;
     // (and, kept apart, when the person last spoke to this session itself: words typed here, or mail to it by its name
     // (`guard::person_said_to`, which lifts what must not be lifted by less). A letter to everyone is not that. Nor is
     // a start, whoever made it: it says nothing, and one the deck made at a session's word is not always known for it:
@@ -801,24 +874,36 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
             .collect();
         e.insert("said".into(), json!(py::head(&said.join("\n"), 1500)));
     }
-    let cwd = e.get("cwd").cloned();
-    put(&f, &Value::Object(e), None)?;
-    if inherited
+    let cwd = e.get("cwd").filter(|c| py::truthy(c)).map(py::py_str);
+    // (a run a session started, with that session's name in its environment: its entry is kept, by which the deck shows
+    // it under its starter, and that is all. What it types to `amail` speaks under the name in its environment
+    // (`whoami`), so it is told no other name here, joins no channel under one, and no channel's posts hold its stop. A
+    // window of its own that only inherited the name, opened in another pane, is a session: it is told its own name, as
+    // before)
+    let run = inherited
         && agent.is_some_and(|a| {
             sturnus_base::procs::headless(kind, Some(a)) || sturnus_base::procs::under_agent(a)
+        });
+    let rules = (!run && !sub)
+        .then(|| {
+            rules_now(
+                kind,
+                (&me, &session),
+                cwd.as_deref().unwrap_or(""),
+                ev,
+                &before,
+                now,
+            )
         })
-    {
-        // (a run a session started, with that session's name in its environment: its entry is kept, by which the
-        // deck shows it under its starter, and that is all. What it types to `amail` speaks under the name in its
-        // environment (`whoami`), so it is told no other name here, joins no channel under one, and no channel's
-        // posts hold its stop. A window of its own that only inherited the name, opened in another pane, is a
-        // session: it is told its own name, as before)
-        return Ok(None);
-    }
-    if matches!(ev, "pre" | "end" | "ask") {
+        .flatten();
+    let rules = rules.map_or(String::new(), |(say, mark)| {
+        e.insert("rules".into(), mark);
+        say
+    });
+    put(&f, &Value::Object(e), None)?;
+    if run || sub || matches!(ev, "pre" | "end" | "ask") {
         return Ok(None); // (never answer a permission request: that is the person's)
     }
-    let cwd = cwd.filter(py::truthy).map(|c| py::py_str(&c));
     if matches!(ev, "start" | "prompt") {
         crate::join_mine(&me, cwd.as_deref())?;
     }
@@ -845,13 +930,11 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     } else {
         String::new()
     };
-    if mails.is_empty() && intro.is_empty() && items.is_empty() {
+    if mails.is_empty() && intro.is_empty() && rules.is_empty() && items.is_empty() {
         return Ok(None);
     }
     let mut parts = Vec::new();
-    if !intro.is_empty() {
-        parts.push(intro);
-    }
+    parts.extend([intro, rules].into_iter().filter(|t| !t.is_empty()));
     if !mails.is_empty() {
         parts.push(crate::mail_text(&me, &mails));
     }

@@ -1,13 +1,19 @@
-//! What the person wants their agents to work with: a model and an effort for each kind of agent, and a few lines in
-//! words for all of them, everywhere and in one project (brief 61). Kept in the settings (`prefs`), given on the
-//! command line of a new session; everywhere's also written into the agents' own settings, for a session opened by
-//! hand in a terminal. A session gone on with keeps its own model: a preference is for what is new.
+//! What the person wants of their agents: a model and an effort for each kind of agent, and a few lines in words for
+//! all of them (brief 61); how their work is reviewed, and what sub-agents are for (brief 71, `standing`). Everywhere,
+//! in a workspace, in a project: the nearest that says something holds. Kept in the settings (`prefs`), given on the
+//! command line of a new session, and told to every session; everywhere's model also written into the agents' own
+//! settings, for a session opened by hand in a terminal. A session gone on with keeps its own model: that preference
+//! is for what is new.
 //!
-//! In the settings: `prefs: {all: {claude: {model, effort}, codex: {…}, words}, projects: {ID: {the same, material,
-//! folders, with}}}`, ID a matter's. (What an earlier version kept for Cursor there is neither used nor shown, and
-//! stays.) `material`: the documents kept elsewhere that a project's agents are told of (brief 69, `crate::material`).
-//! `folders`, `with`: what a session's start goes by, which reads the settings and no record (`in_line`): the folders
-//! of the project, and the ids of those made one with it that something is said for.
+//! In the settings: `prefs: {all: {claude: {model, effort}, codex: {…}, words, review, subs}, spaces: {ID: {the same}},
+//! projects: {ID: {the same, material, folders, with}}}`, ID a workspace's and a matter's. (What an earlier version
+//! kept for Cursor there is neither used nor shown, and stays.) `material`: the documents kept elsewhere that a
+//! project's agents are told of (brief 69, `crate::material`). `folders`, `with`: what a session's start goes by, which
+//! reads the settings and no record (`in_line`): the folders of the project, and the ids of those made one with it that
+//! something is said for.
+
+pub mod standing;
+pub mod tell;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -15,7 +21,7 @@ use std::sync::{LazyLock, Mutex};
 
 use regex::Regex;
 use serde_json::{Map, Value, json};
-use sturnus_base::toml::{Line, plain, top};
+use sturnus_base::toml::{get as toml_get, set as toml_set};
 use sturnus_base::{py, py_len};
 use sturnus_matters::{Matters, Rows};
 
@@ -92,70 +98,175 @@ pub fn word_ok(what: &str, w: &str) -> bool {
         }
 }
 
-/// The settings of a scope: everywhere's (None), or a project's.
-fn scope<'a>(cfg: &'a Value, project: Option<&str>) -> &'a Value {
-    let prefs = py::get(cfg, "prefs");
-    match project {
-        None => py::get(prefs, "all"),
-        Some(id) => py::get(py::get(prefs, "projects"), id),
+/// Whose settings: everywhere's; a workspace's, by its id; a project's, by the ids it goes by, its own first.
+#[derive(Clone, Copy, Debug)]
+pub enum Scope<'a> {
+    All,
+    Space(&'a str),
+    Project(&'a [String]),
+}
+
+/// The settings that hold at one place, the nearest first: its project's own and those of the ones made one with it, its
+/// workspace's, everywhere's.
+pub struct Near<'a> {
+    project: Vec<&'a Value>,
+    space: &'a Value,
+    all: &'a Value,
+}
+
+/// The words of the three scopes, '' where none are written.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Words {
+    pub all: String,
+    pub space: String,
+    pub project: String,
+}
+
+fn part<'a>(cfg: &'a Value, of: &str, id: &str) -> &'a Value {
+    py::get(py::get(py::get(cfg, "prefs"), of), id)
+}
+
+impl<'a> Near<'a> {
+    fn new(cfg: &'a Value, project: Vec<&'a Value>, space: &str) -> Near<'a> {
+        Near {
+            project,
+            space: part(cfg, "spaces", space),
+            all: py::get(py::get(cfg, "prefs"), "all"),
+        }
+    }
+
+    /// By the record: the ids the project goes by, its own first (none: no project's), and the workspace's ('': none's).
+    pub fn by_ids(cfg: &'a Value, project: &[String], space: &str) -> Near<'a> {
+        let project = project.iter().map(|id| part(cfg, "projects", id));
+        Self::new(cfg, project.collect(), space)
+    }
+
+    /// By what is known where no record is read: the project the deck has a session under (MATTER), or, where it has it
+    /// under none, the one whose folder holds one of PLACES.
+    pub fn by_places(cfg: &'a Value, matter: &str, space: &str, places: &[&str]) -> Near<'a> {
+        let project = match matter {
+            "" => project_at(cfg, places),
+            id => together_with(cfg, part(cfg, "projects", id)),
+        };
+        Self::new(cfg, project, space)
+    }
+
+    /// Each of them, the nearest first.
+    pub fn each(&self) -> impl Iterator<Item = &'a Value> + '_ {
+        (self.project.iter().copied()).chain([self.space, self.all])
+    }
+
+    /// The model and the effort for a new session of KIND, each word from the nearest that says it.
+    pub fn pref(&self, kind: &str) -> Pref {
+        self.each().fold(Pref::default(), |have, s| {
+            have.or(&Pref::of_json(py::get(s, kind)))
+        })
+    }
+
+    pub fn words(&self) -> Words {
+        let clean = |w: Option<&str>| clean_words(w.unwrap_or("")).unwrap_or_default();
+        Words {
+            all: clean(words_in(self.all)),
+            space: clean(words_in(self.space)),
+            project: clean(self.project.iter().find_map(|p| words_in(p))),
+        }
+    }
+
+    /// The material of the project: all of it, each once.
+    pub fn material(&self) -> Vec<Material> {
+        together(self.project.iter().copied())
     }
 }
 
-/// What a scope itself says for KIND.
-pub fn said(cfg: &Value, project: Option<&str>, kind: &str) -> Pref {
-    Pref::of_json(py::get(scope(cfg, project), kind))
-}
-
-/// What holds for a new session of KIND: the first of PROJECTS (the ids one project goes by: its own first, then
-/// those merged into it) that says something, each word by itself; else everywhere's.
-pub fn holds<'a>(cfg: &Value, projects: impl IntoIterator<Item = &'a str>, kind: &str) -> Pref {
-    projects
-        .into_iter()
-        .map(|p| said(cfg, Some(p), kind))
-        .chain(std::iter::once(said(cfg, None, kind)))
-        .fold(Pref::default(), |have, next| have.or(&next))
-}
-
-/// The settings as the page shows them: a project made one with others says what `holds` for it, its own words first and
-/// then theirs. PROJECTS: the ids each goes by, its own first.
-pub fn shown(cfg: &Value, projects: &[Vec<String>]) -> Value {
-    let mut of = Map::new();
-    for ids in projects {
-        let mut one = Map::new();
-        for kind in KINDS {
-            let said = ids.iter().map(|p| said(cfg, Some(p), kind));
-            let p = said.fold(Pref::default(), |have, next| have.or(&next));
-            if !p.is_empty() {
-                one.insert(kind.into(), p.to_json());
-            }
-        }
-        let words = words_of(cfg, ids);
-        if !words.is_empty() {
-            one.insert("words".into(), words.into());
-        }
-        if let (Some(id), false) = (ids.first(), one.is_empty()) {
-            of.insert(id.clone(), one.into());
+/// What a scope says itself, as the page shows it, the parts that say something: a project made one with others says
+/// what they did where it says nothing.
+pub fn own(cfg: &Value, scope: Scope) -> Map<String, Value> {
+    static NONE: Value = Value::Null;
+    let mut near = Near {
+        project: vec![],
+        space: &NONE,
+        all: &NONE,
+    };
+    match scope {
+        Scope::All => near.all = py::get(py::get(cfg, "prefs"), "all"),
+        Scope::Space(id) => near.space = part(cfg, "spaces", id),
+        Scope::Project(ids) => {
+            near.project = ids.iter().map(|id| part(cfg, "projects", id)).collect()
         }
     }
-    let mut all = scope(cfg, None).clone();
-    if let Some(all) = all.as_object_mut() {
-        all.shift_remove("cursor");
+    let mut out = Map::new();
+    for kind in KINDS {
+        let p = near.pref(kind);
+        if !p.is_empty() {
+            out.insert(kind.into(), p.to_json());
+        }
     }
-    json!({"all": all, "projects": of})
+    let words = near.words();
+    let words = [words.project, words.space, words.all];
+    if let Some(w) = words.into_iter().find(|w| !w.is_empty()) {
+        out.insert("words".into(), w.into());
+    }
+    let (review, subs) = (standing::review(&near), standing::subs(&near));
+    for (k, v) in [("review", review.to_json()), ("subs", subs.to_json())] {
+        if v != json!({}) {
+            out.insert(k.into(), v);
+        }
+    }
+    out
 }
 
-/// Set what a scope says for KIND: everywhere (no PROJECT), or a project by the ids it goes by, its own first. (What the
-/// ones made one with it said for KIND is said by it from then on.) What says nothing is taken out, and so is a
-/// project of which nothing is left. Saved before it holds.
-pub fn set(cfg: &Config, project: &[String], kind: &str, p: &Pref) -> std::io::Result<()> {
+/// The settings as the page of the agents shows them: everywhere's, each workspace's of SPACES, and each project's, by
+/// the ids it goes by (PROJECTS: its own first).
+pub fn shown(cfg: &Value, projects: &[Vec<String>], spaces: &[String]) -> Value {
+    let of = |all: Vec<(&String, Scope)>| -> Map<String, Value> {
+        (all.into_iter())
+            .map(|(id, scope)| (id.clone(), own(cfg, scope)))
+            .filter(|(_, o)| !o.is_empty())
+            .map(|(id, o)| (id, o.into()))
+            .collect()
+    };
+    let projects = projects.iter().filter(|ids| !ids.is_empty());
+    json!({
+        "all": own(cfg, Scope::All),
+        "spaces": of(spaces.iter().map(|id| (id, Scope::Space(id))).collect()),
+        "projects": of(projects.map(|ids| (&ids[0], Scope::Project(ids))).collect()),
+    })
+}
+
+/// Set what a scope says for KIND. (What the projects made one with a project said for KIND is said by it from then
+/// on.) What says nothing is taken out, and so is a scope of which nothing is left. Saved before it holds.
+pub fn set(cfg: &Config, scope: Scope, kind: &str, p: &Pref) -> std::io::Result<()> {
     let v = (!p.is_empty()).then(|| p.to_json());
-    change(cfg, project, &[(kind, v)])
+    change(cfg, scope, &[(kind, v)])
 }
 
-/// Set everywhere's words.
-pub fn set_words(cfg: &Config, text: &str) -> std::io::Result<()> {
+/// Set the words of everywhere, or of a workspace (a project's: `set_words_of`).
+pub fn set_words(cfg: &Config, scope: Scope, text: &str) -> std::io::Result<()> {
     let words = (!text.is_empty()).then(|| json!(text));
-    change(cfg, &[], &[("words", words)])
+    change(cfg, scope, &[("words", words)])
+}
+
+/// Set the rule KEY (`review`, `subs`) of a scope to V, an empty table for none. A project's is found by its folders
+/// too, before the deck knows a session's project: so with the record REC.
+pub fn set_rule(
+    cfg: &Config,
+    rec: Option<&Matters>,
+    scope: Scope,
+    key: &str,
+    v: Value,
+) -> anyhow::Result<()> {
+    let v = Some(v).filter(|v| *v != json!({}));
+    let (Scope::Project(ids), Some(rec)) = (scope, rec) else {
+        return Ok(change(cfg, scope, &[(key, v)])?);
+    };
+    let done = tell(cfg, rec, |projects, _| {
+        read_here(cfg, projects, ids, key)?;
+        for (n, id) in ids.iter().enumerate() {
+            put(projects, id, key, v.clone().filter(|_| n == 0));
+        }
+        Ok::<(), std::io::Error>(())
+    })?;
+    Ok(done?)
 }
 
 /// Set the words of the project ID, one the record REC has. Those of the projects made one with it stay as they are
@@ -213,6 +324,19 @@ impl Projects<'_> {
         std::iter::once(first.clone()).chain(others).collect()
     }
 
+    /// The `ids` of each project that others were made one with, by its own.
+    pub fn joined(&self) -> HashMap<String, Vec<String>> {
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
+        for id in self.rows.keys() {
+            let first = self.rec.real(&self.rows, id);
+            if first != *id {
+                let ids = out.entry(first.clone()).or_insert_with(|| vec![first]);
+                ids.push(id.clone());
+            }
+        }
+        out
+    }
+
     /// The folder of the project ID itself, for one that has one.
     fn folder(&self, id: &str) -> Option<String> {
         let m = self.rows.get(id)?;
@@ -242,6 +366,19 @@ impl Projects<'_> {
         let own = ids.iter().find(|id| self.folder(id).is_some());
         own.or(ids.first()).cloned().unwrap_or_default()
     }
+}
+
+/// The ids of the project a session is on, its own first and then those made one with it, as the record REC has them:
+/// the matter MID, else the one the folder CWD is in.
+pub fn project_ids(rec: &Matters, mid: &str, cwd: &str) -> Vec<String> {
+    let Ok(now) = Projects::of(rec) else {
+        return vec![];
+    };
+    if !mid.is_empty() {
+        return now.ids(mid);
+    }
+    let root = rec.roots.project(cwd).filter(|r| !r.is_empty());
+    root.map_or(vec![], |root| now.ids(&Matters::mid("repo", &root)))
 }
 
 /// Change what the projects' sessions are told: CHANGE is given the projects' part of the settings as it stands, and
@@ -312,9 +449,10 @@ pub fn in_line(cfg: &Config, rec: &Matters) -> anyhow::Result<()> {
 }
 
 /// Whether something is said for a project that its sessions are told: words (or that there are none, over those of
-/// one made one with it), or material.
+/// one made one with it), material, or a rule.
 fn is_told(project: &Value) -> bool {
-    words_in(project).is_some() || !listed(project).is_empty()
+    let rule = |k: &str| py::get(project, k).is_object();
+    words_in(project).is_some() || !listed(project).is_empty() || rule("review") || rule("subs")
 }
 
 /// Of the projects made one, everything a start goes by stands with the one they go by: the folders of all of them, and
@@ -376,15 +514,9 @@ fn words_in(project: &Value) -> Option<&str> {
     project.get("words")?.as_str()
 }
 
-/// The words of a project by the ids it goes by: those of the first of them that says some, or that there are none.
-fn words_of(cfg: &Value, project: &[String]) -> String {
-    let mut said = (project.iter()).filter_map(|id| words_in(scope(cfg, Some(id))));
-    said.next().unwrap_or("").to_string()
-}
-
 /// The material of a project by the ids it goes by: its own, then that of the ones made one with it, each once.
 pub fn material(cfg: &Value, project: &[String]) -> Vec<Material> {
-    together(project.iter().map(|id| scope(cfg, Some(id))))
+    together(project.iter().map(|id| part(cfg, "projects", id)))
 }
 
 fn together<'a>(projects: impl IntoIterator<Item = &'a Value>) -> Vec<Material> {
@@ -449,7 +581,7 @@ pub fn services(cfg: &Value) -> Vec<(&'static str, usize)> {
     let mut out: Vec<(&'static str, usize)> = vec![];
     for id in with_material(cfg) {
         let first = firsts.get(id.as_str()).copied().unwrap_or(id);
-        for m in listed(scope(cfg, Some(id))) {
+        for m in listed(part(cfg, "projects", id)) {
             let of = crate::material::kind_of(&m.link).of;
             if of.is_empty() || seen.contains(&(of, first)) {
                 continue;
@@ -469,39 +601,43 @@ fn listed(project: &Value) -> Vec<Material> {
     rows(project).iter().filter_map(Material::of_json).collect()
 }
 
-fn change(cfg: &Config, project: &[String], what: &[(&str, Option<Value>)]) -> std::io::Result<()> {
-    let changed = |mut s: Map<String, Value>, own: bool| {
-        for (k, v) in what {
-            match v {
-                Some(v) if own => s.insert(k.to_string(), v.clone()),
-                _ => s.shift_remove(*k),
-            };
-        }
-        s
+/// Each of WHAT (a key, and what it is to say, None: nothing) set for a scope: of a project's ids the first has it from
+/// then on, and the others say nothing of it.
+fn change(cfg: &Config, scope: Scope, what: &[(&str, Option<Value>)]) -> std::io::Result<()> {
+    let (of, ids): (&str, &[String]) = match scope {
+        Scope::All => ("all", &[]),
+        Scope::Space(id) => ("spaces", &[id.to_string()]),
+        Scope::Project(ids) => ("projects", ids),
     };
     cfg.part_tried("prefs", |prefs| {
-        if project.is_empty() {
-            let all = cfg.table("prefs.all", prefs.get("all"))?;
-            for (k, _) in what {
-                key_read(cfg, &all, "prefs.all", k)?;
+        let at = format!("prefs.{of}");
+        let mut all = cfg.table(&at, prefs.get(of))?;
+        if of == "all" {
+            for (k, v) in what {
+                key_read(cfg, &all, &at, k)?;
+                match v {
+                    Some(v) => all.insert(k.to_string(), v.clone()),
+                    None => all.shift_remove(*k),
+                };
             }
-            prefs.insert("all".into(), changed(all, true).into());
+            prefs.insert(of.into(), all.into());
             return Ok(());
         }
-        let mut of = cfg.table("prefs.projects", prefs.get("projects"))?;
-        for (k, _) in what {
-            read_here(cfg, &of, project, k)?;
-        }
-        for (n, id) in project.iter().enumerate() {
-            let one = of.get(id).and_then(Value::as_object).cloned();
-            let one = changed(one.unwrap_or_default(), n == 0);
-            if one.is_empty() {
-                of.shift_remove(id);
-            } else {
-                of.insert(id.clone(), one.into());
+        for id in ids {
+            let at = format!("{at}.{id}");
+            let one = cfg.table(&at, all.get(id))?;
+            for (k, _) in what {
+                key_read(cfg, &one, &at, k)?;
             }
         }
-        prefs.insert("projects".into(), of.into());
+        for (n, id) in ids.iter().enumerate() {
+            for (k, v) in what {
+                put(&mut all, id, k, v.clone().filter(|_| n == 0));
+            }
+        }
+        if !all.is_empty() || prefs.contains_key(of) {
+            prefs.insert(of.into(), all.into());
+        }
         Ok(())
     })?
 }
@@ -522,24 +658,15 @@ fn project_at<'a>(cfg: &'a Value, places: &[&str]) -> Vec<&'a Value> {
             .max_by_key(|(f, _)| f.len())
             .map(|(_, p)| p)
     };
-    let Some(first) = places.iter().find_map(|p| of(p)) else {
-        return vec![];
-    };
+    let first = places.iter().find_map(|p| of(p));
+    first.map_or(vec![], |p| together_with(cfg, p))
+}
+
+/// The project FIRST, what the settings say of it, and after it that of those made one with it.
+fn together_with<'a>(cfg: &'a Value, first: &'a Value) -> Vec<&'a Value> {
     let with = py::get(first, "with").as_array().into_iter().flatten();
-    let with = with.filter_map(|id| all.get(id.as_str()?));
+    let with = with.filter_map(|id| Some(part(cfg, "projects", id.as_str()?)));
     std::iter::once(first).chain(with).collect()
-}
-
-/// Everywhere's words, and those of the project that holds one of PLACES (`project_at`).
-pub fn words_for(cfg: &Value, places: &[&str]) -> (String, String) {
-    let clean = |w: Option<&str>| clean_words(w.unwrap_or("")).unwrap_or_default();
-    let project = project_at(cfg, places).into_iter().find_map(words_in);
-    (clean(words_in(scope(cfg, None))), clean(project))
-}
-
-/// The material of the project that holds one of PLACES (`project_at`): all of it.
-pub fn material_for(cfg: &Value, places: &[&str]) -> Vec<Material> {
-    together(project_at(cfg, places))
 }
 
 /// The words of a scope as they are kept: line ends made one kind, nothing that is no text, at most `WORDS_MOST`
@@ -850,41 +977,6 @@ fn beside(file: &str, turn: usize, text: &str) -> std::io::Result<String> {
     Ok(tmp)
 }
 
-/// The text of KEY at the top of the TOML text T.
-fn toml_get(t: &str, key: &str) -> Option<String> {
-    let (lines, _) = top(t)?;
-    let l = lines.iter().find(|l| l.key == key)?;
-    l.value
-        .and_then(|(a, z)| plain(&t[a..z]))
-        .map(str::to_string)
-}
-
-/// T with KEY = "V" at its top, all else as it is, byte for byte. None: it cannot be (T is not understood, KEY is
-/// there twice, or is no plain text on one line).
-fn toml_set(t: &str, key: &str, v: &str) -> Option<String> {
-    let (lines, _) = top(t)?;
-    let mine: Vec<&Line> = lines.iter().filter(|l| l.key == key).collect();
-    let out = match mine[..] {
-        [] => {
-            // (after the last of the top's own, so that comments over a table stay with it)
-            let at = lines.last().map_or(0, |l| l.to);
-            let nl = if at > 0 && !t[..at].ends_with('\n') {
-                "\n"
-            } else {
-                ""
-            };
-            format!("{}{nl}{key} = \"{v}\"\n{}", &t[..at], &t[at..])
-        }
-        [one] => {
-            let (a, z) = one.value?;
-            plain(&t[a..z])?;
-            format!("{}\"{v}\"{}", &t[..a], &t[z..])
-        }
-        _ => return None,
-    };
-    (toml_get(&out, key).as_deref() == Some(v)).then_some(out)
-}
-
 /// What Codex's settings say.
 pub fn codex_own(file: &str) -> Pref {
     let t = crate::catalog::own_text(Path::new(file)).unwrap_or_default();
@@ -952,13 +1044,18 @@ mod tests {
             (vec!["", "/w"], "Out"),
             (vec!["/none"], ""),
         ] {
+            let words = Near::by_places(&cfg, "", "", &places).words();
             assert_eq!(
-                words_for(&cfg, &places),
-                ("All".to_string(), want.to_string()),
+                (words.all, words.project),
+                ("All".into(), want.into()),
                 "{places:?}"
             );
         }
-        assert_eq!(words_for(&json!({}), &["/w"]), Default::default());
+        let none = json!({});
+        assert_eq!(
+            Near::by_places(&none, "", "", &["/w"]).words(),
+            Words::default()
+        );
     }
 
     /// For a model that takes none: every way a command line says an effort is taken out, and nothing else.
@@ -1102,11 +1199,17 @@ mod tests {
             "m1": {"claude": {"effort": "max"}, "cursor": {"model": "z"}},
             "m2": {"claude": {"model": "fable", "effort": "low"}, "words": "theirs", "folders": ["/w"]},
             "m3": {"words": "alone"},
-        }}});
+        }, "spaces": {"w1": {"subs": {"when": "never"}, "words": ""}, "w9": {"words": "gone"}}}});
         let ids = |of: &[&str]| of.iter().map(|x| x.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            shown(&cfg, &[ids(&["m1", "m2"]), ids(&["m3"]), ids(&["m4"])]),
-            json!({"all": {"claude": {"model": "opus"}}, "projects": {
+            shown(
+                &cfg,
+                &[ids(&["m1", "m2"]), ids(&["m3"]), ids(&["m4"])],
+                &ids(&["w1", "w2"])
+            ),
+            json!({"all": {"claude": {"model": "opus", "effort": ""}},
+            "spaces": {"w1": {"subs": {"when": "never"}}},
+            "projects": {
                 "m1": {"claude": {"model": "fable", "effort": "max"}, "words": "theirs"},
                 "m3": {"words": "alone"},
             }})
@@ -1146,16 +1249,34 @@ mod tests {
     }
 
     #[test]
-    fn a_project_s_word_goes_before_everywhere_s_each_by_itself() {
+    fn the_nearest_word_holds_each_by_itself() {
         let cfg = json!({"prefs": {
             "all": {"claude": {"model": "opus", "effort": "high"}},
+            "spaces": {"w1": {"claude": {"model": "haiku"}, "codex": {"model": "y", "effort": "low"}}},
             "projects": {"m1": {"claude": {"model": "fable"}}, "m2": {"claude": {"effort": "max"}, "codex": {"model": "x"}}},
         }});
-        assert_eq!(holds(&cfg, [], "claude"), p("opus", "high"));
-        assert_eq!(holds(&cfg, ["m1"], "claude"), p("fable", "high"));
-        assert_eq!(holds(&cfg, ["m1", "m2"], "claude"), p("fable", "max"));
-        assert_eq!(holds(&cfg, ["m2"], "codex"), p("x", ""));
-        assert_eq!(holds(&json!({}), ["m2"], "codex"), p("", ""));
+        for (ids, space, kind, want) in [
+            (&[][..], "", "claude", p("opus", "high")),
+            (&["m1"], "", "claude", p("fable", "high")),
+            (&["m1", "m2"], "", "claude", p("fable", "max")),
+            (&["m2"], "", "codex", p("x", "")),
+            (&[], "w1", "claude", p("haiku", "high")),
+            (&["m2"], "w1", "claude", p("haiku", "max")),
+            (&["m2"], "w1", "codex", p("x", "low")),
+            (&["m9"], "w9", "claude", p("opus", "high")),
+        ] {
+            let ids: Vec<String> = ids.iter().map(|x| x.to_string()).collect();
+            assert_eq!(
+                Near::by_ids(&cfg, &ids, space).pref(kind),
+                want,
+                "{ids:?} {space} {kind}"
+            );
+        }
+        let none = json!({});
+        assert_eq!(
+            Near::by_ids(&none, &["m2".into()], "w1").pref("codex"),
+            p("", "")
+        );
     }
 
     const TOML: &str = "# mine\nmodel = \"gpt-6.2-astra\"  # pinned\nnotify = [\n  \"a\", # ]\n  \"b\",\n]\nintro = \"\"\"\n[not a table]\nmodel = \"no\"\n\"\"\"\napproval_policy = 'never'\n\n# the server\n[mcp_servers.x]\nmodel = \"theirs\"\n";
@@ -1326,14 +1447,23 @@ mod tests {
             "m2": {"words": "inner", "folders": ["/w/one/inner"]},
             "m3": {"claude": {"model": "opus"}},
         }}});
-        let of = |places: &[&str]| words_for(&cfg, places).1;
-        assert_eq!(words_for(&cfg, &[]), ("be brief".into(), String::new()));
+        let of = |places: &[&str]| Near::by_places(&cfg, "", "", places).words().project;
+        let nowhere = Near::by_places(&cfg, "", "", &[]).words();
+        assert_eq!(
+            (nowhere.all.as_str(), nowhere.project.as_str()),
+            ("be brief", "")
+        );
         assert_eq!(of(&["/w/one/src"]), "one");
         assert_eq!(of(&["/w/old"]), "one");
         assert_eq!(of(&["/w/one/inner/x"]), "inner");
         assert_eq!(of(&["/w", "/w/one"]), "one");
         assert_eq!(of(&["/w/oneself"]), "");
-        assert_eq!(words_for(&json!({}), &["/w/one"]), Default::default());
+        // (a project the deck has a session under says it, whatever folder that is in)
+        let of = |id: &str| Near::by_places(&cfg, id, "", &["/w/one"]).words().project;
+        assert_eq!(
+            (of("m2"), of("m3"), of("m-none")),
+            ("inner".into(), String::new(), String::new())
+        );
     }
 
     #[test]

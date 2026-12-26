@@ -28,9 +28,9 @@ use crate::util::{record_trouble, tilde, transcript_of};
 use crate::web::{Answer, Asked, Reply, Web};
 
 /// The actions this part answers.
-pub const ACTS: [&str; 11] = [
-    "dirs", "kept", "resume", "handover", "recover", "terminal", "new", "agents", "material",
-    "move", "type",
+pub const ACTS: [&str; 12] = [
+    "dirs", "kept", "resume", "handover", "recover", "terminal", "new", "agents", "rules",
+    "material", "move", "type",
 ];
 
 /// A sub-agent's id (`SUB`).
@@ -104,18 +104,15 @@ impl Keep {
                     }));
                 }
                 "stop" => {
-                    // (one whose setup command still runs has no agent yet: that command is what runs, ended with
-                    // what it started, and no agent starts after it. An agent that runs is stopped as any other,
-                    // whatever was found of a setup: none runs beside it)
-                    let setup = self.stop_setup(&kid, "stopped")?;
-                    let agent = match &s {
-                        Some(s) => self.stop(s, Some(&kid), "stopped")?,
-                        None => false,
-                    };
-                    let stopped = setup == Some(true) || agent;
-                    if !stopped {
-                        let why = if (setup.is_some() || s.is_some()) && paths::dry() {
+                    if !self.stop_kept(&kid, s.as_ref(), "stopped")? {
+                        let runs = s.is_some() || !self.preparing(&kid).is_empty();
+                        let why = if runs && paths::dry() {
                             not_ended()
+                        } else if self.coming_up(&kid) {
+                            tx(
+                                "它的终端还在打开，过几秒再停",
+                                "Its terminal is just being opened: stop it in a few seconds",
+                            )
                         } else {
                             tx(
                                 "它没有在这台机器的终端里跑，这里停不了",
@@ -126,11 +123,18 @@ impl Keep {
                     }
                 }
                 "archive" => {
-                    if on {
-                        self.stop_setup(&kid, "stopped")?;
-                        if let Some(s) = s.as_ref() {
-                            self.stop(s, Some(&kid), "stopped")?;
-                        }
+                    if on && !self.stop_kept(&kid, s.as_ref(), "stopped")? && self.coming_up(&kid) {
+                        // (it would come up all the same, put away)
+                        return Ok(Some((
+                            false,
+                            Reply::Msg(
+                                tx(
+                                    "它的终端还在打开，过几秒再归档",
+                                    "Its terminal is just being opened: archive it in a few seconds",
+                                )
+                                .into(),
+                            ),
+                        )));
                     }
                     self.book.set(&kid, &json!({"archived": on}))?;
                 }
@@ -456,6 +460,8 @@ impl Keep {
             "new" => self.new_session(b),
             // (what the agents are given for new work, and their programs)
             "agents" => self.agents_act(b),
+            // (the files the agents read by themselves)
+            "rules" => self.rules_act(b),
             // (the documents a project's agents are told of)
             "material" => self.material_act(b),
             // (sessions brought over to another model)
@@ -764,13 +770,27 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 let v = match a.req.query("kind") {
                     Some(kind) => {
                         let of = |x: &str| a.req.query(x).unwrap_or_default();
-                        k.given_new(&kind, &of("cwd"), &of("matter"))
+                        k.given_new(&kind, &of("cwd"), &of("matter"), &of("space"))
                     }
                     None => k.agents_page(),
                 };
                 Answer::json(a.req, &v, 200)
             };
             part::route_exact(ctx, &web, 185, "GET", "/api/agents", Arc::new(page))?;
+            let k = keep.clone();
+            let page = move |a: &Asked| {
+                let of = |x: &str| a.req.query(x).unwrap_or_default();
+                match k.rules_page(&of("of"), &of("piece")) {
+                    Ok(Some(v)) => Answer::json(a.req, &v, 200),
+                    Ok(None) => Answer::json(
+                        a.req,
+                        &json!({"ok": false, "msg": tx("找不到了", "It is not there any more")}),
+                        404,
+                    ),
+                    Err(e) => failed(a, &e),
+                }
+            };
+            part::route_exact(ctx, &web, 187, "GET", "/api/rules", Arc::new(page))?;
             let k = keep.clone();
             let list = move |a: &Asked| match k.material(&a.req.query("id").unwrap_or_default()) {
                 Some(v) => Answer::json(a.req, &v, 200),

@@ -1,8 +1,8 @@
 // Draws the page of the agents (web/agents.js, whole) from what the deck answered, and does on it what a person does.
-// For tests/kept.rs, `the_page_of_the_agents_shows_what_the_deck_says`: the choices as they were set, everywhere and
-// for a project; which sessions are ticked by themselves; what each click and each choice sends; the menu of a
-// session's model in its three states; what the form for a new session says it will use; and no title, no project's
-// name and no words of the person's reaching the page as markup.
+// For tests/kept.rs, `the_page_of_the_agents_shows_what_the_deck_says`: the models there are to choose from; which
+// sessions are ticked by themselves; what each click and each choice sends; the menu of a session's model in its three
+// states; what the form for a new session says it will use; sessions that sessions start; and no title, no project's
+// name and no words of the person's reaching the page as markup. (The page's second half, the rules: rules_page.js.)
 //
 // stdin: {"web": the page's folder, "page": GET /api/agents, "kept", "spaces", "sessions": as /api/state has them,
 //         "project": the project something was set for, "folder": its folder, "raw": what must never come out as it is}
@@ -30,14 +30,14 @@ const real = [
   block(app, 'function ago('), line(app, 'const agoT = '), line(kept, 'const kOf = '), line(kept, 'const kSpace = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '), line(kept, 'const kStand = '), line(kept, 'const kHref = '),
   line(kept, 'const kAt = '), line(kept, 'const kModelName = '), line(kept, 'const kFast = '), line(kept, 'const verNewer = '),
   line(app, 'const MODEL_HINTS = '), line(app, 'const MB = '), line(app, 'const mlabel = '), line(app, 'const mnow = '), block(app, 'function modelBlock('),
-  read('agents.js').replace(/^'use strict';$/m, ''),
+  line(read('rules.js'), 'const rlHref = '), line(read('rules.js'), 'const agTabs = '), read('agents.js').replace(/^'use strict';$/m, ''),
 ].join('\n');
 
 const heard = {}, calls = [], toasts = [], answers = [], waits = [];  // (WAITS: what the page does a moment later)
 const node = () => ({ innerHTML: '', contains: () => false, classList: { toggle() {} } });
-const nodes = { '#view': node(), '#agList': node(), '#agPrefs': node(), '#agMvs': node(), '#agStarts': node(), '#agWords': { value: '' }, '#agWordsN': node() };
+const nodes = { '#view': node(), '#agList': node(), '#agMvs': node() };
 const given = {
-  window: {}, location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', KV: { full: {} }, KN: {}, route: { name: 'agents', project: '' },
+  window: {}, location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', KV: { full: {} }, KN: {}, route: { name: 'agents' },
   S: { kept: input.kept, spaces: input.spaces, sessions: input.sessions },
   document: { hidden: false, activeElement: null, addEventListener: (what, f) => { heard[what] = f; }, querySelector: () => null, querySelectorAll: () => [] },
   $: sel => nodes[sel] || null, setInterval() {}, setTimeout: f => waits.push(f), clearTimeout() {}, render() {}, load: async () => {}, confirm: () => true,
@@ -68,11 +68,12 @@ __done = (async () => {
   const choose = async (key, value, v, more = {}) => { __heard.change({ target: { dataset: { [key]: value }, value: v, blur() {}, ...more } }); await settle(); await settle(); };
   const sent = () => __calls.splice(0);
   for (const lang of ['zh', 'en']) {
-    LANG = lang; AG.scope = ''; AG.pick.clear(); AG.target = {}; for (const k of Object.keys(sig)) delete sig[k];
-    route = { name: 'agents', project: '' };
+    LANG = lang; AG.pick.clear(); AG.target = {}; for (const k of Object.keys(sig)) delete sig[k];
     kBuildAgents(); await agAsk(true); kDrawAgents();
-    // what is set, everywhere and for the project (a choice says what stands where nothing is chosen)
-    const all = safe(N['#agPrefs'].innerHTML);
+    a.match(safe(N['#view'].innerHTML), /<a href="#\\/agents" class="on" aria-current="page">[^<]+<\\/a><a href="#\\/rules">/);
+    // what is set, as the list of models has it (the first choice says what stands where nothing is chosen)
+    const all = safe(agSelects('claude', AG.j.prefs.all.claude, { model: 'As <b>it</b> is', effort: '' }, 'data-x'));
+    a.ok(all.includes('<option value="">As &lt;b&gt;it&lt;/b&gt; is</option>'), all);
     // (a name that follows the newest version says which that is now; each version stands by its own name, one that wants
     // a newer program is not to be chosen, one no longer to be had is only there where it is what is set)
     a.match(all, lang === 'zh' ? /<optgroup label="总用最新版[^>]*><option value="fable">Fable 最新版（5\\.2）/ : /<optgroup label="Always the newest[^>]*><option value="fable">newest Fable \\(5\\.2\\)/);
@@ -82,7 +83,7 @@ __done = (async () => {
     { const g = AG.j.agents.find(x => x.kind === 'claude'), was = g.version; g.version = ''; a.deepEqual([agFull('claude', 'fable'), agName('claude', 'fable')], [lang === 'zh' ? 'Fable 最新版（9.1.0 起是 5.2）' : 'newest Fable (5.2 from 9.1.0 on)', 'Fable'], 'the program’s version is not known'); g.version = '2.1.0'; const h = safe(agModelOpts('claude', 'claude-sonnet-4-6', null)), late = [agFull('claude', 'fable'), agName('claude', 'fable'), agNewest('fable')]; g.version = was;
       a.deepEqual(late, [lang === 'zh' ? 'Fable 最新版（更新到 9.1.0 后是 5.2）' : 'newest Fable (5.2 once updated to 9.1.0)', 'Fable', null], 'an older program takes the name for one it knows');
       a.match(h, /<option value="claude-opus-5-5" disabled>Opus 5\\.5[^<]*9\\.1\\.0/); a.match(h, lang === 'zh' ? /claude-sonnet-4-6" selected>Sonnet 4\\.6（已停用）/ : /claude-sonnet-4-6" selected>Sonnet 4\\.6 \\(retired\\)/);
-      a.match(agModelOpts('claude', 'claude-new-1', null), /<option value="claude-new-1" selected>claude-new-1</); }
+      a.match(agModelOpts('claude', 'claude-new-1', null), /<option value="claude-new-1" selected>New 1</); }
     // (the same in the settings: what a role runs on now, in full; one version chosen; a name written by hand; another agent)
     S.models = { summary: { source: 'claude', model: 'opus', label: 'opus · Claude Code' }, bot: { source: 'claude', model: 'claude-opus-5-6', label: 'x', sources: ['claude', 'codex'] } };
     { const one = safe(modelBlock('summary', 'T', 'W')); a.match(one, lang === 'zh' ? /现在用的：<b>Opus 最新版（5\\.6） · Claude Code/ : /newest Opus \\(5\\.6\\) · Claude Code/); a.match(one, /<select class="field" data-f="model" data-mpick>.*value="opus" selected.*value="\\+"/s);
@@ -90,34 +91,9 @@ __done = (async () => {
       MB.bot = { source: 'claude', typed: true }; a.match(modelBlock('bot', 'T', 'W'), /<input class="field" data-f="model" value="claude-opus-5-6"/);
       MB.bot = { source: 'codex' }; a.match(safe(modelBlock('bot', 'T', 'W')), /<option value="" selected>.*<option value="gpt-6\\.3-astra">GPT-6\\.3-Astra</s); delete MB.bot; }
     a.match(all, /<option value="max" selected>max/);
-    a.match(all, new RegExp('data-ag-scope="' + P + '" aria-pressed="false"'));
-    a.ok(all.includes('Say &lt;b&gt;so&lt;/b&gt;'), all);
-    route = { name: 'agents', project: P }; kDrawAgents();
-    const one = safe(N['#agPrefs'].innerHTML);
-    a.match(one, /<option value="fable" selected>[^<]*Fable/);
-    a.match(one, lang === 'zh' ? /跟全局：max</ : /Everywhere: max</); a.match(one, lang === 'zh' ? /跟全局：Opus 最新版（5\\.6）</ : /Everywhere: newest Opus \\(5\\.6\\)</);
-    a.ok(!one.includes('Say &lt;b&gt;'), 'the words for everything are not the project’s');
-    // a choice is sent whole, for where it is made: the other half of it stays as it was
     sent();
-    await choose('agSet', 'claude:effort', 'high');
-    a.deepEqual(sent(), [['agents', { do: 'set', kind: 'claude', project: P, model: 'fable', effort: 'high' }]]);
-    await choose('agSet', 'claude:model', '');
-    a.deepEqual(sent(), [['agents', { do: 'set', kind: 'claude', project: P, model: '', effort: '' }]]);
-    // (two choices right after each other: the second builds on the first, and they are kept in that order)
-    choose('agSet', 'claude:model', 'opus'); choose('agSet', 'claude:effort', 'low'); for (let i = 0; i < 6; i++) await settle();
-    a.deepEqual(sent().map(x => [x[1].model, x[1].effort]), [['opus', ''], ['opus', 'low']]); a.deepEqual(Object.keys(AG.want), []);
-    await choose('agScopeto', '', 'm-other'); a.equal(location.hash, '#/agents/m-other');
-    N['#agWords'].value = 'Say less'; await press('agWords');
-    a.deepEqual(sent(), [['agents', { do: 'words', project: P, text: 'Say less' }]]);
-    // a way in to a project made one with this one leads to it; to one that is gone, to what is for everywhere; one
-    // without a folder has no words of its own
-    route = { name: 'agents', project: __in.merged }; kDrawAgents(); a.equal(safe(N['#agPrefs'].innerHTML), one);
-    await choose('agSet', 'codex:effort', 'high'); a.equal(sent()[0][1].project, P);
-    route = { name: 'agents', project: 'm-gone' }; kDrawAgents(); a.equal(safe(N['#agPrefs'].innerHTML), all);
-    route = { name: 'agents', project: __in.byhand }; kDrawAgents(); { const h = safe(N['#agPrefs'].innerHTML); a.ok(!h.includes('id="agWords"') && h.includes('ag-note'), h); }
 
     // the sessions: ticked by themselves are those that run and would change; one that cannot is said why
-    route = { name: 'agents', project: '' }; kDrawAgents();
     const box = (html, name) => { const at = html.indexOf('data-ag-pick="' + kids[name].id + '"'); a.ok(at > 0, name + ' not listed in ' + html); return html.slice(at, html.indexOf('>', at)); };
     const rows = safe(N['#agMvs'].innerHTML);
     a.match(box(rows, 'older'), / checked /); a.ok(!/ checked /.test(box(rows, 'already')), rows);
@@ -168,13 +144,13 @@ __done = (async () => {
 
     // the form for a new session: what the deck says one begun there would run on, and where that comes from
     const forms = async (cwd, said) => { const before = agNewHtml('claude', cwd); __answers.push({ ok: true, ...said }); await __late(); const now = safe(agNewHtml('claude', cwd)); return [before, now]; };
-    { const [before, now] = await forms('~/app', { model: 'fable', effort: 'max', by: { model: 'set', effort: 'own' }, project: P });
+    { const [before, now] = await forms('~/app', { model: 'fable', effort: 'max', by: { model: 'set', effort: 'own' }, of: 'p:' + P });
       a.ok(!/Fable (最新版|\\()/.test(before.split('<option value="fable"')[0]) && before.includes(lang === 'zh' ? '>默认<' : '>Default<'), 'nothing is said before the deck has answered');
-      a.match(now, lang === 'zh' ? /按你设的：Fable 最新版/ : /As you set it: newest Fable/); a.match(now, lang === 'zh' ? /它自己的设置：max/ : /Its own setting: max/); a.ok(now.includes('href="#/agents/' + P + '"'));
+      a.match(now, lang === 'zh' ? /按你设的：Fable 最新版/ : /As you set it: newest Fable/); a.match(now, lang === 'zh' ? /它自己的设置：max/ : /Its own setting: max/); a.ok(now.includes('href="#/rules/p/' + P + '/~model"'));
       a.deepEqual(sent(), [['/api/agents?kind=claude&cwd=~%2Fapp']]);
       agNewHtml('claude', '~/app'); a.equal(__waits(), 0, 'one that is known is not asked for at every look'); }
-    { const [, now] = await forms('/elsewhere', { model: 'haiku', effort: '', by: { model: 'launch', effort: '' }, project: '' });
-      a.match(now, lang === 'zh' ? /启动命令里写的：Haiku/ : /In the start command: newest Haiku/); a.match(now, lang === 'zh' ? /它自己的默认/ : /Its own default/); a.ok(now.includes('href="#/agents"')); }
+    { const [, now] = await forms('/elsewhere', { model: 'haiku', effort: '', by: { model: 'launch', effort: '' }, of: '' });
+      a.match(now, lang === 'zh' ? /启动命令里写的：Haiku/ : /In the start command: newest Haiku/); a.match(now, lang === 'zh' ? /它自己的默认/ : /Its own default/); a.ok(now.includes('href="#/rules/~model"')); }
     { const [before] = await forms('/third', {}); a.ok(!before.includes('Haiku 最新版<') || !/启动命令|start command/.test(before), 'what was said of another folder is not this one’s'); }
     sent();
     a.equal(agNewHtml('pi', __in.folder), '');
@@ -183,7 +159,7 @@ __done = (async () => {
 
     // sessions that sessions start: the switch, who started how many in a day, each of them with the way to it, the most
     // there may be; and what switched off, or held by another switch, means
-    const starts = (more = {}) => { const was = AG.j.starts; AG.j.starts = { ...was, ...more }; delete sig.agstarts; kDrawAgents(); AG.j.starts = was; return safe(N['#agStarts'].innerHTML); };
+    const starts = (more = {}) => { const was = AG.j.starts; AG.j.starts = { ...was, ...more }; const h = agStartsHtml(); AG.j.starts = was; return safe(h); };
     { const h = starts(), zh = lang === 'zh';
       a.match(h, /<input type="checkbox" data-ag-starts checked/); a.ok(!/<details class="ag-day" open/.test(h));
       a.match(h, zh ? /最近 24 小时开了 3 条：[^<]* 2 个，&lt;i&gt;why&lt;.i&gt; 1 个</ : /3 in the last 24 hours, by [^<]* 2, &lt;i&gt;why&lt;.i&gt; 1</);
@@ -197,16 +173,6 @@ __done = (async () => {
     // (pulled open, it is so when it is drawn again)
     { const d = { open: false }, tap = () => __heard.click({ target: { closest: x => (x === '[data-ag-day]' ? { dataset: {}, closest: () => d } : null) } });
       await tap(); a.ok(/<details class="ag-day" open/.test(starts())); d.open = true; await tap(); a.ok(!/<details class="ag-day" open/.test(starts())); }
-    // (a link in the list of the day that has the keyboard has it after the list is drawn again, in its own row)
-    // (told by where it leads: the first link of the row was one too, and is none any more, its session deleted)
-    { const box = N['#agStarts'], day = AG.j.starts.day, got = [], link = (one, to) => ({ focus: () => got.push([one, to]), getAttribute: () => to, closest: q => q === '[data-ag-one]' ? { dataset: { agOne: one } } : null });
-      const [other, one] = [day[0].kept, day[1].kept], was = link(one, '#/k/by'), after = [link(other, '#/k/by'), link(one, '#/k/by')];
-      AG.day = true; delete sig.agstarts; document.activeElement = was;
-      box.contains = x => x === was; box.querySelectorAll = q => q === '[data-ag-one] a' ? after : []; box.querySelector = () => null;
-      kDrawAgents();
-      a.deepEqual(got, [[one, '#/k/by']]);
-      a.ok(day.every(d => N['#agStarts'].innerHTML.includes('data-ag-one="' + esc(d.kept) + '"')));
-      AG.day = false; delete sig.agstarts; document.activeElement = null; box.contains = () => false; delete box.querySelectorAll; delete box.querySelector; }
     { sent(); __toasts.length = 0; const box = { dataset: { agStarts: '' }, checked: false, blur() {} };
       __heard.change({ target: box }); await settle(); await settle(); a.deepEqual(sent(), [['agents', { do: 'starts', on: false }]]); a.equal(__toasts.length, 1); a.equal(box.checked, false);
       __answers.push({ ok: false, msg: 'no' }); __heard.change({ target: box }); await settle(); await settle(); a.equal(box.checked, true, 'refused, the switch stands as it was'); sent(); }

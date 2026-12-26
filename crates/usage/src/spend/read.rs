@@ -467,7 +467,7 @@ fn drain_map<'de, A: MapAccess<'de>>(mut a: A) -> Result<(), A::Error> {
 /// A value of a line read only as far as a word or a yes: a string (of at most `TEXT_MOST` bytes), true or false,
 /// something else that is there (passed over unread), or nothing at all.
 #[derive(Debug, Default, PartialEq)]
-enum Text {
+pub(crate) enum Text {
     #[default]
     Absent,
     Str(String),
@@ -477,7 +477,7 @@ enum Text {
 
 impl Text {
     /// The word it is, when it is a string that is not empty.
-    fn word(&self) -> Option<&str> {
+    pub(crate) fn word(&self) -> Option<&str> {
         match self {
             Text::Str(s) if !s.is_empty() => Some(s),
             _ => None,
@@ -625,7 +625,7 @@ impl<'de> Deserialize<'de> for Fig {
 }
 
 /// A table of a line read as T when it is one; anything else there is passed over unread (None).
-struct Obj<T>(Option<T>);
+pub(crate) struct Obj<T>(pub(crate) Option<T>);
 
 impl<T> Default for Obj<T> {
     fn default() -> Self {
@@ -757,6 +757,7 @@ struct XPayload {
     id: Text,
     cwd: Text,
     source: Obj<XSource>,
+    session_id: Text,
     parent_thread_id: Text,
     thread_source: Text,
     model: Text,
@@ -943,6 +944,200 @@ fn codex_tokens(f: &[i64; 6]) -> Tokens {
     }
 }
 
+/// What a pass reads the agents' files for: it is given each whole line, with the place of the file it is in.
+pub trait Lines {
+    fn line(&mut self, p: &mut Place, f: &Found, line: &[u8]);
+
+    /// Whether FILE, another by its device or inode than the one P was read from, holds the same lines up to P's place:
+    /// then it is read on from there, else from its beginning.
+    fn same(&mut self, _p: &Place, _f: &Found, _file: &std::fs::File) -> bool {
+        false
+    }
+
+    /// The file is read anew from its beginning: what is kept of it beside its place begins anew too.
+    fn anew(&mut self) {}
+}
+
+/// The name of a file without its folder and its ending.
+pub fn stem_of(path: &str) -> String {
+    Path::new(path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// What F holds past P's place, up to its last whole line and no more than MOST bytes, given to TO line by line: the
+/// bytes read, and whether its end was reached. P is moved on. A file that cannot be read is as one at its end; one
+/// that shrank, or another file put in its place (another device or inode), is read anew from its beginning. BUF is
+/// the pass's one buffer: what a file left in it, a line it did not end, is not the next file's.
+pub fn read_lines(
+    buf: &mut Vec<u8>,
+    p: &mut Place,
+    f: &Found,
+    most: u64,
+    to: &mut impl Lines,
+) -> (u64, bool) {
+    let opened = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&f.path);
+    let Ok(mut file) = opened else {
+        return (0, true);
+    };
+    let Ok(m) = file.metadata() else {
+        return (0, true);
+    };
+    if !m.is_file() {
+        return (0, true);
+    }
+    let replaced = (p.dev, p.ino) != (0, 0) && (p.dev, p.ino) != (m.dev(), m.ino());
+    // (a Codex thread's file written anew in its place, by a copy, a sync, a backup put back, or under a device that
+    // got another number: the same thread and no shorter, so the same lines up to the place. It goes on from there:
+    // its requests carry no id, and read anew every one of them would be counted a second time)
+    let same = replaced && m.len() >= p.at && to.same(p, f, &file);
+    if (replaced && !same) || m.len() < p.at {
+        // (a file that shrank, or another in its place: read anew, what its first line says too, a Codex thread's
+        // running total from none; an answer's id seen before is not counted again. A sub-agent's kind, from beside
+        // the file, is kept)
+        let sub = std::mem::take(&mut p.sub);
+        *p = Place::new(f);
+        if f.kind == Kind::Sub {
+            p.sub = sub;
+        }
+        to.anew();
+    }
+    (p.dev, p.ino) = (m.dev(), m.ino());
+    if file.seek(SeekFrom::Start(p.at)).is_err() {
+        return (0, true);
+    }
+    buf.clear();
+    let (mut read, mut skipping, mut end) = (0u64, false, false);
+    while read < most {
+        let want = (CHUNK as u64).min(most - read);
+        let had = buf.len();
+        // (read into the room the buffer has, which is not filled first)
+        buf.reserve(want as usize);
+        let got = (&mut file).take(want).read_to_end(buf);
+        let n = buf.len() - had;
+        if got.is_err() {
+            buf.truncate(had);
+            end = true;
+            break;
+        }
+        if n == 0 {
+            end = true;
+            break;
+        }
+        read += n as u64;
+        let mut start = 0;
+        while let Some(i) = memchr::memchr(b'\n', &buf[start..]) {
+            if skipping {
+                skipping = false;
+            } else {
+                to.line(p, f, &buf[start..start + i]);
+            }
+            start += i + 1;
+        }
+        p.at += start as u64;
+        buf.drain(..start);
+        if buf.len() > LINE_MOST {
+            // (a line too long to be one of use: passed over to its end)
+            p.at += buf.len() as u64;
+            buf.clear();
+            skipping = true;
+        }
+    }
+    buf.clear();
+    (read, end)
+}
+
+/// The lines of a file read into answers.
+struct Answers<'r, 'a> {
+    reader: &'r mut Reader<'a>,
+    out: &'r mut Vec<Answer>,
+}
+
+impl Lines for Answers<'_, '_> {
+    fn line(&mut self, p: &mut Place, f: &Found, line: &[u8]) {
+        if f.kind == Kind::Codex {
+            self.reader.codex_line(p, line, self.out);
+        } else {
+            self.reader.claude_line(p, line, self.out);
+        }
+    }
+
+    fn same(&mut self, p: &Place, f: &Found, file: &std::fs::File) -> bool {
+        same_thread(p, f, file)
+    }
+}
+
+/// A Codex thread's first line: its id, folder, model, and whether it is a sub-agent's (its kind, and the session it
+/// is counted in).
+fn codex_meta(p: &mut Place, x: &XPayload) {
+    p.begun = true;
+    if let Some(c) = x.cwd.word() {
+        p.folder = folder_name(c);
+    }
+    if let Some(m) = x.model.word() {
+        p.model = model_name(m);
+    }
+    let own = x.id.word().and_then(session_name);
+    let sub = x.source.0.as_ref().map_or(&Sub::None, |s| &s.subagent);
+    let spawn = match sub {
+        Sub::Spawned(s) => s.thread_spawn.0.as_ref(),
+        _ => None,
+    };
+    let from = x.thread_source.word();
+    let parent = x
+        .parent_thread_id
+        .word()
+        .or_else(|| spawn.and_then(|t| t.parent_thread_id.word()))
+        .map(str::to_string);
+    let is_sub = !matches!(sub, Sub::None)
+        || parent.is_some()
+        || matches!(from, Some("subagent" | "guardian_review"));
+    if is_sub {
+        let kind = spawn
+            .and_then(|t| t.agent_role.word())
+            .or(match sub {
+                Sub::Word(w) => Some(w.as_str()),
+                Sub::Spawned(s) => s.other.word(),
+                _ => None,
+            })
+            .or(if from == Some("guardian_review") {
+                Some("guardian")
+            } else {
+                None
+            })
+            .unwrap_or("sub");
+        p.sub = kind_name(kind);
+        // (the session it belongs to, also where a sub-agent of its started it; older ones name their parent only)
+        let of = x.session_id.word().and_then(session_name);
+        p.session = of
+            .filter(|s| Some(s) != own.as_ref())
+            .or_else(|| parent.as_deref().and_then(session_name))
+            .or(own)
+            .unwrap_or_default();
+    } else if let Some(own) = own {
+        p.session = own;
+    }
+}
+
+/// LINE taken as a Codex thread's first (`session_meta`) into P, when P has not seen one yet and it looks like one:
+/// whether it did.
+pub(crate) fn codex_first(p: &mut Place, line: &[u8]) -> bool {
+    if p.begun || memmem::find(&line[..line.len().min(400)], b"\"session_meta\"").is_none() {
+        return false;
+    }
+    if let Ok(l) = serde_json::from_slice::<XLine>(line)
+        && l.kind.word() == Some("session_meta")
+        && let Some(x) = &l.payload.0
+    {
+        codex_meta(p, x);
+    }
+    true
+}
+
 /// Reads files' new lines into answers, by the prices in force (which tell a request's tier), counting only lines
 /// written from `from` to `until` (seconds). One buffer serves every file the reader reads (a pass's), read into
 /// where it has room, never filled first.
@@ -976,97 +1171,25 @@ impl<'a> Reader<'a> {
             .clone()
     }
 
-    /// What F holds past P's place, up to its last whole line and no more than MOST bytes: the answers, the bytes
-    /// read, and whether its end was reached. P is moved on (and filled in from what the lines say). A file that
-    /// cannot be read is as one at its end; one that shrank, or another file put in its place (another device or
-    /// inode), is read anew from its beginning.
+    /// What F holds past P's place, up to its last whole line and no more than MOST bytes (`read_lines`): the answers,
+    /// the bytes read, and whether its end was reached.
     pub fn read(&mut self, p: &mut Place, f: &Found, most: u64) -> (Vec<Answer>, u64, bool) {
         let mut out = Vec::new();
-        let opened = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&f.path);
-        let Ok(mut file) = opened else {
-            return (out, 0, true);
-        };
-        let Ok(m) = file.metadata() else {
-            return (out, 0, true);
-        };
-        if !m.is_file() {
-            return (out, 0, true);
-        }
-        let replaced = (p.dev, p.ino) != (0, 0) && (p.dev, p.ino) != (m.dev(), m.ino());
-        // (a Codex thread's file written anew in its place, by a copy, a sync, a backup put back, or under a device
-        // that got another number: the same thread and no shorter, so the same lines up to the place. It goes on from
-        // there: its requests carry no id, and read anew every one of them would be counted a second time)
-        let same = replaced && m.len() >= p.at && self.same_thread(p, f, &file);
-        if (replaced && !same) || m.len() < p.at {
-            // (a file that shrank, or another in its place: read anew, what its first line says too, a Codex thread's
-            // running total from none; an answer's id seen before is not counted again. A sub-agent's kind, from
-            // beside the file, is kept)
-            let sub = std::mem::take(&mut p.sub);
-            *p = Place::new(f);
-            if f.kind == Kind::Sub {
-                p.sub = sub;
-            }
-        }
-        (p.dev, p.ino) = (m.dev(), m.ino());
-        if file.seek(SeekFrom::Start(p.at)).is_err() {
-            return (out, 0, true);
-        }
-        // (the pass's one buffer: what a file left in it, a line it did not end, is not the next file's)
         let mut buf = std::mem::take(&mut self.buf);
-        buf.clear();
-        let (mut read, mut skipping, mut end) = (0u64, false, false);
-        while read < most {
-            let want = (CHUNK as u64).min(most - read);
-            let had = buf.len();
-            // (read into the room the buffer has, which is not filled first)
-            buf.reserve(want as usize);
-            let got = (&mut file).take(want).read_to_end(&mut buf);
-            let n = buf.len() - had;
-            if got.is_err() {
-                buf.truncate(had);
-                end = true;
-                break;
-            }
-            if n == 0 {
-                end = true;
-                break;
-            }
-            read += n as u64;
-            let mut start = 0;
-            while let Some(i) = memchr::memchr(b'\n', &buf[start..]) {
-                if skipping {
-                    skipping = false;
-                } else {
-                    let line = &buf[start..start + i];
-                    if f.kind == Kind::Codex {
-                        self.codex_line(p, line, &mut out);
-                    } else {
-                        self.claude_line(p, line, &mut out);
-                    }
-                }
-                start += i + 1;
-            }
-            p.at += start as u64;
-            buf.drain(..start);
-            if buf.len() > LINE_MOST {
-                // (a line too long to be one of usage: passed over to its end)
-                p.at += buf.len() as u64;
-                buf.clear();
-                skipping = true;
-            }
-        }
-        buf.clear();
+        let (read, end) = read_lines(
+            &mut buf,
+            p,
+            f,
+            most,
+            &mut Answers {
+                reader: self,
+                out: &mut out,
+            },
+        );
         self.buf = buf;
         if f.kind == Kind::Loose && p.session.is_empty() {
             // (a sub-agent's file whose lines name no session yet: by its own name, until they do)
-            let stem = Path::new(&f.path)
-                .file_stem()
-                .map(|s| s.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            if let Some(s) = session_name(&stem) {
+            if let Some(s) = session_name(&stem_of(&f.path)) {
                 for a in out.iter_mut().filter(|a| a.key.session.is_empty()) {
                     a.key.session = s.clone();
                 }
@@ -1176,89 +1299,8 @@ impl<'a> Reader<'a> {
         });
     }
 
-    /// A Codex thread's first line: its id, folder, model, and whether it is a sub-agent's (its kind, and the thread
-    /// that started it, whose session it is counted in).
-    fn codex_meta(&self, p: &mut Place, x: &XPayload) {
-        p.begun = true;
-        if let Some(c) = x.cwd.word() {
-            p.folder = folder_name(c);
-        }
-        if let Some(m) = x.model.word() {
-            p.model = model_name(m);
-        }
-        let own = x.id.word().and_then(session_name);
-        let sub = x.source.0.as_ref().map_or(&Sub::None, |s| &s.subagent);
-        let spawn = match sub {
-            Sub::Spawned(s) => s.thread_spawn.0.as_ref(),
-            _ => None,
-        };
-        let from = x.thread_source.word();
-        let parent = x
-            .parent_thread_id
-            .word()
-            .or_else(|| spawn.and_then(|t| t.parent_thread_id.word()))
-            .map(str::to_string);
-        let is_sub = !matches!(sub, Sub::None)
-            || parent.is_some()
-            || matches!(from, Some("subagent" | "guardian_review"));
-        if is_sub {
-            let kind = spawn
-                .and_then(|t| t.agent_role.word())
-                .or(match sub {
-                    Sub::Word(w) => Some(w.as_str()),
-                    Sub::Spawned(s) => s.other.word(),
-                    _ => None,
-                })
-                .or(if from == Some("guardian_review") {
-                    Some("guardian")
-                } else {
-                    None
-                })
-                .unwrap_or("sub");
-            p.sub = kind_name(kind);
-            p.session = parent
-                .as_deref()
-                .and_then(session_name)
-                .or(own)
-                .unwrap_or_default();
-        } else if let Some(own) = own {
-            p.session = own;
-        }
-    }
-
     fn codex_line(&mut self, p: &mut Place, line: &[u8], out: &mut Vec<Answer>) {
-        let start = &line[..line.len().min(400)];
-        if !p.begun && memmem::find(start, b"\"session_meta\"").is_some() {
-            if let Ok(l) = serde_json::from_slice::<XLine>(line)
-                && l.kind.word() == Some("session_meta")
-                && let Some(x) = &l.payload.0
-            {
-                self.codex_meta(p, x);
-            }
-            return;
-        }
-        let turn = memmem::find(start, b"\"turn_context\"").is_some();
-        if turn || memmem::find(start, b"\"thread_settings_applied\"").is_some() {
-            let Ok(l) = serde_json::from_slice::<XLine>(line) else {
-                return;
-            };
-            let Some(x) = &l.payload.0 else { return };
-            let settings = x.thread_settings.0.as_ref();
-            let (model, tier) = match settings {
-                Some(s) => (s.model.word(), &s.service_tier),
-                None if l.kind.word() == Some("turn_context") => (x.model.word(), &x.service_tier),
-                None => return,
-            };
-            if let Some(m) = model {
-                p.model = model_name(m);
-            }
-            // (a turn's context that names no tier runs at the standard one)
-            if tier.is_there() || settings.is_none() {
-                p.speed = match tier.word() {
-                    Some("fast" | "priority") => "fast".into(),
-                    _ => String::new(),
-                };
-            }
+        if codex_first(p, line) || codex_says(p, line) {
             return;
         }
         if memmem::find(line, b"\"token_count\"").is_none() {
@@ -1344,46 +1386,77 @@ impl<'a> Reader<'a> {
             t: codex_tokens(&grow),
         });
     }
+}
 
-    /// A Codex thread's first line read alone, for what it says of the thread (as a clearing puts a file's place at
-    /// its end without reading it).
-    pub fn begin(&mut self, p: &mut Place, f: &Found) {
-        if f.kind != Kind::Codex || p.begun {
-            return;
-        }
-        let Ok(file) = std::fs::OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-            .open(&f.path)
-        else {
-            return;
+/// Whether LINE is one of those that say how a Codex thread goes on from there, a turn's context or settings changed:
+/// the model and the service tier it names taken into P.
+fn codex_says(p: &mut Place, line: &[u8]) -> bool {
+    let start = &line[..line.len().min(400)];
+    if memmem::find(start, b"\"turn_context\"").is_none()
+        && memmem::find(start, b"\"thread_settings_applied\"").is_none()
+    {
+        return false;
+    }
+    let l: XLine = serde_json::from_slice(line).unwrap_or_default();
+    let Some(x) = &l.payload.0 else { return true };
+    let settings = x.thread_settings.0.as_ref();
+    let (model, tier) = match settings {
+        Some(s) => (s.model.word(), &s.service_tier),
+        None if l.kind.word() == Some("turn_context") => (x.model.word(), &x.service_tier),
+        None => return true,
+    };
+    if let Some(m) = model {
+        p.model = model_name(m);
+    }
+    // (a turn's context that names no tier runs at the standard one)
+    if tier.is_there() || settings.is_none() {
+        p.speed = match tier.word() {
+            Some("fast" | "priority") => "fast".into(),
+            _ => String::new(),
         };
-        self.first_line(p, &file);
     }
+    true
+}
 
-    /// FILE's first line (within its first 4 MB) taken as a Codex thread's, into P.
-    fn first_line(&mut self, p: &mut Place, mut file: &std::fs::File) {
-        let mut b = Vec::new();
-        if file.seek(SeekFrom::Start(0)).is_err() || file.take(4 << 20).read_to_end(&mut b).is_err()
-        {
-            return;
-        }
-        if let Some(i) = memchr::memchr(b'\n', &b) {
-            let mut none = Vec::new();
-            self.codex_line(p, &b[..i], &mut none);
-        }
+/// A Codex thread's first line read alone, for what it says of the thread (as a clearing puts a file's place at its end
+/// without reading it).
+pub fn begin(p: &mut Place, f: &Found) {
+    if f.kind != Kind::Codex || p.begun {
+        return;
     }
+    let Ok(file) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+        .open(&f.path)
+    else {
+        return;
+    };
+    first_line(p, &file);
+}
 
-    /// Whether FILE, found where P's file was, is the Codex thread P was read from: its first line names the same
-    /// session and the same kind of sub-agent. (Only asked of a file that is another by its device and inode.)
-    fn same_thread(&mut self, p: &Place, f: &Found, file: &std::fs::File) -> bool {
-        if f.kind != Kind::Codex || !p.begun || p.session.is_empty() {
-            return false;
-        }
-        let mut now = Place::new(f);
-        self.first_line(&mut now, file);
-        now.begun && now.session == p.session && now.sub == p.sub
+/// FILE's first line (within its first 4 MB) taken as a Codex thread's, into P.
+fn first_line(p: &mut Place, mut file: &std::fs::File) {
+    let mut b = Vec::new();
+    if file.seek(SeekFrom::Start(0)).is_err() || file.take(4 << 20).read_to_end(&mut b).is_err() {
+        return;
     }
+    if let Some(i) = memchr::memchr(b'\n', &b)
+        && !codex_first(p, &b[..i])
+    {
+        // (one of older versions, that begins with a turn's context)
+        codex_says(p, &b[..i]);
+    }
+}
+
+/// Whether FILE, found where P's file was, is the Codex thread P was read from: its first line names the same session
+/// and the same kind of sub-agent. (Only asked of a file that is another by its device and inode.)
+fn same_thread(p: &Place, f: &Found, file: &std::fs::File) -> bool {
+    if f.kind != Kind::Codex || !p.begun || p.session.is_empty() {
+        return false;
+    }
+    let mut now = Place::new(f);
+    first_line(&mut now, file);
+    now.begun && now.session == p.session && now.sub == p.sub
 }
 
 #[cfg(test)]

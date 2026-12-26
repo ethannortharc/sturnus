@@ -14,7 +14,8 @@ use sturnus_base::{now, paths, py, tx};
 use sturnus_store::Book;
 use sturnus_terms::{Line, Loc, Stands, input_line};
 
-use super::launch::{Ended, How, cursor_over, how_kept, not_ended, own_pid};
+use super::launch::{How, cursor_over, how_kept, not_ended, own_pid};
+use super::stop::Ended;
 use super::view::obj;
 use super::{CURSOR, Keep, rows_at, seg_file};
 use crate::api::{Done, Obj};
@@ -539,6 +540,9 @@ impl Keep {
                 "It is a sub-session of another",
             )));
         }
+        if has(s, "starting") {
+            return Ok(None); // (it is waited for: `not_yet`)
+        }
         if own_pid(s).is_none() {
             return Ok(Some(tx(
                 "它开在 Codex 桌面应用里，要在那边换",
@@ -738,6 +742,24 @@ impl Keep {
         Ok(moves(&self.book)?
             .iter()
             .any(|m| m.kept == kid && !m.done() && m.stage != "wait"))
+    }
+
+    /// The session KID is not brought over any more, where that was under way or still waited (it would begin while the
+    /// session is ended): it is being stopped, and is started again by the person alone. What it was to change to it
+    /// takes up then.
+    pub(super) fn called_off(&self, kid: &str) -> anyhow::Result<()> {
+        let mine = |m: &Move| m.kept == kid && !m.done();
+        let Some(m) = moves(&self.book)?.into_iter().find(mine) else {
+            return Ok(());
+        };
+        if m.stage != "starting" {
+            self.pick_now(kid)?;
+        }
+        move_drop(&self.book, &m)?;
+        if let (Some(loc), Some(Stands::Alone)) = (&m.loc, m.under.on) {
+            self.terms.hold(loc, false);
+        }
+        Ok(())
     }
 
     /// What the page is told of the sessions being brought over, by session: `{stage, why, model, effort}`, and which

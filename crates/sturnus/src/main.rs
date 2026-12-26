@@ -6,7 +6,8 @@ use std::rc::Rc;
 use serde_json::Value;
 use sturnus_deck::{
     VERSION, access, accounts, begin, bot, builtins, check, files, kept, know, matters, mind,
-    models, package, pages, part, phone, plans, plugins, queue, sessions, spaces, summaries, tasks,
+    models, package, pages, part, phone, plans, plugins, prefs, queue, sessions, spaces, summaries,
+    tasks,
 };
 use sturnus_kernel::{Context, Fiber, Plugin};
 
@@ -33,7 +34,7 @@ fn builtin_list() -> Vec<builtins::Builtin> {
 fn more() -> sturnus_mail::help::More {
     sturnus_mail::help::More {
         intro: know::start::intro,
-        last: know::start::persons_words,
+        rules: prefs::tell::rules,
         triggers: || {
             if sturnus_mail::deck().is_none() {
                 return Vec::new();
@@ -83,6 +84,7 @@ fn topics_of(on: &dyn Fn(&builtins::Builtin) -> bool) -> Vec<sturnus_mail::help:
         matters::session_cli::topic(),
         matters::pass_cli::topic(),
         know::cli::topic(),
+        prefs::tell::topic(),
     ];
     for b in builtin_list() {
         let Some(word) = b.word().filter(|_| on(&b)) else {
@@ -117,12 +119,13 @@ fn help_all(on: &dyn Fn(&builtins::Builtin) -> bool) -> String {
         .map(|b| b.help)
         .collect();
     let mut out = format!(
-        "{}{}{}{}\n{}\n",
+        "{}{}{}{}\n{}\n{}\n",
         matters::flows_cli::HELP_MORE,
         matters::team_cli::HELP_MORE,
         matters::session_cli::HELP_MORE,
         matters::pass_cli::HELP_MORE,
-        know::cli::HELP_MORE
+        know::cli::HELP_MORE,
+        prefs::tell::HELP_MORE
     );
     if !lines.is_empty() {
         out.push_str(&format!(
@@ -136,7 +139,8 @@ fn help_all(on: &dyn Fn(&builtins::Builtin) -> bool) -> String {
 /// `amail …`: the mailbox's commands, those of the deck's own parts that are files a session may read and write
 /// (`amail workflow …`), a team asked of the deck (`amail team …`), one more session asked of the deck (`amail session
 /// …`), the questions a session asks of the record and the notes it leaves there (`amail find …`, `amail open …`,
-/// `amail learn …`), and those the built-in plugins bring (`amail app …`, `amail publish …`).
+/// `amail learn …`), the person's rules for their agents (`amail rules`), and those the built-in plugins bring (`amail
+/// app …`, `amail publish …`).
 fn amail(args: Vec<String>) -> i32 {
     sturnus_mail::help::set_more(more());
     sturnus_mail::guard::set_limits(|| {
@@ -167,6 +171,9 @@ fn amail(args: Vec<String>) -> i32 {
     }
     if rest.first().map(String::as_str) == Some("pass") {
         return matters::pass_cli::program(as_name, &rest[1..]);
+    }
+    if rest.first().map(String::as_str) == Some("rules") {
+        return prefs::tell::program(as_name, &rest[1..]);
     }
     if let Some(what @ ("find" | "open" | "learn")) = rest.first().map(String::as_str) {
         return know::cli::program(as_name, what, &rest[1..]);

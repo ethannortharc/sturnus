@@ -4,11 +4,13 @@ Which parts of Sturnus you use, how often and for how long: the pages you open a
 
 And what the agents' work costs: the tokens their requests used, read from their own conversation files, with an estimate in dollars at the API's list price, by project, session, model and sub-agent (see [What the agents' work costs](#what-the-agents-work-costs)). It is there so that you can see where your allowance goes.
 
+And when the agents work: how much of each day and week, for how long without a stop, on what, and which hours are free, read from the same files (see [When the agents work](#when-the-agents-work)).
+
 Usage is a built-in plugin. It is on unless you switch it off (see [Switching it off](#switching-it-off)).
 
 ## What is counted, and what never is
 
-**Only names of Sturnus's own things, and numbers.** Never a title, a text, a path, an address, an id, the name of a matter, a project or a session, or anything you or an agent wrote. What cannot be told from a fixed list of names is counted as `other`. (What the agents' work costs keeps, beside its numbers, the folder, the session's id, the model and the sub-agent's kind of each count, so that it can say what each project and session cost: see [below](#what-is-read-and-what-never-is).)
+**Only names of Sturnus's own things, and numbers.** Never a title, a text, a path, an address, an id, the name of a matter, a project or a session, or anything you or an agent wrote. What cannot be told from a fixed list of names is counted as `other`. (What the agents' work costs keeps, beside its numbers, the folder, the session's id, the model and the sub-agent's kind of each count, so that it can say what each project and session cost: see [below](#what-is-read-and-what-never-is). When the agents work keeps the same of each stretch of work, with when it began and ended.)
 
 | What | Its name | Counted |
 |---|---|---|
@@ -42,21 +44,22 @@ Counts are kept by day (a day begins at four in the morning, as the daily report
 
 - `GET /api/usage?days=N` gives the same as data (7, 30, or 0 for all), to whoever is signed in.
 - Below the section, **Cost**: what the agents' work cost (see [What the agents' work costs](#what-the-agents-work-costs)).
+- **Overview** (总览), below its counts: **Activity** (「活动」): when the agents were at work (see [When the agents work](#when-the-agents-work)).
 
 ## Nothing leaves this machine
 
-The counts are a table in Sturnus's record on this machine, and so are the agents' tokens (with where each conversation file was read to). The plugin sends nothing anywhere and asks nothing of any service: the prices come with the program, and are never fetched. The page sends its counts only to Sturnus on this machine, in small batches. `amail` notes a command in a small file in the mail home (`usage/amail.log`, readable by you alone, never more than 1 MB), which Sturnus folds into its table and empties once the lines are in it; it does so only while Sturnus keeps its marker there fresh (`usage/on`, touched every 30 seconds while usage is on): a marker not touched for two minutes, of a Sturnus that stopped or of usage switched off, counts nothing, and `amail` takes away one left untouched for more than a day.
+The counts are a table in Sturnus's record on this machine, and so are the agents' tokens and hours (with where each conversation file was read to). The plugin sends nothing anywhere and asks nothing of any service: the prices come with the program, and are never fetched. The page sends its counts only to Sturnus on this machine, in small batches. `amail` notes a command in a small file in the mail home (`usage/amail.log`, readable by you alone, never more than 1 MB), which Sturnus folds into its table and empties once the lines are in it; it does so only while Sturnus keeps its marker there fresh (`usage/on`, touched every 30 seconds while usage is on): a marker not touched for two minutes, of a Sturnus that stopped or of usage switched off, counts nothing, and `amail` takes away one left untouched for more than a day.
 
 ## Switching it off, and clearing it
 
 **Settings → Program & plugins**, under *Built-in plugins*: **Usage**. Switched off:
 
 - nothing more is counted: the page no longer loads the script that counts, `amail` no longer notes its commands, and what you do is no longer told to it;
-- the section on Briefings, `GET /api/usage` and `amail usage` are gone (`amail usage` says it is switched off); what was waiting to be written is written as it is switched off, on a thread of its own: Sturnus does not wait for it when its record is busy, and gives it up after a minute of trying;
+- the section on Briefings, the panel on Overview, `GET /api/usage` and `amail usage` are gone (`amail usage` says it is switched off); what was waiting to be written is written as it is switched off, on a thread of its own: Sturnus does not wait for it when its record is busy, and gives it up after a minute of trying;
 - nothing more is read of the agents' conversation files;
 - what was counted stays, and is there again when you switch it on.
 
-**Clear the counts**, under its row there while it is on, empties everything counted, the agents' tokens too; it asks once more before it does. After that, counting begins anew: the agents' files are read on from where they end at that moment, and what was in them before is not read again.
+**Clear the counts**, under its row there while it is on, empties everything counted, the agents' tokens and hours too; it asks once more before it does. After that, counting begins anew: the agents' files are read on from where they end at that moment, and what was in them before is not read again.
 
 ## What the agents' work costs
 
@@ -126,6 +129,43 @@ In the background, while usage is on: every 5 minutes, and when the block or a s
 
 **Names.** A model's id is kept as it is when it is at most 80 letters, digits and `.` `_` `-` `:` `@` `[` `]`; any other is counted under the model `other`. A sub-agent's kind the same way (at most 60 of letters, digits and `.` `_` `:` `-`; `sub` when it names none, else `other`). Every name given (a session's, a project's, a folder) has no character that shows nothing, breaks a line or turns the reading order; a folder and a project's key are given at most 200 characters.
 
+## When the agents work
+
+A panel **Activity** (「活动」) on Overview, below its counts, **by day** or **by week** (from Monday), of all agents together or of one:
+
+- **The day chosen**, today at first: a dial of its 24 hours, shaded by how many sessions were at work, with the day's index in the middle and what is usual under it; beside it the figures of the table below. A week's dial has its seven days;
+- **Day by day**: the last 14 days (or 8 weeks), a strip each on one axis, with the index, the hours at work, the hours in all and the longest stretch in columns. Press a row to choose it; what a piece of a strip or of the dial stands for is said under the pointer. Under the days, in grey, how much of each hour somebody is usually at work, with a bracket under the hours that are usually free;
+- **Where the hours went**: the hours of the day chosen by project; open a project for its sessions, each with its hours, its longest stretch, how many sentences you said to it, and its sub-agents' hours;
+- **Free hours**: which hours of the day are usually free, and how many a day; with a way to the scheduled tasks (「定时」);
+- **This week's allowance** of each agent: how much is used, when it starts anew, and what will be left then at this week's pace, with about how many hours of work that is; or, when it will run out before, when.
+
+| Figure | What it says |
+|---|---|
+| **At work** (在干活) | the time in which at least one session was at work. A session is at work from the moment your words, or a tool's result, reach it until its turn ends, its sub-agents with it. Its turn over, a Claude Code session is at work still while something it left running in the background (a check, a build, a sub-agent) runs on and comes to its own end within 2 hours of its beginning. Not counted: the time it waits for you (a question it asks, a plan to approve), and a pause of more than 15 minutes in which nothing happened (the machine asleep, a limit reached, a permission prompt nobody answered); what was left running and was stopped, or ran longer: a server, a watch |
+| **Activity index** (活跃指数) | the time at work as a percentage of the time that has passed: 0 to 100 |
+| **Hours in all** (累计工时) | each session's hours added up: three sessions side by side for an hour are three. With it, how many worked at once, on average while any did and at most |
+| **Longest stretch** (最长连续) | a pause of up to 5 minutes between turns does not break it. By day it is cut at midnight; one that goes on now and began before the day is told whole beside it |
+| **Free** (空着) | the time that has passed with nobody at work, and the longest piece of it |
+| **Your words** (你说的话) | how many sentences you said to the agents, and the hours of work to each |
+| **Sessions** (会话) | how many were at work, and how long their sub-agents worked |
+
+A session reads the same as plain text:
+
+```sh
+amail usage active                            # the last 14 days, and where today's hours went
+amail usage active --by week
+amail usage active --of 2027-01-15            # where the hours of that day went
+amail usage active --agent codex --json       # of one agent; the same as data
+```
+
+`GET /api/usage?active=1&by=day|week&agent=claude|codex&of=YYYY-MM-DD` gives it as data, to whoever is signed in; `agent` and `of` may be left out.
+
+**What is read** are the same files as for the cost, by the same rules: of a line its kind, its time, its session and its folder, and which run in the background it begins or says has ended (its number); never a word of what was said, asked or done. What is kept is a row for each stretch of work: the agent, the session, which sub-agent, the folder, from when to when.
+
+**How far back.** Claude Code deletes a conversation 30 days after it was last written, so the first reading goes back about that far, and the panel says from when it is whole. From then on 400 days are kept. The first reading of gigabytes of conversations is spread out as the cost's is, newest first; the panel says how far it is, and its figures grow meanwhile. If Sturnus did not read for more than 30 days, conversations may have been deleted unread: the hours then begin 30 days before it came back.
+
+**What it cannot tell.** A permission prompt in the terminal looks the same in the files as a long command: it counts for up to 15 minutes. What a session left running counts while it goes on; whether it was a server shows only when it is stopped, or after 2 hours, and what it was given until then is taken back. Codex's files do not say when a command left running ends, so of Codex nothing is counted after the turn. The allowance's outlook is this week's average pace carried on, said only once a tenth of it is used, a day has passed and two hours were worked in it.
+
 ## Limits
 
 | | |
@@ -137,7 +177,8 @@ In the background, while usage is on: every 5 minutes, and when the block or a s
 | Reading the agents' files | every 5 minutes, or a minute after the last reading when asked; at most 512 MB at a time; files written within the days kept (400); a line longer than 64 MB is passed over |
 | What the agents' work costs, as shown | the 200 sessions that cost most, and 50 under each project; 50 models (the rest in one row that says how many), 50 names of models with no price; a session's 8 models and 20 kinds of sub-agents |
 | One request, as read from the agents' files | 2,000,000,000 tokens in each figure, 100,000 web searches; a count kept never passes 4,611,686,018,427,387,904 |
-| `amail usage spend`'s answer | 60,000 bytes; what is over is left out, and said so |
+| When the agents work, as shown | 14 days or 8 weeks; the 40 projects with the most hours in one, and 120 sessions in all; what is usual from the last 14 whole days, 5 at least |
+| `amail usage spend`'s answer, and `amail usage active`'s | 60,000 bytes; what is over is left out, and said so |
 | Your own `prices.json` | 1 MB |
 | Different names on one day | 600, pages, actions, `amail` words and the bot's together; past them a new name is counted as `other` |
 | The section on Briefings, when the counts cannot be read | it says so, with **Try again**; on its own it asks again after 30 seconds, then 1, 2, 4 … minutes, at most every 10 minutes |

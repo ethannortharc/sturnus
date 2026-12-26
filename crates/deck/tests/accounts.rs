@@ -213,10 +213,10 @@ fn test_claude_codes_limits_as_its_status_line_was_told() {
         now - 1.0,
         json!({"five_hour": {"used_percentage": 37.26, "resets_at": now + 600.0, "heard": now - 40.0}, "seven_day": week(now - 300.0)}),
     );
-    // (when they were heard, not when some session's line was drawn again)
+    // (when they were heard, not when some session's line was drawn again; one heard of before the other says when)
     py_eq(
         &got(&conf, now),
-        &json!([[{"k": "5h", "mins": 300, "pct": 37.3, "resets": now + 600.0}, {"k": "7d", "mins": 10080, "pct": 62.0, "resets": now + 9000.0}], now - 40.0]),
+        &json!([[{"k": "5h", "mins": 300, "pct": 37.3, "resets": now + 600.0}, {"k": "7d", "mins": 10080, "pct": 62.0, "resets": now + 9000.0, "at": now - 300.0}], now - 40.0]),
     );
     // a window whose time has come has started anew (and says nothing of when the other was heard)
     py_eq(

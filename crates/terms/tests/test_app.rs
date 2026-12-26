@@ -177,7 +177,13 @@ fn test_a_terminal_s_environment_is_a_terminal_window_s() {
     for k in ["LANG", "LC_ALL", "TERM", "COLORTERM"] {
         env.unset(k);
     }
+    // (nor is the session that opens it, where one does)
+    let marks = sturnus_base::procs::MARKS;
+    for k in marks {
+        env.set(k, "x");
+    }
     let e = m.t.term_env(&[("STURNUS_TERM", "1")]);
+    assert_eq!(marks.iter().filter(|k| e.contains_key(**k)).count(), 0);
     let got: Vec<Option<&str>> = [
         "TERM",
         "COLORTERM",
@@ -359,6 +365,32 @@ fn test_a_new_tmux_server_has_a_terminal_s_environment() {
         a[e..dd],
         sv(&["-e", "COLORTERM=truecolor", "-e", "AMAIL_NAME=x"])
     ); // (tmux gives its panes their TERM itself)
+    // (the group keeps nothing of what this one was given: tmux would give it to every later window of the group. In a
+    // group that is there it is the window's own, and nothing is asked)
+    let cleared = |sessions: &str, env: &[&str]| -> Vec<Vec<String>> {
+        let runs = Runs::new(
+            vec![
+                Rule::new(&["tmux", "-S", "*", "list-sessions"], 0, sessions, ""),
+                Rule::new(&["tmux"], 0, "%5\n", ""),
+                Rule::new(&["defaults"], 0, LOCALE, ""),
+            ],
+            None,
+        );
+        let t = common::terms(&d, Fake::new(vec![]), &runs);
+        let mut at = EnvGuard::new();
+        at.set("TMUX_TMPDIR", d.join("tm").to_str().unwrap());
+        let made = t.tmux().new("g", "tab", "/w", &sv(env), &sv(&["claude"]));
+        assert!(made.unwrap().0);
+        let calls = runs.calls.lock().unwrap();
+        let of = calls.iter().map(|c| c.argv.clone());
+        of.filter(|a| a.iter().any(|w| w == "set-environment"))
+            .map(|a| a[a.iter().position(|w| w == "set-environment").unwrap()..].to_vec())
+            .collect()
+    };
+    let off = |k: &str| sv(&["set-environment", "-t", "%5", "-u", k]);
+    let both = [off("AMAIL_NAME"), sv(&[";"]), off("STURNUS_NEW")].concat();
+    assert_eq!(cleared("", &["AMAIL_NAME=x", "STURNUS_NEW=m=1"]), [both]);
+    assert!(cleared("", &[]).is_empty());
 }
 
 /// A start folder, a window's name and a pane's title go to tmux with every '#' doubled: tmux reads each as a format,

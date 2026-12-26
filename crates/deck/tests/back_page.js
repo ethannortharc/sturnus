@@ -17,7 +17,7 @@ const real = [
   line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('), stmt(app, 'const I = {'), stmt(app, 'const MARK = {'), line(app, 'const AT_REST = '),
   block(app, 'function mark('), block(app, 'function attention('), block(app, 'function standing('), line(app, 'const titleOf = '),
   line(app, 'const stopLine = '), line(app, 'const asking = '), line(app, 'const tt = '), line(app, 'const t = '), line(app, 'const big = '), line(app, 'const chev = '),
-  line(app, 'const kidsOf = '), line(app, 'const subsOn = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '), line(app, 'const backOwn = '), block(app, 'function askedPanel('),
+  line(app, 'const kidsOf = '), line(app, 'const kidStop = '), line(app, 'const subsOn = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '), line(app, 'const backOwn = '), block(app, 'function askedPanel('),
   line(app, 'const jobName = '), line(app, 'const jobKind = '), line(app, 'function spanT('), block(app, 'function subLabel('), line(app, 'const subWho = '),
   stmt(kept, 'const KV = '), stmt(kept, 'const KI = {'), line(kept, 'const KNEED = '), line(kept, 'Object.assign(KV, { sent:'), line(kept, 'KV.pages = '), block(kept, 'function kPage('),
   line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '), line(kept, 'const kStand = '), line(kept, 'const kNarrow = '), line(kept, 'const kInfoOn = '), line(kept, 'const kLone = '),
@@ -72,6 +72,8 @@ __done = (async () => {
       put('keyboard ' + part, JSON.stringify(got));
     }
     fresh(); kDrawBack({ id: 'k2' }, null, N['#kpInfo']); put('stopped', N['#kpInfo'].innerHTML);
+    // (what a session started can be stopped while it runs, but not a thread Codex itself started for another)
+    put('kids stopped', JSON.stringify([{ id: 'run', state: 'working' }, { id: 'over', state: 'gone' }, { id: 'thread', state: 'working', sub: 'explorer' }].map(kidStop)));
     // (its turn is over, and it waits for a session it started; seven it started in all, one of them away from the list
     // of those that run)
     { const st = W.after, was = st.sessions.find(x => x.id === 'claude:C-bg'), now = Date.now() / 1000;

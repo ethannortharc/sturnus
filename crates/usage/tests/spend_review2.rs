@@ -5,44 +5,12 @@
 
 mod w;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use serde_json::{Value, json};
 use sturnus_usage::spend::{read, report, store as sp};
-use w::W;
-
-fn civil(z: i64) -> (i64, i64, i64) {
-    let z = z + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    (
-        if m <= 2 {
-            yoe + era * 400 + 1
-        } else {
-            yoe + era * 400
-        },
-        m,
-        d,
-    )
-}
-
-fn iso(t: f64) -> String {
-    let secs = t.floor() as i64;
-    let (y, m, d) = civil(secs.div_euclid(86_400));
-    let r = secs.rem_euclid(86_400);
-    format!(
-        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}.000Z",
-        r / 3600,
-        r % 3600 / 60,
-        r % 60
-    )
-}
+use w::{W, claude_file, codex_file, iso, put};
 
 fn answer(id: &str, model: &str, t: f64, cwd: &str, session: &str) -> String {
     json!({"type": "assistant", "cwd": cwd, "sessionId": session, "timestamp": iso(t),
@@ -71,24 +39,6 @@ fn codex_count(t: f64, total: [i64; 6], last: [i64; 6]) -> String {
     json!({"timestamp": iso(t), "type": "event_msg", "payload": {"type": "token_count",
         "info": {"total_token_usage": figs(total), "last_token_usage": figs(last)}}})
     .to_string()
-}
-
-fn put(path: &Path, lines: &[String]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    let mut text = lines.join("\n");
-    text.push('\n');
-    std::fs::write(path, text).unwrap();
-}
-
-fn claude_file(w: &W, folder: &str, session: &str) -> PathBuf {
-    w.dir
-        .join(format!("home/.claude/projects/{folder}/{session}.jsonl"))
-}
-
-fn codex_file(w: &W, id: &str) -> PathBuf {
-    w.dir.join(format!(
-        "home/.codex/sessions/2026/03/10/rollout-2026-03-10T10-00-00-{id}.jsonl"
-    ))
 }
 
 fn requests(w: &W, agent: &str) -> i64 {

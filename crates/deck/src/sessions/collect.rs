@@ -14,11 +14,11 @@ use sturnus_base::run::which;
 use sturnus_base::{now, paths, py, tx};
 use sturnus_terms::{Command, Loc};
 use sturnus_transcripts::{
-    CODEX_NOT_TUI, began_in, codex_asked, codex_family, codex_fileless, codex_launch_thread,
-    codex_meta, codex_run_elsewhere, first_time, left_running, subs_shown,
+    began_in, codex_family, codex_fileless, codex_launch_thread, codex_meta, codex_run_elsewhere,
+    first_time, left_running, subs_shown,
 };
 
-use super::world::{alike, came_up};
+use super::world::{alike, begun, came_up, codex_window};
 use super::{Hub, ME_NAME, Own, Shown, at, back, has, launched, over, pid_at, text_at, views};
 use crate::api::{Born, Obj, Sessions};
 use crate::config::model_label;
@@ -28,6 +28,10 @@ use crate::util::{codex_others_file, record_trouble, subagents_all, transcript_o
 static NOTHING_WANTED: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(无需|不需要|暂无|没有需要|无\n?\z|无。|none|n/?a)").unwrap()
 });
+
+/// What the end of its window may still write of a Codex thread, for so many seconds: what comes later is the thread
+/// going on somewhere else.
+const STIRS_AFTER: f64 = 10.0;
 
 /// A Codex window: a TUI process, showing one thread (by its resume id, else by its folder).
 struct Tui {
@@ -415,12 +419,7 @@ impl Hub {
         let mut tuis: Vec<Tui> = Vec::new();
         for p in &ps {
             let a = &p.args;
-            if p.comm != "codex" || a.is_empty() {
-                continue;
-            }
-            if codex_asked(a).is_some_and(|w| CODEX_NOT_TUI.contains(&w.as_str()))
-                || sturnus_base::procs::codex_service(&p.comm, a)
-            {
+            if !codex_window(&p.comm, a) {
                 continue;
             }
             if !self.here.reports_here(p.pid, p.start) {
@@ -656,14 +655,22 @@ impl Hub {
                 sessions.push(row);
             }
         }
+        let mut ended = self.windows_ended.lock().unwrap();
+        ended.retain(|id, when| {
+            let mut its = codex.iter().filter(|s| at(s, "id").as_str() == Some(id));
+            its.any(|s| py::num0(at(s, "at")) <= *when + STIRS_AFTER)
+        });
         for s in codex.iter_mut() {
             // (a thread of a Codex window that no window shows now: quit, closed, or /new; Codex says nothing then)
-            if has(s, "window_pid")
-                || has(s, "parent")
-                || has(s, "sub")
-                || has(s, "from")
-                || at(&meta(s), "originator") != "codex-tui"
-            {
+            if has(s, "window_pid") || has(s, "parent") || has(s, "sub") || has(s, "from") {
+                continue;
+            }
+            if ended.contains_key(text_at(s, "id")) {
+                // (the deck ended its window: that is known, and not waited out)
+                set(s, "state", "gone");
+                continue;
+            }
+            if at(&meta(s), "originator") != "codex-tui" {
                 continue;
             }
             if now() - py::num0(at(s, "at")) > 120.0
@@ -675,6 +682,7 @@ impl Hub {
                 set(s, "state", "gone");
             }
         }
+        drop(ended);
         for (i, s) in cx.into_iter().zip(codex) {
             sessions[i] = s;
         }
@@ -708,22 +716,10 @@ impl Hub {
                 // (one still kept is let go of again by a deck begun again)
                 let _ = launched::gone(&self.book, &marker);
             };
-            // (the agent itself, or the program that is to become it. What the agent has started has the mark too, and
-            // may go on once it has ended, as Codex's shared service does: that is no window in which somebody could
-            // answer. How the process of an agent of another kind looks is not known)
-            let own = |p: i64| match text_at(&l, "kind") {
-                _ if crate::kept::setup::is_wrapper(&*t.a, p) => true,
-                "codex" => tuis.iter().any(|w| w.pid == p),
-                "claude" => {
-                    let bare = |a: Vec<String>| !sturnus_base::procs::headless_line("claude", &a);
-                    t.a.proc(p).is_some_and(|(comm, ..)| comm == "claude")
-                        && t.a.proc_args(p).is_none_or(bare)
-                }
-                _ => true,
-            };
-            let loc = (since <= 3600.0 || lasting(&l))
-                .then(|| t.marked_as(&marker, own))
-                .flatten();
+            let (pid, loc) = (since <= 3600.0 || lasting(&l))
+                .then(|| begun(t, &marker, text_at(&l, "kind")))
+                .flatten()
+                .unzip();
             if loc.is_none() && since > 20.0 {
                 forget(); // (it ended, or never came up; or it is no session after an hour, whatever it is)
                 continue;
@@ -749,6 +745,11 @@ impl Hub {
             }
             let mut card = starting_card(&marker, &l, now, up, setup);
             card.insert("loc".into(), lv);
+            if let Some(p) = pid {
+                // (its terminal's process, the agent's or what is to become it: what a stop ends)
+                card.insert("pid".into(), p.into());
+                card.insert("pid_at".into(), t.a.proc(p).map_or(0.0, |x| x.2).into());
+            }
             sessions.push(card);
         }
         // (started to work on a task: once it is a session, that task's)
@@ -1447,16 +1448,22 @@ impl Hub {
                 "summaries": sums.as_ref().map_or(0, |x| x.data_len()),
             }),
         );
+        let off;
         {
             let mut shown = self.shown.lock().unwrap();
-            let everyone = Arc::new(sessions);
             *shown = Shown {
                 state: Arc::new(state),
                 encoded: Default::default(),
-                everyone: everyone.clone(),
+                everyone: Arc::new(sessions),
             };
+            // (what was stopped before it came up while this look was made: `launched_over` found its card gone)
+            off = self.cards_off(&mut shown);
             // (in the Python `all` and `everyone` are the same list: what `kept_view` wrote on its sessions is in both)
-            *self.all.write().unwrap() = everyone;
+            *self.all.write().unwrap() = shown.everyone.clone();
+        }
+        if off && let Some(k) = self.kept.get() {
+            // (its row in the list was made with that card)
+            k.kept_refresh()?;
         }
         self.changed_notify();
         if py::truthy(

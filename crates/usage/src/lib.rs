@@ -36,7 +36,12 @@
 //! conversation files for the tokens their requests used, by day, agent, folder, session, model and sub-agent, and
 //! prices them when asked at the API's list price (`prices`): the block 「费用」 of its section, `GET
 //! /api/usage?spend=1`, and `amail usage spend`. Of a line only its figures, model, time, session and folder are taken.
+//!
+//! **How much of the day they work** (`docs/design/briefs/70-activity.md`, `active`): the same files read for when a
+//! turn began and ended: the panel 「活动」 on 总览 (`web/active.js`), `GET /api/usage?active=1`, and `amail usage
+//! active`. Of a line only its kind, time, session and folder are taken.
 
+pub mod active;
 pub mod cli;
 pub mod names;
 pub mod prices;
@@ -162,6 +167,7 @@ pub struct Work {
     pub resting: AtomicUsize,
     pub reading: Mutex<()>,
     pub spend: Mutex<spend::Status>,
+    pub active: Mutex<spend::Status>,
 }
 
 impl Work {
@@ -208,6 +214,8 @@ pub struct Usage {
     pub read_most: u64,
     /// The deck's matters, while they are loaded: what a folder's project is.
     pub matters: Arc<Late<dyn api::Matters>>,
+    /// The agents' accounts, while they are loaded: how much of their allowance is used.
+    pub accounts: Arc<Late<dyn api::Accounts>>,
 }
 
 impl Usage {
@@ -220,6 +228,7 @@ impl Usage {
     ) -> anyhow::Result<Usage> {
         store::make_tables(&book)?;
         spend::store::make_tables(&book)?;
+        active::store::make_tables(&book)?;
         Ok(Usage {
             born: clock(),
             work: Work::of(&home),
@@ -235,6 +244,7 @@ impl Usage {
             sources: None,
             read_most: spend::READ_MOST,
             matters: Late::new(),
+            accounts: Late::new(),
         })
     }
 

@@ -1727,11 +1727,13 @@ fn a_project_s_material_is_found_and_told() {
     }
     let (_, text, j) = w.find_in(&w.d.at("home"), &["plan"]);
     assert_eq!(j["material"], json!([]), "a folder of no project: {text}");
-    // (as a session begins: nothing while no deck runs; then the person's words, then these)
-    let told = |cwd: &str| sturnus_deck::know::start::persons_words("writer-1", Some(cwd));
-    assert_eq!(told(&w.alpha_dir), "");
-    w.deck_runs(json!({}));
+    // (as a session begins, whether a deck runs or not: the person's words, then these)
+    let told = |cwd: &str| {
+        sturnus_deck::prefs::tell::rules("claude", &sturnus_mail::place::Place::alone(cwd))
+    };
     let said = told(&w.alpha_dir);
+    w.deck_runs(json!({}));
+    assert_eq!(told(&w.alpha_dir), said);
     let (words, list) = (
         said.find("Be brief").unwrap(),
         said.find("This project's material, listed by the person")

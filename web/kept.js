@@ -183,7 +183,9 @@ window.parseRoute = function () {
   let m;
   // (the reports are one page at any width)
   if ((m = h.match(/^\/review(?:\/(day|week|month|year)(?:\/([0-9W-]{4,10}))?)?$/))) return { name: 'review', span: m[1] || store.get('deck.rvSpan', 'day'), key: m[2] || '' };
-  if ((m = h.match(/^\/agents(?:\/([^/]+))?$/))) return { name: 'agents', project: m[1] ? decodeURIComponent(m[1]) : '' };
+  if (h === '/agents') return { name: 'agents' };
+  // (the rules agents work by: everywhere, a workspace's, a project's, with the one to be pulled open; #/agents/PROJECT led there before)
+  if ((m = h.match(/^\/(?:rules(?:\/([wp])\/([^/]+))?|agents\/([^/]+))(?:\/~([a-z]+))?$/))) return { name: 'rules', of: m[1] ? `${m[1]}:${decodeURIComponent(m[2])}` : m[3] ? `p:${decodeURIComponent(m[3])}` : '', to: m[4] || '' };
   if (phone()) return OLD.parseRoute();
   if (h === '/need') return { name: 'need' };
   if ((m = h.match(/^\/new\/([^/]+)$/))) return { name: 'home', on: decodeURIComponent(m[1]) };  // (the new-session page, for this project)
@@ -260,7 +262,7 @@ const kGoHref = id => `#/m/${encodeURIComponent(id)}`;
 function kGoWays({ id, kind }) {
   const h = kGoHref(id), r = ((OV.j || {}).rows || []).find(x => x.id === id) || {}, issues = r.pack && r.pack.issues ? r.pack.issues[0] : 0, files = r.kept ? (r.kept.pages || 0) + (r.kept.files || 0) : 0;
   return [[h, tt('概览', 'Overview'), 0], [`${h}/board`, tt('看板', 'Board'), 0], [`${h}/pack`, tt('档案', 'Package'), 0], [`${h}/pack/life/~issues`, tt('问题', 'Issues'), issues], [`${h}/files`, tt('页面和文件', 'Pages and files'), files], ...(kind === 'repo' ? [[`${h}/material`, tt('资料', 'Material'), r.material || 0]] : []),
-    [`${h}/product`, tt('产品', 'Product'), 0], ...(kind === 'repo' ? [[`${h}/team`, tt('队伍', 'Team'), 0]] : []), [`#/sync/${encodeURIComponent(id)}`, tt('对齐', 'Align'), 0], [`#/agents/${encodeURIComponent(id)}`, tt('agent 偏好', 'Agent preferences'), 0]];
+    [`${h}/product`, tt('产品', 'Product'), 0], ...(kind === 'repo' ? [[`${h}/team`, tt('队伍', 'Team'), 0]] : []), [`#/sync/${encodeURIComponent(id)}`, tt('对齐', 'Align'), 0], [`#/rules/p/${encodeURIComponent(id)}`, tt('agent 的规则', 'Rules for agents'), 0]];
 }
 const kGoSay = m => tt(`${m.title} 的概览、档案、问题、文件……`, `${m.title}: its overview, package, issues, files…`);
 const kGoHtml = (m, k) => `<nav class="ks-go" aria-label="${esc(tt(`${m.title} 的各个页面`, `The pages of ${m.title}`))}"><a class="nw" href="${kNewHref(m.id)}"${k ? ` data-kfrom="${esc(k.id)}"` : ''}>${I.plus}${tt('开新会话', 'New session')}</a>${kGoWays(m).map(([h, l, n]) => `<a href="${h}">${l}${n ? `<b>${big(n)}</b>` : ''}</a>`).join('')}</nav>`;
@@ -344,7 +346,7 @@ function kDrawSide() {
     // side, in its bar. Messages, reports and the queue are out of the row: a session's own page has the first two, and
     // the queue is in ··· while something queued waits. Search finds each by name)
     const at = route.name, more = ['talk', 'reports', 'queue', 'plans', 'boards', 'board'].includes(at), plans = (S.plans || []).filter(x => x.live).length, moreHot = bCalls + qReady;
-    const agTop = kAgentsTop(), agSay = agTop ? tt(`Agent：账号、额度和费用（用得最多的是${acctName(agTop)} ${Math.round(agTop.pct)}%）`, `Agents: accounts, limits and cost (most used: ${acctName(agTop)}, ${Math.round(agTop.pct)}%)`) : tt('Agent：账号、额度和费用', 'Agents: accounts, limits and cost');
+    const agTop = kAgentsTop(), agSay = agTop ? tt(`Agent：账号、额度、费用和规则（用得最多的是${acctName(agTop)} ${Math.round(agTop.pct)}%）`, `Agents: accounts, limits, cost and rules (most used: ${acctName(agTop)}, ${Math.round(agTop.pct)}%)`) : tt('Agent：账号、额度、费用和规则', 'Agents: accounts, limits, cost and rules');
     const agRing = acctRing(agTop ? kAgents().flatMap(g => g.accts).sort((x, y) => Math.max(0, ...y.wins.map(w => w.pct)) - Math.max(0, ...x.wins.map(w => w.pct)))[0].wins : []);
     const here = at === 'space' ? route.key : at === 'session' ? ((kOf(route.kept) || {}).space || '~none') : '';
     const none = kept.filter(k => !kSpace(k.space) || kSpace(k.space).archived);
@@ -364,7 +366,7 @@ function kDrawSide() {
         <a class="kr-b kr-new" href="#/" title="${tt('新会话（N）', 'New session (N)')}" aria-label="${tt('新会话', 'New session')}">${I.plus}</a>
         <button class="kr-b" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <span class="kr-sep"></span>
-        <a href="#/agents" class="kr-b${at === 'agents' ? ' on' : ''}" title="${esc(agSay)}" aria-label="${esc(agSay)}">${agRing}</a>${kChips().map(c => `<a href="${c.href}" class="kr-b${c.at.includes(at) ? ' on' : ''}" title="${esc(c.say)}" aria-label="${esc(kNamed(c.name, c.say))}">${c.icon}${c.dot ? `<i class="new ${c.dot}"></i>` : ''}</a>`).join('')}
+        <a href="#/agents" class="kr-b${at === 'agents' || at === 'rules' ? ' on' : ''}" title="${esc(agSay)}" aria-label="${esc(agSay)}">${agRing}</a>${kChips().map(c => `<a href="${c.href}" class="kr-b${c.at.includes(at) ? ' on' : ''}" title="${esc(c.say)}" aria-label="${esc(kNamed(c.name, c.say))}">${c.icon}${c.dot ? `<i class="new ${c.dot}"></i>` : ''}</a>`).join('')}
         ${rb('#/tasks', at === 'tasks', I.check, tSay)}
         ${at === 'boards' || at === 'board' || bCalls ? rb('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls, true) : ''}${at === 'queue' || qReady ? rb('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady, true) : ''}
         ${at === 'talk' ? rb('#/talk', true, I.mail, tt('消息', 'Messages')) : at === 'reports' ? rb('#/reports', true, I.doc, tt('报告', 'Reports')) : at === 'plans' ? rb('#/plans', true, KI.clock, tt('定时', 'By the clock'), plans) : ''}
@@ -415,7 +417,7 @@ function kDrawSide() {
         <a class="ks-new${at === 'home' ? ' on' : ''}" href="#/">${I.plus}<span>${tt('新会话', 'New session')}</span><kbd>N</kbd></a>
         <button class="ks-ib" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <button class="ks-ib" id="ksFold" title="${tt('收成一条图标栏（⌘B）', 'Fold to a strip of icons (⌘B)')}" aria-label="${tt('收起侧栏', 'Fold the sidebar')}">${KI.side}</button></div>
-      <nav class="ks-nav">${chip('#/agents', at === 'agents', 'Agent', agSay, '', agRing, 'ksAgents')}${kChips().map(c => chip(c.href, c.at.includes(at), c.name, c.say, c.dot)).join('')}${chip('#/tasks', at === 'tasks', tt('任务', 'Tasks'), tSay)}
+      <nav class="ks-nav">${chip('#/agents', at === 'agents' || at === 'rules', 'Agent', agSay, '', agRing, 'ksAgents')}${kChips().map(c => chip(c.href, c.at.includes(at), c.name, c.say, c.dot)).join('')}${chip('#/tasks', at === 'tasks', tt('任务', 'Tasks'), tSay)}
         <div class="ks-pl"><button class="ks-chip ic${KV.places || more ? ' on' : ''}" data-kplaces aria-haspopup="menu" aria-expanded="${KV.places}" title="${esc(moreSay)}" aria-label="${esc(kNamed(tt('更多', 'More'), moreSay))}">${KI.dots}${moreHot ? '<i class="ks-dot warn"></i>' : ''}</button>
           ${KV.places ? `<div class="ks-menu" role="menu" aria-label="${tt('更多', 'More')}">${place('#/boards', at === 'boards' || at === 'board', I.chat, tt('讨论', 'Discussions'), bCalls)}${place('#/plans', at === 'plans', KI.clock, tt('定时', 'By the clock'), 0)}${qReady || at === 'queue' ? place('#/queue', at === 'queue', I.list, tt('排队', 'Queue'), qReady) : ''}</div>` : ''}</div></nav>
       <div class="ks-h"><span>${tt('会话', 'Sessions')}</span>${keys.length ? `<button class="ks-ib" data-kshutall="${allShut ? 0 : 1}" data-keys="${esc(keys.join(' '))}" title="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}" aria-label="${allShut ? tt('全部展开', 'Unfold all') : tt('全部折叠', 'Fold all')}">${allShut ? KI.unshut : KI.shut}</button>` : ''}
@@ -533,7 +535,7 @@ function kDrawHome() {
   const cwdNow = other ? ($('#knCwd') ? $('#knCwd').value.trim() : store.get('deck.newCwd', '')) : KN.dir;
   if (KN.wt && cwdNow && cwdNow !== KN.su.at) kSetupLook(cwdNow);
   const inSetup = document.activeElement && document.activeElement.id === 'knSetup';
-  const use = agNewHtml(KN.kind, cwdNow, on ? on.id : '');
+  const use = agNewHtml(KN.kind, cwdNow, on ? on.id : '', sp ? sp.id : '');
   if (!inSetup && !(document.activeElement && document.activeElement.closest && document.activeElement.closest('.ag-use, .kn-from'))) draw('knopts', [kNewFromPick(), KN.kind, KN.wt, kinds, S.terminal && [S.terminal.way, S.terminal.usable], KN.su.repo, KN.su.at, LANG, use], () => {
     const way = (S.terminal || {}).way;
     $('#knOpts').innerHTML = `${kNewFromPick()}<span class="l">${tt('用哪个', 'With')}</span><div class="kn-ch">${kinds.map(k => `<button type="button" data-knkind="${k}" aria-pressed="${KN.kind === k}" class="${KN.kind === k ? 'on' : ''}">${mark(k, '', 'xs')}${FULL[k]}</button>`).join('')}
@@ -1224,8 +1226,8 @@ function kJobRow(B, j, ended) {
 }
 const kSubRow = (s, a) => `<button class="kb sub${subOn(a) ? '' : ' was'}" data-go="${esc(s.id)}" data-tab="sub/${esc(a.id)}"><span class="kb-i">${I.spark}</span><span class="kb-w"><b title="${esc(a.task || a.type)}">${esc(a.task || a.type)}</b><small>${kSegs([subWho(a), ...esc(subLabel(a)).split(' · ')])}</small></span>${chev(false)}</button>`;
 function kKidRow(c) {
-  const [cst, cl] = standing(c), off = ['gone', 'ended'].includes(c.state);
-  return `<div class="kb kid${cst === 'working' ? '' : ' was'}">${mark(c.kind, cst, 'sm')}<button class="kb-w" data-go="${esc(c.id)}"><b title="${esc(titleOf(c))}">${esc(titleOf(c))}</b><small>${esc(cl)} ${ago(c.since)}${c.summary ? ' · ' + esc(c.summary) : ''}</small></button>${off ? '' : `<button class="btn" data-stop="${esc(c.id)}">${t('停止')}</button>`}</div>`;
+  const [cst, cl] = standing(c);
+  return `<div class="kb kid${cst === 'working' ? '' : ' was'}">${mark(c.kind, cst, 'sm')}<button class="kb-w" data-go="${esc(c.id)}"><b title="${esc(titleOf(c))}">${esc(titleOf(c))}</b><small>${esc(cl)} ${ago(c.since)}${c.summary ? ' · ' + esc(c.summary) : ''}</small></button>${kidStop(c)}</div>`;
 }
 // (a session it started: how it stands, what it is to this one, and the way in. It is ended on its own page)
 const KMADE = { own: ['交给它自己做', 'its own work now'], pass: ['转给它的项目', 'passed on to its project'], answer: ['做完回答这条会话', 'answers this session'] };
@@ -1393,7 +1395,7 @@ function kDrawSpace() {
     $('#spHead').innerHTML = `<div class="wk-top"><span class="ks-tile lg">${esc(sp.name.slice(0, 1).toUpperCase())}</span>
         ${KV.rename ? `<input class="field" id="spRename" value="${esc(sp.name)}" aria-label="${tt('工作区的名字', 'Workspace name')}">` : `<h1 data-sprename title="${tt('点一下改名', 'Click to rename')}">${esc(sp.name)}</h1>`}
         <span class="sub">${tt(`${sp.places.length} 个目录，${sp.n} 条会话${sp.live ? `，${sp.live} 条在跑` : ''}`, `${sp.places.length} folder${sp.places.length === 1 ? '' : 's'}, ${sp.n} session${sp.n === 1 ? '' : 's'}${sp.live ? `, ${sp.live} running` : ''}`)}</span>
-        <span class="sp"></span><a class="btn primary" href="#/" data-knew="${esc(sp.id)}">${I.plus}${tt('新会话', 'New session')}</a></div>
+        <span class="sp"></span><a class="lnk" href="#/rules/w/${encodeURIComponent(sp.id)}">${tt('agent 的规则', 'Rules for agents')}</a><a class="btn primary" href="#/" data-knew="${esc(sp.id)}">${I.plus}${tt('新会话', 'New session')}</a></div>
       <nav class="wk-tabs">${tabs.map(([x, l, n]) => `<a href="#/w/${encodeURIComponent(sp.id)}${x === 'sessions' ? '' : '/' + x}" class="${tab === x ? 'on' : ''}">${l}${n ? `<em>${big(n)}</em>` : ''}</a>`).join('')}</nav>`;
     if (KV.rename && $('#spRename')) { $('#spRename').focus(); $('#spRename').select(); }
   });
@@ -1680,7 +1682,7 @@ const kMenusShut = () => { KV.places = KV.menu = KV.arr = KV.model = KV.place = 
 window.build = function () {
   kMenusShut();
   if (phone() && route.name === 'review') { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>${tt('简报', 'Briefings')}</b>`; return kBuildReview(); }
-  if (phone() && route.name === 'agents') { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>Agent</b>`; return kBuildAgents(); }
+  if (phone() && ['agents', 'rules'].includes(route.name)) { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>Agent</b>`; return route.name === 'rules' ? kBuildRules() : kBuildAgents(); }
   const mine = kPlugPage(route.name);
   if (phone() && mine) { closeOverlays(); $('#crumbs').innerHTML = `${I.chev}<b>${esc(tt(mine.zh, mine.en))}</b>`; return mine.build(); }
   if (phone()) return OLD.build();
@@ -1693,6 +1695,7 @@ window.build = function () {
   else if (r.name === 'all') kBuildAll();
   else if (r.name === 'plans') kBuildPlans();
   else if (r.name === 'agents') kBuildAgents();
+  else if (r.name === 'rules') kBuildRules();
   else if (r.name === 'review') kBuildReview();
   else if (mine) mine.build();
   else OLD.build();
@@ -1700,7 +1703,7 @@ window.build = function () {
 window.render = function () {
   if (!S) return;
   if (phone() && route.name === 'review') { OLD.drawRail(); OLD.drawSide(); return kDrawReview(); }
-  if (phone() && route.name === 'agents') { OLD.drawRail(); OLD.drawSide(); return kDrawAgents(); }
+  if (phone() && ['agents', 'rules'].includes(route.name)) { OLD.drawRail(); OLD.drawSide(); return route.name === 'rules' ? kDrawRules() : kDrawAgents(); }
   const mine = kPlugPage(route.name);
   if (phone() && mine) { OLD.drawRail(); OLD.drawSide(); return mine.draw(); }
   if (phone()) return OLD.render();
@@ -1715,6 +1718,7 @@ window.render = function () {
   else if (r.name === 'all') kDrawAll();
   else if (r.name === 'plans') kDrawPlans();
   else if (r.name === 'agents') kDrawAgents();
+  else if (r.name === 'rules') kDrawRules();
   else if (r.name === 'review') kDrawReview();
   else if (kPlugPage(r.name)) kPlugPage(r.name).draw();
   else return OLD.render();
@@ -1735,7 +1739,7 @@ function kHitRows(hits, q) {
 // (the pages of this side by their names, those with no way in on the row among them: only when looked for)
 function kPalPages(q) {
   if (!q) return [];
-  const pages = [['#/agents', I.grid, 'Agent', 'Agents', '账号 额度 模型 用量 accounts limits models'], ...kChips().map(c => [c.href, c.icon, c.zh, c.en, c.key]), ['#/tasks', I.check, '任务', 'Tasks', ''], ['#/review', KI.back, '简报', 'Briefings', '日报 周报'], ['#/boards', I.chat, '讨论', 'Discussions', '频道 channels'],
+  const pages = [['#/agents', I.grid, 'Agent', 'Agents', '账号 额度 模型 用量 accounts limits models'], ['#/rules', I.doc, 'agent 的规则', 'Rules for agents', '偏好 复查 轮 子 agent 模型 强度 记忆 claude.md agents.md preferences reviews sub-agents models effort memory'], ...kChips().map(c => [c.href, c.icon, c.zh, c.en, c.key]), ['#/tasks', I.check, '任务', 'Tasks', ''], ['#/review', KI.back, '简报', 'Briefings', '日报 周报'], ['#/boards', I.chat, '讨论', 'Discussions', '频道 channels'],
     ['#/talk', I.mail, '消息', 'Messages', '信 mail'], ['#/reports', I.doc, '报告', 'Reports', ''], ['#/queue', I.list, '排队', 'Queue', ''], ...(phone() ? [] : [['#/plans', KI.clock, '定时', 'By the clock', '计划 plans'], ['#/all', KI.shut, '全部会话', 'All sessions', '归档 archived']])];
   return pages.filter(([, , ...words]) => words.some(x => x.toLowerCase().includes(q))).map(([href, icon, zh, en]) => ({ href, icon, label: tt(zh, en), sub: tt('页面', 'Page') }));
 }
@@ -1767,6 +1771,7 @@ window.palItems = function () { return phone() ? OLD.palItems() : []; };
 // (settings: the way new terminals are opened, a pane of its own)
 window.drawSettings = function () {
   for (const [x, zh, en] of [['terminal', '终端', 'Terminals'], ['notify', '通知', 'Notifications']]) { const b = document.querySelector(`#settingsNav [data-pane="${x}"]`); if (b) b.textContent = tt(zh, en); }
+  $('#setRules').textContent = tt('agent 的规则', 'Rules for agents');
   if (pane !== 'terminal' && pane !== 'notify') return OLD.drawSettings();
   document.querySelectorAll('#settingsNav button').forEach(b => b.classList.toggle('on', b.dataset.pane === pane));
   if (pane === 'notify') {

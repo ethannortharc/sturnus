@@ -4,7 +4,7 @@ members = ["crates/*"]
 exclude = ["zellij-jump"]
 
 [workspace.package]
-version = "0.62.0"
+version = "0.63.0"
 edition = "2024"
 license = "MIT"
 authors = ["Ethan H.B. Zhou"]
@@ -60,6 +60,7 @@ sturnus-news = { path = "crates/news" }
 sturnus-companion = { path = "crates/companion" }
 sturnus-machine = { path = "crates/machine" }
 sturnus-tools = { path = "crates/tools" }
+sturnus-rules = { path = "crates/rules" }
 
 [profile.release]
 opt-level = 3

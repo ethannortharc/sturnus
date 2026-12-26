@@ -62,6 +62,19 @@ const dkKey = k => DKS_KEY.test(k) || DKPLUG.cards.some(re => re.test(k));
 // (when each section's `load` was last called from a draw, and how often it may be: no more than once in five seconds,
 // whatever the section does, so that no plugin's script can make the page ask in a loop)
 const DKPLUG_LOADED = new Map(), DKPLUG_EVERY = 5000;
+// (what names a control across two drawings of a section: what it is, where it leads and what it says of itself in
+// `data-…`; of several named alike, the one in the same place among them)
+const DK_CTRL = 'button, a, input, select, textarea, summary, [tabindex]';
+const dkCtrl = x => JSON.stringify([x.tagName, x.getAttribute('href') || '', { ...x.dataset }]);
+// (a section drawn by FN, and the control in it that the person was on has the focus again)
+function dkKeepFocus(el, fn) {
+  const act = document.activeElement, on = act && act !== el && el.contains && el.contains(act) ? dkCtrl(act) : '';
+  const n = on ? [...el.querySelectorAll(DK_CTRL)].filter(x => dkCtrl(x) === on).indexOf(act) : -1;
+  fn();
+  if (!on) return;
+  const same = [...el.querySelectorAll(DK_CTRL)].filter(x => dkCtrl(x) === on), again = same[n] || same[0];
+  if (again) again.focus({ preventScroll: true });
+}
 // (the sections built-in plugins add to the page VIEW, each in a box of its own inside BOX, drawn when what it is drawn
 // from changed; one that fails is left out, and the page is drawn all the same)
 function dkPlugParts(view, box) {
@@ -74,7 +87,7 @@ function dkPlugParts(view, box) {
     if (!el) { el = document.createElement('div'); el.dataset.plugPart = p.key; box.appendChild(el); delete sig[k]; }
     try {
       if (typeof p.load === 'function' && (last === undefined || Math.abs(now - last) >= DKPLUG_EVERY)) { DKPLUG_LOADED.set(k, now); p.load(); }
-      draw(k, [p.sig ? p.sig() : 0, LANG], () => { el.innerHTML = p.html(); });
+      draw(k, [p.sig ? p.sig() : 0, LANG], () => dkKeepFocus(el, () => { el.innerHTML = p.html(); }));
     } catch (e) { console.error(e); }
   }
 }

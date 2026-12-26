@@ -151,7 +151,7 @@ fn window(k: &str, mins: i64, pct: f64, resets: Value) -> Obj {
 /// How much of Claude Code's 5-hour and 7-day windows is used, as its status line was last told (amail's is put in
 /// front of the person's own to note it: Claude Code writes it nowhere else): ([{k, mins, pct, resets}], when read).
 /// A window whose time has come has started anew, and is left out until it is heard of again. (When read: a float, or
-/// the int 0 with no window, as the Python gives it.)
+/// the int 0 with no window, as the Python gives it; one heard of before another of them says itself when: `at`.)
 pub fn claude_limits(conf: &str, now: Option<f64>) -> Result<(Vec<Obj>, Value)> {
     let now = now_or(now);
     let who = if conf.is_empty() {
@@ -173,7 +173,7 @@ pub fn claude_limits(conf: &str, now: Option<f64>) -> Result<(Vec<Obj>, Value)> 
         Some(Value::Object(w)) => Some(w),
         _ => None,
     };
-    let (mut out, mut seen) = (vec![], 0.0f64);
+    let (mut out, mut heards): (Vec<Obj>, Vec<f64>) = Default::default();
     for (k, key, mins) in [("5h", "five_hour", 300), ("7d", "seven_day", 10080)] {
         let Some(Value::Object(w)) = windows.and_then(|ws| ws.get(key)) else {
             continue;
@@ -195,10 +195,14 @@ pub fn claude_limits(conf: &str, now: Option<f64>) -> Result<(Vec<Obj>, Value)> 
         out.push(window(k, mins, used, json!(resets)));
         // (when what is shown was last heard: the file itself is written at every redraw of any session)
         let heard = [at(w, "seen"), at(w, "heard")];
-        seen = heard
-            .iter()
-            .filter_map(|t| py::plain_num(t))
-            .fold(seen, f64::max);
+        let heard = heard.iter().filter_map(|t| py::plain_num(t));
+        heards.push(heard.fold(0.0, f64::max));
+    }
+    let seen = heards.iter().copied().fold(0.0, f64::max);
+    for (w, heard) in out.iter_mut().zip(heards) {
+        if 0.0 < heard && heard < seen {
+            w.insert("at".into(), json!(heard));
+        }
     }
     let at = if seen > 0.0 { json!(seen) } else { json!(0) };
     Ok((out, at))

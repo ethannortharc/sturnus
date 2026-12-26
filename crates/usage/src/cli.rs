@@ -17,6 +17,10 @@
 //! (tokens, and an estimate at the API's list price) by project, session, model and sub-agent, as the block 「费用」
 //! shows it: so that an agent can see what its own project and session cost. `--here`: the project of the folder it is
 //! run in only. Its answer says in its first line that it is data.
+//!
+//! **`amail usage active [--by day|week] [--agent claude|codex] [--of DAY] [--json]`.** How much of each day or week
+//! the agents were at work, as the panel 「活动」 on 总览 shows it, and where the hours of the last one (or of DAY's)
+//! went. Data too, and says so.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -43,17 +47,25 @@ pub const HELP: &str = "  amail usage [--days N]      which parts of Sturnus are
   amail usage spend [--days N] [--by project|session|model] [--here] [--json]
                               what the agents' work cost: tokens, the cache's hit rate and an estimate at the API's
                               list price, by project, session, model and sub-agent, read from the agents' own files
-                              on this machine. --here: this folder's project only; --json: as data";
+                              on this machine. --here: this folder's project only; --json: as data
+  amail usage active [--by day|week] [--agent claude|codex] [--of YYYY-MM-DD] [--json]
+                              how much of each of the last days (or weeks) the agents were at work: the hours with
+                              one at work and all their hours, the longest stretch, how many at once; where the
+                              hours of the last one (or of the one named) went, by project and session; which hours
+                              are usually free, and what is left of the week's allowance at this pace";
 
 const USE: &str = "usage: amail usage [--days N|all]
        amail usage spend [--days N|all] [--by project|session|model] [--here] [--json]
+       amail usage active [--by day|week] [--agent claude|codex] [--of YYYY-MM-DD] [--json]
 Which parts of Sturnus are used, how often and for how long: the views of its pages (times opened, time before the
 person), the person's actions, the amail words sessions use, how what was said to the bot ended, and what is rarely
 or never used. Names and numbers only; counted and kept on this machine, sent nowhere.
 spend: what the agents' work cost, read from their own conversation files on this machine (tokens, models, sessions,
 folders; nothing they said): the estimated cost at the API's list price, the tokens and the cache's hit rate, by
 project, by session (the ten that cost most, or all with --by session), by model, and how much was sub-agents'.
---here: only the project of the folder it is run in. --json: the same as data. N: 30 by default.";
+--here: only the project of the folder it is run in. --json: the same as data. N: 30 by default.
+active: when the agents were at work, read from the same files (times only): the last 14 days, or 8 weeks by their
+Mondays, and where the hours of the last of them went (of another: --of, its day as listed).";
 
 fn me_uid() -> u32 {
     // SAFETY: geteuid cannot fail.
@@ -243,6 +255,36 @@ fn spend_of(args: &[String]) -> Result<Value, String> {
     Ok(json!({"spend": true, "days": days, "by": by, "here": here, "json": as_json}))
 }
 
+/// What `amail usage active ARGS` asks, or why it cannot be asked so.
+fn active_of(args: &[String]) -> Result<Value, String> {
+    let (mut by, mut agent, mut of, mut as_json) = ("day", "", "", false);
+    let mut i = 0;
+    while i < args.len() {
+        let next = args.get(i + 1).map(String::as_str);
+        match (args[i].as_str(), next) {
+            ("--by", Some(b @ ("day" | "week"))) => by = b,
+            ("--by", _) => return Err("--by is day or week".into()),
+            ("--agent", Some(a @ ("claude" | "codex"))) => agent = a,
+            ("--agent", _) => return Err("--agent is claude or codex".into()),
+            ("--of", Some(d)) if a_day(d) => of = d,
+            ("--of", _) => return Err("--of is a day as listed, YYYY-MM-DD".into()),
+            ("--json", _) => as_json = true,
+            _ => return Err(USE.to_string()),
+        }
+        i += if args[i] == "--json" { 1 } else { 2 };
+    }
+    Ok(json!({"active": true, "by": by, "agent": agent, "of": of, "json": as_json}))
+}
+
+/// Whether S is written as a day is (`YYYY-MM-DD`).
+fn a_day(s: &str) -> bool {
+    s.len() == 10
+        && s.bytes().enumerate().all(|(i, b)| match i {
+            4 | 7 => b == b'-',
+            _ => b.is_ascii_digit(),
+        })
+}
+
 /// `amail usage ARGS`: what to print, and the code to end with (0 the lists, 2 what cannot be asked so, 3 nobody
 /// answered: no deck runs here, or the plugin is off).
 pub fn run(args: &[String]) -> (String, i32) {
@@ -254,6 +296,7 @@ pub fn run(args: &[String]) -> (String, i32) {
     }
     let body = match args.first().map(String::as_str) {
         Some("spend") => spend_of(&args[1..]),
+        Some("active") => active_of(&args[1..]),
         _ => days_of(args).map(|days| json!({"days": days})),
     };
     let body = match body {

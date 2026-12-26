@@ -8,7 +8,7 @@
 
 'use strict';
 
-const OV = { j: null, at: 0, busy: false, gen: 0, again: false, going: new Map(), sig: '', open: new Set(), files: {}, filter: '', rest: false, span: store.get('deck.over.span', 30) === 7 ? 7 : 30 };
+const OV = { j: null, at: 0, plugged: 0, busy: false, gen: 0, again: false, going: new Map(), sig: '', open: new Set(), files: {}, filter: '', rest: false, span: store.get('deck.over.span', 30) === 7 ? 7 : 30 };
 const OV2 = { parseRoute: window.parseRoute, build: window.build, render: window.render };
 DKP.push('over');
 
@@ -312,7 +312,32 @@ function ovBuild() {
   $('#view').innerHTML = dkFrame(`<div class="dk-page pk-page ov-page"><div class="dk-panel pk-root ov-root" id="ov"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`);
   ovLoad(true);
 }
+// (FN draws in EL, and the list stays where the person had it: the first row in sight before, of the lists or of the
+// folded one, is at the same height after, whatever was opened or came in above it. With no row in sight the page
+// stands above the lists, and is left as it stands)
+function ovStay(el, fn) {
+  const was = el.querySelector('.ov-body'), y = was ? was.scrollTop : 0, box = was ? was.getBoundingClientRect() : null;
+  const mark = was && y ? [...was.querySelectorAll('.ov-row, .ov-old li')].find(x => { const b = x.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; }) : null;
+  const markId = mark ? mark.dataset.id : '', markIn = mark && mark.matches('.ov-old li') ? '.ov-old li' : '.ov-row', markY = mark ? mark.getBoundingClientRect().top : 0;
+  fn();
+  const now = el.querySelector('.ov-body');
+  if (now && y) {
+    now.scrollTop = y;
+    const same = markId ? [...now.querySelectorAll(markIn)].find(x => x.dataset.id === markId) : null;
+    if (same) now.scrollTop += same.getBoundingClientRect().top - markY;
+  }
+}
 function ovDraw() {
+  ovPage();
+  // (what built-in plugins add to this page, below its counts: desk.js's dkPlugParts. One that grew by itself does not
+  // push the lists away under the person's eyes; what the person opened in it opens where it stands)
+  const el = $('#ov'), box = $('#ovPlug');
+  if (!box) return;
+  const draw = () => dkPlugParts('over', box);
+  if (Date.now() - OV.plugged < 2000) draw(); else ovStay(el, draw);
+}
+document.addEventListener('click', e => { if (route.name === 'over' && e.target.closest && e.target.closest('#ovPlug')) OV.plugged = Date.now(); }, true);
+function ovPage() {
   dkLoad();
   const el = $('#ov'), j = OV.j;
   if (!el) return;
@@ -328,27 +353,21 @@ function ovDraw() {
   // named alike (a row's name and its "open the package" lead to one place) the one in the same place among them)
   const act = document.activeElement, at = act && el.contains(act) ? ovKey(act) : '';
   const atN = at ? [...el.querySelectorAll('button, a')].filter(x => ovKey(x) === at).indexOf(act) : -1;
-  // (and the list stays where the person had it: the first row in sight before, of the lists or of the folded one,
-  // is at the same height after, whatever was opened or came in above it. With no row in sight the page stands
-  // above the lists, and is left as it stands)
-  const was = el.querySelector('.ov-body'), y = was ? was.scrollTop : 0, box = was ? was.getBoundingClientRect() : null;
-  const mark = was && y ? [...was.querySelectorAll('.ov-row, .ov-old li')].find(x => { const b = x.getBoundingClientRect(); return b.bottom > box.top && b.top < box.bottom; }) : null;
-  const markId = mark ? mark.dataset.id : '', markIn = mark && mark.matches('.ov-old li') ? '.ov-old li' : '.ov-row', markY = mark ? mark.getBoundingClientRect().top : 0;
-  el.innerHTML = `<header class="pk-head ov-head"><div class="t"><h1>${tt('总览', 'Overview')}</h1></div>
+  // (the plugins' own part of the page is not drawn anew with it: the same box is put back in its place)
+  const plug = el.querySelector('#ovPlug'), inPlug = !!(plug && act && plug.contains(act));
+  ovStay(el, () => {
+    el.innerHTML = `<header class="pk-head ov-head"><div class="t"><h1>${tt('总览', 'Overview')}</h1></div>
       <p class="say">${tt(`在做的 ${sp.under.length} 件事：软件项目 ${sp.nSoft} 个，其他 ${sp.nOther} 件${sp.rest.length ? `；另有 ${sp.rest.length} 件一个月没动` : ''}。`, `${sp.under.length} matters under way: ${sp.nSoft} software, ${sp.nOther} other${sp.rest.length ? `; ${sp.rest.length} more untouched for a month` : ''}.`)}</p></header>
-    <div class="pk-body ov-body">${ovKeep(j)}${ovFacts(sp)}${ovLate(j)}
+    <div class="pk-body ov-body">${ovKeep(j)}${ovFacts(sp)}${ovLate(j)}<div id="ovPlug" class="ov-plug"></div>
       <div class="ov-pans">${ovAttention(j, sp)}${ovRhythm(j)}${ovNeeds(j, sp)}</div>
       ${f ? `<p class="ov-only">${tt('只看：', 'Only: ')}<b>${tt(f[1], f[2])}</b><button type="button" class="ov-lnk" data-ov-filter="${f[0]}">${tt('看全部', 'Show all')}</button></p>` : ''}
       ${ovList('software', sp.soft, sp.nSoft, j, top)}${ovList('other', sp.other, sp.nOther, j, top)}
       ${sp.rest.length ? `<section class="ov-sec rest"><h2><button type="button" class="ov-fold" data-ov-rest aria-expanded="${OV.rest}">${PK_DOWN}${tt('一个月没动的', 'Untouched for a month')}</button><span>${sp.rest.length}</span></h2>
         ${OV.rest ? `<ol class="ov-old">${sp.rest.map(r => `<li data-id="${esc(r.id)}"><a href="${r.has ? pkHref(r.id) : dkHref(r.id)}">${esc(ovName(r))}</a>${ovOldSort(r)}<span class="q">${esc(ovWhen(r.at, j.now))}</span><span class="sw">${r.folder && j.on ? ovHold(r) : ''}</span></li>`).join('')}</ol>` : ''}</section>` : ''}
     </div>`;
-  const now = el.querySelector('.ov-body');
-  if (now && y) {
-    now.scrollTop = y;
-    const same = markId ? [...now.querySelectorAll(markIn)].find(x => x.dataset.id === markId) : null;
-    if (same) now.scrollTop += same.getBoundingClientRect().top - markY;
-  }
+    if (plug) el.querySelector('#ovPlug').replaceWith(plug);
+  });
+  if (inPlug) act.focus({ preventScroll: true });
   if (at) { const same = [...el.querySelectorAll('button, a')].filter(x => ovKey(x) === at), again = same[atN] || same[0]; if (again) again.focus({ preventScroll: true }); }
 }
 // (what names a control across two drawings: what it does and to which matter, and for the two that open a row which

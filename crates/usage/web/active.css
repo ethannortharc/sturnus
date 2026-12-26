@@ -1,0 +1,186 @@
+/* Sturnus: how much of the day the agents work (active.js, the built-in plugin `usage`): the panel 「活动」 on 总览.
+   It stands among the overview's own panels (over.css: .ov-pan, .ov-seg, .ov-lnk, .ov-key) and takes every colour,
+   radius and shade from the desk's (desk.css: --dk-*). Its shades of work are one blue in four steps, mixed with
+   what is behind them, so that they hold on every look; each step clears the ground at 2:1 and the next by a visible
+   step, light and dark. It asks the width of the overview (the container `ov`). */
+
+.ac { --ac-0: var(--dk-track); --ac-h: color-mix(in srgb, var(--dk-go) 26%, transparent); --ac-1: color-mix(in srgb, var(--dk-go) 48%, transparent); --ac-2: color-mix(in srgb, var(--dk-go) 74%, transparent); --ac-3: var(--dk-go); --ac-4: color-mix(in srgb, var(--dk-go) 62%, var(--dk-ink));
+  --ac-lit: rgba(255, 255, 255, .95); --ac-dim: rgba(40, 50, 80, .2); --ac-groove: rgba(40, 50, 80, .13);
+  display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+:root[data-theme="dark"] .ac { --ac-h: color-mix(in srgb, var(--dk-go) 22%, transparent); --ac-1: color-mix(in srgb, var(--dk-go) 40%, transparent); --ac-2: color-mix(in srgb, var(--dk-go) 68%, transparent); --ac-4: color-mix(in srgb, var(--dk-go) 52%, var(--dk-ink));
+  --ac-lit: rgba(255, 255, 255, .09); --ac-dim: rgba(0, 0, 0, .5); --ac-groove: rgba(0, 0, 0, .42); }
+.ac u { text-decoration: none; }
+.ac-hid { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ac-unit { font-size: 12px; font-weight: 400; color: var(--dk-faint); }
+
+.ac-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 2px; }
+.ac-top h2 { margin: 0 4px 0 0; font-size: 15px; line-height: 22px; font-weight: 650; }
+.ac-read { font-size: 12px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.ac-none { min-height: 330px; }
+.ac-grid { display: grid; grid-template-columns: minmax(480px, 4fr) minmax(0, 5fr); gap: 12px; transition: opacity .16s; }
+.ac.wait .ac-grid { opacity: .5; }
+
+/* ---------- the day chosen ---------- */
+.ac-day h3 i { margin-left: 6px; font-style: normal; font-weight: 400; color: var(--dk-faint); }
+.ac-day h3 .ov-lnk, .ac-foot .ov-lnk, .ac-more, .ac-end .ov-lnk { font-size: 12px; font-weight: 400; color: var(--dk-mut); }
+.ac-face { display: grid; grid-template-columns: 220px minmax(0, 1fr); align-items: center; gap: 24px; flex: 1; }
+/* (a raised disc with a groove cut into it, in which the hours lie; the middle is raised again) */
+.ac-dial { position: relative; justify-self: center; width: 100%; max-width: 220px; aspect-ratio: 1; border-radius: 50%; background: radial-gradient(120% 120% at 30% 18%, var(--ac-lit) 0%, transparent 62%), var(--dk-still); box-shadow: inset 0 1px 0 var(--ac-lit), 0 14px 26px -16px var(--ac-dim), 0 2px 5px -1px var(--ac-groove); }
+.ac-dial::before { content: ""; position: absolute; inset: 3.4%; border-radius: 50%; background: var(--dk-track); opacity: .55; box-shadow: inset 0 3px 6px var(--ac-dim), inset 0 -1px 0 var(--ac-lit); -webkit-mask: radial-gradient(closest-side, transparent 75%, #000 75.6%); mask: radial-gradient(closest-side, transparent 75%, #000 75.6%); }
+.ac-dial::after { content: ""; position: absolute; inset: 15.2%; border-radius: 50%; background: radial-gradient(130% 130% at 32% 16%, var(--ac-lit) 0%, transparent 60%); box-shadow: 0 5px 14px -5px var(--ac-dim), inset 0 1px 0 var(--ac-lit); }
+.ac-dial .ring { position: absolute; inset: 4.6%; border-radius: 50%; -webkit-mask: radial-gradient(closest-side, transparent 78.6%, #000 79.2%, #000 99.2%, transparent); mask: radial-gradient(closest-side, transparent 78.6%, #000 79.2%, #000 99.2%, transparent); }
+.ac-dial.week .ring { -webkit-mask: radial-gradient(closest-side, transparent 78.6%, #000 79.2%, #000 99.2%, transparent), repeating-conic-gradient(transparent 0deg .7deg, #000 .9deg 50.5deg, transparent 50.7deg 51.4286deg); -webkit-mask-composite: source-in; mask: radial-gradient(closest-side, transparent 78.6%, #000 79.2%, #000 99.2%, transparent), repeating-conic-gradient(transparent 0deg .7deg, #000 .9deg 50.5deg, transparent 50.7deg 51.4286deg); mask-composite: intersect; }
+.ac-dial svg { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; fill: none; stroke: none; overflow: visible; pointer-events: none; }
+.ac-dial .t, .ac-dial .m { stroke: var(--dk-faint); stroke-width: 1; stroke-linecap: round; opacity: .55; }
+.ac-dial .m { stroke: var(--dk-mut); stroke-width: 1.4; opacity: .9; }
+.ac-dial text { fill: var(--dk-faint); font-size: 10.5px; text-anchor: middle; dominant-baseline: central; font-variant-numeric: tabular-nums; }
+.ac-dial .hand { stroke: var(--dk-ink); stroke-width: 2; stroke-linecap: round; }
+.ac-dial .pin { fill: var(--dk-ink); stroke: var(--ac-lit); stroke-width: 1.2; }
+/* (where the arrow keys are) */
+.ac-dial .eye { fill: none; stroke: var(--dk-ink); stroke-width: 2; opacity: 0; }
+.ac-dial:focus-visible .eye { opacity: 1; }
+.ac-dial .mid { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; pointer-events: none; }
+.ac-dial .mid b { font-size: 42px; line-height: 46px; font-weight: 640; letter-spacing: -.03em; color: var(--dk-ink); }
+.ac-dial .mid span { font-size: 12px; line-height: 17px; color: var(--dk-mut); }
+.ac-dial .mid i { font-style: normal; font-size: 11px; line-height: 16px; color: var(--dk-faint); font-variant-numeric: tabular-nums; }
+
+.ac-figs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 20px; margin: 0; }
+.ac-figs > div { min-width: 0; }
+.ac-figs dt { font-size: 12px; line-height: 17px; color: var(--dk-mut); }
+.ac-figs dd { margin: 0; }
+.ac-figs b { font-size: 22px; line-height: 28px; font-weight: 640; letter-spacing: -.015em; color: var(--dk-ink); }
+.ac-figs u { margin-left: 3px; font-size: 12.5px; color: var(--dk-mut); }
+.ac-figs span { display: block; font-size: 11.5px; line-height: 16px; color: var(--dk-faint); overflow-wrap: anywhere; }
+
+/* ---------- a row a day ---------- */
+.ac-tab { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: 12.5px; line-height: 18px; font-variant-numeric: tabular-nums; }
+.ac-tab th, .ac-tab td { position: relative; width: 58px; padding: 0 0 0 10px; height: 30px; font-weight: 400; text-align: right; white-space: nowrap; vertical-align: middle; }
+.ac-tab th:last-child, .ac-tab td:last-child { width: 72px; padding-right: 10px; }
+.ac-tab th:first-child { width: 104px; padding: 0; text-align: left; }
+.ac-tab .s { width: auto; padding: 0 6px 0 4px; }
+.ac-tab thead th { height: 24px; font-size: 11.5px; line-height: 16px; color: var(--dk-faint); vertical-align: bottom; padding-bottom: 5px; }
+.ac-tab td { color: var(--dk-mut); }
+.ac-tab td.n { font-weight: 600; color: var(--dk-ink); }
+.ac-tab tbody tr { cursor: pointer; }
+.ac-tab tbody tr > :first-child { border-radius: 10px 0 0 10px; }
+.ac-tab tbody tr > :last-child { border-radius: 0 10px 10px 0; }
+.ac-tab tbody tr:hover > * { background: color-mix(in srgb, var(--dk-idle-tint) 55%, transparent); }
+.ac-tab tbody tr.on > * { background: var(--dk-idle-tint); }
+.ac-tab tbody tr.on td { color: var(--dk-ink); }
+.ac-tab th button, .ac-tab th > span:not(.ac-hid) { display: flex; align-items: baseline; gap: 6px; width: 100%; padding: 4px 0 4px 10px; border: 0; background: none; font: inherit; text-align: left; color: var(--dk-ink); }
+.ac-tab th button { cursor: pointer; }
+.ac-tab th b { font-weight: 500; }
+.ac-tab tr.on th b { font-weight: 650; }
+.ac-tab th i { font-style: normal; font-size: 11.5px; color: var(--dk-faint); overflow: hidden; text-overflow: ellipsis; }
+.ac-strip { position: relative; display: block; height: 16px; border-radius: 4px; background-color: color-mix(in srgb, var(--dk-track) 38%, transparent); background-repeat: no-repeat; }
+/* (the hours' lines, cut out of the strips: every six hours, every day of a week) */
+.ac-strip::after { content: ""; position: absolute; inset: 0; background: repeating-linear-gradient(90deg, transparent 0 calc(25% - 1px), var(--dk-panel) calc(25% - 1px) 25%); clip-path: inset(0 2px 0 0); pointer-events: none; }
+.ac-strip.week::after { background: repeating-linear-gradient(90deg, transparent 0 calc(100% / 7 - 2px), var(--dk-panel) calc(100% / 7 - 2px) calc(100% / 7)); }
+.ac-strip .now { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px; background: var(--dk-ink); }
+.ac-axis { position: relative; display: block; height: 14px; }
+.ac-axis i { position: absolute; bottom: 0; transform: translateX(-50%); font-style: normal; font-size: 11px; line-height: 14px; }
+.ac-axis i.a { transform: none; }
+.ac-axis i.z { transform: translateX(-100%); }
+.ac-tab tfoot th, .ac-tab tfoot td { height: 36px; border-top: 1px solid var(--dk-hair); }
+.ac-tab tfoot td.n { font-weight: 500; }
+.ac-strip.u { height: 12px; }
+.ac-tab .free { position: absolute; bottom: -7px; height: 4px; border: solid var(--dk-mut); border-width: 0 1px 1px; border-radius: 0 0 2px 2px; pointer-events: none; }
+.ac-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 16px; margin-top: auto; }
+.ac-key { margin: 0; padding: 0; }
+.ac-key i { display: inline-block; width: 14px; height: 8px; border-radius: 2px; }
+.ac-key .c0 { background: var(--ac-0); } .ac-key .c1 { background: var(--ac-1); } .ac-key .c2 { background: var(--ac-2); } .ac-key .c3 { background: var(--ac-3); } .ac-key .c4 { background: var(--ac-4); }
+.ac-key .fr { height: 4px; border: solid var(--dk-mut); border-width: 0 1px 1px; border-radius: 0 0 2px 2px; }
+
+/* ---------- where the hours went ---------- */
+.ac-list { display: flex; flex-direction: column; gap: 1px; margin: 0 -8px; padding: 0; list-style: none; }
+.ac-list .p { display: grid; grid-template-columns: 14px minmax(0, 1.1fr) minmax(40px, 1fr) 6em; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: 10px; background: none; font: inherit; font-size: 12.5px; line-height: 18px; text-align: left; color: var(--dk-ink); cursor: pointer; }
+.ac-list .p:hover { background: var(--dk-idle-tint); }
+.ac-list .chev svg { display: block; width: 12px; height: 12px; fill: none; stroke: var(--dk-faint); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; transition: transform .16s; }
+.ac-list .on .chev svg { transform: rotate(90deg); }
+.ac-list .p .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ac-list .p .b { height: 6px; border-radius: 3px; background: var(--dk-track); overflow: hidden; }
+.ac-list .p .b i { display: block; height: 100%; border-radius: 3px; background: var(--dk-go); }
+.ac-list b { font-weight: 500; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ac-list .in { margin: 2px 8px 8px 21px; padding: 2px 0 2px 10px; border-left: 1px solid var(--dk-hair); }
+.ac-list .in ul { margin: 0; padding: 0; list-style: none; }
+.ac-list .in li { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 12.5px; line-height: 18px; }
+.ac-list .in .t { flex: 1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; }
+.ac-list .in .t > a, .ac-list .in .t > span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dk-ink); }
+.ac-list .in a:hover { text-decoration: underline; }
+.ac-list .in .t i { font-style: normal; font-size: 11.5px; color: var(--dk-faint); }
+.ac-list .in b { flex: none; color: var(--dk-mut); }
+.ac-list .in p { margin: 4px 0 2px; font-size: 12px; color: var(--dk-faint); }
+.ac-list .in p a { color: var(--dk-mut); text-decoration: underline; text-decoration-color: var(--dk-faint); text-underline-offset: 3px; }
+.ac-list .mark.sm { width: 18px; height: 18px; border-radius: 5px; }
+.ac-list .mark.sm svg { width: 11px; height: 11px; }
+.ac-more { align-self: flex-start; }
+
+/* ---------- the room there is ---------- */
+.ac-notes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr)); align-content: start; gap: 16px 32px; }
+.ac-notes > div { min-width: 0; }
+.ac-where:last-child { grid-column: 1 / -1; }
+.ac-notes h4 { margin: 0 0 3px; font-size: 13px; line-height: 20px; font-weight: 600; }
+.ac-notes p { margin: 0; font-size: 12.5px; line-height: 20px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.ac-notes p b { font-weight: 600; color: var(--dk-ink); }
+.ac-go { display: inline-block; margin-top: 8px; padding: 3px 12px; border-radius: var(--dk-r-ctl); background: var(--dk-on); box-shadow: var(--dk-on-shade); font-size: 12px; line-height: 20px; color: var(--dk-ink); }
+.ac-go:hover { text-decoration: underline; }
+.ac-notes .used { display: flex; gap: 2px; height: 6px; margin: 6px 0 7px; border-radius: 3px; background: var(--dk-track); overflow: hidden; }
+.ac-notes .used i { display: block; height: 100%; }
+.ac-notes .used .a { background: var(--dk-go); }
+.ac-notes .used .p { background: color-mix(in srgb, var(--dk-go) 34%, transparent); }
+
+.ac-end { margin: -2px 0 0; }
+.ac-how { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 32px; margin: 0; padding: 14px 16px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); }
+.ac-how dt { font-size: 12.5px; line-height: 19px; font-weight: 600; }
+.ac-how dd { margin: 0; font-size: 12.5px; line-height: 20px; color: var(--dk-mut); overflow-wrap: anywhere; }
+
+.ac-tip { position: fixed; left: 0; top: 0; z-index: 90; display: flex; flex-direction: column; padding: 6px 10px; border-radius: 9px; background: var(--dk-key); color: var(--dk-on-key); font-size: 12px; line-height: 17px; box-shadow: 0 8px 22px -8px rgba(0, 0, 0, .45); pointer-events: none; white-space: nowrap; }
+.ac-tip[hidden] { display: none; }
+.ac-tip b { font-weight: 600; }
+.ac-tip span { opacity: .72; font-variant-numeric: tabular-nums; }
+
+/* ---------- it comes in once: the dial around, the strips from the left ---------- */
+@property --ac-turn { syntax: "<angle>"; inherits: false; initial-value: 360deg; }
+@keyframes ac-turn { from { --ac-turn: 0deg; } to { --ac-turn: 360deg; } }
+@keyframes ac-grow { from { clip-path: inset(-10px 100% -10px -2px); } to { clip-path: inset(-10px -2px -10px -2px); } }
+@keyframes ac-show { from { opacity: 0; } to { opacity: 1; } }
+@media (prefers-reduced-motion: no-preference) {
+  .ac.in .ac-dial:not(.week) .ring { -webkit-mask: radial-gradient(closest-side, transparent 78.6%, #000 79.2%, #000 99.2%, transparent), conic-gradient(#000 var(--ac-turn), transparent 0deg); -webkit-mask-composite: source-in; mask: radial-gradient(closest-side, transparent 78.6%, #000 79.2%, #000 99.2%, transparent), conic-gradient(#000 var(--ac-turn), transparent 0deg); mask-composite: intersect; animation: ac-turn .9s cubic-bezier(.3, .7, .2, 1); }
+  .ac.in .ac-dial :is(.hand, .pin) { animation: ac-show .3s .7s both; }
+  .ac.in.all .ac-strip { animation: ac-grow .7s cubic-bezier(.3, .7, .2, 1) both; }
+  .ac.in.all tbody tr:nth-child(2) .ac-strip { animation-delay: .04s; } .ac.in.all tbody tr:nth-child(3) .ac-strip { animation-delay: .08s; } .ac.in.all tbody tr:nth-child(4) .ac-strip { animation-delay: .12s; }
+  .ac.in.all tbody tr:nth-child(5) .ac-strip { animation-delay: .16s; } .ac.in.all tbody tr:nth-child(6) .ac-strip { animation-delay: .2s; } .ac.in.all tbody tr:nth-child(n + 7) .ac-strip { animation-delay: .24s; }
+}
+
+/* ---------- by the room there is ---------- */
+@container ov (min-width: 1700px) {
+  .ac-grid { grid-template-columns: minmax(520px, 5fr) minmax(0, 9fr) minmax(400px, 5fr); }
+  .ac-notes { grid-column: 1 / -1; }
+  .ac-where:last-child { grid-column: auto; }
+}
+@container ov (max-width: 1060px) {
+  .ac-grid { grid-template-columns: minmax(0, 1fr); }
+  .ac-figs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@container ov (max-width: 760px) {
+  .ac-figs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container ov (max-width: 560px) {
+  .ac-face { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  /* (a row a day in two lines: its name and its figures, its strip under them) */
+  .ac-tab, .ac-tab thead, .ac-tab tbody, .ac-tab tfoot { display: block; }
+  .ac-tab tr { display: grid; grid-template-columns: minmax(0, 1fr) repeat(4, 52px); padding: 4px 8px 9px; border-radius: 10px; }
+  .ac-tab thead tr { padding-bottom: 2px; }
+  .ac-tab tr > *, .ac-tab tr > :first-child, .ac-tab tr > :last-child { width: auto; height: auto; padding: 0; border: 0; border-radius: 0; }
+  .ac-tab tbody tr > *, .ac-tab tbody tr:hover > *, .ac-tab tbody tr.on > * { background: none; }
+  .ac-tab tbody tr.on { background: var(--dk-idle-tint); }
+  .ac-tab tfoot { border-top: 1px solid var(--dk-hair); }
+  .ac-tab tfoot tr > * { height: auto; border: 0; }
+  .ac-tab th button, .ac-tab th > span:not(.ac-hid) { padding: 3px 0; }
+  .ac-tab td { line-height: 24px; }
+  .ac-tab tr > .s { grid-column: 1 / -1; grid-row: 2; padding: 2px 0 0; }
+  .ac-tab tfoot tr { padding-bottom: 14px; }
+  .ac-key { gap: 4px 10px; }
+  .ac-list .p { grid-template-columns: 14px minmax(0, 1fr) 5.4em; }
+  .ac-list .p .b { grid-column: 2 / -1; grid-row: 2; }
+}

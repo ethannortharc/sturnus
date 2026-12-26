@@ -170,6 +170,8 @@ pub struct Hub {
     launched: Mutex<Obj>,
     /// marker -> the task a session started from this page is for, until it is a session
     linking: Mutex<Obj>,
+    /// a Codex thread's id -> when the deck ended the window that showed it
+    windows_ended: Mutex<HashMap<String, f64>>,
     pub(crate) own: Mutex<Own>,
     /// The projects the page shows (`projects_shown`): none before the first collect.
     shown_projects: RwLock<Option<HashSet<String>>>,
@@ -229,6 +231,7 @@ impl Hub {
             pending: Mutex::new(Obj::new()),
             launched: Mutex::new(Obj::new()),
             linking: Mutex::new(Obj::new()),
+            windows_ended: Default::default(),
             own: Mutex::new(Own::default()),
             shown_projects: RwLock::new(None),
             teams_at: Mutex::new(0.0),
@@ -237,6 +240,27 @@ impl Hub {
             record_said: Mutex::default(),
             started: now(),
         }
+    }
+
+    /// The cards of what is not awaited any more (`launched_over`) taken off SHOWN; whether there was one.
+    fn cards_off(&self, shown: &mut Shown) -> bool {
+        let launched = self.launched.lock().unwrap();
+        let awaited = |id: &str| {
+            let mark = id.strip_prefix("new:");
+            mark.is_some_and(|m| launched.contains_key(m))
+        };
+        let stands = |s: &Obj| !has(s, "starting") || awaited(text_at(s, "id"));
+        if shown.everyone.iter().all(stands) {
+            return false;
+        }
+        let everyone = shown.everyone.iter().filter(|s| stands(s)).cloned();
+        shown.everyone = Arc::new(everyone.collect());
+        let mut state = (*shown.state).clone();
+        if let Some(Value::Array(rows)) = state.get_mut("sessions") {
+            rows.retain(|s| s.as_object().is_none_or(stands));
+        }
+        shown.replace(state);
+        true
     }
 
     /// The projects the page shows, for the loop that reads their git facts (`getattr(deck, 'projects_shown', busy)`:
@@ -485,6 +509,32 @@ impl api::Sessions for Hub {
             .values()
             .filter_map(Value::as_object)
             .any(|l| at(l, "kept").as_str() == Some(kid))
+    }
+
+    fn launched_of(&self, kid: &str) -> Vec<(String, Obj)> {
+        let launched = self.launched.lock().unwrap();
+        let its = launched
+            .iter()
+            .filter(|(_, l)| py::get(l, "kept").as_str() == Some(kid));
+        its.filter_map(|(m, l)| Some((m.clone(), l.as_object()?.clone())))
+            .collect()
+    }
+
+    fn launched_over(&self, marker: &str) {
+        self.launched.lock().unwrap().shift_remove(marker);
+        // (one still kept is let go of at the first look of a deck begun again)
+        let _ = launched::gone(&self.book, marker);
+        self.pending.lock().unwrap().shift_remove(marker);
+        self.linking.lock().unwrap().shift_remove(marker);
+        // (off the page now, not at the next look)
+        let mut shown = self.shown.lock().unwrap();
+        self.cards_off(&mut shown);
+        *self.all.write().unwrap() = shown.everyone.clone();
+    }
+
+    fn window_ended(&self, id: &str) {
+        let mut ended = self.windows_ended.lock().unwrap();
+        ended.insert(id.into(), now());
     }
 
     fn pending_put(&self, marker: &str, name: &str) {

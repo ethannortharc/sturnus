@@ -372,11 +372,13 @@ fn run_case(i: usize, case: &Value, caches: &Path, wasm: &Path) -> Value {
             })
             .collect()
     });
+    // (that a new group keeps nothing of what its first session was given is this program's own: tests/test_app.rs)
     let calls: Vec<Value> = runs
         .calls
         .lock()
         .unwrap()
         .iter()
+        .filter(|c| c.argv.iter().all(|a| a != "set-environment"))
         .map(|c| json!({"argv": c.argv, "timeout": c.timeout, "env": envdiff(c.env.as_ref())}))
         .collect();
     let text = json!({"name": case["name"], "results": results, "calls": calls}).to_string();
@@ -453,6 +455,10 @@ fn the_cases_come_out_the_same_through_the_python_and_the_rust() {
     // (what a terminal's environment changes shows whatever shell the tests are run from)
     let mut env = EnvGuard::new();
     env.set("TERM", "dumb").unset("COLORTERM");
+    // (that a terminal is given nothing of the session these are run in is this program's own: tests/test_app.rs)
+    for k in sturnus_base::procs::MARKS {
+        env.unset(k);
+    }
     // SAFETY: getuid cannot fail.
     let uid = unsafe { libc::getuid() };
     let here = env!("CARGO_MANIFEST_DIR");

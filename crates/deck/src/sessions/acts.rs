@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use sturnus_base::{now, paths, py, py_slice, tx};
 
 use super::collect::obj;
-use super::world::loc_of;
+use super::world::{end_all, loc_of, shared_service};
 use super::{Hub, ME_NAME, at, has, over, pid_at, text_at};
 use crate::api::{Done, Obj, Sessions};
 use crate::util::{Run, repr_of, say_how};
@@ -509,7 +509,9 @@ impl Hub {
         ))
     }
 
-    /// (a session another one started: it and the processes under it)
+    /// (a session another one started: it and the processes under it. Not a thread of Codex's own that another thread
+    /// started: that one's process is the shared service, or the window of the thread that started it, and ending it
+    /// would end those. Fixed after 0.62.0)
     pub(crate) fn act_stop(&self, b: &Obj) -> anyhow::Result<Done> {
         let s = self
             .about(b)
@@ -523,6 +525,27 @@ impl Hub {
                 ),
             );
         };
+        let a = &self.terms.a;
+        let (comm, _, born) = a.proc(pid).unwrap_or_default();
+        // (what it last said it said while its process ran. One of that number that began later, or is another program,
+        // is not its own)
+        let kind = text_at(&s, "kind");
+        let other = matches!(kind, "claude" | "codex") && comm != kind;
+        if born == 0.0 || other || born > py::num0(at(&s, "at")) + 2.0 {
+            return msg(
+                false,
+                tx("它的进程已经结束了", "Its process has ended already"),
+            );
+        }
+        if has(&s, "sub") || shared_service(&**a, pid, &comm) {
+            return msg(
+                false,
+                tx(
+                    "它没有单独的进程可以结束：它在 Codex 共用的后台服务里跑。去启动它的那条会话里让它停",
+                    "It has no process of its own to end: it runs in Codex's shared service. Have the session that started it stop it",
+                ),
+            );
+        }
         if paths::dry() {
             return msg(
                 false,
@@ -532,24 +555,7 @@ impl Hub {
                 ),
             );
         }
-        let a = &self.terms.a;
-        let kids: Vec<i64> = a
-            .pids()
-            .into_iter()
-            .filter(|p| {
-                a.ancestors(Some(*p))
-                    .iter()
-                    .skip(1)
-                    .any(|(up, _)| *up == pid)
-            })
-            .collect();
-        for p in std::iter::once(pid).chain(kids) {
-            // (never a group, never every process: only a process by its own number)
-            if p > 1 {
-                // SAFETY: kill sends a signal to one process; a number that names none is an error it reports.
-                unsafe { libc::kill(p as libc::pid_t, libc::SIGTERM) };
-            }
-        }
+        end_all(&**a, &crate::kept::sigterm, &[(pid, born)], &|_| true);
         let (name, parent) = (py::py_str(at(&s, "name")), py::py_str(at(&s, "parent")));
         msg(
             true,

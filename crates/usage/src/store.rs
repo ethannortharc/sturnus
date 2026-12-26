@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use sturnus_store::Book;
 
 use super::NAMES_A_DAY;
@@ -139,12 +139,10 @@ pub fn drop_before(book: &Book, day: &str) -> anyhow::Result<usize> {
     book.tx(|c| Ok(c.execute("DELETE FROM us_counts WHERE day < ?", [day])?))
 }
 
-/// Everything counted taken away.
-pub fn clear(book: &Book) -> anyhow::Result<()> {
-    book.tx(|c| {
-        c.execute("DELETE FROM us_counts", [])?;
-        Ok(())
-    })
+/// Everything counted taken away, through C.
+pub fn clear_in(c: &Connection) -> anyhow::Result<()> {
+    c.execute("DELETE FROM us_counts", [])?;
+    Ok(())
 }
 
 /// A value of the plugin's own kept under KEY.
@@ -160,11 +158,14 @@ pub fn meta(book: &Book, key: &str) -> anyhow::Result<Option<String>> {
 }
 
 pub fn meta_set(book: &Book, key: &str, value: &str) -> anyhow::Result<()> {
-    book.tx(|c| {
-        c.execute(
-            "INSERT INTO us_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-            params![key, value],
-        )?;
-        Ok(())
-    })
+    book.tx(|c| meta_in(c, key, value))
+}
+
+/// VALUE kept under KEY, through C.
+pub fn meta_in(c: &Connection, key: &str, value: &str) -> anyhow::Result<()> {
+    c.execute(
+        "INSERT INTO us_meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
 }

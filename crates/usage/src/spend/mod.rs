@@ -59,6 +59,64 @@ pub struct Status {
     pub dropped: String,
 }
 
+impl Status {
+    /// Whether a pass is due at NOW.
+    pub fn due(&self, now: f64) -> bool {
+        let since = now - self.at;
+        self.at == 0.0
+            || !(0.0..PASS_EVERY).contains(&since)
+            || (self.behind && since >= BEHIND_REST)
+            || (self.asked > self.at && since >= ASKED_AFTER)
+    }
+
+    /// Whether a session's question at NOW should have a pass first: the last one is old, and none has more to read (the
+    /// loop goes on with that).
+    pub fn old(&self, now: f64) -> bool {
+        !self.behind && (self.at == 0.0 || now - self.at >= ASKED_AFTER)
+    }
+}
+
+/// The files of FOUND that hold something new: what has changed since it was last read to its end, or is another file
+/// under the same name, by the place PLACE_OF gives each. Newest first.
+pub fn fresh<'f, 'p>(
+    found: &'f [Found],
+    place_of: impl Fn(&str) -> Option<&'p Place>,
+) -> Vec<&'f Found> {
+    let mut todo: Vec<&Found> = found
+        .iter()
+        .filter(|f| {
+            place_of(&f.path).is_none_or(|p| {
+                p.size != f.size
+                    || p.mtime != f.mtime
+                    || ((p.dev, p.ino) != (0, 0) && (p.dev, p.ino) != (f.dev, f.ino))
+            })
+        })
+        .collect();
+    todo.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
+    todo
+}
+
+/// Those of the files KEPT whose files are gone, FOUND being the files there are of the days kept.
+pub fn gone<'k>(found: &[Found], kept: impl Iterator<Item = &'k String>) -> Vec<String> {
+    let paths: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
+    kept.filter(|p| !paths.contains(p.as_str()))
+        .filter(|p| {
+            std::fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        })
+        .cloned()
+        .collect()
+}
+
+/// How much of FOUND is read, by the PLACES they are read to: the bytes read, and the bytes there are.
+pub fn so_far<'p>(found: &[Found], places: impl Iterator<Item = &'p Place>) -> (u64, u64) {
+    let at: HashMap<&str, u64> = places.map(|p| (p.path.as_str(), p.at)).collect();
+    let read = found
+        .iter()
+        .map(|f| at.get(f.path.as_str()).copied().unwrap_or(0).min(f.size))
+        .sum();
+    (read, found.iter().map(|f| f.size).sum())
+}
+
 /// What one pass did: the files read, the bytes read, the answers and requests counted, and whether more is left.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Passed {
@@ -169,26 +227,27 @@ impl Usage {
         }
     }
 
-    /// The loop's step: a pass when one is due. Nothing at all while the plugin is switched off. The seconds to rest.
+    /// The loop's step: a pass when one is due, for the tokens and for when the agents were at work (`active`), each as
+    /// its own last one stands. Nothing at all while the plugin is switched off. The seconds to rest.
     pub fn spend_loop(&self) -> f64 {
         if self.is_off() {
             return 30.0;
         }
-        let now = self.now();
-        let st = self.spend_status();
-        let since = now - st.at;
-        let due = st.at == 0.0
-            || !(0.0..PASS_EVERY).contains(&since)
-            || (st.behind && since >= BEHIND_REST)
-            || (st.asked > st.at && since >= ASKED_AFTER);
-        if due && let Err(e) = self.spend_pass() {
+        if self.spend_status().due(self.now())
+            && let Err(e) = self.spend_pass()
+        {
             tracing::warn!("usage: the agents' files could not be read: {e:#}");
+        }
+        if self.active_status().due(self.now())
+            && let Err(e) = self.active_pass()
+        {
+            tracing::warn!("usage: the agents' files could not be read for their hours: {e:#}");
         }
         LOOK
     }
 
     /// The first moment counted: the days kept, and not before the counts were last cleared. And the first day kept.
-    fn spend_from(&self, now: f64) -> anyhow::Result<(f64, String, String)> {
+    pub(crate) fn spend_from(&self, now: f64) -> anyhow::Result<(f64, String, String)> {
         let cleared = crate::store::meta(&self.book, "cleared")?.unwrap_or_default();
         let at = cleared
             .parse::<f64>()
@@ -221,18 +280,7 @@ impl Usage {
             read::FILES_MOST,
         );
         let mut places = store::places(&self.book)?;
-        // (what has changed since it was last read to its end, or is another file under the same name; newest first)
-        let mut todo: Vec<&Found> = found
-            .iter()
-            .filter(|f| {
-                places.get(&f.path).is_none_or(|p| {
-                    p.size != f.size
-                        || p.mtime != f.mtime
-                        || ((p.dev, p.ino) != (0, 0) && (p.dev, p.ino) != (f.dev, f.ino))
-                })
-            })
-            .collect();
-        todo.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
+        let todo = fresh(&found, |path| places.get(path));
         let mut reader = Reader::new(&prices, from, now + 86400.0);
         let (mut left, mut answers, mut changed) =
             (self.read_most, Vec::<Answer>::new(), Vec::new());
@@ -288,26 +336,8 @@ impl Usage {
             rows.entry(a.key).or_default().add(&a.t);
         }
         // (what is kept of a file that is gone, and of none of the days kept, goes)
-        let paths: HashSet<&str> = found.iter().map(|f| f.path.as_str()).collect();
-        let gone: Vec<String> = places
-            .keys()
-            .filter(|p| !paths.contains(p.as_str()))
-            .filter(|p| {
-                std::fs::symlink_metadata(p)
-                    .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
-            })
-            .cloned()
-            .collect();
-        let at_of: HashMap<&str, u64> = changed
-            .iter()
-            .map(|p| (p.path.as_str(), p.at))
-            .chain(places.values().map(|p| (p.path.as_str(), p.at)))
-            .collect();
-        let of: u64 = found.iter().map(|f| f.size).sum();
-        let bytes: u64 = found
-            .iter()
-            .map(|f| at_of.get(f.path.as_str()).copied().unwrap_or(0).min(f.size))
-            .sum();
+        let gone = gone(&found, places.keys());
+        let (bytes, of) = so_far(&found, changed.iter().chain(places.values()));
         let drop_now = self.spend_status().dropped != first_day;
         let _work = self.working();
         // (switched off, or cleared, while this pass read: what it read is dropped)
@@ -337,18 +367,16 @@ impl Usage {
         Ok(passed)
     }
 
-    /// The counts of tokens cleared (under the plugin's lock, as `clear` holds it): every file's place set to its end,
-    /// so that counting starts from now and what was there is not read again.
-    pub(crate) fn spend_clear(&self, now: f64) -> anyhow::Result<()> {
-        let prices = Prices::built_in();
+    /// Every file's place at its end, for the counts of tokens to be cleared at NOW (`clear`): counting starts from
+    /// there, and what was there is not read again.
+    pub(crate) fn spend_ends(&self, now: f64) -> Vec<Place> {
         let found = read::walk(
             &self.spend_sources(),
             now - (KEEP_DAYS + 1) as f64 * 86400.0,
             read::FILES_MOST,
         );
         let mut was = store::places(&self.book).unwrap_or_default();
-        let mut reader = Reader::new(&prices, now, now);
-        let places: Vec<Place> = found
+        found
             .iter()
             .map(|f| {
                 // (another file under the same name is begun as one never seen)
@@ -356,7 +384,7 @@ impl Usage {
                     .remove(&f.path)
                     .filter(|p| (p.dev, p.ino) == (0, 0) || (p.dev, p.ino) == (f.dev, f.ino))
                     .unwrap_or_else(|| Place::new(f));
-                reader.begin(&mut p, f);
+                read::begin(&mut p, f);
                 if let Some(meta) = f.meta()
                     && p.sub == "sub"
                 {
@@ -367,15 +395,12 @@ impl Usage {
                 (p.dev, p.ino) = (f.dev, f.ino);
                 p
             })
-            .collect();
-        store::clear(&self.book, &places)?;
-        let (bytes, of) = (
-            found.iter().map(|f| f.size).sum(),
-            found.iter().map(|f| f.size).sum(),
-        );
-        self.spend_set(|s| {
-            (s.bytes, s.of, s.behind) = (bytes, of, false);
-        });
-        Ok(())
+            .collect()
+    }
+
+    /// The counts of tokens were cleared, the files' places standing at PLACES.
+    pub(crate) fn spend_cleared(&self, places: &[Place]) {
+        let of = places.iter().map(|p| p.size).sum();
+        self.spend_set(|s| (s.bytes, s.of, s.behind) = (of, of, false));
     }
 }

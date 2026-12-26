@@ -12,6 +12,7 @@
 
 use serde_json::{Value, json};
 use std::sync::OnceLock;
+use sturnus_mail::place::{Place, started};
 use sturnus_mail::{Fields, Obj, board, hook_with, member_of, whoami};
 
 /// The folder the events name: a project (a repository, as its files say it), so that a session joins its channel.
@@ -146,6 +147,32 @@ fn a_run_a_session_starts_keeps_an_entry_of_its_own() {
         (Some("c-main"), Some(&json!(me)), Some(&pane))
     );
     assert!(!lead.contains_key("from"));
+
+    // Where the deck started it for is in its environment, and so in that of all it starts: it is its own alone, by its
+    // name and, one that was given none too, by the processes.
+    let work = WORK.get().unwrap();
+    for name in ["lead", ""] {
+        let at = started("m-1", "w-1", name, work);
+        // SAFETY: as above.
+        unsafe {
+            std::env::set_var("STURNUS_AT", at.split_once('=').unwrap().1);
+            std::env::set_var("AMAIL_NAME", name);
+        }
+        let begun = || Place::begun("claude", "lead", work).map(|p| p.word());
+        under(&[(11, "sh"), (me, "claude"), (5, "zellij")], me, 0);
+        assert_eq!(begun().as_deref(), Some("m-1|w-1"));
+        // (one in its shell, and a run without a window)
+        for run in [0, 600] {
+            let below = [(21, "sh"), (600, "claude"), (20, "bash"), (me, "claude")];
+            under(&below, me, run);
+            assert_eq!(begun(), None);
+        }
+    }
+    // SAFETY: as above.
+    unsafe {
+        std::env::remove_var("STURNUS_AT");
+        std::env::set_var("AMAIL_NAME", "lead");
+    }
 
     // A run it starts from its shell, with no window: the same environment, its own process under the session's.
     under(

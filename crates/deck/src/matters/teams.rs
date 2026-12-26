@@ -130,9 +130,6 @@ impl Desk {
     }
 
     pub fn team_stop(&self, kid: &str) -> anyhow::Result<()> {
-        // (one whose setup command still runs has no agent yet: that command is ended, and no agent starts after it. An
-        // agent that runs is stopped as any other, whatever was found of a setup)
-        self.kept.stop_setup(kid, "stopped")?;
         let k = self.kept.kept_of(kid).unwrap_or_default();
         let live = py::at(&k, "live");
         let s = if py::truthy(live) {
@@ -140,8 +137,12 @@ impl Desk {
         } else {
             None
         };
-        if let Some(s) = s {
-            self.kept.stop(&s, Some(kid), "stopped")?;
+        if !self.kept.stop_kept(kid, s.as_ref(), "stopped")?
+            && self.sessions.launched_kept(kid)
+            && !sturnus_base::paths::dry()
+        {
+            // (its terminal is only being opened: ended as soon as it is seen to run. The team is over either way)
+            self.session_stop_soon(kid);
         }
         Ok(())
     }

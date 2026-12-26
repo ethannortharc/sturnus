@@ -29,15 +29,76 @@ function ago(ts) {
   return t('{n} 天', { n: Math.floor(s / 86400) });
 }
 // Markdown, as agents write it: escaped first, then formatted (no HTML of theirs runs; links only http(s))
+// (code, links and addresses are put by as they are done, `\u0001N\u0002` in their place: what is bold may go around them,
+// and no mark inside one of them means anything)
 function mdInline(t) {
-  return String(t).split(/(`[^`\n]+`)/).map((part, i) => {
-    if (i % 2) return `<code>${esc(part.slice(1, -1))}</code>`;
-    let h = esc(part);
-    h = h.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
-    h = h.replace(/(^|[\s(（])(https?:\/\/[^\s<)）]+)/g, '$1<a href="$2" target="_blank" rel="noopener noreferrer">$2</a>');
-    h = h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-    return h;
-  }).join('');
+  const done = [], put = h => `\u0001${done.push(h) - 1}\u0002`, back = h => h.replace(/\u0001(\d+)\u0002/g, (_, n) => back(done[n]));
+  const a = (u, words) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${words}</a>`;
+  let h = esc(String(t).replace(/[\u0001\u0002]/g, '').split('\n').map(l => mdCode(l, c => put(`<code>${esc(c)}</code>`))).join('\n'));
+  h = mdLinks(h, (words, u) => put(a(u, mdStress(words))));
+  h = h.replace(MD_ADDRESS, (all, before, u, at) => {
+    const own = mdAddress(u, h.slice(Math.max(0, at - 200), at) + before, h.slice(at + all.length, at + all.length + 9));
+    return MD_HOST.test(own) ? before + put(a(own, own)) + u.slice(own.length) : all;
+  });
+  return back(mdStress(h));
+}
+// (code within a line: between a row of marks and the next row of as many)
+function mdCode(l, put) {
+  const rows = [...l.matchAll(/`+/g)], next = {}, shut = [];
+  for (let i = rows.length; i--; ) { const n = rows[i][0].length; shut[i] = next[n]; next[n] = i; }
+  let out = '', at = 0;
+  for (let i = 0; i < rows.length; i++) {
+    const end = rows[shut[i]], n = rows[i][0].length;
+    if (!end) continue;
+    const c = l.slice(rows[i].index + n, end.index);
+    out += l.slice(at, rows[i].index) + put(n > 1 && c[0] === ' ' && c.endsWith(' ') && c.trim() ? c.slice(1, -1) : c);
+    at = end.index + n; i = shut[i];
+  }
+  return out + l.slice(at);
+}
+// (`[words](address)`: the address goes on to the bracket that closes it, whatever pairs of brackets are in it)
+function mdLinks(h, link) {
+  const begins = /\[([^[\]\n]+)\]\((?=https?:\/\/)/g;
+  let out = '', at = 0;
+  for (let m; (m = begins.exec(h)); ) {
+    const from = begins.lastIndex, most = Math.min(h.length, from + 4000);
+    let i = from, deep = 1;
+    for (; i < most && h[i] > ' ' && h[i] !== '\u00a0' && h[i] !== '\u3000'; i++) if (h[i] === '(') deep++; else if (h[i] === ')' && !--deep) break;
+    if (deep) continue;
+    out += h.slice(at, m.index) + link(m[1], h.slice(from, i));
+    at = begins.lastIndex = i + 1;
+  }
+  return out + h.slice(at);
+}
+// (an address as it stands in a sentence. What is not ASCII belongs to it where a part of it begins with it, `/资料/说明.pdf`
+// and `?q=蓝牙`, but for a word that only joins sentences; where the part goes on after it, `/2026年报.pdf`, or begins
+// with a date, `/7月更新`; in the name of a page that has its kind in brackets, `/苹果_(公司)`; and in the name of the
+// machine, `www.例子.公司`. Else it is the sentence that goes on; and what stands right before another address is always
+// the sentence's)
+const [MD_ADDRESS, MD_HOST] = (() => {
+  const w = '[^\\x00-\\x7f\\p{P}\\p{S}\\p{Z}\\p{C}]', no = '(?![的了吗吧呢也但而与及或和是就这那然即里])', kind = `_\\((?:${w}|[\\w-])+\\)`, label = `(?:${w}|(?!https?://)[\\w-])`;
+  const rest = `(?:${w}|·(?=${w})|${kind}|(?!https?://)[\\w~%+-])*(?:\\.[A-Za-z0-9]+)*`, part = `${no}${w}${rest}`;
+  const host = `(?:(?:[A-Za-z0-9-]+\\.)*${no}${w}${label}*(?:\\.${label}+)+|[A-Za-z0-9-]+\\.${no}${w}+)`;
+  return [new RegExp(`(^|[^A-Za-z0-9])(https?://(?:${host}(?=[/:?#\\p{P}\\p{Z}]|${w}https?://|$))?(?:&#39;(?=[A-Za-z0-9])|${kind}|[/=#_-]${part}|/\\d{1,4}[年月]${rest}|${no}${w}+(?=\\.[A-Za-z0-9]|/[A-Za-z0-9]|/${w})|[,;](?!https?://)|(?:&amp;|(?!https?://)[\\w\\-.~:/?#[\\]@!$()*+=%{}])(?:https?://)?)*(?!https?://))`, 'gu'),
+    new RegExp(`^https?://(?:[A-Za-z0-9[]|${host})`, 'u')];
+})();
+const mdStress = h => h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
+// (what of U is the address, between BEFORE and AFTER: without the marks that end the sentence, without a bracket that is
+// not opened and closed in it, and what stands behind one that is only opened. Marks of stress at its end are its own,
+// unless there are such before it, or a word right after them. Of a word of two letters between it and the next address
+// the first is not its own either)
+function mdAddress(u, before, after) {
+  if (/^[^\x00-\x7f]https?:\/\//.test(after) && /^(?:以及|还有|然后|或者|而是|改成|改为|换成|搬到|转到|指向|参见)$/.test(u.slice(-1) + after[0])) u = u.slice(0, -1);
+  const open = [];
+  for (let i = 0; i < u.length; i++) if (u[i] === '(') open.push(i); else if (u[i] === ')') open.pop();
+  if (open.length) u = u.slice(0, open[0]);
+  const word = /^[^\s\p{P}\p{S}]/u.test(after), had = (re, mark) => re.test(before) || before.endsWith(mark);
+  const line = had(/(?:^|[^\w])_[^_\s]*(?:\s[^_]*)?$/, '_'), star = word || had(/\*[^*\s][^*]*$/, '*'), struck = word || had(/~~[^~\s][^~]*$/, '~~');
+  const n = c => u.split(c).length - 1, over = { ')': n(')') - n('('), ']': n(']') - n('['), '}': n('}') - n('{') };
+  for (let end = u.length; ; ) {
+    const c = u[end - 1];
+    if (u.endsWith('&amp;', end)) end -= 5; else if (over[c] > 0) { over[c] -= 1; end -= 1; } else if ('.,:;!?'.includes(c) || (c === '_' && line) || (c === '*' && star)) end -= 1; else if (struck && u.endsWith('~~', end)) end -= 2; else return u.slice(0, end);
+  }
 }
 // (blocks: fenced code, headings by level, lists that nest by how far in they begin and go on over an empty line,
 // quotes, tables, rules, paragraphs)
@@ -45,22 +106,42 @@ const MD_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(?:\s+|$)(.*)$/;
 const mdCol = l => l.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length;  // (how far in a line begins)
 const mdRule = l => /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
 const mdItem = l => (mdRule(l) ? null : MD_ITEM.exec(l));
+// (a line that begins a block of code: its marks, three or more, and what it says after them; the line that closes it has
+// as many or more, and nothing else. And a line without its first N columns of space, as far as it has them)
+const mdFence = l => /^\s*(`{3,})[^`]*$/.exec(l);
+const mdBox = l => /^\[([ xX])\]\s+/.exec(l);  // (the box of a task, where an item begins)
+const mdOpens = (l, item) => {  // (also one that is the first of an item)
+  for (let m, n = 0; n < 30 && (m = mdItem(l)); n++) { l = m[3]; item = true; }
+  const box = item && mdBox(l);
+  return mdFence(box ? l.slice(box[0].length) : l);
+};
+const mdShut = (l, f) => { const m = /^\s*(`{3,})\s*$/.exec(l); return !!m && m[1].length >= f[1].length; };
+function mdCut(l, n) { let i = 0, c = 0; while (c < n && (l[i] === ' ' || l[i] === '\t')) c += l[i++] === '\t' ? 4 : 1; return ' '.repeat(Math.max(0, c - n)) + l.slice(i); }
 const mdWide = s => [...String(s).replace(/<[^>]*>/g, '')].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 2 : 1), 0);  // (a width in half-squares)
-function mdBlocks(lines) {
+function mdBlocks(lines, deep = 0) {
+  if (deep > 30) return `<p>${lines.map(mdInline).join('<br>')}</p>`;  // (thirty quotes or lists in one another: a row of marks, not a text)
   const out = [];
   let i = 0;
-  const isRow = l => /^\s*\|.*\|\s*$/.test(l), isHead = k => isRow(lines[k]) && /^\s*\|?\s*:?-{3,}/.test(lines[k + 1] || '');
-  const block = l => /^\s*(```|#{1,6}\s|>)/.test(l) || mdRule(l) || !!mdItem(l);
+  const isRow = l => /^\s*\|.*\|\s*$/.test(l), isHead = k => isRow(lines[k]) && /^\s*(?:\|\s*)?:?-{3,}/.test(lines[k + 1] || '');
+  const block = l => /^\s*(#{1,6}\s|>)/.test(l) || !!mdFence(l) || mdRule(l) || !!mdItem(l);
+  let marks = null;
+  const marksFrom = k => {  // (the first line from K on that begins or closes code; '': none does)
+    if (!marks) for (let n = (marks = new Int32Array(lines.length + 1).fill(lines.length)).length - 1; n--; ) marks[n] = mdFence(lines[n]) ? n : marks[n + 1];
+    return lines[marks[k]] || '';
+  };
   while (i < lines.length) {
-    const l = lines[i];
-    if (/^\s*```/.test(l)) {
-      const code = [];
-      for (i++; i < lines.length && !/^\s*```/.test(lines[i]); i++) code.push(lines[i]);
+    const l = lines[i], f = mdFence(l);
+    if (f) {
+      const code = [], far = mdCol(l);
+      for (i++; i < lines.length && !mdShut(lines[i], f); i++) code.push(mdCut(lines[i], far));
       i++;
       out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
     } else if (/^\s*#{1,6}\s+/.test(l)) {
-      const h = /^\s*(#{1,6})\s+(.*?)\s*#*\s*$/.exec(l);
-      out.push(`<h6 class="h${Math.min(h[1].length, 4)}">${mdInline(h[2])}</h6>`); i++;
+      const h = /^\s*(#{1,6})\s+/.exec(l);
+      let words = l.slice(h[0].length).trimEnd(), n = words.length;
+      while (words[n - 1] === '#') n--;
+      if (!n || words[n - 1].trim() === '') words = words.slice(0, n).trimEnd();  // (the marks that may close it, not those of a word: C#)
+      out.push(`<h6 class="h${Math.min(h[1].length, 4)}">${mdInline(words)}</h6>`); i++;
     } else if (mdRule(l)) {
       out.push('<hr>'); i++;
     } else if (mdItem(l)) {
@@ -69,28 +150,53 @@ function mdBlocks(lines) {
       const first = mdItem(l), base = mdCol(l), ordered = /\d/.test(first[2]), items = [];
       const mine = k => { const m = mdItem(lines[k]), c = mdCol(lines[k]); return m && c >= base && c <= base + 1 && ordered === /\d/.test(m[2]) ? m : null; };
       const plain = s => !!s.trim() && !block(s) && !isRow(s);
+      let code = null, goes = null;  // (the block of code within the item above that its lines are in; whether it goes on over lines at the margin)
       while (i < lines.length) {
         const cur = lines[i], col = mdCol(cur), m = mine(i);
-        if (m) { items.push([m[3], col + m[2].length + 1]); i++; continue; }
+        if (m) {
+          const it = Object.assign([m[3], col + m[2].length + 1], { open: plain(m[3]) });
+          code = mdOpens(m[3], true); goes = null; i++;
+          if (code) {  // (code that begins with the item: its lines begin where its marks do, or, all of them, less far in)
+            const own = mdItem(m[3]) ? m[3] : code[0].trimStart();
+            it.far = cur.slice(0, cur.length - own.length).replace(/\t/g, '    ').length;
+            for (let k = i; k < lines.length && !mine(k) && !mdShut(lines[k], code); k++) if (lines[k].trim() && mdCol(lines[k]) >= base + 2) it.far = Math.min(it.far, mdCol(lines[k]));
+          }
+          items.push(it); continue;
+        }
         if (!items.length) break;
         const it = items[items.length - 1];
+        if (code) {  // (each as it is, up to the line that closes it. Never closed within the item, it ends where the item does)
+          const shut = mdShut(cur, code);
+          if (!shut && col < base + 2 && cur.trim()) {
+            if (goes === null) {  // (a file written from a command: closed further on, in the item or right after such lines)
+              const next = marksFrom(i);
+              goes = /`\s*$/.test(next) && (mdCol(next) >= base + 2 || !!lines[i - 1].trim());
+            }
+            if (!goes) { while (it.length > 2 && !it[it.length - 1].trim()) it.pop(); break; }
+          }
+          it.push(mdCut(cur, it.far ?? it[1])); it.open = false;
+          if (shut) code = it.far = null;
+          i++; continue;
+        }
         if (!cur.trim()) {  // (an empty line: the list goes on when what follows is its next item, or still inside this one)
           let j = i + 1;
           while (j < lines.length && !lines[j].trim()) j++;
-          if (j < lines.length && !mine(j) && mdCol(lines[j]) >= base + 2) { it.push(''); i = j; continue; }
+          if (j < lines.length && !mine(j) && mdCol(lines[j]) >= base + 2) { it.push(''); it.open = false; i = j; continue; }
           if (j < lines.length && mine(j)) { i = j; continue; }
           break;
         }
         if (col < base + 2) break;
         const d = cur.replace(/\t/g, '    ').slice(Math.min(col, it[1]));
-        const last = it.length > 2 ? it[it.length - 1] : it[0];
-        if (plain(d) && plain(last)) { if (it.length > 2) it[it.length - 1] += ' ' + d.trim(); else it[0] += ' ' + d.trim(); } else it.push(d);  // (a line of the same sentence, wrapped)
+        code = mdOpens(d); goes = null;
+        const words = plain(d);
+        if (words && it.open) it[it.length > 2 ? it.length - 1 : 0] += ' ' + d.trim(); else it.push(d);  // (a line of the same sentence, wrapped)
+        it.open = words;
         i++;
       }
       const lis = items.map(it => {
-        let [head, , ...rest] = it, box = /^\[([ xX])\]\s+/.exec(head);
+        let [head, , ...rest] = it, box = mdBox(head);
         if (box) head = head.slice(box[0].length);
-        let h = mdBlocks([head, ...rest]);
+        let h = mdBlocks([head, ...rest], deep + 1);
         if (h.startsWith('<p>') && h.indexOf('<p>', 3) < 0) h = h.replace(/^<p>([\s\S]*?)<\/p>/, '$1');  // (a single line of words needs no paragraph of its own)
         return box ? `<li class="tk"><span class="tkb">${box[1] === ' ' ? '☐' : '☑'}</span>${h}</li>` : `<li>${h}</li>`;
       }).join('');
@@ -99,13 +205,20 @@ function mdBlocks(lines) {
     } else if (/^\s*>/.test(l)) {
       const q = [];
       for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
-      out.push(`<blockquote>${mdBlocks(q)}</blockquote>`);
+      out.push(`<blockquote>${mdBlocks(q, deep + 1)}</blockquote>`);
     } else if (isHead(i)) {
       // (a short cell stays on one line: a name or a number broken in two reads worse than a table that scrolls)
-      const cells = r => r.trim().replace(/^\||\|$/g, '').split('|').map(c => mdInline(c.trim()));
+      // (a bar with a backslash before it is a bar of the text; in a row with more cells than its head, one in code is too)
+      const cells = (r, most) => {
+        const s = r.trim().replace(/\\\|/g, '\u0001').replace(/^\||\|$/g, '');
+        let c = s.split('|');
+        if (c.length > most) { const d = s.replace(/`[^`]+`/g, x => x.replace(/\|/g, '\u0001')).split('|'); if (d.length >= most) c = d; }
+        return c.map(x => mdInline(x.replace(/\u0001/g, '|').trim()));
+      };
+      const most = lines[i + 1].trim().replace(/^\||\|$/g, '').split('|').length;
       const cell = (tag, c) => `<${tag}${mdWide(c) <= 16 ? ' class="nw"' : ''}>${c}</${tag}>`;
-      const head = cells(l), rows = [];
-      for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i]));
+      const head = cells(l, most), rows = [];
+      for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i], most));
       out.push(`<table><thead><tr>${head.map(c => cell('th', c)).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => cell('td', c)).join('')}</tr>`).join('')}</tbody></table>`);
     } else if (!l.trim()) {
       i++;
@@ -117,7 +230,7 @@ function mdBlocks(lines) {
   }
   return out.join('');
 }
-function md(src) { return `<div class="md">${mdBlocks(String(src ?? '').replace(/\r/g, '').split('\n'))}</div>`; }
+function md(src) { return `<div class="md">${mdBlocks(String(src ?? '').replace(/[\r\u0001\u0002]/g, '').split(/[\n\u2028\u2029]/))}</div>`; }
 const clock = ts => {
   if (typeof ts === 'string') ts = Date.parse(ts) / 1000;
   if (!ts) return '';
@@ -1162,6 +1275,8 @@ function render() {
 const groupName = k => (k === '~none' ? t('未托管') : k.replace(/^tmux:/, ''));
 const roots = list => list.filter(s => !s.parent_id);  // (sessions others started are shown with their parent)
 const kidsOf = s => S.sessions.filter(c => c.parent_id === s.id);
+// (not of a thread Codex itself started for another: that one has no process of its own, and is its starter's to stop)
+const kidStop = c => (c.sub || ['gone', 'ended'].includes(c.state) ? '' : `<button class="btn" data-stop="${esc(c.id)}">${t('停止')}</button>`);
 const parentOf = s => s.parent_id && S.sessions.find(p => p.id === s.parent_id);
 const muxOf = k => (k.startsWith('tmux:') ? 'tmux' : 'zellij');
 const attachCmd = k => (muxOf(k) === 'tmux' ? `tmux attach -t ${groupName(k)}` : `zellij attach ${k}`);
@@ -1959,7 +2074,7 @@ function drawOverview(s, k) {
       ${kidsOf(s).length || (s.subs || []).length ? `<div class="panel"><h4>${t('它启动的子 agent')}<span class="r hint">${t('{n} 个', { n: kidsOf(s).length + (s.subs || []).length })}</span></h4><div class="kid-list">${(s.subs || []).map(a => `
         <div class="kid-row"><span class="mark sm sub ${subOn(a) ? 'working' : a.state}">${I.spark}</span><div data-go="${esc(s.id)}" data-tab="sub/${esc(a.id)}"><b>${esc(a.task || a.type)}</b><p>${subWho(a)} · ${subLabel(a)}</p></div></div>`).join('')}${kidsOf(s).map(c => { const [st, label] = standing(c); return `
         <div class="kid-row">${mark(c.kind, st, 'sm')}<div data-go="${esc(c.id)}"><b>${esc(titleOf(c))}</b><p>${esc(label)} ${ago(c.since)} · ${esc(c.name)}${c.summary ? ' · ' + esc(c.summary) : ''}</p></div>
-          ${['gone', 'ended'].includes(c.state) ? '' : `<button class="btn" data-stop="${esc(c.id)}">${t('停止')}</button>`}</div>`; }).join('')}</div></div>` : ''}
+          ${kidStop(c)}</div>`; }).join('')}</div></div>` : ''}
     </div><div>
       ${taskPanelFor(s)}
       ${asksPanel(s)}

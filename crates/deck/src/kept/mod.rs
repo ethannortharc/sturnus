@@ -14,7 +14,9 @@ mod launch;
 mod material;
 mod moves;
 mod routes;
+mod rules;
 pub mod setup;
+mod stop;
 mod talk;
 mod view;
 
@@ -37,7 +39,9 @@ pub use git::{
     Merged, changes, git_status, in_repo, main_branch, repo_of, worktree_add, worktree_add_carried,
     worktree_done, worktree_gone, worktree_undone,
 };
-pub use launch::{How, Launched, Started, agent_argv, how_kept, launch_session, with_more};
+pub use launch::{
+    How, Launched, Started, agent_argv, how_alone, how_kept, launch_session, with_more,
+};
 pub use routes::{ACTS, Parts, plugin};
 pub use view::kept_words;
 
@@ -87,9 +91,14 @@ pub struct Keep {
     copies: Mutex<HashMap<String, std::sync::Weak<Mutex<()>>>>,
     /// Only one large reread in memory at a time.
     rebuilding: Mutex<()>,
+    /// The sessions being started or stopped now: one of both at a time.
     launching: crate::util::InFlight,
+    /// The processes told to end, by session, until they are seen to have gone (`stop::has_gone`).
+    ending: Mutex<HashMap<String, Vec<crate::sessions::world::One>>>,
     /// The agents' programs being updated from the page, or updated last: by kind.
     updates: Arc<Mutex<HashMap<String, agents::Update>>>,
+    /// What is written in the agents' files, as the page of the rules last read it.
+    written: Mutex<Option<Arc<rules::Written>>>,
     /// `self.recovered`: the restart whose sessions were offered and answered for (`book.meta('recover')`).
     recovered: Mutex<Option<String>>,
 }
@@ -166,7 +175,9 @@ impl Keep {
             copies: Mutex::new(HashMap::new()),
             rebuilding: Mutex::new(()),
             launching: Default::default(),
+            ending: Default::default(),
             updates: Default::default(),
+            written: Default::default(),
             recovered: Mutex::new(recovered),
         }
     }
@@ -239,6 +250,10 @@ impl api::Kept for Keep {
         Keep::stop(self, s, kid, why)
     }
 
+    fn stop_kept(&self, kid: &str, s: Option<&Obj>, why: &str) -> anyhow::Result<bool> {
+        Keep::stop_kept(self, kid, s, why)
+    }
+
     fn agent_version(&self, kind: &str) -> String {
         let all = self.accounts.agents_view();
         all.iter()
@@ -247,7 +262,7 @@ impl api::Kept for Keep {
     }
 
     fn given_new(&self, kind: &str, cwd: &str, matter: &str) -> Value {
-        Keep::given_new(self, kind, cwd, matter)
+        Keep::given_new(self, kind, cwd, matter, "")
     }
 
     fn type_in(&self, s: Option<&Obj>, text: &str, enter: bool) -> (bool, String) {

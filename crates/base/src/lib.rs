@@ -6,6 +6,7 @@
 
 pub mod carry;
 pub mod difflib;
+pub mod front;
 pub mod lang;
 pub mod paths;
 pub mod procs;

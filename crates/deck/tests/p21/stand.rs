@@ -66,6 +66,8 @@ pub struct Sessions {
     pub notes: Mutex<Vec<(String, bool)>>,
     /// Called as `say` is: a test looks at what holds then.
     pub on_say: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+    /// The sessions started and not seen to run yet, as a test says.
+    pub awaited: Mutex<Vec<String>>,
 }
 
 impl Default for Sessions {
@@ -77,6 +79,7 @@ impl Default for Sessions {
             say: Mutex::new(Arc::new(|_| Ok((true, json!(""))))),
             notes: Mutex::default(),
             on_say: Mutex::default(),
+            awaited: Mutex::default(),
         }
     }
 }
@@ -127,8 +130,8 @@ impl api::Sessions for Sessions {
     fn changed_notify(&self) {}
     fn changed_wait(&self, _secs: f64) {}
     fn launched_put(&self, _marker: &str, _l: Obj) {}
-    fn launched_kept(&self, _kid: &str) -> bool {
-        false
+    fn launched_kept(&self, kid: &str) -> bool {
+        lock(&self.awaited).iter().any(|k| k == kid)
     }
     fn pending_put(&self, _marker: &str, _name: &str) {}
     fn linking_put(&self, _marker: &str, _l: Obj) {}
@@ -251,6 +254,11 @@ impl api::Kept for Kept {
         p.remove(i);
         lock(&self.setups_stopped).push(kid.to_string());
         Ok(Some(true))
+    }
+    /// (what it is handed: the setup that runs, and the agent that does)
+    fn stop_kept(&self, kid: &str, s: Option<&Obj>, why: &str) -> anyhow::Result<bool> {
+        let setup = self.stop_setup(kid, why)?.is_some();
+        Ok(s.map_or(Ok(false), |s| self.stop(s, Some(kid), why))? || setup)
     }
     fn type_in(&self, _s: Option<&Obj>, _text: &str, _enter: bool) -> (bool, String) {
         unreachable!("the matters type into nothing themselves")

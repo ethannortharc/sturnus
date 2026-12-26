@@ -1252,6 +1252,42 @@ mod keeping {
         );
     }
 
+    /// (new after 0.62.0) A stop that comes late, of a process that ran before, leaves the terminal a newer one runs in.
+    #[test]
+    fn a_stop_of_a_process_closes_no_terminal_of_a_later_one() {
+        let (_t, b) = book();
+        let kid = bind(&b, &[r()], 200.0)["claude:c1"].clone();
+        let first = get(&b, &kid)["terms"][0].clone();
+        let of = |t: &Value| {
+            let n = |k: &str| t[k].as_f64().unwrap();
+            Some((n("pid") as i64, n("pid_at") + 0.4))
+        };
+        b.close_of(&kid, "stopped", Some(220.0), of(&first))
+            .unwrap();
+        let next = row(
+            json!({"pid": 777, "pid_at": 221, "loc": {"mux": "zellij", "session": "work", "pane": "8"}}),
+        );
+        bind(&b, std::slice::from_ref(&next), 224.0);
+        b.close_of(&kid, "stopped", Some(226.0), of(&first))
+            .unwrap();
+        let k = get(&b, &kid);
+        same(
+            json!([k["state"], pick(&k["terms"], &["pane", "ended"])]),
+            json!(["idle", [["3", 220], ["8", null]]]),
+        );
+        // (and that later one is not taken for the one that is ending)
+        bind(&b, std::slice::from_ref(&next), 228.0);
+        assert_eq!(get(&b, &kid)["terms"].as_array().unwrap().len(), 2);
+        b.close_of(&kid, "stopped", Some(230.0), Some((777, 221.7)))
+            .unwrap();
+        bind(&b, &[next], 232.0); // (seen for a moment while it goes)
+        let k = get(&b, &kid);
+        same(
+            json!([k["state"], pick(&k["terms"], &["ended"])]),
+            json!(["stopped", [[220], [230]]]),
+        );
+    }
+
     #[test]
     fn test_conversations_on_disk_become_stopped_sessions_once() {
         let (_t, b) = book();

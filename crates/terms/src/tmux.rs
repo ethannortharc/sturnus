@@ -294,6 +294,9 @@ impl Tmux<'_> {
         // title with a '#' in it, the page's form's or a session's, opened elsewhere or showed another name)
         let (tab, cwd) = (word(&literal(tab)), word(&literal(cwd)));
         let argv: Vec<String> = argv.iter().map(|a| word(a)).collect();
+        // (a group with a dot in its name goes by another in tmux, which reads one as what stands between a window and
+        // its pane. Fixed after 0.62.0: a second window of `work.dev` was not opened)
+        let name = &name.replace('.', "_");
         let group = format!("tmux:{name}");
         let have = self.sessions().iter().any(|(k, _)| *k == group);
         // (no server yet, and since a restart no folder for its socket either: named outright, tmux does not make the
@@ -310,12 +313,29 @@ impl Tmux<'_> {
         args.push("--");
         args.extend(argv.iter().map(String::as_str));
         // (a new server: a terminal's environment, see term_env)
-        let env = (!have).then(|| self.0.term_env(&[]));
-        let r = self.tm(&sock, &args, 10, env.as_ref());
+        let of_terminal = (!have).then(|| self.0.term_env(&[]));
+        let r = self.tm(&sock, &args, 10, of_terminal.as_ref());
         self.0.tmux_cache.lock().unwrap().remove(&sock);
         let pane = strip(&r.stdout);
         if r.returncode != 0 || !pane.starts_with('%') {
             return Ok((false, cut(r.said(), 200), None));
+        }
+        // (what a new group is made with, tmux gives to every later window of it as well: the mark and the name of this
+        // session, and what its sub-agents run on, to one of another project and to a shell the person opens there. This
+        // one has it by now; the group, that of the pane just made, keeps none of it. Fixed after 0.62.0)
+        let mut off: Vec<&str> = vec![];
+        for k in env
+            .iter()
+            .filter(|_| !have)
+            .filter_map(|kv| kv.split_once('='))
+        {
+            if !off.is_empty() {
+                off.push(";");
+            }
+            off.extend(["set-environment", "-t", pane, "-u", k.0]);
+        }
+        if !off.is_empty() {
+            self.tm(&sock, &off, 5, None);
         }
         let made = if have {
             String::new()

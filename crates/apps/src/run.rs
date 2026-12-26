@@ -384,6 +384,9 @@ impl Apps {
     /// (`STURNUS_APP_NAME`, not `STURNUS_APP`: that one says where the deck's own program lies).
     fn command(&self, app: &App, text: &str, out: File) -> std::io::Result<Command> {
         let mut cmd = Command::new("/bin/sh");
+        for mark in sturnus_base::procs::MARKS {
+            cmd.env_remove(mark); // (an agent's session has them: an app is none)
+        }
         cmd.arg("-c")
             .arg(text.replace("{port}", &app.port.to_string()))
             .current_dir(&app.folder)
@@ -392,9 +395,6 @@ impl Apps {
             .stderr(out)
             .env("STURNUS_APP_NAME", &app.name)
             .env("STURNUS_APP_ID", &app.id)
-            // (the marks of an agent's session are not an app's)
-            .env_remove("STURNUS_NEW")
-            .env_remove("STURNUS_SESSION")
             // (no key in the environment of any program the deck starts: an app it runs is given its key file's
             // path at its start, `start`, and a build or a test nothing of it)
             .env_remove(super::keys::NAME)

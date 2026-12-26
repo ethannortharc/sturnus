@@ -202,6 +202,13 @@ pub fn proc_nofile(pid: i64) -> Option<i64> {
 
 // ---------- which agent, and how it runs ----------
 
+/// Where the session the deck starts is to be, as it is told there (`sturnus_mail::place`).
+pub const AT: &str = "STURNUS_AT";
+
+/// What a session the deck starts is told of itself in its environment. What that session starts has it too, and is
+/// another: nothing the deck or a command of its own opens, a terminal or an app, takes it along.
+pub const MARKS: [&str; 4] = ["STURNUS_NEW", "STURNUS_SESSION", AT, "AMAIL_NAME"];
+
 /// Whether a process is an agent's (an agent the board does not know, a window opened before the hooks): by its
 /// command name and line.
 pub fn is_agent(pid: i64, comm: &str) -> bool {

@@ -593,6 +593,9 @@ impl Terms {
                 )
             })
             .filter(|(k, _)| !HERE_ONLY.contains(&k.as_str()))
+            // (nor is a session that opens one, by `sturnus open`, what will run there. A server keeps for good what it
+            // is started with, and gives it to every window of every group. Fixed after 0.62.0)
+            .filter(|(k, _)| !sturnus_base::procs::MARKS.contains(&k.as_str()))
             .collect();
         env.insert("TERM".into(), "xterm-256color".into());
         env.insert("COLORTERM".into(), "truecolor".into());
@@ -1199,15 +1202,15 @@ impl Terms {
 
     /// The place of the process started with STURNUS_NEW=marker, once it runs.
     pub fn marked(&self, marker: &str) -> Option<Loc> {
-        self.marked_as(marker, |_| true)
+        self.marked_as(marker, |_| true).map(|x| x.1)
     }
 
-    /// `marked`, of a process that IS says is the one that was started: what that one starts itself has the mark too,
-    /// and may go on without it.
-    pub fn marked_as(&self, marker: &str, is: impl Fn(i64) -> bool) -> Option<Loc> {
+    /// `marked`, of a process that IS says is the one that was started, and that process: what that one starts itself
+    /// has the mark too, and may go on without it.
+    pub fn marked_as(&self, marker: &str, is: impl Fn(i64) -> bool) -> Option<(i64, Loc)> {
         let own = |p: &i64| self.env_of(*p, "STURNUS_NEW").as_deref() == Some(marker) && is(*p);
         let all = self.a.pids().into_iter().filter(own);
-        all.filter_map(|p| self.place_of(p)).next()
+        all.filter_map(|p| Some((p, self.place_of(p)?))).next()
     }
 
     /// (a configuration per build, not per version: Zellij keeps a loaded plugin running, so a new build needs its own

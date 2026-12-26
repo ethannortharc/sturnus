@@ -270,6 +270,8 @@ pub const GET: &[Place] = &[
     at(185, "/api/agents", KEPT, true, 8444),
     // (no branch of the Python's: the documents listed for a project)
     at(186, "/api/material", KEPT, true, 8444),
+    // (no branch of the Python's: the person's rules for their agents, and what the agents' own files say)
+    at(187, "/api/rules", KEPT, true, 8444),
     // (no branch of the Python's: after its chain, at the line where what no branch took goes to the page's files)
     at(190, "/api/pack", PACKAGE, true, 8444),
     at(190, "/api/packs", PACKAGE, true, 8444),
@@ -329,6 +331,7 @@ pub const ACTIONS: &[(&str, &str, u32)] = &[
     ("terminal", KEPT, 4697),
     ("new", KEPT, 4713),
     ("agents", KEPT, 4713),
+    ("rules", KEPT, 4713),
     ("material", KEPT, 4713),
     ("move", KEPT, 4713),
     ("queue", QUEUE, 4715),
@@ -477,6 +480,27 @@ pub trait Sessions: Send + Sync {
     /// Whether something started from this page for that session that lasts has not shown up yet
     /// (`any(l.get('kept') == kid for l in self.launched.values())`, `launch` 6559).
     fn launched_kept(&self, kid: &str) -> bool;
+
+    /// What was started from this page for the session KID and has not shown up yet: its marks, with what `launched_put`
+    /// was given of each. New after 0.62; none by default. Called by `kept` (`stop_kept`).
+    fn launched_of(&self, kid: &str) -> Vec<(String, Obj)> {
+        let _ = kid;
+        vec![]
+    }
+
+    /// What was started from this page under MARKER is not awaited any more: it was stopped before it came up. Its card
+    /// goes at once; the session may have been started again since, under another mark, and that stays. New after 0.62;
+    /// nothing by default (a stand-in part shows no cards). Called by `kept` (`stop`, `stop_setup`, `setups_pass`).
+    fn launched_over(&self, marker: &str) {
+        let _ = marker;
+    }
+
+    /// The deck has ended the window that showed the Codex thread of the row ID: the thread, which Codex's shared
+    /// service still tells of, runs no more until something stirs in it. New after 0.62; nothing by default. Called by
+    /// `kept` (`stop`).
+    fn window_ended(&self, id: &str) {
+        let _ = id;
+    }
 
     /// A Codex thread started from this page takes NAME once it shows up (`self.pending[marker] = name`, `started`
     /// 6785; 3382).
@@ -800,10 +824,18 @@ pub trait Kept: Send + Sync {
     /// The setup command of the session KID ended while it runs, with what it started, so that no agent starts after
     /// it; its terminal marked over for WHY, as `stop` marks one. None when none of it runs (none does while its agent
     /// runs: that one is `stop`'s, whatever this found); Some(false) in a deck to try things on, which ends nothing.
-    /// New with the setup command; None by default. Called by `matters` (`team_stop`).
+    /// New with the setup command; None by default. Called by `Keep::stop_kept`.
     fn stop_setup(&self, kid: &str, why: &str) -> anyhow::Result<Option<bool>> {
         let _ = (kid, why);
         Ok(None)
+    }
+
+    /// The session KID, which runs as S as far as the deck's last look saw, stopped for WHY, whatever of it runs: its
+    /// setup command, its agent, or a start no look has seen yet (`kept::stop`). Whether anything was ended. New after
+    /// 0.62; as `stop` ends S by default. Called by `kept` (the page's Stop and Archive) and `matters` (`team_stop`, a
+    /// session stopped by a session).
+    fn stop_kept(&self, kid: &str, s: Option<&Obj>, why: &str) -> anyhow::Result<bool> {
+        s.map_or(Ok(false), |s| self.stop(s, Some(kid), why))
     }
 
     /// One pass of the deck's clock at NOW over the setup commands: one run past its bound is ended, and said
@@ -1385,7 +1417,7 @@ mod tests {
     #[test]
     fn every_action_has_one_part_and_the_routes_keep_the_chain_s_order() {
         let whats: HashSet<_> = ACTIONS.iter().map(|(w, _, _)| *w).collect();
-        assert_eq!((ACTIONS.len(), whats.len()), (48, 48));
+        assert_eq!((ACTIONS.len(), whats.len()), (49, 49));
         assert!(
             ACTIONS.windows(2).all(|w| w[0].2 <= w[1].2),
             "the actions go as act's chain does"

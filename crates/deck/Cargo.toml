@@ -22,6 +22,7 @@ sturnus-agents.workspace = true
 sturnus-kernel.workspace = true
 sturnus-mail.workspace = true
 sturnus-reviews.workspace = true
+sturnus-rules.workspace = true
 sturnus-store.workspace = true
 sturnus-terms.workspace = true
 sturnus-transcripts.workspace = true

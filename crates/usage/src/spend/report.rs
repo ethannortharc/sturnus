@@ -179,7 +179,7 @@ struct ProjectSum {
 impl Usage {
     /// What the folder FOLDER is counted under: its matter, as the deck finds a folder's (the repository it is in, the
     /// matter that one was merged into in the end), when the deck's matters are there; else the folder itself.
-    fn project_of(
+    pub(crate) fn project_of(
         &self,
         rec: Option<&sturnus_matters::Matters>,
         rows: Option<&sturnus_matters::Rows>,
@@ -211,7 +211,7 @@ impl Usage {
     }
 
     /// The names the deck knows the sessions by: (agent, session) -> (its record's id, its name).
-    fn session_names(
+    pub(crate) fn session_names(
         &self,
         sessions: &[(String, String)],
     ) -> HashMap<(String, String), (String, String)> {

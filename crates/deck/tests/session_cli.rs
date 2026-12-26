@@ -43,6 +43,8 @@ struct Rows {
     everyone: Mutex<Arc<Vec<Obj>>>,
     launched: Mutex<Vec<(String, Obj)>>,
     pending: Mutex<Vec<(String, String)>>,
+    /// The sessions started and not seen to run yet, as a test says.
+    awaited: Mutex<Vec<String>>,
 }
 
 impl Rows {
@@ -88,8 +90,8 @@ impl api::Sessions for Rows {
     fn launched_put(&self, marker: &str, l: Obj) {
         self.launched.lock().unwrap().push((marker.into(), l));
     }
-    fn launched_kept(&self, _kid: &str) -> bool {
-        false
+    fn launched_kept(&self, kid: &str) -> bool {
+        self.awaited.lock().unwrap().iter().any(|k| k == kid)
     }
     fn pending_put(&self, marker: &str, name: &str) {
         self.pending
@@ -2840,6 +2842,43 @@ fn only_its_asker_stops_one_and_not_once_the_person_has_it() {
     w.running(&[started_row("rev-3", &kid, &w.alpha_dir, 5003)]);
     assert_eq!(stop("alpha-1", "rev-3").0, 0);
     assert_eq!(*w.ended.lock().unwrap(), [5003]);
+    // one that is no session yet, at a question of its agent's own (its card): stopped as any other, once its terminal
+    // is there
+    w.running(&[]);
+    let (code, text) = w.start(
+        "alpha-1",
+        &w.alpha_dir,
+        &["--agent", "codex", "--name", "rev-4", "Review it"],
+    );
+    assert_eq!(code, 0, "{text}");
+    let mut card = started_row("rev-4", &w.kid_of("rev-4"), &w.alpha_dir, 5004);
+    for (k, v) in [
+        ("id", json!("new:m4")),
+        ("kind", json!("codex")),
+        ("starting", json!(true)),
+        ("unknown", json!(true)),
+    ] {
+        card[k] = v;
+    }
+    let process = card["pid"].take();
+    w.rows.awaited.lock().unwrap().push(w.kid_of("rev-4"));
+    // (before the deck's first look at it, and after)
+    for rows in [&[][..], std::slice::from_ref(&card)] {
+        w.running(rows);
+        assert_eq!(
+            stop("alpha-1", "rev-4"),
+            (
+                1,
+                "rev-4 could not be ended just now: its terminal is only being opened. Ask again in a few seconds"
+                    .to_string()
+            )
+        );
+    }
+    card["pid"] = process;
+    w.table.0.lock().unwrap().push((5004, 1000.0));
+    w.running(&[card]);
+    assert_eq!(stop("alpha-1", "rev-4").0, 0);
+    assert_eq!(*w.ended.lock().unwrap(), [5003, 5004]);
 }
 
 /// `show` reads one of the asker's own repository only, as its list has them, and what looks like a secret in the

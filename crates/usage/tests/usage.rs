@@ -531,7 +531,10 @@ fn off_counts_nothing_and_keeps_what_was_counted_and_clear_empties_it() {
         until("the marker", || cli::counting(&w.mail)).await;
         let (_, j) = w.get("/api/plugins");
         assert_eq!(j["plugins"][0]["id"], json!("usage"));
-        assert_eq!(j["plugins"][0]["scripts"], json!(["/plug/usage/usage.js"]));
+        assert_eq!(
+            j["plugins"][0]["scripts"],
+            json!(["/plug/usage/usage.js", "/plug/usage/active.js"])
+        );
         assert_eq!(w.post("/api/queue", json!({"do": "add"})).0, 200);
         w.post(
             "/api/usage",

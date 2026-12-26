@@ -1014,6 +1014,33 @@ def going_on(m, s, d, other):
         summary['headline'] = summary['headline'].replace(f'{n} 个会话在工作', f'{int(n) + more} 个会话在工作')
 
 
+def goes_by(s, d, other, homes=('', '')):
+    """New with the person's rules for their agents (brief 71): amail's file says by which project's and which
+    workspace's rules a session goes (`matter`, `space`, and the `folder` it was opened in; `session`, the conversation
+    this is said of), and where each workspace is (`spaces`). The Python's has none of it. It is said here by what its own
+    state (S; D: its deck.json) has of them, its list of the sessions that last and its workspaces, so that the Rust deck
+    is held to exactly that. Of a session the page does not list (one that ended, a name given up) no state says which of
+    those that last it is: what the Rust deck's file (OTHER) says of it is taken, in the words of this home (HOMES: the
+    Rust deck's folder, and this one's)."""
+    if not isinstance(d, dict):
+        return
+    kept = {k.get('id'): k for k in s.get('kept') or [] if isinstance(k, dict)}
+    listed = {x.get('name'): kept.get(x.get('kept')) for x in s.get('sessions') or []}
+    talks = {x.get('name'): x.get('session') for x in s.get('sessions') or []}
+    for name, v in (d.get('sessions') or {}).items():
+        k = listed.get(name)
+        if k:
+            v.update(space=k.get('space') or '', folder=k.get('folder') or '',
+                     matter=(k.get('matter') or {}).get('id') or '', session=talks.get(name))
+        elif name not in listed:
+            said = ((other or {}).get('sessions') or {}).get(name) or {}
+            v.update({w: said[w].replace(*homes) for w in ('space', 'folder', 'matter') if w in said})
+            if 'session' in said:
+                v['session'] = said['session']
+    d['spaces'] = {sp['id']: [p.get('path') for p in sp['places']] for sp in s.get('spaces') or []
+                   if not sp.get('archived') and isinstance(sp.get('places'), list)}
+
+
 def differences(a, b, path='', but=()):
     """Every place A and B differ, in order: (path, a's side, b's side). Lists of rows with ids are paired by id. BUT:
     keys of dicts passed over wherever they are (what a part not yet ported would have set)."""
@@ -1285,6 +1312,7 @@ def compare(a, t0, ma, mb, machines, failed):
     met = reached(ma, sa, da)
     if ma.impl == 'python' and mb.impl != 'python':
         going_on(ma, sa, da, sb)
+        goes_by(sa, da, db, (mb.R, ma.R))
     wa, wb = put_in_words(ma, sa, da, keys), put_in_words(mb, sb, db, keys)
     if a.show:
         print(json.dumps(wa, ensure_ascii=False, indent=1, sort_keys=True))

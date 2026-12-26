@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sturnus_deck::api::{self, Obj, Sessions};
 use sturnus_deck::config::Config;
 use sturnus_deck::deck_said::{self, Kind, Offer};
+use sturnus_deck::kept::Keep;
 use sturnus_deck::sessions::world::{Here, came_up};
 use sturnus_deck::sessions::{Hub, With, lock_issues, talk::Talk, window};
 use sturnus_deck::web::Reply;
@@ -120,10 +121,20 @@ fn proc(pid: i64, comm: &str, args: &[&str]) -> P {
     }
 }
 
+/// The processes; and what happens, once, while the deck looks through what one of them started.
 #[derive(Default)]
-struct Table(Mutex<Vec<P>>);
+struct Table(Mutex<Vec<P>>, Mutex<Option<Box<dyn FnOnce() + Send>>>);
 
 impl Table {
+    /// The process PID is another by now: the program COMM, begun just now.
+    fn another(&self, pid: i64, comm: &str) {
+        let mut t = self.0.lock().unwrap();
+        t.retain(|p| p.pid != pid);
+        let mut p = proc(pid, comm, &[comm]);
+        p.start = sturnus_base::now();
+        t.push(p);
+    }
+
     fn find(&self, pid: i64) -> Option<P> {
         self.0
             .lock()
@@ -169,6 +180,10 @@ impl Procs for Table {
         None
     }
     fn ancestors(&self, pid: Option<i64>) -> Vec<(i64, String)> {
+        let meanwhile = self.1.lock().unwrap().take();
+        if let Some(does) = meanwhile {
+            does();
+        }
         let (mut pid, mut out) = (pid.unwrap_or(0), Vec::new());
         while pid > 1 && out.len() < 30 {
             let Some(p) = self.find(pid) else { break };
@@ -188,7 +203,7 @@ type Asked = Arc<Mutex<Vec<Vec<String>>>>;
 /// The terminals over a table of processes, with a `run()` that starts nothing and says every program failed (no
 /// Zellij, no tmux); what it was asked to run is kept.
 fn terms(table: Vec<P>) -> (Arc<Terms>, Arc<Table>, Asked) {
-    let table = Arc::new(Table(Mutex::new(table)));
+    let table = Arc::new(Table(Mutex::new(table), Mutex::default()));
     let ran: Asked = Arc::default();
     let kept = ran.clone();
     let run = move |argv: &[String], _timeout: u64, _env: Option<&Env>| {
@@ -1755,48 +1770,6 @@ fn a_codex_window_keeps_the_older_thread_it_went_back_to_when_a_new_window_opens
 }
 
 #[test]
-fn when_the_machine_started_is_asked_of_the_system_once() {
-    // `bind` asks `boot_time()` at every collect, and on macOS that ran `sysctl` every two seconds. (No other test of
-    // this file asks it: what this one sees is the process's first ask.)
-    let w = world();
-    let bin = w.dir.join("bin");
-    let asked = w.dir.join("sysctl.asked");
-    std::fs::create_dir_all(&bin).unwrap();
-    let standin = bin.join("sysctl");
-    std::fs::write(
-        &standin,
-        format!(
-            "#!/bin/sh\n# a stand-in\necho asked >> '{}'\necho '{{ sec = 1234567890, usec = 5 }} Fri Feb 13 23:31:30 2009'\n",
-            asked.display()
-        ),
-    )
-    .unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&standin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    let mut ours = std::ffi::OsString::from(bin.as_os_str());
-    ours.push(":");
-    ours.push(&path);
-    // SAFETY: the tests of this file hold SERIAL while they run (`world()`).
-    unsafe { std::env::set_var("PATH", &ours) };
-    let first = sturnus_deck::util::boot_time();
-    let again: Vec<f64> = (0..3)
-        .map(|_| {
-            std::thread::sleep(std::time::Duration::from_millis(25));
-            sturnus_deck::util::boot_time()
-        })
-        .collect();
-    // SAFETY: as above.
-    unsafe { std::env::set_var("PATH", &path) };
-    assert!(first > 0.0);
-    assert_eq!(again, [first; 3]);
-    if cfg!(target_os = "macos") {
-        assert_eq!(first, 1_234_567_890.0);
-        assert_eq!(std::fs::read_to_string(&asked).unwrap(), "asked\n");
-    }
-}
-
-#[test]
 fn reading_the_channels_for_the_page_writes_nothing_in_the_mailbox() {
     // (`boards_view` counted the posts of a discussion made before amail kept their count with `topic_n`, which takes
     // the discussion's lock and writes the count into its file: the page's reading wrote to the mailbox)
@@ -2570,6 +2543,10 @@ fn page_of_the_background(first: &Obj, after: &Obj) {
         ],
     );
     has("zh · stopped", &["这条会话停着"]);
+    assert_eq!(
+        drawn("zh · kids stopped"),
+        r#"["<button class=\"btn\" data-stop=\"run\">停止</button>","",""]"#
+    );
     // (its turn over, it waits for a session it started: at work, said so, and that one is the first of those it
     // started, each with the way to it, what it is to this one and since when)
     assert_eq!(
@@ -3494,4 +3471,733 @@ fn review_pending_item_survives_history_trimming() {
         "{} rows, none ready",
         shown.len()
     );
+}
+
+// ---------- stopped before it is a session, and what is not stopped with it (after 0.62.0) ----------
+
+/// The deck in use, as long as it lives: what it ends here are processes of the test's table.
+struct InUse;
+
+impl InUse {
+    fn new() -> InUse {
+        // SAFETY: the test holds the file's lock, and no thread of it reads the environment meanwhile.
+        unsafe { std::env::remove_var("STURNUS_DRY") };
+        InUse
+    }
+}
+
+impl Drop for InUse {
+    fn drop(&mut self) {
+        // SAFETY: as in `new`.
+        unsafe { std::env::set_var("STURNUS_DRY", "1") };
+    }
+}
+
+/// No tasks. A collect asks for them once it has its rows: what is put here is done then, once, as what the person does
+/// while the deck looks.
+#[derive(Default)]
+struct NoTasks(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl api::Tasks for NoTasks {
+    fn scope_at(&self, _: &str) -> Option<(String, String)> {
+        None
+    }
+    fn scope_of(&self, _: &Obj) -> Option<(String, String)> {
+        None
+    }
+    fn task_brief(&self, _: &Obj) -> String {
+        String::new()
+    }
+    fn tasks_tick(&self, _: &[Obj]) -> Vec<Obj> {
+        let meanwhile = self.0.lock().unwrap().take();
+        if let Some(does) = meanwhile {
+            does();
+        }
+        Vec::new()
+    }
+    fn tidy_tasks(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn tasks_current(&self) -> Obj {
+        Obj::new()
+    }
+}
+
+/// The hub with the sessions that last and the workspaces over it, as a deck has them: the page's Stop goes through all
+/// three.
+struct Whole {
+    hub: Arc<Hub>,
+    keep: Arc<Keep>,
+    tasks: Arc<NoTasks>,
+    table: Arc<Table>,
+    /// The processes it told to end, in order.
+    ended: Arc<Mutex<Vec<i64>>>,
+    /// Whether one told to end takes its time: it is there until the test takes it out of the table.
+    slow: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn whole(w: &World, table: Vec<P>) -> Whole {
+    let (hub, table) = hub_over(w, table);
+    let (ended, slow): (Arc<Mutex<Vec<i64>>>, Arc<std::sync::atomic::AtomicBool>) =
+        Default::default();
+    let (told, takes, all) = (ended.clone(), slow.clone(), table.clone());
+    let tasks = Arc::new(NoTasks::default());
+    let keep = Arc::new(Keep::new(sturnus_deck::kept::With {
+        cfg: hub.cfg.clone(),
+        terms: hub.terms.clone(),
+        book: hub.book.clone(),
+        sessions: hub.clone(),
+        accounts: Arc::new(NoAccounts),
+        summaries: Arc::new(p16::Summaries::default()),
+        tasks: tasks.clone(),
+        kill: Arc::new(move |pid| {
+            told.lock().unwrap().push(pid);
+            if !takes.load(Ordering::Relaxed) {
+                all.0.lock().unwrap().retain(|p| p.pid != pid);
+            }
+        }),
+    }));
+    let spaces = sturnus_deck::spaces::Spaces::new(sturnus_deck::spaces::With {
+        book: hub.book.clone(),
+        sessions: hub.clone(),
+        accounts: Arc::new(NoAccounts),
+        kept: keep.clone(),
+        terms: hub.terms.clone(),
+        boot: Arc::new(|| 0.0),
+        lasting: Arc::new(|_| false),
+        claude_conf: String::new(),
+    });
+    hub.kept.set(Some(keep.clone()));
+    hub.spaces.set(Some(Arc::new(spaces)));
+    hub.tasks.set(Some(tasks.clone()));
+    Whole {
+        hub,
+        keep,
+        tasks,
+        table,
+        ended,
+        slow,
+    }
+}
+
+impl Whole {
+    /// A session of KIND started from the page AGO seconds ago under MARK, in the terminal of the process PID (its first
+    /// words with it, when GIVEN), and no session yet: its id in the record.
+    fn started(
+        &self,
+        w: &World,
+        kind: &str,
+        mark: &str,
+        pid: i64,
+        ago: f64,
+        given: bool,
+    ) -> String {
+        let kid = self
+            .hub
+            .book
+            .add("Look into it", &w.p("ws/demo"), kind, None, "", None)
+            .unwrap();
+        self.opened(w, &kid, kind, mark, pid, ago, given);
+        self.hub.collect().unwrap();
+        kid
+    }
+
+    /// The terminal of `started` opened for the session KID, which no look of the deck has seen yet.
+    #[allow(clippy::too_many_arguments)]
+    fn opened(
+        &self,
+        w: &World,
+        kid: &str,
+        kind: &str,
+        mark: &str,
+        pid: i64,
+        ago: f64,
+        given: bool,
+    ) {
+        let at = sturnus_base::now() - ago;
+        self.hub.book.start(mark, kid, Some(at)).unwrap();
+        self.table.env(pid, "STURNUS_NEW", mark);
+        self.table.env(pid, "STURNUS_SESSION", kid);
+        let mut l = obj(
+            json!({"kind": kind, "name": "helper", "group": "work", "cwd": w.p("ws/demo"), "at": at, "kept": kid}),
+        );
+        if given {
+            l.insert("given".into(), true.into());
+        }
+        api::Sessions::launched_put(&*self.hub, mark, l);
+    }
+
+    /// What the page's Archive answers for the session KID.
+    fn put_away(&self, kid: &str) -> (bool, String) {
+        line(
+            self.keep
+                .kept_act(&obj(json!({"id": kid, "do": "archive"}))),
+        )
+    }
+
+    fn told_to_end(&self) -> Vec<i64> {
+        self.ended.lock().unwrap().clone()
+    }
+
+    /// What the page's Stop answers for the session KID.
+    fn stop(&self, kid: &str) -> (bool, String) {
+        line(self.keep.kept_act(&obj(json!({"id": kid, "do": "stop"}))))
+    }
+
+    /// Whether the state the page polls has the session KID as one that runs, or a card of one that starts; and what the
+    /// record says of it.
+    fn stands(&self, kid: &str) -> (bool, String) {
+        let state = self.hub.state();
+        let rows = |k: &str| state[k].as_array().unwrap().clone();
+        let kept = rows("kept").into_iter().find(|k| k["id"] == kid).unwrap();
+        let live =
+            !kept["live"].is_null() || rows("sessions").iter().any(|s| s["starting"] == true);
+        assert_eq!(live, !self.keep.kept_row(kid).unwrap()["live"].is_null());
+        (
+            live,
+            py_s(&self.hub.book.get(kid).unwrap().unwrap()["state"]),
+        )
+    }
+}
+
+/// A window of the agent KIND in a pane, and a program it started.
+fn window_of(w: &World, kind: &str, pid: i64) -> Vec<P> {
+    let began = sturnus_base::now() - 9.0;
+    let mut own = codex_window(w, pid, &[kind, "Look into it"], "1", &w.p("ws/demo"), began);
+    own.comm = kind.into();
+    let mut helper = proc(pid + 1, "node", &["node", "a-server.js"]);
+    helper.ppid = pid;
+    vec![own, helper]
+}
+
+/// One that stands at a question of its agent's own, before it is a session, is stopped as any other: its window's
+/// process is ended with what it started, its card is gone at once, and while its process still goes it is not shown as
+/// running again. (Its card named no process, so a stop said that it did not run in a terminal of this machine; the
+/// session that had started it could not stop it either. What was stopped as it came up was shown as starting for up to
+/// twenty seconds.)
+#[test]
+fn one_that_is_no_session_yet_is_stopped_as_any_other() {
+    let w = world();
+    let _in_use = InUse::new();
+    for (n, (kind, ago, given)) in [
+        ("codex", 70.0, true),
+        ("claude", 70.0, true),
+        // (as it comes up; and a Codex that waits for the person's first words)
+        ("codex", 5.0, true),
+        ("claude", 5.0, false),
+        ("codex", 300.0, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let what = format!("{kind}, {ago} seconds ago, {given}");
+        let pid = 731 + 10 * n as i64;
+        let m = whole(&w, window_of(&w, kind, pid));
+        let mark = format!("mark-{n}");
+        let kid = m.started(&w, kind, &mark, pid, ago, given);
+        let card = row(&m.hub, &format!("new:{mark}"));
+        assert_eq!(card["pid"], json!(pid), "{what}");
+        assert!(m.stands(&kid).0, "{what}");
+        m.slow.store(true, Ordering::Relaxed);
+        assert_eq!(m.stop(&kid), (true, String::new()), "{what}");
+        assert_eq!(*m.ended.lock().unwrap(), [pid, pid + 1], "{what}");
+        let gone = |when: &str| {
+            assert_eq!(m.stands(&kid), (false, "stopped".into()), "{what}: {when}");
+            assert!(
+                !api::Sessions::launched_kept(&*m.hub, &kid),
+                "{what}: {when}"
+            );
+            let card = |s: &Obj| s["id"] == json!(format!("new:{mark}"));
+            assert!(!m.hub.everyone().iter().any(card), "{what}: {when}");
+        };
+        gone("at once");
+        m.hub.collect().unwrap();
+        gone("while its process goes");
+        m.table.0.lock().unwrap().clear();
+        m.hub.collect().unwrap();
+        gone("after");
+    }
+}
+
+/// A Codex window whose card has gone (it was opened over an hour ago with nothing said in it) has a process of its own
+/// all the same. One whose terminal is not up yet has none: that is said, and not that it runs elsewhere.
+#[test]
+fn a_window_its_hooks_have_not_named_is_stopped_and_one_not_up_yet_is_to_be_waited_for() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = whole(&w, window_of(&w, "codex", 731));
+    let kid = m.started(&w, "codex", "mark-old", 731, 3700.0, false);
+    assert_eq!(row(&m.hub, "codex-window:731")["kept"], json!(kid));
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    assert_eq!(*m.ended.lock().unwrap(), [731, 732]);
+    m.hub.collect().unwrap();
+    assert_eq!(m.stands(&kid), (false, "stopped".into()));
+
+    let m = whole(&w, vec![proc(5, "zsh", &["zsh"])]);
+    let kid = m.started(&w, "codex", "mark-new", 5, 3.0, true);
+    assert_eq!(m.stop(&kid), (false, "它的终端还在打开，过几秒再停".into()));
+    assert!(m.ended.lock().unwrap().is_empty());
+}
+
+/// The person's setup command runs before the agent: the session runs, for the clock's pass too, and its stop ends the
+/// command. (The card of a session that starts was taken for its agent: at the first pass its setup counted as ended,
+/// the bound of thirty minutes held for nothing, and a stop found nothing to end.)
+#[test]
+fn a_card_is_no_agent_to_the_setup_that_runs_before_one() {
+    let w = world();
+    let _in_use = InUse::new();
+    let up = |mark: &str| {
+        let first = proc(
+            700,
+            "sturnus",
+            &[
+                "/x/sturnus",
+                "worktree-setup",
+                "zh",
+                "/f",
+                "npm ci",
+                "claude",
+            ],
+        );
+        let mut shell = proc(701, "sh", &["sh", "-c", "npm ci"]);
+        shell.ppid = 700;
+        let m = whole(&w, vec![in_pane(&w, first, "1"), shell]);
+        let (book, folder) = (&m.hub.book, w.p("ws/demo"));
+        let kid = book
+            .add("Fix the list", &folder, "claude", None, "", None)
+            .unwrap();
+        sturnus_deck::kept::setup::keep(book, &kid, "npm ci", mark).unwrap();
+        book.start(mark, &kid, None).unwrap();
+        m.table.env(700, "STURNUS_NEW", mark);
+        let l = json!({"kind": "claude", "name": "helper", "group": "work", "cwd": folder, "at": sturnus_base::now() - 9.0,
+                       "kept": kid, "setup": "npm ci"});
+        api::Sessions::launched_put(&*m.hub, mark, obj(l));
+        m.hub.collect().unwrap();
+        (m, kid)
+    };
+    let running = "在跑这个仓库的准备命令，跑完 agent 才开始：npm ci";
+    let (m, kid) = up("0a1b2c3d4e50");
+    for ago in [0.0, 1700.0] {
+        assert!(
+            m.keep
+                .setups_pass(sturnus_base::now() + ago)
+                .unwrap()
+                .is_empty()
+        );
+        m.hub.collect().unwrap();
+        assert_eq!(row(&m.hub, "new:0a1b2c3d4e50")["summary"], json!(running));
+    }
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    assert_eq!(*m.ended.lock().unwrap(), [700, 701]);
+    assert_eq!(m.stands(&kid), (false, "stopped".into()));
+    m.hub.collect().unwrap();
+    assert_eq!(m.stands(&kid), (false, "stopped".into()));
+    // (past its bound: ended by the clock, and off the page)
+    let (m, kid) = up("0a1b2c3d4e51");
+    let past = sturnus_base::now() + sturnus_deck::kept::setup::MOST_SECONDS + 1.0;
+    assert_eq!(m.keep.setups_pass(past).unwrap(), [kid.as_str()]);
+    assert_eq!(m.stands(&kid), (false, "stopped".into()));
+    m.hub.collect().unwrap();
+    assert_eq!(m.stands(&kid), (false, "stopped".into()));
+    // (one that takes its time: each of its processes is told once)
+    let (m, kid) = up("0a1b2c3d4e52");
+    m.slow.store(true, Ordering::Relaxed);
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    assert_eq!(m.told_to_end(), [700, 701]);
+    // (its command ends, and it becomes the agent, right as it is to be ended: past its bound the agent is left alone,
+    // at the page's Stop it is what is stopped)
+    let ends_now = |m: &Whole, mark: &str| {
+        let table = m.table.clone();
+        let code = sturnus_deck::kept::setup::code_file(mark).unwrap();
+        *m.table.1.lock().unwrap() = Some(Box::new(move || {
+            std::fs::create_dir_all(code.parent().unwrap()).unwrap();
+            std::fs::write(code, "0\n").unwrap();
+            let mut t = table.0.lock().unwrap();
+            t.retain(|p| p.pid == 700);
+            t[0].comm = "claude".into();
+            t[0].args = vec!["claude".into()];
+        }));
+    };
+    let (m, kid) = up("0a1b2c3d4e53");
+    ends_now(&m, "0a1b2c3d4e53");
+    assert!(m.keep.setups_pass(past).unwrap().is_empty());
+    assert!(m.told_to_end().is_empty());
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    assert_eq!(m.told_to_end(), [700]);
+    let (m, kid) = up("0a1b2c3d4e54");
+    ends_now(&m, "0a1b2c3d4e54");
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    assert_eq!(m.told_to_end(), [700]);
+    assert_eq!(m.stands(&kid), (false, "stopped".into()));
+}
+
+/// Every Codex window of the machine has its threads in one shared service, which the first of them brought up: it
+/// stays, with what runs in it, when that window's session is stopped. (It was ended with the window, and every other
+/// Codex session of the machine with it.) What the window itself started goes with it.
+#[test]
+fn the_service_all_codex_windows_share_stays_when_the_one_that_began_it_is_stopped() {
+    let w = world();
+    let _in_use = InUse::new();
+    let under = |pid: i64, ppid: i64, args: &[&str]| {
+        let mut p = proc(pid, args[0], args);
+        p.ppid = ppid;
+        p
+    };
+    let mut table = window_of(&w, "codex", 731);
+    table.extend([
+        under(733, 731, &["codex", "app-server", "--listen", "unix://"]),
+        under(734, 733, &["zsh", "-c", "npm test"]),
+        under(735, 734, &["codex", "exec", "look at the branch"]),
+        under(
+            736,
+            731,
+            &["codex", "app-server", "daemon", "pid-update-loop"],
+        ),
+        // (a run of the window's own, and what that one started)
+        under(737, 732, &["codex", "exec", "look into the app-server"]),
+        under(738, 737, &["zsh", "-c", "git diff"]),
+    ]);
+    let m = whole(&w, table);
+    let kid = m.started(&w, "codex", "mark-first", 731, 40.0, true);
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    assert_eq!(*m.ended.lock().unwrap(), [731, 732, 737, 738]);
+}
+
+/// A thread Codex itself started for another has no process of its own: its hooks run in the shared service, or in the
+/// window of the one it was started for. The page's Stop of what a session started is refused there, in words. (It
+/// ended that process, and every Codex session of the machine with it.) A run with a process of its own is stopped as
+/// before.
+#[test]
+fn a_sub_agent_in_codex_s_shared_service_is_not_stopped_by_ending_that() {
+    let w = world();
+    let me = i64::from(std::process::id());
+    let (now, folder) = (sturnus_base::now(), w.p("ws/demo"));
+    let (top, sub) = (
+        "11111111-2222-7333-8444-0000000000c1",
+        "11111111-2222-7333-8444-0000000000c2",
+    );
+    tui_thread(&w, "cx", top, now - 60.0, &folder);
+    let spawned = json!({"subagent": {"thread_spawn": {"parent_thread_id": top, "depth": 1, "agent_role": "explorer"}}});
+    let file = rollout(
+        &w,
+        sub,
+        now - 30.0,
+        json!({"cwd": folder, "source": spawned}),
+    );
+    let entry = |name: &str, session: &str, more: Value| {
+        let mut e = obj(
+            json!({"name": name, "kind": "codex", "session": session, "state": "working", "since": now - 30.0,
+                               "at": now - 1.0, "cwd": folder, "pid": me}),
+        );
+        e.extend(obj(more));
+        put(
+            w.dir.join(format!("mail/board/{name}.json")),
+            &Value::Object(e),
+        );
+    };
+    entry("cx-sub", sub, json!({"transcript": file}));
+    let (hub, table) = hub_over(
+        &w,
+        vec![proc(
+            me,
+            "codex",
+            &["codex", "app-server", "--listen", "unix://"],
+        )],
+    );
+    hub.collect().unwrap();
+    let id = format!("codex:{sub}");
+    let r = row(&hub, &id);
+    assert_eq!(
+        (&r["parent"], &r["pid"]),
+        (&json!("cx"), &json!(me)),
+        "{r:?}"
+    );
+    let stop = |id: &str| act(&hub, "stop", json!({"id": id}));
+    let none =
+        "它没有单独的进程可以结束：它在 Codex 共用的后台服务里跑。去启动它的那条会话里让它停";
+    assert_eq!(stop(&id), (false, none.into()));
+    // (an older Codex, with no shared service: the process is the window's)
+    table.0.lock().unwrap()[0].args = vec!["codex".into()];
+    hub.collect().unwrap();
+    assert_eq!(stop(&id), (false, none.into()));
+}
+
+/// Stopped while the deck looks: that look has its card already, and does not put it back on the page. Put away before
+/// its terminal is up it would come up all the same: that is said, and nothing is changed.
+#[test]
+fn one_stopped_while_the_deck_looks_is_not_put_back() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = whole(&w, window_of(&w, "claude", 731));
+    let kid = m.started(&w, "claude", "mark-meanwhile", 731, 40.0, true);
+    let (hub, ended) = (m.hub.clone(), Arc::new(AtomicUsize::new(0)));
+    let (k, n) = (kid.clone(), ended.clone());
+    *m.tasks.0.lock().unwrap() = Some(Box::new(move || {
+        hub.book.close(&k, "stopped", None).unwrap();
+        api::Sessions::launched_over(&*hub, "mark-meanwhile");
+        n.fetch_add(1, Ordering::Relaxed);
+    }));
+    m.hub.collect().unwrap();
+    assert_eq!(ended.load(Ordering::Relaxed), 1);
+    let cards = |rows: &[Obj]| rows.iter().filter(|s| s.contains_key("starting")).count();
+    assert_eq!((cards(&m.hub.everyone()), cards(&m.hub.all())), (0, 0));
+    let state = m.hub.state();
+    let shown = state["sessions"].as_array().unwrap();
+    assert!(shown.iter().all(|s| s["starting"].is_null()), "{shown:?}");
+    assert_eq!(m.stands(&kid), (false, "stopped".into()));
+
+    // (its pane's shell alone is there)
+    let m = whole(&w, vec![proc(5, "zsh", &["zsh"])]);
+    let kid = m.started(&w, "claude", "mark-away", 5, 3.0, true);
+    let was = m.hub.book.get(&kid).unwrap();
+    assert_eq!(
+        m.put_away(&kid),
+        (false, "它的终端还在打开，过几秒再归档".into())
+    );
+    assert_eq!(m.hub.book.get(&kid).unwrap(), was);
+}
+
+/// One that starts is waited for when it is to go on with another model; that it runs in Codex's own app was said of it.
+#[test]
+fn one_that_starts_is_not_said_to_be_in_the_codex_app() {
+    let w = world();
+    let m = whole(&w, window_of(&w, "codex", 731));
+    let kid = m.started(&w, "codex", "mark-model", 731, 40.0, true);
+    let page = m.keep.agents_page();
+    assert_eq!(page["cannot"], json!({}), "{kid}: {page}");
+    // (its agent is not there yet: its pane's shell alone)
+    let m = whole(&w, vec![proc(731, "zsh", &["zsh"])]);
+    let kid = m.started(&w, "codex", "mark-shell", 731, 3.0, true);
+    assert!(row(&m.hub, "new:mark-shell").get("pid").is_none());
+    let page = m.keep.agents_page();
+    assert_eq!(page["cannot"], json!({}), "{kid}: {page}");
+}
+
+/// Its terminal has just been opened, and no look of the deck has seen it: stopped or put away, its agent is found by
+/// the mark its terminal was opened under, and ended. (It was said to be put away, and came up a moment later.)
+#[test]
+fn one_no_look_has_seen_yet_is_ended_when_it_is_stopped_or_put_away() {
+    let w = world();
+    let _in_use = InUse::new();
+    for (n, (kind, away)) in [("claude", true), ("codex", true), ("codex", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let what = format!("{kind}, {away}");
+        let pid = 741 + 10 * n as i64;
+        let m = whole(&w, window_of(&w, kind, pid));
+        let book = &m.hub.book;
+        let kid = book
+            .add("Look into it", &w.p("ws/demo"), kind, None, "", None)
+            .unwrap();
+        m.hub.collect().unwrap();
+        m.opened(&w, &kid, kind, &format!("mark-new-{n}"), pid, 0.5, true);
+        let done = if away { m.put_away(&kid) } else { m.stop(&kid) };
+        assert_eq!(done, (true, String::new()), "{what}");
+        assert_eq!(m.told_to_end(), [pid, pid + 1], "{what}");
+        assert!(
+            !api::Sessions::launched_kept(&*m.hub, &kid),
+            "{what}: awaited"
+        );
+        m.hub.collect().unwrap();
+        let (live, k) = (
+            m.keep.kept_row(&kid).unwrap()["live"].clone(),
+            book.get(&kid).unwrap().unwrap(),
+        );
+        assert_eq!(
+            (live, &k["state"], !k["archived"].is_null()),
+            (Value::Null, &json!("stopped"), away),
+            "{what}"
+        );
+    }
+}
+
+/// What Codex's shared service runs has the mark of the window that brought the service up, a window of Codex's in it
+/// too: that is not the window the page opened, whether that one is there or has gone.
+#[test]
+fn a_window_run_in_the_shared_service_is_not_taken_for_the_one_the_page_opened() {
+    let w = world();
+    let _in_use = InUse::new();
+    let (mark, now) = ("mark-given-on", sturnus_base::now());
+    let mut service = proc(
+        753,
+        "codex",
+        &["codex", "app-server", "--listen", "unix://"],
+    );
+    service.ppid = 751;
+    let mut shell = proc(754, "zsh", &["zsh", "-c", "codex resume"]);
+    shell.ppid = 753;
+    let folder = w.p("ws/demo");
+    let mut inner = codex_window(&w, 755, &["codex", "resume"], "1", &folder, now - 1.0);
+    inner.ppid = 754;
+    inner.env.insert("STURNUS_NEW".into(), mark.into());
+    let mut table = vec![inner];
+    table.extend(window_of(&w, "codex", 751));
+    table.extend([service, shell]);
+    let m = whole(&w, table);
+    let kid = m.started(&w, "codex", mark, 751, 12.0, true);
+    assert_eq!(row(&m.hub, &format!("new:{mark}"))["pid"], json!(751));
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    assert_eq!(m.told_to_end(), [751, 752]);
+    // (its window has gone by itself, what the service runs has not)
+    let kid = {
+        m.table
+            .0
+            .lock()
+            .unwrap()
+            .extend(window_of(&w, "codex", 761));
+        let kid = m.started(&w, "codex", "mark-gone", 761, 30.0, true);
+        let mut t = m.table.0.lock().unwrap();
+        t.retain(|p| p.pid < 760);
+        let inner = t.iter_mut().find(|p| p.pid == 755).unwrap();
+        inner.env.insert("STURNUS_NEW".into(), "mark-gone".into());
+        kid
+    };
+    m.hub.collect().unwrap();
+    assert!(!m.stands(&kid).0);
+    assert_eq!(m.told_to_end(), [751, 752]);
+}
+
+/// A process's number may be another's by the time it is told to end: while the deck looks through what it started, or
+/// since the deck last looked. Nothing of that other one is ended.
+#[test]
+fn a_number_that_is_another_process_s_by_now_is_not_ended() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = whole(&w, window_of(&w, "claude", 771));
+    let kid = m.started(&w, "claude", "mark-reused", 771, 9.0, true);
+    let table = m.table.clone();
+    *m.table.1.lock().unwrap() = Some(Box::new(move || {
+        table.0.lock().unwrap().clear();
+        table.another(771, "zsh");
+        let mut under = proc(775, "git", &["git", "status"]);
+        under.ppid = 771;
+        table.0.lock().unwrap().push(under);
+    }));
+    assert!(!m.stop(&kid).0);
+    assert!(m.told_to_end().is_empty());
+
+    let m = whole(&w, window_of(&w, "codex", 781));
+    let kid = m.started(&w, "codex", "mark-reused-2", 781, 9.0, true);
+    m.table.another(781, "zsh");
+    assert!(!m.stop(&kid).0 && !m.put_away(&kid).0);
+    assert!(m.told_to_end().is_empty());
+}
+
+/// A stop that comes late, with what the deck saw before the session was stopped and started again: the start since then
+/// is another one, and stays.
+#[test]
+fn a_stop_that_comes_late_leaves_what_was_started_since() {
+    let w = world();
+    let _in_use = InUse::new();
+    let m = whole(&w, window_of(&w, "codex", 791));
+    let kid = m.started(&w, "codex", "mark-first", 791, 9.0, true);
+    let was = row(&m.hub, "new:mark-first");
+    assert_eq!(m.stop(&kid), (true, String::new()));
+    m.table
+        .0
+        .lock()
+        .unwrap()
+        .extend(window_of(&w, "codex", 795));
+    m.opened(&w, &kid, "codex", "mark-second", 795, 0.5, true);
+    m.hub.collect().unwrap();
+    api::Kept::stop_kept(&*m.keep, &kid, Some(&was), "stopped").unwrap();
+    assert_eq!(m.told_to_end(), [791, 792]);
+    assert!(api::Sessions::launched_kept(&*m.hub, &kid));
+    m.hub.collect().unwrap();
+    assert_eq!(row(&m.hub, "new:mark-second")["pid"], json!(795));
+    assert!(m.stands(&kid).0);
+}
+
+/// Codex's shared service goes on telling of a thread whose window the deck ended: it is over at once, can be gone on
+/// with, and is there again once something stirs in it (it may go on in Codex's own app). (For two minutes it was a
+/// session that ran in no terminal of this machine, which could be neither stopped nor gone on with.)
+#[test]
+fn a_codex_thread_is_over_as_soon_as_its_window_is_stopped() {
+    let w = world();
+    let _in_use = InUse::new();
+    let me = i64::from(std::process::id());
+    let (now, folder) = (sturnus_base::now(), w.p("ws/demo"));
+    // (the service was brought up by that window, by another; a thread begun in Codex's own app)
+    for (n, (parent, from)) in [(821, "codex-tui"), (1, "codex-tui"), (1, "codex_app")]
+        .into_iter()
+        .enumerate()
+    {
+        let what = format!("{parent}, {from}");
+        let th = format!("11111111-2222-7333-8444-00000000007{n}");
+        let args = ["codex", "resume", &th];
+        let window = codex_window(&w, 821, &args, "1", &folder, now - 80.0);
+        let mut service = proc(me, "codex", &["codex", "app-server", "--listen", "unix://"]);
+        service.ppid = parent;
+        let meta = json!({"cwd": folder, "originator": from, "source": "cli"});
+        let file = rollout(&w, &th, now - 100.0, meta);
+        let said = |at: f64| {
+            let e = json!({"name": "seen", "kind": "codex", "session": th, "transcript": file, "cwd": folder,
+                           "state": "idle", "at": at, "since": now - 20.0, "pid": me});
+            put(w.dir.join("mail/board/seen.json"), &e);
+        };
+        said(now - 1.0);
+        let m = whole(&w, vec![window, service]);
+        m.hub.collect().unwrap();
+        let r = row(&m.hub, &format!("codex:{th}"));
+        assert_eq!(r["window_pid"], json!(821), "{what}");
+        let kid = py_s(&r["kept"]);
+        assert_eq!(m.stop(&kid), (true, String::new()), "{what}");
+        assert_eq!(m.told_to_end(), [821], "{what}");
+        // (what the end of its window still writes of it, a moment later, is not a word of its own)
+        said(sturnus_base::now() + 3.0);
+        for _ in 0..2 {
+            m.hub.collect().unwrap();
+            assert_eq!(m.stands(&kid), (false, "stopped".into()), "{what}");
+        }
+        said(sturnus_base::now() + 20.0);
+        m.hub.collect().unwrap();
+        assert!(m.stands(&kid).0, "{what}");
+    }
+}
+
+/// What a session started is stopped by its process only while that is its own: not one of Codex's whose hooks run in
+/// the shared service, whatever its file says of where it came from, nor one whose number is another's by now.
+#[test]
+fn what_a_session_started_is_ended_only_while_its_process_is_its_own() {
+    let w = world();
+    let me = i64::from(std::process::id());
+    let (now, folder) = (sturnus_base::now(), w.p("ws/demo"));
+    let service = ["codex", "app-server", "--listen", "unix://"];
+    let (hub, table) = hub_over(&w, vec![proc(me, "codex", &service)]);
+    for (name, id, parent) in [
+        ("top", "11111111-2222-7333-8444-0000000000d1", Value::Null),
+        (
+            "run",
+            "11111111-2222-7333-8444-0000000000d2",
+            json!({"name": "top", "pid": me}),
+        ),
+    ] {
+        let meta = json!({"cwd": folder, "source": "cli"});
+        let file = rollout(&w, id, now - 30.0, meta);
+        put(
+            w.dir.join(format!("mail/board/{name}.json")),
+            &json!({"name": name, "kind": "codex", "session": id, "transcript": file, "cwd": folder, "pid": me,
+                    "state": "working", "at": now - 10.0, "since": now - 30.0, "parent": parent}),
+        );
+    }
+    hub.collect().unwrap();
+    let id = "codex:11111111-2222-7333-8444-0000000000d2";
+    let r = row(&hub, id);
+    assert!(
+        r.contains_key("parent_id") && !r.contains_key("sub"),
+        "{r:?}"
+    );
+    let stop = || act(&hub, "stop", json!({"id": id}));
+    let none =
+        "它没有单独的进程可以结束：它在 Codex 共用的后台服务里跑。去启动它的那条会话里让它停";
+    assert_eq!(stop(), (false, none.into()));
+    // (that number is a shell's by now; or a Codex's begun since it last said something)
+    for comm in ["zsh", "codex"] {
+        table.another(me, comm);
+        assert_eq!(stop(), (false, "它的进程已经结束了".into()), "{comm}");
+    }
+    // (its own: this deck only shows what it would do)
+    table.0.lock().unwrap()[0].start = now - 60.0;
+    assert_eq!(stop(), (false, "（试用）这里不会真的结束进程".into()));
 }

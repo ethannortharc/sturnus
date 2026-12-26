@@ -2,14 +2,14 @@
 //! session by now, whether a process is of this deck's world, where a Codex shared service reports to.
 //! (`sturnus`: `ask_key`, `alike`, `came_up`, `reports_here`, `codex_elsewhere`, `codex_silent`, `post_at`.)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 use serde_json::{Value, json};
-use sturnus_base::py;
-use sturnus_terms::{Loc, Proc, Terms};
-use sturnus_transcripts::codex_asked;
+use sturnus_base::{procs, py};
+use sturnus_terms::{Loc, Proc, Procs, Terms};
+use sturnus_transcripts::{CODEX_NOT_TUI, codex_asked};
 
 use crate::util::{Obj, tilde};
 
@@ -44,6 +44,93 @@ pub fn came_up(loc: Option<&Loc>, sessions: &[Obj]) -> bool {
             && py::eq(at("loc"), &loc)
             && !py::truthy(at("starting"))
             && (!py::truthy(at("unknown")) || py::truthy(at("session")))
+    })
+}
+
+/// Whether the process PID, of the program COMM, is the shared service in which every Codex window of the machine has
+/// its threads; one of Codex's whose words cannot be read may be it.
+pub(crate) fn shared_service(a: &dyn Procs, pid: i64, comm: &str) -> bool {
+    let line = |args: Vec<String>| procs::codex_service(comm, &args);
+    comm == "codex" && a.proc_args(pid).is_none_or(line)
+}
+
+/// A process: its number, and when it began. The number alone is soon another's.
+pub type One = (i64, f64);
+
+/// Whether the process P is there still: not another one that has its number by now.
+pub(crate) fn there(a: &dyn Procs, p: One) -> bool {
+    a.proc(p.0).is_some_and(|x| (x.2 - p.1).abs() <= 2.0)
+}
+
+/// What the process TOP has started, and that in its turn, which is ended with it. Not Codex's shared service, nor what
+/// runs under it, whoever brought it up: it stays when that window goes. (Fixed after 0.62.0: stopping the session whose
+/// window had brought it up ended it for every other.)
+fn started_by(a: &dyn Procs, top: i64) -> Vec<One> {
+    let service = |(p, comm): &(i64, String)| shared_service(a, *p, comm);
+    let under = |p: i64| {
+        let chain = a.ancestors(Some(p));
+        // (itself first, then what is above it)
+        let n = chain.iter().position(|(up, _)| *up == top)?;
+        (n > 0 && !chain[..n].iter().any(service)).then_some((p, a.proc(p)?.2))
+    };
+    a.pids().into_iter().filter_map(under).collect()
+}
+
+/// The processes TOPS told to end by KILL, each with what it has started: itself first, so that it does not go on to
+/// become an agent once the command it waits on is gone. All of that is found before (one that ends at once leaves what
+/// it started with no process above it to be known by), so whether it is still that process is asked again right before
+/// each is told; and of the tops, whether each is still what was to be ended (STILL). Returns the tops that were told.
+pub fn end_all(
+    a: &dyn Procs,
+    kill: &dyn Fn(i64),
+    tops: &[One],
+    still: &dyn Fn(i64) -> bool,
+) -> Vec<One> {
+    let (mut out, mut told) = (vec![], HashSet::new());
+    for top in tops {
+        let under = started_by(a, top.0);
+        if !there(a, *top) || !still(top.0) {
+            continue;
+        }
+        out.push(*top);
+        for p in std::iter::once(*top).chain(under) {
+            if (p.0 == top.0 || there(a, p)) && told.insert(p.0) {
+                kill(p.0);
+            }
+        }
+    }
+    out
+}
+
+/// Whether what the program COMM was run with, ARGS, is a window of Codex's: none of its commands that open none.
+pub(crate) fn codex_window(comm: &str, args: &[String]) -> bool {
+    comm == "codex"
+        && !args.is_empty()
+        && !codex_asked(args).is_some_and(|w| CODEX_NOT_TUI.contains(&w.as_str()))
+        && !procs::codex_service(comm, args)
+}
+
+/// What runs in the terminal opened under MARK for an agent of KIND, and its place: the agent itself, or the program
+/// that is to become it. What an agent has started has the mark too and may go on once it has ended, as Codex's shared
+/// service does, and what that runs: that is no window in which somebody could answer, and not this session's to end.
+/// How the process of an agent of another kind looks is not known.
+pub(crate) fn begun(t: &Terms, mark: &str, kind: &str) -> Option<(i64, Loc)> {
+    t.marked_as(mark, |p| {
+        if crate::kept::setup::is_wrapper(&*t.a, p) {
+            return true;
+        }
+        let Some((comm, ..)) = t.a.proc(p) else {
+            return false;
+        };
+        let args = t.a.proc_args(p);
+        let its = match kind {
+            "codex" => args.is_some_and(|a| codex_window(&comm, &a)),
+            "claude" => {
+                comm == "claude" && !args.is_some_and(|a| procs::headless_line("claude", &a))
+            }
+            _ => true,
+        };
+        its && !t.under_agent(p)
     })
 }
 

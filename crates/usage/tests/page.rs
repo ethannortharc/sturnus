@@ -7,11 +7,10 @@
 mod w;
 
 use std::collections::{BTreeMap, HashSet};
-use std::io::Write;
 
 use serde_json::{Value, json};
 use sturnus_usage::names;
-use w::{W, holds};
+use w::{W, holds, node};
 
 const MARKUP: &str = "<xss a=\"1\">&";
 
@@ -36,6 +35,8 @@ fn hashes() -> Vec<String> {
         "#/all",
         "#/plans",
         "#/agents",
+        "#/rules",
+        "#/rules/~model",
         "#/workspaces",
         "#/talk",
         "#/queue",
@@ -78,6 +79,10 @@ fn hashes() -> Vec<String> {
         "#/w/{}/projects",
         "#/w/+",
         "#/w/zq-space-1<b>/folders",
+        "#/agents/{}",
+        "#/rules/w/{}",
+        "#/rules/p/{}",
+        "#/rules/p/{}/~review",
         "#/s/{}",
         "#/s/{}/msgs",
         "#/s/{}/report",
@@ -101,36 +106,7 @@ fn hashes() -> Vec<String> {
 }
 
 fn run(input: &Value) -> Option<Value> {
-    if std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("no node here: the page is not run");
-        return None;
-    }
-    let mut p = std::process::Command::new("node")
-        .arg(format!(
-            "{}/tests/usage_page.js",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("node");
-    p.stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes())
-        .unwrap();
-    let out = p.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Some(serde_json::from_slice(&out.stdout).unwrap())
+    node("usage_page.js", input)
 }
 
 /// What the deck answered, with markup in every name and label it could hold.
@@ -512,40 +488,11 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
 
 /// What `usage_loop.js` printed, or None where there is no node.
 fn run_loop() -> Option<Value> {
-    if std::process::Command::new("node")
-        .arg("--version")
-        .output()
-        .is_err()
-    {
-        eprintln!("no node here: the page is not run");
-        return None;
-    }
-    let mut p = std::process::Command::new("node")
-        .arg(format!(
-            "{}/tests/usage_loop.js",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .expect("node");
     let input = json!({
         "web": format!("{}/../../web", env!("CARGO_MANIFEST_DIR")),
         "usage_js": format!("{}/web/usage.js", env!("CARGO_MANIFEST_DIR")),
     });
-    p.stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes())
-        .unwrap();
-    let out = p.wait_with_output().unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    Some(serde_json::from_slice(&out.stdout).unwrap())
+    node("usage_loop.js", &input)
 }
 
 /// The section of 简报 while the deck's answer fails: asked again only after a pause (30 seconds, doubling), drawn

@@ -131,6 +131,54 @@ pub fn plain(v: &str) -> Option<&str> {
     (q == '\'' || !inner.contains('\\')).then_some(inner)
 }
 
+/// The text of KEY at the top of the TOML text T.
+pub fn get(t: &str, key: &str) -> Option<String> {
+    let (lines, _) = top(t)?;
+    let l = lines.iter().find(|l| l.key == key)?;
+    l.value
+        .and_then(|(a, z)| plain(&t[a..z]))
+        .map(str::to_string)
+}
+
+/// T with KEY = "V" at its top, all else as it is, byte for byte. None: it cannot be (T is not understood, KEY is
+/// there twice, or is no plain text on one line).
+pub fn set(t: &str, key: &str, v: &str) -> Option<String> {
+    let (lines, _) = top(t)?;
+    let mine: Vec<&Line> = lines.iter().filter(|l| l.key == key).collect();
+    let out = match mine[..] {
+        [] => {
+            // (after the last of the top's own, so that comments over a table stay with it)
+            let at = lines.last().map_or(0, |l| l.to);
+            let end = if t.contains("\r\n") { "\r\n" } else { "\n" };
+            let nl = if at > 0 && !t[..at].ends_with('\n') {
+                end
+            } else {
+                ""
+            };
+            format!("{}{nl}{key} = \"{v}\"{end}{}", &t[..at], &t[at..])
+        }
+        [one] => {
+            let (a, z) = one.value?;
+            plain(&t[a..z])?;
+            format!("{}\"{v}\"{}", &t[..a], &t[z..])
+        }
+        _ => return None,
+    };
+    (get(&out, key).as_deref() == Some(v)).then_some(out)
+}
+
+/// T without KEY at its top, all else as it is. None: T is not understood.
+pub fn without(t: &str, key: &str) -> Option<String> {
+    let (lines, _) = top(t)?;
+    let mut out = String::new();
+    let mut at = 0;
+    for l in lines.iter().filter(|l| l.key == key) {
+        out += &t[at..l.from];
+        at = l.to;
+    }
+    Some(out + &t[at..])
+}
+
 /// A table of a TOML text: its name, part by part (none: what stands before the first), whether it is one of a list of
 /// them (`[[…]]`), and its statements.
 #[derive(Debug, PartialEq)]
