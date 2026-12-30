@@ -897,14 +897,15 @@ pub fn claude_put(file: &str, model: &str) -> std::io::Result<()> {
 }
 
 /// FILE, which its agent writes too, read, changed by CHANGE (given its text, None when there is none; None from it:
-/// nothing to change) and put back, only when it is still what was read: looked at once more when what replaces it lies
-/// ready beside it. A link stays one, and what it leads to is changed. One that was there and is gone is not made anew.
-fn put_unchanged(
+/// nothing to change) and put back, only when it is still what was read, and CHANGE still makes the same of it: both are
+/// asked once more when what replaces it lies ready beside it. A link stays one, and what it leads to is changed. One that
+/// was there and is gone is not made anew, and one that was made read-only is not written over.
+pub(crate) fn put_unchanged(
     file: &str,
     change: impl Fn(Option<&str>) -> std::io::Result<Option<String>>,
 ) -> std::io::Result<()> {
-    // (one at a time of the deck's own; its agent keeps no lock, so an edit of its in the instant between the last look
-    // and the putting back is not seen)
+    // (one at a time of the deck's own; an agent keeps no lock for its settings, so an edit of its in the instant
+    // between the last look and the putting back is not seen)
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
     let mut seen = false;
@@ -915,6 +916,10 @@ fn put_unchanged(
             Ok(m) if !m.is_file() => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
                 format!("{file}: not a file"),
+            )),
+            Ok(m) if m.permissions().readonly() => Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("{file}: it is read-only"),
             )),
             Ok(_) => std::fs::read_to_string(&at).map(Some),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -929,7 +934,9 @@ fn put_unchanged(
             return Ok(());
         };
         let tmp = beside(&at, turn, &new)?;
-        let same = real(file).is_ok_and(|now| now == at) && read().is_ok_and(|now| now == was);
+        let same = real(file).is_ok_and(|now| now == at)
+            && read().is_ok_and(|now| now == was)
+            && change(was.as_deref()).is_ok_and(|now| now == Some(new));
         let done = if same {
             std::fs::rename(&tmp, &at)
         } else {

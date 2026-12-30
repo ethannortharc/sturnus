@@ -531,6 +531,250 @@ fn a_repository_s_facts_and_the_loop_that_reads_them() {
     assert!(notes.lock().unwrap().is_empty());
 }
 
+/// What git could not say is never said to be clean. A worktree whose files git could not go through (its index not
+/// readable) had none that are not committed, as one with nothing to commit has; and one at a commit with no branch
+/// was never counted against main, though what was made there is on no branch and so in no other place.
+#[test]
+fn a_worktree_git_could_not_go_through_is_not_said_to_be_clean() {
+    let _one = serial();
+    let t = case(false);
+    let app = t.d.join("home/src/workspace/app");
+    let date = "2026-11-20T10:00:00Z";
+    repo(&app, date);
+    let (feat, loose) = (t.d.join("wt/feat"), t.d.join("wt/loose"));
+    git(
+        &app,
+        &["worktree", "add", "-q", "-b", "feat", &s(&feat)],
+        date,
+    );
+    git(
+        &app,
+        &["worktree", "add", "-q", "--detach", &s(&loose)],
+        date,
+    );
+    let p = projects(&t.d, json!({}));
+    let proj = obj(p.r#where(&s(&app))["project"].clone());
+    let works = |p: &Projects| {
+        let f = p.git_facts(&proj).unwrap().unwrap();
+        let row = |w: &Value| {
+            let mut w = obj(w.clone());
+            for k in ["path", "at", "head", "subject"] {
+                w.remove(k);
+            }
+            Value::Object(w)
+        };
+        f["works"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(row)
+            .collect::<Vec<_>>()
+    };
+    let main = json!({"branch": "main", "main": true, "dirty": 0});
+    let side = |branch: &str, dirty: Value, ahead: i64| json!({"branch": branch, "main": false, "dirty": dirty, "ahead": ahead, "behind": 0});
+    assert_eq!(
+        works(&p),
+        [
+            main.clone(),
+            side("feat", json!(0), 0),
+            side("", json!(0), 0)
+        ]
+    );
+    // (a commit with no branch, one file not committed)
+    std::fs::write(loose.join("x"), "x").unwrap();
+    git(&loose, &["add", "x"], date);
+    git(&loose, &["commit", "-q", "-m", "On no branch"], date);
+    std::fs::write(loose.join("y"), "y").unwrap();
+    assert_eq!(
+        works(&p),
+        [
+            main.clone(),
+            side("feat", json!(0), 0),
+            side("", json!(1), 1)
+        ]
+    );
+    // (an index git cannot read, of the worktree of a branch and of the main one)
+    let unread = |mut w: Value| {
+        w["dirty"] = Value::Null;
+        w["unsure"] = json!(true);
+        w
+    };
+    std::fs::write(app.join(".git/worktrees/feat/index"), "no index").unwrap();
+    assert_eq!(works(&p)[1], unread(side("feat", json!(0), 0)));
+    std::fs::write(app.join(".git/index"), "no index").unwrap();
+    assert_eq!(works(&p)[0], unread(main));
+    // (one whose folder is not there, as on a disk that is not at hand: nothing is known of its files, which is said)
+    let away = t.d.join("away");
+    std::fs::rename(&feat, &away).unwrap();
+    let mut gone = side("feat", Value::Null, 0);
+    gone["gone"] = json!(true);
+    assert_eq!(works(&p)[1], gone);
+    // (a folder in it that may not be opened: git says so beside its answer, and ends well)
+    use std::os::unix::fs::PermissionsExt;
+    let shut = loose.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::write(shut.join("z"), "z").unwrap();
+    assert_eq!(works(&p)[2], side("", json!(2), 1));
+    let mode = |m| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let (open, seen) = (std::fs::read_dir(&shut).is_ok(), works(&p));
+    mode(0o755);
+    if !open {
+        let mut in_part = side("", json!(1), 1);
+        in_part["unsure"] = json!(true);
+        assert_eq!(seen[2], in_part);
+    }
+}
+
+/// Between two commits git is asked for nothing but the files of each worktree, and what it is told of then is right all
+/// the same once something changes. (Each question was asked anew every half minute: nine programs for a repository with
+/// one worktree beside it.)
+#[test]
+fn git_is_not_asked_twice_for_what_has_not_changed() {
+    let _one = serial();
+    let t = case(false);
+    let app = t.d.join("home/src/workspace/app");
+    let date = "2026-11-20T10:00:00Z";
+    repo(&app, date);
+    let feat = t.d.join("wt/feat");
+    git(
+        &app,
+        &["worktree", "add", "-q", "-b", "feat", &s(&feat)],
+        date,
+    );
+    let (log, meanwhile) = (t.d.join("git.log"), t.d.join("meanwhile"));
+    let rec = t.d.join("standin-bin/git");
+    std::fs::write(
+        &rec,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$3\" >> '{}'\n\
+             if [ \"$3\" = status ] && mv '{}' '{}.done' 2>/dev/null; then . '{}.done'; fi\n\
+             exec /usr/bin/git \"$@\"\n",
+            s(&log),
+            s(&meanwhile),
+            s(&meanwhile),
+            s(&meanwhile)
+        ),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&rec, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let p = projects(&t.d, json!({}));
+    let proj = obj(p.r#where(&s(&app))["project"].clone());
+    let facts = || {
+        let _ = std::fs::remove_file(&log);
+        let f = p.git_facts(&proj).unwrap().unwrap();
+        let mut asked: Vec<String> = (std::fs::read_to_string(&log).unwrap().lines())
+            .map(String::from)
+            .collect();
+        asked.sort();
+        let rows = f["works"].as_array().unwrap().iter();
+        let rows = rows.map(|w| json!([w["subject"], w["dirty"], w["ahead"], w["behind"]]));
+        (rows.collect::<Vec<_>>(), asked)
+    };
+    // (its files have to have lain a while before their times tell of a change)
+    std::thread::sleep(std::time::Duration::from_millis(3200));
+    let first = json!(["First", 0, null, null]);
+    let (rows, asked) = facts();
+    assert_eq!(rows, [first.clone(), json!(["First", 0, 0, 0])]);
+    assert_eq!(asked.len(), 8, "{asked:?}"); // (one commit, two worktrees at it)
+    std::fs::write(feat.join("x"), "x").unwrap();
+    let (rows, asked) = facts();
+    assert_eq!(rows, [first.clone(), json!(["First", 1, 0, 0])]);
+    assert_eq!(asked, ["status", "status"]);
+    // (a commit on the branch beside: at once, and once that has lain a while)
+    git(&feat, &["add", "x"], date);
+    git(&feat, &["commit", "-q", "-m", "On feat"], date);
+    let is = [first, json!(["On feat", 0, 1, 0])];
+    let (rows, asked) = facts();
+    assert_eq!(rows, is);
+    assert!(asked.contains(&"worktree".into()), "{asked:?}");
+    std::thread::sleep(std::time::Duration::from_millis(3200));
+    assert_eq!(facts().0, is);
+    let (rows, asked) = facts();
+    assert_eq!(rows, is);
+    assert_eq!(asked, ["status", "status"]);
+    // (a commit made while it was being read: that is seen, and it is read again in a few seconds)
+    let age = || {
+        let f = p.git_facts(&proj).unwrap().unwrap();
+        (
+            sturnus_base::now() - f["at"].as_f64().unwrap(),
+            f["works"][0]["subject"].clone(),
+        )
+    };
+    let (was, _) = age();
+    assert!(was < 5.0, "{was}");
+    std::fs::write(
+        &meanwhile,
+        format!(
+            "/usr/bin/git -C '{}' -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m Meanwhile\n",
+            s(&app)
+        ),
+    )
+    .unwrap();
+    let (was, _) = age();
+    assert!((25.0..30.0).contains(&was), "{was}");
+    let (was, now) = age();
+    assert!(was < 5.0, "{was}");
+    assert_eq!(now, "Meanwhile");
+}
+
+/// A tag may have the name of a branch, and git takes the tag for it: how far a branch is ahead, of the main one or of
+/// the one it follows, and the last tag it holds, are asked for by its whole name.
+#[test]
+fn a_tag_of_a_branch_s_name_is_not_taken_for_the_branch() {
+    let _one = serial();
+    let t = case(false);
+    let app = t.d.join("home/src/workspace/app");
+    let date = "2026-11-20T10:00:00Z";
+    repo(&app, date);
+    let (origin, feat) = (t.d.join("origin.git"), t.d.join("wt/feat"));
+    let commit = |at: &Path, name: &str| {
+        std::fs::write(at.join(name), name).unwrap();
+        git(at, &["add", name], date);
+        git(at, &["commit", "-q", "-m", name], date);
+    };
+    git(&app, &["init", "-q", "--bare", &s(&origin)], date);
+    git(&app, &["remote", "add", "origin", &s(&origin)], date);
+    git(&app, &["tag", "v1"], date);
+    git(&app, &["push", "-q", "-u", "origin", "main"], date);
+    git(
+        &app,
+        &["worktree", "add", "-q", "-b", "feat", &s(&feat)],
+        date,
+    );
+    let base = std::fs::read_to_string(app.join(".git/refs/heads/main")).unwrap();
+    commit(&feat, "x");
+    commit(&app, "y");
+    let p = projects(&t.d, json!({}));
+    let proj = obj(p.r#where(&s(&app))["project"].clone());
+    let said = || {
+        let f = p.git_facts(&proj).unwrap().unwrap();
+        let w = &f["works"][1];
+        json!([
+            f["main"],
+            f["ahead"],
+            f["behind"],
+            f["tag"],
+            w["branch"],
+            w["ahead"],
+            w["behind"]
+        ])
+    };
+    let is = json!(["main", 1, 0, "v1", "feat", 1, 1]);
+    assert_eq!(said(), is);
+    for name in ["main", "feat"] {
+        git(
+            &app,
+            &["update-ref", &format!("refs/tags/{name}"), base.trim()],
+            date,
+        );
+    }
+    let mut both = is;
+    both[3] = said()[3].clone(); // (two more tags at the commit of the last)
+    assert_eq!(said(), both);
+}
+
 #[test]
 fn a_commit_whose_subject_holds_a_tab_is_its_worktree_s_last_commit() {
     // git's line was cut at tabs (`%ct%x09%h%x09%s`): a tab in the subject made four pieces of it, and that worktree

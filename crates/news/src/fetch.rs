@@ -237,6 +237,26 @@ impl ureq::unversioned::resolver::Resolver for Pinned {
     }
 }
 
+/// PATH (from its `/` on) with its `.` and `..` gone through, as a browser does.
+fn undotted(path: &str) -> String {
+    if !path.contains("/.") {
+        return path.to_string();
+    }
+    let mut out: Vec<&str> = vec![];
+    for s in path.split('/').skip(1) {
+        match s {
+            "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    let folder = path.ends_with("/.") || path.ends_with("/..");
+    let end = if folder && !out.is_empty() { "/" } else { "" };
+    format!("/{}{end}", out.join("/"))
+}
+
 /// The address LOCATION names, read from the page at BASE.
 pub fn joined(base: &str, location: &str) -> Option<String> {
     let l = location.trim();
@@ -244,23 +264,38 @@ pub fn joined(base: &str, location: &str) -> Option<String> {
         return Some(l.to_string());
     }
     let (scheme, rest) = base.split_once("://")?;
-    let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
-    let origin = format!("{scheme}://{}", &rest[..host_end]);
+    let (host, at) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
     if let Some(r) = l.strip_prefix("//") {
         return Some(format!("{scheme}://{r}"));
     }
-    if l.starts_with('/') {
-        return Some(format!("{origin}{l}"));
-    }
     // (another scheme, `javascript:` or `data:` among them: a colon before any slash)
-    let colon = l.find(':');
-    if l.is_empty() || colon.is_some_and(|c| l.find('/').is_none_or(|s| c < s)) {
+    let end = l.find(['/', '?', '#']).unwrap_or(l.len());
+    if l.is_empty() || l[..end].contains(':') {
         return None;
     }
-    let path = rest[host_end..].split(['?', '#']).next().unwrap_or("");
-    let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
-    let dir = if dir.is_empty() { "/" } else { dir };
-    Some(format!("{origin}{dir}{l}"))
+    let at = at.split('#').next().unwrap_or("");
+    let path = match at.split('?').next().unwrap_or("") {
+        "" => "/",
+        p => p,
+    };
+    // (only what is asked for, or a place on the page: the page's own address else)
+    if l.starts_with('?') {
+        return Some(format!("{scheme}://{host}{path}{l}"));
+    }
+    if l.starts_with('#') {
+        let asked = &at[at.find('?').unwrap_or(at.len())..];
+        return Some(format!("{scheme}://{host}{path}{asked}{l}"));
+    }
+    let (to, more) = l.split_at(l.find(['?', '#']).unwrap_or(l.len()));
+    let whole = if to.starts_with('/') {
+        undotted(to)
+    } else {
+        undotted(&format!(
+            "{}{to}",
+            &path[..path.rfind('/').map_or(0, |i| i + 1)]
+        ))
+    };
+    Some(format!("{scheme}://{host}{whole}{more}"))
 }
 
 impl Pages {
@@ -495,15 +530,16 @@ pub struct Facts {
     pub date: String,
 }
 
-/// T with HTML's character references read (the five named ones, `&nbsp;` and numbered ones), as one line of at most
-/// MOST characters without control characters or characters that show nothing.
-pub fn text_of(t: &str, most: usize) -> String {
-    let mut out = String::new();
+/// T with HTML's character references read, each once: XML's five, the named ones texts are full of, numbered ones. Any
+/// other stays as it is written.
+pub(crate) fn decoded(t: &str) -> String {
+    let mut out = String::with_capacity(t.len());
     let mut rest = t;
     while let Some(i) = rest.find('&') {
         out.push_str(&rest[..i]);
         let after = &rest[i + 1..];
-        let end = after.find(';').filter(|j| *j <= 10);
+        // (looked for in the few characters a name has: a text of `&` alone is not gone over again and again)
+        let end = after.bytes().take(11).position(|b| b == b';');
         let got = end.and_then(|j| {
             let name = &after[..j];
             let c = match name {
@@ -513,6 +549,18 @@ pub fn text_of(t: &str, most: usize) -> String {
                 "quot" => Some('"'),
                 "apos" | "#39" => Some('\''),
                 "nbsp" => Some(' '),
+                "mdash" => Some('\u{2014}'),
+                "ndash" => Some('\u{2013}'),
+                "hellip" => Some('\u{2026}'),
+                "lsquo" => Some('\u{2018}'),
+                "rsquo" => Some('\u{2019}'),
+                "ldquo" => Some('\u{201C}'),
+                "rdquo" => Some('\u{201D}'),
+                "middot" => Some('\u{B7}'),
+                "bull" => Some('\u{2022}'),
+                "copy" => Some('\u{A9}'),
+                "reg" => Some('\u{AE}'),
+                "trade" => Some('\u{2122}'),
                 _ => {
                     let n = if let Some(h) =
                         name.strip_prefix("#x").or_else(|| name.strip_prefix("#X"))
@@ -538,7 +586,13 @@ pub fn text_of(t: &str, most: usize) -> String {
         }
     }
     out.push_str(rest);
-    let t: String = sturnus_base::py::squash(&out)
+    out
+}
+
+/// T with HTML's character references read (`decoded`), as one line of at most MOST characters without control
+/// characters or characters that show nothing.
+pub fn text_of(t: &str, most: usize) -> String {
+    let t: String = sturnus_base::py::squash(&decoded(t))
         .chars()
         .filter(|c| !c.is_control() && !sturnus_base::text::unseen(*c))
         .collect();
@@ -546,7 +600,7 @@ pub fn text_of(t: &str, most: usize) -> String {
 }
 
 /// The attributes of the tag that begins at T (after its name), lower-cased names: (name, value).
-fn attributes(t: &str) -> Vec<(String, String)> {
+pub(crate) fn attributes(t: &str) -> Vec<(String, String)> {
     let b = t.as_bytes();
     let mut i = 0;
     let mut out = vec![];
@@ -872,6 +926,18 @@ mod tests {
             joined(b, "http://other.example/").as_deref(),
             Some("http://other.example/")
         );
+        let deep = "https://a.example/one/two/index.xml?x=1";
+        for (l, whole) in [
+            ("../a?b=/../c", "https://a.example/one/a?b=/../c"),
+            ("./a/./b", "https://a.example/one/two/a/b"),
+            ("../../../..", "https://a.example/"),
+            ("..", "https://a.example/one/"),
+            ("/x/../y", "https://a.example/y"),
+            ("?p=1:2", "https://a.example/one/two/index.xml?p=1:2"),
+            ("#top", "https://a.example/one/two/index.xml?x=1#top"),
+        ] {
+            assert_eq!(joined(deep, l).as_deref(), Some(whole), "{l}");
+        }
         assert_eq!(joined(b, "javascript:alert(1)"), None);
         assert_eq!(joined(b, "data:image/png;base64,AAAA"), None);
     }

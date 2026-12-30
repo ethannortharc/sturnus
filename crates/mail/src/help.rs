@@ -73,7 +73,7 @@ struct Own {
 const OWN: &[Own] = &[
     Own {
         name: "mail",
-        about: "mail between two sessions, and who is doing what: send, wake, ask, wait, inbox, status, whoami, rename",
+        about: "mail between sessions, and who is doing what: send, wake, ask, wait, inbox, status, whoami, rename",
         words: &[
             "send", "wake", "ask", "wait", "inbox", "status", "whoami", "rename",
         ],
@@ -81,7 +81,7 @@ const OWN: &[Own] = &[
     },
     Own {
         name: "channels",
-        about: "your project's channel, which every session on it reads, and its discussions: post, read, topic, topics",
+        about: "your project's channel, read by every session on it, and its discussions: post, read, topic, topics",
         words: &["post", "read", "topic", "topics"],
         entries: &["post", "read", "topic"],
     },
@@ -93,13 +93,13 @@ const OWN: &[Own] = &[
     },
     Own {
         name: "show",
-        about: "a web page put before the person (show), a file handed in for them to read (file)",
+        about: "a web page put before the person, a file handed in for them: show, file",
         words: &["file"],
         entries: &["show", "file"],
     },
     Own {
         name: "pack",
-        about: "a project's package handed to sturnus: what it is, how it is built, where it runs",
+        about: "a project's package: what it is, how it is built, where it runs",
         words: &[],
         entries: &["pack"],
     },
@@ -282,7 +282,7 @@ fn index(topics: &[Topic]) -> String {
         out.push('\n');
     }
     out.push_str(
-        "\nTopics, each in full by amail help TOPIC (or by a command's word: amail help send, amail send --help):\n",
+        "\nTopics, each in full by amail help TOPIC (or a command's word: amail help send):\n",
     );
     let wide = topics.iter().map(|t| t.name.len()).max().unwrap_or(0) + 2;
     for t in topics {

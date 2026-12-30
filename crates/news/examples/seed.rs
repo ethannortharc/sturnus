@@ -24,6 +24,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sturnus_news::letter::{self, Learned, Letter, Sending, Way};
+use sturnus_news::make::{Cand, FeedRead, Looked};
 use sturnus_news::rate::Rating;
 use sturnus_news::store::{self, Issue, Item};
 
@@ -126,8 +127,13 @@ fn main() -> anyhow::Result<()> {
         words: vec![],
         deck_words: vec![],
         deck_for: String::new(),
+        feeds: vec![],
         on: true,
         weight,
+    };
+    let source = |url: &str, name: &str| letter::FeedAt {
+        url: url.into(),
+        name: name.into(),
     };
     // ---------- the newsletters ----------
     let zh = Letter {
@@ -141,7 +147,14 @@ fn main() -> anyhow::Result<()> {
         topics: vec![
             topic("t-5eed0011", "大模型", "新模型、评测和用法，少一点营销", 1),
             topic("t-5eed0012", "开发工具", "编辑器、终端、代码助手的新版本和新功能", 0),
-            topic("t-5eed0013", "开源项目", "值得试一试的新项目", 0),
+            letter::Topic {
+                feeds: vec![
+                    source("https://launches.example/feed.xml", "新品发布"),
+                    source("https://makers.example/rss", "独立开发者论坛"),
+                    source("https://quiet.example/atom.xml", "一个最近没回答的网站"),
+                ],
+                ..topic("t-5eed0013", "开源项目", "值得试一试的新项目", 0)
+            },
             topic("t-5eed0014", "芯片与硬件", "", -1),
         ],
         wish: "讲清楚原理，别炒作；融资新闻不要；论文一天最多一篇。".into(),
@@ -395,13 +408,86 @@ fn main() -> anyhow::Result<()> {
             } else {
                 format!("Async closures land · No. {n}")
             };
+            // (what the issue looked through: the Chinese newsletter has three fixed sources, one of which did not answer)
+            let feeds: Vec<FeedRead> = l
+                .topics
+                .iter()
+                .flat_map(|t| t.feeds.iter().map(move |f| (t, f)))
+                .enumerate()
+                .map(|(k, (t, f))| FeedRead {
+                    topic: t.name.clone(),
+                    site: k,
+                    name: f.name.clone(),
+                    read: 50,
+                    fresh: 21 - 9 * k,
+                    wide: false,
+                    used: 8 - 3 * k,
+                    taken: 2 - k,
+                    fault: (k == 2).then(|| {
+                        (
+                            "网站太久没有回答".to_string(),
+                            "the site took too long to answer".to_string(),
+                        )
+                    }),
+                })
+                .map(|f| {
+                    if f.fault.is_some() {
+                        FeedRead {
+                            topic: f.topic,
+                            name: f.name,
+                            fault: f.fault,
+                            ..FeedRead::default()
+                        }
+                    } else {
+                        f
+                    }
+                })
+                .collect();
+            let others = (0..12)
+                .map(|k| {
+                    let (host, _) = sites[k % sites.len()];
+                    let (t, _, _) = list[(k + 3) % list.len()];
+                    Cand {
+                        find: sturnus_news::search::Find {
+                            title: format!("{t} ({})", k + 1),
+                            url: format!("https://{host}/left/{n}/{k}"),
+                            text: String::new(),
+                            when: sturnus_news::make::day_text(begun),
+                            image: String::new(),
+                            site: String::new(),
+                        },
+                        host: host.into(),
+                        via: if k < 5 && l.lang == "zh" {
+                            "新品发布".into()
+                        } else {
+                            String::new()
+                        },
+                        ..Cand::default()
+                    }
+                })
+                .collect();
+            let looked = Looked {
+                feeds,
+                search: 24,
+                again: vec![],
+                size: l.size,
+                given: items.len() + 12,
+                taken: items.len(),
+                left: if l.lang == "zh" {
+                    "其余的多是同一件事的转载，或者只有标题、没有说清楚做了什么。".into()
+                } else {
+                    "The rest repeat the same release or say too little of what changed.".into()
+                },
+                others,
+            };
             let done = Issue {
                 state: "done".into(),
                 ended: begun + 95.0,
                 title,
                 lead: lead.into(),
                 took: json!({"searches": 4 + n % 3, "calls": 2, "pages": 24 + n, "pictures": items.iter().filter(|x| !x.image.is_empty()).count(),
-                             "secs": 80.0 + n as f64, "ratings": (n * 3).min(23), "learned_at": l.learned.at, "candidates": 30}),
+                             "secs": 80.0 + n as f64, "ratings": (n * 3).min(23), "learned_at": l.learned.at, "candidates": items.len() + 12,
+                             "looked": looked.json()}),
                 ..i.clone()
             };
             store::issue_done(&book, &done, &items, &[])?;

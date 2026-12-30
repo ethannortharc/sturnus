@@ -28,19 +28,19 @@ pub fn runs(by: &str) -> bool {
 
 /// What a command was, as it was given.
 #[derive(Clone, Debug, PartialEq)]
-enum Command {
+pub(crate) enum Command {
     Line(String),
     /// a program and its words, started without a shell
     Words(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
-struct Call {
-    command: Command,
-    /// the folder it was started in, where that is said
-    here: Option<String>,
+pub(crate) struct Call {
+    pub(crate) command: Command,
+    /// the folder it is told to be started in, as that is written (`UNKNOWN`, where it is not written out)
+    pub(crate) here: Option<String>,
     /// it is only the beginning
-    cut: bool,
+    pub(crate) cut: bool,
 }
 
 /// What one step ran.
@@ -62,9 +62,14 @@ pub fn did(by: &str, given: &str, home: &str, cut: bool) -> Ran {
         };
     }
     let (calls, alone) = calls(by, given, cut);
-    let of = |c: Call| match &c.command {
-        Command::Line(l) => shell::did(l, home, c.here.as_deref(), c.cut),
-        Command::Words(w) => shell::started(w, home, c.here.as_deref(), c.cut),
+    let of = |c: Call| {
+        // (one that is not whole hangs on where the session stands, which is not known here)
+        let here = c.here.as_deref();
+        let here = here.filter(|h| h.starts_with('/') && !h.contains(UNKNOWN));
+        match &c.command {
+            Command::Line(l) => shell::did(l, home, here, c.cut),
+            Command::Words(w) => shell::started(w, home, here, c.cut),
+        }
     };
     Ran {
         lines: calls.into_iter().map(of).collect(),
@@ -87,18 +92,39 @@ pub fn tools(by: &str, given: &str, cut: bool) -> Vec<String> {
     if s.odd { Vec::new() } else { s.others() }
 }
 
+/// The call that C, which the step BY was given, is where it is an object. None within: it is one, and no call; none
+/// at all: it is a script.
+fn object(by: &str, c: &[char], cut: bool) -> Option<Option<Call>> {
+    // (`exec` was once given an object, as the others are; and a script may begin with a `{` as well)
+    let first = c.iter().find(|x| !x.is_whitespace());
+    if by == "exec" && first != Some(&'{') {
+        return None;
+    }
+    let mut s = Script::of(c, cut);
+    let v = s.expression(Goes::Surely, false);
+    let one = call(v).filter(|_| !s.odd);
+    (by != "exec" || one.is_some()).then_some(one)
+}
+
+/// Each command that is written out in what the step BY was given, also those a script comes to only where something
+/// holds, or by a function of its; and the other texts of the script in which a patch may stand, each with whether what
+/// was given ends within it. Of a script that cannot be read to its end, those before that.
+pub(crate) fn every(by: &str, given: &str, cut: bool) -> (Vec<Call>, Vec<(String, bool)>) {
+    let c: Vec<char> = given.chars().collect();
+    if let Some(one) = object(by, &c, cut) {
+        return (one.into_iter().collect(), Vec::new());
+    }
+    let mut s = Script::of(&c, cut);
+    s.statements(None, Goes::Surely);
+    (s.every, s.texts)
+}
+
 /// The commands the step BY surely ran, and whether there is one, and nothing else that it can have run.
 fn calls(by: &str, given: &str, cut: bool) -> (Vec<Call>, bool) {
     let c: Vec<char> = given.chars().collect();
-    // (`exec` was once given an object, as the others are; and a script may begin with a `{` as well)
-    if by != "exec" || given.trim_start().starts_with('{') {
-        let mut s = Script::of(&c, cut);
-        let v = s.expression(Goes::Surely, false);
-        let one = call(v).filter(|_| !s.odd);
-        if by != "exec" || one.is_some() {
-            let alone = one.is_some();
-            return (one.into_iter().collect(), alone);
-        }
+    if let Some(one) = object(by, &c, cut) {
+        let alone = one.is_some();
+        return (one.into_iter().collect(), alone);
     }
     let mut s = Script::of(&c, cut);
     s.statements(None, Goes::Surely);
@@ -129,12 +155,10 @@ fn call(v: Value) -> Option<Call> {
         let mut all = fields.iter().rev().filter(|(k, _)| names.contains(&&**k));
         all.next().map(|(_, v)| v)
     };
-    let here = match of(&["workdir", "working_directory", "cwd"]) {
-        Some(Value::Text(t, false)) if t.starts_with('/') && !t.contains(UNKNOWN) => {
-            Some(t.clone())
-        }
-        _ => None,
-    };
+    let here = of(&["workdir", "working_directory", "cwd"]).map(|v| match v {
+        Value::Text(t, false) => t.clone(),
+        _ => UNKNOWN.to_string(),
+    });
     let (command, cut) = match of(&["cmd", "command"])? {
         Value::Text(t, cut) => (Command::Line(t.clone()), *cut),
         Value::List(l, open) => {
@@ -190,6 +214,9 @@ struct Script<'a> {
     found: Vec<Call>,
     /// it may run more than what was found
     more: bool,
+    /// all that are written out, wherever they stand; and the texts of its that may hold a patch
+    every: Vec<Call>,
+    texts: Vec<(String, bool)>,
     /// what it may have left, and what it has left for all that is known
     left: Left,
     over: Left,
@@ -228,6 +255,8 @@ impl<'a> Script<'a> {
             cut,
             found: Vec::new(),
             more: false,
+            every: Vec::new(),
+            texts: Vec::new(),
             left: 0,
             over: 0,
             bodies: vec![Body::default()],
@@ -354,12 +383,15 @@ impl<'a> Script<'a> {
         let Some(quote) = self.at(0) else {
             return Value::Other;
         };
-        let mut out = String::new();
+        let (mut out, mut open) = (String::new(), true);
         self.i += 1;
         while let Some(x) = self.at(0) {
             self.i += 1;
             match x {
-                x if x == quote => return Value::Text(out, false),
+                x if x == quote => {
+                    open = false;
+                    break;
+                }
                 '$' if quote == '`' && self.at(0) == Some('{') => {
                     self.i += 1;
                     self.list('}', goes);
@@ -374,8 +406,13 @@ impl<'a> Script<'a> {
                 x => out.push(x),
             }
         }
-        self.odd();
-        Value::Text(out, true)
+        if open {
+            self.odd();
+        }
+        if out.contains("*** ") {
+            self.texts.push((out.clone(), open));
+        }
+        Value::Text(out, open)
     }
 
     /// What stands after a `\`.
@@ -938,12 +975,19 @@ impl<'a> Script<'a> {
             self.i += 1;
             if self.comes("exec_command") && self.called() {
                 self.blank();
+                let texts = self.texts.len();
                 let v = match self.at(0) {
                     Some(')') => Value::Other,
                     _ => self.expression(goes, false),
                 };
                 self.list(')', goes);
-                let one = call(v).filter(|_| goes == Goes::Surely && self.left == 0);
+                let one = call(v);
+                if one.is_some() {
+                    // (what stands in a command is the command's)
+                    self.texts.truncate(texts);
+                }
+                self.every.extend(one.clone());
+                let one = one.filter(|_| goes == Goes::Surely && self.left == 0);
                 self.more |= one.is_none();
                 self.found.extend(one);
                 return;
@@ -1208,6 +1252,11 @@ mod tests {
             (
                 "shell_command",
                 r#"{"timeout_ms":1,"command":"go","workdir":"w"}"#,
+                Some((Command::Line("go".into()), Some("w"))),
+            ),
+            (
+                "shell_command",
+                r#"{"timeout_ms":1,"command":"go"}"#,
                 Some((Command::Line("go".into()), None)),
             ),
             ("shell", r#"{"note":"go"}"#, None),

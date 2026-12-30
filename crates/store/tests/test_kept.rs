@@ -1419,6 +1419,55 @@ mod keeping {
         );
     }
 
+    /// What the record has of what each step changed, in order.
+    fn made(b: &Book) -> Vec<Option<String>> {
+        let c = rusqlite::Connection::open(&b.path).unwrap();
+        let mut st = c.prepare("SELECT made FROM said ORDER BY n").unwrap();
+        let rows = st.query_map([], |r| r.get(0)).unwrap();
+        rows.collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn what_a_step_changed_is_kept_beside_it_and_a_record_from_before_goes_on_with_it() {
+        let (_t, b) = book();
+        let kid = bind(&b, &[r()], 200.0)["claude:c1"].clone();
+        let say = |b: &Book, off: i64, items: &[Value]| {
+            b.say(&kid, 1, "/t/c1.jsonl", off, items, 0, false).unwrap()
+        };
+        let before = [
+            json!({"who": "user", "text": "push the lot", "at": 5}),
+            json!({"who": "tool", "text": "Bash(git push)", "at": 6}),
+        ];
+        say(&b, 100, &before);
+        let old = |b: &Book| {
+            let c = rusqlite::Connection::open(&b.path).unwrap();
+            c.execute_batch("ALTER TABLE said DROP COLUMN made")
+        };
+        old(&b).unwrap();
+        let b = Book::new(Some(&b.path)).unwrap();
+        let now = [
+            json!({"who": "tool", "text": "Bash(git -C /w/app add -A && …)", "at": 7, "made": ["/w/app", "/w/a b"]}),
+            json!({"who": "tool", "text": "Bash(ls)", "at": 8, "made": []}),
+            json!({"who": "assistant", "text": "pushed it", "at": 9}),
+        ];
+        say(&b, 200, &now);
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(
+            made(&b),
+            [None, None, some("/w/app\n/w/a b"), some(""), None]
+        );
+        // (it is the deck's own to read: what is said on the page and found again has no such thing beside it)
+        let rows = [
+            b.said(&kid, 200, false).unwrap(),
+            b.find("push", 9).unwrap(),
+            b.find("pu", 9).unwrap(),
+        ];
+        assert_eq!(rows.each_ref().map(Vec::len), [5, 2, 2]);
+        assert!(rows.iter().flatten().all(|r| !r.contains_key("made")));
+        // (opened again, it is as it was)
+        assert_eq!(made(&Book::new(Some(&b.path)).unwrap()).len(), 5);
+    }
+
     #[test]
     fn test_a_conversation_read_again_whole_takes_the_place_of_its_copy() {
         let (_t, b) = book();

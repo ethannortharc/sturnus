@@ -203,7 +203,11 @@ fn call(c: &Value) -> Value {
                 k,
             )
             .into_iter()
-            .map(Value::Object)
+            .map(|mut it| {
+                // (what a step changed is told since 0.66.1: the Python had none of it)
+                it.shift_remove("made");
+                Value::Object(it)
+            })
             .collect();
             let kept = kept.borrow().clone();
             json!({"items": items, "kept": kept})

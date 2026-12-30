@@ -48,7 +48,17 @@ pub fn add(book: &Book, rows: &[Count]) -> anyhow::Result<()> {
     if rows.is_empty() {
         return Ok(());
     }
+    add_with(book, rows, |_| Ok(()))
+}
+
+/// `add`, and in the same step what MORE writes.
+pub fn add_with(
+    book: &Book,
+    rows: &[Count],
+    more: impl FnOnce(&Connection) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     book.tx(|c| {
+        more(c)?;
         let mut st = c.prepare(
             "INSERT INTO us_counts (day, kind, name, device, times, secs) VALUES (?, ?, ?, ?, ?, ?)
              ON CONFLICT (day, kind, name, device) DO UPDATE SET times = times + excluded.times,

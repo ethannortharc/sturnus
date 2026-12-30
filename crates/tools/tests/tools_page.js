@@ -1,5 +1,5 @@
-// The plugin's page (crates/tools/web/tools.js) run in node as the browser runs it, with the page's own `esc`, `tt`, `md`
-// (app.js) and `DKPLUG`, `dkGet`'s place (desk.js) and stand-ins for the rest of the frame it uses, for tests/page.rs.
+// The plugin's page (crates/tools/web/tools.js) run in node as the browser runs it, with the page's own `esc`, `tt` (app.js)
+// and `DKPLUG`, `dkGet`'s place (desk.js) and stand-ins for the rest of the frame it uses, for tests/page.rs.
 //
 // stdin: {"web": the page's folder, "js": the plugin's script, "list": what GET /api/tools answered, "one": … ?id=…,
 //         "wires": by a connection's id … ?id=… of it, "reach": … ?links=1}
@@ -10,8 +10,7 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 const read = f => fs.readFileSync(`${input.web}/${f}`, 'utf8');
 const line = (src, begins) => { const l = src.split('\n').find(l => l.startsWith(begins)); if (!l) throw new Error('not found in the page: ' + begins); return l; };
 const app = read('app.js'), desk = read('desk.js');
-const from = app.indexOf('function mdInline'), upto = app.indexOf('function md(src)');
-if (from < 0 || upto < from) throw new Error('md is not where it was in app.js');
+if (!/^function md\(src/m.test(read('md.js'))) throw new Error('md is not where it was, in md.js');
 
 const env = { now: 1e6, asked: [], posted: [], list: input.list, one: input.one, wires: input.wires, reach: input.reach, hash: '#/', els: {}, on: [], renders: 0, plugs: 0, toasts: [], address: '', on_desk: new Set() };
 // (what is drawn has the nodes that can be found again by their key, each with a place it is scrolled to: made anew at

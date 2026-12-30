@@ -602,7 +602,7 @@ impl Keep {
         }
     }
 
-    fn transcript(&self, a: &Asked) -> anyhow::Result<Value> {
+    pub fn transcript(&self, a: &Asked) -> anyhow::Result<Value> {
         let q = |k: &str| a.req.query(k).unwrap_or_default();
         let (sid, sub, kid) = (q("id"), q("sub"), q("kept"));
         if !kid.is_empty() {
@@ -758,6 +758,14 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 "/api/pic?",
                 Arc::new(move |a| k.pic(a)),
             )?;
+            for (order, path) in [(172, "/api/shown"), (173, "/api/step")] {
+                let k = keep.clone();
+                let answer = move |a: &Asked| {
+                    let r = if order == 172 { k.shown(a) } else { k.step(a) };
+                    r.unwrap_or_else(|e| failed(a, &e))
+                };
+                part::route_exact(ctx, &web, order, "GET", path, Arc::new(answer))?;
+            }
             let k = keep.clone();
             let answer = move |a: &Asked| match k.transcript(a) {
                 Ok(v) => Answer::json(a.req, &v, 200),

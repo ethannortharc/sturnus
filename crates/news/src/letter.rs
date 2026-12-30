@@ -21,6 +21,9 @@ pub const LEARNED_MOST: usize = 800;
 /// Lines of a topic's own search words, and of the deck's.
 pub const WORDS_MOST: usize = 3;
 pub const DECK_WORDS_MOST: usize = 2;
+/// Fixed sources of a topic at most, and characters of the name of one.
+pub const FEEDS_MOST: usize = 8;
+pub const FEED_NAME_MOST: usize = 60;
 /// Topics of a newsletter, at least and at most.
 pub const TOPICS_LEAST: usize = 1;
 pub const TOPICS_MOST: usize = 12;
@@ -259,6 +262,63 @@ impl When {
     }
 }
 
+/// A fixed source of a topic (`feed`): a feed read on every run, by its address, and the name it goes by.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeedAt {
+    pub url: String,
+    pub name: String,
+}
+
+/// U as the address of a feed: a whole http(s) address the deck's own fetch reads (`fetch::address`). None for anything
+/// else.
+pub fn feed_address(u: &str) -> Option<String> {
+    let u = sturnus_publish::a_link(u.trim())?;
+    super::fetch::address(&u).is_some().then_some(u)
+}
+
+/// The name a feed at URL goes by: NAME, or the site's where NAME is none or an address itself (some feeds give theirs as
+/// the title). Names are told to readers who are not signed in, addresses, which may hold a key, are not.
+pub fn feed_name(name: &str, url: &str) -> String {
+    let name = name.trim();
+    let spaced = name.contains(char::is_whitespace);
+    let address = name.contains("://")
+        || name.starts_with('/')
+        || (!spaced && name.contains('.') && name.contains(['/', '?']));
+    if name.is_empty() || address {
+        super::make::host_of_url(url).unwrap_or_default()
+    } else {
+        name.to_string()
+    }
+}
+
+/// The fixed sources V holds, each once (by its address made comparable), and whether all of it was taken: an address
+/// that is none, a name too long, or more than `FEEDS_MOST` is not.
+fn feeds_of(v: Option<&Value>) -> (Vec<FeedAt>, bool) {
+    let mut out: Vec<FeedAt> = vec![];
+    let mut keys: Vec<Option<String>> = vec![];
+    let mut whole = true;
+    for f in v.and_then(Value::as_array).into_iter().flatten() {
+        let url = f.get("url").and_then(Value::as_str).and_then(feed_address);
+        let name = line(f.get("name"), FEED_NAME_MOST);
+        let (Some(url), Some(name)) = (url, name) else {
+            whole = false;
+            continue;
+        };
+        let key = super::make::comparable(&url);
+        if keys.contains(&key) {
+            continue;
+        }
+        if out.len() >= FEEDS_MOST {
+            whole = false;
+            break;
+        }
+        let name = feed_name(&name, &url);
+        keys.push(key);
+        out.push(FeedAt { url, name });
+    }
+    (out, whole)
+}
+
 /// One topic a newsletter follows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Topic {
@@ -273,6 +333,8 @@ pub struct Topic {
     /// the line then): kept until either changes.
     pub deck_words: Vec<String>,
     pub deck_for: String,
+    /// Its fixed sources, read on every run beside the search.
+    pub feeds: Vec<FeedAt>,
     pub on: bool,
     /// More (up to +2) or less (down to −2), as the person moved it.
     pub weight: i64,
@@ -298,7 +360,9 @@ impl Topic {
 
     pub fn json(&self) -> Value {
         json!({"id": self.id, "name": self.name, "want": self.want, "words": self.words,
-               "deck_words": self.deck_words, "deck_for": self.deck_for, "on": self.on, "weight": self.weight})
+               "deck_words": self.deck_words, "deck_for": self.deck_for,
+               "feeds": self.feeds.iter().map(|f| json!({"url": f.url, "name": f.name})).collect::<Vec<_>>(),
+               "on": self.on, "weight": self.weight})
     }
 }
 
@@ -716,6 +780,23 @@ fn topic_judged(t: &Map<String, Value>, was: Option<&Letter>, i: usize) -> Resul
         }
         _ => (vec![], String::new()),
     };
+    // (a page of an earlier version, open still, sends none of them: those kept stay)
+    let feeds = match t.get("feeds") {
+        None => before.map(|b| b.feeds.clone()).unwrap_or_default(),
+        v => match feeds_of(v) {
+            (feeds, true) => feeds,
+            _ => {
+                return Err(why(
+                    format!(
+                        "第 {n} 个主题的固定来源最多 {FEEDS_MOST} 个，每个是一个网址，名字最多 {FEED_NAME_MOST} 个字"
+                    ),
+                    format!(
+                        "Topic {n}: fixed sources are {FEEDS_MOST} at most, each an address with a name of {FEED_NAME_MOST} characters at most"
+                    ),
+                ));
+            }
+        },
+    };
     Ok(Topic {
         id: before.map_or_else(|| new_id("t-"), |b| b.id.clone()),
         name,
@@ -723,6 +804,7 @@ fn topic_judged(t: &Map<String, Value>, was: Option<&Letter>, i: usize) -> Resul
         words,
         deck_words,
         deck_for,
+        feeds,
         on: switch(t.get("on"), true),
         weight,
     })
@@ -766,6 +848,7 @@ impl Letter {
                                 .and_then(Value::as_str)
                                 .unwrap_or("")
                                 .to_string(),
+                            feeds: feeds_of(t.get("feeds")).0,
                             on: switch(t.get("on"), true),
                             weight: num(t.get("weight"))
                                 .unwrap_or(0)
@@ -970,6 +1053,7 @@ mod tests {
             words: vec![],
             deck_words: vec![],
             deck_for: String::new(),
+            feeds: vec![],
             on: true,
             weight: w,
         };

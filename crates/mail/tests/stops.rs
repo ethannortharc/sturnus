@@ -276,13 +276,17 @@ fn claude_code_s_notices_of_its_own_going_on_are_kept_with_the_stop() {
         (stop().s("kind"), stop().s("agent")),
         (Some("limit"), Some("stale"))
     );
-    // (what Notification meant before is as it was: waiting for input is no prompt, a permission is)
+    // (what Notification meant before is as it was: waiting for input is no prompt, a permission is. Nor is it
+    // something the session did: when it last did something stays)
     hook("UserPromptSubmit", json!({"prompt": "fix it"}));
+    let at = entry().f("at");
+    std::thread::sleep(std::time::Duration::from_millis(5));
     hook(
         "Notification",
         json!({"message": "Claude is waiting for your input", "notification_type": "idle_prompt"}),
     );
     assert_eq!(entry().s("state"), Some("working"));
+    assert!(at.is_some() && entry().f("at") == at);
     hook(
         "Notification",
         json!({"message": "Claude needs your permission to use Bash"}),

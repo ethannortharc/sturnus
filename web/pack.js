@@ -97,7 +97,7 @@ async function pkLoad(id, force, soon) {
     if (r.status === 401) location.reload();
     else if (gen !== (c.gen || 0)) { /* (asked before a change) */ }
     else if (r.status === 404) { c.none = true; c.v = null; }
-    else if (r.j) { c.v = r.j; c.none = false; c.model = null; }
+    else if (r.j) { c.v = r.j.matter && r.j.matter.id !== id ? null : r.j; c.none = false; c.model = null; }  // (made one with another since: the package is that one's, on its own page)
   } catch {}
   c.busy = false; c.at = Date.now();
   // (what was read of the project was let go meanwhile, on the person's word in the overview: this answer is of
@@ -204,7 +204,7 @@ const pkRev = v => [v.newest, ((v.events || [])[0] || {}).n, v.behind && [v.behi
 function pkOnce(key, data, fn) { const k = JSON.stringify(data); if (PK.sig[key] === k || (key in PK.sig && underPress())) return false; if (key === 'pk') for (const x of ['pk-side', 'pk-api']) delete PK.sig[x]; PK.sig[key] = k; fn(); return true; }
 function pkBuild() {
   const here = route.id + '|' + route.tab, el = $('#pk');
-  if (el && el.dataset.for === here) return;
+  if (el && el.dataset.for === here) return dkStays(el.closest('.dk-page'));
   PK.sig = {}; PK.wired = ''; PK.hover = ''; PK.picked = null;
   $('#view').innerHTML = dkFrame(`<div class="dk-page pk-page"><div class="dk-panel pk-root" id="pk" data-for="${esc(here)}"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`);
   pkLoad(route.id, !pkState(route.id).v);
@@ -230,7 +230,7 @@ function pkDraw() {
   if (!m) { pkOnce('pk', ['none', v.matter, LANG], () => { el.innerHTML = pkEmpty(v); }); return; }
   // (while the closing check is open, with what the person has chosen and written in it, what git says is held as it
   // was when it was opened: a file changed in some worktree does not take the form away under their hands)
-  const mv = (DK.m[route.id] || {}).v;   // (the matter itself, where the desk has read it: what is still open in it)
+  const mv = dkV(route.id);   // (the matter itself, where the desk has read it: what is still open in it)
   let stay = 0;
   pkOnce('pk', [route.id, route.tab, pkRev(v), v.life, !!v.held, v.on !== false, LANG, route.tab === 'arch' ? 0 : route.sel, route.tab === 'life' ? [PK.retire === route.id ? 'held' : v.facts, PK.retire, PK.busy, mv && mv.open.length] : 0, route.tab === 'trace' ? PK.only : 0, route.tab === 'api' ? PK.form : 0], () => {
     const body = { over: pkOver, arch: pkArch, api: pkApi, run: pkRun, trace: pkTrace, life: pkLife }[route.tab](v, m);
@@ -728,9 +728,10 @@ function pkEventSay(e) {
   return tt('档案更新：', 'Package updated: ') + (bits.join(tt('；', '; ')) || tt('没有变化', 'nothing changed'));
 }
 function pkLife(v, m) {
-  const d = v.pack, f = v.facts || {}, life = v.life || {}, works = f.works || [], main = works.find(w => w.main) || (f.root ? { path: f.root, branch: (f.head || {}).branch, head: (f.head || {}).hash, dirty: 0, main: true, unsure: true } : null), side = works.filter(w => !w.main);
+  const d = v.pack, f = v.facts || {}, life = v.life || {}, works = f.works || [], main = works.find(w => w.main) || (f.root ? { path: f.root, branch: (f.head || {}).branch, head: (f.head || {}).hash, main: true, unasked: true } : null), side = works.filter(w => !w.main && !w.gone), gone = works.filter(w => w.gone).length;
   const stages = ['building', 'done', 'live', 'paused'], retired = life.stage === 'retired';
-  const dirty = w => (w.unsure ? '' : w.dirty ? `<span class="warn">${tt(`${w.dirty} 处改动没提交`, `${w.dirty} uncommitted`)}</span>` : `<span class="ok">${tt('干净', 'clean')}</span>`);
+  // (git may have read a part of a folder only: what it found is said, and that the rest is not known)
+  const dirty = w => (w.unasked ? '' : [w.dirty ? `<span class="warn">${tt(`${w.dirty} 处改动没提交`, `${w.dirty} uncommitted`)}</span>` : '', w.unsure ? `<span>${tt('有没有没提交的，没全读到', 'whether anything is uncommitted was not read in full')}</span>` : w.dirty ? '' : `<span class="ok">${tt('干净', 'clean')}</span>`].filter(Boolean).join(' · '));
   const folder = (w, main) => `<div class="pk-node${main ? ' main' : ''}"><b class="pk-mono">${esc(main ? pkPath(w.path) : pkPath(w.path).split('/').slice(-1)[0])}</b><span class="s">${tt('分支', 'branch')} <i class="pk-mono">${esc(w.branch || '—')}</i> · <i class="pk-mono">${esc(w.head || '')}</i>${dirty(w) ? ' · ' + dirty(w) : ''}</span></div>`;
   const remote = r => `<div class="pk-node"><b class="pk-mono">${esc(r.name)}${r.host ? `<span class="k">${esc(r.host)}</span>` : ''}</b><span class="u pk-mono">${esc(r.url || '')}</span>
       <ul class="br">${(r.branches || []).slice(0, 6).map(b => { const [say, st] = pkAhead(b); return `<li>${dkDot(st)}<i class="pk-mono">${esc(b.name)}</i><span>${esc(say)}</span></li>`; }).join('')}${(r.branches || []).length > 6 ? `<li class="more">${tt(`还有 ${(r.branches || []).length - 6} 个分支`, `${(r.branches || []).length - 6} more branches`)}</li>` : ''}</ul></div>`;
@@ -740,7 +741,7 @@ function pkLife(v, m) {
   const late = f.late ? `<p class="pk-quiet pk-late">${tt('git 这次答得慢，没有等它说完：下面可能不全，过一会儿会再读一次。', 'git was slow to answer and was not waited for: what follows may be incomplete. It is read again shortly.')}</p>` : '';
   const where = !f.there && f.late ? '' : !f.there && pkHush(v) ? `<p class="pk-quiet">${tt(`${esc(pkHush(v))}：文件夹、分支和远端这里不显示。`, `${esc(pkHush(v))}: its folders, branches and remotes are not shown here.`)}</p>${out}` : !f.there ? `<p class="pk-quiet">${v.matter.kind === 'repo' ? tt(`这个文件夹现在读不到：${esc(pkPath(v.matter.key))}`, `This folder cannot be read now: ${esc(pkPath(v.matter.key))}`) : tt('这件事不是一个代码仓库，没有文件夹和远端可读。', 'This matter is no repository: there are no folders or remotes to read.')}</p>${out}`
     : `<div class="pk-lgrid">
-        <section class="col"><h4>${tt('工作树', 'Worktrees')}<span>${side.length || ''}</span></h4>${side.length ? side.map(w => folder(w, false)).join('') : `<p class="pk-quiet">${tt('没有工作树：改动直接在主文件夹里做。', 'No worktrees: changes are made in the main folder.')}</p>`}</section>
+        <section class="col"><h4>${tt('工作树', 'Worktrees')}<span>${side.length || ''}</span></h4>${side.length ? side.map(w => folder(w, false)).join('') : `<p class="pk-quiet">${tt('没有工作树：改动直接在主文件夹里做。', 'No worktrees: changes are made in the main folder.')}</p>`}${gone ? `<p class="pk-quiet">${tt(`另有 ${gone} 个工作树的目录不在了，只剩 git 里的记录。`, `${gone} more worktree${gone > 1 ? 's have' : ' has'} no folder any more, only git’s record of ${gone > 1 ? 'them' : 'it'}.`)}</p>` : ''}</section>
         <section class="col"><h4>${tt('主文件夹', 'Main folder')}</h4>${main ? folder(main, true) : ''}${f.head && f.head.subject ? `<p class="last">${tt('最近一次提交', 'Last commit')} · ${esc(pkDay(f.head.at))}<br><span>${esc(f.head.subject)}</span></p>` : ''}</section>
         <section class="col"><h4>${tt('远端', 'Remotes')}<span>${(f.remotes || []).length || ''}</span></h4>${(f.remotes || []).map(remote).join('') || `<p class="pk-quiet">${tt('没有远端：代码只在这台机器上。', 'No remote: the code is on this machine only.')}</p>`}</section></div>${out}`;
   return `<div class="pk-life">
@@ -759,13 +760,13 @@ function pkLife(v, m) {
 // (what is known to be wrong or open: the ones not settled by kind, each with the parts it is in and where it is on
 // record; the settled ones folded away. And a way back to the matter's own open work)
 function pkIssues(v, m) {
-  const all = v.pack.issues || [], open = all.filter(x => x.state !== 'closed'), closed = all.filter(x => x.state === 'closed'), mv = (DK.m[route.id] || {}).v, more = mv ? mv.open.length : 0;
+  const all = v.pack.issues || [], open = all.filter(x => x.state !== 'closed'), closed = all.filter(x => x.state === 'closed'), mv = dkV(route.id), more = mv ? mv.open.length : 0;
   const kinds = Object.keys(PK_ISSUE).filter(k => open.some(x => x.kind === k));
   const row = x => { const [zh, en, st] = PK_ISTATE[x.state] || PK_ISTATE.open, at = (x.at || []).map(a => m.by.get(a)).filter(Boolean); return `<tr class="${route.sel === x.id ? 'is-on' : ''}" id="pk-x-${esc(x.id)}"><td class="k"><i class="ik k-${esc(x.kind)}">${tt(...(PK_ISSUE[x.kind] || PK_ISSUE.bug))}</i></td>
     <th scope="row"><b>${esc(x.title)}</b>${x.state !== 'open' ? dkChip(st, tt(zh, en)) : ''}${x.note ? `<p>${esc(x.note)}</p>` : ''}</th>
     <td class="at">${at.map(p => `<a href="${pkHref(route.id, 'arch', p.id)}">${esc(p.title)}</a>`).join('')}</td><td class="src">${esc([x.from, x.since].filter(Boolean).join(tt('，', ', ')))}</td></tr>`; };
   const table = xs => `<table class="pk-isst"><thead><tr><th scope="col">${tt('类别', 'Kind')}</th><th scope="col">${tt('问题', 'Issue')}</th><th scope="col">${tt('在哪些模块', 'In which parts')}</th><th scope="col">${tt('记在哪里', 'On record in')}</th></tr></thead><tbody>${xs.map(row).join('')}</tbody></table>`;
-  return `<section class="pk-blk" id="pk-x-~issues"><h3>${tt('已知的问题', 'Known issues')}<span>${all.length ? tt(`${open.length} 个开着${kinds.length ? `（${kinds.map(k => `${PK_ISSUE[k][0]} ${open.filter(x => x.kind === k).length}`).join(' · ')}）` : ''}，${closed.length} 个已解决`, `${open.length} open${kinds.length ? ` (${kinds.map(k => `${PK_ISSUE[k][1]} ${open.filter(x => x.kind === k).length}`).join(' · ')})` : ''}, ${closed.length} closed`) : ''}</span>${more ? `<a class="more" href="${dkHref(route.id)}">${tt(`这件事里还有 ${more} 项工作开着`, `${more} pieces of work still open in the matter`)}</a>` : ''}</h3>
+  return `<section class="pk-blk" id="pk-x-~issues"><h3>${tt('已知的问题', 'Known issues')}<span>${all.length ? tt(`${open.length} 个开着${kinds.length ? `（${kinds.map(k => `${PK_ISSUE[k][0]} ${open.filter(x => x.kind === k).length}`).join(' · ')}）` : ''}，${closed.length} 个已解决`, `${open.length} open${kinds.length ? ` (${kinds.map(k => `${PK_ISSUE[k][1]} ${open.filter(x => x.kind === k).length}`).join(' · ')})` : ''}, ${closed.length} closed`) : ''}</span>${more ? `<a class="more" href="${dkHref(route.id)}">${tt(`这个项目里还有 ${more} 项工作开着`, `${more} pieces of work still open in the project`)}</a>` : ''}</h3>
     ${open.length ? table(kinds.flatMap(k => open.filter(x => x.kind === k))) : `<p class="pk-quiet">${all.length ? tt('记下来的问题都解决了。', 'Every issue on record is settled.') : tt('档案里还没有记问题。', 'No issue on record yet.')}</p>`}
     ${closed.length ? `<details class="pk-closed"${closed.some(x => x.id === route.sel) ? ' open' : ''}><summary>${tt(`已解决的 ${closed.length} 个`, `${closed.length} closed`)}</summary>${table(closed)}</details>` : ''}</section>`;
 }
@@ -810,21 +811,23 @@ function pkKeep(v, m) {
 // (the end of a project: all that is its own, shown before anything is recorded. This records; it removes nothing)
 function pkRetire(v, m) {
   const d = v.pack, f = v.facts || {}, rows = [];
-  for (const w of f.works || []) rows.push([w.main ? tt('主文件夹', 'Main folder') : tt('工作树', 'Worktree'), pkPath(w.path), w.dirty ? tt(`有 ${w.dirty} 处改动没提交`, `${w.dirty} uncommitted changes`) : '', 1]);
+  for (const w of (f.works || []).filter(w => !w.gone)) rows.push([w.main ? tt('主文件夹', 'Main folder') : tt('工作树', 'Worktree'), pkPath(w.path), [w.dirty ? tt(`有 ${w.dirty} 处改动没提交`, `${w.dirty} uncommitted changes`) : '', w.unsure ? tt('有没有没提交的改动，没全读到', 'Whether anything is uncommitted was not read in full') : ''].filter(Boolean).join(tt('；', '; ')), 1]);
   for (const r of f.remotes || []) rows.push([tt('远端仓库', 'Remote repository'), r.url || r.name, tt(`${(r.branches || []).length} 个分支`, `${(r.branches || []).length} branches`), 1]);
   for (const x of d.deploys || []) rows.push([tt('部署', 'Deployment'), x.title, [x.where, x.url].filter(Boolean).join(' · ')]);
   for (const p of (d.parts || []).filter(p => p.kind === 'store')) rows.push([tt('它保存的数据', 'Data it keeps'), p.title, p.does || '']);
   // (the closing check: every loose end the deck can see, said as it is. What is open is for the person to close or to leave)
-  const works = f.works || [], dirty = works.filter(w => w.dirty), side = works.filter(w => !w.main), only = f.only_here, alone = ((only || {}).branches || []).map(b => b[0]);
+  const works = f.works || [], dirty = works.filter(w => w.dirty), unread = works.filter(w => w.unsure), gone = works.filter(w => w.gone), side = works.filter(w => !w.main && !w.gone), only = f.only_here, alone = ((only || {}).branches || []).map(b => b[0]);
   const needs = (d.needs || []).filter(n => n.state === 'doing' || n.state === 'todo').length, feats = (d.features || []).filter(x => x.state === 'doing' || x.state === 'todo').length, stores = (d.parts || []).filter(p => p.kind === 'store').length, deps = (d.deploys || []).length;
   // (git did not answer in full: none of what it would have said is taken for in order)
   // (held, or packages off: git was not asked, and the list says so; it is not taken for "nothing is open")
   const hush = v.matter && v.matter.kind === 'repo' ? pkHush(v) : '';
   const audit = f.late ? [['you', tt('git 这次没有答全：有没有没提交的改动、没推的提交、没收掉的工作树，现在说不准。过一会儿再打开这张清单。', 'git did not answer in full this time: whether changes are uncommitted, commits not pushed or worktrees still standing cannot be said now. Open this list again shortly.')]] : !f.there && hush ? [['you', tt(`${hush}：有没有没提交的改动、没推的提交、没收掉的工作树，这里没有查。${v.on === false ? '到总览页打开项目档案' : '恢复跟踪'}之后再打开这张清单。`, `${hush}. Whether changes are uncommitted, commits not pushed or worktrees still standing was not checked here. ${v.on === false ? 'Switch packages on in the overview' : 'Follow the project again'}, then open this list again.`)]] : !f.there ? [] : [
-    dirty.length ? ['you', tt(`${dirty.length} 个文件夹里有没提交的改动（共 ${dirty.reduce((a, w) => a + w.dirty, 0)} 处）`, `${dirty.length} folders hold uncommitted changes (${dirty.reduce((a, w) => a + w.dirty, 0)} in all)`)] : ['done', tt('没有未提交的改动', 'No uncommitted changes')],
+    dirty.length ? ['you', tt(`${dirty.length} 个文件夹里有没提交的改动（共 ${dirty.reduce((a, w) => a + w.dirty, 0)} 处）`, `${dirty.length} folders hold uncommitted changes (${dirty.reduce((a, w) => a + w.dirty, 0)} in all)`)] : works.length && !unread.length && !gone.length ? ['done', tt('没有未提交的改动', 'No uncommitted changes')] : null,
+    unread.length ? ['you', tt(`${unread.length} 个文件夹里有没有没提交的改动，这次没有全读到`, `Whether ${unread.length} ${unread.length === 1 ? 'folder holds' : 'folders hold'} uncommitted changes could not be read in full this time`)] : works.length ? null : ['you', tt('有没有没提交的改动，这次没有读到', 'Whether anything is uncommitted could not be read this time')],
     !(f.remotes || []).length ? ['you', tt('没有远端：代码只在这台机器上', 'No remote: the code is on this machine only')] : !only ? ['you', tt('有没有提交只在这台机器上，这次没有读到', 'Whether any commit is on this machine alone could not be read this time')] : only.commits ? ['you', tt(`${only.commits} 次提交只在这台机器上，哪个远端都没有${alone.length ? `：分支 ${alone.slice(0, 4).join('、')}${alone.length > 4 ? ' 等' : ''}` : ''}${only.loose ? `；其中 ${only.loose} 次不在任何分支上（工作树停在没有分支的提交上）` : ''}`, `${only.commits} commits are on this machine alone, on no remote${alone.length ? `: branch ${alone.slice(0, 4).join(', ')}${alone.length > 4 ? ' and more' : ''}` : ''}${only.loose ? `; ${only.loose} of them on no branch (a worktree stands on a commit of no branch)` : ''}`)] : ['done', tt('本地分支上的提交，远端上都有', 'Every commit of a local branch is on a remote')],
+    gone.length ? ['you', tt(`${gone.length} 个工作树的目录不在了，里面当时有没有没提交的改动，说不准。git 里还留着它们的记录`, `${gone.length} worktree${gone.length > 1 ? 's have' : ' has'} no folder any more: whether anything in ${gone.length > 1 ? 'them' : 'it'} was uncommitted is not known. Git still has ${gone.length > 1 ? 'them' : 'it'} on record`)] : null,
     side.length ? ['you', tt(`还有 ${side.length} 个工作树没收掉`, `${side.length} worktrees still stand`)] : ['done', tt('没有留下的工作树', 'No worktree left standing')],
-  ];
+  ].filter(Boolean);
   audit.push(deps ? ['you', tt(`档案里记着 ${deps} 处部署：停掉一处，就从档案里去掉一处`, `${deps} deployments on record: as each is stopped, take it out of the package`)] : ['done', tt('没有记着的部署', 'No deployment on record')]);
   if (stores) audit.push(['you', tt(`它保存着 ${stores} 处数据：留还是删，要你定`, `It keeps data in ${stores} places: to keep or to delete is yours to decide`)]);
   if (needs || feats) audit.push(['idle', tt(`${needs} 条需求、${feats} 项功能还没做完：废弃后就不做了`, `${needs} needs and ${feats} features are not finished: retired, they are dropped`)]);
@@ -883,9 +886,7 @@ function pkReread() {
   if (!c.v || !m) return;
   const ps = Object.keys(c.v.unsure || {}).filter(id => m.by.get(id) && /^[a-z0-9][a-z0-9._-]{0,47}$/.test(id));
   if (!ps.length) return;
-  dkBack(tt(`读一遍代码，把这个项目档案里这几个模块重写对（模块 id）：${ps.join('、')}。格式见 amail pack format；改完用 amail pack 交上来，rev 写你核对到的提交。`, `Read the code and put these parts of the project's package right (by id): ${ps.join(', ')}. The format is in amail pack format; hand it in with amail pack, with rev at the commit you checked against.`));
-  const el = $('#dkSay');
-  if (el) el.focus();
+  dkPutFor(route.id, tt(`读一遍代码，把这个项目档案里这几个模块重写对（模块 id）：${ps.join('、')}。格式见 amail pack format；改完用 amail pack 交上来，rev 写你核对到的提交。`, `Read the code and put these parts of the project's package right (by id): ${ps.join(', ')}. The format is in amail pack format; hand it in with amail pack, with rev at the commit you checked against.`));
 }
 document.addEventListener('submit', e => {
   if (!e.target.matches || !e.target.matches('[data-pk-retire-form]')) return;

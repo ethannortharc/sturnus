@@ -12,7 +12,7 @@ const at = (src, begins) => {
 exports.line = (src, begins) => { const [ls, i] = at(src, begins); return ls[i]; };
 // (a function of several lines: from its first line to the first line that is a closing brace alone)
 exports.block = (src, begins) => {
-  const [ls, i] = at(src, begins), j = ls.findIndex((l, k) => k > i && l === '}');
+  const [ls, i] = at(src, begins), j = ls.findIndex((l, k) => k > i && /^};?$/.test(l));
   return ls.slice(i, j + 1).join('\n');
 };
 // (a statement of several lines: from its first line to the first that ends it)

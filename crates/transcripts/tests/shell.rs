@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use dice::{Dice, number};
-use sturnus_tools::shell::{Did, did};
+use sturnus_transcripts::shell::{Did, did};
 
 const FOLDERS: [&str; 2] = ["one", "two"];
 const NAMES: [&str; 2] = ["a.sh", "b.sh"];
@@ -526,7 +526,7 @@ fn no_line_is_too_much_for_it() {
                 serde_json::json!({"cmd": line, "command": [line, line]}).to_string(),
             ] {
                 let began = std::time::Instant::now();
-                sturnus_tools::calls::did(by, &given, "/h", d.roll(2) == 0);
+                sturnus_transcripts::calls::did(by, &given, "/h", d.roll(2) == 0);
                 let took = began.elapsed().as_secs_f64();
                 if took > slow.0 {
                     slow = (

@@ -17,7 +17,7 @@ use sturnus_terms::{Line, Loc, Stands, input_line};
 use super::launch::{How, cursor_over, how_kept, not_ended, own_pid};
 use super::stop::Ended;
 use super::view::obj;
-use super::{CURSOR, Keep, rows_at, seg_file};
+use super::{CURSOR, Keep, rows_at, seg_file_now};
 use crate::api::{Done, Obj};
 use crate::prefs::{self, Pref};
 use crate::sessions::world::loc_of;
@@ -1034,7 +1034,7 @@ impl Keep {
         match seg {
             _ if conv.is_empty() => Err("noconv"),
             None => Err("newconv"),
-            Some(seg) if seg_file(seg).is_none() => Err("noconv"),
+            Some(seg) if seg_file_now(seg).is_none() => Err("noconv"),
             Some(_) => Ok(conv.into()),
         }
     }

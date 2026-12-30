@@ -61,6 +61,12 @@ fn the_six_shipped_load_without_a_fault() {
     assert_eq!(plat(&g, "xiaohongshu")["lang"], "zh");
     assert_eq!(plat(&g, "hn")["track"], "hn");
     assert_eq!(plat(&g, "x")["track"], "none");
+    // the first picture is a cover, at the shape it is shown at in a list, where a file says so
+    let cover = |id: &str| plat(&g, id)["takes"]["images"]["cover"].clone();
+    assert_eq!(
+        [cover("wechat-mp"), cover("youtube"), cover("xiaohongshu")],
+        [json!(2.35), json!(1.7778), json!(0.0)]
+    );
 }
 
 #[test]
@@ -90,7 +96,7 @@ fn an_own_file_wins_by_id_and_a_new_one_is_added() {
     let p = w.piece("A piece", "What to say", "https://example.invalid/demo");
     let v = w.version(&p, "hn");
     w.ok(json!({"do": "version_set", "id": v, "title": "t".repeat(61)}));
-    let why = w.refused(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    let why = w.refused(w.press("version_ready", &v));
     assert!(why.contains("61") && why.contains("60"), "{why}");
 }
 
@@ -138,6 +144,7 @@ fn a_faulty_file_is_listed_with_its_faults_and_used_for_nothing() {
     let mut hn = shipped_text("hn");
     hn["track"] = json!({"kind": "https://example.invalid/steal"});
     hn["post_url"] = json!("^https://(");
+    hn["takes"]["images"]["cover"] = json!(true);
     put_own(&w, "hn", &hn);
     std::fs::write(w.own().join("broken.json"), "{ not json").unwrap();
     std::fs::write(w.own().join("Not An Id.json"), "{}").unwrap();
@@ -156,6 +163,12 @@ fn a_faulty_file_is_listed_with_its_faults_and_used_for_nothing() {
     );
     assert!(
         faults.iter().any(|f| f.starts_with("post_url")),
+        "{faults:?}"
+    );
+    assert!(
+        faults
+            .iter()
+            .any(|f| f.starts_with("takes.images.cover is a shape")),
         "{faults:?}"
     );
     let b = plat(&g, "broken");

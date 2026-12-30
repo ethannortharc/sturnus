@@ -4,7 +4,7 @@
 // Addresses: #/news (the first newsletter's latest issue), #/news/l/ID (a newsletter's), #/news/l/ID/i/ISSUE (an issue
 // of it), #/news/l/ID/adjust (its settings, 调整), #/news/new (a newsletter more). What the deck answers: GET /api/news
 // [?letter=ID&issue=ID] (everything drawn here); what it does: POST /api/news {do: letter_set | letter_drop | weight |
-// make | stop | rate | block | learn | learned_back | learned_clear | key_set | key_drop | trust | search_model | codex_model |
+// make | stop | rate | block | learn | learned_back | learned_clear | feed_look | key_set | key_drop | trust | search_model | codex_model |
 // service_model | writer_set | writer_key_set | writer_key_drop | send_set | send | send_test | send_key_set | send_key_drop |
 // send_account_set | send_account_drop | send_from | send_trust}.
 //
@@ -15,9 +15,12 @@
 //   (only the deck's own copy, /api/news/img; a drawn one from the site's name where there is none), the title, the
 //   summary, 为什么值得看, the site and when, 看原文 (a new tab, noopener noreferrer). Each card: 赞, 踩, a score of 1 to
 //   5, behind one more press a line of why, and 不看这个来源; a press shows at once and is undone by pressing again.
+//   By its foot, what was looked through: how many fixed sources and what the search gave, how many were chosen from
+//   and taken, why there are fewer than wanted; pulled open, each source with its numbers and what was not taken.
 // - Along the top: which newsletter, the issues by date to step through, 现在生成, 调整; while an issue is made, its steps
 //   with their counts as they happen; one that failed is said, with why and 再试一次, only where that is of use (nwFailed).
-// - 调整: every field of the newsletter, a topic a line pulled open for its fields, beside each how it is rated;
+// - 调整: every field of the newsletter, a topic a line pulled open for its fields, beside each how it is rated; among
+//   them its fixed sources (a site or a feed typed is looked at by the deck before it is added; signed in only);
 //   它学到的; the sites rated and those blocked; 发送 (signed in only: a service and the recipients for email and for SMS,
 //   when, the link back, a test of each), saved by its own button; 模型 (signed in only, the same for every newsletter:
 //   who writes, and the models the agents' own searches run on; a line each, the fields behind 改). Codex's own search
@@ -38,8 +41,8 @@
 // as typed; `open`: the topics pulled open in it; `why`: the items whose line of why is open; `first`: the short form)
 // `sform`: 调整's sending as typed; `confirm`: the issue whose sending waits for a yes;
 // `mopen`, `mform`, `mkey`: 调整's 模型 pulled open, as typed, and the key typed in it, kept only until it is saved or
-// left, so that a redraw does not empty its field)
-const NW = { j: null, of: '', at: 0, busy: false, again: false, form: null, formOf: '', open: {}, why: {}, sig: '', ssig: '', redraw: false, first: null, sform: null, sformOf: '', confirm: '', mopen: false, mform: null, mkey: '' };
+// left, so that a redraw does not empty its field; `looked`: the issue whose list of what was looked through is open)
+const NW = { j: null, of: '', at: 0, busy: false, again: false, form: null, formOf: '', open: {}, why: {}, sig: '', ssig: '', redraw: false, first: null, sform: null, sformOf: '', confirm: '', mopen: false, mform: null, mkey: '', looked: '' };
 const NW2 = { parseRoute: window.parseRoute, build: window.build, render: window.render, crumb: window.dkCrumb };
 const NW_HASH = /^#\/news(\/|$)/;
 DKP.push('news');
@@ -74,11 +77,12 @@ const nwHue = s => { let h = 0; for (const c of nwT(s)) h = (h * 31 + c.codePoin
 const nwInitial = s => { const c = [...dkSee(nwT(s)).replace(/^www\./, '')].find(ch => /[\p{L}\p{N}]/u.test(ch)); return c ? c.toUpperCase() : '·'; };
 
 const NW_STEPS = [
-  ['learn', '重新总结打分', 'Summing up the ratings'], ['words', '写搜索词', 'Writing search words'], ['search', '搜索', 'Searching'],
+  ['learn', '重新总结打分', 'Summing up the ratings'], ['feeds', '读固定来源', 'Reading the fixed sources'], ['words', '写搜索词', 'Writing search words'], ['search', '搜索', 'Searching'],
   ['tidy', '整理去重', 'Tidying'], ['links', '检查链接', 'Checking links'], ['write', '写这一期', 'Writing the issue'], ['pictures', '取图片', 'Fetching pictures'],
 ];
 const nwStepCount = (step, counts) => {
   const c = nwO(counts), pair = k => { const a = nwA(c[k]); return nwN(a[0]) != null && nwN(a[1]) != null ? [a[0], a[1]] : null; };
+  if (step === 'feeds' && pair('feeds')) { const [a, b] = pair('feeds'); return tt(`${a}/${b} 个来源`, `${a} of ${b} sources`); }
   if (step === 'words' && pair('words')) { const [a, b] = pair('words'); return tt(`${a}/${b} 个主题`, `${a} of ${b} topics`); }
   if (step === 'search' && pair('topics')) { const [a, b] = pair('topics'); return tt(`主题 ${a}/${b}`, `topics ${a} of ${b}`); }
   if (step === 'tidy' && nwN(c.candidates) != null) return tt(`留下 ${c.candidates} 条`, `${c.candidates} kept`);
@@ -155,11 +159,12 @@ function nwFailed(latest, shown) {
   return latest.by === 'hand' ? Date.now() / 1000 - (nwN(latest.ended) || nwN(latest.begun) || 0) < 3600 : !nwId(shown.id, 'i-') || (nwN(latest.misses) || 0) >= NW_MISSES;
 }
 // (while an issue of this newsletter is made: its steps as they happen; in line; a run that failed, where that is said)
+const nwHasFeeds = l => nwA(l.topics).some(t => t && t.on !== false && nwA(t.feeds).length > 0);
 function nwRunHtml(l) {
   const j = NW.j || {}, run = nwO(j.run), latest = nwO(j.latest);
   if (run.letter === l.id) {
     const at = NW_STEPS.findIndex(s => s[0] === run.step);
-    const shown = NW_STEPS.filter(s => (s[0] !== 'learn' || run.step === 'learn') && (s[0] !== 'words' || (l.source !== 'claude' && l.source !== 'codex')));
+    const shown = NW_STEPS.filter(s => (s[0] !== 'learn' || run.step === 'learn') && (s[0] !== 'feeds' || run.step === 'feeds' || nwHasFeeds(l)) && (s[0] !== 'words' || (l.source !== 'claude' && l.source !== 'codex')));
     return `<section class="nw-run" aria-live="polite"><div class="nw-run-h"><b>${tt('正在生成这一期', 'Making this issue')}</b><span>${nwWhen(run.since)}</span><span class="sp"></span><button type="button" class="dk-btn" data-nw-stop="${esc(l.id)}">${tt('停下', 'Stop')}</button></div>
       <ol class="nw-steps">${shown.map(s => { const k = NW_STEPS.findIndex(x => x[0] === s[0]); const state = k < at ? 'done' : k === at ? 'now' : 'todo'; const c = state === 'todo' ? '' : nwStepCount(s[0], run.counts); return `<li class="${state}"><i></i><span>${tt(s[1], s[2])}</span>${c ? `<small>${esc(c)}</small>` : ''}</li>`; }).join('')}</ol></section>`;
   }
@@ -199,6 +204,33 @@ function nwCardHtml(x, big, k) {
     ${nwT(x.why) ? `<p class="why"><b>${tt('为什么值得看', 'Why it matters')}</b>${esc(nwT(x.why))}</p>` : ''}
     <div class="nw-foot">${href ? `<a class="nw-orig" href="${href}" target="_blank" rel="noopener noreferrer">${tt('看原文', 'Read it')} ↗</a>` : ''}${nwRateHtml(x)}</div></div></article>`;
 }
+// (what the issue looked through. An issue made before this was kept has none of it, and says nothing)
+function nwLookedHtml(i) {
+  const k = nwO(nwO(i.took).looked), given = nwN(k.given), taken = nwN(k.taken), found = nwN(k.search) || 0;
+  if (given == null || taken == null) return '';
+  const feeds = nwA(k.feeds).filter(f => f && typeof f === 'object'), num = v => nwN(v) || 0, sum = w => feeds.reduce((n, f) => n + num(f[w]), 0);
+  // (a source two topics have was read once: it counts as one, with what it gave once)
+  const sites = new Map();
+  for (const f of feeds) sites.set(num(f.site), Math.max(sites.get(num(f.site)) || 0, num(f.fresh)));
+  const fresh = [...sites.values()].reduce((n, x) => n + x, 0) + found, size = num(k.size), open = NW.looked === i.id, left = nwT(k.left), again = nwA(k.again).filter(x => typeof x === 'string');
+  // (no search was made where there were no words for one)
+  const searched = !(nwN(nwO(i.took).searches) === 0), few1 = sites.size === 1 ? 'source' : 'sources';
+  const others = nwA(k.others).filter(x => x && typeof x === 'object' && nwT(x.title));
+  const where = !feeds.length ? tt('搜索了网页', 'Searched the web')
+    : searched ? tt(`看了 ${sites.size} 个固定来源和网页搜索`, `Looked through ${sites.size} fixed ${few1} and the web search`) : tt(`看了 ${sites.size} 个固定来源`, `Looked through ${sites.size} fixed ${few1}`);
+  const line = tt(`${where}：新内容 ${fresh} 条，去掉重复、登过和打不开的，${given} 条进入挑选，选了 ${taken} 条。`, `${where}: ${fresh} new, ${given} to choose from without doubles, those carried before and dead links, ${taken} taken.`);
+  // (fewer than wanted: why, in the writer's words where it left some out)
+  const few = taken < size ? (given > taken ? left || tt('其余候选没有选，写的模型没说原因。', 'The others were not taken; the writer did not say why.') : tt('没有更多没登过的新内容。', 'There was nothing more that is new and was not carried before.')) : '';
+  const fault = f => nwT(nwA(f.fault)[LANG === 'en' ? 1 : 0]), many = new Set(feeds.map(f => nwT(f.topic))).size > 1;
+  const row = f => `<tr><th scope="row"><span>${nwLine(f.name)}</span>${many ? `<small>${nwLine(f.topic)}</small>` : ''}</th>${fault(f) ? `<td colspan="3" class="bad">${esc(tt('没读到：', 'Not read: ') + fault(f))}</td>` : `<td>${num(f.fresh)}${f.wide === true ? `<small>${tt('近一周', 'last week')}</small>` : ''}</td><td>${num(f.used)}</td><td>${num(f.taken)}</td>`}</tr>`;
+  const more = !open ? '' : `<div class="nw-looked-more"><div class="nw-looked-l"><table class="nw-looked-t"><thead><tr><th scope="col">${tt('来源', 'Source')}</th><th scope="col">${tt('新内容', 'New')}</th><th scope="col">${tt('进入挑选', 'To choose from')}</th><th scope="col">${tt('选了', 'Taken')}</th></tr></thead>
+      <tbody>${feeds.map(row).join('')}<tr><th scope="row"><span>${tt('网页搜索', 'Web search')}</span></th><td>${found}</td><td>${Math.max(0, given - sum('used'))}</td><td>${Math.max(0, taken - sum('taken'))}</td></tr></tbody></table>
+      ${again.length ? `<p class="nw-hint">${esc(tt(`找到的太少，又放宽到一周多找了一遍：${again.map(dkSee).join('、')}`, `Too little was found, so these were looked for once more over a week: ${again.map(dkSee).join(', ')}`))}</p>` : ''}
+      ${left && !few ? `<p class="nw-hint">${esc(tt('没选其余的原因：', 'Why the others were left out: ') + left)}</p>` : ''}</div>
+      ${others.length ? `<div class="nw-looked-o"><h4>${tt('没选的', 'Not taken')}<small>${others.length}</small></h4><ul>${others.map(x => { const href = nwHref(x.url); return `<li>${href ? `<a href="${href}" target="_blank" rel="noopener noreferrer">${nwLine(x.title)}</a>` : `<span>${nwLine(x.title)}</span>`}<small>${nwLine(nwT(x.via) || nwT(x.host))}</small></li>`; }).join('')}</ul></div>` : ''}</div>`;
+  return `<section class="nw-looked"><p>${esc(line)} <button type="button" class="nw-lnk" data-nw-looked="${esc(i.id)}" aria-expanded="${open}">${open ? tt('收起', 'Close') : tt('看看都找了什么', 'See what was found')}</button></p>
+    ${few ? `<p class="few">${esc(tt(`这一期 ${taken} 条，没到设定的 ${size} 条：${few}`, `${taken} of at most ${size}: ${few}`))}</p>` : ''}${more}</section>`;
+}
 function nwIssueHtml() {
   const i = nwO(NW.j && NW.j.issue), l = nwLetter();
   if (!l || !nwId(i.id, 'i-')) return '';
@@ -213,11 +245,13 @@ function nwIssueHtml() {
   const took = nwO(i.took), n = (v, zh, en) => (nwN(v) != null ? esc(tt(`${v} ${zh}`, `${v} ${en}`)) : '');
   // (a topic nothing came for is named: an issue of two topics with the cards of one leaves the person guessing)
   const none = nwA(took.none_for).filter(x => typeof x === 'string');
-  const foot = [none.length ? `<span class="warn">${esc(tt(`没找到新内容：${none.join('、')}`, `Nothing new found: ${none.join(', ')}`))}</span>` : '', n(took.searches, '次搜索', took.searches === 1 ? 'search' : 'searches'), n(took.calls, '次问模型', took.calls === 1 ? 'model call' : 'model calls'), nwN(took.searches_failed) > 0 ? `<span class="warn">${esc(tt(`${took.searches_failed} 次搜索没成功`, `${took.searches_failed} ${took.searches_failed === 1 ? 'search' : 'searches'} failed`))}${nwT(nwA(took.search_fault)[LANG === 'en' ? 1 : 0]) ? esc(tt('：', ': ') + nwT(nwA(took.search_fault)[LANG === 'en' ? 1 : 0])) : ''}</span>` : '', n(took.pages, '个网页', took.pages === 1 ? 'page fetched' : 'pages fetched'), n(took.pictures, '张图片', took.pictures === 1 ? 'picture' : 'pictures'), nwN(took.secs) != null ? esc(tt(`${Math.round(took.secs)} 秒`, `${Math.round(took.secs)} s`)) : '', nwN(took.ratings) != null ? esc(tt(`参考了 ${took.ratings} 个打分`, `made with ${took.ratings} ratings`)) : '', nwN(took.learned_at) > 0 ? esc(tt(`「它学到的」写于 ${agoT(took.learned_at)}`, `“what it learned” of ${agoT(took.learned_at)}`)) : ''].filter(Boolean);
+  const wordless = nwT(nwA(took.words_fault)[LANG === 'en' ? 1 : 0]);
+  const failed = [nwN(took.searches_failed) > 0 ? tt(`${took.searches_failed} 次搜索没成功`, `${took.searches_failed} ${took.searches_failed === 1 ? 'search' : 'searches'} failed`) : '', nwT(nwA(took.search_fault)[LANG === 'en' ? 1 : 0])].filter(Boolean);
+  const foot = [none.length ? `<span class="warn">${esc(tt(`没找到新内容：${none.join('、')}`, `Nothing new found: ${none.join(', ')}`))}</span>` : '', n(took.searches, '次搜索', took.searches === 1 ? 'search' : 'searches'), n(took.calls, '次问模型', took.calls === 1 ? 'model call' : 'model calls'), failed.length ? `<span class="warn">${esc(failed.join(tt('：', ': ')))}</span>` : '', wordless ? `<span class="warn">${esc(wordless)}</span>` : '', n(took.pages, '个网页', took.pages === 1 ? 'page fetched' : 'pages fetched'), n(took.pictures, '张图片', took.pictures === 1 ? 'picture' : 'pictures'), nwN(took.secs) != null ? esc(tt(`${Math.round(took.secs)} 秒`, `${Math.round(took.secs)} s`)) : '', nwN(took.ratings) != null ? esc(tt(`参考了 ${took.ratings} 个打分`, `made with ${took.ratings} ratings`)) : '', nwN(took.learned_at) > 0 ? esc(tt(`「它学到的」写于 ${agoT(took.learned_at)}`, `“what it learned” of ${agoT(took.learned_at)}`)) : ''].filter(Boolean);
   return `<article class="nw-issue"><div class="nw-front${first ? '' : ' alone'}"><header class="nw-mast"><div class="nw-mast-l"><span class="nw-name">${nwLine(l.name)}</span><span class="nw-date">${esc(nwDay(i.until))}</span><span class="nw-no">${esc(tt(`第 ${nwN(i.n) || 0} 期`, `Issue ${nwN(i.n) || 0}`))}</span></div>
       <h2>${nwLine(i.title)}</h2>${nwT(i.lead) ? `<p class="nw-lead">${esc(nwT(i.lead))}</p>` : ''}</header>${first ? `<div class="nw-hero">${nwCardHtml(first, true, 0)}</div>` : ''}</div>
     ${groups.length ? `<div class="nw-topics">${groups.map(topic).join('')}</div>` : ''}
-    ${foot.length ? `<footer class="nw-took">${foot.join(' · ')}</footer>` : ''}${nwIssueSendHtml(l, i)}</article>`;
+    ${nwLookedHtml(i)}${foot.length ? `<footer class="nw-took">${foot.join(' · ')}</footer>` : ''}${nwIssueSendHtml(l, i)}</article>`;
 }
 
 // ---------- sending: the issue's foot, 调整's section ----------
@@ -324,6 +358,7 @@ function nwFirstHtml(more) {
 
 // ---------- 调整: the newsletter's settings ----------
 // (the form as typed: made from the newsletter when 调整 opens, kept until it is saved or left)
+const nwFeedsOf = t => nwA(t.feeds).filter(f => f && typeof f === 'object').map(f => ({ url: nwT(f.url), name: nwT(f.name) }));
 function nwFormOf(l) {
   if (NW.form && NW.formOf === l.id) return NW.form;
   const w = nwO(l.when);
@@ -331,23 +366,96 @@ function nwFormOf(l) {
     id: l.id, name: nwT(l.name), lang: nwT(l.lang) === 'en' ? 'en' : 'zh', kind: ['day', 'week', 'hand'].includes(w.kind) ? w.kind : 'hand',
     at: /^\d{2}:\d{2}$/.test(nwT(w.at)) ? nwT(w.at) : '07:30', days: nwA(w.days).filter(d => Number.isInteger(d)), paused: l.paused === true,
     size: nwN(l.size) || 8, source: nwT(l.source) || 'claude', wish: nwT(l.wish),
-    topics: nwA(l.topics).filter(t => t && typeof t === 'object').map(t => ({ id: nwT(t.id), name: nwT(t.name), want: nwT(t.want), words: nwA(t.words).map(nwT).join('\n'), deck: nwA(t.deck_words).map(nwT), on: t.on !== false, weight: nwN(t.weight) || 0, rated: nwN(t.rated) || 0, avg: nwN(t.avg) || 0 })),
+    topics: nwA(l.topics).filter(t => t && typeof t === 'object').map(t => ({ id: nwT(t.id), name: nwT(t.name), want: nwT(t.want), words: nwA(t.words).map(nwT).join('\n'), deck: nwA(t.deck_words).map(nwT), feeds: nwFeedsOf(t), feedsWas: JSON.stringify(nwFeedsOf(t)), feedUrl: '', feedBusy: false, on: t.on !== false, weight: nwN(t.weight) || 0, rated: nwN(t.rated) || 0, avg: nwN(t.avg) || 0 })),
   };
   NW.formOf = l.id;
   return NW.form;
+}
+// (feeds many a person wants, a press away: their names and addresses)
+const NW_FEEDS = [['Show HN', 'https://news.ycombinator.com/showrss'], ['Product Hunt', 'https://www.producthunt.com/feed'], ['V2EX 分享创造', 'https://www.v2ex.com/feed/create.xml'], ['少数派', 'https://sspai.com/feed']];
+// (a topic's fixed sources. A reader not signed in is told their names, and changes none)
+function nwFeedsHtml(t, k) {
+  const signed = nwSigned(), most = nwN(nwO(NW.j && NW.j.limits).feeds) || 8;
+  if (!signed && !t.feeds.length) return '';
+  const rest = NW_FEEDS.map((f, n) => [...f, n]).filter(f => !t.feeds.some(x => x.url === f[1]));
+  return `<div class="nw-feeds"><span class="nw-lab">${tt('固定来源（每次都直接读，和搜索结果一起挑）', 'Fixed sources (read every time, chosen from beside what the search finds)')}</span>
+    ${t.feeds.length ? `<ul class="nw-sitelist">${t.feeds.map((f, n) => `<li><span class="h">${nwLine(f.name || f.url)}</span>${signed ? `<span class="u">${nwLine(f.url)}</span><button type="button" class="nw-lnk" data-nw-feeddrop="${n}" data-nw-t="${k}">${tt('去掉', 'Remove')}</button>` : ''}</li>`).join('')}</ul>` : ''}
+    ${!signed ? '' : t.feeds.length >= most ? `<p class="nw-hint">${esc(tt(`一个主题最多 ${most} 个。`, `${most} a topic at most.`))}</p>` : `<div class="nw-feedadd"><input data-nw-tf="feedUrl" data-nw-t="${k}" maxlength="2000" value="${esc(t.feedUrl)}" placeholder="${esc(tt('网站或 RSS 的地址', 'The address of a site or its feed'))}" aria-label="${esc(tt('网站或 RSS 的地址', 'The address of a site or its feed'))}" autocomplete="off" spellcheck="false"><button type="button" class="dk-btn" data-nw-feedadd="${k}"${t.feedBusy ? ' disabled' : ''}>${t.feedBusy ? tt('在读……', 'Reading…') : tt('加上', 'Add')}</button></div>
+    ${rest.length ? `<p class="nw-hint nw-common"><span>${tt('常用的：', 'Common ones:')}</span>${rest.map(f => `<button type="button" class="nw-lnk" data-nw-feedcommon="${f[2]}" data-nw-t="${k}"${t.feedBusy ? ' disabled' : ''}>${esc(f[0])}</button>`).join('')}</p>` : ''}`}</div>`;
+}
+// (an address read by the deck first; what it holds is a feed of the topic T then, by NAME where one is given. It is kept
+// with the form. Whether it is there now; SAVING: the form is being saved, and nothing is said of that)
+function nwFeedAdd(t, url, name, saving) {
+  if (!t || (NW.form && NW.form.posting)) return Promise.resolve(false);
+  if (t.feedBusy) return t.feedJob;
+  if (!url.trim()) { toast(tt('先写一个网站或 RSS 的地址', 'Type the address of a site or its feed first'), false); return Promise.resolve(false); }
+  return (t.feedJob = nwFeedRead(t, url.trim(), name, saving));
+}
+// (the field of a topic's new source as it stands on the page)
+function nwFeedField(t) {
+  const box = $('#nwBody'), k = NW.form ? NW.form.topics.indexOf(t) : -1;
+  return (box && [...box.querySelectorAll('[data-nw-tf]')].find(el => el.dataset.nwTf === 'feedUrl' && Number(el.dataset.nwT) === k)) || null;
+}
+async function nwFeedRead(t, url, name, saving) {
+  const form = NW.form;
+  t.feedBusy = true; NW.sig = ''; render();
+  const j = await nwAct({ do: 'feed_look', url }, true), f = nwO(j && j.feed), at = nwT(f.url), ok = !!(j && j.ok && at);
+  t.feedBusy = false;
+  // (left, saved, or the topic taken away meanwhile: there is nothing to add it to)
+  if (NW.form !== form || !form.topics.includes(t)) return false;
+  // (what was typed while it was read stays, in this field too)
+  nwFormRead();
+  if (ok) {
+    const had = t.feeds.some(x => x.url === at), as = name || nwT(f.name) || at;
+    if (!had) t.feeds.push({ url: at, name: as });
+    // (emptied where it stands too: a field that is written in holds the redrawing back, and what stands there is read
+    // again with every change of the form)
+    if (!name && t.feedUrl.trim() === url) { t.feedUrl = ''; const el = nwFeedField(t); if (el) el.value = ''; }
+    // (said where the form is looked at: another page may be open by now)
+    if (!saving && !form.saving && route.view === 'adjust') toast(had ? tt('这个来源已经有了', 'This source is there already') : tt(`读到了「${dkSee(as)}」，近一周 ${nwN(f.week) || 0} 条。点「保存」后生效`, `“${dkSee(as)}” was read: ${nwN(f.week) || 0} of the last week. Save to keep it`), true);
+  } else form.unread = (form.unread || 0) + 1;
+  NW.sig = ''; render();
+  return ok;
+}
+// (before the form is kept: as long as a source is being read it is waited for, and an address typed and not added yet is
+// added. Whether the form can be kept: not where one of them could not be read, which has been said, nor where the form
+// was left meanwhile)
+async function nwFeedsReady(form) {
+  const unread = form.unread || 0;
+  for (;;) {
+    if (NW.form !== form || (form.unread || 0) !== unread) return false;
+    const busy = form.topics.find(t => t.feedBusy), typed = nwSigned() && form.topics.find(t => t.feedUrl.trim());
+    if (busy) await busy.feedJob;
+    else if (typed) await nwFeedAdd(typed, typed.feedUrl, '', true);
+    else return true;
+  }
+}
+// (the form kept: once at a time, however often the button is pressed. While it is on its way nothing of it can be
+// changed: the form closes when it is kept, and what was changed meanwhile would be lost)
+async function nwFormSave() {
+  const form = NW.form;
+  if (!form || form.saving) return;
+  form.saving = true; NW.sig = ''; render();
+  const hold = on => { form.posting = on; const el = $('#nwBody [data-nw-adjust]'); if (el) el.inert = on; };
+  let j = null;
+  if (await nwFeedsReady(form)) { hold(true); j = await nwAct(nwFormBody(form)); hold(false); }
+  form.saving = false;
+  if (NW.form !== form) return;
+  if (j && j.ok) { NW.form = null; NW.formOf = ''; NW.open = {}; if (route.name === 'news' && route.view === 'adjust') location.hash = nwTo(j.id || route.l); nwLoad(true); } else { nwFormRead(); NW.sig = ''; render(); }
 }
 function nwTopicHtml(t, k) {
   const open = !!NW.open[k], weight = t.weight > 0 ? `+${t.weight}` : `${t.weight}`;
   const lim = nwO(NW.j && NW.j.limits), wm = nwN(lim.weight) || 2;
   return `<div class="nw-tp${open ? ' open' : ''}${t.on ? '' : ' off'}">
     <div class="nw-tp-l"><button type="button" class="nw-tp-name" data-nw-topen="${k}" aria-expanded="${open}">${nwLine(t.name || tt('（没有名字）', '(no name)'))}</button>
-      <span class="nw-tp-rated">${t.rated ? esc(tt(`${t.rated} 条打过分，平均 ${t.avg}`, `${t.rated} rated, average ${t.avg}`)) : esc(tt('还没打分', 'not rated yet'))}</span><span class="sp"></span>
+      <span class="nw-tp-rated">${t.rated ? esc(tt(`${t.rated} 条打过分，平均 ${t.avg}`, `${t.rated} rated, average ${t.avg}`)) : esc(tt('还没打分', 'not rated yet'))}${t.feeds.length ? esc(tt(` · ${t.feeds.length} 个固定来源`, ` · ${t.feeds.length} fixed ${t.feeds.length === 1 ? 'source' : 'sources'}`)) : ''}</span><span class="sp"></span>
       <span class="nw-weight" role="group" aria-label="${esc(tt('多一点还是少一点', 'More or less of it'))}"><button type="button" data-nw-weight="${k}" data-nw-by="-1"${t.weight <= -wm ? ' disabled' : ''} title="${esc(tt('少一点', 'Less'))}">−</button><b>${esc(weight)}</b><button type="button" data-nw-weight="${k}" data-nw-by="1"${t.weight >= wm ? ' disabled' : ''} title="${esc(tt('多一点', 'More'))}">+</button></span>
       <label class="nw-sw"><input type="checkbox" data-nw-tf="on" data-nw-t="${k}"${t.on ? ' checked' : ''}><span>${tt('打开', 'On')}</span></label></div>
     ${open ? `<div class="nw-tp-f"><label class="nw-f"><span>${tt('名字', 'Name')}</span><input data-nw-tf="name" data-nw-t="${k}" maxlength="60" value="${esc(t.name)}"></label>
       <label class="nw-f wide"><span>${tt('想看什么（一句话）', 'What you want of it (a line)')}</span><input data-nw-tf="want" data-nw-t="${k}" maxlength="300" value="${esc(t.want)}"></label>
       <label class="nw-f wide"><span>${tt('搜索词（一行一组，最多 3 行；不写就用下面 Sturnus 写的）', 'Search words (a line each, 3 at most; left empty, those Sturnus wrote below)')}</span><textarea data-nw-tf="words" data-nw-t="${k}" rows="3">${esc(t.words)}</textarea></label>
       ${t.deck.length ? `<p class="nw-hint">${tt('Sturnus 写的搜索词：', 'Search words Sturnus wrote: ')}${t.deck.map(w => `<code>${nwLine(w)}</code>`).join(' ')}</p>` : ''}
+      ${nwFeedsHtml(t, k)}
       <button type="button" class="nw-lnk danger" data-nw-tdrop="${k}">${tt('去掉这个主题', 'Remove this topic')}</button></div>` : ''}</div>`;
 }
 function nwLearnedHtml(l) {
@@ -441,7 +549,7 @@ function nwAdjustHtml() {
   const sources = [['claude', tt('Claude Code 自带的搜索（用你的 Claude 额度，不用密钥）', 'Claude Code’s own search (your Claude allowance, no key)')],
     ...(codexHere || f.source === 'codex' ? [['codex', tt('Codex 自带的搜索（用你的 Codex 额度，不用密钥）', 'Codex’s own search (your Codex allowance, no key)') + (codexHere ? '' : tt('（这台机器上没找到 codex）', ' (codex is not found on this machine)'))]] : []),
     ...svc.map(s => [s.id, `${dkSee(nwT(s.name))}${s.usable === true && s.trusted === true && (s.key !== true || s.key_set === true) ? '' : tt('（还不能用）', ' (not usable yet)')}`])];
-  return `<div class="nw-adj"><form class="nw-adjust" data-nw-adjust>
+  return `<div class="nw-adj"><form class="nw-adjust" data-nw-adjust${f.posting ? ' inert' : ''}>
     <section class="nw-sec"><h3>${tt('这份资讯', 'This newsletter')}</h3><div class="nw-grid">
       <label class="nw-f"><span>${tt('名字', 'Name')}</span><input data-nw-ff="name" maxlength="60" value="${esc(f.name)}"></label>
       <label class="nw-f"><span>${tt('用什么语言写', 'Written in')}</span><select data-nw-ff="lang">${[['zh', '中文'], ['en', 'English']].map(([v, n]) => `<option value="${v}"${f.lang === v ? ' selected' : ''}>${n}</option>`).join('')}</select></label>
@@ -458,7 +566,7 @@ function nwAdjustHtml() {
       ${f.topics.length < (nwN(lim.topics) || 12) ? `<button type="button" class="nw-lnk" data-nw-tadd>${tt('加一个主题', 'Add a topic')}</button>` : ''}</section>
     <section class="nw-sec"><h3>${tt('写法和取舍', 'How to write and choose')}</h3><p class="nw-hint">${tt('你自己对写的人说的话，每一期都会照着做，比如「不要融资新闻」「讲清楚原理，别炒作」「论文一天最多一篇」。', 'Your own standing words to the writer, followed each issue: “no funding news”, “explain the mechanism, skip the hype”, “one paper a day at most”.')}</p>
       <textarea data-nw-ff="wish" rows="4" maxlength="2000">${esc(f.wish)}</textarea></section>
-    <div class="nw-row nw-save"><button type="submit" class="dk-btn key">${tt('保存', 'Save')}</button><a class="dk-btn" href="${nwTo(l.id)}" data-nw-cancel>${tt('不改了', 'Leave it')}</a><span class="sp"></span><button type="button" class="nw-lnk danger" data-nw-drop="${esc(l.id)}">${tt('删掉这份资讯', 'Remove this newsletter')}</button></div>
+    <div class="nw-row nw-save"><button type="submit" class="dk-btn key"${f.saving ? ' disabled' : ''}>${tt('保存', 'Save')}</button><a class="dk-btn" href="${nwTo(l.id)}" data-nw-cancel>${tt('不改了', 'Leave it')}</a><span class="sp"></span><button type="button" class="nw-lnk danger" data-nw-drop="${esc(l.id)}">${tt('删掉这份资讯', 'Remove this newsletter')}</button></div>
   </form>
   <aside class="nw-adj-side">${nwLearnedHtml(l)}${nwModelsHtml()}${nwSendHtml(l)}
   <section class="nw-sec nw-sites"><h3>${tt('来源', 'Sites')}</h3>
@@ -492,7 +600,7 @@ function nwDraw() {
   if (!el || !j) return;
   if (NW.of !== nwQ() && route.view !== 'new') return;
   nwConfirmCheck();
-  const sig = JSON.stringify([j.letters, j.letter, j.issues, j.issue, j.latest, j.run, j.queue, j.note, j.dry, j.sending, j.send_tests, nwO(j.services).send, ['writer', 'writer_key_set', 'briefing', 'codex', 'codex_model', 'search_model', 'models'].map(k => nwO(j.services)[k]), NW.mopen, nwSigned(), route.view, route.l, route.i, NW.form, NW.sform, NW.confirm, NW.confirmGone, NW.open, NW.why, NW.first && route.view, LANG, phone(), Math.floor(Date.now() / 60000)]);
+  const sig = JSON.stringify([j.letters, j.letter, j.issues, j.issue, j.latest, j.run, j.queue, j.note, j.dry, j.sending, j.send_tests, nwO(j.services).send, ['writer', 'writer_key_set', 'briefing', 'codex', 'codex_model', 'search_model', 'models'].map(k => nwO(j.services)[k]), NW.mopen, nwSigned(), route.view, route.l, route.i, NW.form, NW.sform, NW.confirm, NW.looked, NW.confirmGone, NW.open, NW.why, NW.first && route.view, LANG, phone(), Math.floor(Date.now() / 60000)]);
   if (sig === NW.sig) return;
   if (nwTyping() || underPress()) { NW.redraw = true; return; }
   NW.sig = sig; NW.redraw = false;
@@ -594,9 +702,11 @@ const nwFormRead = () => {
   for (const el of box.querySelectorAll('[data-nw-ff]')) { const k = el.dataset.nwFf; f[k] = el.type === 'checkbox' ? el.checked : k === 'size' ? Number(el.value) : el.value; }
   for (const el of box.querySelectorAll('[data-nw-tf]')) { const t = f.topics[Number(el.dataset.nwT)]; if (t) t[el.dataset.nwTf] = el.type === 'checkbox' ? el.checked : el.value; }
 };
+// (a topic's sources are sent where they were changed here: else a form open since before another window added one would
+// take it away again)
 const nwFormBody = f => ({ do: 'letter_set', id: f.id, name: f.name, lang: f.lang, size: f.size, source: f.source, wish: f.wish, paused: f.paused,
   when: f.kind === 'hand' ? { kind: 'hand' } : { kind: f.kind, at: f.at, days: f.days },
-  topics: f.topics.map(t => ({ id: t.id || undefined, name: t.name, want: t.want, words: t.words, on: t.on, weight: t.weight })) });
+  topics: f.topics.map(t => ({ id: t.id || undefined, name: t.name, want: t.want, words: t.words, feeds: nwSigned() && JSON.stringify(t.feeds) !== t.feedsWas ? t.feeds : undefined, on: t.on, weight: t.weight })) });
 document.addEventListener('click', async e => {
   const q = s => e.target.closest && e.target.closest(s);
   let el;
@@ -621,7 +731,11 @@ document.addEventListener('click', async e => {
     if (t.id) { const j = await nwAct({ do: 'weight', letter: NW.form.id, topic: t.id, by }, true); if (j && j.ok) nwLoad(true); }
     return;
   }
-  if ((el = q('[data-nw-tadd]'))) { nwFormRead(); NW.form.topics.push({ id: '', name: '', want: '', words: '', deck: [], on: true, weight: 0, rated: 0, avg: 0 }); NW.open[NW.form.topics.length - 1] = true; NW.sig = ''; return void render(); }
+  if ((el = q('[data-nw-tadd]'))) { nwFormRead(); NW.form.topics.push({ id: '', name: '', want: '', words: '', deck: [], feeds: [], feedsWas: '[]', feedUrl: '', feedBusy: false, on: true, weight: 0, rated: 0, avg: 0 }); NW.open[NW.form.topics.length - 1] = true; NW.sig = ''; return void render(); }
+  if ((el = q('[data-nw-looked]'))) { NW.looked = NW.looked === el.dataset.nwLooked ? '' : el.dataset.nwLooked; NW.sig = ''; return void render(); }
+  if ((el = q('[data-nw-feedadd]'))) { nwFormRead(); const t = NW.form && NW.form.topics[Number(el.dataset.nwFeedadd)]; return void nwFeedAdd(t, t ? t.feedUrl : ''); }
+  if ((el = q('[data-nw-feedcommon]'))) { nwFormRead(); const f = NW_FEEDS[Number(el.dataset.nwFeedcommon)]; if (f) nwFeedAdd(NW.form && NW.form.topics[Number(el.dataset.nwT)], f[1], f[0]); return; }
+  if ((el = q('[data-nw-feeddrop]'))) { nwFormRead(); const t = NW.form && NW.form.topics[Number(el.dataset.nwT)]; if (t) t.feeds.splice(Number(el.dataset.nwFeeddrop), 1); NW.sig = ''; return void render(); }
   if ((el = q('[data-nw-tdrop]'))) { nwFormRead(); NW.form.topics.splice(Number(el.dataset.nwTdrop), 1); NW.open = {}; NW.sig = ''; return void render(); }
   if ((el = q('[data-nw-kind]'))) { nwFormRead(); NW.form.kind = el.dataset.nwKind; if (NW.form.kind === 'week' && !NW.form.days.length) NW.form.days = [1]; NW.sig = ''; return void render(); }
   if ((el = q('[data-nw-day]'))) { nwFormRead(); const d = Number(el.dataset.nwDay), ds = NW.form.days; NW.form.days = ds.includes(d) ? ds.filter(x => x !== d) : [...ds, d].sort(); NW.sig = ''; return void render(); }
@@ -729,6 +843,15 @@ document.addEventListener('change', async e => {
   if (el.dataset.nwSf !== undefined) { nwSendRead(); if (el.tagName === 'SELECT' || el.type === 'checkbox') { NW.sig = ''; render(); } }
 });
 document.addEventListener('input', e => { const el = e.target; if (el && el.dataset && (el.dataset.nwFf !== undefined || el.dataset.nwTf !== undefined)) nwFormRead(); if (el && el.dataset && el.dataset.nwSf !== undefined) nwSendRead(); if (el && el.dataset && el.dataset.nwMf !== undefined) nwModelsRead(); });
+// (Enter in the field of a fixed source adds it: it does not save the whole form)
+document.addEventListener('keydown', e => {
+  const el = e.target;
+  if (e.key !== 'Enter' || e.isComposing || !el || !el.dataset || el.dataset.nwTf !== 'feedUrl') return;
+  e.preventDefault(); nwFormRead();
+  const t = NW.form && NW.form.topics[Number(el.dataset.nwT)];
+  if (typeof el.blur === 'function') el.blur();
+  nwFeedAdd(t, t ? t.feedUrl : '');
+});
 document.addEventListener('submit', async e => {
   const form = e.target && e.target.closest && e.target.closest('form');
   if (!form) return;
@@ -740,9 +863,7 @@ document.addEventListener('submit', async e => {
   }
   if (form.dataset.nwAdjust !== undefined) {
     e.preventDefault(); nwFormRead();
-    const j = await nwAct(nwFormBody(NW.form));
-    if (j && j.ok) { NW.form = null; NW.formOf = ''; NW.open = {}; location.hash = nwTo(j.id || route.l); nwLoad(true); }
-    return;
+    return void nwFormSave();
   }
   if (form.dataset.nwFirstform !== undefined) {
     e.preventDefault(); nwFirstRead();

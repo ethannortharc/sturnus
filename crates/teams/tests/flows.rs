@@ -388,6 +388,35 @@ fn a_workflow_that_says_nothing_of_it_starts_its_sessions_as_any_is() {
     );
 }
 
+/// New after 0.66.1 (brief 77): how a session's team starts its agents says whose team it is, with a workflow that
+/// says nothing else of it too. (The person's says nothing: the tests above.)
+#[test]
+fn the_sessions_of_a_session_s_team_are_started_as_its() {
+    let (b, hows) = told_how();
+    let (jid, why) =
+        b.t.make_by(
+            &b.repo,
+            &json!("add two things"),
+            &json!(2),
+            "claude",
+            &json!(CHECK),
+            "",
+            "build",
+            "",
+            "",
+            &Map::new(),
+            "worker-1",
+            None,
+        )
+        .unwrap();
+    let jid = jid.unwrap_or_else(|| panic!("{why}"));
+    b.plan(&jid, json!([{"id": "p1", "title": "one", "brief": "b"}]));
+    let by: Vec<Value> = (hows.lock().unwrap().iter())
+        .map(|(_, how)| how.clone())
+        .collect();
+    assert_eq!(by, [json!({"by": "worker-1"}), json!({"by": "worker-1"})]);
+}
+
 #[test]
 fn a_project_s_own_workflow_is_used_when_it_is_asked_for_as_the_project_s() {
     let (b, hows) = told_how();

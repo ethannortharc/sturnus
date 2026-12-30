@@ -192,7 +192,7 @@ fn post(w: &W, platform: &str, title: &str, url: &str) -> String {
         ver.state = "ready".into();
         w.p.book.tx(|c| store::version_update(c, &ver)).unwrap();
     } else {
-        w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+        w.ok(w.press("version_ready", &v));
     }
     w.ok(json!({"do": "posted", "id": v, "url": url, "at": w.v(&v).at}));
     v

@@ -227,7 +227,7 @@ pub const CLAUSE: &str = "another agent to look at your work, or to take over a 
 pub fn topic() -> sturnus_mail::help::Topic {
     sturnus_mail::help::Topic {
         name: "sessions",
-        about: "one more session on this project, to answer you or to take work over, when you judge it due"
+        about: "one more session on this project, to answer you or take work over, as you judge"
             .into(),
         words: &["session"],
         text: HELP_MORE.trim_start_matches('\n').to_string(),
@@ -1702,6 +1702,8 @@ impl Desk {
             ("prompt", json!(first)),
             // (the project it is opened for: it is listed there from the start, and the person's choice for it holds)
             ("matter", json!(mid)),
+            // (a session's word, not the person's: a folder nobody trusted yet is asked about)
+            ("by_session", json!(true)),
         ]);
         for (k, v) in [
             ("space", &space),

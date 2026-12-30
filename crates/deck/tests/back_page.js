@@ -1,4 +1,4 @@
-// Draws what a session's background is on the page, with web/app.js's and web/kept.js's own functions, from the state
+// Draws what a session's background is on the page, with the own functions of web/app.js, place.js and kept.js, from the state
 // the deck made of it, and prints the HTML each of them makes. For tests/sessions.rs: the session's row, its head,
 // what stands under its conversation, and the tab 「后台」 as it opens, with a job pulled open, and when nothing runs.
 //
@@ -19,8 +19,9 @@ const real = [
   line(app, 'const stopLine = '), line(app, 'const asking = '), line(app, 'const tt = '), line(app, 'const t = '), line(app, 'const big = '), line(app, 'const chev = '),
   line(app, 'const kidsOf = '), line(app, 'const kidStop = '), line(app, 'const subsOn = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '), line(app, 'const backOwn = '), block(app, 'function askedPanel('),
   line(app, 'const jobName = '), line(app, 'const jobKind = '), line(app, 'function spanT('), block(app, 'function subLabel('), line(app, 'const subWho = '),
+  read('place.js').replace("'use strict';", ''),
   stmt(kept, 'const KV = '), stmt(kept, 'const KI = {'), line(kept, 'const KNEED = '), line(kept, 'Object.assign(KV, { sent:'), line(kept, 'KV.pages = '), block(kept, 'function kPage('),
-  line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '), line(kept, 'const kStand = '), line(kept, 'const kNarrow = '), line(kept, 'const kInfoOn = '), line(kept, 'const kLone = '),
+  line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '), line(kept, 'const kStand = '), line(kept, 'const kHere = '), line(kept, 'const kNarrow = '), line(kept, 'const kInfoOn = '), line(kept, 'const kLone = '),
   line(kept, 'const kHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '), line(kept, 'const kStopLine = '), block(kept, 'function kPast('),
   line(kept, 'const kModelName = '), line(kept, 'const kFast = '), block(kept, 'function kRow('), block(kept, 'function kDrawHead('),
   line(kept, 'const kSpan = '), line(kept, 'const kWorking = '), block(kept, 'function kBackPill('), block(kept, 'function kWorkHtml('),
@@ -28,14 +29,14 @@ const real = [
   block(kept, 'function kJobRow('), line(kept, 'const kSubRow = '), block(kept, 'function kKidRow('), line(kept, 'const KMADE = '), block(kept, 'function kMadeRow('), block(kept, 'function kDrawBack('), line(kept, 'const kSideTabs = '),
 ].join('\n');
 
-const node = () => ({ innerHTML: '', scrollTop: 0, contains: () => false, querySelectorAll: () => [] });
+const node = () => ({ innerHTML: '', scrollTop: 0, contains: () => false, querySelector: () => null, querySelectorAll: () => [] });
 const nodes = { '#kpHead': node(), '#kpInfo': node() }, out = [], asked = [];
 const given = {
   matchMedia: () => ({ matches: false }), sig: {}, EN: {}, LANG: 'zh', S: null, route: { name: 'home' },
-  store: { get: (_k, d) => d, set() {} }, document: { activeElement: null }, $: x => nodes[x] || null, render() {},
+  store: { get: (_k, d) => d, set() {} }, window: { addEventListener() {} }, document: { activeElement: null, addEventListener() {} }, $: x => nodes[x] || null, render() {},
   fetch: async url => { asked.push(url); return { json: async () => input.back }; },
   acctChip: () => '', acctSig: () => null, OV: { j: null }, AG: { j: null }, agHeadLine: () => '', agModels: () => [], kProjects: () => [], kPlaceMenu: () => '',
-  sayHow: () => 'type', __in: input, __out: out, __nodes: nodes,
+  sayHow: () => 'type', phone: () => false, wordsFill() {}, __in: input, __out: out, __nodes: nodes,  // (what is begun in a field is looked at in place_page.js)
 };
 const driver = `
 __done = (async () => {

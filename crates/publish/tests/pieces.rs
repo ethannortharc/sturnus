@@ -78,14 +78,14 @@ fn a_version_is_made_final_only_within_its_limits() {
     let p = w.piece("A thing", "What it does", "");
     let v = w.version(&p, "hn");
     // nothing in it: the title is missing, and one of a link and a text
-    let why = w.refused(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    let why = w.refused(w.press("version_ready", &v));
     assert!(why.contains("title") && why.contains("link"), "{why}");
     w.ok(json!({"do": "version_set", "id": v, "title": "x".repeat(81), "text": "Some words"}));
-    let why = w.refused(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    let why = w.refused(w.press("version_ready", &v));
     assert!(why.contains("81") && why.contains("80"), "{why}");
     assert_eq!(w.v(&v).state, "draft");
     w.ok(json!({"do": "version_set", "id": v, "title": "Show HN: A thing"}));
-    w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_ready", &v));
     assert_eq!(w.v(&v).state, "ready");
     // changed once final: a draft again, to be said final anew
     w.ok(json!({"do": "version_set", "id": v, "text": "Other words"}));
@@ -100,7 +100,7 @@ fn a_version_is_made_final_only_within_its_limits() {
     }
     assert_eq!(w.v(&v).text, "Yet other words");
     assert_eq!(w.v(&v).state, "draft");
-    w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_ready", &v));
     // one live version a platform
     w.refused(json!({"do": "version_add", "id": p, "platform": "hn"}));
     // a thread, post by post; pictures and a video not together
@@ -108,7 +108,7 @@ fn a_version_is_made_final_only_within_its_limits() {
     let f2 = w.file("f-00000012", "b.mp4");
     let x = w.version(&p, "x");
     w.ok(json!({"do": "version_set", "id": x, "text": format!("first\n---\n{}", "y".repeat(281)), "files": [f1.id, f2.id]}));
-    let why = w.refused(json!({"do": "version_ready", "id": x, "at": w.v(&x).at}));
+    let why = w.refused(w.press("version_ready", &x));
     assert!(why.contains("post 2") && why.contains("together"), "{why}");
     let g = w.get();
     let xv = g["pieces"][0]["versions"]
@@ -124,11 +124,11 @@ fn a_version_is_made_final_only_within_its_limits() {
     w.ok(
         json!({"do": "version_set", "id": r, "title": "t", "text": "x", "where": "no such place!"}),
     );
-    let why = w.refused(json!({"do": "version_ready", "id": r, "at": w.v(&r).at}));
+    let why = w.refused(w.press("version_ready", &r));
     assert!(why.contains("shape"), "{why}");
     w.ok(json!({"do": "version_set", "id": r, "where": "r/rust"}));
     assert_eq!(w.v(&r).place, "rust");
-    w.ok(json!({"do": "version_ready", "id": r, "at": w.v(&r).at}));
+    w.ok(w.press("version_ready", &r));
 }
 
 #[test]
@@ -138,7 +138,7 @@ fn a_version_goes_from_final_to_posted_only_by_the_person() {
     let v = w.version(&p, "hn");
     w.ok(json!({"do": "version_set", "id": v, "title": "Show HN: A thing"}));
     w.refused(json!({"do": "posted", "id": v, "url": "https://news.ycombinator.com/item?id=1", "at": w.v(&v).at}));
-    w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_ready", &v));
     w.ok(json!({"do": "account_set", "platform": "hn", "account": "someone", "note": ""}));
     // handed to a session that fills the compose page
     let r = w.ok(w.press("version_fill", &v));
@@ -270,7 +270,7 @@ fn a_session_drafts_writes_and_proposes_through_the_door() {
     assert_eq!(code, 1, "{text}");
     assert_eq!(w.v(&hn).title, "Show HN: Demo, by me");
     // the session cannot make it final, nor post it: the person does; what it says of a post is a proposal
-    w.ok(json!({"do": "version_ready", "id": hn, "at": w.v(&hn).at}));
+    w.ok(w.press("version_ready", &hn));
     let (code, _) = w.session(
         "claude-a",
         "posted",
@@ -328,6 +328,192 @@ fn a_session_drafts_writes_and_proposes_through_the_door() {
         body: json!({"title": "t", "say": "s"}),
     };
     assert_eq!(w.p.asked_answer(&q)["code"], json!(1));
+}
+
+#[test]
+fn a_session_names_the_pictures_and_video_a_version_goes_out_with() {
+    let w = W::new();
+    let one = w.file("f-00000001", "one.png").id;
+    // (a name of two spaces, and one that macOS writes with its accent apart: named as a person writes them)
+    let two = w.file("f-00000002", "two  cafe\u{301}.jpg").id;
+    let film = w.file("f-00000003", "film.mp4").id;
+    w.file("f-00000004", "notes.pdf");
+    // a piece's own, which each version it is begun with has as far as its platform takes such
+    let (code, text) = w.session(
+        "claude-a",
+        "draft",
+        json!({"title": "T", "say": "s", "to": ["xiaohongshu", "hn"], "files": ["one.png"]}),
+    );
+    assert_eq!(code, 0, "{text}");
+    let g = w.get();
+    let piece = g["pieces"][0]["id"].as_str().unwrap().to_string();
+    let vid = |platform: &str| {
+        let all = g["pieces"][0]["versions"].as_array().unwrap();
+        let v = all.iter().find(|v| v["platform"] == platform).unwrap();
+        v["id"].as_str().unwrap().to_string()
+    };
+    let (xhs, hn) = (vid("xiaohongshu"), vid("hn"));
+    let of_piece = || {
+        w.p.book
+            .read(|c| store::piece_get(c, &piece))
+            .unwrap()
+            .unwrap()
+            .files
+    };
+    assert_eq!(of_piece(), [&*one]);
+    assert_eq!(
+        (w.v(&xhs).files, w.v(&hn).files),
+        (vec![one.clone()], vec![])
+    );
+    // a version's, in the order they are named, by name or by id: those the piece has not are its too, after its own
+    let write = |mut b: serde_json::Value| {
+        b["piece"] = json!(piece);
+        b["to"] = json!("xiaohongshu");
+        w.session("claude-a", "version", b)
+    };
+    let (code, text) = write(
+        json!({"title": "Title", "text": "Words", "files": ["two café.jpg", one, "one.png"]}),
+    );
+    assert_eq!(code, 0, "{text}");
+    assert!(
+        text.contains("It goes out with: 1 two caf")
+            && text.contains(".jpg (image, f-00000002); 2 one.png (image, f-00000001). "),
+        "{text}"
+    );
+    assert_eq!(w.v(&xhs).files, [&*two, &*one]);
+    assert_eq!(of_piece(), [&*one, &*two]);
+    // its words changed, its files stay; its files changed, its words stay
+    assert_eq!(write(json!({"text": "Newer"})).0, 0);
+    assert_eq!(w.v(&xhs).files, [&*two, &*one]);
+    assert_eq!(write(json!({"files": ["film.mp4"]})).0, 0);
+    let v = w.v(&xhs);
+    assert_eq!(
+        (v.title.as_str(), v.text.as_str()),
+        ("Title", "Newer"),
+        "the words are as they were"
+    );
+    assert_eq!(v.files, [&*film]);
+    // what a session reads says which they are
+    let (_, text) = w.session("claude-b", "show", json!({"piece": piece}));
+    assert!(
+        text.contains("  files: 1 one.png (image, f-00000001); 2 two")
+            && text.contains("    files: 1 film.mp4 (video, f-00000003)"),
+        "{text}"
+    );
+    // named as none: the version has none, and the piece keeps its own
+    assert_eq!(write(json!({"files": []})).0, 0);
+    assert_eq!(w.v(&xhs).files, Vec::<String>::new());
+    assert_eq!(of_piece(), [&*one, &*two, &*film]);
+    // the person changed the version: its files are theirs as its words are
+    w.ok(json!({"do": "version_set", "id": xhs, "files": [one]}));
+    let (code, text) = write(json!({"files": ["film.mp4"]}));
+    assert!(code == 1 && text.contains("by hand"), "{text}");
+    assert_eq!(w.v(&xhs).files, [&*one]);
+}
+
+#[test]
+fn a_file_a_session_names_and_that_cannot_go_is_refused_and_nothing_is_written() {
+    let w = W::new();
+    let one = w.file("f-00000001", "one.png").id;
+    w.file("f-00000002", "same.png");
+    w.file("f-00000003", "same.png");
+    w.file("f-00000004", "notes.pdf");
+    let mut other = w.file("f-00000005", "elsewhere.png");
+    other.id = "f-00000006".into();
+    other.name = "of another.png".into();
+    w.stand
+        .files
+        .lock()
+        .unwrap()
+        .push(("repo:/x/other".into(), other));
+    let (code, _) = w.session(
+        "claude-a",
+        "draft",
+        json!({"title": "T", "say": "s", "to": ["xiaohongshu"], "files": [one]}),
+    );
+    assert_eq!(code, 0);
+    let before = w.get();
+    let piece = before["pieces"][0]["id"].as_str().unwrap().to_string();
+    for (named, why) in [
+        (
+            "two.png",
+            "no file two.png among the project's pages and files: hand it in first (amail file PATH --name NAME)",
+        ),
+        (
+            "two.png",
+            "The pictures and videos there: one.png (f-00000001); same.png (f-00000002)",
+        ),
+        // (another project's, by its name or its id: not there)
+        ("of another.png", "no file of another.png"),
+        ("f-00000006", "no file f-00000006"),
+        (
+            "same.png",
+            "2 files are called same.png: name the one you mean by its id (f-00000002, f-00000003)",
+        ),
+        ("notes.pdf", "notes.pdf is neither a picture"),
+    ] {
+        for (kind, body) in [
+            (
+                "version",
+                json!({"piece": piece, "to": "xiaohongshu", "title": "Not kept", "files": ["one.png", named]}),
+            ),
+            (
+                "draft",
+                json!({"title": "Not kept", "say": "s", "files": ["one.png", named]}),
+            ),
+        ] {
+            let (code, text) = w.session("claude-a", kind, body);
+            assert!(code == 1 && text.contains(why), "{kind} {named}: {text}");
+        }
+    }
+    // (by its id, the one of two that is meant)
+    let (code, text) = w.session(
+        "claude-a",
+        "version",
+        json!({"piece": piece, "to": "xiaohongshu", "files": ["f-00000003"]}),
+    );
+    assert_eq!(code, 0, "{text}");
+    // 20 at most, of a version and of its piece: this one has two
+    let more: Vec<String> = (0..20)
+        .map(|i| {
+            w.file(
+                &format!("f-0000001{}", (b'a' + i) as char),
+                &format!("p{i}.png"),
+            )
+            .id
+        })
+        .collect();
+    let write = |files: &[String]| {
+        w.session(
+            "claude-a",
+            "version",
+            json!({"piece": piece, "to": "xiaohongshu", "files": files}),
+        )
+    };
+    let all: Vec<String> = more.iter().cloned().chain([one.clone()]).collect();
+    let (code, text) = write(&all);
+    assert!(code == 1 && text.contains("20 files at most"), "{text}");
+    let (code, text) = write(&more[..19]);
+    assert!(
+        code == 1 && text.contains("this one has 2: with these it would have 21"),
+        "{text}"
+    );
+    let of = |g: &serde_json::Value| g["pieces"][0]["files"].as_array().unwrap().len();
+    assert_eq!((of(&before), of(&w.get())), (1, 2));
+    assert_eq!(write(&more[..18]).0, 0);
+    assert_eq!(of(&w.get()), 20);
+    // with none there yet, that is what is said; with many, how many more there are
+    w.stand.files.lock().unwrap().clear();
+    let (_, text) = write(&["two.png".into()]);
+    assert!(
+        text.contains("There is no picture or video there yet."),
+        "{text}"
+    );
+    for i in 0..33 {
+        w.file(&format!("f-000001{i:02}"), &format!("many {i}.png"));
+    }
+    let (_, text) = write(&["two.png".into()]);
+    assert!(text.contains("; and 3 more."), "{text}");
 }
 
 #[test]
@@ -410,6 +596,43 @@ fn amail_publish_asks_the_deck_through_the_mail_home() {
         said.contains("Hacker News") && said.contains("xiaohongshu"),
         "{said}"
     );
+    // a picture handed in by the command before: this one waits until the deck has taken it in, then names it, though it
+    // is written down only a moment after it is gone from there
+    let handed = w.dir.path().join("mail/files");
+    std::fs::create_dir_all(&handed).unwrap();
+    std::fs::write(handed.join("abc.data"), "x").unwrap();
+    std::fs::write(
+        handed.join("abc.json"),
+        json!({"name": "late.png", "file": "a.png"}).to_string(),
+    )
+    .unwrap();
+    let piece = w.get()["pieces"][0]["id"].as_str().unwrap().to_string();
+    let named = std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(Duration::from_millis(600));
+            std::fs::remove_file(handed.join("abc.json")).unwrap();
+            std::fs::remove_file(handed.join("abc.data")).unwrap();
+            std::thread::sleep(Duration::from_millis(1200));
+            w.file("f-00000007", "late, but there.png");
+            w.file("f-00000008", "late.png");
+        });
+        sturnus_publish::cli::run(
+            Some("claude-a"),
+            &w.work(),
+            &args(&[
+                "version",
+                &piece,
+                "--to",
+                "x",
+                "--files",
+                "late.png, f-00000007",
+            ]),
+        )
+    });
+    assert_eq!(named.1, 0, "{}", named.0);
+    let v = w.get()["pieces"][0]["versions"].clone();
+    let x = v.as_array().unwrap().iter().find(|v| v["platform"] == "x");
+    assert_eq!(x.unwrap()["files"], json!(["f-00000008", "f-00000007"]));
     // what is no word of it is said so, and asks nothing
     for bad in [
         vec!["ready", "v-0123456789"],

@@ -12,7 +12,7 @@
     "link": {"needed": false, "about": "Put the link near the top of the description.", "about_zh": "把链接放在简介靠前的位置。"},
     "where": null,
     "tags": {"each": 100, "total": 500, "about": "500 characters in all, the spaces between tags counted; a tag over 100 characters is dropped.", "about_zh": "加起来最多 500 个字符，标签之间的空格也算；超过 100 个字符的标签会被丢掉。"},
-    "images": {"least": 0, "most": 1, "about": "A picture here is the thumbnail: JPG or PNG, 16:9, at least 640 px wide.", "about_zh": "这里的图片当作封面（缩略图）：JPG 或 PNG，16:9，宽至少 640 像素。"},
+    "images": {"least": 0, "most": 1, "cover": 1.7778, "about": "A picture here is the thumbnail: JPG or PNG, 16:9, at least 640 px wide.", "about_zh": "这里的图片当作封面（缩略图）：JPG 或 PNG，16:9，宽至少 640 像素。"},
     "video": {"needed": true}
   },
   "voice": "The title says what the viewer will see or learn, in plain words, under 70 characters if possible so it is not cut. The description's first two lines carry what it is and the link; then what the video shows, with times of its parts if it is long, and where to find more. No clickbait, no all-capitals, no strings of emoji. Tags: the project's name, what it is, and the words someone would search for.",

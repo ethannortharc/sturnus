@@ -1020,7 +1020,7 @@ fn amail_with(
 /// The topics of `amail help` with every built-in plugin on, in the index's order.
 const TOPICS: &[&str] = &[
     "mail", "channels", "tasks", "show", "pack", "locks", "setup", "teams", "sessions", "pass",
-    "record", "rules", "app", "publish", "usage",
+    "record", "rules", "app", "publish", "usage", "todo",
 ];
 
 /// The pieces of a topic's text that stand together in `amail help all`: each entry (a line `  amail …` and the lines
@@ -1059,12 +1059,13 @@ fn amail_help_all_is_the_mailbox_s_help_then_the_others_whole_and_in_order() {
         sturnus_apps::builtin(),
         sturnus_publish::builtin(),
         sturnus_usage::builtin(),
+        sturnus_todo::builtin(),
     ]
     .iter()
     .map(|b| b.help)
     .filter(|h| !h.is_empty())
     .collect();
-    assert_eq!(plugins.len(), 3);
+    assert_eq!(plugins.len(), 4);
     let want = format!(
         "{}\n{}{}{}{}\n{}\n{}\n\nFrom sturnus's built-in plugins (each can be switched off in its settings):\n{}\n",
         sturnus_mail::cli::HELP,
@@ -1137,7 +1138,7 @@ fn amail_help_is_an_index_and_each_topic_in_full() {
             );
         }
         if [
-            "teams", "sessions", "pass", "record", "rules", "app", "publish", "usage",
+            "teams", "sessions", "pass", "record", "rules", "app", "publish", "usage", "todo",
         ]
         .contains(t)
         {
@@ -1280,9 +1281,9 @@ fn a_session_s_start_says_when_to_reach_for_what() {
                     wait (be told when another session stops), teams (a team of agents on this repository, by a \
                     workflow), sessions (another agent to look at your work, or to take over a separate piece: you may \
                     start a session for it yourself, and choose where and how), pass (one session works for one \
-                    project: work that is another project's is passed to it, not done here), app (a program this machine should keep running \u{2014} a monitor, a console, a web \
-                    tool \u{2014} is sturnus's to run, not a background shell's), publish (a project's news drafted \
-                    for the person's platforms), pack (the project's package), locks (a push lock).";
+                    project: work that is another project's is passed to it, not done here), app (a program to be kept running here (a monitor, a web tool) is sturnus's to run, \
+                    not a background shell's), publish (a project's news drafted for the person's platforms), todo (the \
+                    person's own to-do list: add to it when they ask, say when what they gave you is ready), pack (the project's package), locks (a push lock).";
     assert!(
         first.ends_with(&format!("{}{triggers}", sturnus_deck::know::start::CLAUSE)),
         "{first}"
@@ -1295,12 +1296,15 @@ fn a_session_s_start_says_when_to_reach_for_what() {
     // a plugin switched off is not named
     std::fs::write(
         root.join("conf/config.json"),
-        json!({"tailnet": false, "port": 7791, "plugins": {"publish": {"on": false}, "apps": {"on": false}}}).to_string(),
+        json!({"tailnet": false, "port": 7791, "plugins": {"publish": {"on": false}, "apps": {"on": false}, "todo": {"on": false}}}).to_string(),
     )
     .unwrap();
     let off = told();
     assert!(
-        !off.contains("publish (") && !off.contains("app (") && off.contains("teams ("),
+        !off.contains("publish (")
+            && !off.contains("app (")
+            && !off.contains("todo (")
+            && off.contains("teams ("),
         "{off}"
     );
     assert!(
@@ -1333,6 +1337,7 @@ fn a_session_s_start_says_when_to_reach_for_what() {
         "pass (",
         "app (",
         "publish (",
+        "todo (",
         "What earlier sessions",
     ] {
         assert!(!alone.contains(gone), "{gone}: {alone}");

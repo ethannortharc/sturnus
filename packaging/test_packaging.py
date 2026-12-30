@@ -72,6 +72,8 @@ class Tmp(unittest.TestCase):
     def put(self, rel, text, mode=0o755):
         p = os.path.join(self.dir, rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
+        if os.path.exists(p):
+            os.remove(p)  # (macOS ends a program that is run after its file was written over in place: a new file each time)
         with open(p, 'w') as f:
             f.write(text)
         os.chmod(p, mode)
@@ -205,7 +207,7 @@ class TheShim(Tmp):
         log = os.path.join(self.dir, 'asked')
         for cargo, want in (('exit 101', (1, '', said + 'sturnus: the build failed: nothing was changed\n')),
                             ('exit 0', (1, '', said + 'sturnus: the build failed: nothing was changed\n')),
-                            (f'mkdir -p target/release && cp "{self.dir}/standin" target/release/sturnus',
+                            (f'mkdir -p target/release && rm -f target/release/sturnus && cp "{self.dir}/standin" target/release/sturnus',  # (a new file, as cargo makes it)
                              (7, 'as:sturnus n:3 1:install 2:--no-service 3:a b 4:\n', said))):
             self.put('standin', STANDIN)
             self.put('tools/cargo', f'#!/bin/sh\necho "$PWD: $*" >> "{log}"\n{cargo}\n')

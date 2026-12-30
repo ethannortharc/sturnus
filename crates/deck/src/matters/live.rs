@@ -99,6 +99,10 @@ impl Desk {
                 ("replied", py::at(k, "replied").clone()),
                 ("live", live),
             ]);
+            // (a window in which nothing was said is in no list, a project's neither)
+            if py::truthy(py::at(k, "unsaid")) {
+                one.insert("unsaid".into(), true.into());
+            }
             // (`working` by what it started alone: its turn is over, and it takes words)
             if st == "working" && l.is_some_and(busy_back) {
                 one.insert("back".into(), true.into());

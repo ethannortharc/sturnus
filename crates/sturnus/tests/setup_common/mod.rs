@@ -517,9 +517,12 @@ pub fn setup_for(case: &Value, root: &str) -> (Setup, Rec) {
         ));
         Ok(())
     };
+    // (its clock may be LATE by so many seconds: a file's own times cannot be set back)
+    let late = case["late"].as_f64().unwrap_or(0.0);
     let hands = Hands {
         run: run.clone(),
         sleep: Arc::new(move |s| lk(&slept).push(s)),
+        now: Arc::new(move || sturnus_base::now() + late),
         fetch: Arc::new(fetch),
         r#become: Arc::new(r#become),
         served: Arc::new(Served::new(Arc::new(RecServe {

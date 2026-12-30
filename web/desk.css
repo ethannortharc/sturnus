@@ -208,6 +208,8 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-line input:focus-visible { outline: none; }
 .dk-line:focus-within { box-shadow: var(--dk-bar-shade), 0 0 0 1.5px color-mix(in srgb, var(--dk-ink) 26%, transparent); }
 .dk-line input::placeholder { color: var(--dk-faint); opacity: 1; }
+.dk-also { flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 9px; background: var(--dk-track); color: var(--dk-mut); font: inherit; font-size: 12.5px; white-space: nowrap; cursor: pointer; }
+.dk-also:hover { color: var(--dk-ink); }
 .dk-key { flex: none; display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 50%; background: var(--dk-key); box-shadow: var(--dk-key-shade); color: var(--dk-on-key); cursor: pointer; transition: transform .12s, opacity .12s; }
 .dk-key:hover { transform: translateY(-1px); }
 .dk-key svg { width: 18px; height: 18px; }
@@ -219,7 +221,6 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-pend .to { flex: none; display: flex; flex-direction: column; font-size: 13px; color: var(--dk-go-ink); max-width: 320px; }
 .dk-pend .to small { font-size: 11px; line-height: 15px; opacity: .85; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dk-pend .n { flex: none; min-width: 78px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--dk-go-ink); }
-.dk-brief > .dk-bown > .dk-new { flex: none; align-self: flex-start; }
 .dk-btn.key { background: var(--dk-key); color: var(--dk-on-key) !important; border-color: transparent; font-weight: 600; }
 .dk-ans { padding: 16px 20px; }
 .dk-ans.up { flex: none; max-height: 46vh; overflow: auto; box-shadow: var(--dk-bar-shade); }
@@ -288,8 +289,8 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-ask small { white-space: normal; overflow-wrap: anywhere; }
 
 /* ---------- a matter opened ---------- */
-.dk-m { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(250px, 330px) minmax(0, 1fr) minmax(250px, 320px); gap: 12px; }
-.dk-tree, .dk-orig, .dk-brief { min-height: 0; overflow: auto; }
+.dk-m { flex: 1; min-height: 0; display: grid; grid-template: minmax(0, 1fr) / minmax(260px, 380px) minmax(0, 1fr); gap: 12px; }
+.dk-tree, .dk-orig { min-height: 0; overflow: auto; }
 .dk-tree { padding: 10px 8px; }
 .dk-tr { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 3px 8px 3px 6px; border: 0; border-radius: 10px; background: transparent; color: var(--dk-ink) !important; font: inherit; font-size: 13px; line-height: 19px; text-align: left; cursor: pointer; }
 .dk-tr.d1 { padding-left: 22px; } .dk-tr.d2 { padding-left: 38px; } .dk-tr.d3 { padding-left: 54px; } .dk-tr.d4 { padding-left: 70px; } .dk-tr.d5 { padding-left: 86px; }
@@ -339,18 +340,7 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-part .row span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .dk-part a.row:hover span { color: var(--dk-go-ink); }
 .dk-part .acts { margin-top: 14px; }
-.dk-brief { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
-/* (what is the matter's own, then its package, then what is done with it: three blocks, each a column of its lines) */
-.dk-bown, .dk-bdo { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.dk-bh { display: flex; align-items: flex-start; gap: 8px; }
-.dk-bh h1 { flex: 1; min-width: 0; font-size: 20px; line-height: 27px; font-weight: 700; overflow-wrap: anywhere; }
-.dk-bh .dk-chip { margin-top: 4px; }
 .dk-sub { font-size: 12px; line-height: 18px; color: var(--dk-mut); overflow-wrap: anywhere; }
-.dk-bbar { display: flex; flex-direction: column; gap: 8px; }
-.dk-bbar .dk-way { flex: none; width: 100%; height: 8px; }
-.dk-bbar .lg { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--dk-mut); }
-.dk-bbar .lg span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
-.dk-bbar .lg .dk-dot { width: 7px; height: 7px; }
 /* (numbers stand on the ground with hairlines between them: no boxes) */
 .dk-nums { display: flex; border-top: 1px solid var(--dk-hair); border-bottom: 1px solid var(--dk-hair); }
 .dk-nums div { flex: 1; min-width: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 1px; }
@@ -364,13 +354,6 @@ html.dk-on .view { background: none; border: 0; border-radius: 0; box-shadow: no
 .dk-acts { display: flex; flex-wrap: wrap; gap: 6px; }
 
 /* ---------- a matter's way as a board ---------- */
-.dk-bd { flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 12px; }
-.dk-bd-h { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 0 6px; }
-.dk-bd-h h1 { font-size: 22px; line-height: 30px; font-weight: 700; }
-.dk-switch { display: flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; min-width: 0; }
-.dk-switch a { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 999px; background: var(--dk-still); border: var(--dk-still-line); font-size: 12px; white-space: nowrap; }
-.dk-switch a.on { background: var(--dk-card); border: var(--dk-card-line); font-weight: 600; box-shadow: var(--dk-on-shade); }
-.dk-switch .dk-dot { width: 7px; height: 7px; box-shadow: none; }
 .dk-bd-c { flex: 1; min-height: 0; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(200px, 1fr); gap: 12px; overflow-x: auto; }
 .dk-colm { min-width: 0; min-height: 0; display: flex; flex-direction: column; border-radius: var(--dk-r-panel); background: var(--dk-panel); border: var(--dk-panel-line); box-shadow: var(--dk-panel-shade); }
 .dk-colm.hot { box-shadow: var(--dk-panel-shade), inset 0 0 0 1.5px var(--dk-you); }
@@ -514,23 +497,11 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-look-prev[data-look="block"] i:nth-child(3) { background: #465268; border-radius: 8px; }
 .ks-chip.dk-back { font-weight: 600; }
 
-@media (max-width: 1180px) {
-  /* (the matter's block is as tall as what it says, and the lists under it take the rest of the window) */
-  .dk-m { grid-template-columns: minmax(230px, 300px) minmax(0, 1fr); grid-template-rows: auto minmax(220px, 1fr); overflow-y: auto; }
-  /* (the matter's block across the page: what is its own on the left with what is done with it under that, its
-     package on the right; with no package, what is its own in a row) */
-  .dk-brief { grid-column: 1 / -1; order: -1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px 28px; align-items: start; overflow: visible; min-height: auto; }   /* (never shorter than what it says: in a low window the page scrolls, the block does not lie over the lists) */
-  .dk-brief:has(> .pk-brief:not(.none)) { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .dk-brief:has(> .pk-brief:not(.none)) > .dk-bown { grid-area: 1 / 1; }
-  .dk-brief:has(> .pk-brief:not(.none)) > .pk-brief { grid-area: 1 / 2 / 3 / 3; }
-  .dk-brief:has(> .pk-brief:not(.none)) > .dk-bdo { grid-area: 2 / 1; align-self: end; }
-  .dk-brief:not(:has(> .pk-brief:not(.none))) > .dk-bown { flex-direction: row; flex-wrap: wrap; align-items: center; }
-  .dk-brief:not(:has(> .pk-brief:not(.none))) > .dk-bown > * { flex: 1 1 220px; }
-}
-@media (max-width: 720px) {
-  /* (a narrow window: what is the matter's own, then its package, then what is done with it, one under the other) */
-  .dk-brief:has(> .pk-brief:not(.none)) { grid-template-columns: minmax(0, 1fr); }
-  .dk-brief:has(> .pk-brief:not(.none)) > .dk-bown, .dk-brief:has(> .pk-brief:not(.none)) > .pk-brief, .dk-brief:has(> .pk-brief:not(.none)) > .dk-bdo { grid-area: auto; }
+/* (what was said, beside the list of sessions in a narrow window: what there is, then the original under it) */
+@container pg (max-width: 720px) {
+  .dk-m { display: flex; flex-direction: column; overflow: auto; scrollbar-width: thin; }
+  .dk-m > * { flex: none; overflow: visible; }
+  .dk-m > .dk-orig { min-height: 100%; box-sizing: border-box; }
 }
 @media (max-width: 900px) {
   .dk-desk { flex-direction: column; overflow: auto; }
@@ -660,7 +631,7 @@ a.dk-decr:hover .w { color: var(--dk-go-ink); }
 .dk-tform textarea { resize: vertical; min-height: 84px; border-radius: min(var(--dk-r-ctl), 12px); }  /* (a pill's ends cut the corners off lines of text) */
 .dk-tform input { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .dk-tform input.plain { font-family: inherit; font-size: 13px; }
-.dk-tform .dk-more { align-items: flex-start; }
+.dk-tform .dk-more { display: flex; align-items: flex-start; gap: 14px; text-align: left; }
 /* (the workflow picked: one line of what it is and what it settles; its rules and tools pulled open under it) */
 .dk-tflow { margin: -6px 0 0; font-size: 12px; color: var(--dk-mut); min-width: 0; }
 .dk-tflow summary, .dk-tflow .line { display: flex; flex-wrap: wrap; gap: 4px 14px; min-width: 0; }
@@ -839,7 +810,7 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk.ph .dk-pick .dk-chip { max-width: 100%; }
 .dk.ph .dk-m { display: flex; flex-direction: column; overflow: auto; }
 .dk.ph .dk-m > * { flex: none; max-height: none; overflow: visible; }
-.dk.ph .dk-brief { order: -1; }
+.dk.ph .dk-m > .dk-orig { min-height: 100%; box-sizing: border-box; }
 .dk.ph .dk-tform .row { flex-direction: column; }
 .dk.ph .dk-tform .grow { flex: none; }
 .dk.ph .dk-more { flex-wrap: wrap; }
@@ -884,7 +855,7 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk-note.past p { color: var(--dk-mut); }
 .dk-prodn .dk-more { flex-wrap: wrap; }
 .dk-prodn > .hint { font-size: 12px; color: var(--dk-faint); }
-@media (max-width: 900px) { .dk-prodm { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(320px, 1.4fr) minmax(0, 1fr); } }
+@container pg (max-width: 760px) { .dk-prodm { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(320px, 1.4fr) minmax(0, 1fr); } }
 .dk.ph .dk-prodt { max-width: 40vw; }
 .dk-urlf input:focus, .dk-notef input:focus { outline: none; box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--dk-ink) 26%, transparent); }
 
@@ -955,6 +926,8 @@ html.phone.dk-on .view { padding: 0; height: 100dvh; overflow: hidden; }
 .dk-pile.full { align-self: stretch; }
 .dk-pile.full > .dk-sc { flex: 1 1 auto; }
 .dk-pile.wide { flex: 2.1 1 0; min-width: min(620px, 92%); max-width: 1180px; }
+/* (a web page: what the piles beside it can spare) */
+.dk-pile.web { flex-grow: 3; max-width: 1440px; }
 .dk-ptabs { flex: none; display: flex; flex-direction: column; }
 .dk-ptab { --d: 1; position: relative; display: flex; align-items: center; gap: 2px; height: 31px; margin: 0 calc(8px + var(--d) * 9px) -9px; padding: 0 4px 9px 13px; border-radius: 14px 14px 0 0; background: color-mix(in srgb, var(--dk-panel) 82%, transparent); border: var(--dk-panel-line); border-bottom: 0; box-shadow: 0 -8px 18px -14px rgba(40, 50, 80, .5); opacity: calc(1 - var(--d) * .08); transition: transform .16s cubic-bezier(.2, .8, .2, 1), opacity .16s; }
 .dk-ptab:hover, .dk-ptab:focus-within { opacity: 1; transform: translateY(-4px); }

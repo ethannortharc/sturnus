@@ -2,7 +2,8 @@
 //! home: what begins a turn and what ends it, line by line; the time spent waiting for the person and a long pause left
 //! out; what a session left running in the background; a stretch that goes on in the next pass, a file written anew;
 //! sub-agents beside their session, Codex's threads among them; the figures of days and weeks, over midnight and the
-//! day the clocks change; what is usually free, what an allowance leaves; nothing told of what is not read yet, nor
+//! day the clocks change; the person's time beside the agents' (`docs/design/briefs/72-person-and-agents.md`), and what
+//! is not theirs; what is usually free, what an allowance leaves; nothing told of what is not read yet, nor
 //! read while the plugin is off; clearing; the route and `amail usage active`; and the panel 「活动」 on 总览
 //! (`web/active.js`) drawn in node (`active_page.js`) from what the route answered.
 
@@ -1664,6 +1665,999 @@ fn went(w: &W, segs: &[(&str, i64, &str, &str)], words: &[(&str, i64, f64)]) {
         .unwrap();
 }
 
+/// The folders the deck's record has sessions of `went` in.
+fn housed(w: &W, folders: &[(&str, &str)]) {
+    w.book
+        .tx(|c| {
+            for (k, folder) in folders {
+                c.execute("UPDATE kept SET folder = ? WHERE id = ?", [folder, k])?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// The words of `went` as the record holds them: the text T of the I-th.
+fn worded(w: &W, texts: &[(usize, &str)]) {
+    w.book
+        .tx(|c| {
+            for (i, t) in texts {
+                c.execute(
+                    "INSERT INTO said (kept, seg, n, who, text, at) SELECT kept, seg, n, 'user', ?, at FROM went WHERE n = ?",
+                    (t, *i as i64),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+/// A page of Sturnus before the person from A to B (seconds), as the deck keeps it.
+fn seen(w: &W, a: f64, b: f64) {
+    let ms = |t: f64| (t * 1000.0).round() as i64;
+    w.book.tx(|c| st::there_in(c, &[(ms(a), ms(b))])).unwrap();
+}
+
+/// U switched off by a deck that ends before its record could be told of it: what it writes goes to a record of no
+/// account, and what its process knew is forgotten.
+fn rest_and_die(w: &W, u: &Usage) {
+    let mut u = u.clone();
+    let nowhere = sturnus_store::Book::new(Some(&w.dir.join("state/nowhere.db"))).unwrap();
+    u.book = Arc::new(nowhere);
+    usage::store::make_tables(&u.book).unwrap();
+    u.rest().unwrap().join().unwrap();
+    *u.work.rested() = None;
+}
+
+/// The stretches kept of a page being before the person, in seconds after T.
+fn kept_there(w: &W, t: f64) -> Vec<(i64, i64)> {
+    let secs = |x: i64| ((x as f64) / 1000.0 - t).round() as i64;
+    let mut v = st::there(&w.book, 0, i64::MAX).unwrap();
+    v.sort();
+    v.into_iter().map(|x| (secs(x.0), secs(x.1))).collect()
+}
+
+#[test]
+fn the_persons_time_beside_the_agents() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    // (Tuesday 2026-03-10, noon: one session from nine to eleven, another of Codex's from ten to twelve; yesterday one
+    // over midnight)
+    worked(
+        &w,
+        &[
+            ("claude", S1, P1, at(3, 9, 23, 0), at(3, 10, 1, 0)),
+            ("claude", S1, P1, at(3, 10, 9, 0), at(3, 10, 11, 0)),
+            ("codex", "zq-thread", P2, at(3, 10, 10, 0), at(3, 10, 12, 0)),
+        ],
+    );
+    // (said yesterday at 23:00 and today at 0:01, a stretch of its own each; at 9:00 and 9:08 to the first; at 10:00
+    // to the second. A page before them from 9:10 to 9:20, and from 11:30 to 11:40 with nothing said)
+    went(
+        &w,
+        &[("k-1", 0, "claude", S1), ("k-2", 0, "codex", "zq-thread")],
+        &[
+            ("k-1", 0, at(3, 9, 23, 0)),
+            ("k-1", 0, at(3, 10, 0, 1)),
+            ("k-1", 0, at(3, 10, 9, 0)),
+            ("k-1", 0, at(3, 10, 9, 8)),
+            ("k-2", 0, at(3, 10, 10, 0)),
+        ],
+    );
+    seen(&w, at(3, 10, 9, 10), at(3, 10, 9, 20));
+    seen(&w, at(3, 10, 11, 30), at(3, 10, 11, 40));
+    let r = asked(&u, "day", "", "");
+    let (d, y) = (&r["rows"][0], &r["rows"][1]);
+    // (0:00–0:01, 8:58–9:20, 9:58–10:00, 11:30–11:40; of the first its beginning is yesterday's)
+    assert_eq!(d["person"], json!(60 * (1 + 22 + 2 + 10)));
+    assert_eq!(y["person"], json!(60 * (2 + 1)));
+    // (at work 0:00–1:00 and 9:00–12:00; with them there in it: 1, 20, 2 and 10 minutes)
+    assert_eq!(
+        (&d["covered"], &d["total"]),
+        (&json!(4 * 3600), &json!(5 * 3600))
+    );
+    assert_eq!(
+        (&d["both"], &d["alone"]),
+        (&json!(60 * 33), &json!(4 * 3600 - 60 * 33))
+    );
+    // (the longest by themselves: from ten until they looked at the page again)
+    assert_eq!(
+        (&d["alone_longest"]["begins"], &d["alone_longest"]["ends"]),
+        (&json!("2026-03-10 10:00"), &json!("2026-03-10 11:30"))
+    );
+    // (the strip's quarter hours: 8:45, 9:00, 9:15, 9:45; what has not come is not known)
+    let cell = |h: usize, q: usize| d["there"][h * 4 + q].clone();
+    assert_eq!(d["there"].as_array().unwrap().len(), 96);
+    assert_eq!(
+        [cell(8, 3), cell(9, 0), cell(9, 1), cell(9, 3), cell(11, 2)],
+        [json!(120), json!(900), json!(300), json!(120), json!(600)]
+    );
+    assert_eq!((cell(10, 0), cell(12, 0)), (json!(0), Value::Null));
+    assert_eq!(
+        d["there"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_i64)
+            .sum::<i64>(),
+        d["person"].as_i64().unwrap()
+    );
+    assert_eq!(d["partly"], json!(false));
+    // (whose it was: the first's until the last thing said to it and what followed, the second's before what was said
+    // to it; nothing said in the last: nobody's)
+    let ps = &r["open"]["projects"];
+    let by = |name: &str| {
+        let p = ps
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["name"] == name)
+            .unwrap();
+        assert_eq!(p["person"], p["list"][0]["person"]);
+        p["person"].clone()
+    };
+    assert_eq!(by("made-up/proj-one"), json!(60 * 23));
+    assert_eq!(by("made-up/proj-two"), json!(60 * 2));
+    assert_eq!(
+        (&r["open"]["person"], &r["open"]["apart"]),
+        (&d["person"], &json!(600))
+    );
+    // (of one agent: what was spent on its sessions)
+    let c = asked(&u, "day", "codex", "");
+    let d = &c["rows"][0];
+    assert_eq!((&d["person"], &d["words"]), (&json!(120), &json!(1)));
+    assert_eq!((&d["both"], &d["alone"]), (&json!(0), &d["covered"]));
+    assert_eq!(c["open"]["apart"], json!(0));
+    // (by week: the hours of the week, both days added up)
+    let r = asked(&u, "week", "", "");
+    let d = &r["rows"][0];
+    assert_eq!(d["person"], json!(60 * (3 + 35)));
+    assert_eq!(d["there"].as_array().unwrap().len(), 168);
+    assert_eq!(d["there"][24 + 9], json!(60 * 20 + 120));
+    assert_eq!(d["there"][23], json!(60));
+}
+
+#[test]
+fn what_was_put_there_for_them_is_not_the_persons() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 10, 12, 0));
+    let u = w.usage(&[]);
+    worked(&w, &[("claude", S1, P1, at(3, 10, 8, 0), at(3, 10, 11, 0))]);
+    let t = |h: i32, m: i32| at(3, 10, h, m);
+    went(
+        &w,
+        &[("k-1", 0, "claude", S1), ("k-2", 0, "claude", S2)],
+        &[
+            ("k-1", 0, t(8, 0)),
+            ("k-1", 0, t(8, 30)),
+            ("k-1", 0, t(9, 0)),
+            ("k-1", 0, t(9, 30)),
+            ("k-1", 0, t(10, 0)),
+            ("k-1", 0, t(10, 30)),
+            // (a plan's run at 7:00: its own words, then the person's an hour later)
+            ("k-2", 0, t(7, 0) + 2.0),
+            ("k-2", 0, t(8, 1)),
+            // (mail an agent's hook handed on)
+            ("k-1", 0, t(10, 50)),
+        ],
+    );
+    worded(
+        &w,
+        &[
+            (0, "zq what the person said, of [amail] too"),
+            (1, "[amail] zq new"),
+            (2, "\n  [amail] zq new"),
+            (3, "<hook_prompt hook_run_id=\"zq\">zq"),
+            (4, "<codex_internal_context>zq"),
+            (5, "<recommended_plugins>zq"),
+            (6, "zq every morning"),
+            (7, "zq and then"),
+            (
+                8,
+                "Stop hook feedback:\n[amail] 1 new message for you (zq):\n- from zq at 10:50: zq",
+            ),
+        ],
+    );
+    w.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO plan_runs (plan, kept, at) VALUES ('p-1', 'k-2', ?)",
+                [t(7, 0)],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let r = asked(&u, "day", "", "");
+    let d = &r["rows"][0];
+    assert_eq!((&d["words"], &d["person"]), (&json!(2), &json!(180)));
+    // (told from the words alone, for when a page was before them is kept from noon on only)
+    assert_eq!(d["partly"], json!(true));
+    // (a record of before the words were kept has none, and says nothing)
+    w.book
+        .tx(|c| Ok(c.execute_batch("DROP TABLE went")?))
+        .unwrap();
+    let r = asked(&u, "day", "", "");
+    assert_eq!(
+        (&r["rows"][0]["words"], &r["rows"][0]["person"]),
+        (&json!(0), &json!(0))
+    );
+}
+
+/// What Sturnus typed by itself and what the clock opened a session with is not the person's; what they said after it,
+/// what they sent by a press, and words that only look like an agent's own are.
+#[test]
+fn what_sturnus_and_the_clock_say_is_not_the_persons() {
+    use sturnus_deck::deck_said::{self, Kind};
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 10, 12, 0));
+    let u = w.usage(&[]);
+    worked(&w, &[("claude", S1, P1, at(3, 10, 1, 0), at(3, 10, 11, 0))]);
+    let long =
+        |what: &str| format!("zq {what}: words of more than forty characters, made up for this");
+    // (what a plan says, longer than what is written down of it)
+    let plan = |end: &str| {
+        format!(
+            "zq plan: {}{end}",
+            "look at the notes of the day. ".repeat(8)
+        )
+    };
+    // (the session, when, the words, what Sturnus wrote down of them, and whether they are the person's)
+    let said: Vec<(&str, f64, String, Option<Kind>, bool)> = vec![
+        // (begun by the clock: noted a moment after its words; asked on by the person soon after)
+        (
+            "k-clock",
+            at(3, 10, 2, 0) - 0.1,
+            "zq every morning".into(),
+            None,
+            false,
+        ),
+        (
+            "k-clock",
+            at(3, 10, 2, 1) + 30.0,
+            "zq and what of this".into(),
+            None,
+            true,
+        ),
+        (
+            "k-clock",
+            at(3, 10, 2, 5),
+            "zq every morning".into(),
+            None,
+            true,
+        ),
+        // (a plan's long words open the session it began, once: said there again, or said with another end, they are
+        // the person's)
+        (
+            "k-plan",
+            at(3, 10, 0, 10),
+            plan("one"),
+            Some(Kind::Clock),
+            false,
+        ),
+        ("k-plan", at(3, 10, 0, 40), plan("one"), None, true),
+        ("k-plan", at(3, 10, 0, 45), plan("two"), None, true),
+        // (a run the record no longer has, its plan deleted: known by what was written down as it was said)
+        (
+            "k-older",
+            at(3, 10, 1, 0),
+            " zq every\n morning ".into(),
+            Some(Kind::Clock),
+            false,
+        ),
+        ("k-own", at(3, 10, 3, 0), "zq first".into(), None, true),
+        (
+            "k-own",
+            at(3, 10, 3, 1),
+            "zq every morning".into(),
+            None,
+            true,
+        ),
+        (
+            "k-team",
+            at(3, 10, 4, 0),
+            long("team"),
+            Some(Kind::Team),
+            false,
+        ),
+        (
+            "k-asked",
+            at(3, 10, 5, 0),
+            long("asked"),
+            Some(Kind::Session),
+            false,
+        ),
+        ("k-asked", at(3, 10, 5, 9), long("more"), None, true),
+        (
+            "k-limit",
+            at(3, 10, 6, 0),
+            long("go on"),
+            Some(Kind::GoOn),
+            false,
+        ),
+        (
+            "k-queue",
+            at(3, 10, 7, 0),
+            long("queued"),
+            Some(Kind::Queue),
+            false,
+        ),
+        (
+            "k-press",
+            at(3, 10, 8, 0),
+            long("draft"),
+            Some(Kind::Draft),
+            true,
+        ),
+        (
+            "k-press",
+            at(3, 10, 8, 9),
+            long("brief"),
+            Some(Kind::Task),
+            true,
+        ),
+        (
+            "k-press",
+            at(3, 10, 9, 0),
+            "<hook_prompt_config> zq how is this set?".into(),
+            None,
+            true,
+        ),
+        (
+            "k-press",
+            at(3, 10, 9, 9),
+            "<hook_prompt>zq".into(),
+            None,
+            false,
+        ),
+    ];
+    let mut sessions: Vec<&str> = said.iter().map(|x| x.0).collect();
+    sessions.dedup();
+    let segs: Vec<(&str, i64, &str, &str)> =
+        sessions.iter().map(|k| (*k, 0, "claude", *k)).collect();
+    let words: Vec<(&str, i64, f64)> = said.iter().map(|x| (x.0, 0, x.1)).collect();
+    went(&w, &segs, &words);
+    let texts: Vec<(usize, &str)> = said
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (i, x.2.as_str()))
+        .collect();
+    worded(&w, &texts);
+    deck_said::make_table(&w.book).unwrap();
+    for (kept, t, text, kind, _) in &said {
+        if let Some(kind) = kind {
+            deck_said::put(&w.book, *kind, kept, text, *t).unwrap();
+        }
+    }
+    w.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO plan_runs (plan, kept, at) VALUES ('p-1', 'k-clock', ?)",
+                [at(3, 10, 2, 0)],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    // (each two minutes and more from the next: by when it was said they are told apart)
+    let r = asked(&u, "day", "", "");
+    let theirs = said.iter().filter(|x| x.4).count();
+    assert_eq!(r["rows"][0]["words"], json!(theirs));
+    let quarter = |t: f64| ((t - at(3, 10, 0, 0) - 1.0) / 900.0) as usize;
+    let there = &r["rows"][0]["there"];
+    for (kept, t, text, _, theirs) in &said {
+        // (what lies within ten minutes of the person's own is theirs anyway)
+        if *theirs || !said.iter().any(|x| x.4 && (x.1 - t).abs() < 750.0) {
+            assert_eq!(there[quarter(*t)] != json!(0), *theirs, "{kept}: {text}");
+        }
+    }
+}
+
+/// When a page was before the person, as the pages tell it by the deck's clock, is kept as stretches: each where it was,
+/// one that goes on from another as one, one told twice once; nothing of before the counts were cleared, nor of a time
+/// the plugin was switched off, however that came to be known.
+#[test]
+fn the_pages_time_is_kept_as_stretches() {
+    let w = W::new();
+    let u = w.usage(&[]);
+    let t = w.now();
+    // (THERE: from and to of each stretch, in seconds after T; how many of them the deck says that it has)
+    let page = |u: &Usage, there: Value, by: &str| -> Value {
+        let after = |x: &Value| match x.as_array().map(Vec::as_slice) {
+            Some([Value::Number(a), Value::Number(b)]) => {
+                json!([t + a.as_f64().unwrap(), t + b.as_f64().unwrap()])
+            }
+            _ => x.clone(),
+        };
+        let there = match &there {
+            Value::Array(v) => v.iter().map(after).collect(),
+            v => v.clone(),
+        };
+        // (told by itself, there is nothing else in the batch)
+        let a = w.act(u, json!({"do": "views", "views": [], "there": there}), by);
+        assert_eq!(
+            (&a["ok"], &a["taken"], &a["now"]),
+            (&json!(true), &json!(0), &json!(w.now()))
+        );
+        a["there"].clone()
+    };
+    let since = || -> f64 {
+        let v = usage::store::meta(&w.book, "there_since").unwrap();
+        v.unwrap().parse().unwrap()
+    };
+    assert_eq!(since(), t);
+    // (half a minute after half a minute is one stretch, also a second apart; three seconds of nothing begin another)
+    w.later(30.0);
+    assert_eq!(page(&u, json!([[0, 30]]), "a"), json!(1));
+    w.later(40.0);
+    assert_eq!(page(&u, json!([[31, 60], [63, 70]]), "a"), json!(2));
+    assert_eq!(kept_there(&w, t), [(0, 60), (63, 70)]);
+    // (told of late, each where it was; told again, for the answer was lost, the same time; a second browser at the same
+    // time adds none)
+    w.later(200.0);
+    page(&u, json!([[160, 170], [235, 240]]), "a");
+    page(&u, json!([[160, 170], [235, 270]]), "a");
+    page(&u, json!([[240, 260]]), "b");
+    let four = [(0, 60), (63, 70), (160, 170), (235, 270)];
+    assert_eq!(kept_there(&w, t), four);
+    // (one not over yet by this clock ends now. What is no such time is passed over, the rest of the batch taken: what
+    // lies ahead, goes backwards, is longer than a stay or no two numbers)
+    w.later(4000.0);
+    let odd = json!([
+        [4265, 4274], [4280, 4290], [4268, 4276], [9, 5], [3, 3], [2400, 4250], ["9", "3"], [9], null, {"a": 1},
+        [4250, 4266],
+    ]);
+    assert_eq!(page(&u, odd, "c"), json!(11));
+    assert_eq!(kept_there(&w, t)[4..], [(4250, 4270)]);
+    for none in [json!([]), json!(null), json!("zq"), json!({"0": [9, 3]})] {
+        assert_eq!(page(&u, none, "d"), json!(0));
+    }
+    assert_eq!(kept_there(&w, t).len(), 5);
+    // (no more of one batch than `BATCH_MOST`: the answer says so, and the page tells the rest again)
+    let many: Vec<Value> = (0..130)
+        .map(|i| json!([1000 + 10 * i, 1005 + 10 * i]))
+        .collect();
+    assert_eq!(page(&u, json!(many), "e"), json!(usage::BATCH_MOST));
+    let kept = kept_there(&w, t);
+    assert_eq!((kept.len(), kept[4 + 99]), (5 + 100, (1990, 1995)));
+    // (nor what was over a day ago)
+    w.later(86_400.0);
+    page(&u, json!([[4240, 4245], [4280, 4285]]), "a");
+    assert_eq!(kept_there(&w, t)[5 + 99..], [(4250, 4270), (4280, 4285)]);
+    // (cleared with the counts, and whole again from then on: of what another tab tells next, only what was after it)
+    w.act(&u, json!({"do": "clear", "sure": true}), "a");
+    assert_eq!(kept_there(&w, t), []);
+    let cleared = w.now();
+    let told = |u: &Usage, from: f64, to: f64| {
+        let x = cleared - t;
+        page(u, json!([[x + from, x + to]]), "b");
+    };
+    assert_eq!(since(), cleared);
+    w.later(5.0);
+    told(&u, -55.0, -45.0);
+    told(&u, -25.0, 5.0);
+    assert_eq!(kept_there(&w, cleared), [(0, 5)]);
+    // (the deck started anew: what a page could tell nobody meanwhile is taken)
+    w.later(100.0);
+    let u = w.usage(&[]);
+    w.later(5.0);
+    told(&u, 80.0, 110.0);
+    assert_eq!(kept_there(&w, cleared), [(0, 5), (80, 110)]);
+    // (switched off, and on again a moment later: of a tab's time that goes on through both, all but that moment)
+    u.rest().unwrap().join().unwrap();
+    w.later(1.0);
+    let u = w.usage(&[]);
+    w.later(9.0);
+    told(&u, 105.0, 120.0);
+    assert_eq!(kept_there(&w, cleared), [(0, 5), (80, 110), (111, 120)]);
+    // (and then the deck started anew, before the part's first pass: it was on in between)
+    w.later(10.0);
+    let u = w.usage(&[]);
+    told(&u, 105.0, 130.0);
+    assert_eq!(kept_there(&w, cleared), [(0, 5), (80, 110), (111, 130)]);
+    // (switched off as the deck went down: that process is gone, the record says so)
+    w.later(10.0);
+    let off = w.now();
+    usage::store::meta_set(&w.book, "bot_closed", &format!("{off}")).unwrap();
+    w.later(10.0);
+    let u = w.usage(&[]);
+    w.later(10.0);
+    told(&u, 125.0, 160.0);
+    let four = [(0, 5), (80, 110), (111, 140), (150, 160)];
+    assert_eq!(kept_there(&w, cleared), four);
+    // (switched off and on again before the record could be told of it)
+    let busy = u.working();
+    let rest = u.rest().unwrap();
+    w.later(10.0);
+    let on = w.usage(&[]);
+    drop(busy);
+    rest.join().unwrap();
+    w.later(10.0);
+    told(&on, 155.0, 180.0);
+    assert_eq!(kept_there(&w, cleared)[..4], four);
+    assert_eq!(kept_there(&w, cleared)[4..], [(170, 180)]);
+    // (nor could its record ever be told of it, for that process ended: the mail home says so, until it is on again)
+    w.later(10.0);
+    assert_eq!(cli::noted_off(&w.mail), None);
+    rest_and_die(&w, &on);
+    assert_eq!(cli::noted_off(&w.mail), Some(w.now()));
+    w.later(1800.0);
+    let u = w.usage(&[]);
+    assert_eq!(cli::noted_off(&w.mail), None);
+    w.later(10.0);
+    // (told by a page that could not reach the deck before any of it: what it was on)
+    told(&u, 171.0, 1970.0);
+    told(&u, 1975.0, 2000.0);
+    assert_eq!(kept_there(&w, cleared)[..4], four);
+    assert_eq!(kept_there(&w, cleared)[4..], [(170, 190), (1990, 2000)]);
+    told(&u, 107.0, 1000.0);
+    assert_eq!(kept_there(&w, cleared)[..4], four);
+    assert_eq!(since(), cleared);
+    // (cleared, nothing of all that counts any more)
+    w.act(&u, json!({"do": "clear", "sure": true}), "a");
+    w.usage(&[]);
+    let off = usage::store::meta(&w.book, "there_off").unwrap();
+    assert_eq!(off.as_deref(), Some("[]"));
+}
+
+/// What the deck keeps is when the pages really were before the person: the page's own script played at random beside a
+/// deck (usage_times.js says what all happens there), and what came to that deck, in the order it came, played to the
+/// real part here. (More runs than these with USAGE_RUNS=N.)
+#[test]
+fn what_is_kept_is_when_the_pages_were_before_the_person() {
+    let runs = std::env::var("USAGE_RUNS")
+        .ok()
+        .and_then(|n| n.parse().ok());
+    let input = json!({
+        "web": format!("{}/../../web", env!("CARGO_MANIFEST_DIR")),
+        "usage_js": format!("{}/web/usage.js", env!("CARGO_MANIFEST_DIR")),
+        "runs": runs.unwrap_or(100),
+    });
+    let Some(out) = node("usage_times.js", &input) else {
+        return;
+    };
+    type Span = (f64, f64);
+    let joined = |mut v: Vec<Span>, gap: f64| {
+        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out: Vec<Span> = Vec::new();
+        for t in v {
+            match out.last_mut() {
+                Some(l) if t.0 - l.1 <= gap => l.1 = l.1.max(t.1),
+                _ => out.push(t),
+            }
+        }
+        out
+    };
+    // (the first of A that does not lie whole in one of B)
+    let outside = |a: &[Span], b: &[Span]| {
+        a.iter()
+            .find(|t| !b.iter().any(|x| x.0 <= t.0 && t.1 <= x.1))
+            .copied()
+    };
+    let of = |v: &Value| v.as_f64().unwrap();
+    let spans = |v: &Value| -> Vec<Span> {
+        let v = v.as_array().unwrap();
+        v.iter().map(|t| (of(&t[0]), of(&t[1]))).collect()
+    };
+    let w = W::new();
+    let mut u = w.usage(&[]);
+    let clear = json!({"do": "clear", "sure": true});
+    let (mut due, mut seconds) = (0, 0.0);
+    for (i, run) in out["runs"].as_array().unwrap().iter().enumerate() {
+        w.later(100_000.0);
+        let t0 = w.now();
+        w.act(&u, clear.clone(), "a");
+        let kept = || -> Vec<Span> {
+            let v = st::there(&w.book, 0, i64::MAX).unwrap();
+            let secs = |t: i64| t as f64 / 1000.0 - t0;
+            v.into_iter().map(|t| (secs(t.0), secs(t.1))).collect()
+        };
+        // (while it was counted, since the counts were last cleared; and what was kept as it was last switched off)
+        let (mut on, mut before) = (vec![(0.0, f64::MAX)], Vec::new());
+        for e in run["deck"].as_array().unwrap() {
+            let (at, is) = (of(&e["at"]), |what: &str| e.get(what).is_some());
+            w.set_now(t0 + at);
+            if is("off") {
+                if e["lost"] == json!(true) {
+                    rest_and_die(&w, &u);
+                } else {
+                    u.rest().unwrap().join().unwrap();
+                }
+                (on.last_mut().unwrap().1, before) = (at, kept());
+            } else if is("on") {
+                u = w.usage(&[]);
+                on.push((at, f64::MAX));
+            } else if is("anew") {
+                u = w.usage(&[]);
+            } else if is("clear") {
+                w.act(&u, clear.clone(), "a");
+                (on, before) = (vec![(at, f64::MAX)], Vec::new());
+            } else {
+                let there: Vec<Span> = spans(&e["there"]);
+                let there: Vec<Value> = there.iter().map(|t| json!([t0 + t.0, t0 + t.1])).collect();
+                let body = json!({"do": "views", "views": e["views"], "there": there});
+                let a = w.act(&u, body, e["by"].as_str().unwrap());
+                let both = |a: &Value, there: &str| (a["taken"].clone(), a[there].clone());
+                assert_eq!(both(&a, "there"), both(e, "kept"), "run {i}, at {at}");
+                assert_eq!(a["now"], json!(t0 + at));
+            }
+        }
+        let kept = kept();
+        // (no stretch goes over a time that was not counted, and what was kept before one is still there)
+        let counted: Vec<Span> = on.iter().map(|t| (t.0 - 0.002, t.1 + 0.002)).collect();
+        assert_eq!(outside(&kept, &counted), None, "run {i}: {on:?}");
+        assert_eq!(outside(&before, &kept), None, "run {i}: {kept:?}");
+        // (no more than was; two seconds between two are nothing)
+        let might = joined(spans(&run["might"]), 2.0);
+        assert_eq!(outside(&kept, &might), None, "run {i}: {kept:?}");
+        // (and all of it, whenever it was counted. What lies by the edge of such a time may be told on its other side)
+        for m in run["must"].as_array().unwrap() {
+            let [from, to, slack, hole] = [0, 1, 2, 3].map(|k| of(&m[k]));
+            for (a, b) in &on {
+                let a = if *a > 0.0 { a + slack } else { 0.0 };
+                let t = (from.max(a), to.min(b - slack));
+                if t.1 - t.0 <= 0.2 {
+                    continue;
+                }
+                let some = |k: &Span| k.1 > t.0 - slack && k.0 < t.1 + slack;
+                assert!(kept.iter().any(some), "run {i}: none of {t:?}: {kept:?}");
+                let t = (t.0 + slack, t.1 - slack);
+                assert!(
+                    t.0 >= t.1 || outside(&[t], &joined(kept.clone(), hole)).is_none(),
+                    "run {i}: not all of {t:?}: {kept:?}"
+                );
+                (due, seconds) = (due + 1, seconds + to - from);
+            }
+        }
+    }
+    // (that there was something to it)
+    assert!(due > 5000 && seconds > 15.0 * H, "{due}, {seconds} s");
+    for (what, least) in [
+        ("not_there", 1000),
+        ("answer_lost", 200),
+        ("refused", 50),
+        ("late", 200),
+        ("overtaken", 20),
+        ("full", 20),
+        ("online", 30),
+        ("anew", 10),
+        ("cleared", 20),
+        ("cleared_here", 15),
+        ("clear_failed", 20),
+        ("off", 20),
+        ("off_short", 20),
+        ("off_lost", 10),
+        ("slept", 100),
+        ("clock_set", 40),
+        ("unknown", 20),
+        ("itself", 1000),
+        ("two_pages", 20),
+        ("closed", 10),
+        ("closed_hidden", 30),
+        ("works", 10),
+        ("looks", 10),
+        ("elsewhere", 10),
+        ("hidden", 10),
+    ] {
+        let n = out["seen"][what].as_i64().unwrap_or(0);
+        assert!(n >= least, "{what}: {n}");
+    }
+}
+
+/// The counts cleared, what was said before that says nothing of the time after it: the page looked at some minutes
+/// later stands alone, and is no session's.
+#[test]
+fn after_a_clearing_nothing_said_before_it_counts() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    went(
+        &w,
+        &[("k-1", 0, "claude", S1)],
+        &[("k-1", 0, at(3, 10, 11, 59))],
+    );
+    w.act(&u, json!({"do": "clear", "sure": true}), "a");
+    w.set_now(at(3, 10, 13, 0));
+    worked(
+        &w,
+        &[("claude", S1, P1, at(3, 10, 12, 1), at(3, 10, 12, 30))],
+    );
+    u.active_pass().unwrap();
+    seen(&w, at(3, 10, 12, 8), at(3, 10, 12, 8) + 30.0);
+    let person = |agent: &str| {
+        let r = asked(&u, "day", agent, "");
+        (
+            r["rows"][0]["person"].clone(),
+            r["rows"][0]["words"].clone(),
+        )
+    };
+    assert_eq!(person(""), (json!(30), json!(0)));
+    assert_eq!(person("claude"), (json!(0), json!(0)));
+}
+
+/// Whose the time at the beginning of the oldest row is, is told by the last thing said before it, however long ago in
+/// the same stretch that was.
+#[test]
+fn the_first_row_knows_what_was_said_last_before_it() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 9, 12, 0));
+    worked(&w, &[("claude", S1, P1, at(3, 9, 0, 0), at(3, 9, 2, 0))]);
+    // (read now and then until May, so that the record is whole: eight weeks, the oldest from Monday 2026-03-09 on)
+    for (month, day) in [(3, 29), (4, 18), (5, 1)] {
+        w.set_now(at(month, day, 12, 0));
+        worked(&w, &[]);
+    }
+    went(
+        &w,
+        &[("k-1", 0, "claude", S1)],
+        &[("k-1", 0, at(3, 8, 22, 0))],
+    );
+    seen(&w, at(3, 8, 22, 5), at(3, 9, 1, 0));
+    for agent in ["", "claude"] {
+        let r = asked(&u, "week", agent, "2026-03-09");
+        let row = r["rows"].as_array().unwrap().last().unwrap();
+        assert_eq!(
+            (&row["key"], &row["person"]),
+            (&json!("2026-03-09"), &json!(3600)),
+            "{agent}"
+        );
+    }
+}
+
+/// A day on which they had the page before them and no agent worked is a row as any other, also before the first hour of
+/// work there is; what was said in the time before that is no such sign (the work it led to was read by nobody).
+#[test]
+fn a_day_without_work_on_which_they_were_there_is_a_row_too() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    worked(&w, &[]);
+    seen(&w, at(3, 9, 23, 30), at(3, 10, 0, 15));
+    went(
+        &w,
+        &[("k-1", 0, "claude", S1)],
+        &[("k-1", 0, at(3, 5, 9, 0))],
+    );
+    let r = asked(&u, "day", "", "2026-03-09");
+    let person = |r: &Value| -> Vec<Value> {
+        let rows = r["rows"].as_array().unwrap();
+        rows.iter().map(|x| x["person"].clone()).collect()
+    };
+    assert_eq!(person(&r), [json!(900), json!(1800)]);
+    assert_eq!(
+        (&r["open"]["key"], &r["open"]["person"], &r["open"]["apart"]),
+        (&json!("2026-03-09"), &json!(1800), &json!(1800))
+    );
+    assert_eq!(person(&asked(&u, "week", "", "")), [json!(2700)]);
+    // (work later on does not take the day away)
+    worked(&w, &[("claude", S1, P1, at(3, 10, 9, 0), at(3, 10, 10, 0))]);
+    assert_eq!(person(&asked(&u, "day", "", "")), [json!(900), json!(1800)]);
+}
+
+/// A session they spoke to that did no work in the row is told of with their time on it, so that what is left over is
+/// what they spent on pages without a word.
+#[test]
+fn a_session_they_spoke_to_that_did_no_work_is_told_of() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    worked(
+        &w,
+        &[
+            ("codex", "zq-thread", P2, at(3, 8, 9, 0), at(3, 8, 10, 0)),
+            ("claude", S1, P1, at(3, 10, 9, 0), at(3, 10, 11, 0)),
+        ],
+    );
+    // (half a minute after midnight, so that a minute and a half before it is yesterday's; and to the other one)
+    went(
+        &w,
+        &[
+            ("k-1", 0, "claude", S1),
+            ("k-2", 0, "codex", "zq-thread"),
+            ("k-3", 0, "claude", S2),
+            ("k-4", 0, "claude", S3),
+        ],
+        &[
+            ("k-1", 0, at(3, 10, 0, 0) + 30.0),
+            ("k-1", 0, at(3, 10, 9, 0)),
+            ("k-2", 0, at(3, 10, 10, 0)),
+            ("k-3", 0, at(3, 10, 11, 0)),
+            ("k-4", 0, at(3, 10, 11, 30)),
+        ],
+    );
+    // (a session that did no work in the row is where it last worked before, wherever the record has it now; one that
+    // did none until then is where the record has it)
+    housed(&w, &[("k-1", P1), ("k-2", MARKUP), ("k-4", MARKUP)]);
+    let parts = |r: &Value| -> Vec<(String, i64, i64)> {
+        let ps = r["open"]["projects"].as_array().unwrap();
+        let n = |p: &Value, k: &str| p[k].as_i64().unwrap();
+        ps.iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap().to_string(),
+                    n(p, "secs"),
+                    n(p, "person"),
+                )
+            })
+            .collect()
+    };
+    let [one, two, three] = ["made-up/proj-one", "made-up/proj-two", MARKUP].map(String::from);
+    for by in ["day", "week"] {
+        let r = asked(&u, by, "", "");
+        // (by week with the minute and a half before midnight)
+        let first = if by == "day" { 150 } else { 240 };
+        assert_eq!(
+            parts(&r),
+            [
+                (one.clone(), 7200, first),
+                // (one the record has in no folder: of no project)
+                (String::new(), 0, 120),
+                (two.clone(), 0, 120),
+                (three.clone(), 0, 120)
+            ]
+        );
+        assert_eq!(
+            (&r["open"]["person"], &r["open"]["apart"]),
+            (&json!(first + 360), &json!(0))
+        );
+    }
+    let r = asked(&u, "day", "", "2026-03-09");
+    assert_eq!(
+        (parts(&r), &r["open"]["apart"]),
+        (vec![(one, 0, 90)], &json!(0))
+    );
+    let r = asked(&u, "day", "codex", "");
+    assert_eq!(
+        (parts(&r), &r["open"]["apart"]),
+        (vec![(two, 0, 120)], &json!(0))
+    );
+}
+
+/// Agents and sessions they only spoke to are there to choose and to see, also one that no time came to: of two spoken
+/// to at one moment, the time before it is the one's.
+#[test]
+fn agents_and_sessions_only_spoken_to_are_told_of() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    worked(&w, &[("claude", S1, P1, at(3, 10, 9, 0), at(3, 10, 10, 0))]);
+    let agents = |by: &str| asked(&u, by, "", "")["agents"].clone();
+    let claude = json!({"agent": "claude", "secs": 3600});
+    assert_eq!(agents("day"), json!([claude]));
+    went(
+        &w,
+        &[
+            ("k-1", 0, "claude", S1),
+            ("k-2", 0, "codex", "zq-one"),
+            ("k-3", 0, "codex", "zq-two"),
+            ("k-4", 0, "zq-shell", "zq-three"),
+        ],
+        &[
+            ("k-2", 0, at(3, 10, 11, 0)),
+            ("k-3", 0, at(3, 10, 11, 0)),
+            ("k-4", 0, at(3, 10, 11, 9)),
+        ],
+    );
+    // (of agents there are none to choose but those whose files are read)
+    let both = json!([claude, {"agent": "codex", "secs": 0}]);
+    assert_eq!((agents("day"), agents("week")), (both.clone(), both));
+    let r = asked(&u, "day", "codex", "");
+    let list = r["open"]["projects"][0]["list"].as_array().unwrap();
+    let mut told: Vec<(i64, i64, i64)> = list
+        .iter()
+        .map(|x| {
+            let n = |k: &str| x[k].as_i64().unwrap();
+            (n("secs"), n("person"), n("words"))
+        })
+        .collect();
+    told.sort();
+    assert_eq!(told, [(0, 0, 1), (0, 120, 1)]);
+    assert_eq!(
+        (&r["rows"][0]["words"], &r["rows"][0]["person"]),
+        (&json!(2), &json!(120))
+    );
+}
+
+/// The first work there is still goes on, over midnight: the day it began on is a row too, with what they said then.
+#[test]
+fn the_day_the_first_work_began_on_is_a_row_while_it_goes_on() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 10, 23, 0));
+    let u = w.usage(&[]);
+    w.act(&u, json!({"do": "clear", "sure": true}), "a");
+    let said = at(3, 10, 23, 57);
+    put(&claude_file(&w, "-zq-p", S1), &[says(said, "zq")]);
+    went(&w, &[("k-1", 0, "claude", S1)], &[("k-1", 0, said)]);
+    w.set_now(at(3, 11, 0, 3));
+    u.active_pass().unwrap();
+    let rows = |by: &str| -> Vec<Value> {
+        let r = asked(&u, by, "", "");
+        let of = |x: &Value| json!([x["key"], x["covered"], x["words"], x["person"]]);
+        r["rows"].as_array().unwrap().iter().map(of).collect()
+    };
+    let days = [
+        json!(["2026-03-11", 180, 0, 0]),
+        json!(["2026-03-10", 180, 1, 120]),
+    ];
+    assert_eq!(rows("day"), days);
+    assert_eq!(rows("week"), [json!(["2026-03-09", 360, 1, 120])]);
+    // (the same once it is over and in the record)
+    let over = format!("{}\n", ends(at(3, 11, 0, 3)));
+    add(&claude_file(&w, "-zq-p", S1), &over);
+    u.active_pass().unwrap();
+    assert_eq!(rows("day"), days);
+}
+
+/// What they said just after midnight as the first thing there is: the two minutes before it began on a day that is no
+/// row, and are of no row's time, by day and by week alike.
+#[test]
+fn the_time_before_the_first_day_is_in_no_row_by_day_or_by_week() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    worked(&w, &[("claude", S1, P1, at(3, 10, 0, 1), at(3, 10, 1, 0))]);
+    let said = [("k-1", 0, at(3, 10, 0, 0) + 30.0)];
+    went(&w, &[("k-1", 0, "claude", S1)], &said);
+    for (by, agent) in [
+        ("day", ""),
+        ("week", ""),
+        ("day", "claude"),
+        ("week", "claude"),
+    ] {
+        let r = asked(&u, by, agent, "");
+        let rows = r["rows"].as_array().unwrap();
+        assert_eq!(
+            (rows.len(), &rows[0]["person"], &rows[0]["words"]),
+            (1, &json!(30), &json!(1)),
+            "{by} {agent}"
+        );
+        assert_eq!(r["open"]["projects"][0]["person"], json!(30));
+    }
+}
+
+/// The person's words count up to when the agents' files were last looked at, as their time and the hours do.
+#[test]
+fn what_was_said_since_the_files_were_read_waits_for_the_next_reading() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 1, 0, 0));
+    let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    let work = [("claude", S1, P1, at(3, 10, 9, 0), at(3, 10, 10, 0))];
+    worked(&w, &work);
+    let said = [("k-1", 0, at(3, 10, 9, 0)), ("k-1", 0, at(3, 10, 12, 3))];
+    went(&w, &[("k-1", 0, "claude", S1)], &said);
+    w.set_now(at(3, 10, 12, 4));
+    let of = |r: &Value| {
+        (
+            r["rows"][0]["words"].clone(),
+            r["rows"][0]["person"].clone(),
+        )
+    };
+    let r = asked(&u, "day", "", "");
+    assert_eq!(of(&r), (json!(1), json!(120)));
+    assert_eq!(r["open"]["projects"][0]["words"], json!(1));
+    worked(&w, &work);
+    assert_eq!(of(&asked(&u, "day", "", "")), (json!(2), json!(240)));
+}
+
 #[test]
 fn a_session_that_went_on_in_another_conversation_has_the_words_of_each_once() {
     let w = W::new();
@@ -2078,12 +3072,12 @@ fn the_route_gives_the_figures_and_amail_usage_active_says_them_plainly() {
         assert!(text.contains("By day (index"), "{text}");
         assert!(
             text.contains(
-                "2026-03-10 Tue    9    1.0 h    1.0 h   1.0 / 1   1.0 h (10:00-11:01)  0"
+                "2026-03-10 Tue    9    1.0 h    1.0 h   1.0 / 1   1.0 h (10:00-11:01)  0;  0 min*  -  1.0 h"
             ),
             "{text}"
         );
         assert!(
-            text.contains(&format!("1.0 h  {MARKUP} line two (claude 0a1b2c3d)")),
+            text.contains(&format!("1.0 h    0 min  {MARKUP} line two (claude 0a1b2c3d)")),
             "{text}"
         );
         let (text, code) = run(&["active", "--by", "week", "--json"]).join().unwrap();
@@ -2156,8 +3150,12 @@ fn an_answer_is_cut_to_fit_and_says_so() {
 /// Six days of a made-up person's agents up to Tuesday 2026-03-10, noon, the same as the figures' test has them, and a
 /// day before those; the week's allowance of one sign-in; a session whose name is markup.
 fn a_week(w: &W) -> Usage {
-    w.set_now(at(3, 10, 12, 0));
+    // (when a page was before them is kept from Sunday on)
+    w.set_now(at(3, 8, 0, 0));
     let u = w.usage(&[]);
+    w.set_now(at(3, 10, 12, 0));
+    seen(w, at(3, 10, 9, 4), at(3, 10, 9, 40));
+    seen(w, at(3, 10, 11, 20), at(3, 10, 11, 30));
     worked(
         w,
         &[
@@ -2178,9 +3176,13 @@ fn a_week(w: &W) -> Usage {
     w.book
         .tx(|c| {
             c.execute("INSERT INTO kept (id, title, made, at) VALUES ('k-1', ?, 0, 0)", [MARKUP])?;
+            c.execute("INSERT INTO kept (id, title, made, at) VALUES ('k-2', 'zq', 0, 0)", [])?;
             c.execute("INSERT INTO segs (kept, n, kind, conv, began) VALUES ('k-1', 0, 'claude', ?, 0)", [S1])?;
+            c.execute("INSERT INTO segs (kept, n, kind, conv, began) VALUES ('k-2', 0, 'claude', ?, 0)", [S2])?;
             c.execute_batch("CREATE TABLE went (kept TEXT, seg INTEGER, n INTEGER, matter TEXT, how TEXT, why TEXT, at REAL)")?;
-            c.execute("INSERT INTO went (kept, seg, n, at) VALUES ('k-1', 0, 0, ?)", [at(3, 10, 9, 0)])?;
+            for (k, n, t) in [("k-1", 0, at(3, 10, 9, 0)), ("k-2", 0, at(3, 5, 12, 0)), ("k-2", 1, at(3, 5, 12, 9))] {
+                c.execute("INSERT INTO went (kept, seg, n, at) VALUES (?, 0, ?, ?)", (k, n, t))?;
+            }
             Ok(())
         })
         .unwrap();
@@ -2372,6 +3374,7 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
             "aria-pressed=\"true\">Codex</button>",
         ],
     );
+    beside_the_agents(&out, &html, &says);
     assert!(!html("codex").contains("天平均") && !html("codex").contains("空档"));
     // (weeks: the days on the axis, what a day has on average)
     says(
@@ -2404,13 +3407,19 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
     };
     let two = |a: &str, b: &str| (a.to_string(), b.to_string());
     assert_eq!(say(0), two("00:00–00:15", "干活 15 分钟"));
-    assert_eq!(say(2), two("09:15–09:30", "干活 15 分钟"));
-    assert_eq!(say(3), two("09:30–09:45", "干活 15 分钟，平均 2 个会话"));
+    assert_eq!(say(2), two("09:15–09:30", "干活 15 分钟；你在 15 分钟"));
+    assert_eq!(
+        say(3),
+        two("09:30–09:45", "干活 15 分钟，平均 2 个会话；你在 10 分钟")
+    );
     assert_eq!(say(5), two("12:00–12:15", "还没到"));
     assert_eq!(say(7), two("周一 00:00–01:00", "没有 agent 在干活"));
     assert_eq!(
         say(8),
-        two("周二 09:00–10:00", "干活 60 分钟，平均 1.5 个会话")
+        two(
+            "周二 09:00–10:00",
+            "干活 60 分钟，平均 1.5 个会话；你在 40 分钟"
+        )
     );
     // (and how it is drawn: what has not come yet begins at the clock's hand, what lies before the record where it does)
     assert_eq!(
@@ -2418,7 +3427,7 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
         json!([
             "var(--ac-0) 0% 33.333%, var(--ac-1) 33.333% 55%, transparent 55% 100%",
             "var(--ac-1) 0% 75%, transparent 75% 100%",
-            "transparent 0% 25%, var(--ac-0) 25% 75%, var(--ac-1) 75% 100%",
+            "transparent 0% 25%, var(--ac-0) 25% 75%, var(--ac-1) 75% 95%, transparent 95% 100%",
             "transparent 0% 100%",
         ])
     );
@@ -2455,6 +3464,184 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
     assert!(html("open").contains("&lt;img src=x onerror=alert(1)&gt;"));
 }
 
+/// The person's time beside the agents' (`docs/design/briefs/72-person-and-agents.md`) as the panel draws it.
+fn beside_the_agents(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str, &[&str])) {
+    // (two lengths side by side, each with whose it is for who hears the page)
+    let two = |agents: &str, you: &str| {
+        format!(
+            "<b><span class=\"ac-hid\">agent </span>{agents}</b><b class=\"y\"><span class=\"ac-hid\">你 </span>{you}</b>"
+        )
+    };
+    // (today: there 8:58–9:40 and 11:20–11:30, 52 minutes, to 5.25 hours in all; of the 4.5 at work 40 minutes with them)
+    says(
+        "day",
+        &[
+            "<h4>你和 agent 的时间</h4><b>1 : 6.1</b><span>你花 1 小时，agent 干 6.1 小时</span>",
+            "<dt>你</dt><dd><span class=\"b\" aria-hidden=\"true\"><i style=\"width:16.5%\"></i></span><b>52 分钟</b>",
+            "<dt>agent</dt><dd><span class=\"b\" aria-hidden=\"true\"><i style=\"width:100.0%\"></i></span><b>5.3 小时</b>",
+            "<p>在干活的 4.5 小时里</p>",
+            "<i class=\"me\" style=\"flex:2400\"></i><i class=\"it\" style=\"flex:13800\"></i>",
+            "你在 <b>40 分钟</b>",
+            "agent 自己干 <b>3.8 小时</b>，占 85%；最长一段 2.5 小时，00:00–02:30",
+            // (the line under the strip: from the quarter before nine, paler where they were there for less than half)
+            "<i class=\"me\" style=\"background-image:linear-gradient(90deg, transparent 0% 36.458%, var(--ac-you-h) 36.458% 37.5%, var(--ac-you) 37.5% 40.625%,",
+            "<span class=\"me\" style=\"background:conic-gradient(transparent 0% 36.458%,",
+            "<td>5.3</td><td>0.9</td><td>1:6.1</td>",
+            // (told from what they said alone, before the page's time was kept; how it is said once for all of them)
+            "<td><u>≈</u>0.2</td><td>1:5.5</td>",
+            "<span>≈ 只按你说的话推算，偏少</span>",
+            // (whose it was; what was nobody's)
+            &two("3.5 小时", "42 分钟"),
+            "另有 10 分钟你在看页面、没说话，分不到哪个项目。",
+        ],
+    );
+    says(
+        "day_en",
+        &[
+            "Your time and the agents’",
+            "6.1 h of theirs to 1 h of yours",
+            "Of the 4.5 h at work",
+            "By themselves <b>3.8 h</b>, 85%; the longest stretch 2.5 h, 00:00–02:30",
+            "10 min more you had the page before you and said nothing",
+        ],
+    );
+    let not = |name: &str, x: &str| assert!(!html(name).contains(x), "{name} says {x}");
+    not("day", "起才记你看页面的时间");
+    // (a project opened: its session's hours and the person's, each in its column)
+    says("open", &[&format!("{}</li>", two("3.5 小时", "42 分钟"))]);
+    says(
+        "day_en",
+        &["<span class=\"ac-hid\">Agents </span>3.5 h</b>"],
+    );
+    // (a day on which nobody was at work and they were not there says nothing of either)
+    not("empty", "你和 agent 的时间");
+    // (one agent they said nothing to)
+    says(
+        "codex",
+        &[
+            "<h4>你和 Codex 的时间</h4><b>–</b><span>你没跟它说过话</span>",
+            "它自己干 <b>15 分钟</b>，占 100%",
+            "<td>0.0</td><td>–</td>",
+        ],
+    );
+    // (a week in which it is kept from its last day on)
+    says(
+        "week",
+        &["<b>1 : 8.4</b>", "<td><u>≈</u>0.2</td><td>1:71</td>"],
+    );
+    assert!(html("how").contains("自动发给会话的（新消息提醒、定时任务）不算你说的"));
+    // (what is told from their words alone says so where it is chosen)
+    says(
+        "alone",
+        &["<b>–</b><span>你不在，agent 自己干的</span>", "占 100%"],
+    );
+    says(
+        "nobody",
+        &["<b>–</b><span>没有会话在干活</span>", "<b>52 分钟</b>"],
+    );
+    not("nobody", "在干活的 ");
+    says("little", &["<b>1 : 0.1</b>", "width:100.0%", "width:10.0%"]);
+    says("much", &["<b>1 : 412</b>", "<td>1:412</td>"]);
+    // (little is said to be little, not nothing)
+    says(
+        "hardly",
+        &[
+            "<b>1 : &lt;0.1</b>",
+            "<td>&lt;0.1</td>",
+            "<td>1:&lt;0.1</td>",
+        ],
+    );
+    says(
+        "seconds",
+        &["<b>1 : 7.5</b>", "<b>不到 1 分钟</b>", "<b>3 分钟</b>"],
+    );
+    says("seconds_en", &["<b>under 1 min</b>"]);
+    // (from when the pages' times are kept is said of a row that begins before that, and of no other)
+    says(
+        "since",
+        &[
+            "08:15 起才记你看页面的时间，之前只按你说的话推算",
+            "<b><u>≈</u> ",
+        ],
+    );
+    says(
+        "since_en",
+        &["is kept only since 08:15; before that your time is told from your words alone"],
+    );
+    not("whole", "起才记你看页面的时间");
+    not("whole", "<b><u>≈</u> ");
+    // (words of theirs are never said not to be there, though none of the row's time came to them)
+    says("untimed_codex", &["<b>–</b><span>你跟它说了 2 句</span>"]);
+    not("untimed_codex", "你没跟它说过话");
+    says("untimed", &["<b>–</b><span>你说了 2 句</span>"]);
+    // (all of the hours and of the person's time is there however many projects there are)
+    says(
+        "many",
+        &["另外 119 个项目（其中 85 个只有合计），13.4 小时"],
+    );
+    says(
+        "many_en",
+        &["119 more projects (85 of them only as a sum), 13.4 h"],
+    );
+    not("many", "其余 85 个项目");
+    says(
+        "many_all",
+        &[
+            &format!(
+                "其余 85 个项目</span><span class=\"b\"></span>{}",
+                two("4 小时", "2.8 小时")
+            ),
+            "只看前 6 个",
+        ],
+    );
+    // (both bars of a project by one scale; no work is no bar)
+    says(
+        "mostly_me",
+        &[
+            "<i style=\"width:7%\"></i><i class=\"me\" style=\"width:100.0%\"></i>",
+            &format!(
+                "<i style=\"width:0%\"></i><i class=\"me\" style=\"width:6.7%\"></i></span>{}",
+                two("–", "2 分钟")
+            ),
+        ],
+    );
+    // (a moment is said to be one, never to be nothing)
+    says(
+        "moments",
+        &[
+            &format!(
+                "<i class=\"me\" style=\"width:3.3%\"></i></span>{}",
+                two("10 分钟", "不到 1 分钟")
+            ),
+            &format!(
+                "<i class=\"me\" style=\"width:2.0%\"></i></span>{}",
+                two("–", "不到 1 分钟")
+            ),
+            "另有 不到 1 分钟你在看页面、没说话，分不到哪个项目。",
+            "最长一段 不到 1 分钟，10:00</",
+        ],
+    );
+    says(
+        "moments_week",
+        &["最长一段 不到 1 分钟，周二 10:00</", "周二 10:00–10:01</"],
+    );
+    says(
+        "pages_only",
+        &[
+            "这段时间没有会话在干活。",
+            "<p class=\"ac-apart\">15 分钟你在看页面、没说话，分不到哪个项目。</p>",
+        ],
+    );
+    says(
+        "late",
+        &[
+            "var(--ac-1) 98.958% 99.306%, transparent 99.306% 100%",
+            "var(--ac-you) 98.958% 99.306%, transparent 99.306% 100%",
+        ],
+    );
+    assert_eq!(out["parts"], json!(["over", "active"]));
+}
+
 /// What the page does with the pointer, a finger and the keys, with an answer that does not come, comes too late or is
 /// of a deck that still reads (OUT: what `active_page.js` tells of its further scenes).
 fn further_scenes(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str, &[&str])) {
@@ -2466,8 +3653,9 @@ fn further_scenes(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str
     };
     // (the pointer on a strip and on the dial's ring; in the ring's middle, or beside it, nothing is said; a finger
     // that drags the page over a strip says nothing either, one that touches it does)
-    let at_nine = json!(["09:15–09:30", "干活 15 分钟", "translate(412px, 74px)"]);
-    let on_ring = json!(["09:15–09:30", "干活 15 分钟", "translate(100px, 220px)"]);
+    let nine = "干活 15 分钟；你在 15 分钟";
+    let at_nine = json!(["09:15–09:30", nine, "translate(412px, 74px)"]);
+    let on_ring = json!(["09:15–09:30", nine, "translate(100px, 220px)"]);
     let tip = &out["tip"];
     for (name, want) in [
         ("strip", at_nine.clone()),
@@ -2598,7 +3786,7 @@ fn further_scenes(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str
             "<dt>空着</dt><dd><b>–</b><span>还没读完</span>",
         ],
     );
-    not("reading", &["最长一段"]);
+    not("reading", &["<span>最长一段"]);
     says("reading_on", &["还在读对话文件，数字会继续涨"]);
     says("nothing", &["读取中"]);
     not("nothing", &["没读到", "活跃指数"]);
@@ -2606,14 +3794,15 @@ fn further_scenes(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str
     let rows = |name: &str| html(name).matches("data-ac-row=").count();
     assert_eq!(
         (rows("folded"), rows("folded_old"), rows("unfolded")),
-        (7, 8, 12)
+        (10, 11, 16)
     );
-    says("folded", &["再往前 5 天"]);
+    says("folded", &["再往前 6 天"]);
     says(
         "folded_old",
-        &["再往前 4 天", "class=\"on\" data-ac-row=\"2026-03-01\""],
+        &["再往前 5 天", "class=\"on\" data-ac-row=\"2026-02-25\""],
     );
-    says("unfolded", &["只看最近 7 天"]);
+    says("unfolded", &["只看最近 10 天"]);
+    assert_eq!(rows("folded_phone"), 7);
     says(
         "begun",
         &["<span>还没读到</span>", "<b>0</b><span>活跃指数</span>"],

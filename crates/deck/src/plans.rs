@@ -252,6 +252,17 @@ impl Plans {
         };
         self.book
             .plan_ran(&py::py_str(at(p, "id")), kid.as_deref(), None, due)?;
+        if let Some(kid) = &kid {
+            // (the runs are kept for a while and go with their plan; that these words were the clock's is told by this)
+            let words = py::text(at(p, "prompt"));
+            crate::deck_said::record(
+                &self.book,
+                crate::deck_said::Kind::Clock,
+                kid,
+                &words,
+                (self.clock)(),
+            );
+        }
         if !ok {
             let said = match &r {
                 Reply::Msg(m) => m.clone(),

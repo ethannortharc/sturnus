@@ -39,7 +39,9 @@
 //!
 //! **How much of the day they work** (`docs/design/briefs/70-activity.md`, `active`): the same files read for when a
 //! turn began and ended: the panel 「活动」 on 总览 (`web/active.js`), `GET /api/usage?active=1`, and `amail usage
-//! active`. Of a line only its kind, time, session and folder are taken.
+//! active`. Of a line only its kind, time, session and folder are taken. Beside their hours the person's
+//! (`docs/design/briefs/72-person-and-agents.md`, `active::person`): from when they said something, and from when a page
+//! was before them.
 
 pub mod active;
 pub mod cli;
@@ -74,6 +76,11 @@ pub const BATCH_MOST: usize = 100;
 /// Seconds one stay in a view counts at most, and the seconds of one batch together; times one entry of a batch may say
 /// a view was opened.
 pub const STAY_MOST: f64 = 1800.0;
+/// Seconds ago a stretch of a page's time that a batch tells of may have begun, at most (a tab that could not reach the
+/// deck for a while tells of it later); and seconds ahead of the deck's clock it may end (a page knows that clock to a
+/// second or two).
+pub const THERE_AGO: f64 = 86400.0;
+pub const THERE_AHEAD: f64 = 5.0;
 pub const OPENED_MOST: i64 = 100;
 /// Seconds a batch may hold in all beyond the time since its browser's batch before it (or since the part began).
 pub const BATCH_SLACK: f64 = 60.0;
@@ -87,10 +94,12 @@ pub const TOP: usize = 12;
 pub const RARE: i64 = 2;
 /// Seconds between the passes of the loop (the page's batches come every 30 seconds while there is something).
 pub const PASS: f64 = 30.0;
-/// The folder of the mail home the marker and `amail`'s lines are in, and their names.
+/// The folder of the mail home the marker and `amail`'s lines are in, and their names; and that of the file which says
+/// when the person switched the plugin off, until it is on again.
 pub const FOLDER: &str = "usage";
 pub const MARKER: &str = "on";
 pub const LINES: &str = "amail.log";
+pub const OFF: &str = "off";
 /// Seconds within which the marker must have been touched for `amail` to count itself (each pass touches it).
 pub const MARKER_FRESH: u64 = 120;
 /// Different names kept on one day, all kinds together: past them a new name is counted as its kind's `other`.
@@ -158,13 +167,14 @@ pub struct Held {
 }
 
 /// The plugin's work on the record for one mail home: its lock (a pass, a try of a switch-off's writes, a clearing:
-/// one at a time), and how many switch-offs are being written (the passes of a part made since wait for them); the
-/// reading of the agents' files (one pass at a time: it reads without the lock, and writes under it), and how that
-/// stands.
+/// one at a time), how many switch-offs are being written (the passes of a part made since wait for them), and when the
+/// one was that no part was made after yet; the reading of the agents' files (one pass at a time: it reads without the
+/// lock, and writes under it), and how that stands.
 #[derive(Default)]
 pub struct Work {
     pub lock: Mutex<()>,
     pub resting: AtomicUsize,
+    pub rested: Mutex<Option<f64>>,
     pub reading: Mutex<()>,
     pub spend: Mutex<spend::Status>,
     pub active: Mutex<spend::Status>,
@@ -180,6 +190,10 @@ impl Work {
             .entry(home.to_path_buf())
             .or_default()
             .clone()
+    }
+
+    pub fn rested(&self) -> MutexGuard<'_, Option<f64>> {
+        self.rested.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -219,7 +233,9 @@ pub struct Usage {
 }
 
 impl Usage {
-    /// The part over its record (its table made where it is not yet), with the mail home HOME.
+    /// The part over its record (its tables made where they are not yet), with the mail home HOME. Of the time the
+    /// person had the plugin switched off before it nothing is taken (`active::store::make_tables`): of that this
+    /// process knows, or the mail home does, or the record, once it is written there.
     pub fn new(
         book: Arc<Book>,
         clock: Arc<dyn Fn() -> f64 + Send + Sync>,
@@ -228,10 +244,16 @@ impl Usage {
     ) -> anyhow::Result<Usage> {
         store::make_tables(&book)?;
         spend::store::make_tables(&book)?;
-        active::store::make_tables(&book)?;
+        let work = Work::of(&home);
+        let written = store::meta(&book, "bot_closed")?.and_then(|v| v.parse().ok());
+        let off = [*work.rested(), cli::noted_off(&home), written];
+        let off = off.into_iter().flatten().filter(|t| t.is_finite());
+        active::store::make_tables(&book, clock(), off.reduce(f64::max))?;
+        *work.rested() = None;
+        let _ = cli::note_off(&home, None);
         Ok(Usage {
             born: clock(),
-            work: Work::of(&home),
+            work,
             book,
             clock,
             home,

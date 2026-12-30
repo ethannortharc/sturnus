@@ -25,7 +25,7 @@ use super::{
 
 /// When a session should reach for the apps, as it is told at its start while the plugin is on: its clause of the
 /// sentence of triggers (`app (…)`); how is said by `amail help app`.
-pub const BLURB: &str = "a program this machine should keep running — a monitor, a console, a web tool — is sturnus's to run, not a background shell's";
+pub const BLURB: &str = "a program to be kept running here (a monitor, a web tool) is sturnus's to run, not a background shell's";
 
 /// What `amail app guide` prints: how to give an app tools agents can use.
 pub const GUIDE: &str = include_str!("guide.txt");

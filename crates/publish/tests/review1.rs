@@ -48,7 +48,7 @@ fn ready_hn(w: &W) -> (String, String) {
     let p = w.piece("A thing", "What it does", "https://example.invalid/demo");
     let v = w.version(&p, "hn");
     w.ok(json!({"do": "version_set", "id": v, "title": "Show HN: A thing"}));
-    w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_ready", &v));
     (p, v)
 }
 
@@ -204,7 +204,7 @@ fn a_proposal_never_undoes_what_the_person_did() {
             w.ok(w.press("version_back", &v));
         }
         w.ok(json!({"do": "version_set", "id": v, "title": format!("Show HN: old {i}")}));
-        w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+        w.ok(w.press("version_ready", &v));
         let (pa, pb) = (w.p.clone(), w.p.clone());
         let (va, vb) = (v.clone(), v.clone());
         let work = w.work();
@@ -268,15 +268,16 @@ fn final_is_what_the_page_drew() {
         json!({"piece": piece, "to": "hn", "title": "Show HN: something else entirely"}),
     );
     assert_eq!(c, 0, "{t}");
-    let why = w.refused(json!({"do": "version_ready", "id": v, "at": drawn["at"]}));
+    let why =
+        w.refused(json!({"do": "version_ready", "id": v, "at": drawn["at"], "seen": w.seen(&v)}));
     assert!(why.contains("changed since you looked"), "{why}");
     assert_eq!(w.v(&v).state, "draft");
     // (a page that does not say what it drew is refused the same)
-    w.refused(json!({"do": "version_ready", "id": v}));
+    w.refused(json!({"do": "version_ready", "id": v, "seen": w.seen(&v)}));
     // drawn anew, it is made final as it is now
     let now = w.get()["pieces"][0]["versions"][0].clone();
     assert_eq!(now["title"], "Show HN: something else entirely");
-    w.ok(json!({"do": "version_ready", "id": v, "at": now["at"]}));
+    w.ok(json!({"do": "version_ready", "id": v, "at": now["at"], "seen": w.seen(&v)}));
     assert_eq!(w.v(&v).state, "ready");
 }
 
@@ -319,7 +320,7 @@ fn posted_by_hand_is_of_the_version_drawn() {
     let drawn = w.v(&v).at;
     w.ok(w.press("version_back", &v));
     w.ok(json!({"do": "version_set", "id": v, "title": "Show HN: other words"}));
-    w.ok(json!({"do": "version_ready", "id": v, "at": w.v(&v).at}));
+    w.ok(w.press("version_ready", &v));
     let why = w.refused(
         json!({"do": "posted", "id": v, "url": "https://news.ycombinator.com/item?id=3", "at": drawn}),
     );
@@ -658,11 +659,11 @@ fn x_s_text_is_counted_as_x_counts() {
     let p = w.piece("A thing", "What it does", "");
     let x = w.version(&p, "x");
     w.ok(json!({"do": "version_set", "id": x, "text": "说".repeat(141)}));
-    let why = w.refused(json!({"do": "version_ready", "id": x, "at": w.v(&x).at}));
+    let why = w.refused(w.press("version_ready", &x));
     assert!(why.contains("282") && why.contains("280"), "{why}");
     let long = format!("See https://example.invalid/{} for more", "a".repeat(300));
     w.ok(json!({"do": "version_set", "id": x, "text": long}));
-    w.ok(json!({"do": "version_ready", "id": x, "at": w.v(&x).at}));
+    w.ok(w.press("version_ready", &x));
     let g = w.get();
     let xp = g["platforms"]
         .as_array()

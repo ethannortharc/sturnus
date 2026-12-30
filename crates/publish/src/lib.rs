@@ -85,7 +85,8 @@ pub struct Matter {
 }
 
 /// A file of a matter's 「页面和文件」 as a piece may use it: its id there, its name, its kind (`image`, `video` or
-/// `other`, by the name's ending), where it lies on this machine ('' when that is not known) and its size.
+/// `other`, by the name's ending), where it lies on this machine ('' when that is not known) and its size; and which
+/// of its versions this is ('' when that is not known): another one once the file was given again, or changed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FileOf {
     pub id: String,
@@ -93,6 +94,7 @@ pub struct FileOf {
     pub kind: String,
     pub path: String,
     pub size: u64,
+    pub version: String,
 }
 
 /// What publish needs of the deck beside the record: the deck's own (`routes::Real`), or a test's stand-in.

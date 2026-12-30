@@ -203,13 +203,13 @@ fn a_file_the_piece_has_no_more_is_said_with_the_version_that_keeps_it() {
     );
     assert_eq!(
         shown()["files_out"],
-        json!([{"id": a.id, "name": "one.png", "kind": a.kind, "there": true}])
+        json!([{"id": a.id, "name": "one.png", "kind": a.kind, "v": a.version, "there": true}])
     );
     // (gone from 「页面和文件」 too: said so)
     w.stand.files.lock().unwrap().retain(|(_, f)| f.id != a.id);
     assert_eq!(
         shown()["files_out"],
-        json!([{"id": a.id, "name": "", "kind": "", "there": false}])
+        json!([{"id": a.id, "name": "", "kind": "", "v": "", "there": false}])
     );
     // taken off the version: nothing left to say
     w.ok(json!({"do": "version_set", "id": v, "files": [b.id]}));

@@ -62,7 +62,8 @@ fn the_page_s_batches_are_names_and_numbers_bounded_and_rated() {
         ]}),
         "browser-1",
     );
-    assert_eq!(j, json!({"ok": true, "taken": 10}));
+    let took = |n: i64| json!({"ok": true, "taken": n, "there": 0, "now": w.now()});
+    assert_eq!(j, took(10));
     let mut got: Vec<(String, String, i64, f64)> = rows_of(&w, "view")
         .into_iter()
         .map(|r| {
@@ -122,7 +123,7 @@ fn the_page_s_batches_are_names_and_numbers_bounded_and_rated() {
             json!({"do": "views", "views": [{"n": "desk", "o": 1}]}),
             "browser-2"
         ),
-        json!({"ok": true, "taken": 0})
+        took(0)
     );
     assert_eq!(
         w.act(
@@ -199,7 +200,13 @@ fn the_plugin_counts_the_person_s_actions_by_name_through_the_web_and_answers_it
             "/api/usage",
             json!({"do": "views", "views": [{"n": "desk", "d": "wide", "o": 1, "s": 12}]}),
         );
-        assert_eq!((st, j), (200, json!({"ok": true, "taken": 1})));
+        assert_eq!(
+            (st, j),
+            (
+                200,
+                json!({"ok": true, "taken": 1, "there": 0, "now": w.now()})
+            )
+        );
         // (what it answers: the lists, read after what was held is kept)
         let (st, r) = w.get("/api/usage?days=7");
         assert_eq!(st, 200);

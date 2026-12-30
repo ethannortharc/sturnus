@@ -2,7 +2,8 @@
 //!
 //! - `GET /api/files?id=MATTER`: the matter's pages and files, pinned first, then the newest first.
 //! - `GET /api/file?id=MATTER&item=ID`: one file's bytes, with headers of a fixed table by its type: never as
-//!   something a browser runs under the deck's own address.
+//!   something a browser runs under the deck's own address. With `&part=PATH`, one that lies in the same folder as
+//!   it, which that file shows or links to (`read_part`).
 //! - `POST /api/file?id=MATTER&name=NAME`: the person puts a file there; the body is the file.
 //! - the actions `file_name`, `file_pin`, `file_drop`, `file_back`, `file_move`, `file_ref`, `file_page`, `file_drive`
 //!   (`drive`), sent with the action `matter` (`api::Files::file_act`).
@@ -31,6 +32,7 @@ use super::{
     UNDO_FOR, new_undo, no, one_line, own_name, said, sent_as, shown_name, text_of, type_of,
 };
 use crate::api::{self, Done, Obj};
+use crate::kept::shown::{keys, unquoted};
 use crate::part;
 use crate::web::{Answer, Asked, Reply, Req, Web};
 
@@ -71,6 +73,32 @@ impl Found {
     /// The folder the file X of a folder lies in: its own matter's. None when that matter has none.
     fn folder_of(&self, x: &Item) -> Option<&str> {
         self.folders.get(&x.matter).map(String::as_str)
+    }
+
+    /// Where the file the person names by PATH would lie: the matter of the family whose folder that is, the folder, and
+    /// the path within it. One written whole is of the innermost of their folders it lies in, as it is written or once it
+    /// is made real; any other is within the matter's own, whatever leads up to its first step. None where the matter
+    /// has no folder of its own to look in.
+    fn place_of(&self, path: &str) -> Option<(&str, &str, String)> {
+        let mut all: Vec<(&str, &str)> = (self.folders.iter())
+            .map(|(id, f)| (id.as_str(), f.trim_end_matches('/')))
+            .filter(|(_, f)| f.starts_with('/'))
+            .collect();
+        all.sort_by_key(|(id, f)| (std::cmp::Reverse(f.len()), *id != self.id, *id));
+        let written = |f: &str| {
+            let rel = path.strip_prefix(f)?.strip_prefix('/')?;
+            folder::within(rel).map(str::to_string)
+        };
+        let lies = |at: &dyn Fn(&str) -> Option<String>| {
+            all.iter().find_map(|(id, f)| Some((*id, *f, at(f)?)))
+        };
+        lies(&written)
+            .or_else(|| lies(&|f| folder::rel_of(f, path)))
+            .or_else(|| {
+                let rel = path.strip_prefix('.').filter(|p| p.starts_with('/'));
+                let rel = rel.unwrap_or(path).trim_start_matches('/');
+                (self.folder).then(|| (self.id.as_str(), self.key.as_str(), rel.to_string()))
+            })
     }
 }
 
@@ -340,7 +368,51 @@ impl MatterFiles {
         Ok(Some((x, version, bytes)))
     }
 
-    /// `GET /api/file?id=…&item=…`: the bytes of one file (`read_item`).
+    /// A file that ITEM, a file of the matter's folder, shows or links to: a picture of a page, its styles, another
+    /// text. PART is its path within that folder, or a whole one that lies there; the same guards hold (`folder::
+    /// read_in`), and one that holds keys is not there. A link writes a space in a name as `%20`: read so where nothing
+    /// is there by the name as it stands. None where ITEM is no file of the folder.
+    fn read_part(&self, m: &Found, item: &str, part: &str) -> anyhow::Result<Option<Read>> {
+        let x = self.book.read(|c| file_of(c, &m.family, item))?;
+        let Some(x) = x.filter(|x| !x.kept()) else {
+            return Ok(None);
+        };
+        let Some(k) = m.folder_of(&x) else {
+            return Ok(None);
+        };
+        let read = |part: &str| -> Read {
+            let rel = if part.starts_with('/') {
+                folder::rel_of(k, part)
+            } else {
+                folder::within(part).map(str::to_string)
+            };
+            let open = rel.filter(|rel| {
+                !keys(Path::new(rel)) && folder::placed(k, rel).is_ok_and(|real| !keys(&real))
+            });
+            let Some(rel) = open else {
+                return (x.clone(), String::new(), Err(Fault::Gone));
+            };
+            let file = py::basename(&rel);
+            let y = Item {
+                kind: type_of(&file).to_string(),
+                path: rel,
+                file,
+                ..x.clone()
+            };
+            match folder::read_in(k, &y.path, self.limits.file_bytes) {
+                Ok((bytes, was)) => (y, was.map_or_else(String::new, |s| s.version), Ok(bytes)),
+                Err(e) => (y, String::new(), Err(e)),
+            }
+        };
+        let got = read(part);
+        Ok(Some(match unquoted(part) {
+            Some(plain) if matches!(got.2, Err(Fault::Gone)) => read(&plain),
+            _ => got,
+        }))
+    }
+
+    /// `GET /api/file?id=…&item=…[&part=…][&is=V]`: the bytes of one file (`read_item`), or of one beside it
+    /// (`read_part`); with `is`, only while V is the version of it that is there: what was shown, or nothing.
     pub fn read_answer(&self, req: &Req) -> Answer {
         let words =
             |code: u16, n: No| Answer::json(req, &json!({"ok": false, "msg": said(&n)}), code);
@@ -352,10 +424,21 @@ impl MatterFiles {
             let Some(m) = self.found(&id)? else {
                 return Ok(Err(no("没有这件事", "No such matter")));
             };
-            let read = self.read_item(&m, &item)?;
+            let read = match req.query("part") {
+                Some(part) => self.read_part(&m, &item, &part)?,
+                None => self.read_item(&m, &item)?,
+            };
             Ok(read.ok_or_else(|| no("没有这个文件", "No such file")))
         })();
+        let is = req.query("is").unwrap_or_default();
         match got {
+            Ok(Ok((_, version, Ok(_)))) if !is.is_empty() && is != version => words(
+                409,
+                no(
+                    "这个文件刚换过，不是页面上显示的那一份了：看过新的再下载",
+                    "This file was changed since it was shown: look at the new one, then download it",
+                ),
+            ),
             Ok(Ok((x, _, Ok(body)))) => file_answer(&x, body),
             Ok(Ok((x, _, Err(Fault::Gone)))) if !x.kept() => words(
                 404,
@@ -1087,14 +1170,13 @@ impl MatterFiles {
         ))
     }
 
-    /// `file_ref`: a file of the matter's folder listed in place, by its path within it, checked as it is for reading
-    /// at this moment.
+    /// `file_ref`: a file of the matter's folder, or of the folder of one merged into it, listed in place: by its path
+    /// within the matter's own, or its whole path (`Found::place_of`), checked as it is for reading at this moment.
     fn act_ref(&self, m: &Found, b: &Obj) -> anyhow::Result<Result<Value, No>> {
-        if !m.folder {
+        let Some((owner, top, path)) = m.place_of(&text_of(b.get("path"))) else {
             return Ok(Err(no("这件事没有文件夹", "This matter has no folder")));
-        }
-        let path = text_of(b.get("path"));
-        let size = match folder::size_in(&m.key, &path, self.limits.file_bytes) {
+        };
+        let size = match folder::size_in(top, &path, self.limits.file_bytes) {
             Ok(n) => n,
             Err(Fault::TooLarge) => return Ok(Err(too_large(self.limits))),
             Err(Fault::Gone) => {
@@ -1125,7 +1207,7 @@ impl MatterFiles {
                 name,
                 note: None,
                 file,
-                place: Place::Folder(path, size, m.id.clone()),
+                place: Place::Folder(path, size, owner.to_string()),
             },
         )? {
             Ok(x) => x,

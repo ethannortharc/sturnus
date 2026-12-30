@@ -10,7 +10,7 @@
 //! And told is what the line's end says of them. A line ends as its last command ends: that a program failed may not
 //! show (`a; b`, `a | b`), and one that ended badly may have done so by another's fault (`a && b`).
 
-mod read;
+pub(crate) mod read;
 
 use std::cell::Cell;
 use std::collections::HashMap;
@@ -1742,7 +1742,7 @@ const WRAPS: [&str; 13] = [
 
 /// How many of REST are BY's own words, which starts the program that comes after them; None where it is none that
 /// does, or is told something that is not known here.
-fn own_words(by: &str, rest: &[String]) -> Option<usize> {
+pub(crate) fn own_words(by: &str, rest: &[String]) -> Option<usize> {
     // (switches that stand alone, those that take the next word, and the words that come before the program)
     let (alone, with, before) = match by {
         "builtin" | "nohup" | "setsid" => ("", "", 0),

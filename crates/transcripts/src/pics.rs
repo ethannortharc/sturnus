@@ -4,6 +4,7 @@
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 
+use crate::changes;
 use crate::convs::stamp;
 use crate::items::line_items;
 use crate::py::{self, Obj, a2b_base64, blank, loads, truthy};
@@ -129,7 +130,8 @@ pub fn pic_seen(spot: &Spot, path: &str, keep: Option<&Keep>) -> Option<Obj> {
 }
 
 /// Whole lines of a conversation file (bytes; AT is where they begin in the file) as the items the record keeps of
-/// them: {who, text, at (seconds)}, with pics where pictures came with the words or with a step's result (pic_seen).
+/// them: {who, text, at (seconds)}, with pics where pictures came with the words or with a step's result (pic_seen),
+/// and beside each step what it changed (made: `changes`), read of the whole of what its tool was given.
 /// KEEP(name, bytes) is given the pictures the person sent.
 pub fn said_of(data: &[u8], path: &str, at: i64, keep: Option<&Keep>) -> Vec<Obj> {
     let (mut rows, mut pos): (Vec<(String, Vec<Spot>)>, i64) = (vec![], 0);
@@ -149,7 +151,12 @@ pub fn said_of(data: &[u8], path: &str, at: i64, keep: Option<&Keep>) -> Vec<Obj
         let Some(d) = loads(&l) else {
             continue;
         };
+        let mut made = d.as_object().map_or(vec![], changes::of_line).into_iter();
         for mut it in line_items(&d) {
+            if py::at(&it, "who").as_str() == Some("tool") {
+                let made = made.next().unwrap_or_default();
+                it.insert("made".into(), made.into());
+            }
             if let Some(Value::Array(marks)) = it.get("pics") {
                 let user = py::at(&it, "who").as_str() == Some("user");
                 let pics: Vec<Value> = marks

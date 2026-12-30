@@ -795,8 +795,8 @@ class Norm:
         self.map = {}
         for d, ds, _ in os.walk(m.H):
             rel = os.path.relpath(d, m.R)
+            self.map[key_of('p', os.path.join(d, '.git'))] = f'p:{rel}'  # (of a plain folder: the key it would have as a repository)
             if '.git' in ds:
-                self.map[key_of('p', os.path.join(d, '.git'))] = f'p:{rel}'
                 self.map[key_of('p', os.path.join(d, '.git'))[2:]] = f'lock:{rel}'  # (a push lock's file: the repository's hash alone)
                 ds.remove('.git')
             self.map[key_of('d', d)] = f'd:{rel}'
@@ -1039,6 +1039,16 @@ def goes_by(s, d, other, homes=('', '')):
                 v['session'] = said['session']
     d['spaces'] = {sp['id']: [p.get('path') for p in sp['places']] for sp in s.get('spaces') or []
                    if not sp.get('archived') and isinstance(sp.get('places'), list)}
+
+
+def was_called(s):
+    """New in 0.66.0: a project says by which other keys what was noted in it may be found (`was`): a repository, by the one
+    its folder has while it is none; a plain folder, by the one it would have as a repository. The Python's has none of
+    it. It is said here of each project of its own state (S), so that the Rust deck is held to exactly that."""
+    for p in (s.get('projects') or {}).values():
+        if isinstance(p, dict) and p.get('path'):
+            other = ('d', p['path']) if str(p.get('key')).startswith('p-') else ('p', os.path.join(p['path'], '.git'))
+            p['was'] = [key_of(*other)]
 
 
 def differences(a, b, path='', but=()):
@@ -1313,6 +1323,7 @@ def compare(a, t0, ma, mb, machines, failed):
     if ma.impl == 'python' and mb.impl != 'python':
         going_on(ma, sa, da, sb)
         goes_by(sa, da, db, (mb.R, ma.R))
+        was_called(sa)
     wa, wb = put_in_words(ma, sa, da, keys), put_in_words(mb, sb, db, keys)
     if a.show:
         print(json.dumps(wa, ensure_ascii=False, indent=1, sort_keys=True))

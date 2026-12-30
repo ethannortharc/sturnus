@@ -78,7 +78,7 @@
 .pb-pick span, .pb-file span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pb-pick small, .pb-file small { flex: none; font-size: 11px; color: var(--dk-faint); }
 .pb-pick.off { opacity: .5; }
-.pb-file .dl { flex: none; padding: 0 4px; color: var(--dk-go-ink); }
+.pb-file img { flex: none; width: 34px; height: 34px; border-radius: 7px; background: var(--dk-track); object-fit: cover; }
 
 /* ---------- a version, opened under its piece's cells ---------- */
 .pb-ver { display: flex; flex-direction: column; gap: 10px; min-width: 0; padding: 12px 14px; border-radius: 12px; background: var(--dk-still, var(--dk-track)); border: var(--dk-still-line, 1px solid var(--dk-hair)); }
@@ -95,7 +95,6 @@
 .pb-f > span { display: flex; align-items: baseline; gap: 6px; }
 .pb-f > span i { font-style: normal; color: var(--dk-you-ink); }
 .pb-f small { font-size: 11.5px; color: var(--dk-faint); overflow-wrap: anywhere; }
-.pb-f .pb-copy { align-self: flex-start; height: 26px; font-size: 12px; }
 .pb-cnt { margin-left: auto; font-size: 11.5px; color: var(--dk-faint); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .pb-cnt.over { color: var(--dk-you-ink); font-weight: 600; }
 .pb-in { width: 100%; min-width: 0; height: 32px; padding: 0 11px; border: 1px solid var(--dk-hair); border-radius: 10px; background: var(--dk-on); color: var(--dk-ink); font: inherit; font-size: 13px; }
@@ -139,6 +138,65 @@ textarea.pb-in { height: auto; min-height: 64px; padding: 8px 11px; line-height:
 /* (a curve is no icon: the page's rule for an icon's size is spoken over here, by a selector that says more) */
 .dk svg.pb-curve, svg.pb-curve.pb-curve { flex: none; width: 160px; height: 36px; }
 .pb-curve polyline { fill: none; stroke: var(--dk-mut); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; }
+
+/* ---------- a version as it will look ----------
+   Papers in the desk's own colours, at the width a post is read at: a thread's posts one under another, an article with
+   its pictures in their places, a note with its pictures beside its words. */
+.pb-way { flex: none; align-self: center; display: inline-flex; gap: 2px; padding: 2px; border-radius: 999px; background: var(--dk-track); }
+.pb-way button { height: 24px; padding: 0 12px; border: 0; border-radius: 999px; background: none; color: var(--dk-mut); font: inherit; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.pb-way button:hover { color: var(--dk-ink); }
+.pb-way button.on { background: var(--dk-panel); color: var(--dk-ink); font-weight: 600; box-shadow: var(--dk-on-shade); }
+.pb-look { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pb-paper { min-width: 0; padding: 16px 18px; border: var(--dk-card-line); border-radius: 12px; background: var(--dk-card); box-shadow: var(--dk-card-shade); color: var(--dk-ink); font-size: 14.5px; line-height: 1.7; overflow-wrap: anywhere; }
+.pb-paper h3 { margin: 0; font-size: 18px; line-height: 1.4; font-weight: 650; }
+.pb-paper .tx { white-space: pre-wrap; }
+.pb-paper a { color: var(--dk-go-ink); text-decoration: underline; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 2px; }
+.pb-tags { display: flex; flex-wrap: wrap; gap: 2px 10px; margin: 0; font-size: 13.5px; color: var(--dk-go-ink); }
+.pb-lack { margin: 0; padding: 7px 11px; border: 1px dashed var(--dk-hair); border-radius: 9px; font-size: 12.5px; line-height: 19px; color: var(--dk-faint); overflow-wrap: anywhere; }
+/* (a picture whole, on a ground that shows where it ends; pressed, it is seen large) */
+.pb-gone { color: var(--dk-mut); display: grid; place-items: center; min-height: 72px; text-align: center; }
+.pb-shot { display: block; width: 100%; min-width: 0; padding: 0; border: 0; border-radius: 9px; background: var(--dk-track); overflow: hidden; cursor: zoom-in; }
+.pb-shot img { display: block; width: 100%; height: auto; }
+.pb-shot[style] img { height: 100%; object-fit: cover; }
+.pb-shots { display: grid; grid-template-columns: repeat(var(--n, 1), minmax(0, 1fr)); gap: 6px; align-items: start; min-width: 0; }
+.pb-shots figure { min-width: 0; margin: 0; }
+.pb-shots figcaption { font-size: 11px; line-height: 17px; text-align: center; color: var(--dk-faint); font-variant-numeric: tabular-nums; }
+.pb-film.pb-film { display: block; min-width: 0; font-size: 12.5px; color: var(--dk-faint); }
+.pb-film video { width: 100%; max-height: 70vh; background: none; }
+.pb-thread { display: flex; flex-direction: column; gap: 8px; max-width: 600px; margin: 0; padding: 0; list-style: none; }
+.pb-thread .pb-paper { display: flex; flex-direction: column; gap: 10px; }
+.pb-thread footer { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; font-size: 11.5px; line-height: 18px; color: var(--dk-faint); font-variant-numeric: tabular-nums; }
+.pb-thread footer .over { color: var(--dk-you-ink); font-weight: 600; }
+.pb-look .pb-copy { height: 26px; font-size: 12px; }
+.pb-thread footer .pb-copy { margin-left: auto; }
+.pb-note1 { display: grid; gap: 14px 20px; max-width: 760px; }
+.pb-note1.two { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; max-width: 1040px; }
+.pb-note1 .pics, .pb-note1 .wd { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.pb-withcard { display: grid; grid-template-columns: minmax(0, 677px) minmax(0, 300px); gap: 14px 20px; align-items: start; min-width: 0; }
+.pb-withcard > aside { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.pb-withcard > aside > small { font-size: 12px; line-height: 18px; color: var(--dk-mut); }
+.pb-card { display: flex; flex-direction: column; padding: 0; overflow: hidden; }
+.pb-card .pb-shot { border-radius: 0; }
+.pb-card > .pb-lack { margin: 12px 12px 0; }
+.pb-card > .pb-gone { margin: 0; border-width: 0 0 1px; border-radius: 0; }
+.pb-card .wd { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 10px 14px 12px; font-size: 12.5px; line-height: 19px; color: var(--dk-mut); }
+.pb-card .wd .sm { white-space: pre-wrap; }
+.pb-card .wd b { font-size: 14px; line-height: 21px; font-weight: 600; color: var(--dk-ink); }
+.pb-art { max-width: 677px; padding: 24px 26px 26px; font-size: 15.5px; line-height: 1.8; }
+.pb-art > h3 { margin-bottom: 14px; font-size: 21px; }
+.pb-art .md p { margin: 0 0 1em; }
+.pb-art .md h6 { margin: 1.5em 0 .6em; }
+.pb-art .md h6.h2 { font-size: 1.16em; }
+.pb-art .md > :last-child { margin-bottom: 0; }
+.pb-art .md > figure { margin: 0 0 1em; }
+.pb-art .md > .pb-lack { margin: 0 0 1em; }
+.pb-art .pb-tags, .pb-loose { margin-top: 1em; }
+.pb-loose { display: flex; flex-direction: column; gap: 8px; }
+.pb-about { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 12.5px; line-height: 20px; }
+.pb-about dt { color: var(--dk-faint); }
+.pb-about dd { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.pb-about a { min-width: 0; color: var(--dk-go-ink); }
+.pb-about a:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 /* ---------- the form of a piece ---------- */
 .pb-form { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 16px 18px; border: var(--dk-card-line); border-radius: var(--dk-r-card); background: var(--dk-card); box-shadow: var(--dk-card-shade); }
@@ -217,6 +275,11 @@ textarea.pb-in { height: auto; min-height: 64px; padding: 8px 11px; line-height:
   .pb-prow { grid-template-columns: minmax(0, 1fr) auto; }
   .pb-prow .pj, .pb-prow .pc, .pb-prow .ns, .pb-prow .x, .pb-prow .pl { grid-column: 1 / -1; }
   .pb-prow .x { justify-content: flex-start; }
+  .pb-withcard { grid-template-columns: minmax(0, 1fr); }
+  .pb-withcard > aside { order: -1; max-width: 340px; }
+}
+@container pb (max-width: 700px) {
+  .pb-note1.two { grid-template-columns: minmax(0, 1fr); }
 }
 @container pb (max-width: 480px) {
   .pb-head h1 { font-size: 18px; }
@@ -224,4 +287,8 @@ textarea.pb-in { height: auto; min-height: 64px; padding: 8px 11px; line-height:
   .pb-cell { height: auto; min-height: 32px; padding: 4px 10px; flex-wrap: wrap; }
   .pb-fields { grid-template-columns: minmax(0, 1fr); }
   .pb-views.dk-intel a { padding: 0 11px; }
+  .pb-ver { padding: 10px 0 2px; border: 0; background: none; }
+  .pb-paper:not(.pb-card) { padding: 14px 14px 16px; }
+  .pb-about { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .pb-about dd + dt { margin-top: 6px; }
 }

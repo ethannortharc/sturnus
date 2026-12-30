@@ -7,8 +7,8 @@ use rusqlite::{Connection, params, params_from_iter};
 use serde_json::{Map, Value, json};
 use sturnus_store::py::{Arg, Row, dicts, one};
 
-use super::{Matters, Rows, among, at};
-use crate::py::{basename, clipv, eq, get, int, items, lower, num0, or, pylen, text, truthy};
+use super::{Matters, Rows, Scoped, among, at, unsaid};
+use crate::py::{basename, clipv, get, int, items, lower, num0, or, pylen, sha1_hex, text, truthy};
 use crate::words::Counter;
 use crate::{ACTIVE, STAGES, day_start, day_starts};
 
@@ -35,6 +35,16 @@ pub struct Gathered {
     pub now: f64,
 }
 
+/// What the decision D, noted on the task T, is found by, whatever else is decided after it: an address names it by this.
+fn decision_id(t: &Value, d: &Value) -> String {
+    let of = [
+        text(get(t, "id")),
+        num0(&or(get(d, "at"), 0)).to_string(),
+        text(get(d, "what")),
+    ];
+    sha1_hex(&of.join("\x1f"))[..10].to_string()
+}
+
 /// `max(xs)` of numbers: the first of the greatest.
 fn max_of(xs: impl IntoIterator<Item = Value>) -> Value {
     let mut best: Option<Value> = None;
@@ -53,8 +63,9 @@ impl Matters {
     /// person's own words three, any other step one), of two touched as much the one it came to first. A file of
     /// another project looked at, or another project named, does not move it; it moves only once more of its work is
     /// on another than on the one it had. A session whose steps touched no project (nothing but talk, or not gone
-    /// through by these rules yet): where the last of its words went, as before. With that: which sessions have
-    /// words that were gone through, and the sessions placed whole.
+    /// through by these rules yet), or only some that do not count for it (`only_its_own`: another workspace's, that
+    /// it changed nothing in): where the last of its words went, as before. With that: which sessions have words that
+    /// were gone through, and the sessions placed whole.
     pub(crate) fn _of_c(&self, c: &Connection, rows: &Rows) -> Result<Of> {
         let mut of = Map::new();
         // (one MAX and no other aggregate: SQLite then takes the other columns from the row that holds it)
@@ -145,18 +156,48 @@ impl Matters {
             if at(m, "kind") == "talk" {
                 continue;
             }
-            let title = if truthy(at(m, "title")) {
-                at(m, "title").clone()
-            } else {
-                json!(basename(&text(at(m, "key"))))
-            };
-            let mut row = json!({"id": at(m, "id"), "title": title, "kind": at(m, "kind")});
+            let mut row =
+                json!({"id": at(m, "id"), "title": Self::called(m), "kind": at(m, "kind")});
             if whole.get(&kid).is_some_and(|(_, how)| how == "said") {
                 row["put"] = json!(true); // (the person's own word on the session: the page offers to take it back)
             }
             out.insert(kid, row);
         }
         Ok(out)
+    }
+
+    /// The project each of ROOTS is (repositories, and folders that are none), for a list of them: root -> `matter`, its
+    /// id, and `title`, as `of_sessions` has them. Of one that was made one with another, the other's, and `merged`, the
+    /// id it has by itself: what was begun under that one is found by it. Only of those the record has one of: where no
+    /// session has worked yet there is none.
+    pub fn of_roots(&self, roots: &[&str]) -> Result<HashMap<String, Map<String, Value>>> {
+        let rows = self.rows()?;
+        let mut out = HashMap::new();
+        for root in roots {
+            let own = Self::mid("repo", &self.roots.as_known(root.to_string()));
+            if !rows.contains_key(&own) {
+                continue;
+            }
+            let mid = self.real(&rows, &own);
+            let Some(m) = rows.get(&mid) else { continue };
+            let mut of = Map::new();
+            of.insert("matter".into(), json!(mid));
+            of.insert("title".into(), Self::called(m));
+            if mid != own {
+                of.insert("merged".into(), json!(own));
+            }
+            out.insert(root.to_string(), of);
+        }
+        Ok(out)
+    }
+
+    /// What the matter of the row M is called: as the person named it, else as its folder is.
+    fn called(m: &Value) -> Value {
+        if truthy(at(m, "title")) {
+            at(m, "title").clone()
+        } else {
+            json!(basename(&text(at(m, "key"))))
+        }
     }
 
     /// The matter the work of the session called NAME is on, as `of_sessions` has it (a project only): of the
@@ -232,6 +273,18 @@ impl Matters {
         })
     }
 
+    /// The folder whose repositories are a workspace's, by its folder P: that one, and for a workspace kept in
+    /// …/game/workspace what …/game is for (a repository beside it is its too).
+    pub(crate) fn base_of(&self, p: &Value) -> String {
+        let base = text(get(p, "path")).trim_end_matches('/').to_string();
+        let up = crate::py::dirname(&base);
+        if lower(&basename(&base)) == "workspace" && up != "/" && up != self.roots.home {
+            up
+        } else {
+            base
+        }
+    }
+
     /// The workspace a matter is in: the one whose folder holds its repository, or its session's.
     pub(crate) fn _scope(&self, spaces: &[Row], m: &Value, kept: &Map<String, Value>) -> Value {
         if at(m, "kind") == "repo" {
@@ -239,17 +292,7 @@ impl Matters {
             let mut best: (String, Value) = (String::new(), Value::Null);
             for sp in spaces {
                 for p in crate::py::at(sp, "places").as_array().into_iter().flatten() {
-                    // (a workspace kept in …/game/workspace is what …/game is for: a repository beside it is its too)
-                    let base = text(get(p, "path")).trim_end_matches('/').to_string();
-                    let up = crate::py::dirname(&base);
-                    let base = if lower(&basename(&base)) == "workspace"
-                        && up != "/"
-                        && up != self.roots.home
-                    {
-                        up
-                    } else {
-                        base
-                    };
+                    let base = self.base_of(p);
                     if format!("{key}/").starts_with(&format!("{base}/"))
                         && base.chars().count() > best.0.chars().count()
                     {
@@ -349,25 +392,42 @@ impl Matters {
         now: Option<f64>,
         fresh: bool,
     ) -> (Vec<Value>, Option<Value>) {
-        let (mut out, mut repo, mut mine) = (Vec::new(), None, Vec::new());
-        if at(m, "kind") == "repo" {
-            let key = text(at(m, "key"));
-            repo = Some(self.repo.of(&key, now, fresh));
-            let scope = json!((self.key_of)(&key));
-            mine = tasks
-                .iter()
-                .filter(|t| eq(get(t, "scope"), &scope))
-                .collect();
-        }
-        let has_tags = repo.as_ref().is_some_and(|r| truthy(&r["tags"]));
-        // (what is done is not released only while the repository has commits since its last release)
-        let last = match &repo {
-            Some(r) if has_tags => num0(&crate::py::or(&r["since_at"], r["tags"][0]["at"].clone())),
-            _ => 0.0,
+        let scoped = self.scoped(&Rows::from_iter([(text(at(m, "id")), m.clone())]));
+        let mine: Vec<&Value> = (tasks.iter())
+            .filter(|t| (get(t, "scope").as_str()).is_some_and(|s| scoped.contains_key(s)))
+            .collect();
+        self.parts_of(m, &mine, &scoped, now, fresh)
+    }
+
+    /// The way of the matter M, with the tasks that are its own: MINE, those noted for the ones made one with it among
+    /// them (`noted`), each done or out by the releases of the repository it was noted for: one that never released
+    /// anything has nothing out by being made one with another that has, nor by its folder's leading to another by now.
+    pub(crate) fn parts_of(
+        &self,
+        m: &Value,
+        mine: &[&Value],
+        scoped: &Scoped,
+        now: Option<f64>,
+        fresh: bool,
+    ) -> (Vec<Value>, Option<Value>) {
+        let mut out = Vec::new();
+        let own = text(at(m, "key"));
+        let left = (scoped.values()).any(|s| s.folder == own && s.elsewhere);
+        let repo = (at(m, "kind") == "repo" && !left).then(|| self.repo.of(&own, now, fresh));
+        // (when a repository last released, 0 for never; and whether it has commits since: only while it has is what is
+        // done not released)
+        let released = |r: &Value| {
+            let last = if truthy(&r["tags"]) {
+                num0(&crate::py::or(&r["since_at"], r["tags"][0]["at"].clone()))
+            } else {
+                0.0
+            };
+            (last, truthy(&r["since"]) && truthy(&r["ahead"]))
         };
-        let unreleased = repo
-            .as_ref()
-            .is_some_and(|r| truthy(&r["since"]) && truthy(&r["ahead"]));
+        let mut by: HashMap<&str, (f64, bool)> = HashMap::new();
+        if let Some(r) = &repo {
+            by.insert(&own, released(r));
+        }
         for t in mine {
             let st = get(t, "status");
             if st == "dropped" || (truthy(get(t, "archived")) && st != "done") {
@@ -377,8 +437,21 @@ impl Matters {
                 Some("backlog") => "idea",
                 Some("todo" | "waiting") => "wait",
                 Some("doing") => "doing",
-                _ if last == 0.0 || (unreleased && num0(get(t, "closed")) > last) => "done",
-                _ => "out",
+                _ => {
+                    let whose = get(t, "scope").as_str().and_then(|s| scoped.get(s));
+                    let folder = whose.map_or(own.as_str(), |s| &s.folder);
+                    let (last, unreleased) = *(by.entry(folder)).or_insert_with(|| {
+                        if whose.is_some_and(|s| s.elsewhere) {
+                            return (0.0, false);
+                        }
+                        released(&self.repo.of(folder, now, fresh))
+                    });
+                    if last == 0.0 || (unreleased && num0(get(t, "closed")) > last) {
+                        "done"
+                    } else {
+                        "out"
+                    }
+                }
             };
             out.push(json!({"id": format!("t:{}", text(get(t, "id"))), "kind": "task", "stage": stage, "title": get(t, "title"),
                 "now": or(get(t, "now"), ""), "next": or(get(t, "next"), ""), "at": get(t, "at"), "made": get(t, "made"),
@@ -397,6 +470,12 @@ impl Matters {
         (out, repo)
     }
 
+    /// Whether what is done here goes out in releases: its own repository, REPO, has some, or one of those made one with it,
+    /// by which some of its parts PS are out.
+    fn ships(repo: Option<&Value>, ps: &[Value]) -> bool {
+        repo.is_some_and(|r| truthy(&r["tags"])) || ps.iter().any(|p| p["stage"] == "out")
+    }
+
     /// The desk: how things stand now, every matter at its place, and what the person said today with what became
     /// of each word. LIVE: {kept id: {st: working | prompt | unseen | idle | stopped, line, at, ask}} as the deck sees
     /// the sessions; TASKS: the tasks as amail keeps them.
@@ -406,7 +485,7 @@ impl Matters {
         let (rows, kept, of) = (&g.rows, &g.kept, &g.of);
         let mut by: Vec<(String, Vec<String>)> = Vec::new();
         for (kid, mid) in of {
-            if kept.get(kid).is_some_and(|k| !truthy(at(k, "archived"))) {
+            if kept.get(kid).is_some_and(|k| !truthy(at(k, "archived"))) && !unsaid(live, kid) {
                 let mid = text(mid);
                 match by.iter_mut().find(|(m, _)| *m == mid) {
                     Some(e) => e.1.push(kid.clone()),
@@ -429,6 +508,14 @@ impl Matters {
                     .collect(),
             )
         })?;
+        let scoped = self.scoped(rows);
+        let of_task = |t: &Value| Some(&scoped.get(get(t, "scope").as_str()?)?.of);
+        let mut noted: HashMap<&str, Vec<&Value>> = HashMap::new();
+        for t in tasks {
+            if let Some(mid) = of_task(t) {
+                noted.entry(mid).or_default().push(t);
+            }
+        }
         let mut cards = Vec::new();
         let mut ordered: Vec<&Value> = rows.values().collect();
         ordered.sort_by(|a, b| num0(at(a, "pos")).total_cmp(&num0(at(b, "pos"))));
@@ -485,7 +572,8 @@ impl Matters {
             }
             let active = st != "idle" || now - num0(&when) < ACTIVE;
             let (ps, repo) = if active {
-                self.parts(m, tasks, Some(now), false)
+                let mine = noted.get(id.as_str()).map_or(&[][..], Vec::as_slice);
+                self.parts_of(m, mine, &scoped, Some(now), false)
             } else {
                 (Vec::new(), None)
             };
@@ -502,7 +590,7 @@ impl Matters {
                 "active": active, "text": clipv(&or(get(&lead.1, "line"), ""), 160), "last": clipv(get(&t, "last"), 160), "lead": lead.0,
                 "words": t["n"], "sessions": ks.len(), "bar": STAGES.iter().filter(|s| bar.get(s) > 0).map(|s| json!([s, bar.get(s)])).collect::<Vec<_>>(),
                 "synced": syncs.get(&id).cloned().unwrap_or(json!(0)), "said_at": t["at"], "since": or(get(&t, "since"), 0),
-                "ships": repo.as_ref().is_some_and(|r| truthy(&r["tags"])), "ahead": repo.as_ref().map_or(json!(0), |r| r["ahead_n"].clone())}));
+                "ships": Self::ships(repo.as_ref(), &ps), "ahead": repo.as_ref().map_or(json!(0), |r| r["ahead_n"].clone())}));
         }
         let since = day_start(now);
         let mut words = self.words(since, None, None, 80, Some(&g), Some(live))?;
@@ -594,25 +682,15 @@ impl Matters {
         }
         today.sort_by(|a, b| num0(&or(get(b, "at"), 0)).total_cmp(&num0(&or(get(a, "at"), 0))));
         // (decided without the person since yesterday: the tasks' own notes of decisions, by an agent)
-        let scope_of: Vec<(Value, String)> = rows
-            .values()
-            .filter(|m| at(m, "kind") == "repo")
-            .map(|m| (json!((self.key_of)(&text(at(m, "key")))), text(at(m, "id"))))
-            .collect();
         let mut decided: Vec<Value> = Vec::new();
         for t in tasks {
-            let mid = scope_of
-                .iter()
-                .rev()
-                .find(|(s, _)| eq(s, get(t, "scope")))
-                .map(|(_, m)| m.clone());
             for d in items(get(t, "decisions")) {
                 if get(&d, "by") != "user"
                     && num0(&or(get(&d, "at"), 0)) >= now - 86400.0
                     && truthy(get(&d, "what"))
                 {
-                    decided.push(json!({"what": clipv(&d["what"], 200), "topic": clipv(get(&d, "topic"), 40), "why": clipv(get(&d, "why"), 200),
-                        "at": get(&d, "at"), "task": get(t, "id"), "matter": mid.as_ref().map_or(json!(""), |m| json!(self.real(rows, m))),
+                    decided.push(json!({"id": decision_id(t, &d), "what": clipv(&d["what"], 200), "topic": clipv(get(&d, "topic"), 40), "why": clipv(get(&d, "why"), 200),
+                        "at": get(&d, "at"), "task": get(t, "id"), "matter": of_task(t).map_or("", String::as_str),
                         "in": or(get(t, "title"), "")}));
                 }
             }
@@ -777,6 +855,17 @@ impl Matters {
         })
     }
 
+    /// Those of TASKS that were noted for the project MID, or for one that was made one with it (`scoped`).
+    pub(crate) fn noted<'t>(scoped: &Scoped, mid: &str, tasks: &'t [Value]) -> Vec<&'t Value> {
+        tasks
+            .iter()
+            .filter(|t| {
+                (get(t, "scope").as_str())
+                    .is_some_and(|s| scoped.get(s).is_some_and(|x| x.of == mid))
+            })
+            .collect()
+    }
+
     /// A matter opened: what it is, its way by stage, what is settled and what is open, the person's words in it and
     /// the sessions that work on it. Every row is a thread end the page can pull further (turn, part, commit).
     pub fn view(
@@ -794,23 +883,20 @@ impl Matters {
         let Some(m) = rows.get(&mid) else {
             return Ok(None);
         };
+        let lv = |kid: &str| get(live, kid).clone();
         let ks: Vec<String> =
             g.of.iter()
-                .filter(|(kid, x)| **x == mid && g.kept.contains_key(*kid))
+                .filter(|(kid, x)| **x == mid && g.kept.contains_key(*kid) && !unsaid(live, kid))
                 .map(|(k, _)| k.clone())
                 .collect();
-        let lv = |kid: &str| get(live, kid).clone();
-        let (ps, repo) = self.parts(m, tasks, Some(now), false);
-        let scope = (at(m, "kind") == "repo").then(|| json!((self.key_of)(&text(at(m, "key")))));
-        let mine: Vec<&Value> = tasks
-            .iter()
-            .filter(|t| scope.as_ref().is_some_and(|s| eq(get(t, "scope"), s)))
-            .collect();
+        let scoped = self.scoped(rows);
+        let mine = Self::noted(&scoped, &mid, tasks);
+        let (ps, repo) = self.parts_of(m, &mine, &scoped, Some(now), false);
         let mut settled: Vec<Value> = Vec::new();
         for t in &mine {
             for d in items(get(t, "decisions")) {
                 if truthy(get(&d, "what")) {
-                    settled.push(json!({"what": clipv(&d["what"], 300), "topic": clipv(get(&d, "topic"), 40), "why": clipv(get(&d, "why"), 300),
+                    settled.push(json!({"id": decision_id(t, &d), "what": clipv(&d["what"], 300), "topic": clipv(get(&d, "topic"), 40), "why": clipv(get(&d, "why"), 300),
                         "by": if get(&d, "by") == "user" { "you" } else { "agent" }, "at": get(&d, "at"), "task": get(t, "id"), "in": or(get(t, "title"), "")}));
                 }
             }
@@ -863,7 +949,7 @@ impl Matters {
             "space": at(m, "space"), "folder": if at(m, "kind") == "repo" { at(m, "key").clone() } else { json!("") },
             "st": st, "words": t["n"], "since": t["since"], "at": max_of(ats), "hidden": truthy(at(m, "hidden")), "merged": merged,
             "synced": synced,
-            "parts": parts, "ships": repo.as_ref().is_some_and(|r| truthy(&r["tags"])), "branch": repo.as_ref().map_or(json!(""), |r| r["branch"].clone()),
+            "parts": parts, "ships": Self::ships(repo.as_ref(), &ps), "branch": repo.as_ref().map_or(json!(""), |r| r["branch"].clone()),
             "ahead": repo.as_ref().map_or(json!([]), |r| r["ahead"].clone()), "since_tag": repo.as_ref().map_or(json!(""), |r| or(&r["since"], "")),
             "settled": settled, "open": ps.iter().filter(|p| p["kind"] == "task" && among(&p["stage"], &["wait", "doing"])).cloned().collect::<Vec<_>>(),
             "said": self.words(0.0, None, Some(&mid), 40, Some(&g), Some(live))?, "sessions": sessions,

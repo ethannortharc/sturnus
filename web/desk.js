@@ -8,8 +8,8 @@
 // an idea. A phone keeps the pages it has.
 'use strict';
 const K2 = { parseRoute, build, render, drawSettings };
-const DK = { d: null, at: 0, busy: false, err: '', came: Date.now() / 1000, was: store.get('deck.dkHere', 0), rest: new Set(), to: null, picked: false, menu: false, sending: false,
-  draft: '', pend: null, ans: null, asks: {}, sync: {}, mem: null, memAt: 0, memShow: 'all', memBy: 'all', m: {}, open: store.get('deck.dkOpen', {}), orig: {}, parts: {}, said: null, saidAt: 0, saidDays: 3, model: null, move: null };
+const DK = { d: null, at: 0, busy: false, err: '', came: Date.now() / 1000, was: store.get('deck.dkHere', 0), rest: new Set(), lines: new Map(), menu: false, sending: false, sendingTo: '', sendingSay: '', settled: null,
+  pend: null, ans: null, asks: {}, sync: {}, mem: null, memAt: 0, memShow: 'all', memBy: 'all', m: {}, open: store.get('deck.dkOpen', {}), orig: {}, parts: {}, said: null, saidAt: 0, saidDays: 3, model: null, move: null };
 DK.th = new Set(); DK.align = ''; DK.aligned = new Set(); DK.team = {}; DK.prod = {};  // (the threads pulled on the bot's page; the matter the aligning page picked and those gone through on a visit; the teams' pages)
 const DLOOK = { glass: ['玻璃', 'Glass'], paper: ['纸面', 'Paper'], block: ['色块', 'Blocks'] };
 const DLOOK_SAY = { glass: ['框架半透明、有高光，正文在接近不透明的底上', 'A translucent frame with highlights; text on a nearly solid ground'], paper: ['暖灰底，平，细线分隔', 'Warm grey, flat, hairlines'],
@@ -33,8 +33,6 @@ const DHOW = { steps: ['这一轮动了它的文件', 'this turn touched its fil
 const DWST = { held: ['还没发出', 'Not sent yet', 'you'], on: ['做着时你又说了下一句', 'Next word came mid-work', 'idle'], asking: ['在查记录', 'Reading the record', 'go'], asked: ['答了', 'Answered', 'idle'], failed: ['没答上来', 'No answer', 'you'], go: ['在做', 'Under way', 'go'], done: ['做完了', 'Done', 'done'], cut: ['中断了，没有答完', 'Broken off', 'you'], with: ['和下一句一起', 'With the next', 'idle'], none: ['没有回音', 'No answer', 'idle'], idea: ['收着了', 'Kept', 'idea'], used: ['用上了', 'Used', 'done'], dropped: ['放下了', 'Dropped', 'idle'], next: ['下一步等你定', 'Next step is yours', 'you'], handed: ['交出去了', 'Handed on', 'done'] };
 const DI = {
   gear: KI.gear, find: KI.find, x: KI.x,
-  tree: '<svg viewBox="0 0 20 20"><path d="M5 4v12M5 7h5M5 12h8"/><circle cx="12" cy="7" r="1.6"/><circle cx="15" cy="12" r="1.6"/></svg>',
-  board: '<svg viewBox="0 0 20 20"><rect x="3.5" y="4" width="3.6" height="12" rx="1.2"/><rect x="8.2" y="4" width="3.6" height="8" rx="1.2"/><rect x="12.9" y="4" width="3.6" height="10" rx="1.2"/></svg>',
   out: '<svg viewBox="0 0 20 20"><path d="M11 4h5v5M16 4l-7 7M8 5H5.5A1.5 1.5 0 0 0 4 6.5v8A1.5 1.5 0 0 0 5.5 16h8a1.5 1.5 0 0 0 1.5-1.5V12"/></svg>',
   pin: '<svg viewBox="0 0 20 20"><path d="M7.5 3.5h5l-.6 4.2 2.6 2.8H5.500l2.600-2.800zM10 10.500v6"/></svg>',
   split: '<svg viewBox="0 0 20 20"><rect x="3.5" y="5.5" width="8" height="10" rx="1.8"/><path d="M8.5 5.5V5A1.5 1.5 0 0 1 10 3.5h5A1.5 1.5 0 0 1 16.500 5v7a1.5 1.5 0 0 1-1.5 1.5h-.5"/></svg>',
@@ -87,7 +85,7 @@ function dkPlugParts(view, box) {
     if (!el) { el = document.createElement('div'); el.dataset.plugPart = p.key; box.appendChild(el); delete sig[k]; }
     try {
       if (typeof p.load === 'function' && (last === undefined || Math.abs(now - last) >= DKPLUG_EVERY)) { DKPLUG_LOADED.set(k, now); p.load(); }
-      draw(k, [p.sig ? p.sig() : 0, LANG], () => dkKeepFocus(el, () => { el.innerHTML = p.html(); }));
+      draw(k, [p.sig ? p.sig() : 0, LANG], () => stayPut(el, () => dkKeepFocus(el, () => { el.innerHTML = p.html(); })));
     } catch (e) { console.error(e); }
   }
 }
@@ -100,9 +98,7 @@ const dkDay = ts => { const d = new Date(ts * 1000), p = n => String(n).padStart
 const dkDate = ts => { const d = new Date(ts * 1000); return tt(`${d.getMonth() + 1}月${d.getDate()}日`, d.toLocaleDateString('en', { month: 'short', day: 'numeric' })); };
 const dkMatter = id => ((DK.d || {}).cards || []).find(c => c.id === id);
 const dkHref = id => `#/m/${encodeURIComponent(id)}`;
-// (the way to a session by the id it is kept under. A phone has the older pages, which know a session by its live id: one
-// that runs is opened there; one that has stopped has no page on a phone, and the way leads to the sessions)
-const dkK = id => { if (!phone()) return kHref({ id }); const k = (S.kept || []).find(x => x.id === id); return k && k.live ? `#/s/${encodeURIComponent(k.live)}` : '#/'; };
+const dkK = id => kHref({ id });  // (the way to a session by the id it is kept under)
 const dkChip = (st, text) => `<span class="dk-chip st-${st}">${esc(text)}</span>`;
 const dkDot = st => `<i class="dk-dot st-${st}" aria-hidden="true"></i>`;
 // (a matter's way as one bar: each stage that has parts, wider with more of them but never out of sight)
@@ -139,9 +135,10 @@ window.parseRoute = function () {
 };
 
 // ---------- what the deck knows of the matters ----------
-async function dkGet(path, most) {  // (MOST: as api's)
+async function dkGet(path, most, said) {  // (MOST: as api's; SAID is told the answer's status)
   const r = await fetch(path, { cache: 'no-store', ...(most ? { signal: AbortSignal.timeout(most * 1000) } : {}) });
   if (r.status === 401) { location.reload(); return null; }
+  if (said) said(r.status);
   return r.ok ? r.json() : null;
 }
 // (a page of the Bot's opened afresh: the desk's data is asked for as the page starts, beside the deck's state and not
@@ -162,14 +159,30 @@ async function dkLoad(force) {
   DK.at = Date.now(); DK.busy = false;
   if (dkOn()) render();
 }
+// (`asked`: when what is there was asked for; `bad`: the deck could not say this time, and is asked again shortly. Asked
+// for once more while an answer is on its way, as after something was done, that answer may be from before it: it is not
+// taken, and the next one is)
 async function dkLoadM(id, force) {
-  const c = DK.m[id] || (DK.m[id] = { v: null, at: 0, busy: false, missing: false });
-  if (c.busy || document.hidden || (!force && Date.now() - c.at < 5000)) return;
+  const c = DK.m[id] || (DK.m[id] = { v: null, at: 0, asked: 0, busy: false, again: false, missing: false, bad: false });
+  if (c.busy) { if (force) c.again = true; return; }
+  if (document.hidden || (!force && Date.now() - c.at < 5000)) return;
   c.busy = true;
-  try { const v = await dkGet(`/api/matter?id=${encodeURIComponent(id)}`); c.v = v || c.v; c.missing = !v; } catch {}
-  c.at = Date.now(); c.busy = false;
+  do {
+    const asked = Date.now();
+    let st = 0, v = null;
+    c.again = false;
+    try { v = await dkGet(`/api/matter?id=${encodeURIComponent(id)}`, 0, n => { st = n; }); } catch {}
+    if (c.again && c.v) continue;
+    if (v) Object.assign(c, { v, asked });
+    c.missing = st === 404; c.bad = !v && !c.missing;
+  } while (c.again);
+  c.at = Date.now() - (c.bad ? 3000 : 0); c.busy = false;
   if (dkOn()) render();
 }
+// (as the project ID has it: what was read when it was another one's, or is another one's since, is not its own)
+const dkV = id => { const { v } = DK.m[id] || {}; return v && v.id === id ? v : null; };
+const dkStale = () => { for (const c of Object.values(DK.m)) { c.at = 0; c.again = c.busy; } };  // (something was done: read anew where it is shown)
+const dkWaitSay = c => (c && c.missing ? tt('没有这件事了。', 'This matter is gone.') : c && c.bad ? tt('这次没读到，正在重试……', 'Not read this time: trying again…') : tt('读取中……', 'Loading…'));
 // (a thread pulled: read once, kept while the page is open)
 async function dkPull(key, path) {
   if (DK.orig[key]) return;
@@ -181,10 +194,10 @@ async function dkAct(body, quiet) {
   let j;
   try { j = await api('matter', body); } catch (e) { toast(tt(`没连上 sturnus 服务：${e.message}`, `Could not reach the sturnus service: ${e.message}`), false); return { ok: false }; }
   if (j.msg && !quiet) toast(j.msg, j.ok);
-  DK.at = 0; for (const k in DK.m) DK.m[k].at = 0;
+  DK.at = 0; dkStale();
   DK.saidAt = 0;
   dkLoad(true);
-  if (route.name === 'matter' && route.id) dkLoadM(route.id, true);
+  if ((route.name === 'matter' || pjOn()) && route.id) dkLoadM(route.id, true);
   if (route.name === 'said') dkLoadSaid(true);
   return j;
 }
@@ -295,10 +308,10 @@ setInterval(() => {
 function dkCrumb() {
   if (route.name === 'matter') {
     if (!route.id) return tt('看板', 'Board');
-    const c = dkMatter(route.id) || (DK.m[route.id] || {}).v;
+    const c = dkMatter(route.id) || dkV(route.id);
     return (c ? c.title : tt('一件事', 'A matter')) + (route.tab === 'board' ? ' · ' + tt('看板', 'Board') : '');
   }
-  if (route.name === 'team' || route.name === 'product') { const c = dkMatter(route.id) || (DK.m[route.id] || {}).v; return (c ? c.title : tt('一件事', 'A matter')) + ' · ' + (route.name === 'team' ? tt('派一队', 'A team') : tt('产品', 'The product')); }
+  if (route.name === 'team' || route.name === 'product') { const c = dkMatter(route.id) || dkV(route.id); return (c ? c.title : tt('一件事', 'A matter')) + ' · ' + (route.name === 'team' ? tt('派一队', 'A team') : tt('产品', 'The product')); }
   if (route.name === 'pack') return pkCrumb();  // (a project's package: pack.js, which knows its name)
   return { answer: tt('一句话的去向', 'What became of words') }[route.name] || '';
 }
@@ -315,7 +328,9 @@ function dkIntelNav() {
 // one to the other stands at the same place on both, the inside is come back to where it was left, and one key (B) goes
 // across)
 const DK_INSIDE = /^#\/(?!(desk|over|said|align|mem|learned|model|board|packs)$|(review|sync|a|m|flows)(\/|$))/;
-const dkIsInside = h => DK_INSIDE.test(h) && !DKPLUG.here.some(re => re.test(h));
+// (a project's pages stand on the inside)
+const DK_PROJECT = /^#\/(m|sync)\/[^/]/;
+const dkIsInside = h => (DK_INSIDE.test(h) || DK_PROJECT.test(h)) && !DKPLUG.here.some(re => re.test(h));
 const dkInside = () => { const h = store.get('deck.inside', '#/'); return typeof h === 'string' && h.length < 400 && dkIsInside(h) ? h : '#/'; };
 // (a report written since the reports were last looked at: a dot on 「简报」 here, and nowhere else; meanwhile it leads to
 // that report, whichever span was looked at last)
@@ -331,6 +346,7 @@ function dkInsideTab() {
   return `<i class="sep" aria-hidden="true"></i><a href="${esc(dkInside())}" class="in" title="${tt('会话：每条会话、它的对话和终端。回到你上次看的地方（按 B 来回切换）', 'Sessions: every session, its conversation and terminal, where you last were (B goes across)')}">${tt('会话', 'Sessions')}<b>${live}</b>${need ? `<i class="st-you">${need}</i>` : ''}</a>`;
 }
 function dkFrame(body) {
+  if (pjOn()) return pjFrame(body);
   return `<div class="dk${phone() ? ' ph' : ''}"><header class="dk-bar"><a class="dk-brand" href="#/desk" title="Sturnus"><img class="logo" src="icon.svg" alt=""><b>Sturnus</b></a>
     <nav class="dk-tabs" id="dkTabs" aria-label="${tt('看哪一面', 'Views')}"></nav><span class="sp"></span><span id="dkBarR" class="dk-bar-r"></span></header>
     <nav class="dk-intel" id="dkIntel" aria-label="${tt('情报的几页', 'The pages of what the deck knows')}" hidden></nav>
@@ -338,6 +354,7 @@ function dkFrame(body) {
     <form class="dk-line" id="dkLine" autocomplete="off"></form></div>`;
 }
 function dkDrawBar() {
+  if (pjOn()) return pjDrawBar();
   if (!$('#dkTabs')) return;
   const live = (S.kept || []).filter(k => k.live && !k.archived).length, need = (S.sessions || []).filter(s => attention(s)).length;
   const due = dkDue();
@@ -389,13 +406,39 @@ function dkDues() {
     .map(c => ({ id: c.id, title: c.title, days: c.synced ? (d.now - c.synced) / 86400 : 0 }));
 }
 function dkDue() { return dkDues()[0] || null; }
-// (the line: what is said goes to the matter it is for — the one this page is, the one picked, the one named — else it is kept)
+// (the line: what is said goes to the matter it is for — the one picked, the one this page is, the one named — else it is kept)
 // (the matter whose own page this is: its brief, its product, its team, its package, its pages and files)
-const dkOwn = () => (['matter', 'product', 'team', 'pack', 'files'].includes(route.name) && route.id) || '';
+const dkOwn = () => ((['matter', 'product', 'team', 'pack', 'files'].includes(route.name) || pjOn()) && route.id && plId(route.id)) || '';
+// (a project's pages have a line of their own, the bot's pages one between them, OWN. What is written in it for another,
+// the one the person picked, { to }, or to be kept, { to: null }, is a draft of its own: whom it is for is in its key, so
+// that no draft goes to another than it was written for. DK.lines: which of them the line has in sight, by OWN; none said,
+// the one for its own)
+const dkLineKey = (own, pick) => `l:${own}${pick ? `>${pick.to || '-'}` : ''}`;
+const dkLineOf = key => { const [own, to] = key.slice(2).split('>'); return { own, pick: to ? { to: to === '-' ? null : to } : undefined }; };
+const dkPick = () => DK.lines.get(dkOwn());
+const dkLineAt = () => dkLineKey(dkOwn(), dkPick());
+function dkLineSee(own, pick) { if (pick && pick.to !== own) DK.lines.set(own, pick); else DK.lines.delete(own); }
+function dkPickSet(to) { const was = dkLineAt(); dkLineSee(dkOwn(), { to: to || null }); wordsTake(was, dkLineAt()); }
+// (those with something written in them, the one for its own first; and what the one KEY is for is called)
+const dkDrafts = own => [...WORDS.keys()].filter(k => (k === `l:${own}` || k.startsWith(`l:${own}>`)) && wordsOf(k).trim()).sort((a, b) => a.length - b.length);
+const dkName = id => (dkMatter(id) || dkV(id) || plProj(id)).title || id;
+const dkLineFor = key => { const { own, pick } = dkLineOf(key), to = pick ? pick.to : own; return to ? dkName(to) : pick ? tt('先收着', 'to be kept') : 'Bot'; };
+WORDS_OPEN.l = key => { const { own, pick } = dkLineOf(key); if (own === dkOwn()) { dkLineSee(own, pick); dkDrawLine(); } };
+// (a new state may call what things go by something else: two projects are made one, a repository became a project, a session
+// got the name that lasts. What was begun is by the new name at once, whatever page is up; the draft that is in sight
+// stays in sight)
+function dkSettle() {
+  const box = $('#dkSay'), seen = box && box.dataset.words && wordsOf(box.dataset.words).trim() ? [box.dataset.words] : [];
+  DK.lines = new Map([...[...DK.lines].map(([own, pick]) => dkLineKey(own, pick)), ...seen].map(key => { const { own, pick } = dkLineOf(plKeyNow(key)); return [own, pick]; }));
+  for (const [own, pick] of DK.lines) if (!pick) DK.lines.delete(own);
+  kNewSettle();
+  wordsSettle(plKeyNow);
+}
 function dkLineTo() {
-  if (DK.picked) return DK.to;
+  const pick = dkPick();
+  if (pick) return pick.to;
   if (dkOwn()) return dkOwn();
-  const el = $('#dkSay'), text = el ? el.value.toLowerCase() : '', hits = new Set();
+  const text = wordsOf('l:').toLowerCase(), hits = new Set();
   for (const c of (DK.d || {}).cards || []) {
     const t = (c.title || '').toLowerCase();
     if (t.length < 3) continue;
@@ -410,20 +453,29 @@ function dkDrawLine() {
     f.innerHTML = `<button type="button" class="dk-to" id="dkTo" aria-haspopup="menu"></button><div class="dk-to-menu" id="dkToMenu" role="menu" hidden></div>
       <label for="dkSay" class="dk-hide">${tt('说点什么', 'Say something')}</label>
       <input id="dkSay" type="text" enterkeyhint="send" placeholder="${tt('跟 bot 说点什么', 'Say something to the bot')}">
+      <button type="button" class="dk-also" id="dkAlso" hidden></button>
       <button type="submit" class="dk-key" id="dkGo" aria-label="${tt('说', 'Say')}" title="${tt('说（回车）', 'Say (Enter)')}"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 16V4.5M4.8 9.6 10 4.4l5.2 5.2"/></svg></button>`;
-    // (what was begun in the line is still there on the next page: the line is one, whatever page it stands under)
-    $('#dkSay').value = DK.draft;
-    $('#dkSay').addEventListener('input', () => { DK.draft = $('#dkSay').value; dkDrawLine(); });
     // (Enter says it; not the Enter that only ends a word being composed, which some browsers also send to the form)
     $('#dkSay').addEventListener('keydown', e => { if (e.key !== 'Enter') return; e.preventDefault(); if (!e.isComposing && e.keyCode !== 229 && !e.shiftKey && !e.altKey) dkSend(); });
   }
-  const to = dkLineTo(), c = to && (dkMatter(to) || ((DK.m[to] || {}).v)), fixed = dkOwn() && !DK.picked;
-  const reads = !to && !DK.picked && store.get('deck.judge', true);  // (no matter named, and nothing picked: the bot reads the words)
-  draw('dk-to', [to, c && c.title, DK.picked, DK.menu, DK.sending, LANG, ((DK.d || {}).cards || []).length, reads], () => {
+  const own = dkOwn();
+  // (a page that was just built: a draft that waits is what its line shows)
+  if ($('#dkSay').dataset.words === undefined && !wordsOf(dkLineAt()).trim() && dkDrafts(own).length) dkLineSee(own, dkLineOf(dkDrafts(own)[0]).pick);
+  wordsBind($('#dkSay'), dkLineAt());
+  for (const [x, p] of [...DK.lines]) if (x !== own && !wordsOf(dkLineKey(x, p)).trim()) DK.lines.delete(x);  // (picked on a page that was left with nothing written: its own again)
+  const pick = dkPick(), to = dkLineTo(), c = to && (dkMatter(to) || dkV(to)), fixed = own && !pick, also = dkDrafts(own).filter(k => k !== dkLineAt());
+  const reads = !to && !pick && store.get('deck.judge', true);  // (no matter named, and nothing picked: the bot reads the words)
+  draw('dk-to', [own, to, c && c.title, !!pick, DK.menu, DK.sending, DK.sendingTo, DK.sendingSay, also, LANG, ((DK.d || {}).cards || []).length, reads], () => {
+    // (what is on its way stands behind the field, in grey, until something else is written or it is there)
+    $('#dkSay').placeholder = DK.sending ? DK.sendingSay : pjOn() && fixed ? tt('说一句，交给做它的会话', 'Say something to the session that works on it') : tt('跟 bot 说点什么', 'Say something to the bot');
+    // (words begun in this line for another, too, which are not in sight: the way to them)
+    $('#dkAlso').hidden = !also.length;
+    $('#dkAlso').textContent = tt(`另有 ${also.length} 句`, `${also.length} more`);
+    $('#dkAlso').title = also.length ? tt(`这里还有没发出去的话，给：${also.map(dkLineFor).join('、')}。点一下换到它`, `Also begun here and not sent, for: ${also.map(dkLineFor).join(', ')}. A click brings it into the line`) : '';
     // (what the line shows is what it does: with a matter to send to, it never says it will only keep the words)
     $('#dkTo').innerHTML = to ? `<small>${tt('对', 'To')}</small><b>${esc(c ? c.title : tt('这件事', 'this matter'))}</b>` : `<b>${reads ? 'Bot' : tt('先收着', 'Keep it')}</b>`;
     $('#dkTo').className = 'dk-to' + (to ? ' on' : '');
-    $('#dkTo').title = to ? (fixed ? tt('这句话发给这件事的会话', 'This goes to the session that works on this matter') : DK.picked ? tt('你选的', 'Your pick') : tt('提到了它的名字', 'Named in what you wrote'))
+    $('#dkTo').title = to ? (fixed ? tt('这句话发给这件事的会话', 'This goes to the session that works on this matter') : pick ? tt('你选的', 'Your pick') : tt('提到了它的名字', 'Named in what you wrote'))
       : reads ? tt('没提到哪件事：bot 读一遍，是给哪件事的就先给你看再发，是问题就读记录回答，其余的先收着。点这里可以自己选', 'No matter named: the bot reads it. Words for a matter are shown to you before they go, a question is answered from the record, the rest is kept. Click to pick yourself')
         : tt('没提到哪件事：存成一条想法，不发给任何会话', 'No matter named: kept as an idea, sent to no session');
     $('#dkGo').disabled = DK.sending;
@@ -434,8 +486,19 @@ function dkDrawLine() {
     if (DK.menu) menu.innerHTML = `<button type="button" role="menuitem" data-dk-to="">${tt('先收着（存成想法）', 'Keep it (as an idea)')}</button>` + ((DK.d || {}).cards || []).filter(x => x.active).map(x => `<button type="button" role="menuitem" data-dk-to="${esc(x.id)}">${dkDot(x.st)}<span>${esc(x.title)}</span></button>`).join('');
   });
 }
-// (a decision named in the line, to be overturned: put before what is already written there, never in its place)
-function dkQuote(what) { const el = $('#dkSay'); el.value = tt(`「${what}」不要这样，改成：`, `Not “${what}”. Instead: `) + el.value; DK.draft = el.value; }
+WORDS_SHOW.dkSay = () => dkDrawLine();
+// (words a button puts into the line, for the person to finish or to send: TO is the project they are for, or none. They
+// stand before what is there, when that is for the same; words for another that are in sight are not put away for these)
+function dkPutFor(to, words) {
+  const own = dkOwn(), pick = dkPick(), el = $('#dkSay');
+  if (wordsOf(dkLineAt()).trim() && ((pick ? pick.to : own) || '') !== (to || '')) return void toast(tt('输入框里还有没发出去的话：先发出去或清掉，再放这句。', 'The line holds words not sent yet: send or clear them, then put these in.'), false);
+  dkLineSee(own, to ? { to } : undefined);
+  const key = dkLineAt(), had = wordsOf(key);
+  wordsPut(key, words + (had ? ` ${had}` : ''));
+  dkDrawLine();
+  if (el) { el.focus(); el.selectionStart = el.selectionEnd = words.length; }
+}
+const dkOverturn = (to, what) => dkPutFor(to, tt(`「${what}」不要这样，改成：`, `Not “${what}”. Instead: `));  // (a decision that is to be another)
 // ---------- what the bot can call up by name: pages and views that are there, each filling itself from the record ----------
 const DCARD = { brief: ['简报', 'the brief'], board: ['看板', 'the board'], sync: ['对齐', 'aligning'], said: ['说过的', 'what was said'], review: ['简报', 'the briefing'], mem: ['记住的', 'what is remembered'], model: ['后台怎么组织', 'how the back is organised'], desk: ['桌面', 'the desk'], sessions: ['会话', 'the sessions'], team: ['队伍', 'the team'], product: ['产品', 'the product'] };
 function dkCardHref(card, matter, span) {
@@ -450,7 +513,7 @@ function dkCardSay(card, matter, span) {
 // ---------- words the bot took to be for a matter: shown before they go, and a moment to change that ----------
 // One strip at a time. Its clock runs only while it is in front of the person: on a page that has the line, in a
 // window that is shown, with no hand on it. Whatever is done with it names the words it was drawn for.
-const DK_WAIT = 6000;
+const DK_WAIT = 6000;  // (P.back puts its words into the line they were said in: app.js's wordsReturn)
 function dkPendSet(p, auto = true) { DK.pend = { ...p, auto, until: Date.now() + DK_WAIT, over: false, focus: false, busy: false, shown: false }; dkPendDraw(); }
 const dkPendHeld = p => !p.auto || p.over || p.focus || p.busy;
 function dkPendDraw() {
@@ -473,8 +536,15 @@ function dkPendDraw() {
   const say = p.busy ? tt('正在发……', 'Sending…') : dkPendHeld(p) ? tt('停着，等你定', 'Held: yours to say') : tt(`${left} 秒后发出`, `Goes in ${left} s`);
   if (el.querySelector('.n').textContent !== say) el.querySelector('.n').textContent = say;
 }
-// (the line gets back what did not go, before anything else typed there)
-function dkBack(text) { const el = $('#dkSay'); DK.draft = text + (DK.draft ? ' ' + DK.draft : ''); if (el) el.value = DK.draft; dkDrawLine(); }
+// (what did not go is in the line it was said in, for whom it was said, before anything else written there: BACK puts it
+// there. Where that is, is said on a page that has another line, or none, and where something else is being written)
+function dkBack(back) {
+  const free = !wordsOf(dkLineAt()).trim(), key = back(), { own, pick } = dkLineOf(key), here = own === dkOwn() && !!$('#dkSay');
+  if (here && free) dkLineSee(own, pick);
+  if (here) dkDrawLine();
+  if (here && dkLineAt() === key) return;
+  toast(here ? tt('没发出去的那句，在输入框旁边的「另有」里', 'What was not sent is behind “more”, beside the line') : own ? tt(`没发出去的那句，在「${dkName(own)}」那一页的输入框里`, `What was not sent is in the line on the page of ${dkName(own)}`) : tt('没发出去的那句，在桌面的输入框里', 'What was not sent is in the line on the desk'), false);
+}
 async function dkPendDo(how, to, pid) {
   const p = DK.pend;
   if (!p || p.busy || (pid && pid !== p.id)) return;  // (a control drawn for other words does nothing to these)
@@ -483,7 +553,7 @@ async function dkPendDo(how, to, pid) {
   const j = await dkAct(how === 'back' ? { do: 'unsay', judged: p.id } : how === 'keep' ? { do: 'idea', text: p.text, judged: p.id } : { do: 'say', id: m, text: p.text, judged: p.id }, how === 'back');
   if (DK.pend === p) { DK.pend = null; dkPendDraw(); }
   // (the words are the person's again whenever they did not end where asked: nothing typed is left nowhere)
-  if (how === 'back' || !j.ok) return dkBack(p.text);
+  if (how === 'back' || !j.ok) return dkBack(p.back);
   if (how === 'now' && !j.msg) toast(tt(`发给了 ${[c && c.title, j.session].filter(Boolean).join(' · ')}`, `Sent to ${[c && c.title, j.session].filter(Boolean).join(' · ')}`));
 }
 setInterval(() => {
@@ -514,8 +584,9 @@ function dkSrcSay(x) {
 function dkAnsMd(text, by) {
   let html;
   try { html = md(text); } catch (e) { html = `<p>${esc(text)}</p>`; }  // (text that cannot be made into markup is shown as it is, and the card is still there)
-  // (an answer's own links are not links: whatever their address and however they are written, the words and the address stand as text)
-  html = html.replace(/<a\b[^>]*>([\s\S]*?)<\/a>/g, (m0, t) => { const u = (/\bhref="([^"]*)"/.exec(m0) || [])[1] || ''; return !u || t === u ? `<span class="dk-url">${t}</span>` : `${t} <span class="dk-url">${u}</span>`; }).replace(/<\/?a\b[^>]*>/g, '');
+  // (an answer's own links are not links: whatever their address and however they are written, the words and the address stand
+  // as text. So do a link's to a file: its words, and where the file is)
+  html = html.replace(/<a class="mf"[^>]*>([\s\S]*?)<\/a>(?:<span class="mf-p"> \(([^<]*)\)<\/span>)?/g, (m0, t, at) => (at ? `${t.replace(/<i>:\d+<\/i>$/, '')} <span class="dk-url">${at}</span>` : `<span class="dk-url">${t}</span>`)).replace(/<a\b[^>]*>([\s\S]*?)<\/a>/g, (m0, t) => { const u = (/\bhref="([^"]*)"/.exec(m0) || [])[1] || ''; return !u || t === u ? `<span class="dk-url">${t}</span>` : `${t} <span class="dk-url">${u}</span>`; }).replace(/<\/?a\b[^>]*>/g, '');
   // (a source's mark keeps to the word before it (and the space between) and to the stop after it: a line never begins with the
   // mark or with a lone 「。」. The character before is never one of an entity's, so an escaped 「&amp;」 is not cut in two)
   const mark = k => (by[k] ? `<a class="dk-srcm" href="${dkSrcHref(by[k])}" title="${esc(dkSrcSay(by[k]))}">${k.slice(1)}</a>` : '');
@@ -597,42 +668,42 @@ function dkDrawAnswer() {
   draw('dk-ansp', [c && c.none, ...dkAnsSig(route.id, v)], () => dkKeepForm($('#dkAnsPage'), () => { $('#dkAnsPage').innerHTML = dkAnsHtml(route.id, false); }));
 }
 async function dkSend() {
-  const el = $('#dkSay'), text = el.value.trim(), pick0 = DK.pickN || 0;
+  const own = dkOwn(), key = dkLineAt(), pick = dkPick(), text = wordsOf(key).trim();  // (which line it is, and who was picked for it, as they are now: another page may be up when the answer comes)
   if (!text || DK.sending) return;
   // (words that are nothing but a web address, at the bot's own line on the desk with no matter picked: that page, in a
   // card. Looked for before a matter's name is looked for in the words: an address may hold one)
-  const addr = !DK.picked && !dkOwn() && dkSurfOn() && /^(?:(?:打开|看看|显示|open|show)\s*)?(https?:\/\/\S+)$/i.exec(text), web = addr && 'web:' + addr[1].replace(/^https?/i, x => x.toLowerCase());
+  const addr = !pick && !own && dkSurfOn() && /^(?:(?:打开|看看|显示|open|show)\s*)?(https?:\/\/\S+)$/i.exec(text), web = addr && 'web:' + addr[1].replace(/^https?/i, x => x.toLowerCase());
   const to = web && dkKey(web) ? null : dkLineTo();
   if (DK.pend) return toast(tt('上一句还没发出：先定它（现在发、改发、收着或取消）', 'The words before are not sent yet: settle them first (send, send elsewhere, keep or cancel)'), false);
-  if (web && dkKey(web)) { el.value = ''; DK.draft = ''; dkPush(web, '', $('#dkLine').getBoundingClientRect()); return dkDrawLine(); }
-  DK.sending = true; DK.sendingTo = to ? (c0 => (c0 ? c0.title : ''))(dkMatter(to) || (DK.m[to] || {}).v) : ''; dkDrawLine();
-  const c = to && (dkMatter(to) || (DK.m[to] || {}).v);
+  if (web && dkKey(web)) { wordsPut(key, ''); dkPush(web, '', $('#dkLine').getBoundingClientRect()); return dkDrawLine(); }
+  const c = to && (dkMatter(to) || dkV(to));
+  // (it leaves the line at once: what is written from now on is the next one's)
+  const back = wordsOut(key, text);
+  DK.sending = true; DK.sendingTo = (c && c.title) || ''; DK.sendingSay = text; dkDrawLine();
   // (a matter named, picked, or the page's own: sent there. None: the bot reads it, unless the person would
   // rather have such words only kept)
   // … and "keep it" picked by the person is kept, whatever a model would make of the words)
   // (… and a matter the words only name, on a page that is no matter's and with nothing picked: said so, since such words may be a page's name and no more)
-  const j = await dkAct(to ? { do: 'say', id: to, text, named: !DK.picked && !dkOwn() } : store.get('deck.judge', true) && !DK.picked ? { do: 'tell', text } : { do: 'idea', text });
+  const j = await dkAct(to ? { do: 'say', id: to, text, named: !pick && !own } : store.get('deck.judge', true) && !pick ? { do: 'tell', text } : { do: 'idea', text });
   DK.sending = false;
-  if (!j.ok && $('#dkSay') && !$('#dkSay').value.includes(text)) dkBack(text);  // (it did not go, and the line was written over meanwhile: the words come back)
+  if (!j.ok) dkBack(back);
   const desk = dkSurfOn();  // (on the desk, what comes of the words is a card put on it; elsewhere, the strip above the line or the page itself)
   const line = desk && j.ok ? $('#dkLine').getBoundingClientRect() : null;  // (the card these words bring is seen to come from the line)
-  if (j.ok && j.kind === 'say') { dkPendSet({ id: j.judged, text, matter: j.matter, why: j.why }); if (desk && j.matter) dkPush('m:' + j.matter, '', line); }
+  if (j.ok && j.kind === 'say') { dkPendSet({ back, id: j.judged, text, matter: j.matter, why: j.why }); if (desk && j.matter) dkPush('m:' + j.matter, '', line); }
   if (j.ok && (j.kind === 'ask' || j.kind === 'work')) { if (desk) { DK.botOpen = j.ask; dkPush('bot', '', line); } else dkAnsOpen(j.ask); }
   if (j.ok && desk && !to && (!j.kind || j.kind === 'idea') && j.idea && !j.matter) dkPush('bot', '', line);  // (kept as a thought of no matter, by a model's reading or with none asked: it lies in the bot's card)
   if (j.ok && desk) dkFlockRelease();
   if (j.ok && j.kind === 'show') {
     // (the session of one matter: that session's own page, where the person goes on with it; a matter with none: the matter)
-    const own = j.card === 'sessions' && j.matter, to = own ? (j.kept ? dkK(j.kept) : dkHref(j.matter)) : dkCardHref(j.card, j.matter, j.span), key = desk && !own ? dkCardKey(to) : '';
+    const sess = j.card === 'sessions' && j.matter, to = sess ? (j.kept ? dkK(j.kept) : dkHref(j.matter)) : dkCardHref(j.card, j.matter, j.span), card = desk && !sess ? dkCardKey(to) : '';
     if (j.card === 'product' && j.matter) { if (j.page) dkProdPick(dkProdState(j.matter), j.page); dkLoadProd(j.matter, true); }  // (the page of it that was named; the pages are read anew: one may have come since)
     toast(tt(`调出了：${dkCardSay(j.card, j.matter, j.span)}${j.page ? ' · ' + j.page : ''}`, `Called up: ${dkCardSay(j.card, j.matter, j.span)}${j.page ? ' · ' + j.page : ''}`) + (j.note ? ' — ' + j.note : ''));
-    if (key) dkPush(key, '', line); else if (location.hash !== to) location.hash = to;
+    if (card) dkPush(card, '', line); else if (location.hash !== to) location.hash = to;
   }
   if (j.ok) {
-    // (what went out is taken from the line; words begun since stay)
-    const now = $('#dkSay');
-    if (now && now.value.trim() === text) now.value = '';
-    if (DK.draft.trim() === text) DK.draft = '';
-    if ((DK.pickN || 0) === pick0) { DK.picked = false; DK.to = null; }  // (a pick made since these words went out is for the next ones)
+    // (the one picked was for these words: the line is its own again, unless more is written for that one by now)
+    const was = dkLineOf(back.at.key);
+    if (was.pick && dkLineKey(was.own, DK.lines.get(was.own)) === back.at.key && !wordsOf(back.at.key).trim()) DK.lines.delete(was.own);
     // (words that went into a session cannot be taken back: say where they went, every time)
     const went = (label, toName, more = {}) => { DK.sent.unshift({ at: Date.now() / 1000, text, label, to: toName, ...more }); DK.flash = Date.now(); };
     if (to && !j.kind) {  // (they went into its session: a reading of them by the bot (a page, a question, words shown before they go) is not that)
@@ -669,7 +740,7 @@ function dkThread(key, head, body, cls = '', inline = true) {
 }
 // (a matter's thread pulled once: how it stands, its next step, what is open; and the ways further in)
 function dkThreadHtml(c) {
-  const v = (DK.m[c.id] || {}).v, stages = Object.fromEntries(c.bar || []), nxt = v && dkNextOf(v);
+  const v = dkV(c.id), stages = Object.fromEntries(c.bar || []), nxt = v && dkNextOf(v);
   const note = [c.ships && c.ahead ? tt(`${c.ahead} 个提交没发`, `${c.ahead} commits not released`) : '', stages.doing ? tt(`在做 ${stages.doing}`, `${stages.doing} under way`) : '', stages.wait ? tt(`等着 ${stages.wait}`, `${stages.wait} waiting`) : ''].filter(Boolean).join(' · ');
   return `<div class="dk-thl">${dkChip(c.st, tt(...DST[c.st]))}${dkBar(c.bar, c.ships) || ''}<small>${esc(note)}</small></div>${DKX.line(c)}
     ${nxt ? `<a class="dk-next st-${nxt[2]}" href="${nxt[3]}"><b>${nxt[0]}</b><span>${esc(nxt[1])}</span></a>` : ''}
@@ -1289,7 +1360,7 @@ const DKC = {
       } };
   },
   board(id) {
-    const c = dkMatter(id), x = DK.m[id] || {}, v = x.v;
+    const c = dkMatter(id), x = DK.m[id] || {}, v = dkV(id);
     return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${tt('看板', 'Board')}`, dot: c ? c.st : '', wide: true, full: true, href: `${dkHref(id)}/board`, load: () => dkLoadM(id), sig: () => [v && [v.parts, v.ships], x.missing, LANG],
       html: () => (v ? `<div class="dk-cboard">${dkBoardHtml(v)}</div>` : `<div class="dk-wait">${x.missing ? tt('没有这件事了。', 'This matter is gone.') : tt('读取中……', 'Loading…')}</div>`) };
   },
@@ -1305,7 +1376,7 @@ const DKC = {
   prod(id) {
     const c = dkMatter(id), st = dkProdState(id), v = st.v;
     const shown = !!(v && v.url && !v.ask && dkWebOk(v.url)) && !dkProdBar(v.url);
-    return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${(v && v.page) || tt('产品', 'Product')}`, dot: c ? c.st : '', wide: shown, full: shown, href: `${dkHref(id)}/product`, load: () => dkLoadProd(id),
+    return { title: `${c ? c.title : tt('一件事', 'A matter')} · ${(v && v.page) || tt('产品', 'Product')}`, dot: c ? c.st : '', wide: shown, full: shown, web: shown, href: `${dkHref(id)}/product`, load: () => dkLoadProd(id),
       mount: body => {
         const own = body.querySelector('[data-dk-purl] [name=url]');
         if (own && own === document.activeElement && own.value.trim()) return;  // (a page has come while an address is being written: it is shown when the keyboard is off that)
@@ -1333,7 +1404,7 @@ const DKC = {
     let host = url;
     try { host = new URL(url).host || url; } catch {}
     const shown = dkWebOk(url) && !dkProdBar(url);  // (a page that cannot be shown yet says why in a small card: it takes the room of a page once it is one)
-    return { title: host, wide: shown, full: shown, mount: body => dkWebMount(body, url) };
+    return { title: host, wide: shown, full: shown, web: shown, mount: body => dkWebMount(body, url) };
   },
   a(id) {
     const c = DK.asks[id], v = c && c.v;
@@ -1426,7 +1497,7 @@ function dkSurfBuild(el, cards) {
     let sec = piles[i];
     if (!sec) { sec = document.createElement('section'); sec.innerHTML = '<div class="dk-ptabs"></div>'; el.insertBefore(sec, el.querySelector(':scope > .dk-surf0, :scope > .dk-pile.drop')); }
     const top = pile[pile.length - 1], under = pile.slice(0, -1), few = DK.surfMore.has(top.key) ? under : under.slice(-4);
-    sec.className = `dk-pile${i === s.on && cards.length > 1 ? ' on' : ''}${top.wide ? ' wide' : ''}${top.full ? ' full' : ''}`;
+    sec.className = `dk-pile${i === s.on && cards.length > 1 ? ' on' : ''}${top.wide ? ' wide' : ''}${top.full ? ' full' : ''}${top.web ? ' web' : ''}`;
     sec.dataset.pile = i;
     sec.setAttribute('aria-label', tt(`第 ${i + 1} 叠，最上面是 ${top.title}`, `Pile ${i + 1}, with ${top.title} on top`));
     sec.querySelector('.dk-ptabs').innerHTML = (under.length > few.length ? `<button type="button" class="dk-ptab more" data-dk-pmore="${esc(top.key)}">${tt(`下面还有 ${under.length - few.length} 张`, `${under.length - few.length} more under these`)}</button>` : '')
@@ -1507,7 +1578,15 @@ function dkDrawCmd(d) {
   dkFlockStart();
 }
 
-// ---------- a matter opened: the tree, the original, the brief ----------
+// (a page of a project that stays up while another thing of it is opened, or while the window turns: in the frame of the
+// window as it is now, a phone's or a wide one's)
+function dkStays(page) {
+  if (!page || !!page.closest('.dk.ph') === phone()) return;
+  $('#view').innerHTML = dkFrame('');
+  $('#dkBody').appendChild(page);
+}
+
+// ---------- what was said and settled in a project: the tree and the original (its other pages: project.js) ----------
 function dkBuildMatter() {
   if (!route.id) {  // (the board with no matter named: the one last looked at, else the one that moved last)
     const last = store.get('deck.dkBoard', ''), c = ((DK.d || {}).cards || []);
@@ -1517,8 +1596,10 @@ function dkBuildMatter() {
     return dkLoad(true);
   }
   if (route.tab === 'board') store.set('deck.dkBoard', route.id);
-  $('#view').innerHTML = dkFrame(route.tab === 'board' ? `<div class="dk-bd"><div class="dk-bd-h" id="dkBdH"></div><div class="dk-bd-c" id="dkBdC"></div></div>`
-    : `<div class="dk-m"><aside class="dk-panel dk-tree" id="dkTree" aria-label="${tt('这件事里有什么', 'What this matter holds')}"></aside><main class="dk-panel dk-orig" id="dkOrig"></main><aside class="dk-panel dk-brief" id="dkBrief"></aside></div>`);
+  if (pjOn() && pjBuildMatter()) return;
+  const up = $('#dkTree') && $('#dkTree').closest('.dk-m');
+  if (up && up.dataset.for === route.id) dkStays(up);  // (another thing of the same record: the tree stays where it was scrolled to)
+  else $('#view').innerHTML = dkFrame(`<div class="dk-m" data-for="${esc(route.id)}"><aside class="dk-panel dk-tree" id="dkTree" aria-label="${tt('这个项目的记录里有什么', 'What the record of this project holds')}"></aside><main class="dk-panel dk-orig" id="dkOrig"></main></div>`);
   dkLoadM(route.id, true);
 }
 const dkOpen = k => !!DK.open[`${route.id}|${k}`];
@@ -1548,7 +1629,7 @@ function dkTreeHtml(v) {
   }).join('');
   return node('way', 0, `<b>${tt('路线', 'The way')}</b>`, v.parts.length, () => stages || `<div class="dk-tr d1 dim">${tt('还没有分出部分', 'No parts yet')}</div>`) +
     node('said', 0, `<b>${tt('你说过的', 'What you said')}</b>`, v.words, () => v.said.map(w => word(w, 1)).join('') + (v.words > v.said.length ? `<a class="dk-tr d1 dim" href="#/said">${tt(`更早的 ${v.words - v.said.length} 句，在「说过的」里`, `${v.words - v.said.length} earlier ones, under Said`)}</a>` : '')) +
-    node('settled', 0, `<b>${tt('已定的', 'Settled')}</b>`, v.settled.length, () => v.settled.map((d, i) => leaf('d', String(i), 1, esc(d.what), `<span class="by ${d.by}">${d.by === 'you' ? tt('你定的', 'you') : tt('替你定的', 'for you')}</span>`)).join('')) +
+    node('settled', 0, `<b>${tt('已定的', 'Settled')}</b>`, v.settled.length, () => v.settled.map(d => leaf('d', d.id, 1, esc(d.what), `<span class="by ${d.by}">${d.by === 'you' ? tt('你定的', 'you') : tt('替你定的', 'for you')}</span>`)).join('')) +
     node('open', 0, `<b>${tt('还开着的', 'Still open')}</b>`, v.open.length, () => v.open.map(p => leaf('p', p.id, 1, esc(p.title), '', `<i class="dk-dot sg-${p.stage}"></i>`)).join('')) +
     node('who', 0, `<b>${tt('会话', 'Sessions')}</b>`, v.sessions.length, () => v.sessions.map(s => `<a class="dk-tr d1${s.archived ? ' dim' : ''}" href="${dkK(s.kept)}" title="${tt('打开这条会话：它的对话和终端', 'Open this session: its conversation and terminal')}"><i class="tw"></i>${dkDot({ prompt: 'you', working: 'go', unseen: 'done' }[s.st] || 'idle')}<span class="el">${esc(s.title)}</span><span class="go">${DI.out}</span></a>`).join('')) +
     (v.ideas.length ? node('ideas', 0, `<b>${tt('想法', 'Ideas')}</b>`, v.ideas.length, () => v.ideas.map(i => `<div class="dk-tr d1 txt"><i class="tw"></i>${dkDot('idea')}<span class="el">${esc(i.text)}</span></div>`).join('')) : '');
@@ -1560,11 +1641,13 @@ async function dkPart(mid, pid) {
   try { DK.parts[key] = { busy: false, v: await dkGet(`/api/matter/part?id=${encodeURIComponent(mid)}&p=${encodeURIComponent(pid)}`) }; } catch { DK.parts[key] = { busy: false, v: null }; }
   if (dkOn()) render();
 }
+// (a decision by its id, which stays as others come; an address of before had its place in the list)
+const dkDecided = (v, id) => v.settled.find(d => d.id === id) || (/^\d{1,2}$/.test(id) ? v.settled[Number(id)] : null) || null;
 function dkOrigHtml(v) {
-  const sel = route.sel, crumb = t => `<div class="dk-crumb"><a href="${dkHref(v.id)}">${esc(v.title)}</a>${I.chev}<span>${t}</span></div>`;
+  const sel = route.sel, up = pjOn() ? [pjWay(v.id, 'said'), tt('记录', 'Record')] : [dkHref(v.id), esc(v.title)], crumb = t => `<div class="dk-crumb"><a href="${up[0]}">${up[1]}</a>${I.chev}<span>${t}</span></div>`;
   if (!sel) {
-    return `<div class="dk-oh"><h2>${tt('最近在这件事里说过的', 'Lately said in this matter')}</h2><span class="hint">${tt('点一句，看它那一轮的原样', 'Click one to see its turn as it was')}</span></div>
-      <div class="dk-words wide">${v.said.map(w => dkWordRow(w, false)).join('') || `<div class="dk-none">${tt('这件事里你还没说过话。', 'You have said nothing in this matter yet.')}</div>`}</div>`;
+    return `<div class="dk-oh"><h2>${tt('最近在这个项目里说过的', 'Lately said in this project')}</h2><span class="hint">${tt('点一句，看它那一轮的原样', 'Click one to see its turn as it was')}</span></div>
+      <div class="dk-words wide">${v.said.map(w => dkWordRow(w, false)).join('') || `<div class="dk-none">${tt('这个项目里你还没说过话。', 'You have said nothing in this project yet.')}</div>`}</div>`;
   }
   const [kind, id] = sel;
   if (kind === 'w') {
@@ -1603,11 +1686,11 @@ function dkOrigHtml(v) {
       ${x && x.said && x.said.length ? `<h3>${tt('你为它说过的', 'What you said for it')}</h3><div class="dk-words wide">${x.said.map(w => dkWordRow(w, false)).join('')}</div>` : ''}${!x ? `<div class="dk-wait">${tt('读取中……', 'Loading…')}</div>` : ''}</div>`;
   }
   if (kind === 'd') {
-    const d = v.settled[Number(id)];
+    const d = dkDecided(v, id);
     if (!d) return crumb(tt('一个决定', 'A decision')) + `<div class="dk-wait">${tt('没有这一条了', 'This one is gone')}</div>`;
     return crumb(tt('一个决定', 'A decision')) + `<div class="dk-part"><h2>${esc(d.what)}</h2><div class="meta"><span class="by ${d.by}">${d.by === 'you' ? tt('你定的', 'You decided') : tt('替你定的', 'Decided for you')}</span>${d.at ? `<span>${dkDate(d.at)}</span>` : ''}${d.topic ? `<span>${esc(d.topic)}</span>` : ''}</div>
       ${d.why ? `<h3>${tt('依据', 'Why')}</h3><p>${esc(d.why)}</p>` : ''}<h3>${tt('记在哪个部分', 'Kept with the part')}</h3><a class="row" href="${dkHref(v.id)}/p/${encodeURIComponent('t:' + d.task)}"><span>${esc(d.in)}</span></a>
-      ${d.by !== 'you' ? `<div class="acts"><button type="button" class="dk-btn" data-dk-overm="${id}">${tt('推翻这一条', 'Overturn this')}</button></div>` : ''}</div>`;
+      ${d.by !== 'you' ? `<div class="acts"><button type="button" class="dk-btn" data-dk-overm="${esc(d.id)}">${tt('推翻这一条', 'Overturn this')}</button></div>` : ''}</div>`;
   }
   return '';
 }
@@ -1617,24 +1700,6 @@ function dkNextOf(v) {
     : v.ships && v.ahead.length ? [tt('做完了，没发', 'Done, not released'), tt(`${v.branch} 上有 ${v.ahead.length} 个提交在 ${v.since_tag} 之后。发不发是你的事。`, `${v.ahead.length} commits on ${v.branch} since ${v.since_tag}. Releasing is yours to say.`), 'you', `${dkHref(v.id)}/p/${encodeURIComponent('a:' + v.since_tag)}`]
       : go ? [tt('正在做', 'Being worked on'), go.line || go.title, 'go', dkK(go.kept)] : fr ? [tt('做完了，还没看', 'Done, not read'), fr.line || fr.title, 'done', dkK(fr.kept)]
         : v.open[0] ? [tt('还开着', 'Still open'), v.open[0].next || v.open[0].now || v.open[0].title, 'idle', `${dkHref(v.id)}/p/${encodeURIComponent(v.open[0].id)}`] : null;
-}
-// (a session on the matter, started from its own page: the new-session page with the project picked. A matter that is no
-// project, only what one session was about, is gone on with there)
-const dkNewOn = v => (v.folder ? `<a class="dk-btn key dk-new" href="#/new/${encodeURIComponent(v.id)}">${I.plus}${tt('开新会话', 'New session')}</a>` : '');
-function dkBriefHtml(v) {
-  const n = s => v.parts.filter(p => p.stage === s).length, bar = DSTAGES.map(s => [s, n(s)]).filter(x => x[1]);
-  const nxt = dkNextOf(v);
-  const you = v.settled.filter(d => d.by === 'you').length;
-  return `<div class="dk-bown"><div class="dk-bh"><h1>${esc(v.title)}</h1>${dkChip(v.st, tt(...DST[v.st]))}</div>
-    <div class="dk-sub">${v.folder ? `<code title="${esc(v.folder)}">${esc(v.folder.replace(/^\/(Users|home)\/[^/]+/, '~'))}</code>` : tt('没有仓库：一条会话里谈的事', 'No repository: what a session was about')}</div>
-    ${dkNewOn(v)}
-    ${bar.length ? `<div class="dk-bbar">${dkBar(bar, v.ships)}<div class="lg">${bar.map(([s, k]) => `<span><i class="dk-dot sg-${s === 'done' && !v.ships ? 'out' : s}"></i>${dkStageName(s, v.ships)} ${k}</span>`).join('')}</div></div>` : ''}
-    <div class="dk-nums"><div><b>${v.settled.length}</b><span>${tt('已定', 'Settled')}</span><small>${tt(`你定的 ${you}`, `${you} by you`)}</small></div><div><b>${v.open.length}</b><span>${tt('开着', 'Open')}</span></div><div><b>${v.words}</b><span>${tt('你说过', 'Words of yours')}</span></div></div>
-    ${nxt ? `<a class="dk-next st-${nxt[2]}" href="${nxt[3]}"><b>${nxt[0]}</b><span>${esc(nxt[1])}</span></a>` : ''}
-    ${v.at > (v.synced || 0) && (v.synced ? (Date.now() / 1000 - v.synced) / 86400 >= 3 : v.words >= 10) ? `<a class="dk-next st-idea" href="#/sync/${encodeURIComponent(v.id)}"><b>${v.synced ? tt(`${Math.floor((Date.now() / 1000 - v.synced) / 86400)} 天没对过了`, `Not gone through for ${Math.floor((Date.now() / 1000 - v.synced) / 86400)} days`) : tt('这件事还没对过', 'Never gone through yet')}</b><span>${tt('同步一次：这段时间发生了什么，对一下你的印象，把开着的过一遍。', 'A sync: what happened meanwhile, a check of your picture, and what is open, gone through once.')}</span></a>` : ''}
-    </div>${DKX.brief(v.id, !!v.folder)}
-    <div class="dk-bdo"><div class="dk-acts"><a class="dk-btn" href="#/sync/${encodeURIComponent(v.id)}">${KI.back}${tt('对齐', 'Align')}</a><a class="dk-btn" href="${dkHref(v.id)}/board">${DI.board}${tt('看板', 'Board')}</a><a class="dk-btn" href="${dkHref(v.id)}/product">${tt('产品', 'Product')}</a><a class="dk-btn" href="${dkHref(v.id)}/pack">${tt('档案', 'Package')}</a>${v.folder ? `<a class="dk-btn" href="${dkHref(v.id)}/team">${tt('派一队', 'A team')}</a>` : ''}<button type="button" class="dk-btn" data-dk-rename>${KI.pen}${tt('改名', 'Rename')}</button><button type="button" class="dk-btn" data-dk-hide="${v.hidden ? 0 : 1}">${v.hidden ? tt('放回桌面', 'Back on the desk') : tt('从桌面收起', 'Off the desk')}</button></div>
-    ${v.merged.length ? `<div class="dk-sub">${tt('并进来的：', 'Merged in: ')}${v.merged.map(x => `<button type="button" class="dk-lnk" data-dk-unmerge="${esc(x.id)}" title="${tt('拆出去', 'Take it out again')}">${esc(x.title)} ×</button>`).join(' ')}</div>` : ''}</div>`;
 }
 function dkBoardHtml(v) {
   const cols = DSTAGES.filter(s => v.ships || s !== 'out').map(s => {
@@ -1649,32 +1714,48 @@ function dkDrawMatter() {
   dkLoad();
   if (!route.id) { if (DK.d) { const c = DK.d.cards.slice().sort((a, b) => b.at - a.at)[0]; if (c) location.replace(`${dkHref(c.id)}/board`); else if ($('#dkNoM')) $('#dkNoM').textContent = tt('还没有事。', 'No matters yet.'); } return; }
   dkLoadM(route.id);
-  const c = DK.m[route.id], v = c && c.v;
-  if (!v) { const el = $('#dkOrig') || $('#dkBdC'); if (el) draw('dk-m-wait', [c && c.missing], () => { el.innerHTML = `<div class="dk-wait">${c && c.missing ? tt('没有这件事了。', 'This matter is gone.') : tt('读取中……', 'Loading…')}</div>`; }); return; }
-  if (v.id !== route.id) return location.replace(location.hash.replace(encodeURIComponent(route.id), encodeURIComponent(v.id)));  // (merged into another: its address)
-  if (route.tab === 'board') {
-    const near = ((DK.d || {}).cards || []).filter(x => x.id === v.id || (x.active && (x.space || '') === (v.space || '')));  // (the matters beside it: its workspace's)
-    draw('dk-bdh', [v.title, v.st, v.folder, LANG, near.map(x => [x.id, x.title, x.st])], () => {
-      $('#dkBdH').innerHTML = `<h1>${esc(v.title)}</h1>${dkChip(v.st, tt(...DST[v.st]))}<a class="dk-btn" href="${dkHref(v.id)}">${DI.tree}${tt('展开成树', 'As a tree')}</a>${dkNewOn(v)}<span class="sp"></span>
-        <nav class="dk-switch" aria-label="${tt('换一件事', 'Another matter')}">${near.map(x => `<a href="${dkHref(x.id)}/board" class="${x.id === v.id ? 'on' : ''}">${dkDot(x.st)}${esc(x.title)}</a>`).join('')}</nav>`;
-    });
-    draw('dk-bdc', [v.parts, v.ships, LANG], () => {  // (each column, and the row of them, stays where the person scrolled it)
-      const el = $('#dkBdC'), left = el.scrollLeft, tops = [...el.querySelectorAll('.dk-colm')].map(c => [c.dataset.stage, c.querySelector('.cs').scrollTop]);
-      el.innerHTML = dkBoardHtml(v);
-      el.scrollLeft = left;
-      for (const [k, top] of tops) { const c = el.querySelector(`.dk-colm[data-stage="${k}"] .cs`); if (c) c.scrollTop = top; }
-    });
-    return;
-  }
+  const c = DK.m[route.id], v = dkV(route.id);
+  if (pjOn() && pjDrawMatter(v)) return;
+  if (!v) { const el = $('#dkOrig'); if (el) draw('dk-m-wait', [dkWaitSay(c)], () => { el.innerHTML = `<div class="dk-wait">${dkWaitSay(c)}</div>`; }); return; }
+  if (!$('#dkTree')) return;
+  // (a decision named by its place in the list, as an address of before has it: from now on by its own name, for others come before it)
+  const d = route.sel && route.sel[0] === 'd' && dkDecided(v, route.sel[1]);
+  if (d && d.id !== route.sel[1]) { route.sel = ['d', d.id]; readdress(`${dkHref(v.id)}/d/${encodeURIComponent(d.id)}`); }
   const pulled = Object.keys(DK.parts).filter(k => k.startsWith(v.id + '|')).map(k => [k, DK.parts[k].busy]), osig = route.sel ? [DK.orig[`w|${route.sel[1]}`], DK.orig[`c|${v.id}|${route.sel[1]}`], DK.parts[`${v.id}|${route.sel[1]}`]].map(o => o && [o.busy, !!o.v]) : [];
-  const keep = (el, fn) => { const top = el.scrollTop; fn(); el.scrollTop = top; };  // (a list stays where the person scrolled it)
-  draw('dk-tree', [v.parts, v.said.map(w => [w.kept, w.seg, w.n, w.st]), v.settled.length, v.open, v.sessions, v.ideas, route.sel, Object.keys(DK.open).filter(k => k.startsWith(route.id + '|')), pulled, LANG], () => keep($('#dkTree'), () => { $('#dkTree').innerHTML = dkTreeHtml(v); }));
-  draw('dk-orig', [route.sel, osig, route.sel ? null : v.said.map(w => [w.kept, w.seg, w.n, w.st]), route.sel && route.sel[0] === 'p' ? v.parts.find(p => p.id === route.sel[1]) : null, LANG], () => {
+  const keep = (el, fn) => { const top = el.scrollTop, by = dkRowSeen(el); fn(); el.scrollTop = top; if (by()) el.scrollTop += by(); };  // (a list stays where the person scrolled it)
+  const put = dkInSight();
+  draw('dk-tree', [v.parts, v.said.map(w => [w.kept, w.seg, w.n, w.st]), v.settled, v.open, v.sessions, v.ideas, route.sel, Object.keys(DK.open).filter(k => k.startsWith(route.id + '|')), pulled, LANG], () => keep($('#dkTree'), () => { $('#dkTree').innerHTML = dkTreeHtml(v); }));
+  draw('dk-orig', [route.sel, osig, route.sel ? null : v.said.map(w => [w.kept, w.seg, w.n, w.st]), route.sel && (route.sel[0] === 'p' ? v.parts.find(p => p.id === route.sel[1]) : route.sel[0] === 'd' ? dkDecided(v, route.sel[1]) : null), LANG], () => {
     const el = $('#dkOrig'), same = el.dataset.sel === String(route.sel), top = el.scrollTop;
     el.innerHTML = dkOrigHtml(v); el.dataset.sel = String(route.sel); el.scrollTop = same ? top : 0;
   });
-  // (a form may be open in it: what had the keys has them after, by files.js, once that is there)
-  if (!DKX.hold()) draw('dk-brief', [v.title, v.st, v.parts.map(p => p.stage), v.settled.length, v.open, v.words, v.sessions, v.ahead.length, v.hidden, v.merged, DKX.briefSig(v.id), LANG], () => { const el = $('#dkBrief'), write = () => { el.innerHTML = dkBriefHtml(v); }; if (window.flKeep) flKeep(el, write); else write(); });
+  put();
+}
+// (the first row in sight of the list EL, which M scrolls: what says by how much it has moved since, as when rows came in
+// above it; null, when it is not there any more, or the list stood at its top)
+function dkRowSeen(el, m = el) {
+  const at = x => x.getBoundingClientRect(), rows = to => [...el.querySelectorAll('a[href]')].filter(x => x.getAttribute('href') === to);
+  const r = m.scrollTop ? [...el.querySelectorAll('a[href]')].find(x => at(x).height && at(x).bottom > at(m).top) : null;
+  if (!r) return () => null;
+  const to = r.getAttribute('href'), n = rows(to).indexOf(r), was = at(r).top;
+  return () => { const same = rows(to)[n]; return same ? at(same).top - was : null; };
+}
+// (where there is no room for the two side by side, as on a phone, the original stands under the tree and they scroll as one.
+// Written anew they stay on what was in sight, the tree or the original; what is picked in the tree is brought into sight, and
+// the way back to the record is back to the row it was picked at, where that stood. What was in sight is asked before they
+// are written: a browser may move them by itself meanwhile. To be called when they are)
+function dkInSight() {
+  const el = $('#dkOrig'), m = el.parentElement, y = x => x.getBoundingClientRect().top - m.getBoundingClientRect().top, by = dkRowSeen($('#dkTree'), m);
+  const row = href => [...$('#dkTree').querySelectorAll('a[href]')].find(x => x.getAttribute('href') === href), sel = route.sel ? `${dkHref(route.id)}/${route.sel[0]}/${encodeURIComponent(route.sel[1])}` : '';
+  const was = el.dataset.sel, top = m.scrollTop, at = y(el), tree = at > 40, r = sel && row(sel), h = r ? y(r) : 0;
+  return () => {
+    const t = $('#dkTree').getBoundingClientRect(), other = el.dataset.sel !== was;
+    if (!t.height || el.getBoundingClientRect().top < t.bottom - 1) return;
+    if (other && sel && tree) Object.assign(m.dataset, { top, row: r ? sel : '', h });  // (picked in the tree, not in the original that was open)
+    const back = other && !sel && m.dataset.row && row(m.dataset.row);
+    const to = other ? (sel ? m.scrollTop + y(el) : back ? m.scrollTop + y(back) - m.dataset.h : +m.dataset.top || 0) : tree ? (by() === null ? top : m.scrollTop + by()) : m.scrollTop + y(el) - at;
+    if (Math.abs(m.scrollTop - to) > 1) m.scrollTop = to;  // (not touched for nothing: a list gliding on under a finger would stop)
+  };
 }
 
 // ---------- what was said, by day ----------
@@ -1771,7 +1852,7 @@ async function dkLoadSync(id, force) {
   if (c.busy) { if (force) c.again = true; return; }  // (asked anew while a reading is out, which may be from before the change: read once more after it)
   if (document.hidden || (!force && Date.now() - c.at < 20000)) return;
   c.busy = true;
-  try { dkSyncTake(c, await dkGet(`/api/sync?id=${encodeURIComponent(id)}${c.cid ? `&check=${encodeURIComponent(c.cid)}` : ''}`)); } catch {}
+  try { const v = await dkGet(`/api/sync?id=${encodeURIComponent(id)}${c.cid ? `&check=${encodeURIComponent(c.cid)}` : ''}`); if (v && v.id && v.id !== id) c.v = null; else dkSyncTake(c, v); } catch {}  // (made one with another since: that one's, on its own page)
   c.at = Date.now(); c.busy = false;
   if (c.again) { c.again = false; return dkLoadSync(id, true); }
   if (dkOn()) render();
@@ -1792,7 +1873,7 @@ function dkSyncId() {
 function dkSyncShown() { const el = $('#dkSync'); return (el && el.dataset.mid) || ''; }
 function dkBuildSync() {
   DK.align = '';
-  $('#view').innerHTML = dkFrame(`<div class="dk-al"><div class="dk-all" id="dkAlignL"></div><div class="dk-panel dk-sync" id="dkSync"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`);
+  $('#view').innerHTML = dkFrame(`<div class="dk-al${pjOn() ? ' one' : ''}"><div class="dk-all" id="dkAlignL"${pjOn() ? ' hidden' : ''}></div><div class="dk-panel dk-sync" id="dkSync"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`);
   if (dkSyncId()) dkLoadSync(dkSyncId(), true);
 }
 // (the left of the page: what the bot found across every matter, each kind a thread; and which matter to go through)
@@ -1804,7 +1885,7 @@ function dkAlignTop(id) {
   const kind = (key, st, label, list) => (list.length ? dkThread('a:' + key, `${dkDot(st)}<b>${label}</b><span class="n">${list.length}</span>`, () => `<div class="dk-decs">${list.join('')}</div>`) : '');
   const due = dkDues();
   const finds = kind('you', 'you', tt('等你回答', 'Waiting on you'), d.asks.map(x => `<a class="dk-decr two" href="${dkK(x.kept)}"><span class="w">${esc(of(x))}</span><small>${esc(x.ask || tt('停在一个提示上', 'Stopped at a prompt'))}</small></a>`))
-    + kind('dec', 'idea', tt('这一天替你定的', 'Decided for you in the last day'), d.decided.map((x, i) => `<div class="dk-decr two"><span class="w">${esc(x.what)}</span><small>${esc([(dkMatter(x.matter) || {}).title, x.in].filter(Boolean).join(' · '))}</small><span><button type="button" class="dk-lnk" data-dk-over="${i}">${tt('推翻', 'Overturn')}</button></span></div>`).concat(d.decided_n > d.decided.length ? [`<div class="dk-none">${tt(`只列了最近 ${d.decided.length} 条，一共 ${d.decided_n} 条。`, `The latest ${d.decided.length} of ${d.decided_n} are listed.`)}</div>`] : []))
+    + kind('dec', 'idea', tt('这一天替你定的', 'Decided for you in the last day'), d.decided.map(x => `<div class="dk-decr two"><span class="w">${esc(x.what)}</span><small>${esc([(dkMatter(x.matter) || {}).title, x.in].filter(Boolean).join(' · '))}</small><span><button type="button" class="dk-lnk" data-dk-over data-m="${esc(x.matter || '')}" data-what="${esc(x.what)}">${tt('推翻', 'Overturn')}</button></span></div>`).concat(d.decided_n > d.decided.length ? [`<div class="dk-none">${tt(`只列了最近 ${d.decided.length} 条，一共 ${d.decided_n} 条。`, `The latest ${d.decided.length} of ${d.decided_n} are listed.`)}</div>`] : []))
     + kind('rel', 'done', tt('做完了，没发', 'Done, not released'), d.cards.filter(c => c.active && c.ships && c.ahead).map(c => `<a class="dk-decr two" href="${dkHref(c.id)}"><span class="w">${esc(c.title)}</span><small>${tt(`${Number(c.ahead).toLocaleString()} 个提交在上次发布之后`, `${Number(c.ahead).toLocaleString()} commits since the last release`)}</small></a>`))
     + kind('due', 'idle', tt('说过话，还没对过', 'Spoken in, not gone through'), due.map(x => dkMatter(x.id)).filter(Boolean).map(c => `<a class="dk-decr two" href="#/sync/${encodeURIComponent(c.id)}"><span class="w">${esc(c.title)}</span><small>${c.synced ? tt(`${Math.floor(day(c))} 天没对过了`, `not gone through for ${Math.floor(day(c))} d`) : tt('说了不少话，还没对过', 'much was said in it; never gone through')}</small></a>`));
   // (the matters to align on: the one in hand and those last said in; the rest behind a thread)
@@ -2031,7 +2112,7 @@ function dkNotesHtml(v, c) {
 }
 function dkDrawProd() {
   dkLoad(); dkLoadProd(route.id);
-  const c = dkProdState(route.id), v = c.v;
+  const c = dkProdState(route.id), v = c.v && c.v.id === route.id ? c.v : null;  // (one read while it was made one with another: those pages are that one's)
   const at = document.activeElement;
   if (at && (at.id === 'dkPUrl' || at.id === 'dkPName') && at.value !== at.defaultValue) return;  // (being written: what has come since, another page among it, is shown when the keyboard is off that)
   if (!v) { if (c.none) draw('dk-prod', ['none', LANG], () => { $('#dkPHead').innerHTML = `<div class="dk-wait">${tt('没有这件事了。', 'This matter is gone.')}</div>`; }); return; }
@@ -2294,7 +2375,7 @@ function dkTeamDraft(v, nx, busy) {
 }
 function dkDrawTeam() {
   dkLoad(); dkLoadTeam(route.id);
-  const c = dkTeamState(route.id), m = dkMatter(route.id) || (DK.m[route.id] || {}).v;
+  const c = dkTeamState(route.id), m = dkMatter(route.id) || dkV(route.id);
   if (!c.list) { if (c.none) draw('dk-team', ['none', LANG], () => { $('#dkTeam').innerHTML = `<div class="dk-wait">${tt('没有这件事了。', 'This matter is gone.')}</div>`; }); return; }
   if (c.shown !== (route.job || '')) { c.shown = route.job || ''; c.at = 0; dkLoadTeam(route.id, true); }  // (another one asked for by the address: read at once)
   const j = c.job, live = j && dkJobLive(j);
@@ -2631,11 +2712,13 @@ function dkDrawModel() {
 window.build = function () {
   // (the window was made as narrow as a phone while a page of the desk was up: its address is read again as a phone
   // reads it, before the phone's pages are built for it)
-  const on = dkOn();
-  document.documentElement.classList.toggle('dk-on', on);
+  const on = dkOn(), pj = pjOn();
+  document.documentElement.classList.toggle('dk-on', on && !pj);
+  document.documentElement.classList.toggle('pj-on', pj);
   if (!on) return K2.build();
+  if (pj) kMenusShut();
   closeOverlays();
-  for (const k in sig) if (k.startsWith('dk-')) delete sig[k];
+  for (const k in sig) if (k.startsWith('dk-') || k.startsWith('pj')) delete sig[k];
   DK.menu = false; DK.move = null;
   if (route.name !== 'sync') DK.aligned = new Set();  // (what was gone through on a visit to the aligning page is remembered while on it)
   if (route.name === 'answer') DK.ans = null;
@@ -2665,16 +2748,17 @@ function dkSidePatch() {  // (the frame inside: its mark leads back to the desk,
   const show = document.querySelector('#ks.strip #ksShow');  // (folded to its strip of icons: the desk's is the first below the unfold button)
   if (show && !document.querySelector('#ks .dk-back')) show.insertAdjacentHTML('afterend', `<a class="kr-b dk-back" href="#/desk" title="${tt('桌面：所有的事从这里进（B）', 'The desk: the way in to every matter (B)')}" aria-label="${tt('桌面', 'Desk')}">${I.grid}</a>`);
 }
+KV.sideMore = () => { if (!phone()) dkSidePatch(); };
 window.render = function () {
   if (!S) return;
-  if (!dkOn()) {
-    // (where the person is on the inside: come back to from the bot's side)
-    if (dkIsInside(location.hash) && DK.insideAt !== location.hash) { DK.insideAt = location.hash; store.set('deck.inside', location.hash); }
-    K2.render(); if (!phone()) dkSidePatch(); return;
-  }
-  if (KV.blind) { KV.blind = false; for (const k in sig) delete sig[k]; route = parseRoute(); build(); }
+  if (DK.settled !== S) { DK.settled = S; dkSettle(); }
+  // (where the person is on the inside: come back to from the bot's side)
+  if ((!dkOn() || pjOn()) && dkIsInside(location.hash) && DK.insideAt !== location.hash) { DK.insideAt = location.hash; store.set('deck.inside', location.hash); }
+  if (!dkOn()) return K2.render();
+  if (KV.blind) { KV.blind = false; for (const k in sig) delete sig[k]; route = parseRoute(); routedAt = location.hash; build(); }
   if (!document.hidden) store.set('deck.dkHere', Date.now() / 1000);
   if (route.name === 'review') { K2.render(); return dkDrawBar(); }
+  if (pjOn() && !phone()) kDrawSide();
   kNotify();
   dkDrawBar();
   if (route.name === 'desk') dkDrawDesk();
@@ -2779,7 +2863,7 @@ document.addEventListener('click', e => {
   if ((el = q('[data-dk-held]'))) {  // (words read earlier and never sent: the strip again, held until the person says)
     if (DK.pend) return;
     e.preventDefault();
-    return dkPendSet({ id: el.dataset.dkHeld, text: el.dataset.text, matter: el.dataset.matter, why: el.dataset.why }, false);
+    return dkPendSet({ back: wordsReturn(`l:${dkOwn()}`, el.dataset.text), id: el.dataset.dkHeld, text: el.dataset.text, matter: el.dataset.matter, why: el.dataset.why }, false);
   }
   if (q('[data-dk-ansx]')) { DK.ans = null; return dkAnsDraw(); }
   // (a choice an answer offers is the next question: asked of the record as the first was)
@@ -2798,21 +2882,26 @@ document.addEventListener('click', e => {
   if (q('[data-dk-theme]')) { store.set('deck.theme', document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'); applyTheme(); return render(); }
   if (q('[data-dk-set]')) return $('#settingsBtn').click();
   if (q('#dkTo')) { DK.menu = !DK.menu; return dkDrawLine(); }
-  if ((el = q('[data-dk-to]'))) { DK.picked = true; DK.to = el.dataset.dkTo || null; DK.pickN = (DK.pickN || 0) + 1; DK.menu = false; dkDrawLine(); return $('#dkSay').focus(); }
+  if ((el = q('[data-dk-to]'))) { dkPickSet(el.dataset.dkTo); DK.menu = false; dkDrawLine(); return $('#dkSay').focus(); }
+  if (q('#dkAlso')) {  // (the next of what was begun in this line, round and round)
+    const own = dkOwn(), all = dkDrafts(own), next = all[(all.indexOf(dkLineAt()) + 1) % all.length];
+    if (next) dkLineSee(own, dkLineOf(next).pick);
+    DK.menu = false; dkDrawLine();
+    return $('#dkSay').focus();
+  }
   if (DK.menu) { DK.menu = false; dkDrawLine(); }
   if ((el = q('[data-dk-rest]'))) { const k = el.dataset.dkRest; if (DK.rest.has(k)) DK.rest.delete(k); else DK.rest.add(k); return render(); }
-  if ((el = q('[data-dk-over]'))) {  // (a decision overturned: the words for it, to the matter it is in, for the person to finish)
-    const d = DK.d.decided[Number(el.dataset.dkOver)];
-    if (!d) return;
-    DK.picked = !!d.matter; DK.to = d.matter || null;
-    dkQuote(d.what);
-    dkDrawLine(); return $('#dkSay').focus();
-  }
-  if ((el = q('[data-dk-overm]'))) { const d = ((DK.m[route.id] || {}).v || { settled: [] }).settled[Number(el.dataset.dkOverm)]; if (d) { dkQuote(d.what); $('#dkSay').focus(); } return; }
+  if ((el = q('[data-dk-over]'))) return dkOverturn(el.dataset.m, el.dataset.what);  // (the words for it, to the matter it is in, for the person to finish)
+  if ((el = q('[data-dk-overm]'))) { const v = dkV(route.id), d = v && dkDecided(v, el.dataset.dkOverm); return d ? dkOverturn(v.id, d.what) : undefined; }
   if ((el = q('[data-dk-node]'))) { dkToggle(el.dataset.dkNode); return render(); }
-  if (q('[data-dk-rename]')) { const v = (DK.m[route.id] || {}).v, name = v && prompt(tt('这件事叫什么', 'What is this matter called'), v.title); if (name != null && name.trim()) dkAct({ do: 'set', id: route.id, title: name.trim() }); return; }
+  if (q('[data-dk-rename]')) {  // (a name that was not taken is what is asked for the next time)
+    const id = route.id, at = `n:${id}`, name = (prompt(tt('这件事叫什么', 'What is this matter called'), wordsOf(at) || pjWho(id).title) || '').trim();
+    if (!name) return;
+    wordsPut(at, name);
+    return void dkAct({ do: 'set', id, title: name }).then(j => { if (j.ok && wordsOf(at) === name) wordsPut(at, ''); });
+  }
   if ((el = q('[data-dk-hide]'))) return void dkAct({ do: 'set', id: route.id, hidden: el.dataset.dkHide === '1' });
-  if ((el = q('[data-dk-unmerge]'))) return void dkAct({ do: 'set', id: el.dataset.dkUnmerge, into: '' });
+  if ((el = q('[data-dk-unmerge]'))) return void dkAct({ do: 'set', id: el.dataset.dkUnmerge, into: '', from: route.id });  // (out of this one: one that went to another meanwhile stays there)
   if ((el = q('[data-dk-move]'))) { DK.move = el.dataset.dkMove; return render(); }
   if ((el = q('[data-dk-idea]'))) return void dkAct({ do: 'idea_set', idea: el.dataset.dkIdea, state: el.dataset.to }).then(() => { if (route.name === 'sync' && dkSyncShown()) dkLoadSync(dkSyncShown(), true); });
   if ((el = q('[data-dk-fold]')) && route.name === 'sync') { const c = DK.sync[dkSyncShown()]; if (c) { c.open = c.open || new Set(); if (c.open.has(el.dataset.dkFold)) c.open.delete(el.dataset.dkFold); else c.open.add(el.dataset.dkFold); } return render(); }
@@ -2821,7 +2910,7 @@ document.addEventListener('click', e => {
   // (gone through up to what this page was shown, not up to the click: what came in between is for the next time)
   if (q('[data-dk-synced]') && route.name === 'sync') { const id = dkSyncShown(), c = DK.sync[id]; if (!c || !c.v) return; return void dkAct({ do: 'synced', id, at: c.v.now }, true).then(j => { if (j.ok) { delete DK.sync[id]; DK.aligned.add(id); DK.align = ''; toast(tt('对齐完了，下次从这里算起', 'Aligned: the next time begins from here')); if (route.id) location.hash = '#/align'; else render(); } }); }
   if ((el = q('[data-dk-ideato]')) && route.name === 'sync') { const id = dkSyncShown(); if (!id) return; return void dkAct({ do: 'idea_set', idea: el.dataset.dkIdeato, matter: id }).then(() => dkLoadSync(id, true)); }
-  if ((el = q('[data-dk-task]')) && route.name === 'sync') return void api('task', { do: 'set', id: el.dataset.dkTask, status: el.dataset.to }).then(j => { if (j.msg) toast(j.msg, j.ok); for (const k in DK.m) DK.m[k].at = 0; if (dkSyncShown()) dkLoadSync(dkSyncShown(), true); });
+  if ((el = q('[data-dk-task]')) && route.name === 'sync') return void api('task', { do: 'set', id: el.dataset.dkTask, status: el.dataset.to }).then(j => { if (j.msg) toast(j.msg, j.ok); dkStale(); if (dkSyncShown()) dkLoadSync(dkSyncShown(), true); });
   if ((el = q('[data-dk-memshow]'))) { DK.memShow = el.dataset.dkMemshow; return render(); }
   if ((el = q('[data-dk-memby]'))) { DK.memBy = el.dataset.dkMemby; return render(); }
   if ((el = q('[data-dk-rule]'))) {
@@ -2908,7 +2997,7 @@ document.addEventListener('keydown', e => {
   const a = document.activeElement;
   if ((a && (/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName) || a.isContentEditable)) || ['#palette', '#settings', '#newSess', '#taskPanel', '#phoneMenu'].some(id => $(id) && !$(id).hidden)) return;
   e.preventDefault();
-  location.hash = dkOn() ? dkInside() : '#/desk';
+  location.hash = dkOn() && !pjOn() ? dkInside() : '#/desk';
 });
 document.addEventListener('visibilitychange', () => { if (!document.hidden && dkOn()) { dkLoad(true); render(); } });
 // (opened with no page named: the desk, unless the person would rather begin inside)

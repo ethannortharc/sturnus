@@ -7,6 +7,7 @@
 //! `read_lines`), no more than `spend::READ_MOST` bytes at a time, from places of its own (`store::marks`): on a machine
 //! that has counted tokens for a while, theirs already stand at the files' ends.
 
+pub mod person;
 pub mod read;
 pub mod report;
 pub mod store;

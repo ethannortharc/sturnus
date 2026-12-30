@@ -5,10 +5,14 @@
 // - the day chosen (today at first): a dial of its 24 hours (of a week: its seven days) shaded by how many sessions
 //   were at work, the index in its middle (of the time that has passed, the per cent in which at least one was at
 //   work), and beside it the hours at work, the hours in all, the longest stretch, the free time, the person's words
-//   and the sessions;
+//   and the sessions. Under them the person beside the agents: their time and the agents', the one to the other, and
+//   how much of the work went on with them there and how much without;
 // - a row a day: its strip, on one axis with the others, and its figures in columns. Pressing a row chooses it. Under
 //   them which hours are usually at work and which usually free (all agents together, by day);
-// - where its hours went: by project, pulled open: its sessions;
+// - where its hours went: by project, pulled open: its sessions; the person's time beside the agents';
+//
+// The agents are blue, the person is one thin line in ink: around the dial, under a strip, under a project's bar.
+//
 // - which hours are usually free, with the way to 「定时」; and what will be left of the week's allowance at this pace.
 //
 // Asked for every minute while the page is before the person (every ten seconds while the deck still reads the agents'
@@ -34,7 +38,9 @@ const AC = {
   eye: null,
   // (what was drawn with its entrance last, so that it comes in once and not at every drawing)
   came: '', cameBy: '' };
-const AC_EVERY = 60000, AC_BEHIND = 9000, AC_RETRY = 30000, AC_RETRY_MOST = 600000, AC_KEEP = 24, AC_ROWS = 7, AC_PROJECTS = 6;
+const AC_EVERY = 60000, AC_BEHIND = 9000, AC_RETRY = 30000, AC_RETRY_MOST = 600000, AC_KEEP = 24, AC_PROJECTS = 6;
+// (how many rows before the rest is pulled open: about as many as stand beside the day chosen; a phone has less room)
+const acMost = () => (phone() ? 7 : 10);
 
 const acAsk = () => `by=${AC.by}&agent=${encodeURIComponent(AC.agent)}&of=${encodeURIComponent(AC.of)}`;
 const acPause = () => Math.min(AC_RETRY_MOST, AC_RETRY * 2 ** Math.min(10, AC.fails - 1));
@@ -75,10 +81,12 @@ function acNow() {
 const acN = v => (typeof v === 'number' && isFinite(v) && v > 0 ? v : 0);
 const acList = v => (Array.isArray(v) ? v.filter(x => x && typeof x === 'object') : []);
 const acText = v => (typeof v === 'string' ? v : '');
-const acH = s => (acN(s) / 3600).toFixed(1);
-// (a length: minutes under an hour, else hours to the tenth)
+// (halves up, here and in what `amail usage active` prints; under three minutes are not nothing)
+const acTenth = v => (Math.round(v * 10) / 10).toFixed(1);
+const acH = s => (acN(s) && acN(s) < 180 ? '&lt;0.1' : acTenth(acN(s) / 3600));
+// (a length: minutes under an hour, else hours to the tenth; a few seconds are not nothing)
 function acDur(s, html) {
-  const m = Math.round(acN(s) / 60), [n, u] = m < 60 ? [m, tt('分钟', 'min')] : [acH(s).replace(/\.0$/, ''), tt('小时', 'h')];
+  const m = Math.round(acN(s) / 60), [n, u] = m < 60 ? [m || !acN(s) ? m : tt('不到 1', 'under 1'), tt('分钟', 'min')] : [acTenth(acN(s) / 3600).replace(/\.0$/, ''), tt('小时', 'h')];
   return html ? `<b>${n}</b><u>${u}</u>` : `${n} ${u}`;
 }
 const acPct = (a, b) => (acN(b) ? Math.min(100, Math.round(acN(a) * 100 / b)) : 0);
@@ -102,11 +110,13 @@ function acWhen(text, clock) {
   const n = acDays(now, d);
   return n === 0 ? hm : n === 1 ? tt(`昨天 ${hm}`, `yesterday ${hm}`) : n === -1 ? tt(`明天 ${hm}`, `tomorrow ${hm}`) : `${n < 0 && n > -7 ? acWeekday(d) : acMd(d)} ${hm}`;
 }
-// (a stretch within the row it is told of: of a day the hours, `24:00` for its end; of a week with their days)
+// (a stretch within the row it is told of: of a day the hours, `24:00` for its end; of a week with their days. One that
+// is over within its minute is told by that minute)
 function acFromTo(t, day) {
   if (!t) return '';
   const a = acText(t.begins), b = acText(t.ends), hm = x => x.slice(11, 16), wd = x => { const d = acDate(x); return d ? acWeekday(d) + ' ' : ''; };
   const end = b.slice(0, 10) !== a.slice(0, 10) && hm(b) === '00:00' ? '24:00' : hm(b);
+  if (a === b) return `${day ? '' : wd(a)}${hm(a)}`;
   return day ? `${hm(a)}–${end}` : `${wd(a)}${hm(a)}–${b.slice(0, 10) !== a.slice(0, 10) ? wd(b) : ''}${hm(b)}`;
 }
 // (a row's name: today, yesterday, else its date; a week by how long ago it began)
@@ -122,6 +132,11 @@ function acName(j, r, long) {
   return n === 0 ? [tt('今天', 'Today'), wd] : n === 1 ? [tt('昨天', 'Yesterday'), wd] : [acShort(d), wd];
 }
 const acAgent = a => (FULL[a] || acText(a));
+// (the agents' hours to one of the person's; of nobody there, or nobody at work, nothing)
+function acRatio(x) {
+  const you = acN(x.person), v = you ? acN(x.total) / you : 0;
+  return !v ? '' : v < .05 ? '&lt;0.1' : v < 19.95 ? acTenth(v) : String(Math.round(v));
+}
 
 // ---------- a strip: the hours by how many sessions were at work ----------
 // (one hue in four steps: one session, two or three, four or five, more; paler where work filled less than half of the
@@ -131,11 +146,17 @@ const acShade = v => (typeof v !== 'number' ? 'transparent' : v < .02 ? 'var(--a
 // (the stops of a gradient over the whole of it, a straight one or one around: neighbours of one shade are one piece;
 // the piece that is going on now ends at HAND, not at its end that has not come)
 function acStops(cells, shade = acShade, hand = null) {
-  const out = [], n = cells.length, at = i => +(100 * (hand !== null && i < n && typeof cells[i] !== 'number' ? Math.min(i / n, hand) : i / n)).toFixed(3);
+  const out = [], n = cells.length, last = hand !== null && hand < 1 && n && typeof cells[n - 1] === 'number', at = i => +(100 * (hand !== null && (i < n ? typeof cells[i] !== 'number' : last) ? Math.min(i / n, hand) : i / n)).toFixed(3);
   for (let i = 0, from = 0; i < n; i++) if (i + 1 === n || shade(cells[i + 1]) !== shade(cells[from])) { out.push(`${shade(cells[from])} ${at(from)}% ${at(i + 1)}%`); from = i + 1; }
+  if (last) out.push(`transparent ${at(n)}% 100%`);
   return out.length ? out.join(', ') : 'transparent 0% 100%';
 }
 const acCells = r => (Array.isArray(r.cells) ? r.cells : []);
+// (the person's line over the same pieces: paler where they were there for less than half of one)
+const acInk = part => (part < .02 ? 'transparent' : part < .5 ? 'var(--ac-you-h)' : 'var(--ac-you)');
+// (of what has passed of the piece, as the agents' shade is)
+const acThere = (j, r) => { const passed = Array.isArray(r.passed) ? r.passed : []; return (Array.isArray(r.there) ? r.there : []).map((v, i) => (typeof v === 'number' ? acN(v) / (acN(passed[i]) || (j.by === 'week' ? 3600 : 900)) : null)); };
+const acLine = (j, r, hand) => acStops(acThere(j, r), v => (typeof v === 'number' ? acInk(v) : 'transparent'), hand);
 // (how far into the row the deck's clock is, 0 to 1; of a row that is over, none)
 function acHand(j, r) {
   const d = acDate(r.key), now = acDate(j.clock), m = /(\d\d):(\d\d)$/.exec(acText(j.clock));
@@ -143,16 +164,17 @@ function acHand(j, r) {
   const days = j.by === 'week' ? 7 : 1, n = acDays(now, d);
   return n < 0 || n >= days ? null : (n + (+m[1] * 60 + +m[2]) / 1440) / days;
 }
-// (what the piece at AT, 0 to 1, of a row says: when it is, how long somebody was at work in it, and how many)
+// (what the piece at AT, 0 to 1, of a row says: when it is, how long somebody was at work in it, and how many; and how
+// long the person was there)
 function acSay(j, r, at) {
   const cells = acCells(r), i = Math.min(cells.length - 1, Math.max(0, Math.floor(at * cells.length))), v = cells[i], p = n => String(n).padStart(2, '0');
   if (i < 0) return null;
   const week = j.by === 'week', mins = week ? 60 : 15, m = week ? i % 24 * 60 : i * 15, hm = x => `${p(Math.floor(x / 60))}:${p(x % 60)}`;
   const when = `${week ? acWd(Math.floor(i / 24)) + ' ' : ''}${hm(m)}–${hm(m + mins)}`, hand = acHand(j, r);
   if (typeof v !== 'number') return [when, hand !== null && i >= Math.floor(hand * cells.length) ? tt('还没到', 'Not come yet') : tt('没有记录', 'Not recorded')];
-  const worked = acN((Array.isArray(r.worked) ? r.worked : [])[i]), n = Math.round(worked / 60), many = +v.toFixed(1);
-  if (!worked) return [when, tt('没有 agent 在干活', 'No agent at work')];
-  return [when, (n ? tt(`干活 ${n} 分钟`, `${n} min of work`) : tt('干活不到 1 分钟', 'under a minute of work')) + (many > 1 ? tt(`，平均 ${many} 个会话`, `, ${many} sessions on average`) : '')];
+  const worked = acN((Array.isArray(r.worked) ? r.worked : [])[i]), n = Math.round(worked / 60), many = +v.toFixed(1), you = acN((Array.isArray(r.there) ? r.there : [])[i]), there = !you ? '' : you < 30 ? tt('；你在，不到 1 分钟', '; you were there under a minute') : tt(`；你在 ${Math.round(you / 60)} 分钟`, `; you were there ${Math.round(you / 60)} min`);
+  if (!worked) return [when, tt('没有 agent 在干活', 'No agent at work') + there];
+  return [when, (n ? tt(`干活 ${n} 分钟`, `${n} min of work`) : tt('干活不到 1 分钟', 'under a minute of work')) + (many > 1 ? tt(`，平均 ${many} 个会话`, `, ${many} sessions on average`) : '') + there];
 }
 // (where the arrow keys begin on the dial: the piece that goes on now, of a row that is over its first)
 const acEye = (j, r) => { const n = acCells(r).length, hand = acHand(j, r); return Math.max(0, Math.min(n - 1, AC.eye !== null ? AC.eye : hand === null ? 0 : Math.floor(hand * n))); };
@@ -170,6 +192,7 @@ function acDial(j, r, usual) {
   const say = tt(`活跃指数 ${index}：过去的 ${acDur(acPassed(r))}里，有 agent 在干活的时间是 ${acDur(r.covered)}`, `Activity index ${index}: at least one agent was at work for ${acDur(r.covered)} of the ${acDur(acPassed(r))} that have passed`);
   return `<div class="ac-dial${week ? ' week' : ''}" role="slider" tabindex="0" data-ac-dial aria-label="${esc(say)}" aria-valuemin="0" aria-valuemax="${Math.max(0, cells - 1)}" aria-valuenow="${eye}" aria-valuetext="${piece ? esc(piece.join(tt('，', ', '))) : ''}">
       <span class="ring" data-ac-cells="${esc(r.key)}" data-ac-round style="background:conic-gradient(${acStops(acCells(r), acShade, hand)})"></span>
+      <span class="me" style="background:conic-gradient(${acLine(j, r, hand)})"></span>
       <svg viewBox="0 0 220 220" aria-hidden="true">${ticks}${words}${now}<circle class="eye" cx="${ex}" cy="${ey}" r="5"/></svg>
       <span class="mid" aria-hidden="true"><b>${index}</b><span>${tt('活跃指数', 'Activity index')}</span>${usual === null ? '' : `<i>${tt(`平时 ${usual}`, `usually ${usual}`)}</i>`}</span>
     </div>`;
@@ -197,32 +220,56 @@ function acFigures(j, r, newest) {
     </dl>`;
 }
 
+// ---------- the person beside the agents ----------
+// (their time and the agents' on one scale, the one to the other; and of the hours at work those they were there in. Of
+// one agent: the time they gave to its sessions)
+function acYou(j, r) {
+  const you = acN(r.person), total = acN(r.total), words = acN(r.words), covered = acN(r.covered), both = Math.min(covered, acN(r.both)), alone = covered - both, most = Math.max(1, you, total), ratio = acRatio(r);
+  if (!you && !total) return '';
+  const one = j.agent ? esc(acAgent(j.agent)) : '', run = acLen(r.alone_longest) ? [acDur(acLen(r.alone_longest)), esc(acFromTo(r.alone_longest, j.by !== 'week'))] : null;
+  const bar = (c, name, s, rough) => `<div class="${c}"><dt>${name}</dt><dd><span class="b" aria-hidden="true"><i style="width:${s ? Math.max(.6, s * 100 / most).toFixed(1) : 0}%"></i></span><b>${rough ? '<u>≈</u> ' : ''}${acDur(s)}</b></dd></div>`;
+  const name = one ? tt(`你和 ${one} 的时间`, `Your time and ${one}’s`) : tt('你和 agent 的时间', 'Your time and the agents’');
+  const note = ratio ? tt(`你花 1 小时，${one || 'agent'} 干 ${ratio} 小时`, `${ratio} h of ${one ? 'its' : 'theirs'} to 1 h of yours`)
+    : you ? tt('没有会话在干活', 'No session at work') : words ? (one ? tt(`你跟它说了 ${words} 句`, `You said ${words} to it`) : tt(`你说了 ${words} 句`, `You said ${words}`)) : one ? tt('你没跟它说过话', 'You said nothing to it') : tt('你不在，agent 自己干的', 'They worked without you');
+  const since = r.partly ? esc(acWhen(j.there_since, j.clock)) : '';
+  return `<section class="ac-you" aria-label="${name}">
+      <div class="r"><h4>${name}</h4><b>${ratio ? `1 : ${ratio}` : '–'}</b><span>${note}</span></div>
+      <dl>${bar('me', tt('你', 'You'), you, acRough(r))}${bar('it', one || tt('agent', 'Agents'), total)}</dl>
+      ${covered ? `<div class="c"><p>${tt(`在干活的 ${acDur(covered)}里`, `Of the ${acDur(covered)} at work`)}</p><span class="b" aria-hidden="true">${both ? `<i class="me" style="flex:${both}"></i>` : ''}${alone ? `<i class="it" style="flex:${alone}"></i>` : ''}</span>
+        <p><span class="me">${one ? tt('你在管它', 'With you on it') : tt('你在', 'With you there')} <b>${acDur(both)}</b></span><span class="it">${one ? tt('它自己干', 'By itself') : tt('agent 自己干', 'By themselves')} <b>${acDur(alone)}</b>${tt(`，占 ${acPct(alone, covered)}%`, `, ${acPct(alone, covered)}%`)}${alone && run ? tt(`；最长一段 ${run[0]}，${run[1]}`, `; the longest stretch ${run[0]}, ${run[1]}`) : ''}</span></p></div>` : ''}
+      ${since ? `<p class="q">${tt(`${since} 起才记你看页面的时间，之前只按你说的话推算，你的时间会偏少。`, `When you had the page before you is kept only since ${since}; before that your time is told from your words alone, and too low.`)}</p>` : ''}
+    </section>`;
+}
+
 // ---------- a row a day ----------
 function acRows(j, rows, r) {
   // (folded: the newest, and the one chosen wherever it is)
-  const week = j.by === 'week', shown = rows.filter((x, i) => AC.all || i < AC_ROWS || x === r), rest = AC.all ? rows.length - AC_ROWS : rows.length - shown.length;
+  const week = j.by === 'week', few = acMost(), shown = rows.filter((x, i) => AC.all || i < few || x === r), rest = AC.all ? rows.length - few : rows.length - shown.length;
   const axis = week ? Array.from({ length: 7 }, (_, i) => `<i class="d" style="left:${((i + .5) * 100 / 7).toFixed(2)}%">${acWd(i)}</i>`).join('') : [0, 6, 12, 18, 24].map(h => `<i${h % 24 ? '' : ` class="${h ? 'z' : 'a'}"`} style="left:${(h * 100 / 24).toFixed(2)}%">${h}</i>`).join('');
   const line = x => {
     const [name, wd] = acName(j, x), on = x === r, hand = acHand(j, x);
     return `<tr class="${on ? 'on' : ''}" data-ac-row="${esc(x.key)}">
         <th scope="row"><button type="button" data-ac-pick="${esc(x.key)}" aria-pressed="${on}"><b>${esc(name)}</b>${wd ? `<i>${esc(wd)}</i>` : ''}</button></th>
-        <td class="s"><span class="ac-strip${week ? ' week' : ''}" data-ac-cells="${esc(x.key)}" style="background-image:linear-gradient(90deg, ${acStops(acCells(x), acShade, hand)})">${hand === null ? '' : `<i class="now" style="left:${(hand * 100).toFixed(2)}%"></i>`}</span></td>
-        <td class="n">${acPct(x.covered, acPassed(x))}</td><td>${acH(x.covered)}</td><td>${acH(x.total)}</td><td>${acH(acLen(x.longest))}</td></tr>`;
+        <td class="s"><span class="ac-strip${week ? ' week' : ''}" data-ac-cells="${esc(x.key)}" style="background-image:linear-gradient(90deg, ${acStops(acCells(x), acShade, hand)})"><i class="me" style="background-image:linear-gradient(90deg, ${acLine(j, x, hand)})"></i>${hand === null ? '' : `<i class="now" style="left:${(hand * 100).toFixed(2)}%"></i>`}</span></td>
+        <td class="n">${acPct(x.covered, acPassed(x))}</td><td>${acH(x.covered)}</td><td>${acH(x.total)}</td>${acPair(x)}</tr>`;
   };
   const u = j.usual && Array.isArray(j.usual.hours) && j.usual.hours.length === 24 && !week ? j.usual : null;
   // (the usual day: how much of each hour somebody is at work, in grey, and a bracket under the hours usually free)
   const grey = v => `color-mix(in srgb, var(--dk-ink) ${Math.round(5 + 55 * Math.min(1, acN(v)))}%, transparent)`;
   const usual = u ? `<tr class="u"><th scope="row"><span><b>${tt('平时', 'Usually')}</b><i>${tt(`${acN(u.days)} 天平均`, `${acN(u.days)} days`)}</i></span></th>
         <td class="s"><span class="ac-strip u" data-ac-cells="usual" style="background-image:linear-gradient(90deg, ${acStops(u.hours, grey)})">${acRanges(u).map(([a, b]) => `<i class="free" style="left:${(a * 100 / 24).toFixed(2)}%;width:${((b - a) * 100 / 24).toFixed(2)}%"></i>`).join('')}</span></td>
-        <td class="n">${acUsualPct(u)}</td><td>${acH(u.covered)}</td><td></td><td></td></tr>` : '';
+        <td class="n">${acUsualPct(u)}</td><td>${acH(u.covered)}</td><td>${acH(u.total)}</td>${acPair(u)}</tr>` : '';
   const key = (c, t) => `<span><i class="${c}"></i>${t}</span>`;
   return `<div class="ov-pan ac-days"><h3>${week ? tt('每周', 'Week by week') : tt('每天', 'Day by day')}<span class="ac-unit">${tt('时长单位：小时', 'Lengths in hours')}</span></h3>
-      <table class="ac-tab"><thead><tr><th scope="col"><span class="ac-hid">${week ? tt('周', 'Week') : tt('日期', 'Day')}</span></th><th scope="col" class="s"><span class="ac-axis" aria-hidden="true">${axis}</span><span class="ac-hid">${tt('哪些时候在干活', 'When at work')}</span></th>
-        <th scope="col">${tt('指数', 'Index')}</th><th scope="col">${tt('在干活', 'At work')}</th><th scope="col">${tt('累计', 'In all')}</th><th scope="col">${tt('最长连续', 'Longest')}</th></tr></thead>
+      <table class="ac-tab${week ? ' wk' : ''}"><thead><tr><th scope="col"><span class="ac-hid">${week ? tt('周', 'Week') : tt('日期', 'Day')}</span></th><th scope="col" class="s"><span class="ac-axis" aria-hidden="true">${axis}</span><span class="ac-hid">${tt('哪些时候在干活', 'When at work')}</span></th>
+        <th scope="col">${tt('指数', 'Index')}</th><th scope="col">${tt('在干活', 'At work')}</th><th scope="col">${tt('累计', 'In all')}</th><th scope="col">${tt('你', 'You')}</th><th scope="col">${tt('比例', 'Ratio')}</th></tr></thead>
         <tbody>${shown.map(line).join('')}</tbody>${usual ? `<tfoot>${usual}</tfoot>` : ''}</table>
-      <div class="ac-foot"><p class="ov-key ac-key">${tt('同时在干活的会话：', 'Sessions at work at once: ')}${key('c1', '1')}${key('c2', '2–3')}${key('c3', '4–5')}${key('c4', tt('6 个以上', '6 or more'))}${key('c0', tt('没有', 'none'))}${usual && acRanges(u).length ? key('fr', tt('平时空着', 'usually free')) : ''}</p>
-        ${rest > 0 ? `<button type="button" class="ov-lnk" data-ac-do="all" aria-expanded="${AC.all}">${AC.all ? tt(`只看最近 ${AC_ROWS} ${week ? '周' : '天'}`, `Only the last ${AC_ROWS}`) : tt(`再往前 ${rest} ${week ? '周' : '天'}`, `${rest} more ${week ? 'weeks' : 'days'}`)}</button>` : ''}</div></div>`;
+      <div class="ac-foot"><p class="ov-key ac-key">${tt('同时在干活的会话：', 'Sessions at work at once: ')}${key('c1', '1')}${key('c2', '2–3')}${key('c3', '4–5')}${key('c4', tt('6 个以上', '6 or more'))}${key('c0', tt('没有', 'none'))}${key('me', j.agent ? tt('你在管它', 'you on it') : tt('你在', 'you were there'))}${usual && acRanges(u).length ? key('fr', tt('平时空着', 'usually free')) : ''}${shown.some(acRough) || (u && acRough(u)) ? `<span>≈ ${tt('只按你说的话推算，偏少', 'told from your words alone, too low')}</span>` : ''}</p>
+        ${rest > 0 ? `<button type="button" class="ov-lnk" data-ac-do="all" aria-expanded="${AC.all}">${AC.all ? tt(`只看最近 ${few} ${week ? '周' : '天'}`, `Only the last ${few}`) : tt(`再往前 ${rest} ${week ? '周' : '天'}`, `${rest} more ${week ? 'weeks' : 'days'}`)}</button>` : ''}</div></div>`;
 }
+// (the person's hours of a row, told from their words alone where a mark says so; and the agents' to one of them)
+const acRough = x => !!x.partly;
+const acPair = x => `<td>${acRough(x) ? '<u>≈</u>' : ''}${acH(x.person)}</td><td>${acRatio(x) ? `1:${acRatio(x)}` : '–'}</td>`;
 // (the usually free hours as [from, to] within one day: one over midnight is two pieces)
 function acRanges(u) {
   const h = v => (Number.isInteger(v) && v >= 0 && v <= 24 ? v : 0);
@@ -230,23 +277,33 @@ function acRanges(u) {
 }
 
 // ---------- where the hours went ----------
+// (the person's time on a project or a session: a moment is said to be one, and only none is a dash)
+const acMine = x => (acN(x.person) ? acDur(x.person) : '–');
+// (and the agents': one they spoke to may have done no work then)
+const acTheirs = x => (acN(x.secs) ? acDur(x.secs) : '–');
+// (each with whose it is, for who hears the page: the heads over the two columns are for the eye)
+const acTwo = x => `<b><span class="ac-hid">${tt('agent', 'Agents')} </span>${acTheirs(x)}</b><b class="y"><span class="ac-hid">${tt('你', 'You')} </span>${acMine(x)}</b>`;
 function acWhere(j, r) {
   const o = j.open && j.open.key === r.key ? j.open : null, list = o ? acList(o.projects) : [], both = !j.agent && acList(j.agents).length > 1;
-  const most = Math.max(1, ...list.map(p => acN(p.secs))), sum = list.reduce((n, p) => n + acN(p.secs), 0) + (o && o.rest ? acN(o.rest.secs) : 0);
-  const shown = AC.more ? list : list.slice(0, AC_PROJECTS), rest = list.slice(AC_PROJECTS), left = o && o.rest ? acN(o.rest.projects) : 0;
+  // (one scale for both of a project's bars; the hours of the whole row, as its figures have them)
+  const most = Math.max(1, ...list.map(p => Math.max(acN(p.secs), acN(p.person)))), sum = o ? acN(r.total) : 0;
+  const shown = AC.more ? list : list.slice(0, AC_PROJECTS), rest = list.slice(AC_PROJECTS), left = o && o.rest ? acN(o.rest.projects) : 0, folded = acDur(rest.reduce((n, p) => n + acN(p.secs), 0) + (left ? acN(o.rest.secs) : 0));
   const session = x => {
     const name = esc(acText(x.name) || tt('没有名字的会话', 'A session without a name')), sub = [acN(x.words) ? tt(`你说了 ${acN(x.words)} 句`, `${acN(x.words)} of your words`) : '', acLen(x.longest) ? tt(`最长连续 ${acDur(acLen(x.longest))}`, `longest stretch ${acDur(acLen(x.longest))}`) : '', acN(x.subs) ? tt(`子 agent ${acDur(x.subs)}`, `sub-agents ${acDur(x.subs)}`) : ''].filter(Boolean).join(tt('，', ', '));
-    return `<li>${both ? mark(x.agent, '', 'sm') : ''}<span class="t">${x.kept ? `<a href="${esc(dkK(x.kept))}">${name}</a>` : `<span>${name}</span>`}${sub ? `<i>${sub}</i>` : ''}</span><b>${acDur(x.secs)}</b></li>`;
+    return `<li>${both ? mark(x.agent, '', 'sm') : ''}<span class="t">${x.kept ? `<a href="${esc(dkK(x.kept))}">${name}</a>` : `<span>${name}</span>`}${sub ? `<i>${sub}</i>` : ''}</span>${acTwo(x)}</li>`;
   };
   const project = p => {
     const key = acText(p.key), on = AC.open.has(key), ss = acList(p.list), more = acN(p.sessions) - ss.length;
-    return `<li class="${on ? 'on' : ''}"><button type="button" class="p" data-ac-open="${esc(key)}" aria-expanded="${on}"><span class="chev" aria-hidden="true">${I.chev}</span><span class="t">${esc(acText(p.name) || tt('没有项目', 'No project'))}</span><span class="b" aria-hidden="true"><i style="width:${Math.max(2, Math.round(acN(p.secs) * 100 / most))}%"></i></span><b>${acDur(p.secs)}</b></button>
+    return `<li class="${on ? 'on' : ''}"><button type="button" class="p" data-ac-open="${esc(key)}" aria-expanded="${on}"><span class="chev" aria-hidden="true">${I.chev}</span><span class="t">${esc(acText(p.name) || tt('没有项目', 'No project'))}</span><span class="b" aria-hidden="true"><i style="width:${acN(p.secs) ? Math.max(2, Math.round(acN(p.secs) * 100 / most)) : 0}%"></i>${acN(p.person) ? `<i class="me" style="width:${Math.max(1, acN(p.person) * 100 / most).toFixed(1)}%"></i>` : ''}</span>${acTwo(p)}</button>
         ${on ? `<div class="in"><ul>${ss.map(session).join('')}</ul>${more > 0 ? `<p>${tt(`另外还有 ${more} 个会话`, `${more} more sessions`)}</p>` : ''}${p.matter ? `<p><a href="${esc(dkHref(p.matter))}">${tt('打开这个项目', 'Open this project')}</a></p>` : ''}</div>` : ''}</li>`;
   };
+  // (the projects past those the deck lists, as one; the time of theirs that went to no project)
+  const over = left && (AC.more || !rest.length) ? `<li><div class="p r"><span></span><span class="t">${tt(`其余 ${left} 个项目`, `${left} more projects`)}</span><span class="b"></span>${acTwo(o.rest)}</div></li>` : '';
+  const apart = o && acN(o.apart) ? `<p class="ac-apart">${tt(`${list.length ? '另有 ' : ''}${acDur(o.apart)}你在看页面、没说话，分不到哪个项目。`, `${acDur(o.apart)}${list.length ? ' more' : ''} you had the page before you and said nothing: no project’s.`)}</p>` : '';
   return `<div class="ov-pan ac-where"><h3>${tt('工时花在哪里', 'Where the hours went')}${sum ? `<span class="ac-unit">${tt(`共 ${acDur(sum)}`, `${acDur(sum)} in all`)}</span>` : ''}</h3>
       ${!o ? `<p class="ov-q">${AC.err && !AC.busy ? tt('这一段没读到。', 'This could not be read.') + ` <button type="button" class="ov-lnk" data-ac-do="again">${tt('再试', 'Try again')}</button>` : tt('读取中……', 'Loading…')}</p>`
-        : list.length ? `<ol class="ac-list">${shown.map(project).join('')}</ol>${rest.length ? `<button type="button" class="ov-lnk ac-more" data-ac-do="more" aria-expanded="${AC.more}">${AC.more ? tt(`只看前 ${AC_PROJECTS} 个`, `Only the first ${AC_PROJECTS}`) : tt(`另外 ${rest.length + left} 个项目，${acDur(rest.reduce((n, p) => n + acN(p.secs), 0) + (left ? acN(o.rest.secs) : 0))}`, `${rest.length + left} more projects, ${acDur(rest.reduce((n, p) => n + acN(p.secs), 0) + (left ? acN(o.rest.secs) : 0))}`)}</button>` : ''}`
-          : `<p class="ov-q">${tt('这段时间没有会话在干活。', 'No session was at work.')}</p>`}</div>`;
+        : list.length ? `<p class="ac-cols" aria-hidden="true"><b>${tt('agent', 'Agents')}</b><b>${tt('你', 'You')}</b></p><ol class="ac-list">${shown.map(project).join('')}${over}</ol>${apart}${rest.length ? `<button type="button" class="ov-lnk ac-more" data-ac-do="more" aria-expanded="${AC.more}">${AC.more ? tt(`只看前 ${AC_PROJECTS} 个`, `Only the first ${AC_PROJECTS}`) : tt(`另外 ${rest.length + left} 个项目${left ? `（其中 ${left} 个只有合计）` : ''}，${folded}`, `${rest.length + left} more projects${left ? ` (${left} of them only as a sum)` : ''}, ${folded}`)}</button>` : ''}`
+          : `<p class="ov-q">${tt('这段时间没有会话在干活。', 'No session was at work.')}</p>${apart}`}</div>`;
 }
 
 // ---------- the room there is: the free hours, the allowance ----------
@@ -277,6 +334,10 @@ const acHow = () => `<dl class="ac-how">${[
     'A session, from the moment your words (or a tool’s result) reach it until it has finished its turn, its sub-agents with it. After that it still counts while a command it left running (a check, a build) goes on and comes to its own end within 2 hours; one that is stopped, or a server left on, does not. The time it waits for your answer or approval does not count, nor a pause of more than 15 minutes in which nothing happened (the machine asleep, a limit reached, a permission prompt).')],
   [tt('活跃指数', 'Activity index'), tt('已经过去的时间里，至少有一个 agent 在干活的时间占百分之几。', 'Of the time that has passed, the per cent in which at least one agent was at work.')],
   [tt('累计工时', 'Hours in all'), tt('每个会话的工作时间加起来：三个会话同时干一小时，算三小时。', 'Each session’s hours added up: three sessions side by side for an hour are three.')],
+  [tt('你的时间', 'Your time'), tt('你说一句话，连同它之前的 2 分钟（在写、在看回答）都算；你在操作 Sturnus 页面的时候也算。两次之间不超过 10 分钟，算你一直都在。你在别的程序里做的事看不到，所以这个数偏少。自动发给会话的（新消息提醒、定时任务）不算你说的。',
+    'What you say counts with the 2 minutes before it (writing it, reading an answer); so does the time you are doing something on a page of Sturnus. No more than 10 minutes between two of these: you were there all along. What you do in other programs is not seen, so the figure is on the low side. What is sent to a session by itself (a notice of mail, a plan by the clock) is not yours.')],
+  [tt('比例', 'The ratio'), tt('累计工时除以你的时间：1 : 12 就是你花 1 小时，agent 干 12 小时。按项目、按 agent 看，你的一段时间算给你接下来说话的那个会话，最后一句之后的算给最后那个。', 'The hours in all to your time: 1 : 12 is 12 hours of theirs to one of yours. By project and by agent, a stretch of yours goes to the session you spoke to next, after your last words to that one.')],
+  [tt('agent 自己干', 'By themselves'), tt('在干活的时间里你不在的那部分。你一回来，这一段就断开。', 'Of the time at work, what went on while you were not there. When you come back, a stretch of it ends.')],
   [tt('最长连续', 'Longest stretch'), tt('两轮之间停顿不超过 5 分钟，算没断；按天看时到半夜 12 点截断。', 'A pause of up to 5 minutes between turns does not break it; by day it is cut at midnight.')],
   [tt('额度的估算', 'The allowance'), tt('用这周到现在的平均速度往后推，只是个大概。', 'This week’s average pace carried on: a rough guess.')],
   [tt('数据从哪来', 'Where it is read'), tt('只在这台机器上，从 Claude Code 和 Codex 自己的对话文件里读时间，不记内容，不发到任何地方。Claude Code 会删掉 30 天前的对话文件，所以头一次最多补到大约 30 天前；之后保留 400 天。',
@@ -302,7 +363,7 @@ function acHtml() {
   return `<section class="ac${enter}${fits ? '' : ' wait'}" aria-label="${tt('活动', 'Activity')}">${top}${read ? `<span class="ac-read">${read}</span>` : ''}</header>
     <div class="ac-grid">
       <div class="ov-pan ac-day"><h3><span>${esc(name)}${more ? ` <i>${esc(more)}</i>` : ''}</span>${newest ? '' : `<button type="button" class="ov-lnk" data-ac-pick="">${j.by === 'week' ? tt('回到这周', 'Back to this week') : tt('回到今天', 'Back to today')}</button>`}</h3>
-        <div class="ac-face">${acDial(j, r, acUsual(j, rows))}${acFigures(j, r, newest)}</div>${r.begins ? `<p class="ov-q">${tt(`从 ${esc(acWhen(r.begins, j.clock))} 起才有记录。`, `Recorded only from ${esc(acWhen(r.begins, j.clock))}.`)}</p>` : ''}</div>
+        <div class="ac-face">${acDial(j, r, acUsual(j, rows))}${acFigures(j, r, newest)}</div>${acYou(j, r)}${r.begins ? `<p class="ov-q">${tt(`从 ${esc(acWhen(r.begins, j.clock))} 起才有记录。`, `Recorded only from ${esc(acWhen(r.begins, j.clock))}.`)}</p>` : ''}</div>
       ${acRows(j, rows, r)}${acWhere(j, r)}${acNotes(j)}
     </div>
     <p class="ac-end"><button type="button" class="ov-lnk" data-ac-do="how" aria-expanded="${AC.how}">${tt('怎么算的', 'How it is counted')}</button></p>${AC.how ? acHow() : ''}</section>`;

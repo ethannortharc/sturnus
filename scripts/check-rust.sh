@@ -17,6 +17,7 @@ say "packaging"; python3 -m unittest -q packaging/test_packaging.py
 say "the app kit"; python3 -m unittest -q kit/test_sturnus_app.py
 # (the public snapshot's tool, where it is: the private tree only)
 if [ -f scripts/test_public.py ]; then say "the public snapshot"; python3 -m unittest -q scripts/test_public.py; fi
+if [ -f scripts/release-kit/test_here.py ]; then say "a version for this Mac alone"; python3 -m unittest -q scripts/release-kit/test_here.py; fi
 # (the rules of the comparison run by hand on the machine's real conversation files, crates/transcripts/tests/real.py:
 # which folders it may ask the disk about, what its sandbox shuts. Nothing real is read here)
 say "the rules of the comparison on real files"; python3 -m unittest -q crates/transcripts/tests/test_real.py

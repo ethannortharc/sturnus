@@ -22,7 +22,8 @@ use sturnus_base::{now, py_len, py_slice};
 
 use crate::api;
 use crate::config::Config;
-use crate::util::{git, ws_name};
+use crate::told::{Told, commit};
+use crate::util::{git, git_status, gone, ws_name};
 
 /// How much a tool call that worked on a file says of where a session works. (Claude Code's tools)
 pub const TOUCH: [(&str, i64); 7] = [
@@ -364,6 +365,8 @@ pub struct Projects {
     efile: String,
     mfile: String,
     st: Mutex<State>,
+    /// a repository's folder -> what git said of it
+    told: Mutex<HashMap<String, Told>>,
     /// (one writer of the two files at a time: each is written through a file of this process's own beside it)
     writing: Mutex<()>,
 }
@@ -402,6 +405,7 @@ impl Projects {
                 manual,
                 ..State::default()
             }),
+            told: Mutex::default(),
             writing: Mutex::new(()),
         }
     }
@@ -1063,26 +1067,47 @@ impl Projects {
     }
 
     /// A repository now: its main branch and worktrees (branch, ahead of / behind main, uncommitted files, last commit),
-    /// upstream, last tag, remote page. Err: what the Python raises (git's numbers that are no numbers).
+    /// upstream, last tag, remote page. A worktree is counted by the commit it is at, on a branch or not, and the main
+    /// branch asked for by its whole name: a tag may have the same short one. What git could not say is null; a worktree
+    /// it could not go through in full is `unsure`, and one whose folder is not there `gone`: neither is said to be
+    /// clean. Err: what the Python raises (git's numbers that are no numbers).
     pub fn git_facts(&self, p: &Obj) -> anyhow::Result<Option<Obj>> {
         let root = s_of(at(p, "path"));
         if self.closed_real(root) || !self.git_open(root) {
             return Ok(None);
         }
-        let rows = git(root, &["worktree", "list", "--porcelain"]).unwrap_or_default();
+        // (what git said of it before stands while nothing of the repository's has changed: only the files of its
+        // worktrees are gone through each time)
+        let mut told = lock(&self.told).remove(root).unwrap_or_default();
+        told.begin(root, now());
+        let mut facts = self.git_facts_of(root, &mut told);
+        // (something was done in it meanwhile: it is read again in a few seconds)
+        if let Ok(Some(f)) = &mut facts
+            && !told.still(root)
+        {
+            f.insert("at".into(), json!(now() - 25.0));
+        }
+        lock(&self.told).insert(root.into(), told);
+        facts
+    }
+
+    fn git_facts_of(&self, root: &str, told: &mut Told) -> anyhow::Result<Option<Obj>> {
+        let rows = (told.git(root, &["worktree", "list", "--porcelain"])).unwrap_or_default();
         let mut works: Vec<Obj> = vec![];
+        let mut stands: Vec<String> = vec![]; // (the commit each is at)
         for line in py::splitlines(&rows) {
             if let Some(path) = line.strip_prefix("worktree ") {
                 let mut w = Obj::new();
                 w.insert("path".into(), json!(py::realpath(path)));
                 w.insert("branch".into(), json!(""));
                 works.push(w);
-            } else if let Some(cur) = works.last_mut() {
+                stands.push(String::new());
+            } else if let (Some(cur), Some(stand)) = (works.last_mut(), stands.last_mut()) {
                 if let Some(b) = line.strip_prefix("branch ") {
                     let b = b.strip_prefix("refs/heads/").unwrap_or(b);
                     cur.insert("branch".into(), json!(b));
-                } else if line == "detached" {
-                    cur.insert("branch".into(), json!(""));
+                } else if let Some(commit) = line.strip_prefix("HEAD ") {
+                    *stand = commit.to_string();
                 }
             }
         }
@@ -1090,31 +1115,40 @@ impl Projects {
             return Ok(None);
         }
         let first = s_of(at(&works[0], "path")).to_string();
-        let main = match s_of(at(&works[0], "branch")) {
-            "" => "HEAD".to_string(),
-            b => b.to_string(),
+        let (main, whole) = match s_of(at(&works[0], "branch")) {
+            "" => ("HEAD".to_string(), "HEAD".to_string()),
+            b => (b.to_string(), format!("refs/heads/{b}")),
         };
-        for w in &mut works {
+        // (the main branch by the commit it is at, where git has said which)
+        let trunk = (commit(&stands[0])).then(|| stands[0].clone());
+        for (w, stand) in works.iter_mut().zip(&stands) {
             let path = s_of(at(w, "path")).to_string();
             let is_main = path == first;
             w.insert("main".into(), json!(is_main));
-            let there = py::isdir(&path);
-            let dirty = if there {
-                json!(
-                    py::splitlines(&git(&path, &["status", "--porcelain"]).unwrap_or_default())
-                        .len()
-                )
-            } else {
-                Value::Null
-            };
-            w.insert("dirty".into(), dirty);
+            // (one in a folder that is shut is not looked at, not even whether it is there)
+            let shut = self.closed_real(&path);
+            let there = !shut && py::isdir(&path);
+            let status = (there.then(|| git_status(&path, &["status", "--porcelain"], 6.0, &[])))
+                .flatten()
+                .map(|(said, all)| (py::splitlines(&said).len(), all));
+            w.insert("dirty".into(), json!(status.map(|s| s.0)));
+            if !shut && gone(&path) {
+                w.insert("gone".into(), json!(true));
+            } else if !status.is_some_and(|s| s.1) {
+                w.insert("unsure".into(), json!(true));
+            }
             // (git's line cut at NUL, which a commit's message cannot hold and white space taken off its ends is not)
             let last = if there {
-                git(&path, &["log", "-1", "--format=%ct%x00%h%x00%s"])
-                    .unwrap_or_default()
-                    .splitn(3, '\0')
-                    .map(String::from)
-                    .collect()
+                let said = ["log", "-1", "--format=%ct%x00%h%x00%s"];
+                (if commit(stand) {
+                    told.git_of(root, &[said[0], said[1], said[2], stand, "--"])
+                } else {
+                    git(&path, &said)
+                })
+                .unwrap_or_default()
+                .splitn(3, '\0')
+                .map(String::from)
+                .collect()
             } else {
                 vec![]
             };
@@ -1130,17 +1164,18 @@ impl Projects {
             w.insert("at".into(), when);
             w.insert("head".into(), head);
             w.insert("subject".into(), subject);
-            let branch = s_of(at(w, "branch")).to_string();
-            if !is_main && !branch.is_empty() {
-                let said = git(
-                    root,
-                    &[
-                        "rev-list",
-                        "--left-right",
-                        "--count",
-                        &format!("{main}...{branch}"),
-                    ],
-                )
+            if !is_main && !stand.is_empty() {
+                let count = ["rev-list", "--left-right", "--count"];
+                let said = match trunk.as_ref().filter(|_| commit(stand)) {
+                    Some(trunk) => {
+                        let both = format!("{trunk}...{stand}");
+                        told.git_of(root, &[count[0], count[1], count[2], &both, "--"])
+                    }
+                    None => {
+                        let both = format!("{whole}...{stand}");
+                        git(root, &[count[0], count[1], count[2], &both])
+                    }
+                }
                 .unwrap_or_default();
                 let n = py::split(&said);
                 let (behind, ahead) = if n.len() == 2 {
@@ -1152,24 +1187,26 @@ impl Projects {
                 w.insert("ahead".into(), ahead);
             }
         }
-        let said = git(
-            root,
-            &[
-                "rev-list",
-                "--left-right",
-                "--count",
-                &format!("{main}...{main}@{{u}}"),
-            ],
-        )
-        .unwrap_or_default();
+        // (the branch it follows, by its whole name too; none for a commit with no branch)
+        let follows = (whole != "HEAD")
+            .then(|| told.git(root, &["for-each-ref", "--format=%(upstream)", &whole]))
+            .flatten()
+            .filter(|u| !u.is_empty());
+        let said = follows
+            .and_then(|u| {
+                let both = format!("{whole}...{u}");
+                told.git(root, &["rev-list", "--left-right", "--count", &both])
+            })
+            .unwrap_or_default();
         let up = py::split(&said);
         let (ahead, behind) = if up.len() == 2 {
             (json!(py::int_str(up[0])?), json!(py::int_str(up[1])?))
         } else {
             (Value::Null, Value::Null)
         };
-        let tag = git(root, &["describe", "--tags", "--abbrev=0", &main]).unwrap_or_default();
-        let url = web_url(git(root, &["remote", "get-url", "origin"]).as_deref());
+        let tag =
+            (told.git(root, &["describe", "--tags", "--abbrev=0", &whole])).unwrap_or_default();
+        let url = web_url(told.git(root, &["remote", "get-url", "origin"]).as_deref());
         let mut out = Obj::new();
         out.insert("main".into(), json!(main));
         out.insert("works".into(), json!(works));

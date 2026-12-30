@@ -265,6 +265,9 @@ pub const GET: &[Place] = &[
     at(150, "/api/diff", KEPT, false, 8388),
     at(160, "/api/search", KEPT, false, 8396),
     at(170, "/api/pic?", KEPT, false, 8399),
+    // (no branch of the Python's: a file named in a conversation, and one step of it as it was)
+    at(172, "/api/shown", KEPT, true, 8399),
+    at(173, "/api/step", KEPT, true, 8399),
     at(180, "/api/transcript", KEPT, false, 8420),
     // (no branch of the Python's: the page of the agents, and what each kind is given for new work)
     at(185, "/api/agents", KEPT, true, 8444),
@@ -752,6 +755,14 @@ pub trait Kept: Send + Sync {
     /// list, the workspaces); sets `unseen` on the running rows of SESSIONS. Called by `sessions` (the collect, 3692,
     /// which keeps the state's last ones on an `sqlite3.Error` or `OSError`).
     fn kept_view(&self, sessions: &mut [Obj]) -> anyhow::Result<(Vec<Obj>, Vec<Obj>)>;
+
+    /// On each of PROJECTS (the repositories and folders of the state, `layout`) the project the record has of it, only
+    /// where there is one: `matter`, its id, `title`, and `merged` where it was made one with another, whose these then
+    /// are. The page has one page for a project, whichever way it is come to.
+    /// (New in 0.66.0.) A record that cannot say just now leaves them without it. Called by `sessions` (the collect).
+    fn projects_view(&self, projects: &mut Obj) {
+        let _ = projects;
+    }
 
     /// The sessions the last restart of the machine ended, not gone on with since: offered once, to go on together.
     /// (6267) KEPT: the list `kept_view` gave; the ids. Called by `sessions` (3699).

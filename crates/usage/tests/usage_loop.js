@@ -46,6 +46,7 @@ const given = {
   store: { get: (k, d) => d, set() {} },
   S: {}, route: { name: 'review' }, pane: 'models', LANG: 'zh',
   phone: () => false,
+  stayPut: (at, fn) => fn(),  // (nothing scrolls here)
   // (an answer comes a turn of the event loop later, as an answer from the deck does)
   dkGet: path => new Promise(res => setImmediate(() => { if (String(path).includes('spend=1')) counts.spend++; else counts.gets++; res(answer); })),
   api: async () => ({ ok: true }), toast() {}, drawSettings() {}, $: () => ({ hidden: true }),

@@ -28,209 +28,6 @@ function ago(ts) {
   if (s < 86400) return t('{n} 小时', { n: Math.floor(s / 3600) });
   return t('{n} 天', { n: Math.floor(s / 86400) });
 }
-// Markdown, as agents write it: escaped first, then formatted (no HTML of theirs runs; links only http(s))
-// (code, links and addresses are put by as they are done, `\u0001N\u0002` in their place: what is bold may go around them,
-// and no mark inside one of them means anything)
-function mdInline(t) {
-  const done = [], put = h => `\u0001${done.push(h) - 1}\u0002`, back = h => h.replace(/\u0001(\d+)\u0002/g, (_, n) => back(done[n]));
-  const a = (u, words) => `<a href="${u}" target="_blank" rel="noopener noreferrer">${words}</a>`;
-  let h = esc(String(t).replace(/[\u0001\u0002]/g, '').split('\n').map(l => mdCode(l, c => put(`<code>${esc(c)}</code>`))).join('\n'));
-  h = mdLinks(h, (words, u) => put(a(u, mdStress(words))));
-  h = h.replace(MD_ADDRESS, (all, before, u, at) => {
-    const own = mdAddress(u, h.slice(Math.max(0, at - 200), at) + before, h.slice(at + all.length, at + all.length + 9));
-    return MD_HOST.test(own) ? before + put(a(own, own)) + u.slice(own.length) : all;
-  });
-  return back(mdStress(h));
-}
-// (code within a line: between a row of marks and the next row of as many)
-function mdCode(l, put) {
-  const rows = [...l.matchAll(/`+/g)], next = {}, shut = [];
-  for (let i = rows.length; i--; ) { const n = rows[i][0].length; shut[i] = next[n]; next[n] = i; }
-  let out = '', at = 0;
-  for (let i = 0; i < rows.length; i++) {
-    const end = rows[shut[i]], n = rows[i][0].length;
-    if (!end) continue;
-    const c = l.slice(rows[i].index + n, end.index);
-    out += l.slice(at, rows[i].index) + put(n > 1 && c[0] === ' ' && c.endsWith(' ') && c.trim() ? c.slice(1, -1) : c);
-    at = end.index + n; i = shut[i];
-  }
-  return out + l.slice(at);
-}
-// (`[words](address)`: the address goes on to the bracket that closes it, whatever pairs of brackets are in it)
-function mdLinks(h, link) {
-  const begins = /\[([^[\]\n]+)\]\((?=https?:\/\/)/g;
-  let out = '', at = 0;
-  for (let m; (m = begins.exec(h)); ) {
-    const from = begins.lastIndex, most = Math.min(h.length, from + 4000);
-    let i = from, deep = 1;
-    for (; i < most && h[i] > ' ' && h[i] !== '\u00a0' && h[i] !== '\u3000'; i++) if (h[i] === '(') deep++; else if (h[i] === ')' && !--deep) break;
-    if (deep) continue;
-    out += h.slice(at, m.index) + link(m[1], h.slice(from, i));
-    at = begins.lastIndex = i + 1;
-  }
-  return out + h.slice(at);
-}
-// (an address as it stands in a sentence. What is not ASCII belongs to it where a part of it begins with it, `/资料/说明.pdf`
-// and `?q=蓝牙`, but for a word that only joins sentences; where the part goes on after it, `/2026年报.pdf`, or begins
-// with a date, `/7月更新`; in the name of a page that has its kind in brackets, `/苹果_(公司)`; and in the name of the
-// machine, `www.例子.公司`. Else it is the sentence that goes on; and what stands right before another address is always
-// the sentence's)
-const [MD_ADDRESS, MD_HOST] = (() => {
-  const w = '[^\\x00-\\x7f\\p{P}\\p{S}\\p{Z}\\p{C}]', no = '(?![的了吗吧呢也但而与及或和是就这那然即里])', kind = `_\\((?:${w}|[\\w-])+\\)`, label = `(?:${w}|(?!https?://)[\\w-])`;
-  const rest = `(?:${w}|·(?=${w})|${kind}|(?!https?://)[\\w~%+-])*(?:\\.[A-Za-z0-9]+)*`, part = `${no}${w}${rest}`;
-  const host = `(?:(?:[A-Za-z0-9-]+\\.)*${no}${w}${label}*(?:\\.${label}+)+|[A-Za-z0-9-]+\\.${no}${w}+)`;
-  return [new RegExp(`(^|[^A-Za-z0-9])(https?://(?:${host}(?=[/:?#\\p{P}\\p{Z}]|${w}https?://|$))?(?:&#39;(?=[A-Za-z0-9])|${kind}|[/=#_-]${part}|/\\d{1,4}[年月]${rest}|${no}${w}+(?=\\.[A-Za-z0-9]|/[A-Za-z0-9]|/${w})|[,;](?!https?://)|(?:&amp;|(?!https?://)[\\w\\-.~:/?#[\\]@!$()*+=%{}])(?:https?://)?)*(?!https?://))`, 'gu'),
-    new RegExp(`^https?://(?:[A-Za-z0-9[]|${host})`, 'u')];
-})();
-const mdStress = h => h.replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>').replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<i>$2</i>').replace(/~~([^~\n]+)~~/g, '<s>$1</s>');
-// (what of U is the address, between BEFORE and AFTER: without the marks that end the sentence, without a bracket that is
-// not opened and closed in it, and what stands behind one that is only opened. Marks of stress at its end are its own,
-// unless there are such before it, or a word right after them. Of a word of two letters between it and the next address
-// the first is not its own either)
-function mdAddress(u, before, after) {
-  if (/^[^\x00-\x7f]https?:\/\//.test(after) && /^(?:以及|还有|然后|或者|而是|改成|改为|换成|搬到|转到|指向|参见)$/.test(u.slice(-1) + after[0])) u = u.slice(0, -1);
-  const open = [];
-  for (let i = 0; i < u.length; i++) if (u[i] === '(') open.push(i); else if (u[i] === ')') open.pop();
-  if (open.length) u = u.slice(0, open[0]);
-  const word = /^[^\s\p{P}\p{S}]/u.test(after), had = (re, mark) => re.test(before) || before.endsWith(mark);
-  const line = had(/(?:^|[^\w])_[^_\s]*(?:\s[^_]*)?$/, '_'), star = word || had(/\*[^*\s][^*]*$/, '*'), struck = word || had(/~~[^~\s][^~]*$/, '~~');
-  const n = c => u.split(c).length - 1, over = { ')': n(')') - n('('), ']': n(']') - n('['), '}': n('}') - n('{') };
-  for (let end = u.length; ; ) {
-    const c = u[end - 1];
-    if (u.endsWith('&amp;', end)) end -= 5; else if (over[c] > 0) { over[c] -= 1; end -= 1; } else if ('.,:;!?'.includes(c) || (c === '_' && line) || (c === '*' && star)) end -= 1; else if (struck && u.endsWith('~~', end)) end -= 2; else return u.slice(0, end);
-  }
-}
-// (blocks: fenced code, headings by level, lists that nest by how far in they begin and go on over an empty line,
-// quotes, tables, rules, paragraphs)
-const MD_ITEM = /^(\s*)([-*+]|\d{1,9}[.)])(?:\s+|$)(.*)$/;
-const mdCol = l => l.match(/^[ \t]*/)[0].replace(/\t/g, '    ').length;  // (how far in a line begins)
-const mdRule = l => /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
-const mdItem = l => (mdRule(l) ? null : MD_ITEM.exec(l));
-// (a line that begins a block of code: its marks, three or more, and what it says after them; the line that closes it has
-// as many or more, and nothing else. And a line without its first N columns of space, as far as it has them)
-const mdFence = l => /^\s*(`{3,})[^`]*$/.exec(l);
-const mdBox = l => /^\[([ xX])\]\s+/.exec(l);  // (the box of a task, where an item begins)
-const mdOpens = (l, item) => {  // (also one that is the first of an item)
-  for (let m, n = 0; n < 30 && (m = mdItem(l)); n++) { l = m[3]; item = true; }
-  const box = item && mdBox(l);
-  return mdFence(box ? l.slice(box[0].length) : l);
-};
-const mdShut = (l, f) => { const m = /^\s*(`{3,})\s*$/.exec(l); return !!m && m[1].length >= f[1].length; };
-function mdCut(l, n) { let i = 0, c = 0; while (c < n && (l[i] === ' ' || l[i] === '\t')) c += l[i++] === '\t' ? 4 : 1; return ' '.repeat(Math.max(0, c - n)) + l.slice(i); }
-const mdWide = s => [...String(s).replace(/<[^>]*>/g, '')].reduce((n, c) => n + (c.charCodeAt(0) > 0x2e7f ? 2 : 1), 0);  // (a width in half-squares)
-function mdBlocks(lines, deep = 0) {
-  if (deep > 30) return `<p>${lines.map(mdInline).join('<br>')}</p>`;  // (thirty quotes or lists in one another: a row of marks, not a text)
-  const out = [];
-  let i = 0;
-  const isRow = l => /^\s*\|.*\|\s*$/.test(l), isHead = k => isRow(lines[k]) && /^\s*(?:\|\s*)?:?-{3,}/.test(lines[k + 1] || '');
-  const block = l => /^\s*(#{1,6}\s|>)/.test(l) || !!mdFence(l) || mdRule(l) || !!mdItem(l);
-  let marks = null;
-  const marksFrom = k => {  // (the first line from K on that begins or closes code; '': none does)
-    if (!marks) for (let n = (marks = new Int32Array(lines.length + 1).fill(lines.length)).length - 1; n--; ) marks[n] = mdFence(lines[n]) ? n : marks[n + 1];
-    return lines[marks[k]] || '';
-  };
-  while (i < lines.length) {
-    const l = lines[i], f = mdFence(l);
-    if (f) {
-      const code = [], far = mdCol(l);
-      for (i++; i < lines.length && !mdShut(lines[i], f); i++) code.push(mdCut(lines[i], far));
-      i++;
-      out.push(`<pre><code>${esc(code.join('\n'))}</code></pre>`);
-    } else if (/^\s*#{1,6}\s+/.test(l)) {
-      const h = /^\s*(#{1,6})\s+/.exec(l);
-      let words = l.slice(h[0].length).trimEnd(), n = words.length;
-      while (words[n - 1] === '#') n--;
-      if (!n || words[n - 1].trim() === '') words = words.slice(0, n).trimEnd();  // (the marks that may close it, not those of a word: C#)
-      out.push(`<h6 class="h${Math.min(h[1].length, 4)}">${mdInline(words)}</h6>`); i++;
-    } else if (mdRule(l)) {
-      out.push('<hr>'); i++;
-    } else if (mdItem(l)) {
-      // (one list: its items begin where this one does, and are of its kind; what begins further in belongs to the
-      // item above it — its own lines, a list within it, code — and is read as blocks of its own)
-      const first = mdItem(l), base = mdCol(l), ordered = /\d/.test(first[2]), items = [];
-      const mine = k => { const m = mdItem(lines[k]), c = mdCol(lines[k]); return m && c >= base && c <= base + 1 && ordered === /\d/.test(m[2]) ? m : null; };
-      const plain = s => !!s.trim() && !block(s) && !isRow(s);
-      let code = null, goes = null;  // (the block of code within the item above that its lines are in; whether it goes on over lines at the margin)
-      while (i < lines.length) {
-        const cur = lines[i], col = mdCol(cur), m = mine(i);
-        if (m) {
-          const it = Object.assign([m[3], col + m[2].length + 1], { open: plain(m[3]) });
-          code = mdOpens(m[3], true); goes = null; i++;
-          if (code) {  // (code that begins with the item: its lines begin where its marks do, or, all of them, less far in)
-            const own = mdItem(m[3]) ? m[3] : code[0].trimStart();
-            it.far = cur.slice(0, cur.length - own.length).replace(/\t/g, '    ').length;
-            for (let k = i; k < lines.length && !mine(k) && !mdShut(lines[k], code); k++) if (lines[k].trim() && mdCol(lines[k]) >= base + 2) it.far = Math.min(it.far, mdCol(lines[k]));
-          }
-          items.push(it); continue;
-        }
-        if (!items.length) break;
-        const it = items[items.length - 1];
-        if (code) {  // (each as it is, up to the line that closes it. Never closed within the item, it ends where the item does)
-          const shut = mdShut(cur, code);
-          if (!shut && col < base + 2 && cur.trim()) {
-            if (goes === null) {  // (a file written from a command: closed further on, in the item or right after such lines)
-              const next = marksFrom(i);
-              goes = /`\s*$/.test(next) && (mdCol(next) >= base + 2 || !!lines[i - 1].trim());
-            }
-            if (!goes) { while (it.length > 2 && !it[it.length - 1].trim()) it.pop(); break; }
-          }
-          it.push(mdCut(cur, it.far ?? it[1])); it.open = false;
-          if (shut) code = it.far = null;
-          i++; continue;
-        }
-        if (!cur.trim()) {  // (an empty line: the list goes on when what follows is its next item, or still inside this one)
-          let j = i + 1;
-          while (j < lines.length && !lines[j].trim()) j++;
-          if (j < lines.length && !mine(j) && mdCol(lines[j]) >= base + 2) { it.push(''); it.open = false; i = j; continue; }
-          if (j < lines.length && mine(j)) { i = j; continue; }
-          break;
-        }
-        if (col < base + 2) break;
-        const d = cur.replace(/\t/g, '    ').slice(Math.min(col, it[1]));
-        code = mdOpens(d); goes = null;
-        const words = plain(d);
-        if (words && it.open) it[it.length > 2 ? it.length - 1 : 0] += ' ' + d.trim(); else it.push(d);  // (a line of the same sentence, wrapped)
-        it.open = words;
-        i++;
-      }
-      const lis = items.map(it => {
-        let [head, , ...rest] = it, box = mdBox(head);
-        if (box) head = head.slice(box[0].length);
-        let h = mdBlocks([head, ...rest], deep + 1);
-        if (h.startsWith('<p>') && h.indexOf('<p>', 3) < 0) h = h.replace(/^<p>([\s\S]*?)<\/p>/, '$1');  // (a single line of words needs no paragraph of its own)
-        return box ? `<li class="tk"><span class="tkb">${box[1] === ' ' ? '☐' : '☑'}</span>${h}</li>` : `<li>${h}</li>`;
-      }).join('');
-      const n = ordered ? parseInt(first[2], 10) : 1;
-      out.push(ordered ? `<ol${n !== 1 ? ` start="${n}"` : ''}>${lis}</ol>` : `<ul>${lis}</ul>`);
-    } else if (/^\s*>/.test(l)) {
-      const q = [];
-      for (; i < lines.length && /^\s*>/.test(lines[i]); i++) q.push(lines[i].replace(/^\s*>\s?/, ''));
-      out.push(`<blockquote>${mdBlocks(q, deep + 1)}</blockquote>`);
-    } else if (isHead(i)) {
-      // (a short cell stays on one line: a name or a number broken in two reads worse than a table that scrolls)
-      // (a bar with a backslash before it is a bar of the text; in a row with more cells than its head, one in code is too)
-      const cells = (r, most) => {
-        const s = r.trim().replace(/\\\|/g, '\u0001').replace(/^\||\|$/g, '');
-        let c = s.split('|');
-        if (c.length > most) { const d = s.replace(/`[^`]+`/g, x => x.replace(/\|/g, '\u0001')).split('|'); if (d.length >= most) c = d; }
-        return c.map(x => mdInline(x.replace(/\u0001/g, '|').trim()));
-      };
-      const most = lines[i + 1].trim().replace(/^\||\|$/g, '').split('|').length;
-      const cell = (tag, c) => `<${tag}${mdWide(c) <= 16 ? ' class="nw"' : ''}>${c}</${tag}>`;
-      const head = cells(l, most), rows = [];
-      for (i += 2; i < lines.length && isRow(lines[i]); i++) rows.push(cells(lines[i], most));
-      out.push(`<table><thead><tr>${head.map(c => cell('th', c)).join('')}</tr></thead><tbody>${rows.map(r => `<tr>${r.map(c => cell('td', c)).join('')}</tr>`).join('')}</tbody></table>`);
-    } else if (!l.trim()) {
-      i++;
-    } else {
-      const para = [];
-      for (; i < lines.length && lines[i].trim() && !block(lines[i]) && !isHead(i); i++) para.push(mdInline(lines[i]));
-      out.push(`<p>${para.join('<br>')}</p>`);
-    }
-  }
-  return out.join('');
-}
-function md(src) { return `<div class="md">${mdBlocks(String(src ?? '').replace(/[\r\u0001\u0002]/g, '').split(/[\n\u2028\u2029]/))}</div>`; }
 const clock = ts => {
   if (typeof ts === 'string') ts = Date.parse(ts) / 1000;
   if (!ts) return '';
@@ -252,6 +49,270 @@ function underPress() { const down = downAt > 0 && performance.now() - downAt < 
 document.addEventListener('pointerdown', e => { if (e.pointerType === 'mouse' && e.button === 0 && !e.ctrlKey) downAt = performance.now(); }, true);
 for (const up of ['pointerup', 'pointercancel']) document.addEventListener(up, () => { downAt = 0; if (downMissed) { downMissed = false; setTimeout(() => render(), 0); } }, true);
 function draw(key, data, fn) { const k = JSON.stringify(data); if (sig[key] === k || (key in sig && underPress())) return false; sig[key] = k; fn(); return true; }
+// (the marks that turn as long as something is at work go by one clock, the page's own. One that is written anew goes on where
+// it was, not from its beginning; and all of them move in the same frame: each by a clock of its own, some mark or other had
+// moved in every frame, and the window was put together anew for it. With no hand on the page for a while, or another window in
+// front, they move by steps, twenty a second: then only those frames are made. Not in Safari: what goes by steps it moves itself,
+// frame by frame, where it leaves the rest to the graphics chip)
+const CALM = 8000, STEP = CSS.supports('font', '-apple-system-body') ? 0 : 50;  // (ms without a hand on the page; ms a step)
+const inTime = new Set();  // (the names seen to in this frame)
+let handAt = performance.now(), calm = false;
+function keepTime(a) {
+  const t = a.effect.getTiming(), by = calm && STEP ? `steps(${Math.max(1, Math.round(t.duration / STEP))})` : 'linear';
+  if (t.iterations !== Infinity) return;
+  const from = STEP ? -(t.delay % STEP) : 0;  // (one that begins a little after another: its steps fall on the others' all the same)
+  if (a.startTime !== from) a.startTime = from;
+  if (t.easing !== by) a.effect.updateTiming({ easing: by });
+}
+// (what is written into the page is seen to before it is first shown: told of its beginning only, it had stood for one frame
+// as at its first moment)
+new MutationObserver(l => {
+  if (l.some(m => [...m.addedNodes].some(n => n.nodeType === 1))) for (const a of document.getAnimations()) keepTime(a);
+}).observe(document, { childList: true, subtree: true });
+// (what was there and begins to move now. With the first of a kind all of its kind: of three dots that swell one after another
+// the later ones have not begun yet, and would jump when they do)
+document.addEventListener('animationstart', e => {
+  if (inTime.has(e.animationName)) return;
+  if (!inTime.size) requestAnimationFrame(() => inTime.clear());
+  inTime.add(e.animationName);
+  for (const a of document.getAnimations()) if (a.animationName === e.animationName) keepTime(a);
+}, true);
+function calmly(on) { if (on === calm) return; calm = on; for (const a of document.getAnimations()) keepTime(a); }
+for (const e of ['pointermove', 'pointerdown', 'wheel', 'keydown', 'focus', 'touchstart']) window.addEventListener(e, () => { handAt = performance.now(); calmly(false); }, { capture: true, passive: true });
+window.addEventListener('blur', () => calmly(!document.hasFocus()), { passive: true });
+setInterval(() => { if (performance.now() - handAt > CALM) calmly(true); }, 1000);
+// (FN writes EL anew, a part of a page that scrolls: the page stays where it was, on what is in sight. That moves when
+// something above it grew or shrank, or a row more came into EL above it: when all in sight moved by as much, the page goes
+// along; when some of it did not, as where columns stand side by side, it does not, nor when the person has just pressed
+// something in EL: what they brought out is to be seen. Rows are known again by where they lead, a task by its id. Safari
+// would lose the place: a page that goes by the room it has is laid out in two steps there, without what is new in the
+// first, and is cut to the height of that)
+const PAGES = '.pj-over, .pj-t, .kp-scroll, .ph-scroll, .kp-info, .ov-body, .page';  // (as in style.css)
+// (BOX holds a list of things, LIST: each {k: what it is known by, h: its HTML, one element}. What is there and has not changed
+// stays as it is, with what is opened, marked or plays in it; the rest is made, put in its place, or taken out. One with KIDS
+// has a list of its own in its last child, below a line SUM that changes without the rest of it; ON: whether it is open, set
+// when that is another than it was the last time, so that what the person opened or shut stays so)
+function keyed(box, list) {
+  const was = box.rows || new Map(), rows = (box.rows = new Map()), flat = [], keys = new Set();
+  (function all(l) { for (const x of l) { while (keys.has(x.k)) x.k += '’'; keys.add(x.k); flat.push(x); if (x.kids) all(x.kids); } })(list);
+  const anew = flat.filter(x => { const r = was.get(x.k); if (r && r.h === x.h) rows.set(x.k, r); return !rows.has(x.k); });
+  if (anew.length) {
+    const d = document.createElement('div');
+    d.innerHTML = anew.map(x => x.h).join('');
+    [...d.children].forEach((el, i) => { if (anew[i]) { el.rowKey = anew[i].k; rows.set(anew[i].k, { el, h: anew[i].h }); } });
+  }
+  const stays = new Set([...rows.values()].map(r => r.el)), last = [];
+  // (one that stays elsewhere is fetched from there; so a list that goes, but holds one that stays, goes when all are placed:
+  // what is taken out of the page with it, a film that plays, would begin again)
+  const goes = el => { if (stays.has(el)) return; if (el.rowKids && [...stays].some(x => el.contains(x))) last.push(el); else el.remove(); };
+  (function place(into, l) {
+    const mine = new Set(l.map(x => rows.get(x.k).el)), next = el => el.nextElementSibling;
+    let at = into.firstElementChild;
+    const on = () => { while (at && !mine.has(at)) { const n = next(at); goes(at); at = n; } };
+    for (const x of l) {
+      const r = rows.get(x.k);
+      on();
+      if (r.el === at) at = next(at); else if (into.moveBefore && r.el.isConnected) into.moveBefore(r.el, at); else into.insertBefore(r.el, at);
+      if (!x.kids) continue;
+      if (r.sum !== x.sum) { r.sum = x.sum; r.el.firstElementChild.innerHTML = x.sum; }
+      if (x.def != null) r.el.dataset.def = x.def;
+      if (r.on !== !!x.on) { r.on = !!x.on; r.el.open = r.on; }
+      r.el.rowKids = true;
+      place(r.el.lastElementChild, x.kids);
+    }
+    on();
+  })(box, list);
+  for (const el of last) el.remove();
+}
+let pressed = [[], 0];  // (what was pressed last, with all it stood in then: the first writing takes it out of the page)
+document.addEventListener('click', e => { const up = []; for (let x = e.target; x; x = x.parentElement) up.push(x); pressed = [up, Date.now()]; }, true);
+function stayPut(el, fn) {
+  const m = el && el.closest(PAGES), top = m ? m.scrollTop : 0;
+  if (!top) return fn();
+  const at = x => x.getBoundingClientRect(), box = at(m), y = x => at(x).top + m.scrollTop, seen = x => at(x).bottom > box.top && at(x).top < box.bottom, own = [], beside = [];
+  // (a panel that is written anew whole, and scrolls itself, has its headings to go by too)
+  const rows = () => { const n = {}; return new Map([...el.querySelectorAll(el === m ? '[data-td-row], a[href], h3' : '[data-td-row], a[href]')].map(x => { const k = x.dataset.tdRow || x.getAttribute('href') || x.textContent; n[k] = (n[k] || 0) + 1; return [`${n[k]} ${k}`, x]; })); };
+  if ((el === m || at(el).top < box.top) && !(Date.now() - pressed[1] < 2000 && pressed[0].includes(el))) {  // (its head in sight: what is new in it is to be seen)
+    for (const [k, x] of rows()) if (seen(x)) own.push([k, y(x)]);
+    for (let a = el; a !== m; a = a.parentElement) for (const x of a.parentElement.children) if (x !== a && seen(x)) beside.push([x, y(x)]);
+  }
+  fn();
+  const now = own.length ? rows() : null, by = [...own.filter(([k]) => now.has(k)).map(([k, was]) => y(now.get(k)) - was), ...beside.map(([x, was]) => y(x) - was)];
+  const to = by.length && Math.max(...by) - Math.min(...by) <= 1 ? top + by[0] : top;
+  if (Math.abs(m.scrollTop - to) > 1) m.scrollTop = to;
+  const left = m.scrollTop;
+  if (left < to - 1) requestAnimationFrame(() => { if (Math.abs(m.scrollTop - left) <= 1) m.scrollTop = to; });  // (too short for now: what another script puts in comes right after. Not when the person has moved it since)
+}
+
+// ---------- words begun and not sent ----------
+// One place for all of them, by what they are for, the key: `s:` a session, by the name that lasts once it has it; `d:`
+// its changes; `b:` a channel, `|`, the discussion in it; `t:` and `o:` the title and the opening words of a discussion
+// being begun; `l:` the line at the bottom, by the project whose page it is on, and `>` whom the words are for when that is
+// another (`-`: nobody, only to be kept); `k:` a new session's first words, by the project, the repository or the workspace
+// it is begun at; `j:` a task's words for one, while that form has another's; `f:` a folder for a workspace; `n:` and `r:` a
+// new name; `x:` a page or a file being added; `q:` a thing to be given to somebody. A field says its key (data-words), and
+// shows its words as every other field of that key does, on whichever page and at whatever width it is drawn. They leave by
+// being sent or by the person's hand, and go nowhere but where the key says. What a key names may be called something else
+// from a state on (two projects are made one, a session gets the name that lasts): then all that goes by it is renamed at
+// once, wordsSettle, whatever page is up.
+const WORDS = new Map();  // (key → `text`, what is written; `back`, those at its front that were sent and came back, [{ n, text }], in the order they were sent; `of`, whose words they are, a plugin's own mark)
+const WORDS_SHOW = {};  // (by a field's id: what follows when its words change, as how high it is)
+const WORDS_OPEN = {};  // (by the kind of a key: what brings its field out again, where that is in a form that has to be opened)
+const WORDS_AS = {};  // (by the kind of a key: how its words are to be written once it is renamed, where they went by the old name)
+const WORDS_AT = [];  // (what waits for an answer, { key }: where those words are, or come back to. The last ones: nobody says when one has come)
+let wordsN = 0, typedAt = 0, heldOnce = null;  // (how many were sent; when something was typed last; where the keyboard was before the page was read anew, until it is there again)
+const wordsOf = key => (WORDS.get(key) || { text: '' }).text;
+const wordsSep = key => (/^[bdjkos]:/.test(key) ? '\n' : ' ');  // (the others stand in a field of one line)
+const wordsFields = key => [...document.querySelectorAll('[data-words]')].filter(x => x.dataset.words === key);
+// (while the page is out of sight, what it would leave behind if the browser threw it away now is kept up with what is here)
+function wordsSet(key, w) { if (w && w.text) WORDS.set(key, w); else WORDS.delete(key); if (document.hidden) wordsStow(); }
+function wordsKeep(key, text) { wordsSet(key, { back: [], of: null, ...WORDS.get(key), text }); }
+function wordsShow(key, but) {
+  const text = wordsOf(key);
+  for (const el of wordsFields(key)) {
+    if (el !== but && el.value !== text) {
+      const end = el === document.activeElement ? el.value.length - el.selectionEnd : -1;  // (what came back stands before what is being written: the caret stays in that)
+      el.value = text;
+      if (end >= 0) el.selectionStart = el.selectionEnd = Math.max(0, text.length - end);
+    }
+    if (WORDS_SHOW[el.id]) WORDS_SHOW[el.id](el);
+  }
+}
+function wordsPut(key, text) { wordsKeep(key, text); wordsShow(key); }
+// (what is in ROOT was just written: its fields have their words)
+function wordsFill(root) { for (const el of root ? root.querySelectorAll('[data-words]') : []) { el.value = wordsOf(el.dataset.words); if (WORDS_SHOW[el.id]) WORDS_SHOW[el.id](el); } heldSoon(); }
+// (EL is for the words of KEY from now on)
+function wordsBind(el, key) {
+  if (!el || el.dataset.words === key) return;
+  el.dataset.words = key; el.value = wordsOf(key);
+  if (WORDS_SHOW[el.id]) WORDS_SHOW[el.id](el);
+  heldSoon();
+}
+const wordsAt = key => { const at = { key }; WORDS_AT.push(at); if (WORDS_AT.length > 60) WORDS_AT.shift(); return at; };
+// (the words W taken apart: those at its front that came back and still stand there as they did, and what is written after them)
+function wordsApart(w, sep) {
+  const back = [];
+  let rest = w ? w.text : '';
+  for (const b of w ? w.back : []) {
+    if (rest === b.text) rest = ''; else if (rest.startsWith(b.text + sep)) rest = rest.slice(b.text.length + sep.length); else break;
+    back.push(b);
+  }
+  return [back, rest];
+}
+const wordsJoin = (back, rests, sep) => ({ back: back.sort((a, b) => a.n - b.n), text: [...back.map(b => b.text), ...rests].filter(Boolean).join(sep) });
+// (what puts TEXT where it was said, KEY, or what that is called by then, when it did not get where it was sent: before what
+// was written since, and among others that came back in the order they were sent. It gives the key; `at`: where that is now)
+function wordsReturn(key, text) {
+  const n = ++wordsN, at = wordsAt(key);
+  return Object.assign(() => {
+    const sep = wordsSep(at.key), [back, rest] = wordsApart(WORDS.get(at.key), sep);
+    wordsSet(at.key, { of: null, ...WORDS.get(at.key), ...wordsJoin([...back, { n, text }], [rest], sep) });
+    wordsShow(at.key);
+    return at.key;
+  }, { at });
+}
+// (TEXT is sent: it leaves its fields at once, so that none goes twice and what is written on is the next one's)
+const wordsOut = (key, text) => { wordsPut(key, ''); return wordsReturn(key, text); };
+// (TEXT stood in a field nobody could write in until it was there, and is there now: what came in after it is left)
+function wordsGone(key, text) { const now = wordsOf(key).trimStart(); if (now.startsWith(text) && /^(\s|$)/.test(now.slice(text.length))) wordsPut(key, now.slice(text.length).trimStart()); }
+// (TEXT was sent, and is there now: gone from its field, unless something else is written there by now)
+function wordsDone(key, text) { if (wordsOf(key).trim() === text.trim()) wordsPut(key, ''); }
+// (the words of FROM are for TO from now on, by the person's hand: they stand before those begun for that one. What is on
+// its way still comes back to where it was said)
+function wordsTake(from, to) {
+  if (from === to || !WORDS.has(from)) return;
+  const sep = wordsSep(to), a = WORDS.get(from), b = WORDS.get(to), [backA, restA] = wordsApart(a, sep), [backB, restB] = wordsApart(b, sep);
+  wordsSet(from, null);
+  wordsSet(to, { of: a.of || (b && b.of) || null, ...wordsJoin([...backA, ...backB], [restA, restB], sep) });
+  wordsShow(from); wordsShow(to);
+}
+// (what was called FROM is called TO now: its words, its fields, and what is on its way)
+function wordsMove(from, to) {
+  if (from === to) return;
+  const els = wordsFields(from), w = WORDS.get(from), as = WORDS_AS[from[0]];
+  for (const at of WORDS_AT) if (at.key === from) at.key = to;
+  for (const el of els) el.dataset.words = to;
+  if (w && as) WORDS.set(from, { ...w, back: [], text: as(from, w.text) });
+  if (w) wordsTake(from, to); else if (els.length) wordsShow(to);
+}
+// (the words for a session: of the row that runs it until it has the name that lasts, and from then on of that)
+function wordsSess(s) { if (s.kept) wordsMove('s:' + s.id, 's:' + s.kept); return 's:' + (s.kept || s.id); }
+// (where the keyboard is, and where it was before the page was drawn anew: in a field of the same words, else in what is the same by all that does not change with a language or a width)
+const wordsSign = el => [el.tagName, ...el.getAttributeNames().filter(a => !/^(class|style|value|placeholder|title|rows|readonly|disabled|hidden|data-words|aria-.*)$/.test(a)).map(a => `${a}=${el.getAttribute(a)}`).sort()].join(' ');
+function wordsHeld() {
+  const el = document.activeElement;
+  return !el || el === document.body || !el.getAttributeNames ? null : { el, tag: el.tagName, id: el.id, key: el.dataset.words, sign: wordsSign(el), from: el.selectionStart, to: el.selectionEnd };
+}
+function wordsBack(had) {
+  if (!had || (document.activeElement && document.activeElement !== document.body)) return;
+  const can = x => !x.disabled && x.getClientRects().length > 0, same = had.key === undefined ? [...document.querySelectorAll(had.tag.toLowerCase())].filter(x => can(x) && wordsSign(x) === had.sign) : wordsFields(had.key).filter(can);
+  const el = had.el && had.el.isConnected && can(had.el) ? had.el : same.find(x => x.id === had.id) || same[same.length - 1];
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  if (Number.isInteger(had.from) && el.value !== undefined) try { el.setSelectionRange(Math.min(had.from, el.value.length), Math.min(had.to, el.value.length)); } catch {}
+}
+// (the keyboard is in a field: the person writes there, and nothing that comes in takes it from them)
+const inField = () => !!document.activeElement && /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement.tagName);
+// (the form it was in is brought out again, where it is not on the page by itself)
+function wordsOpen(had) { const open = S && had && had.key && !wordsFields(had.key).length && WORDS_OPEN[had.key[0]]; if (open) { open(had.key); render(); } }
+const heldSoon = () => { if (heldOnce) Promise.resolve().then(heldTry); };
+// ---------- and kept as they are typed ----------
+document.addEventListener('input', e => {
+  typedAt = Date.now();
+  const key = e.target.dataset && e.target.dataset.words;
+  if (key === undefined) return;
+  wordsKeep(key, e.target.value); wordsShow(key, e.target);
+}, true);
+// (a new state: all that goes by a key goes by what NAME says it is called now. The two fields of one thing being added go
+// together, and wait where they are while another is being added there)
+const WORDS_TWO = [['|url', '|name'], ['|path', '|pname']];
+function wordsSettle(name) {
+  const held = heldOnce && heldOnce.key;
+  for (const key of new Set([...WORDS.keys(), ...WORDS_AT.map(at => at.key), ...[...document.querySelectorAll('[data-words]')].map(x => x.dataset.words), ...(held ? [held] : [])])) {
+    const to = name(key), two = key[0] === 'x' && WORDS_TWO.find(t => t.some(x => key.endsWith(x))), pair = (k, x) => k.slice(0, k.lastIndexOf('|')) + x;
+    if (to === key || (two && two.some(x => wordsOf(pair(to, x))))) continue;
+    for (const [was, now] of two ? two.map(x => [pair(key, x), pair(to, x)]) : [[key, to]]) { wordsMove(was, now); if (held === was) heldOnce.key = now; }
+  }
+}
+// (the page is read anew, by the person, after an upgrade, or by a phone that had put it away: they are there again, each
+// discussion open where it was, and the keyboard with them. In this tab alone, and only until then)
+let heldRooms = [[], []], heldForm = false;  // (`heldForm`: that was done with it)
+const heldMost = Date.now() + 8000;  // (a field may come only with an answer: it is waited for so long, and no longer than until the person does something)
+function wordsStow() {
+  try {
+    const { el, ...had } = wordsHeld() || {};
+    if (!WORDS.size) return sessionStorage.removeItem('deck.words');
+    sessionStorage.setItem('deck.words', JSON.stringify([[...WORDS], el ? had : heldOnce, [[...BT], [...BF].map(([key, F]) => [key, { ...F, inv: [...F.inv], busy: false }])]]));
+  } catch {}
+}
+try { const [all, had, rooms] = JSON.parse(sessionStorage.getItem('deck.words')); sessionStorage.removeItem('deck.words'); for (const [key, w] of all) WORDS.set(key, w); heldOnce = had; heldRooms = rooms || heldRooms; } catch {}
+function heldTry() {
+  const had = heldOnce;
+  if (!had || !S) return;
+  if (!heldForm) { heldForm = true; wordsOpen(had); }
+  wordsBack(had);
+  if ((document.activeElement && document.activeElement !== document.body) || Date.now() > heldMost) heldOnce = null;
+}
+for (const what of ['keydown', 'pointerdown']) document.addEventListener(what, () => { heldOnce = null; }, true);
+window.addEventListener('pagehide', wordsStow);
+document.addEventListener('visibilitychange', () => { if (document.hidden) return wordsStow(); try { sessionStorage.removeItem('deck.words'); } catch {} });
+// (all of the page anew: another width or language, or the page that is up is drawn by another now, TO or what its address
+// leads to since. What stands over it stays open, and the keyboard where it was. ANEW, meanwhile: a field that is left by
+// this is not left by the person)
+let anew = false;
+function buildAnew(to) {
+  const had = wordsHeld(), up = ['#palette', '#settings', '#newSess', '#taskPanel'].filter(id => !$(id).hidden), was = anew;
+  anew = true;
+  try {
+    closeTerm(); phoneFull = null;  // (a terminal that was up was of the page before)
+    for (const k in sig) delete sig[k];
+    routedAt = location.hash; route = to || parseRoute();
+    build(); render();
+  } finally { anew = was; }
+  for (const id of up) $(id).hidden = false;
+  if (SHOW.one) shvHead();  // (what is open beside it stays as it is, a page one has written in: its head is in the language of now)
+  wordsOpen(had); wordsBack(had);
+}
 
 const I = {
   enter: '<svg viewBox="0 0 16 16"><rect x="1.8" y="2.6" width="12.4" height="10.8" rx="2.2"/><path d="m4.6 6.2 2 1.8-2 1.8M8.6 10h2.8"/></svg>',
@@ -325,6 +386,7 @@ const stopLine = s => (s && s.stop && s.stop.line && (LANG === 'en' ? s.stop.lin
 const asking = s => ['AskUserQuestion', 'ExitPlanMode'].includes(s.tool) && s.state === 'working' && (s.tool_at || 0) > (s.tool_end || 0) && (s.tool_at || 0) >= (s.cc_since || 0) - 5;  // (as the deck's at_menu: a question of the stretch of work Claude Code says it is in)
 const sayHow = s => (['gone', 'ended'].includes(s.state) ? 'gone' : s.prompting || asking(s) ? 'menu' : !s.loc ? 'mail' : 'type');  // (at work or not, words go into its terminal: its own command line takes them mid-turn)
 const projOf = k => (S.projects || {})[k] || null;
+const projNoted = k => projOf(k) || Object.values(S.projects || {}).find(p => (p.was || []).includes(k)) || null;  // (whose the tasks of the scope K are: by a key it had before, too, as a folder's that has become a repository since)
 const wsOf = k => (S.workspaces || []).find(w => w.key === k) || null;
 const boardOf = k => (S.boards || {})[k] || null;
 const live = s => !s.stale && !['gone', 'ended'].includes(s.state);
@@ -781,11 +843,11 @@ function picClose() { const d = document.getElementById('picBig'); if (d) d.remo
 // (one picture large, over the page; the arrows go to the one before and after it in the conversation)
 function picOpen(a) {
   picClose();
-  const all = [...document.querySelectorAll('#convo a.pic:not(.gone)')], at = all.indexOf(a), d = document.createElement('div');
+  const all = [...(a.closest('#shv, .fl-vb') || document.getElementById('convo') || document).querySelectorAll('a.pic:not(.gone)')], at = all.indexOf(a), d = document.createElement('div');
   d.id = 'picBig'; d.className = 'picbig'; d.setAttribute('role', 'dialog'); d.setAttribute('aria-modal', 'true'); d.setAttribute('aria-label', tt('图片', 'Picture'));
   const show = i => {
     d.dataset.at = i;
-    d.innerHTML = `<img src="${esc(all[i].getAttribute('href'))}" alt="${tt('图片', 'Picture')}"><div class="picbar">${all.length > 1 ? `<button class="btn" data-pic-go="-1"${i ? '' : ' disabled'} aria-label="${tt('上一张', 'The one before')}">‹</button><span>${i + 1} / ${all.length}</span><button class="btn" data-pic-go="1"${i < all.length - 1 ? '' : ' disabled'} aria-label="${tt('下一张', 'The next one')}">›</button>` : ''}<a class="btn" href="${esc(all[i].getAttribute('href'))}" target="_blank" rel="noopener">${tt('在新标签页打开', 'Open in a new tab')}</a><button class="btn" data-pic-x>${tt('关闭', 'Close')}</button></div>`;
+    d.innerHTML = `<img src="${esc(all[i].getAttribute('href'))}" alt="${tt('图片', 'Picture')}"><div class="picbar">${all.length > 1 ? `<button class="btn" data-pic-go="-1"${i ? '' : ' disabled'} aria-label="${tt('上一张', 'The one before')}">‹</button><span>${i + 1} / ${all.length}</span><button class="btn" data-pic-go="1"${i < all.length - 1 ? '' : ' disabled'} aria-label="${tt('下一张', 'The next one')}">›</button>` : ''}${/^data:/i.test(all[i].getAttribute('href')) ? '' : `<a class="btn" href="${esc(all[i].getAttribute('href'))}" target="_blank" rel="noopener">${tt('在新标签页打开', 'Open in a new tab')}</a>`}<button class="btn" data-pic-x>${tt('关闭', 'Close')}</button></div>`;
   };
   d.go = by => { const i = +d.dataset.at + by; if (i >= 0 && i < all.length) show(i); };
   if (at < 0) return;
@@ -888,15 +950,26 @@ function load() {
   }
   return loadingState = readState().finally(() => { loadingState = null; });
 }
+// (how many things the person did are on their way to the deck: P is one more, until it is answered)
+let posting = 0;
+const posted = p => { posting++; return p.finally(() => { posting--; }); };
 async function readState() {
   const request = new AbortController(), timer = setTimeout(() => request.abort(), 10000);
   try {
     const r = await fetch('/api/state', { cache: 'no-store', signal: request.signal, headers: stateMark ? { 'If-None-Match': stateMark } : {} });
     if (r.status === 401) return location.reload();
-    if (r.status !== 304) { if (r.status !== 200) throw new Error(r.status); S = await r.json(); stateMark = r.headers.get('ETag') || ''; }
+    if (r.status !== 304) {
+      if (r.status !== 200) throw new Error(r.status);
+      const j = await r.json();
+      lastOk = Date.now();
+      // (the deck was upgraded: this page too, once nothing was typed for a moment, and what was sent has an answer: words
+      // that did not get there are back in their place by then, and those that did are gone from it)
+      if (loaded && j.version !== loaded) return posting || Date.now() - typedAt < 5000 ? conn() : location.reload();
+      S = j; loaded = j.version; stateMark = r.headers.get('ETag') || '';
+    }
     lastOk = Date.now();
-    if (S.version !== (loaded = loaded || S.version)) return location.reload();  // (the deck was upgraded: this page too)
     render();
+    heldTry();
   } catch {} finally { clearTimeout(timer); }
   conn();
 }
@@ -906,9 +979,11 @@ function conn() {
   $('#conn span').textContent = off ? t('连接中断，重试中') : t('实时');
 }
 async function api(what, body, most) {  // (MOST: for how many seconds its answer is waited for; as long as it takes, where that is not given)
-  const r = await fetch('/api/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify(body || {}), ...(most ? { signal: AbortSignal.timeout(most * 1000) } : {}) });
-  if (r.status === 401) location.reload();  // (signed out: the sign-in page)
-  return r.json();
+  return posted((async () => {
+    const r = await fetch('/api/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify(body || {}), ...(most ? { signal: AbortSignal.timeout(most * 1000) } : {}) });
+    if (r.status === 401) location.reload();  // (signed out: the sign-in page)
+    return r.json();
+  })());
 }
 async function post(what, body) {
   try { const j = await api(what, body); if (j.msg) toast(j.msg, j.ok); load(); return j; }
@@ -930,7 +1005,7 @@ const phone = () => PHONE.matches;
 let phoneFull = null;  // (the session whose real terminal the phone took over; otherwise its terminal tab only looks)
 function applyPhone() { document.documentElement.classList.toggle('phone', phone()); }
 // (the address is read anew: a page the wide window has and the phone has not, or the other way, is not drawn from what the other made of it)
-PHONE.addEventListener('change', () => { applyPhone(); closeTerm(); phoneFull = null; for (const k in sig) delete sig[k]; route = parseRoute(); build(); render(); });
+PHONE.addEventListener('change', () => { applyPhone(); buildAnew(); });
 // what the phone interface says waits on the person: a prompt's own answers come from there, the same ones Columba offers
 const PI = { at: 0, items: [], busy: false, answered: {} };  // (answered: session id → when, until the deck has seen the answer)
 function phoneInbox() {
@@ -945,14 +1020,16 @@ const promptItem = s => PI.items.find(i => (i.open_url || '').endsWith('/s/' + e
 const justAnswered = s => Date.now() - (PI.answered[s.id] || 0) < 15000 && (s.prompting || asking(s));
 async function phoneAnswer(id, choice, sid) {
   try {
-    const r = await fetch('/api/phone/actions/' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify({ choice }) });
-    const j = await r.json(); toast(j.msg || '', !!j.ok);
+    const j = await posted(fetch('/api/phone/actions/' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify({ choice }) }).then(r => r.json()));
+    toast(j.msg || '', !!j.ok);
     if (j.ok && sid) PI.answered[sid] = Date.now();
   } catch (e) { toast(t('没连上 sturnus 服务：{m}', { m: e.message }), false); }
   PI.items = PI.items.filter(i => i.id !== id); PI.at = 0; delete sig.phneed; delete sig.phprompt; load();
 }
 const phActs = (it, s) => justAnswered(s) ? `<span class="ph-done">${I.check}${t('已回答，等它接着做')}</span>` : it.actions.filter(a => !a.text).map(a => `<button class="btn${a.style === 'primary' ? ' primary' : a.style === 'danger' ? ' danger' : ''}" data-pa="${esc(it.id)}" data-pc="${esc(a.id)}" data-ps="${esc(s.id)}">${esc(a.label)}</button>`).join('');
 
+// (what a session is on: its project, else the name it is written to by)
+const phOn = s => ((kOf(s.kept) || {}).matter || {}).title || (projOf(s.project) || {}).name || s.name;
 function renderPhoneHome() {
   drawTodoProjects((S.workspaces || []).flatMap(w => w.projects.filter(k => S.sessions.some(s => s.project === k))));
   phoneInbox();
@@ -978,15 +1055,15 @@ function renderPhoneHome() {
     $('#phDoing').innerHTML = `<div class="ph-h"><h2>${t('在做的事')}</h2>${busy.length ? `<span>${t('{n} 件', { n: busy.length })}${groups.size > 1 ? ' · ' + t('{n} 个工作区', { n: groups.size }) : ''}</span>` : ''}</div>
       ${busy.length ? `<div class="ph-list">${[...groups.entries()].map(([k, ss]) => { const w = wsOf(k);
         return `<a class="ph-ws" href="${w ? `#/w/${encodeURIComponent(k)}` : '#/workspaces'}"><span class="wsdot" style="--t:${w ? wsColor(w) : '#888'}">${esc((w ? w.name : '·').slice(0, 1).toUpperCase())}</span>${esc(w ? w.name : t('不在工作区里'))}</a>${ss.map(s => { const [st, label] = standing(s);
-          return `<a class="ph-row" href="#/s/${encodeURIComponent(s.id)}"><i class="dot ${st}"></i><span class="ph-t"><b>${esc(titleOf(s))}</b><span class="${st}">${esc(s.name)} · ${label}</span></span>${I.chev}</a>`; }).join('')}`; }).join('')}</div>` : `<div class="calm">${t('现在没有会话在工作。')}</div>`}`;
+          return `<a class="ph-row" href="#/s/${encodeURIComponent(s.id)}"><i class="dot ${st}"></i><span class="ph-t"><b>${esc(titleOf(s))}</b><span class="${st}">${esc(phOn(s))} · ${label}</span></span>${I.chev}</a>`; }).join('')}`; }).join('')}</div>` : `<div class="calm">${t('现在没有会话在工作。')}</div>`}`;
   });
   const idle = roots(S.sessions).filter(s => told(s) && standing(s)[0] === 'idle').sort((a, b) => (b.at || 0) - (a.at || 0));
   const open = (S.tasks || []).filter(x => taskOpen(x)).length, ws = S.workspaces || [], idleOpen = quietOpen.has('ph-idle');
   draw('phmore', [idle.map(s => [s.id, s.title, s.at && Math.floor(s.at / 60), stopLine(s)]), open, ws.length, idleOpen, LANG], () => {
     $('#phMore').innerHTML = `<div class="ph-list">
       <button class="ph-row" data-quiet="ph-idle"><span class="ph-t"><b>${t('空闲的会话')}</b></span><span class="n">${idle.length}</span>${chev(idleOpen)}</button>
-      ${idleOpen ? idle.map(s => `<a class="ph-row sub" href="#/s/${encodeURIComponent(s.id)}"><i class="dot idle"></i><span class="ph-t"><b>${esc(titleOf(s))}</b><span>${esc(s.name)} · ${stopLine(s) ? esc(stopLine(s)) : ago(s.at)}</span></span>${I.chev}</a>`).join('') : ''}
-      <a class="ph-row" href="#/tasks"><span class="ph-t"><b>${t('没做完的任务')}</b></span><span class="n">${open}</span>${I.chev}</a>
+      ${idleOpen ? idle.map(s => `<a class="ph-row sub" href="#/s/${encodeURIComponent(s.id)}"><i class="dot idle"></i><span class="ph-t"><b>${esc(titleOf(s))}</b><span>${esc(phOn(s))} · ${stopLine(s) ? esc(stopLine(s)) : ago(s.at)}</span></span>${I.chev}</a>`).join('') : ''}
+      <a class="ph-row" href="#/tasks"><span class="ph-t"><b>${TASKX.thin ? t('任务') : t('没做完的任务')}</b></span>${TASKX.thin ? '' : `<span class="n">${open}</span>`}${I.chev}</a>
       <a class="ph-row" href="#/workspaces"><span class="ph-t"><b>${t('所有工作区')}</b></span><span class="n">${ws.length}</span>${I.chev}</a></div>`;
   });
 }
@@ -1002,11 +1079,12 @@ function renderPhoneSession() {
   phoneInbox();
   const k = FULL[s.kind] ? s.kind : 'codex', [st, label] = standing(s), w = wsOf(s.workspace), p = projOf(s.project);
   $('#crumbs').innerHTML = `${I.chev}<b>${esc(titleOf(s))}</b>`;
-  draw('phhead', [s.id, st, label, s.title, s.summary, sessTab, s.workspace, s.project, LANG, stopLine(s)], () => {
-    $('#phHead').innerHTML = `<div class="ph-hrow"><a class="ph-back" href="${w ? `#/w/${encodeURIComponent(w.key)}` : '#/'}">${I.back}${esc(w ? w.name : t('总览'))}</a><span class="sp"></span>
+  const kept = kOf(s.kept), up = kept ? plUpOf(kept) : [[w ? `#/w/${encodeURIComponent(w.key)}` : '#/', w ? w.name : t('总览')]];  // (its workspace, and its project, each a step up: place.js)
+  draw('phhead', [s.id, st, label, s.name, s.title, s.summary, sessTab, s.workspace, s.project, LANG, stopLine(s), up], () => {
+    plStrip($('#phHead'), () => { $('#phHead').innerHTML = `<div class="ph-hrow">${plUp(up)}<span class="sp"></span>
         <button class="ph-more" type="button" data-phmore aria-label="${t('更多')}"><svg viewBox="0 0 20 20"><circle cx="4.5" cy="10" r="1.6"/><circle cx="10" cy="10" r="1.6"/><circle cx="15.5" cy="10" r="1.6"/></svg></button></div>
-      <div class="ph-id ${k}">${mark(s.kind, st, 'lg')}<div class="ph-t"><h1>${esc(titleOf(s))}</h1><span>${esc(s.name)}${p ? ' · ' + esc(p.name) : ''} · <b class="${st}">${label}</b></span>${stopLine(s) ? `<span class="stop-line">${esc(stopLine(s))}</span>` : ''}</div></div>
-      <nav class="ph-tabs">${[['overview', '概要'], ['chat', '对话'], ['report', '报告'], ['term', '终端']].map(([x, l]) => `<button data-tab-go="${x}" class="${sessTab === x ? 'on' : ''}">${t(l)}</button>`).join('')}</nav>`;
+      <div class="ph-id ${k}">${mark(s.kind, st, 'lg')}<div class="ph-t"><h1>${esc(titleOf(s))}</h1><span>${esc(titleOf(s) === s.name && FULL[s.kind] || s.name)}${p && !(kept && kept.matter) ? ' · ' + esc(p.name) : ''} · <b class="${st}">${label}</b></span>${stopLine(s) ? `<span class="stop-line">${esc(stopLine(s))}</span>` : ''}</div></div>
+      <nav class="ph-tabs">${[['overview', '概要'], ['chat', '对话'], ['report', '报告'], ['term', '终端']].map(([x, l]) => `<button data-tab-go="${x}" class="${sessTab === x ? 'on' : ''}">${t(l)}</button>`).join('')}</nav>`; });
   });
   const full = sessTab === 'term' && phoneFull === s.id;
   if (sessTab === 'overview') drawOverview(s, k);
@@ -1032,6 +1110,7 @@ const PH_SAY = { type: '', queue: '它在做事：这句话会在它这一轮做
 function drawPhReply(s, full) {
   const how = sayHow(s), f = $('#phReply');
   f.hidden = full;
+  wordsBind($('#phText'), wordsSess(s));
   draw('phreply', [s.id, how, S.voice && S.voice.on, LANG], () => {
     $('#phText').placeholder = t('对 {n} 说……', { n: s.name });
     $('#phText').disabled = $('#phSend').disabled = ['menu', 'gone'].includes(how);
@@ -1040,13 +1119,15 @@ function drawPhReply(s, full) {
     $('#phMic').innerHTML = micBtn('phText');
   });
 }
+WORDS_SHOW.phText = ta => { ta.style.height = ta.value ? 'auto' : ''; if (ta.value) ta.style.height = Math.min(120, ta.scrollHeight) + 'px'; };
 async function phSay(now) {
   const s = S.sessions.find(x => x.id === route.id), ta = $('#phText');
   if (!s || !ta) return;
-  const text = ta.value.trim();
+  const key = wordsSess(s), text = wordsOf(key).trim();
   if (!text) { ta.focus(); return; }
-  const j = await post('say', { id: s.id, text, now });
-  if (j && j.ok) { ta.value = ''; ta.style.height = ''; if (sessTab === 'chat') { chatTimer = 0; setTimeout(() => { chatTimer = 0; render(); }, 1500); } }
+  const back = wordsOut(key, text), j = await post('say', { id: s.id, text, now });
+  if (!j || !j.ok) return back();
+  if (sessTab === 'chat') { chatTimer = 0; setTimeout(() => { chatTimer = 0; render(); }, 1500); }
 }
 // a pane as it looks now, read only: no client is attached, so the desktop's layout keeps its size and this is the agent's
 // own pane, whatever tab the desktop shows. Taking the terminal over is a step of its own.
@@ -1126,7 +1207,7 @@ function parseRoute() {
   let mt = h.match(/^\/term\/([^/]+)(?:\/([^/]+))?$/);
   if (mt) return { name: 'gterm', group: decodeURIComponent(mt[1]), pane: mt[2] ? decodeURIComponent(mt[2]) : '' };
   if (h === '/reports') return { name: 'reports' };
-  if (h === '/tasks') return { name: 'tasks' };
+  if (h === '/tasks' || h === '/tasks/agents') return { name: 'tasks' };  // (what the agents noted has its own address beside the person's list, crates/todo; without that part it is this page)
   if (h === '/boards') return { name: 'boards' };
   if (h === '/workspaces') return { name: 'workspaces' };
   mt = h.match(/^\/tasks\/([^/]+)$/);
@@ -1146,14 +1227,17 @@ function parseRoute() {
 }
 let routedAt = location.hash;  // (two quick changes send two events that both read the last address: handle each address once, or the page and its terminal are built twice)
 window.addEventListener('hashchange', () => { if (location.hash === routedAt) return; routedAt = location.hash; route = parseRoute(); if (!(route.name === 'session' && route.tab === 'term') && route.name !== 'gterm') { closeTerm(); phoneFull = null; } for (const k in sig) delete sig[k]; build(); render(); });
+// (the same page by another address, as the one that lasts: taken as read)
+function readdress(to) { history.replaceState(null, '', to); routedAt = location.hash; }
 const go = (id, tab) => { location.hash = `#/s/${encodeURIComponent(id)}${tab && tab !== 'overview' ? '/' + tab : ''}`; };
 
 function build() {  // (the frame of a view; render() fills it)
   closeOverlays();
   const crumb = x => { $('#crumbs').innerHTML = x ? `${I.chev}<b>${esc(t(x))}</b>` : ''; };
-  const todo = `<section class="todo-sec"><form class="q-new todo" id="todo" autocomplete="off"><textarea id="tText" rows="2" placeholder="${t('有件事要做？写下来，选个项目，助手按各会话在做的事帮你挑交给谁，或者新开一个')}"></textarea>
+  const todo = `<section class="todo-sec"><form class="q-new todo" id="todo" autocomplete="off"><textarea id="tText" data-words="q:" rows="2" placeholder="${t('有件事要做？写下来，选个项目，助手按各会话在做的事帮你挑交给谁，或者新开一个')}"></textarea>
         <div class="row"><label class="hint">${t('项目')}</label><select id="tProj"></select><span id="tMic"></span><span class="sp"></span><a class="btn" id="qlink" href="#/queue">${t('排队')}</a><button class="btn primary" type="submit">${I.spark}${t('交给谁')}</button></div></form><div id="tRec"></div></section>`;
   const wireTodo = () => {
+    wordsFill($('#todo'));
     $('#todo').addEventListener('submit', e => { e.preventDefault(); todoAsk(); });
     $('#tText').addEventListener('keydown', e => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); todoAsk(); } });
   };
@@ -1167,8 +1251,8 @@ function build() {  // (the frame of a view; render() fills it)
       <div class="ph-prompt" id="phPrompt" hidden></div>
       <form class="ph-reply" id="phReply" autocomplete="off"><div class="ph-hint" id="phHint" hidden></div>
         <div class="ph-line"><textarea id="phText" rows="1"></textarea><span id="phMic"></span><button class="ph-send" id="phSend" type="submit" aria-label="${t('发送')}">${I.arrow}</button></div></form></div>`;
-    const ta = $('#phText');
-    ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(120, ta.scrollHeight) + 'px'; });
+    const s = S && S.sessions.find(x => x.id === route.id);
+    wordsBind($('#phText'), s ? wordsSess(s) : 's:' + (route.kept || route.id));
     $('#phReply').addEventListener('submit', e => { e.preventDefault(); phSay(false); });
   } else if (route.name === 'home') {  // (all workspaces)
     crumb('总览');
@@ -1181,7 +1265,7 @@ function build() {  // (the frame of a view; render() fills it)
     $('#view').innerHTML = `<div class="page"><div class="ws-head" id="wsHead"></div><div id="wsBody"></div></div>`;
     if (route.tab === 'dash' && route.key !== '~') {
       $('#wsBody').innerHTML = `<section class="sec-block"><div class="h-title"><h2>${t('现在在做的事')}</h2><span class="sub" id="dgSub"></span></div><div id="digest"></div></section>
-        <section class="sec-block"><div class="h-title"><h2>${tt('没做完的任务', 'Open tasks')}</h2><span class="sub" id="wsTasksSub"></span><a class="right lnk" href="#/tasks/${encodeURIComponent(route.key)}">${tt('全部任务', 'All tasks')}</a></div><div id="wsTasks"></div></section>
+        <section class="sec-block"><div class="h-title"><h2>${TASKX.thin ? TASKX.name() : tt('没做完的任务', 'Open tasks')}</h2><span class="sub" id="wsTasksSub"></span><a class="right lnk" href="#/tasks/${encodeURIComponent(route.key)}">${tt('全部任务', 'All tasks')}</a></div><div id="wsTasks"></div></section>
         <section class="entry"><div class="h-title"><h2>${t('需要你')}</h2><span class="sub" id="attnSub"></span></div><div id="attn"></div></section>${todo}
         <section class="sec-block"><div class="h-title"><h2>${t('进行中的工作')}</h2><span class="sub">${t('有会话在上面、或者还没合进 main 的工作项')}</span><a class="right lnk" href="#/w/${encodeURIComponent(route.key)}/works">${t('全部工作项')}</a></div><div id="wsWorks"></div></section>
         <section class="sec-block"><div class="h-title"><h2>${t('会话在做什么')}</h2><span class="sub" id="wsCardsSub"></span></div><div id="wsSess"></div></section>
@@ -1193,7 +1277,7 @@ function build() {  // (the frame of a view; render() fills it)
     crumb('所有工作区');
     $('#view').innerHTML = `<div class="page"><div class="h-title"><h2>${t('所有工作区')}</h2><span class="sub">${t('最左边只放有会话的和刚打开的；其余的在这里，⌘K 也能搜到')}</span></div><div id="wsCards"></div></div>`;
   } else if (route.name === 'project') {
-    $('#view').innerHTML = `<div class="sess" id="sess"><div id="hero"></div><div id="tabBody"></div></div>`;
+    if (window.pjBuildRepo) pjBuildRepo();  // (project.js, which comes after this and builds it anew)
   } else if (route.name === 'board') {
     $('#view').innerHTML = `<div class="sess" id="sess"><div id="hero"></div><div id="tabBody"><div class="s-body wide" id="boardBox"></div></div></div>`;
   } else if (route.name === 'boards' && route.key) {
@@ -1227,11 +1311,11 @@ function build() {  // (the frame of a view; render() fills it)
   } else if (route.name === 'tasks') {
     crumb('任务');
     TF.found = null;
-    $('#view').innerHTML = `<div class="page"><div class="h-title"><h2>${t('任务')}</h2><span class="sub" id="taskSub"></span></div>${taskNewForm(route.scope || '')}
+    $('#view').innerHTML = `<div class="page"><div class="h-title"><h2>${t('任务')}</h2><span class="sub" id="taskSub"></span></div>${TASKX.thin ? '' : taskNewForm(route.scope || '')}
       <div class="task-bar"><div class="task-tabs" id="taskTabs" role="group"></div><input class="field" id="taskQ" type="search" placeholder="${tt('搜索任务、决定、产出', 'Search tasks, decisions, results')}" title="${tt('也搜已结束的', 'Ended ones too')}" value="${esc(TF.q)}" autocomplete="off"></div>
       <div id="taskTidy"></div><div id="taskList"></div></div>`;
-    sig.tasktabs = sig.tasklist = sig.taskscope = null;
-    if (TF.q || TF.show === 'closed') taskFetch();
+    sig.tasktabs = sig.tasklist = sig.taskscope = sig.tasktidy = null;
+    if (TF.q || TF.show === 'closed' || TF.show === 'archived') taskFetch();
   } else if (route.name === 'reports') {
     crumb('报告');
     $('#view').innerHTML = `<div class="page"><div class="h-title"><h2>${t('报告')}</h2><span class="sub" id="repSub"></span></div><div id="repList"></div></div>`;
@@ -1267,7 +1351,7 @@ function render() {
   drawRail();
   drawSide();
   ({ home: phone() ? renderPhoneHome : renderHome, ws: renderWs, workspaces: renderWorkspaces, gterm: () => drawTerm({ id: `g:${route.group}:${route.pane}`, group: route.group, pane: route.pane, loc: (S.groups || {})[route.group] }), talk: renderTalk, tasks: renderTasks, reports: renderReports, queue: renderQueue,
-     project: renderProject, board: renderBoardPage, boards: () => (route.key ? renderBoardPage() : renderBoards()) }[route.name] || (phone() ? renderPhoneSession : renderSession))();
+     project: () => window.pjDrawRepo && pjDrawRepo(), board: renderBoardPage, boards: () => (route.key ? renderBoardPage() : renderBoards()) }[route.name] || (phone() ? renderPhoneSession : renderSession))();
   if (!$('#palette').hidden) drawPalette();
 }
 
@@ -1428,7 +1512,7 @@ function drawSide() {
       html = head('消息', '会话之间的信，和写给你的') + [['talk', '会话之间'], ['mine', '与你有关']].map(([k, l]) => `<a class="nav-item${railTab === k ? ' on' : ''}" data-rail="${k}" href="#/talk">${I.mail}${t(l)}</a>`).join('');
     } else if (sp.t === 'tasks') {
       const tasks = (S.tasks || []).filter(taskOpen), cnt = k => tasks.filter(x => taskIn(x, k)).length;
-      const known = k => projOf(k) || wsOf(k), other = [...new Set(tasks.map(x => x.scope).filter(k => !known(k)))];
+      const known = k => projNoted(k) || wsOf(k), other = [...new Set(tasks.map(x => x.scope).filter(k => !known(k)))];
       html = head('任务', '每个项目在推进的事') + item('#/tasks', !route.scope, I.check, tt('全部', 'All'), tasks.length)
         + (S.workspaces || []).map(w => { const ps = (w.projects || []).map(k => projOf(k)).filter(p => p && cnt(p.key));
           return cnt(w.key) ? `<div class="side-gh"><span>${esc(w.name)}</span></div>${item(`#/tasks/${encodeURIComponent(w.key)}`, route.scope === w.key, I.list, tt('这个工作区全部', 'All in this workspace'), cnt(w.key))}${ps.map(p => item(`#/tasks/${encodeURIComponent(p.key)}`, route.scope === p.key, I.folder, esc(p.name), cnt(p.key))).join('')}` : ''; }).join('')
@@ -1706,7 +1790,7 @@ async function takeTodo(which) {
     : which === 'queue' ? await post('queue', { do: 'add', text: r.text, to: r.to.name, mode: 'auto' })
       : await post('new', { kind: r.new.kind, group: r.new.group, mux: muxOf(r.new.group || ''), cwd: r.new.cwd, name: r.new.name, prompt: r.text, task_title: r.text, jump: false });
   if (j && j.ok && which !== 'new' && r.to) todoTask(S.sessions.find(x => x.id === r.to.id), r.text, which === 'say');
-  if (j && j.ok) { $('#tText').value = ''; $('#tRec').innerHTML = ''; TREC = null; }
+  if (j && j.ok) { wordsDone('q:', r.text); if (TREC === r) { if ($('#tRec')) $('#tRec').innerHTML = ''; TREC = null; } }
 }
 
 // a Claude Code session's own sub-agents (its Agent tool): how one stands, in a few words
@@ -1883,9 +1967,14 @@ const decText = d => d.topic ? `${d.topic}${t('：')}${d.what}` : d.what;
 const TASK_LOOK = { needs: ['等你', 'Needs you'], working: ['进行中', 'Under way'], paused: ['待继续', 'To pick up'], todo: ['待办', 'To do'], backlog: ['搁置', 'Put aside'], done: ['做完了', 'Done'], dropped: ['不做了', 'Dropped'] };
 const TASK_RANK = { needs: 0, working: 1, paused: 2, todo: 3, backlog: 4, done: 5, dropped: 6 };
 const taskOpen = x => !['done', 'dropped', 'backlog'].includes(x.shown);  // (still to be done: not ended, and not put aside)
-const taskOrder = (a, b) => TASK_RANK[a.shown] - TASK_RANK[b.shown] || b.at - a.at;
-const taskIn = (x, key) => !key || x.scope === key || (projOf(x.scope) || {}).workspace === key;
-const taskLabel = k => tt(...TASK_LOOK[k]);
+// (the person's own tasks, the built-in plugin `todo`, take the page 「任务」; what the agents note of their own work is a
+// page beside it then: under a name of its own, thinner, and not saying what waits on the person, which the session's own
+// prompt says. `thin`; its `name`; `acts`: what a row offers for the person's list, drawn anew when `sig` changes; `session`:
+// what stands for them on a session's side panel. With no such plugin all of this is as it was)
+const TASKX = { thin: false, name: () => tt('任务', 'Tasks'), acts: () => '', sig: () => 0, session: () => '', fill: () => {}, place: () => '', space: () => '', count: () => 0 };
+const taskOrder = (a, b) => (TASKX.thin ? 0 : TASK_RANK[a.shown] - TASK_RANK[b.shown]) || b.at - a.at;
+const taskIn = (x, key) => { const p = key && x.scope !== key && projNoted(x.scope); return !key || x.scope === key || (!!p && (p.key === key || p.workspace === key)); };
+const taskLabel = k => (k === 'needs' && TASKX.thin ? tt('等回答', 'Awaits an answer') : tt(...TASK_LOOK[k]));
 const taskAgo = ts => { const a = ago(ts); return a === t('刚刚') ? a : tt(`${a}前`, `${a} ago`); };
 const taskLinked = l => { const s = l.live && (S.sessions || []).find(x => x.id === l.sid); return s ? standing(s) : [l.live ? l.st : 'ended', '']; };
 const TASK_WORDS = { todo: ['待办', 'to do'], doing: ['在做', 'under way'], waiting: ['等你', 'needs you'], backlog: ['搁置', 'put aside'], done: ['做完了', 'done'], dropped: ['不做了', 'dropped'] };
@@ -1905,22 +1994,22 @@ const taskActs = x => (x.archived ? `<button type="button" class="task-do" data-
 function taskRow(x, where) {
   const on = x.sessions.filter(l => l.live), ended = x.sessions.length - on.length;
   return `<article class="task ${x.shown}${x.archived ? ' archived' : ''}" data-task="${esc(x.id)}">
-    <div class="task-head"><span class="task-st"><i></i>${taskLabel(x.shown)}</span><b>${esc(x.title)}</b>${where ? `<span class="task-where">${esc(taskScopeName(x))}</span>` : ''}${x.archived ? `<span class="task-where">${tt('已归档', 'Archived')}</span>` : ''}${taskActs(x)}<time>${taskAgo(x.at)}</time></div>
+    <div class="task-head"><span class="task-st"><i></i>${taskLabel(x.shown)}</span><b>${esc(x.title)}</b>${where ? `<span class="task-where">${esc(taskScopeName(x))}</span>` : ''}${x.archived ? `<span class="task-where">${tt('已归档', 'Archived')}</span>` : ''}${TASKX.acts(x)}${taskActs(x)}<time>${taskAgo(x.at)}</time></div>
     ${x.now ? `<p class="task-now">${esc(x.now)}</p>` : ''}
     ${x.next && taskOpen(x) ? `<p class="task-next"><em>${tt('接着做', 'Next')}</em>${esc(x.next)}</p>` : ''}
     ${on.length || ended ? `<div class="task-foot">${on.map(l => `<a class="task-sess" data-go="${esc(l.sid)}" title="${esc(l.title || l.name)}">${mark(l.kind, taskLinked(l)[0], 'sm')}<span>${esc(l.name)}</span><em>${esc(taskLinked(l)[1])}</em></a>`).join('')}${ended ? `<span class="task-ended">${tt(`${ended} 个会话已结束`, `${ended} session${ended > 1 ? 's' : ''} ended`)}</span>` : ''}</div>` : ''}
   </article>`;
 }
 const taskMini = x => `<div class="task-mini ${x.shown}" data-task="${esc(x.id)}"><span class="task-st"><i></i></span><div><b>${esc(x.title)}</b><p>${esc(taskOpen(x) && x.next ? x.next : x.now || taskLabel(x.shown))}</p></div></div>`;
-const taskScopeName = x => { const p = projOf(x.scope), w = p ? wsOf(p.workspace) : wsOf(x.scope); return (p || w || {}).name || x.scope_name || x.scope; };
+const taskScopeName = x => { const p = projNoted(x.scope), w = p ? wsOf(p.workspace) : wsOf(x.scope); return (p || w || {}).name || x.scope_name || x.scope; };
 function taskGroups(list) {
-  if (TF.group === 'status') {  // (by how they stand, as a board reads top to bottom: each row says where it belongs)
+  if (TF.group === 'status' && !TASKX.thin) {  // (by how they stand, as a board reads top to bottom: each row says where it belongs)
     return Object.keys(TASK_RANK).map(k => [k, list.filter(x => x.shown === k).sort((a, b) => b.at - a.at)]).filter(([, l]) => l.length).map(([k, l]) =>
       `<section class="grp"><div class="grp-head"><h3><span class="task-st ${k}"><i></i>${taskLabel(k)}</span></h3><span class="meta"><span>${tt(`${l.length} 件`, `${l.length}`)}</span></span></div>
       <div class="task-list">${l.map(x => taskRow(x, true)).join('')}</div></section>`).join('');
   }
   const by = new Map();
-  for (const x of list.slice().sort(taskOrder)) { if (!by.has(x.scope)) by.set(x.scope, []); by.get(x.scope).push(x); }
+  for (const x of list.slice().sort(taskOrder)) { const k = (projNoted(x.scope) || { key: x.scope }).key; if (!by.has(k)) by.set(k, []); by.get(k).push(x); }
   return [...by.entries()].sort((a, b) => taskOrder(a[1][0], b[1][0])).map(([k, l]) => {
     const p = projOf(k), w = p ? wsOf(p.workspace) : wsOf(k), name = (p || w || {}).name || l[0].scope_name || k;
     const left = l.filter(taskOpen).length;
@@ -1934,18 +2023,21 @@ function taskScopes(chosen) {
     ${(w.projects || []).map(k => projOf(k)).filter(Boolean).map(p => `<option value="${esc(p.key)}"${chosen === p.key ? ' selected' : ''}>${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
 }
 const taskNewForm = scope => `<form class="task-new" data-task-new="${esc(scope || '')}" autocomplete="off"><input class="field" name="title" placeholder="${tt('要推进的一件事，说清楚做成什么样算完', 'Something to get done, and what done looks like')}">${scope ? '' : `<select class="field" name="scope" aria-label="${tt('放在哪个项目', 'Which project')}">${taskScopes(store.get('deck.taskScope', ''))}</select>`}<button class="btn" type="submit">${I.plus}${tt('记下', 'Add')}</button></form>`;
-let TF = { show: 'open', q: '', found: null, timer: 0, group: store.get('deck.taskGroup', 'scope') === 'status' ? 'status' : 'scope' };
+let TF = { show: 'open', q: '', found: null, asked: 0, timer: 0, group: store.get('deck.taskGroup', 'scope') === 'status' ? 'status' : 'scope' };
 async function taskFetch() {
+  const n = ++TF.asked;
   const j = await fetch(`/api/tasks?closed=1${TF.show === 'archived' && !TF.q ? '&archived=1' : ''}&q=` + encodeURIComponent(TF.q), { cache: 'no-store' }).then(r => r.json()).catch(() => ({ tasks: [] }));
+  if (n !== TF.asked) return;  // (asked since for another list, or by other words: this is not what is looked at)
   TF.found = j.tasks || [];
   sig.tasklist = null;
-  if (route.name === 'tasks') renderTasks();
+  if (route.name === 'tasks' && $('#taskSub')) renderTasks();
 }
 function renderTasks() {
-  const key = route.scope || '', live = (S.tasks || []).filter(x => taskIn(x, key)), n = k => live.filter(x => x.shown === k).length, open = live.filter(taskOpen);
-  draw('tasktabs', [key, TF.show, TF.group, ['needs', 'working', 'paused', 'todo', 'backlog'].map(n), open.length], () => {
-    $('#taskSub').textContent = tt('会话结束了它们还在：现状、接着做什么、定下来的事都留在这里', 'They outlast the sessions: where each stands, what comes next and what was settled stay here');
-    $('#taskTabs').innerHTML = [['open', tt('没做完', 'Open'), open.length], ['needs', taskLabel('needs'), n('needs')], ['working', taskLabel('working'), n('working')], ['paused', taskLabel('paused'), n('paused')], ['todo', taskLabel('todo'), n('todo')],
+  const key = route.scope || '', live = (S.tasks || []).filter(x => taskIn(x, key)), n = k => live.filter(x => x.shown === k).length, open = live.filter(taskOpen), thin = TASKX.thin;
+  if (thin && !['open', 'closed', 'archived'].includes(TF.show)) TF.show = 'open';
+  draw('tasktabs', [key, TF.show, TF.group, ['needs', 'working', 'paused', 'todo', 'backlog'].map(n), open.length, thin, LANG], () => {
+    $('#taskSub').textContent = thin ? tt('agent 干活时自己记的：现状、接着做什么、定下来的事。结束 7 天、搁置 30 天后自动归档。', 'What agents note as they work: where each thing stands, what comes next, what was settled. Archived 7 days after it ends, or after 30 put aside.') : tt('会话结束了它们还在：现状、接着做什么、定下来的事都留在这里', 'They outlast the sessions: where each stands, what comes next and what was settled stay here');
+    $('#taskTabs').innerHTML = thin ? [['open', tt('没做完', 'Open')], ['closed', tt('结束和搁置的', 'Ended or put aside')], ['archived', tt('已归档', 'Archived')]].map(([k, l]) => `<button type="button" data-task-show="${k}" class="${TF.show === k ? 'on' : ''}">${l}</button>`).join('') : [['open', tt('没做完', 'Open'), open.length], ['needs', taskLabel('needs'), n('needs')], ['working', taskLabel('working'), n('working')], ['paused', taskLabel('paused'), n('paused')], ['todo', taskLabel('todo'), n('todo')],
       ['backlog', taskLabel('backlog'), n('backlog')], ['closed', tt('已结束', 'Ended'), 0], ['archived', tt('已归档', 'Archived'), 0]]
       .map(([k, l, c]) => `<button type="button" data-task-show="${k}" class="${TF.show === k ? 'on' : ''}">${l}${c ? ` <b>${c}</b>` : ''}</button>`).join('')
       + `<span class="task-group" role="group" aria-label="${tt('怎么归类', 'Grouped by')}"><button type="button" data-task-group="scope" class="${TF.group === 'scope' ? 'on' : ''}">${tt('按项目', 'By project')}</button><button type="button" data-task-group="status" class="${TF.group === 'status' ? 'on' : ''}">${tt('按状态', 'By state')}</button></span>`;
@@ -1953,18 +2045,19 @@ function renderTasks() {
   draw('taskscope', [(S.workspaces || []).map(w => [w.key, w.name, w.projects])], () => { const sel = $('.task-new select'); if (sel && document.activeElement !== sel) sel.innerHTML = taskScopes(store.get('deck.taskScope', '')); });
   const wide = TF.q || TF.show === 'closed' || TF.show === 'archived';
   const base = wide ? (TF.found || []).filter(x => taskIn(x, key)) : live;
-  const list = TF.q ? base : TF.show === 'archived' ? base.filter(x => x.archived) : TF.show === 'closed' ? base.filter(x => ['done', 'dropped'].includes(x.shown) && !x.archived) : TF.show === 'open' ? base.filter(taskOpen) : base.filter(x => x.shown === TF.show);
+  const list = TF.q ? base : TF.show === 'archived' ? base.filter(x => x.archived) : TF.show === 'closed' ? base.filter(x => (thin ? ['done', 'dropped', 'backlog'] : ['done', 'dropped']).includes(x.shown) && !x.archived) : TF.show === 'open' ? base.filter(taskOpen) : base.filter(x => x.shown === TF.show);
   // (the tidying at hand: what waits on the person with no session left to hear the answer; what is over or put aside, to put away)
   const orphans = TF.q ? [] : ['open', 'needs'].includes(TF.show) ? list.filter(x => x.orphan) : [], away = TF.q ? [] : ['backlog', 'closed'].includes(TF.show) ? list : [];
-  draw('tasktidy', [key, TF.show, TF.q, orphans.map(x => x.id), away.map(x => x.id), LANG], () => {
+  draw('tasktidy', [key, TF.show, TF.q, orphans.map(x => x.id), away.map(x => x.id), thin, LANG], () => {
     const box = $('#taskTidy');
     if (!box) return;
+    if (thin) { box.innerHTML = ''; return; }
     box.innerHTML = (orphans.length ? `<div class="task-tidy"><span>${tt(`有 ${orphans.length} 件在等你，但已经没有会话在等这个回答了。`, `${orphans.length} wait${orphans.length > 1 ? '' : 's'} on you with no session left to hear the answer.`)}</span><button type="button" class="btn" data-task-bulk="aside" data-ids="${esc(orphans.map(x => x.id).join(' '))}">${tt('都移到搁置', 'Put them aside')}</button></div>` : '')
       + (away.length ? `<div class="task-tidy"><span>${TF.show === 'backlog' ? tt('搁置的：不在做，也不等谁。要用时在任务里改回状态。', 'Put aside: nobody is on them and they wait on nobody. Set a state on one to take it up again.') : tt('已结束的：做完了的和不做了的。', 'Ended: done and dropped.')}</span><button type="button" class="btn" data-task-bulk="archive" data-ids="${esc(away.map(x => x.id).join(' '))}">${tt(`这 ${away.length} 件都归档`, `Archive these ${away.length}`)}</button></div>` : '')
       + (TF.q ? '' : `<p class="task-rule">${tt('自动整理：等你超过 7 天、又没有会话在做的任务会移到搁置；结束 7 天、搁置 30 天后归档。归档的不再出现在各处的列表里，这里和搜索里还找得到。', 'Tidied automatically: a task that waited on you for 7 days with no session on it is put aside; one ended for 7 days, or put aside for 30, is archived. Archived tasks leave the lists; they are still here and in the search.')}</p>`);
   });
-  draw('tasklist', [key, TF.show, TF.q, TF.group, taskSig(list), tick()], () => {
-    $('#taskList').innerHTML = taskGroups(list) || `<div class="calm">${TF.q ? tt('没有提到这个的任务。', 'No task mentions that.') : TF.show === 'open' ? tt('这里还没有没做完的任务。会话在做的事会自动记到这里，也可以自己写一件。', 'No open tasks here yet. What sessions work on is noted here on its own, or add one yourself.') : TF.show === 'archived' ? tt('归档里还没有任务。', 'Nothing is archived yet.') : tt('现在没有这种状态的任务。', 'No task in this state now.')}</div>`;
+  draw('tasklist', [key, TF.show, TF.q, TF.group, taskSig(list), tick(), thin, TASKX.sig(), LANG], () => {
+    $('#taskList').innerHTML = taskGroups(list) || `<div class="calm">${TF.q ? tt('没有提到这个的任务。', 'No task mentions that.') : thin && TF.show !== 'archived' ? tt('这里还没有。会话在做的事会自动记到这里。', 'Nothing here yet. What sessions work on is noted here on its own.') : TF.show === 'open' ? tt('这里还没有没做完的任务。会话在做的事会自动记到这里，也可以自己写一件。', 'No open tasks here yet. What sessions work on is noted here on its own, or add one yourself.') : TF.show === 'archived' ? tt('归档里还没有任务。', 'Nothing is archived yet.') : tt('现在没有这种状态的任务。', 'No task in this state now.')}</div>`;
   });
 }
 let TP = null;
@@ -1977,7 +2070,7 @@ async function openTask(id) {
   drawTaskPanel();
 }
 function drawTaskPanel() {
-  const x = TP, near = s => (s.project === x.scope || s.workspace === x.scope || (projOf(x.scope) || {}).workspace === s.workspace ? 0 : 1);
+  const x = TP, p = projNoted(x.scope), near = s => (s.workspace === x.scope || (p && (s.project === p.key || s.workspace === p.workspace)) ? 0 : 1);
   const can = roots(S.sessions).filter(live).filter(s => !x.sessions.some(l => l.live && l.name === s.name)).sort((a, b) => near(a) - near(b) || (b.at || 0) - (a.at || 0));
   const STATES = [['todo', '待办', 'To do'], ['doing', '在做', 'Under way'], ['waiting', '等你', 'Needs you'], ['backlog', '搁置', 'Put aside'], ['done', '做完了', 'Done'], ['dropped', '不做了', 'Dropped']];
   $('#taskBody').innerHTML = `<div class="tkp">
@@ -2000,7 +2093,7 @@ function drawTaskPanel() {
 function taskPanelFor(s) {  // (a session's page: what it works on, and picking one)
   const all = S.tasks || [], on = all.filter(x => taskOpen(x) && x.sessions.some(l => l.name === s.name)), scope = s.project || s.workspace;
   const rest = all.filter(x => taskOpen(x) && !on.includes(x) && (x.scope === scope || (s.workspace && taskIn(x, s.workspace)))).sort(taskOrder);
-  return `<div class="panel"><h4>${tt('任务', 'Tasks')}<span class="r"><a class="lnk" href="#/tasks${scope ? '/' + encodeURIComponent(scope) : ''}">${tt('全部', 'All')}</a></span></h4>
+  return `<div class="panel"><h4>${TASKX.name()}<span class="r"><a class="lnk" href="#/tasks${scope ? '/' + encodeURIComponent(scope) : ''}">${tt('全部', 'All')}</a></span></h4>
     ${on.length ? on.map(taskMini).join('') : `<div class="hint">${tt('还没关联任务。它自己可以用 amail task 记，助手也会从总结里补上。', 'No task linked yet. It can note its own with amail task, and the assistant fills in from its summaries.')}</div>`}
     ${rest.length ? `<div class="inline tkp-pick"><select class="field" id="stPick" aria-label="${tt('选一个任务', 'Pick a task')}">${rest.map(x => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join('')}</select><button type="button" class="btn" data-st-link="${esc(s.id)}">${tt('关联', 'Link')}</button></div>` : ''}</div>`;
 }
@@ -2062,7 +2155,6 @@ function drawOverview(s, k) {
   if (typing && sig.ov) return drawSay(s);
   draw('ov', [s.id, s.summary, s.needs_you, s.waiting_for, a, asksSig(s), s.said, s.loc, s.cwd, s.home, s.session, decs.length, st && [st.at, st.left, st.busy, st.asked], (S.storying || []).includes(s.id), s.summary_at && Math.floor(s.summary_at / 30), tick(), kidsOf(s).map(c => [c.id, c.state, c.busy_back, (c.jobs || []).length, c.status, c.summary]), (s.subs || []).map(x => [x.id, x.state, x.at, x.back]), (s.jobs || []).map(j => j.id), s.busy_back, backOf(s).asked.map(c => [c.id, kTitle(c), kStand(c)]),
     s.project, s.workspace, s.attrib, s.work, s.branch, Object.keys(S.projects || {}).length, taskSig((S.tasks || []).filter(x => taskOpen(x) && (x.scope === (s.project || s.workspace) || x.sessions.some(l => l.name === s.name))))], () => {
-    const keep = $('#rText') ? $('#rText').value : '';
     $('#tabBody').innerHTML = `<div class="s-body"><div class="s-grid"><div>
       ${a ? `<div class="need-box ${ATT[a][1]}"><div class="k">${standing(s)[0] === 'asking' ? t('工作中 · 等你确认') : t(ATT[a][0])}</div><p>${esc(needOf(s) || s.summary || '')}</p>${replyBox(s)}</div>`
         : `<div class="panel"><h4>${t('写给它')}</h4>${replyBox(s)}</div>`}
@@ -2084,9 +2176,9 @@ function drawOverview(s, k) {
         <dt>${t('组')}</dt><dd>${s.loc ? esc(groupName(s.loc.session)) + (s.loc.mux === 'tmux' ? ' (tmux)' : '') : groupName('~none')}</dd><dt>${t('窗格')}</dt><dd>${s.loc ? esc(s.loc.pane) : '—'}</dd>
         ${s.home && s.home !== s.cwd ? `<dt>${t('打开于')}</dt><dd>${esc(home(s.home))}</dd>` : ''}<dt>${t('目录')}</dt><dd>${esc(home(s.cwd) || '—')}</dd><dt>${t('会话 ID')}</dt><dd>${esc(s.session || '—')}</dd>${s.loc ? `<dt>${t('命令行')}</dt><dd>${esc(attachCmd(s.loc.session))}</dd>` : ''}</dl></div>
       <div class="panel"><h4>${t('名字')}</h4>${s.kind === 'claude' ? `<div class="hint">${t('Claude 会话的名字由它自己定：在那个会话里输入 {c}，这里、amail 和窗格标题会跟着变。', { c: `<code>/rename ${t('新名字')}</code>` })}</div>`
-        : `<div class="inline"><input class="field" id="rName" placeholder="${t('新名字（字母、数字、_ . -）')}"><button class="btn" data-act="rename">${t('改名')}</button></div>`}</div>
+        : `<div class="inline"><input class="field" id="rName" data-words="r:${esc(s.id)}" placeholder="${t('新名字（字母、数字、_ . -）')}"><button class="btn" data-act="rename">${t('改名')}</button></div>`}</div>
     </div></div></div>`;
-    if ($('#rText')) $('#rText').value = keep;
+    wordsFill($('#tabBody'));
   });
   drawSay(s);
 }
@@ -2150,7 +2242,7 @@ const SAY = {
 };
 function replyBox(s) {
   // (on a desk Enter sends and Shift+Enter makes a new line; a phone's keyboard keeps Enter for the line)
-  return `<div class="reply"><textarea id="rText" placeholder="${phone() ? t('对 {n} 说……  ⌘/Ctrl+Enter 发送', { n: esc(s.name) }) : esc(tt(`对 ${s.name} 说……  Enter 发送，Shift+Enter 换行`, `Words for ${s.name}…  Enter sends, Shift+Enter for a new line`))}"></textarea><div class="row" id="sayRow">${sayRow(s)}</div></div>`;
+  return `<div class="reply"><textarea id="rText" data-words="${esc(wordsSess(s))}" placeholder="${phone() ? t('对 {n} 说……  ⌘/Ctrl+Enter 发送', { n: esc(s.name) }) : esc(tt(`对 ${s.name} 说……  Enter 发送，Shift+Enter 换行`, `Words for ${s.name}…  Enter sends, Shift+Enter for a new line`))}"></textarea><div class="row" id="sayRow">${sayRow(s)}</div></div>`;
 }
 // (on a kept session's own page: another session that goes on from this one, beside it. Its menu has the same)
 function sayBeside() {
@@ -2173,92 +2265,36 @@ function projSelect(s) {
     ${keys.map(k => `<option value="${esc(k)}"${cur === k ? ' selected' : ''}>${esc(projOf(k).name)}</option>`).join('')}${w ? `<option value="w:${esc(w.key)}"${cur === 'w:' + w.key ? ' selected' : ''}>${t('工作区本身')}</option>` : ''}</select>`;
 }
 
-// ---------- a project: its work items and their sessions, its channel, its sessions ----------
-function renderProject() {
-  const p = projOf(route.key);
-  if (!p) {
-    draw('hero', ['missing', route.key], () => { $('#hero').innerHTML = `<div class="s-hero"><div class="row"><h1>${t('没有这个项目')}</h1></div><div class="tabs"></div></div>`; $('#tabBody').innerHTML = `<div class="s-body"><a class="btn" href="#/">${I.back}${t('回到总览')}</a></div>`; });
-    return;
-  }
-  const w = wsOf(p.workspace), f = p.facts || {}, b = boardOf(p.key), ss = S.sessions.filter(x => x.project === p.key), tab = route.tab;
-  $('#crumbs').innerHTML = `${w ? `${I.chev}<a href="#/w/${encodeURIComponent(w.key)}">${esc(w.name)}</a>` : ''}${I.chev}<b>${esc(p.name)}</b>`;
-  const pts = (S.tasks || []).filter(x => x.scope === p.key), ptOpen = pts.filter(taskOpen);
-  draw('hero', [p.key, p.name, f.main, f.tag, f.url, f.ahead, f.behind, b && b.unread, ss.length, ptOpen.length, tab], () => {
-    const up = f.ahead || f.behind ? ` · ${f.ahead && f.behind ? t('比远端多 {a} 个提交、少 {b} 个', { a: f.ahead, b: f.behind }) : f.ahead ? t('比远端多 {n} 个提交', { n: f.ahead }) : t('比远端少 {n} 个', { n: f.behind })}` : f.ahead === 0 ? ` · ${t('和远端一致')}` : '';
-    $('#hero').innerHTML = `<div class="s-hero proj"><div class="row"><span class="mark lg pj">${I.folder}</span><div style="min-width:0"><h1>${esc(p.name)}</h1>
-        <div class="sub">${w ? `<span>${t('工作区 {name}', { name: esc(w.name) })}</span>` : ''}<span class="nm">${esc(home(p.path))}</span>${p.git ? `<span>${I.branch}${esc(f.main || '')}${f.tag ? ' · ' + esc(f.tag) : ''}${up}</span>` : `<span>${t('文件夹，不是 git 仓库')}</span>`}${f.url ? `<a href="${esc(f.url)}" target="_blank" rel="noopener noreferrer">${esc(f.url.replace(/^https:\/\//, ''))}</a>` : ''}</div></div>
-      </div>
-      <nav class="tabs">${[['overview', t('概览')], ['tasks', tt('任务', 'Tasks') + (ptOpen.length ? ` · ${ptOpen.length}` : '')], ['board', t('讨论') + (b && b.unread ? ' · ' + t('{n} 条新', { n: b.unread }) : '')], ['sessions', `${t('会话')} · ${ss.length}`]].map(([x, l]) => `<button data-ptab="${x}" class="${tab === x ? 'on' : ''}">${esc(l)}</button>`).join('')}
-        <div class="acts"><button class="hbtn primary" data-newp="${esc(p.key)}">${I.plus}${t('在这里新建会话')}</button></div></nav></div>`;
-  });
-  if (tab === 'tasks') {
-    if (!$('#ptBody')) { sig.tab = null; $('#tabBody').innerHTML = `<div class="s-body wide">${taskNewForm(p.key)}<div id="ptBody"></div></div>`; }
-    draw('tab', ['ptasks', p.key, taskSig(pts), tick()], () => { $('#ptBody').innerHTML = taskGroups(pts) || `<div class="calm">${tt('这个项目还没有任务。会话在做的事会自动记到这里，也可以自己写一件。', 'No tasks on this project yet. What sessions work on is noted here on its own, or add one yourself.')}</div>`; });
-  } else if (tab === 'board') {
-    if (!$('#boardBox')) { $('#tabBody').innerHTML = `<div class="s-body wide" id="boardBox"></div>`; BD.key = null; }
-    drawBoard(p.key, $('#boardBox'));
-  } else if (tab === 'sessions') {
-    draw('tab', ['psess', p.key, ss.map(x => [x.id, x.state, x.busy_back, (x.jobs || []).length, x.status, x.title, x.summary, x.stale, x.needs_you, (x.asks || []).length, x.tool]), tick()], () => {
-      $('#tabBody').innerHTML = `<div class="s-body wide">${ss.length ? `<div class="cards">${ss.map(card).join('')}</div>` : `<div class="calm">${t('现在没有会话在这个项目上。')}</div>`}</div>`;
-    });
-  } else drawProjOverview(p, ss);
-}
-function drawProjOverview(p, ss) {
-  const f = p.facts || {}, b = boardOf(p.key);
-  const pts = (S.tasks || []).filter(x => x.scope === p.key), ptOpen = pts.filter(taskOpen).sort(taskOrder);
-  const decs = [...pts.flatMap(x => x.decs || []), ...decsFor(new Set(ss.map(x => x.id)))].sort((a, c) => (c.at || 0) - (a.at || 0)).slice(0, 14);
-  const lock = (S.locks || []).find(l => 'p-' + l.key === p.key);
-  const refs = [...new Set(ss.flatMap(x => (((S.reports || {})[x.id] || {}).r || {}).refs || []))].slice(0, 10);
-  draw('tab', ['pov', p.key, f.at, ss.map(x => [x.id, x.state, x.busy_back, (x.jobs || []).length, x.status, x.title, x.work, x.stale, x.attrib]), b && [b.unread, b.last && b.last.at, b.topics.map(t => [t.id, t.closed])], taskSig(ptOpen.slice(0, 6)), ptOpen.length, decs.length, lock && [lock.holder, lock.branch], refs, tick(), [...quietOpen]], () => {
-    const works = (f.works || []).map(w => ({ ...w, ss: ss.filter(x => x.work === w.path) }));
-    const loose = ss.filter(x => !works.some(w => w.ss.includes(x)));
-    const busy = works.filter(w => w.ss.length || w.main).sort((a, c) => c.ss.length - a.ss.length || a.main - c.main || c.at - a.at), idle = works.filter(w => !w.ss.length && !w.main);
-    const sRow = x => { const [st, label] = standing(x); return `<div class="wi-s" data-go="${esc(x.id)}">${mark(x.kind, st, 'sm')}<b>${esc(titleOf(x))}</b><span><em class="${st}">${label}</em> · ${esc(x.name)}${x.attrib === 'files' ? ' · ' + t('按它改的文件') : x.attrib === 'manual' ? ' · ' + t('你指定的') : ''}</span></div>`; };
-    const chips = w => [w.ahead ? t('比 {m} 多 {n} 个提交', { m: esc(f.main), n: w.ahead }) : '', w.behind ? t('落后 {n} 个', { n: w.behind }) : '', w.dirty ? t('{n} 个文件没提交', { n: w.dirty }) : '', !w.main && w.ahead === 0 ? t('已在 {m} 里', { m: esc(f.main) }) : '']
-      .filter(Boolean).map(c => `<span class="wchip">${c}</span>`).join('');
-    const wi = w => `<div class="wi${w.main ? ' main' : ''}"><div class="wi-head">${I.branch}<b>${esc(w.branch || t('（没有分支）'))}</b>${w.main ? `<span class="tag">${t('主工作区')}</span>` : ''}<span class="sp"></span>${chips(w)}</div>
-      <div class="wi-path">${esc(home(w.path))}${w.subject ? ` · <code>${esc(w.head)}</code> ${esc(w.subject)} · ${t('{t}前', { t: ago(w.at) })}` : ''}</div>
-      ${w.ss.length ? `<div class="wi-ss">${w.ss.map(sRow).join('')}</div>` : ''}</div>`;
-    const qk = 'wi:' + p.key;
-    const left = `<div class="panel"><h4>${t('工作项')}<span class="r hint">${works.length ? t('{n} 个 worktree · 一个工作项就是一个 worktree 和它的分支', { n: works.length }) : ''}</span></h4>
-      ${p.git ? `<div id="pjPlug"></div>${busy.map(wi).join('')}` : `<div class="hint">${t('这个项目是个文件夹，没有分支和 worktree。')}</div>`}
-      ${loose.length ? `<div class="wi loose"><div class="wi-head"><b>${t('看不出在哪个工作项')}</b></div><div class="wi-ss">${loose.map(sRow).join('')}</div></div>` : ''}
-      ${idle.length ? `<button class="quiet-tg" data-quiet="${esc(qk)}">${chev(quietOpen.has(qk))}${t('没有会话的 {n} 个工作项', { n: idle.length })}</button>${quietOpen.has(qk) ? idle.map(wi).join('') : ''}` : ''}
-      ${!ss.length ? `<div class="hint" style="margin-top:10px">${t('现在没有会话在这个项目上。')}</div>` : ''}</div>`;
-    const open = b ? b.topics.filter(t => !t.closed) : [];
-    const right = `<div class="panel"><h4>${tt('任务', 'Tasks')}<span class="r"><a class="lnk" href="#/p/${encodeURIComponent(p.key)}/tasks">${ptOpen.length > 6 ? tt(`全部 ${ptOpen.length} 件`, `All ${ptOpen.length}`) : tt('全部', 'All')}</a></span></h4>${ptOpen.length ? ptOpen.slice(0, 6).map(taskMini).join('') : `<div class="hint">${tt('现在没有没做完的任务。', 'No open tasks now.')}</div>`}</div>
-      <div class="panel"><h4>${t('讨论区')}<span class="r"><a class="lnk" href="#/p/${encodeURIComponent(p.key)}/board">${tt('打开', 'Open')}</a></span></h4>
-        ${b && b.last ? `<div class="m">${face(b.last.from)}<div><div class="route"><b>${esc(who(b.last.from))}</b><time>${clock(b.last.at)}</time></div><div class="txt">${md(b.last.text)}</div></div></div>${b.unread ? `<div class="hint">${t('{n} 条新消息', { n: b.unread })}</div>` : ''}`
-          : `<div class="hint">${t('还没有人在这里说过话。发在这里的话，在这个项目上工作的会话都会收到。')}</div>`}
-        ${open.map(tp => `<a class="topic-line" href="#/p/${encodeURIComponent(p.key)}/board" data-topic-open="${esc(tp.id)}">${I.chat}<b>${esc(tp.title)}</b><span>${t('{n} 方在谈', { n: tp.members.length })}</span></a>`).join('')}</div>
-      ${lock ? `<div class="panel"><h4>${t('推送锁')}</h4><div class="hint">${I.lock} ${t('{b} 被 {h} 锁着，{t}前锁上', { b: esc(lock.branch), h: esc(lock.holder), t: ago(lock.since) })}${lock.note ? t('：{n}', { n: esc(lock.note) }) : ''}</div></div>` : ''}
-      <div class="panel"><h4>${t('决定')}<span class="r hint">${t('{n} 条', { n: decs.length })}</span></h4><div class="d-list">${decs.length ? decs.map(d => `<div class="dec">${byMark(d.by)}<div class="w">${d.topic ? `<b>${esc(d.topic)}</b>${t('：')}` : ''}${esc(d.what)}<div class="src"><a data-go="${esc(d.sid)}" data-tab="report">${esc(d.name)}</a></div></div><time>${clock(d.at)}</time></div>`).join('') : `<div class="hint">${t('这个项目上的会话还没记下决定。')}</div>`}</div></div>
-      ${refs.length ? `<div class="panel"><h4>${t('产出')}</h4><div class="refs">${refs.map(x => /^https?:\/\//.test(x) ? `<a href="${esc(x)}" target="_blank" rel="noopener noreferrer">${esc(refLabel(x))}</a>` : `<code>${esc(x)}</code>`).join('')}</div></div>` : ''}`;
-    $('#tabBody').innerHTML = `<div class="s-body wide"><div class="s-grid">${left}<div>${right}</div></div></div>`;
-  });
-  // (what built-in plugins add above a repository's work items, view `project`: desk.js's dkPlugParts)
-  if (window.dkPlugParts) dkPlugParts('project', $('#pjPlug'));
-}
-
 // ---------- a channel: a project's (or a workspace's) room, its discussions ----------
+// (`turn`: how often another discussion of it was chosen; `had`: at which of these the data that is in was asked for; `n`, `got`: how many times it was asked for, and which of them is in)
 let BD = { key: null }, OPEN_TOPIC = '';
+const BT = new Map(heldRooms[0]), BF = new Map(heldRooms[1].map(([key, F]) => [key, { ...F, inv: new Set(F.inv) }]));  // (by channel: the discussion one was in; and the form of a new one, where it is open: whom it calls (`inv`), its most posts, whether it is being begun)
+WORDS_SHOW.bText = ta => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; allWarn(); };  // (as high as it needs, and what @all would do said beside it)
+// (another discussion of the channel, or '' for all of it: with the words begun there)
+function bdIn(topic) {
+  BD.topic = topic; BD.turn++; BD.drawn = false;
+  BT.set(BD.key, topic);
+  wordsBind($('#bText'), `b:${BD.key}|${topic}`);
+}
 function drawBoard(key, box) {
   if (!box) return;
   if (BD.key !== key || !$('#bPosts')) {
-    BD = { key, topic: OPEN_TOPIC, data: null, sig: '', at: 0, form: false, seen: 0, drawn: false };
-    OPEN_TOPIC = '';
+    const was = BD.key === key ? BD : { data: null, turn: 0, had: -1, n: 0, got: 0 };
+    BD = { ...was, key, sig: '', at: 0, seen: 0, drawn: false };
     box.innerHTML = `<div class="board"><aside class="b-side" id="bSide"></aside><section class="b-main"><div id="bForm"></div><div id="bHead"></div><div class="b-posts" id="bPosts"><div class="hint">${t('读取中……')}</div></div>
       <form class="composer b-comp" id="bComp" autocomplete="off"><div class="composer-box"><textarea id="bText" rows="1"></textarea><span id="bMic"></span><button class="send" type="submit" title="${t('发送')}">${I.arrow}</button></div><div class="b-calls" id="bCalls"></div></form></section></div>`;
-    const ta = $('#bText');
-    ta.addEventListener('input', () => { ta.style.height = 'auto'; ta.style.height = Math.min(160, ta.scrollHeight) + 'px'; allWarn(); });
-    ta.addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('#bComp').requestSubmit(); } });
+    bdIn(OPEN_TOPIC || BT.get(key) || '');
+    OPEN_TOPIC = '';
+    $('#bText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $('#bComp').requestSubmit(); } });
     $('#bComp').addEventListener('submit', async e => {
       e.preventDefault();
-      const text = ta.value.trim();
+      const topic = BD.topic, at = `b:${key}|${topic}`, text = wordsOf(at).trim();
       if (!text) return;
-      const j = await post('board_post', { key, text, topic: BD.topic || '' });
-      if (j && j.ok) { ta.value = ''; ta.style.height = 'auto'; BD.drawn = false; boardFetch(); }
+      const back = wordsOut(at, text), j = await post('board_post', { key, text, topic });
+      if (!j || !j.ok) back(); else if (BD.key === key) { BD.drawn = false; boardFetch(); }
     });
+    drawTopicForm();
+    if (BD.data) drawBoardBody();
   }
   const b = boardOf(key), sg = JSON.stringify(b ? [b.last && b.last.at, b.topics.map(t => [t.id, t.closed, t.members.length]), b.members] : null);
   if (sg !== BD.sig || Date.now() - BD.at > 20000) { BD.sig = sg; boardFetch(); }
@@ -2266,15 +2302,15 @@ function drawBoard(key, box) {
   draw('bmic', [S.voice && S.voice.on, key], () => { if ($('#bMic')) $('#bMic').innerHTML = micBtn('bText'); });
 }
 async function boardFetch() {
-  const key = BD.key;
-  BD.at = Date.now();
+  const D = BD, { key, topic, turn } = D, n = ++D.n;
+  D.at = Date.now();
   let j = null;
-  const topic = BD.topic, get = q => fetch('/api/board?key=' + encodeURIComponent(key) + q, { cache: 'no-store' }).then(r => r.json());
+  const get = q => fetch('/api/board?key=' + encodeURIComponent(key) + q, { cache: 'no-store' }).then(r => r.json());
   let tj = null;  // (a discussion's own posts, beside the channel's last ones)
   try { [j, tj] = await Promise.all([get(''), topic ? get('&topic=' + encodeURIComponent(topic)) : null]); } catch {}
-  if (!j || BD.key !== key) return;
+  if (!j || BD !== D || D.turn !== turn || n < D.got) return;  // (of what was up before, or older than what is in)
   if (tj) { j.topic = topic; j.topic_posts = tj.posts; }
-  BD.data = j;
+  D.data = j; D.got = n; D.had = turn;
   drawBoardBody();
 }
 const atLinks = h => { let inA = false; return h.split(/(<[^>]*>)/).map(x => {
@@ -2282,22 +2318,23 @@ const atLinks = h => { let inA = false; return h.split(/(<[^>]*>)/).map(x => {
   return inA ? x : x.replace(/(^|[^A-Za-z0-9_.@\/-])@([A-Za-z0-9][A-Za-z0-9_.-]{0,40}[A-Za-z0-9_]|[A-Za-z0-9])/g, '$1<span class="at">@$2</span>');
 }).join(''); };
 function drawBoardBody() {
-  const d = BD.data || { posts: [], topics: [], members: [] }, key = BD.key;
-  let tp = BD.topic && d.topics.find(x => x.id === BD.topic);
-  if (BD.topic && !tp) { BD.topic = ''; tp = null; }
+  if (!$('#bSide')) return;
+  const d = BD.data || { posts: [], topics: [], members: [] }, key = BD.key, tp = BD.topic && d.topics.find(x => x.id === BD.topic);
+  if (BD.topic && !tp && BD.had === BD.turn) bdIn('');  // (there is none such)
+  const wait = !!BD.topic && !tp;  // (one begun since what is in was read)
   const count = id => { const x = d.topics.find(y => y.id === id); return x && Number.isInteger(x.n) ? x.n : d.posts.filter(p => p.topic === id).length; }, closed = d.topics.filter(x => x.closed);
   const pick = p => (BD.only !== 'calls' || p.from === 'user' || (p.to || []).length || p.held || p.title) && (!BD.from || p.from === BD.from);  // (many sessions: only what calls someone, or one's)
   const MEM = 24, mems = BD.memAll ? d.members : d.members.slice(0, MEM);
   $('#bSide').innerHTML = `<button class="btn b-new" data-bform>${I.plus}${t('发起讨论')}</button>
-    <div class="b-t${!tp ? ' on' : ''}" data-btopic="">${I.chat}<b>${t('全部')}</b><span>${d.posts.length >= 400 ? '400+' : d.posts.length}</span></div>
+    <div class="b-t${!BD.topic ? ' on' : ''}" data-btopic="">${I.chat}<b>${t('全部')}</b><span>${d.posts.length >= 400 ? '400+' : d.posts.length}</span></div>
     ${d.topics.filter(x => !x.closed).map(x => `<div class="b-t${tp && tp.id === x.id ? ' on' : ''}" data-btopic="${esc(x.id)}"><i class="live"></i><b>${esc(x.title)}</b><span>${count(x.id)}/${x.max}</span></div>`).join('')}
     ${closed.length ? `<div class="b-sub">${t('结束了的')}</div>${closed.map(x => `<div class="b-t done${tp && tp.id === x.id ? ' on' : ''}" data-btopic="${esc(x.id)}"><i></i><b>${esc(x.title)}</b><span>${count(x.id)}</span></div>`).join('')}` : ''}
     <div class="b-sub">${t('收得到这里的会话')}</div><div class="b-members">${d.members.length ? mems.map(n => `<span class="b-mem${BD.from === n ? ' on' : ''}" data-bfrom="${esc(n)}" title="${esc(n)} · ${tt('只看它发的', 'only its posts')}">${face(n)}<span>${esc(n)}</span></span>`).join('')
       + (d.members.length > MEM ? `<button class="b-more" data-bmem>${BD.memAll ? tt('收起', 'Fold') : tt(`还有 ${d.members.length - MEM} 个`, `${d.members.length - MEM} more`)}</button>` : '') : `<span class="hint">${t('还没有。在这个项目上工作的会话下一轮开始时加入。')}</span>`}</div>`;
   $('#bHead').innerHTML = tp ? `<div class="b-topic"><div><b>${esc(tp.title)}</b><span>${tp.members.map(n => esc(who(n))).join(t('、'))} · ${t('{a}/{b} 条', { a: count(tp.id), b: tp.max })}${tp.closed ? ' · ' + t('已结束') : ''}</span></div>${tp.closed ? '' : `<button class="btn" data-bclose="${esc(tp.id)}">${t('结束讨论')}</button>`}</div>`
-    : d.posts.length > 20 || BD.only || BD.from ? `<div class="b-filter"><div class="seg">${[['', tt('全部', 'All')], ['calls', tt('点名的和你发的', 'Calls and yours')]].map(([k, l]) => `<button data-bonly="${k}" class="${(BD.only || '') === k ? 'on' : ''}">${l}</button>`).join('')}</div>${BD.from ? `<button class="b-pill" data-bfrom="">${face(BD.from)}${esc(BD.from)}<span>×</span></button>` : `<span class="hint">${tt('点右边的会话，只看它发的', 'Click a session on the right to see only its posts')}</span>`}</div>` : '';
+    : !wait && (d.posts.length > 20 || BD.only || BD.from) ? `<div class="b-filter"><div class="seg">${[['', tt('全部', 'All')], ['calls', tt('点名的和你发的', 'Calls and yours')]].map(([k, l]) => `<button data-bonly="${k}" class="${(BD.only || '') === k ? 'on' : ''}">${l}</button>`).join('')}</div>${BD.from ? `<button class="b-pill" data-bfrom="">${face(BD.from)}${esc(BD.from)}<span>×</span></button>` : `<span class="hint">${tt('点右边的会话，只看它发的', 'Click a session on the right to see only its posts')}</span>`}</div>` : '';
   const list = (tp ? (d.topic === tp.id && d.topic_posts ? d.topic_posts : d.posts.filter(p => p.topic === tp.id)) : d.posts.filter(pick)), box = $('#bPosts'), atEnd = box.scrollHeight - box.scrollTop - box.clientHeight < 80;
-  box.innerHTML = list.length ? list.map(p => postHtml(p, d, tp)).join('') : `<div class="b-empty">${tp ? t('这场讨论还没有人发言。') : BD.only || BD.from ? tt('最近 400 条里没有这样的。', 'None like that among the last 400.') : t('还没有人在这里说过话。<br>发在这里的话，收得到这里的会话下一轮开始时都会看到；写 @名字 叫某个会话马上来看，@all 叫所有人。')}</div>`;
+  box.innerHTML = wait ? `<div class="hint">${t('读取中……')}</div>` : list.length ? list.map(p => postHtml(p, d, tp)).join('') : `<div class="b-empty">${tp ? t('这场讨论还没有人发言。') : BD.only || BD.from ? tt('最近 400 条里没有这样的。', 'None like that among the last 400.') : t('还没有人在这里说过话。<br>发在这里的话，收得到这里的会话下一轮开始时都会看到；写 @名字 叫某个会话马上来看，@all 叫所有人。')}</div>`;
   if (atEnd || !BD.drawn) box.scrollTop = box.scrollHeight;
   BD.drawn = true;
   const ta = $('#bText'), shut = !!(tp && tp.closed), b = boardOf(key);
@@ -2321,30 +2358,49 @@ function postHtml(p, d, cur) {
   return `<div class="post${p.from === 'user' ? ' mine' : ''}${sys ? ' sys' : ''}">${p.from === 'user' ? mark('user', '', 'sm') : MARK[p.kind] ? mark(p.kind, '', 'sm') : face(p.from)}
     <div class="pb"><div class="ph"><b>${esc(who(p.from))}</b>${FULL[p.kind] ? `<span>${FULL[p.kind]}</span>` : ''}${tag}<time>${clock(p.at)}</time></div><div class="pt">${atLinks(md(p.text))}</div></div></div>`;
 }
-function drawTopicForm() {
-  const key = BD.key, el = $('#bForm');
+// (OPENED: by a press just now, which is where the keyboard goes then)
+function drawTopicForm(opened) {
+  const key = BD.key, el = $('#bForm'), F = BF.get(key);
   if (!el) return;
-  if (!BD.form) { el.innerHTML = ''; return; }
+  if (!F) { el.innerHTML = ''; return; }
   const cands = S.sessions.filter(x => live(x) && !x.unknown).sort((a, c) => (c.project === key) - (a.project === key) || ORDER(a) - ORDER(c));
   el.innerHTML = `<div class="b-form"><h4>${t('发起讨论')}</h4>
-    <input class="field" id="tfTitle" placeholder="${t('题目，比如：辩论——留言板要不要按话题分')}">
+    <input class="field" id="tfTitle" data-words="t:${esc(key)}" placeholder="${t('题目，比如：辩论——留言板要不要按话题分')}">
     <div class="b-sub">${t('请谁来（Claude、Codex 都可以，不在这个项目上的也行）')}</div>
-    <div class="b-pick">${cands.map(x => `<label class="pk"><input type="checkbox" value="${esc(x.name)}">${mark(x.kind, standing(x)[0], 'xs')}<b>${esc(x.name)}</b><span>${esc(titleOf(x))}${x.project && x.project !== key ? ' · ' + esc((projOf(x.project) || {}).name || '') : ''}</span></label>`).join('') || `<span class="hint">${t('现在没有在跑的会话')}</span>`}</div>
-    <textarea class="area" id="tfText" rows="3" placeholder="${t('开场：要讨论什么、各自的角色（比如谁是正方、谁是反方）、要得出什么')}"></textarea>
-    <div class="row"><span class="hint">${t('最多')}</span><input class="field num" id="tfMax" type="number" min="2" max="200" value="24"><span class="hint">${t('条后自动结束 · 请来的会话马上会被叫来')}</span><span class="sp"></span><button type="button" class="btn" data-bform>${t('取消')}</button><button type="button" class="btn primary" data-tfgo>${t('发起')}</button></div></div>`;
+    <div class="b-pick">${cands.map(x => `<label class="pk"><input type="checkbox" value="${esc(x.name)}"${F.inv.has(x.name) ? ' checked' : ''}>${mark(x.kind, standing(x)[0], 'xs')}<b>${esc(x.name)}</b><span>${esc(titleOf(x))}${x.project && x.project !== key ? ' · ' + esc((projOf(x.project) || {}).name || '') : ''}</span></label>`).join('') || `<span class="hint">${t('现在没有在跑的会话')}</span>`}</div>
+    <textarea class="area" id="tfText" data-words="o:${esc(key)}" rows="3" placeholder="${t('开场：要讨论什么、各自的角色（比如谁是正方、谁是反方）、要得出什么')}"></textarea>
+    <div class="row"><span class="hint">${t('最多')}</span><input class="field num" id="tfMax" type="number" min="2" max="200" value="${esc(F.max)}"><span class="hint">${t('条后自动结束 · 请来的会话马上会被叫来')}</span><span class="sp"></span><button type="button" class="btn" data-bform>${t('取消')}</button><button type="button" class="btn primary" data-tfgo${F.busy ? ' disabled' : ''}>${t('发起')}</button></div></div>`;
+  wordsFill(el);
   if (cands.length > 12) {
     $('.b-pick').insertAdjacentHTML('beforebegin', `<input class="field b-find" id="tfFind" placeholder="${tt(`在 ${cands.length} 个会话里找：名字、在做的事、项目`, `Find among ${cands.length} sessions: name, task, project`)}" autocomplete="off">`);
     $('#tfFind').addEventListener('input', e => { const w = e.target.value.trim().toLowerCase(); document.querySelectorAll('.b-pick .pk').forEach(l => { l.hidden = !!w && !l.textContent.toLowerCase().includes(w) && !l.querySelector('input').checked; }); });
   }
-  setTimeout(() => $('#tfTitle') && $('#tfTitle').focus(), 20);
+  if (opened) setTimeout(() => $('#tfTitle') && $('#tfTitle').focus(), 20);
 }
+document.addEventListener('change', e => {  // (whom the discussion being begun calls, and its most posts, stay with the form)
+  const x = e.target, F = BF.get(BD.key);
+  if (!F || !x.closest || !x.closest('#bForm')) return;
+  if (x.id === 'tfMax') F.max = x.value; else if (x.type === 'checkbox') F.inv[x.checked ? 'add' : 'delete'](x.value);
+});
 async function topicGo() {
-  const title = $('#tfTitle').value.trim();
+  const key = BD.key, F = BF.get(key), title = wordsOf('t:' + key).trim(), text = wordsOf('o:' + key).trim(), was = BT.get(key);
+  if (!F || F.busy) return;
   if (!title) { $('#tfTitle').focus(); return; }
-  const invite = [...document.querySelectorAll('.b-pick input:checked')].map(x => x.value);
-  const j = await post('topic_new', { key: BD.key, title, text: $('#tfText').value.trim(), invite, max: +$('#tfMax').value || 24 });
-  if (j && j.ok) { BD.form = false; drawTopicForm(); BD.topic = j.topic || ''; BD.drawn = false; boardFetch(); }
+  const there = new Set(S.sessions.filter(x => live(x) && !x.unknown).map(x => x.name)), go = on => { F.busy = on; const b = BD.key === key && document.querySelector('[data-tfgo]'); if (b) b.disabled = on; };
+  go(true);
+  const j = await post('topic_new', { key, title, text, invite: [...F.inv].filter(x => there.has(x)), max: +F.max || 24 });
+  go(false);
+  if (!j || !j.ok) return;
+  wordsDone('t:' + key, title); wordsDone('o:' + key, text);
+  BF.delete(key);
+  // (the person is in it from now on, unless they went to another of the channel meanwhile, or are writing where they are)
+  const here = BD.key === key, go2 = BT.get(key) === was && !(here && document.activeElement === $('#bText'));
+  if (!here) return void (go2 && BT.set(key, j.topic || ''));  // (another channel is up by now: its form and its place are its own)
+  drawTopicForm();
+  if (go2) { bdIn(j.topic || ''); drawBoardBody(); }
+  boardFetch();
 }
+
 function renderBoardPage() {  // (a workspace's channel; under 讨论, any channel, staying in that list)
   if (route.name === 'board' && projOf(route.key)) { location.replace(`#/p/${encodeURIComponent(route.key)}/board`); return; }
   const b = boardOf(route.key), w = wsOf(route.key), p = projOf(route.key), name = w ? w.name : p ? p.name : b ? b.name : route.key;
@@ -2368,34 +2424,48 @@ function renderBoards() {
   });
 }
 
-let chatTimer = null;
+// (#convo, where a conversation's words stand, says in OF whose they are: an answer that comes when another is shown by then
+// writes nothing)
+let chatTimer = null, chatN = 0, chatHad = 0;  // (which question this is, and the last whose answer was shown: one that comes after a later one's is old, and so is one that was asked for another box)
+const chatSig = items => { const last = items[items.length - 1]; return [items.length, last && [last.at, last.text.length, last.text.slice(0, 50), last.text.slice(-50)], picsCount(items)]; };
+// (a conversation that is only read, no session of the record: its rows, each known by its moment and how it begins)
+const sayRows = (items, k, kept) => items.map(it => ({ k: `${it.at || ''}${it.who}${it.text.slice(0, 40)}`,
+  h: it.who === 'tool' && !it.text ? `<div class="kst">${picsHtml(kept, it)}</div>` : `<div class="bub ${it.who}${it.who === 'assistant' ? ' ' + k : ''}">${it.who === 'tool' ? esc(it.text) : md(it.text)}${picsHtml(kept, it)}${it.at && it.who !== 'tool' ? `<time>${clock(it.at)}</time>` : ''}</div>` }));
 async function drawChat(s, k) {
+  const kept = route.kept && kOf(route.kept), of = `chat ${s.id}`;  // (one that is in the record: the conversation as its page has it anywhere, kept.js)
   if (sig.chatFor !== s.id) {
-    sig.chatFor = s.id;
+    sig.chatFor = s.id; chatTimer = null;
     $('#tabBody').innerHTML = `<div class="s-body wide"><div class="chat-grid"><div class="chat-main"><div class="convo" id="convo"><div class="hint">${t('读取对话……')}</div></div><div class="chat-say">${replyBox(s)}</div></div><aside class="chat-side" id="chatSide"></aside></div></div>`;
+    $('#convo').of = of;
+    wordsFill($('#tabBody'));
   }
   drawSay(s);
   if (!document.activeElement || !document.activeElement.closest || !document.activeElement.closest('#chatSide')) draw('chatside', [s.id, asksSig(s), tick()], () => { $('#chatSide').innerHTML = asksPanel(s); });
+  if (kept) { kDrawChat(kept, s, true); return; }
   if (chatTimer && Date.now() - chatTimer < 5000) return;
   chatTimer = Date.now();
+  const n = ++chatN, box = $('#convo');
   try {
     const j = await (await fetch('/api/transcript?id=' + encodeURIComponent(s.id), { cache: 'no-store' })).json();
     const items = j.items || [];
-    if (!draw('chat', [items.length, items.length && items[items.length - 1].text.slice(0, 50), picsCount(items)], () => {
-      const box = $('#convo'); if (!box) return;
+    if (!box || box !== $('#convo') || box.of !== of || n < chatHad) return;
+    chatHad = n;
+    if (!draw('chat', chatSig(items), () => {
       const sess = $('#sess'), atEnd = sess.scrollHeight - sess.scrollTop - sess.clientHeight < 80;
-      box.innerHTML = items.length ? items.map(it => (it.who === 'tool' && !it.text ? picsHtml(j.kept, it) : `<div class="bub ${it.who}${it.who === 'assistant' ? ' ' + k : ''}">${it.who === 'tool' ? esc(it.text) : md(it.text)}${picsHtml(j.kept, it)}${it.at && it.who !== 'tool' ? `<time>${clock(it.at)}</time>` : ''}</div>`)).join('') : `<div class="hint">${t('读不到它的对话记录。')}</div>`;
+      keyed(box, items.length ? sayRows(items, k, j.kept) : [{ k: 'none', h: `<div class="hint">${t('读不到它的对话记录。')}</div>` }]);
       if (atEnd || sig.chatFirst !== s.id) { sig.chatFirst = s.id; sess.scrollTop = sess.scrollHeight; }
+      shNow(box, sess);
     })) return;
   } catch {}
 }
 
 let subTimer = 0;
 async function drawSub(s, k, aid) {  // (a sub-agent's conversation: read only, it answers to its session)
-  const a = (s.subs || []).find(x => x.id === aid), key = s.id + ':' + aid;
+  const a = (s.subs || []).find(x => x.id === aid), key = s.id + ':' + aid, of = `sub ${key}`;
   if (sig.subFor !== key) {
     sig.subFor = key; subTimer = 0;
     $('#tabBody').innerHTML = `<div class="s-body"><div id="subHead"></div><div class="convo" id="convo"><div class="hint">${t('读取对话……')}</div></div></div>`;
+    $('#convo').of = of;
   }
   draw('subhead', [key, a && [a.state, Math.floor(Date.now() / 30000)], LANG], () => {
     $('#subHead').innerHTML = a ? `<div class="panel sub-panel"><h4>${tt('子 agent', 'Sub-agent')}<span class="r hint">${subWho(a)}</span></h4><b>${esc(a.task || a.type)}</b>
@@ -2405,14 +2475,17 @@ async function drawSub(s, k, aid) {  // (a sub-agent's conversation: read only, 
   });
   if (subTimer && Date.now() - subTimer < 5000) return;
   subTimer = Date.now();
+  const n = ++chatN, box = $('#convo');
   try {
     const j = await (await fetch('/api/transcript?id=' + encodeURIComponent(s.id) + '&sub=' + encodeURIComponent(aid), { cache: 'no-store' })).json();
     const items = j.items || [];
-    draw('subchat', [key, items.length, items.length && items[items.length - 1].text.slice(0, 50)], () => {
-      const box = $('#convo'); if (!box) return;
+    if (!box || box !== $('#convo') || box.of !== of || n < chatHad) return;
+    chatHad = n;
+    draw('subchat', [key, chatSig(items)], () => {
       const sess = $('#sess'), atEnd = sess.scrollHeight - sess.scrollTop - sess.clientHeight < 80;
-      box.innerHTML = items.length ? items.map(it => `<div class="bub ${it.who}${it.who === 'assistant' ? ' ' + k : ''}">${it.who === 'tool' ? esc(it.text) : md(it.text)}${it.at && it.who !== 'tool' ? `<time>${clock(it.at)}</time>` : ''}</div>`).join('') : `<div class="hint">${t('读不到它的对话记录。')}</div>`;
+      keyed(box, items.length ? sayRows(items, k, '') : [{ k: 'none', h: `<div class="hint">${t('读不到它的对话记录。')}</div>` }]);
       if (atEnd || sig.subFirst !== key) { sig.subFirst = key; sess.scrollTop = sess.scrollHeight; }
+      shNow(box, sess);
     });
   } catch {}
 }
@@ -2606,18 +2679,31 @@ function drawPalette() {
 function closeOverlays() { for (const id of ['#palette', '#settings', '#newSess', '#taskPanel', '#phoneMenu']) $(id).hidden = true; }
 
 // ---------- new session ----------
-let NS = null;
+let NS = null, nsAsked = 0;  // (`nsAsked`: how often a form was asked for)
 const NS_KINDS = ['claude', 'codex', 'shell'], nsKind = k => (NS_KINDS.includes(k) ? k : 'claude');  // (the one last used may be one there is no more)
 function openNew(group, opts = {}) {
+  nsAsked++;
   closeOverlays();
   const groups = Object.keys(S.groups || {});
   const withClient = groups.filter(g => S.groups[g].clients.length);
   let g = group || store.get('deck.newGroup', '');
   if (!groups.includes(g)) g = withClient[0] || groups[0] || '+';
-  NS = { kind: nsKind(store.get('deck.newKind', 'claude')), group: g, newGroup: '', mux: store.get('deck.newMux', 'zellij'), cwd: opts.cwd || store.get('deck.newCwd', '~/projects'), name: '', prompt: opts.prompt || '', task: opts.task || null, jump: store.get('deck.newJump', true) };
+  // (its first words are the project's, OPTS.on, or of the workspace or repository OPTS.at, as on the page of a new session.
+  // Those of a task given with it have a place of their own, so that neither goes with the other; left as they were given,
+  // they are given anew)
+  const key = `k:${opts.on || opts.at || ''}${opts.prompt ? `|${(opts.of && opts.of.id) || opts.task || ''}` : ''}`, had = WORDS.get(key);
+  if (opts.prompt && (!had || had.text === had.whole)) WORDS.set(key, { text: opts.prompt, back: [], of: opts.of || null, whole: opts.prompt });
+  const at = wordsAt(key);
+  NS = { kind: nsKind(store.get('deck.newKind', 'claude')), group: g, newGroup: '', mux: store.get('deck.newMux', 'zellij'), cwd: opts.cwd !== undefined ? opts.cwd : store.get('deck.newCwd', '~/projects'), name: '', at, get prompt() { return wordsOf(at.key); }, of: opts.of || null, task: opts.task || null, jump: store.get('deck.newJump', true) };
   $('#newSess').hidden = false;
   drawNew();
-  setTimeout(() => $('#nsCwd') && $('#nsCwd').focus(), 60);
+  setTimeout(() => { const a = document.activeElement; if ($('#nsCwd') && !(a && a.closest && a.closest('#newBody'))) $('#nsCwd').focus(); }, 60);
+}
+// (a new session at a workspace, of the record or a folder of the settings that is none yet; or at a repository, in the
+// terminals of the workspace it is in)
+function newAt(id) {
+  const p = projOf(id), sp = !p && kSpace(id), w = wsOf(p ? p.workspace : id), at = p || (sp ? sp.places.find(x => x.main) || sp.places[0] : w);
+  if (at) openNew((sp && sp.group) || ((w || {}).groups || [])[0] || '', { cwd: home(at.path), ...(p && p.matter ? { on: p.matter } : { at: id }) });
 }
 function cliText() {
   const launch = NS.kind === 'shell' ? ['$SHELL', '-l'] : (S.launch || {})[NS.kind] || [];
@@ -2641,9 +2727,10 @@ function drawNew() {
       <button type="button" class="btn" data-browse>${I.folder}${t('浏览')}</button></div></div>
     ${NS.tree ? `<div class="f-row top"><label></label><div class="tree" id="nsTree"></div></div>` : ''}
     <div class="f-row"><label>${t('名字')}</label><input class="field" id="nsName" value="${esc(NS.name)}" placeholder="${t('可选：会话、amail 和窗格标题都用这个名字')}"></div>
-    ${NS.kind === 'shell' ? '' : `<div class="f-row top"><label>${t('初始任务')}</label><div class="with-mic"><textarea class="area" id="nsPrompt" rows="3" placeholder="${t('可选：开起来就交给它的第一件事')}">${esc(NS.prompt)}</textarea>${micBtn('nsPrompt')}</div></div>`}
+    ${NS.kind === 'shell' ? '' : `<div class="f-row top"><label>${t('初始任务')}</label><div class="with-mic"><textarea class="area" id="nsPrompt" data-words="${esc(NS.at.key)}" rows="3"${NS.busy ? ' readonly' : ''} placeholder="${t('可选：开起来就交给它的第一件事')}"></textarea>${micBtn('nsPrompt')}</div></div>`}
     <div class="f-row top"><label>${t('等同于')}</label><div class="code" id="nsCli">${esc(cliText())}</div></div>
     <div class="f-foot"><label class="check"><input type="checkbox" id="nsJump" ${NS.jump ? 'checked' : ''}> ${t('建好后打开它')}</label><button class="btn" data-close>${t('取消')}</button><button class="btn primary" id="nsGo">${I.plus}${t('新建')}</button></div>`;
+  wordsFill($('#newBody'));
   if (NS.tree) drawTree(NS.treeAt || NS.cwd || '~');
 }
 // the folders of the machine the deck runs on (the page may be on another computer: not the browser's file picker)
@@ -2665,7 +2752,7 @@ async function drawTree(path) {
 function readNew() {
   if (!NS) return;
   const v = id => ($(id) ? $(id).value : null);
-  NS.cwd = v('#nsCwd') ?? NS.cwd; NS.name = (v('#nsName') ?? NS.name).trim(); NS.prompt = v('#nsPrompt') ?? NS.prompt;
+  NS.cwd = v('#nsCwd') ?? NS.cwd; NS.name = (v('#nsName') ?? NS.name).trim();
   if ($('#nsGroup')) NS.newGroup = $('#nsGroup').value.trim();
   if ($('#nsJump')) NS.jump = $('#nsJump').checked;
 }
@@ -2674,9 +2761,15 @@ async function submitNew() {
   const isNew = NS.group === '+', mux = isNew ? ((S.muxes || []).includes(NS.mux) ? NS.mux : (S.muxes || ['zellij'])[0]) : muxOf(NS.group);
   const group = isNew ? (NS.newGroup && mux === 'tmux' ? 'tmux:' + NS.newGroup : NS.newGroup) : NS.group;
   if (!group) { toast(t('先选一个组，或给新组起个名字'), false); return; }
-  $('#nsGo').disabled = true;
-  const j = await post('new', { kind: NS.kind, group, mux, cwd: NS.cwd, name: NS.name, prompt: NS.prompt.trim(), task: NS.task, jump: false });
-  if ($('#nsGo')) $('#nsGo').disabled = false;
+  if (!NS.cwd) { toast(tt('先选一个目录', 'Pick a folder first'), false); if ($('#nsCwd')) $('#nsCwd').focus(); return; }
+  // (what is written is what it was started with, until that is known: as kept.js's kStart)
+  const from = NS, words = NS.kind === 'shell' ? '' : NS.prompt.trim(), wait = on => { from.busy = on; if (NS !== from) return; if ($('#nsGo')) $('#nsGo').disabled = on; if ($('#nsPrompt')) $('#nsPrompt').readOnly = on; };
+  wait(true);
+  const j = await post('new', { kind: NS.kind, group, mux, cwd: NS.cwd, name: NS.name, prompt: words, task: NS.task, jump: false });
+  if (j && j.ok) wordsGone(from.at.key, words);
+  if (j && j.ok && j.kept && words) document.dispatchEvent(new CustomEvent('kstarted', { detail: { kept: j.kept, text: words, of: from.of } }));
+  wait(false);
+  if (NS !== from) return;  // (it was closed meanwhile, and maybe opened anew for something else: that one stays as it is)
   if (j && j.ok) {
     store.set('deck.newKind', NS.kind); store.set('deck.newGroup', group); store.set('deck.newMux', mux); store.set('deck.newCwd', NS.cwd); store.set('deck.newJump', NS.jump);
     closeOverlays();
@@ -2874,6 +2967,9 @@ async function micToggle(id) {
   if (!window.isSecureContext || !navigator.mediaDevices) { toast(t('这个地址不是 https，浏览器不让网页用麦克风：本机用 http://127.0.0.1:7788，或给 tailnet 开 https'), false); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { toast(t('拿不到麦克风：{m}', { m: e.message }), false); return; }
+  // (whose words they are to be: those of the field as it is now. By the time they are written out another page may be up,
+  // with a field of the same name for somebody else)
+  const field = document.getElementById(id), key = field && field.dataset.words, at = key === undefined ? null : wordsAt(key);
   const mr = new MediaRecorder(stream), chunks = [];
   mr.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
   mr.onstop = async () => {
@@ -2882,15 +2978,18 @@ async function micToggle(id) {
     document.querySelectorAll('.mic').forEach(b => { b.classList.remove('on'); if (b.dataset.mic === id) b.classList.add('busy'); });
     const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' });
     try {
-      const r = await fetch('/api/stt', { method: 'POST', headers: { 'X-Deck': '1', 'X-Lang': LANG, 'Content-Type': blob.type }, body: blob });
-      const j = await r.json(), el = document.getElementById(id);
-      if (j.ok && j.text && el) {
+      const j = await posted(fetch('/api/stt', { method: 'POST', headers: { 'X-Deck': '1', 'X-Lang': LANG, 'Content-Type': blob.type }, body: blob }).then(r => r.json()));
+      const els = at ? wordsFields(at.key) : [field], el = els.find(x => x && x.isConnected && x.id === id) || els.find(x => x && x.isConnected);
+      if (!j.ok || !j.text) toast(j.msg || t('没听清'), false);
+      else if (el) {
         toast(t('{v} 转好了', { v: j.via }));
         const a = el.selectionStart ?? el.value.length, b = el.selectionEnd ?? a;
         el.value = el.value.slice(0, a) + j.text + el.value.slice(b);
-        el.focus(); el.selectionStart = el.selectionEnd = a + j.text.length;
+        if (!inField() || document.activeElement === el) el.focus();
+        el.selectionStart = el.selectionEnd = a + j.text.length;
         el.dispatchEvent(new Event('input', { bubbles: true }));
-      } else toast(j.msg || t('没听清'), false);
+      } else if (at) { wordsPut(at.key, [wordsOf(at.key), j.text].filter(Boolean).join(wordsSep(at.key))); toast(tt('转好了，写进了刚才那个输入框，回到那一页就能看到', 'Written out, into the field you spoke for: it is there on that page')); }
+      else toast(tt(`转好了，但那个输入框已经不在了：${j.text}`, `Written out, but the field is no longer there: ${j.text}`), false);
     } catch (e) { toast(t('没连上 sturnus 服务：{m}', { m: e.message }), false); }
     document.querySelectorAll('.mic.busy').forEach(b => b.classList.remove('busy'));
   };
@@ -2970,7 +3069,7 @@ document.addEventListener('input', e => {
   if (e.target.id !== 'taskQ') return;
   TF.q = e.target.value.trim();
   clearTimeout(TF.timer);
-  TF.timer = setTimeout(() => { if (TF.q) taskFetch(); else { TF.found = null; sig.tasklist = null; renderTasks(); } }, 220);
+  TF.timer = setTimeout(() => { if (TF.q || TF.show === 'closed' || TF.show === 'archived') taskFetch(); else { TF.asked++; TF.found = null; sig.tasklist = null; renderTasks(); } }, 220);
 });
 document.addEventListener('click', async e => {
   const q = sel => e.target.closest(sel);
@@ -2982,22 +3081,25 @@ document.addEventListener('click', async e => {
     if (el.classList.contains('on')) { e.preventDefault(); setSide(!sideOff); } else if (sideOff) setSide(false);
     return;
   }
-  if ((el = q('[data-newp-ws]'))) { const w = wsOf(el.dataset.newpWs); if (w) openNew(w.groups[0] || '', { cwd: home(w.path) }); return; }
+  if ((el = q('[data-newp-ws]'))) { newAt(el.dataset.newpWs); return; }
   if ((el = q('[data-works-all]'))) { sig.worksAll = el.dataset.worksAll; delete sig.wsbody; render(); return; }
   if ((el = q('tr[data-href]')) && !q('a, [data-go]')) { location.hash = el.dataset.href; return; }
-  if ((el = q('[data-newp]'))) { e.stopPropagation(); const p = projOf(el.dataset.newp), w = p && wsOf(p.workspace); if (p) openNew((w && w.groups[0]) || '', { cwd: home(p.path) }); return; }
-  if ((el = q('[data-ptab]'))) { location.hash = `#/p/${encodeURIComponent(route.key)}${el.dataset.ptab === 'overview' ? '' : '/' + el.dataset.ptab}`; return; }
+  if ((el = q('[data-newp]'))) { e.stopPropagation(); if (projOf(el.dataset.newp)) newAt(el.dataset.newp); return; }
   if ((el = q('[data-trec]'))) { takeTodo(el.dataset.trec); return; }
   if ((el = q('[data-topic-open]'))) { OPEN_TOPIC = el.dataset.topicOpen; return; }
-  if ((el = q('[data-btopic]'))) { BD.topic = el.dataset.btopic; BD.drawn = false; drawBoardBody(); boardFetch(); return; }
+  if ((el = q('[data-btopic]'))) { bdIn(el.dataset.btopic); drawBoardBody(); boardFetch(); return; }
   if ((el = q('[data-bonly]'))) { BD.only = el.dataset.bonly; BD.drawn = false; drawBoardBody(); return; }
-  if ((el = q('[data-bfrom]'))) { BD.from = BD.from === el.dataset.bfrom ? '' : el.dataset.bfrom; BD.topic = ''; BD.drawn = false; drawBoardBody(); return; }
+  if ((el = q('[data-bfrom]'))) { BD.from = BD.from === el.dataset.bfrom ? '' : el.dataset.bfrom; if (BD.topic) bdIn(''); BD.drawn = false; drawBoardBody(); boardFetch(); return; }
   if ((el = q('[data-bmem]'))) { BD.memAll = !BD.memAll; drawBoardBody(); return; }
   if ((el = q('[data-bcalls]'))) { BD.callsAll = !BD.callsAll; drawBoardBody(); return; }
-  if (q('[data-bform]')) { BD.form = !BD.form; drawTopicForm(); return; }
+  if ((el = q('[data-bform]'))) {  // (shut by the button that opened it, it is there again as it was; by its own 「取消」, what was written in it is dropped)
+    const key = BD.key;
+    if (!BF.has(key)) BF.set(key, { inv: new Set(), max: 24, busy: false }); else if (!BF.get(key).busy) { BF.delete(key); if (el.closest('#bForm')) { wordsPut('t:' + key, ''); wordsPut('o:' + key, ''); } }
+    drawTopicForm(true); return;
+  }
   if (q('[data-tfgo]')) { topicGo(); return; }
   if ((el = q('[data-bclose]'))) { if (confirm(t('结束这场讨论？之后就不能再往里发言了。'))) { await post('topic_close', { key: BD.key, topic: el.dataset.bclose }); boardFetch(); } return; }
-  if ((el = q('[data-bcall]'))) { const ta = $('#bText'), at = ta.selectionStart ?? ta.value.length, w = `@${el.dataset.bcall} `; ta.value = ta.value.slice(0, at) + w + ta.value.slice(at); ta.focus(); ta.selectionStart = ta.selectionEnd = at + w.length; return; }
+  if ((el = q('[data-bcall]'))) { const ta = $('#bText'), at = ta.selectionStart ?? ta.value.length, w = `@${el.dataset.bcall} `; wordsPut(ta.dataset.words, ta.value.slice(0, at) + w + ta.value.slice(at)); ta.focus(); ta.selectionStart = ta.selectionEnd = at + w.length; return; }
   if ((el = q('[data-tab-go]'))) { go(route.id, el.dataset.tabGo); return; }
   if ((el = q('[data-pa]'))) { el.closest('.ph-acts').querySelectorAll('button').forEach(b => { b.disabled = true; }); phoneAnswer(el.dataset.pa, el.dataset.pc, el.dataset.ps); return; }
   if ((el = q('[data-phreply]'))) { go(el.dataset.phreply, 'chat'); setTimeout(() => $('#phText') && $('#phText').focus(), 60); return; }
@@ -3032,13 +3134,28 @@ document.addEventListener('click', async e => {
     const act = el.dataset.act, s = route.name === 'session' && S.sessions.find(x => x.id === route.id);
     if (act === 'jump' && s) post('jump', { id: s.id });
     if (act === 'retry-term') { closeTerm(); render(); }
-    if (act === 'rename' && s) { const name = $('#rName').value.trim(); if (name) post('rename', { id: s.id, name }); }
-    if (act === 'draft' && s) { el.disabled = true; el.innerHTML = `${I.spark}${t('起草中…')}`; const j = await api('draft', { id: s.id }).catch(() => ({ ok: false, msg: t('没连上服务') })); el.disabled = false; el.innerHTML = `${I.spark}${t('帮我起草')}`; if (route.id !== s.id || !$('#rText')) return; if (j.ok) { $('#rText').value = j.draft; $('#rText').focus(); } else toast(j.msg, false); }
+    if (act === 'rename' && s) {  // (the row folds back once the name is taken: until then, and when it is not, it is there with what is in it)
+      const at = 'r:' + s.id, name = wordsOf(at).trim(), j = name && await post('rename', { id: s.id, name });
+      if (!j || !j.ok) return;
+      wordsDone(at, name);
+      if (!wordsOf(at) && KV.nameEd === s.kept) { KV.nameEd = false; if (document.activeElement) document.activeElement.blur(); render(); }
+    }
+    if (act === 'draft' && s) {  // (it takes the place of what stood there as it was asked for; what was written since stands before it)
+      const was = wordsOf(wordsSess(s));
+      el.disabled = true; el.innerHTML = `${I.spark}${t('起草中…')}`;
+      const j = await api('draft', { id: s.id }).catch(() => ({ ok: false, msg: t('没连上服务') }));
+      el.disabled = false; el.innerHTML = `${I.spark}${t('帮我起草')}`;
+      if (!j.ok) return toast(j.msg, false);
+      const key = wordsSess(S.sessions.find(x => x.id === s.id) || s), now = wordsOf(key), box = $('#rText');
+      wordsPut(key, now === was ? j.draft : [now, j.draft].filter(Boolean).join('\n'));
+      if (box && box.dataset.words === key && !inField()) box.focus();
+    }
     if ((act === 'say' || act === 'say-now') && s) {
-      const text = $('#rText').value.trim();
+      const key = wordsSess(s), text = wordsOf(key).trim();
       if (!text) { $('#rText').focus(); return; }
-      const j = await post('say', { id: s.id, text, now: act === 'say-now' });
-      if (j && j.ok && route.id === s.id && $('#rText') && $('#rText').value.trim() === text) { $('#rText').value = ''; if (sessTab === 'chat') { chatTimer = 0; setTimeout(() => { chatTimer = 0; render(); }, 1500); } }
+      const back = wordsOut(key, text), j = await post('say', { id: s.id, text, now: act === 'say-now' });
+      if (!j || !j.ok) return back();
+      if (route.id === s.id && sessTab === 'chat') { chatTimer = 0; setTimeout(() => { chatTimer = 0; render(); }, 1500); }
     }
     return;
   }
@@ -3061,7 +3178,7 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-tp-archive]'))) { await post('task', { do: el.dataset.tpArchive, id: TP.id }); if (TF.show === 'closed' || TF.show === 'archived' || TF.q) taskFetch(); openTask(TP.id); return; }
   if ((el = q('[data-tp-status]'))) { await post('task', { do: 'set', id: TP.id, status: el.dataset.tpStatus }); openTask(TP.id); return; }
   if (q('[data-tp-new]')) {
-    const p = projOf(TP.scope), w = wsOf(p ? p.workspace : TP.scope), dir = (p && p.path) || (w && w.path);
+    const p = projNoted(TP.scope), w = wsOf(p ? p.workspace : TP.scope), dir = (p && p.path) || (w && w.path);
     openNew((w && w.groups[0]) || '', { ...(dir ? { cwd: home(dir) } : {}), prompt: TP.brief, task: TP.id });
     return;
   }
@@ -3075,7 +3192,7 @@ document.addEventListener('click', async e => {
   if (q('[data-tp-delete]')) { if (confirm(tt(`删除任务「${TP.title}」？助手之后也不会再把它建回来。`, `Delete the task “${TP.title}”? The assistant will not make it again either.`))) { await post('task', { do: 'delete', id: TP.id }); closeOverlays(); if (TF.found) taskFetch(); } return; }
   if ((el = q('[data-st-link]'))) { if ($('#stPick')) post('task', { do: 'link', id: $('#stPick').value, sid: el.dataset.stLink }); return; }
   if (q('.task-sess')) { const a = q('.task-sess'); go(a.dataset.go); return; }
-  if ((el = q('[data-task]'))) { openTask(el.dataset.task); return; }
+  if ((el = q('[data-task]')) && !q('[data-task] button')) { openTask(el.dataset.task); return; }  // (a button in the row that is none of those above is a plugin's)
   if ((el = q('[data-go]'))) {
     const keep = !el.dataset.tab && el.closest('.side') && route.name === 'session' && ['term', 'chat', 'report', 'msgs'].includes(route.tab) ? route.tab : '';
     go(el.dataset.go, el.dataset.tab || keep);
@@ -3132,9 +3249,16 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-side-show]'))) { sideShow = el.dataset.sideShow; store.set('deck.sideShow', sideShow); drawSide(); return; }
   if ((el = q('[data-report]'))) { e.stopPropagation(); el.disabled = true; el.textContent = t('正在写…'); post('report', { id: el.dataset.report }); return; }
   if ((el = q('[data-pair]'))) { drawPair(); return; }
-  if ((el = q('[data-acc]'))) { const key = el.dataset.acc; await api('access', { do: 'drop', key }); if (key === 'me') location.reload(); else drawAccess(); return; }
+  if ((el = q('[data-acc]'))) {
+    const key = el.dataset.acc;
+    await api('access', { do: 'drop', key });
+    if (key !== 'me') return void drawAccess();
+    WORDS.clear(); heldOnce = null;  // (signed out: nothing they wrote is left in this browser for whoever comes next)
+    location.reload();
+    return;
+  }
   if ((el = q('[data-work-lang]'))) { await post('work_lang', { lang: el.dataset.workLang }); drawSettings(); return; }
-  if ((el = q('[data-lang-set]'))) { store.set('deck.lang', el.dataset.langSet); applyLang(); applyTheme(); applyFold(); conn(); for (const k in sig) delete sig[k]; build(); render(); drawSettings(); return; }
+  if ((el = q('[data-lang-set]'))) { store.set('deck.lang', el.dataset.langSet); applyLang(); applyTheme(); applyFold(); conn(); buildAnew(); drawSettings(); return; }
   if ((el = q('[data-wscolor]'))) { store.set('deck.wsColor', el.dataset.wscolor); applyWsColor(); drawSettings(); return; }
   if ((el = q('[data-skin-set]'))) { store.set('deck.skin', el.dataset.skinSet); applySkin(); drawSettings(); return; }
   if ((el = q('[data-theme-set]'))) { store.set('deck.theme', el.dataset.themeSet); applyTheme(); drawSettings(); return; }

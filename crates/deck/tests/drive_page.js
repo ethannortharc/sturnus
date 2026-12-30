@@ -17,6 +17,7 @@ const LIST = '/api/files', DRIVE = 'file_drive';
   const El = Object.getPrototypeOf(page.body);
   El.addEventListener = () => {};
   El.getBoundingClientRect = () => ({ top: 0, bottom: 0, left: 0, width: 0, height: 0 });
+  p.document.createElement = tag => page.make(tag);  // (what the file is drawn into: that is asked for, and not answered here)
   p.state();
   const said = [], copied = [];
   p.world.testSaid = (msg, ok) => said.push(ok === false ? 'no: ' + msg : msg);

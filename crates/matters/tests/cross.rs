@@ -87,6 +87,19 @@ fn opt<T: serde::Serialize>(x: Option<T>) -> Value {
     x.map_or(Value::Null, |x| serde_json::to_value(x).unwrap())
 }
 
+/// V without what each of its decisions, in the list OF, is found by here: the Python names none (they were found by
+/// their place in the list, which moves as others come). Each has one, and none has another's.
+fn unnamed(mut v: Value, of: &str) -> Value {
+    let mut seen = std::collections::HashSet::new();
+    for d in (v.get_mut(of).and_then(Value::as_array_mut).into_iter()).flatten() {
+        let id = d.as_object_mut().unwrap().shift_remove("id").unwrap();
+        let id = id.as_str().unwrap().to_string();
+        assert!(id.len() == 10 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        assert!(seen.insert(id));
+    }
+    v
+}
+
 fn set_of(v: &Value) -> std::collections::HashSet<String> {
     strs(v).into_iter().collect()
 }
@@ -123,7 +136,22 @@ impl Env {
         let m = Matters::new(book.clone(), Some(roots.clone()), None, None).unwrap();
         // (the Python's record says nothing of the rules it was gone through by, and this program would go through
         // every session of such a record once more (new after 0.53: brief 60). Here the two are compared on a record
-        // both take for gone through: test_matters.rs has the going-through again.)
+        // both take for gone through: test_matters.rs has the going-through again. What each session was gone through
+        // by, which is none of the Python's either, is had from a copy this program has gone through.)
+        let done = format!("{db}.done");
+        std::fs::copy(db, &done).unwrap();
+        let copy = Arc::new(Book::new(Some(Path::new(&done))).unwrap());
+        let its = Matters::new(copy, Some(roots.clone()), None, None).unwrap();
+        its.index(true, Some(self.now()), true, true).unwrap();
+        let c = rusqlite::Connection::open(db).unwrap();
+        c.execute("ATTACH ? AS done", [&done]).unwrap();
+        c.execute_batch(
+            "UPDATE went_seen SET within = (SELECT d.within FROM done.went_seen d WHERE d.kept = went_seen.kept)
+             WHERE within IS NULL",
+        )
+        .unwrap();
+        drop(c);
+        std::fs::remove_file(&done).unwrap();
         book.meta(
             sturnus_matters::TRACED_KEY,
             Some(sturnus_matters::TRACED_BY),
@@ -176,7 +204,7 @@ fn read(e: &Env, db: &str) -> Map<String, Value> {
     }
     put("parts", Value::Object(parts));
     let desk = m.desk(l, &t, Some(now)).unwrap();
-    put("desk", desk.clone());
+    put("desk", unnamed(desk.clone(), "decided"));
     put(
         "desk bare",
         m.desk(&json!({}), &[], Some(now + 8.0 * 86400.0)).unwrap(),
@@ -229,7 +257,7 @@ fn read(e: &Env, db: &str) -> Map<String, Value> {
                 commit.push(opt(m.commit(mid, &s(&c["id"])).unwrap()));
             }
         }
-        views.insert(mid.clone(), opt(v));
+        views.insert(mid.clone(), unnamed(opt(v), "settled"));
     }
     for pid in ["t:none", "g:v9", "x", "a:", "t:odd"] {
         part.push(opt(m.part(&app, pid, &t, Some(now)).unwrap()));
@@ -244,7 +272,10 @@ fn read(e: &Env, db: &str) -> Map<String, Value> {
     put("commit", json!(commit));
     put(
         "view fresh",
-        opt(m.view(&app, l, &t, Some(now), true).unwrap()),
+        unnamed(
+            opt(m.view(&app, l, &t, Some(now), true).unwrap()),
+            "settled",
+        ),
     );
     let mut ideas: Vec<Value> = [
         Some("open"),
@@ -1232,6 +1263,25 @@ fn the_record_of_matters_is_read_and_changed_alike_by_both_programs() {
         .unwrap();
     assert!(raw.contains(r#""why": "half \ud800 a char""#));
     py["judge_read"][half]["why"] = json!("half a char");
+    // (and a second one: a question about a project that has no tasks is given none. The Python gives it those of
+    // every other project. Checked as that: what the Python gives, without them)
+    let mut others = 0;
+    let asked = e.inputs["material"].as_array().unwrap().iter();
+    for (x, got) in asked.zip(py["material"].as_array_mut().unwrap()) {
+        let src = got[1].as_array().unwrap();
+        let first = src.iter().position(|t| t["kind"] == "task");
+        if let Some(n) = first
+            && x[2] != ""
+            && src[n..].iter().all(|t| t["matter"] != x[2])
+        {
+            let txt = s(&got[0]);
+            let end = txt.find(&format!("[S{}] task · ", n + 1)).unwrap();
+            got[0] = json!(txt[..end].trim_end());
+            got[1].as_array_mut().unwrap().truncate(n);
+            others += 1;
+        }
+    }
+    assert!(others > 0);
     let rs = read(&e, &format!("{}/rs.db", e.root));
     let mut bad = compare("read", &py, &rs);
     python(

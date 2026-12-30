@@ -37,7 +37,16 @@ pub fn top(t: &str) -> Option<(Vec<Line>, usize)> {
             continue;
         }
         let line = t[i..].find('\n').map_or(b.len(), |n| i + n);
-        let eq = i + t[i..line].find('=')?;
+        // (the first that is in no quotes: a name may hold one)
+        let mut quote = None;
+        let eq = i + t[i..line].find(|c| {
+            match quote {
+                Some(q) => quote = quote.filter(|_| c != q),
+                None if c == '"' || c == '\'' => quote = Some(c),
+                None => return c == '=',
+            }
+            false
+        })?;
         let key = t[i..eq].trim();
         // (a name may be spelt with escapes, and be the very one that is looked for)
         if key.contains('\\') {
@@ -271,6 +280,18 @@ mod tests {
             ("last", false, ""),
         ];
         assert_eq!(all, want.map(|(n, o, k)| (n.to_string(), o, k.to_string())));
+        // (a name in quotes may hold what else would begin its value)
+        let odd = "\"a='''\" = 1\n'b=\"' = 2\n[t.\"c='''\"]\nd = 3\n";
+        let names = |t: &Table| (t.lines.iter()).map(|l| l.key.clone()).collect::<Vec<_>>();
+        let all = tables(odd).unwrap();
+        assert_eq!(
+            (all.len(), names(&all[0])),
+            (2, vec!["a='''".into(), "b=\"".into()])
+        );
+        assert_eq!(
+            (all[1].name[1].as_str(), names(&all[1])),
+            ("c='''", vec!["d".into()])
+        );
         let tables = tables(t).unwrap();
         let said = |n: usize, k: usize| {
             let l = &tables[n].lines[k];

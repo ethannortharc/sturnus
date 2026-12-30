@@ -4380,7 +4380,19 @@ fn projects_made_one_on_the_page_are_told_as_one_at_once() {
         (told(&other), told(&t.repo)),
         ("Of the app".into(), "Of the app".into())
     );
-    act(json!({"do": "set", "id": lib, "into": ""}));
+    // (taken out of the one it was seen in, and of no other it is in by now)
+    let out = |from: &str| {
+        let b = json!({"do": "set", "id": lib, "into": "", "from": from});
+        t.d.d.matter_act(&obj(b)).unwrap()
+    };
+    let real = || t.d.m.real(&t.d.m.rows().unwrap(), &lib);
+    act(json!({"do": "set", "id": lib, "into": t.talk}));
+    assert!(!out(&t.mid).0);
+    assert_eq!(real(), t.talk);
+    act(json!({"do": "set", "id": lib, "into": t.mid}));
+    assert!(out(&t.mid).0);
+    assert_eq!(real(), lib);
+    assert!(!out(&t.mid).0, "it is out already");
     assert_eq!(
         (told(&other), told(&t.repo)),
         ("Of the library".into(), "Of the app".into())

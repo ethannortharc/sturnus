@@ -9,24 +9,10 @@
 'use strict';
 
 const fs = require('fs');
+const { input, deck, tell } = require('../../deck/tests/by_lines.js');
 const inWorld = require('./page_world.js');
 const { Page } = require('./small_page.js');
 
-let rest = Buffer.alloc(0);
-function readLine() {
-  for (;;) {
-    const i = rest.indexOf(10);
-    if (i >= 0) { const l = rest.subarray(0, i).toString('utf8'); rest = rest.subarray(i + 1); return l; }
-    const b = Buffer.alloc(1 << 16);
-    let n = 0;
-    try { n = fs.readSync(0, b, 0, b.length, null); } catch (e) { if (e.code === 'EAGAIN') continue; throw e; }
-    if (!n) throw new Error('the test ended');
-    rest = Buffer.concat([rest, b.subarray(0, n)]);
-  }
-}
-const tell = x => fs.writeSync(1, JSON.stringify(x) + '\n');
-const deck = ask => { tell(ask); return JSON.parse(readLine()); };
-const input = JSON.parse(readLine());
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 let story = [];  // (what was done so far: said when something is wrong)
 const must = (is, what, ...more) => { if (!is) throw new Error(`${what} ${more.map(x => JSON.stringify(x)).join(' ')}\n  after: ${story.join('\n         ')}`); };
@@ -35,21 +21,28 @@ const must = (is, what, ...more) => { if (!is) throw new Error(`${what} ${more.m
 class Sat {
   constructor(hash) {
     const page = this.page = new Page(), me = this;
-    this.wire = []; this.later = []; this.said = []; this.copied = []; this.drawn = []; this.sent = [];
+    this.wire = []; this.later = []; this.said = []; this.copied = []; this.drawn = []; this.stood = []; this.sent = [];
     page.drew = el => { if (el.id === 'pbBody') this.drawn.push(el.innerHTML); };
     const g = this.g = inWorld(input, 'Object.assign(__x, { PB, pbTyping, pbPlat, pbPName });', given => ({
       document: { addEventListener: (t, f) => page.listen(t, f), hidden: true, body: page.body, get activeElement() { return page.active; }, getElementById: id => page.body.querySelector('#' + id) },
       location: { hash }, navigator: { clipboard: { writeText: async t => { me.copied.push(t); } } },
       $: sel => page.body.querySelector(sel), setTimeout: f => { me.later.push(f); },
       toast: (m, ok) => me.said.push([m, ok]),
-      api: (name, body) => new Promise((ok, no) => { const act = JSON.parse(JSON.stringify(body)); me.sent.push(act); me.wire.push({ act, ok, no, seen: me.drawn.length }); }),
+      api: (name, body) => new Promise((ok, no) => { const act = JSON.parse(JSON.stringify(body)); me.sent.push(act); me.wire.push({ act, ok, no, seen: me.stood.length }); }),
       dkGet: get => new Promise((ok, no) => me.wire.push({ get, ok, no })),
       build: () => given.window.build(), render: () => given.window.render(), parseRoute: () => given.window.parseRoute(), dkLoad() {}, __x: {},
     }));
     this.PB = g.__x.PB;
   }
   // (what is under way in the page itself runs to its end: its promises, then what it put off)
-  async settle() { for (;;) { await new Promise(r => setImmediate(r)); const due = this.later.splice(0); if (!due.length) return; for (const f of due) f(); } }
+  async settle() { for (;;) { await new Promise(r => setImmediate(r)); const due = this.later.splice(0); if (!due.length) return void this.look(); for (const f of due) f(); } }
+  // (what a person can read there then: the words, and what stands in the fields. What was drawn and did not stay, or was put
+  // back as it was, nobody saw)
+  look() {
+    const el = this.at('#pbBody'); if (!el) return;
+    const now = [el.textContent, ...el.querySelectorAll('input, textarea').map(x => x.value)].join('\n');
+    if (now !== this.stood[this.stood.length - 1]) this.stood.push(now);
+  }
   arrive(w) { if (!('came' in w)) w.came = deck(w.act ? { act: w.act } : { get: w.get }); return w.came; }
   async land(w) { this.arrive(w); this.wire.splice(this.wire.indexOf(w), 1); w.ok(w.came); await this.settle(); }
   async lose(w) { this.wire.splice(this.wire.indexOf(w), 1); w.no(new Error('lost')); await this.settle(); }
@@ -59,6 +52,14 @@ class Sat {
   at(sel) { return this.page.body.querySelector(sel); }
   need(sel) { const el = this.at(sel); must(el, 'not on the page:', sel, this.drawn[this.drawn.length - 1]); return el; }
   field(f) { return this.need(`[data-pb-ver] [data-pb-f=${f}]`); }
+  // (what the page shows of it: in its field while it is changed, else in the version as it will look)
+  says(f) {
+    const x = this.at(`[data-pb-ver] [data-pb-f=${f}]`);
+    if (x) return x.value;
+    const link = f === 'link' && this.page.body.querySelectorAll('[data-pb-ver] .pb-about dt').find(k => k.textContent === '这篇稿的链接');
+    const el = f === 'link' ? link && link.nextElementSibling.querySelector('a') : this.at(`[data-pb-ver] .pb-look ${{ title: 'h3', text: '.tx' }[f]}`);
+    return el ? el.textContent : '';
+  }
   async type(sel, text) { this.page.type(typeof sel === 'string' ? this.need(sel) : sel, text); await this.settle(); }
   async press(sel) { const el = typeof sel === 'string' ? this.need(sel) : sel; must(this.page.press(el), 'cannot be pressed:', sel); await this.settle(); }
   async leave() { this.page.active.blur && this.page.active !== this.page.body && this.page.active.blur(); await this.settle(); }
@@ -66,8 +67,18 @@ class Sat {
   async tick() { this.g.render(); await this.settle(); }
   // (the page's own reading, every few seconds)
   async reads() { this.PB.at = 0; this.g.document.hidden = false; await this.tick(); this.g.document.hidden = true; }
-  // (the files with a tick, by name, in the order the page says they go out in)
-  files() { return this.page.body.querySelectorAll('[data-pb-ver] .pb-file').filter(l => l.querySelector('input').checked).map(l => [+(l.querySelector('.i') || { textContent: 1 }).textContent, l.querySelector('span').textContent]).sort((a, b) => a[0] - b[0]).map(x => x[1]); }
+  // (the files with a tick, by name, in the order the page says they go out in; or where the version is shown as it will
+  // look, those that are shown, which are those it gives to be downloaded once it is final)
+  files() {
+    const all = sel => this.page.body.querySelectorAll('[data-pb-ver] ' + sel);
+    if (this.at('[data-pb-ver] .pb-look')) {
+      const shown = all('[data-pb-shot]').map(x => x.dataset.pbName), to = all('a.dl').map(a => a.textContent.replace(/^\d+\. /, ''));
+      must(this.at('[data-pb-way]') ? !to.length : same(to, shown), 'others are to be downloaded than are shown:', to, shown);
+      return shown;
+    }
+    return this.ticked();
+  }
+  ticked() { return this.page.body.querySelectorAll('[data-pb-ver] .pb-file').filter(l => l.querySelector('input').checked).map(l => [+(l.querySelector('.i') || { textContent: 1 }).textContent, l.querySelector('span').textContent]).sort((a, b) => a[0] - b[0]).map(x => x[1]); }
   html() { return this.need('#pbBody').innerHTML; }
 }
 const row = id => deck({ row: id });
@@ -80,11 +91,13 @@ async function open(platform, fields, files) {
   const p = new Sat('#/publish');
   await p.through();
   await p.press(`[data-pb-cell="${vid}"]`);
+  await p.press('[data-pb-way=edit]');  // (one with words in it is shown as it will look first)
   return Object.assign(p, { piece, vid });
 }
 const gone = p => done({ do: 'piece_drop', id: p.piece });
 // (done in another window of the person's, which shows the version as it is there now)
-const elsewhere = (what, vid, more) => done({ do: what, id: vid, at: row(vid).at, ...more });
+const shownThere = v => ({ at: v.at, seen: deck({ seen: v.id }) });
+const elsewhere = (what, vid, more) => done({ do: what, id: vid, ...shownThere(row(vid)), ...more });
 const fields = act => Object.keys(act).filter(k => !['do', 'id', 'at'].includes(k));
 
 // ---------- one after the other, each as it was found ----------
@@ -189,7 +202,7 @@ const CASES = {
     const p = await open('hn', { title: 'Old', text: 'Words' });
     await p.type(p.field('text'), 'Late words'); elsewhere('version_ready', p.vid);
     await p.press('[data-pb-save]'); await p.through();
-    must(row(p.vid).state === 'ready' && p.field('text').value === 'Words' && p.need('.pb-clash').textContent.includes('Late words'), 'lost', p.html());
+    must(row(p.vid).state === 'ready' && p.says('text') === 'Words' && p.need('.pb-clash').textContent.includes('Late words'), 'lost', p.html());
     await p.press('[data-pb-back]'); await p.through();
     must(!p.at('.pb-clash') && p.field('text').value === 'Late words', 'not in its field again', p.html());
   },
@@ -230,8 +243,11 @@ const CASES = {
     await tick(a); must(same(await save(), [b]) && !p.at(`[data-pb-file="${a}"]`), 'kept', row(p.vid), p.html());
     // (gone from 「页面和文件」: said, and to be taken off, never to be put on again)
     await p.press('[data-pb-ready]'); await p.through(); deck({ unfile: b });
+    // (refused, for it is not what was shown; shown anew, and pressed again: refused, for it is not there)
     await p.press('[data-pb-fill]'); await p.through();
-    must(row(p.vid).state === 'ready' && p.said.length === 1 && p.said[0][0].includes('there no more') && same(p.files(), ['（不在了）']), 'handed over', p.said, p.html());
+    must(row(p.vid).state === 'ready' && p.said.length === 1 && p.said[0][0].includes('changed since you looked') && p.need('.pb-look .pics').textContent === '不在了', 'handed over', p.said, p.html());
+    p.said.length = 0; await p.press('[data-pb-fill]'); await p.through();
+    must(row(p.vid).state === 'ready' && p.said.length === 1 && p.said[0][0].includes('there no more') && same(p.files(), []) && p.need('.pb-look').textContent.includes('有 1 个已经不在「页面和文件」里了'), 'handed over', p.said, p.html());
     await p.press('[data-pb-back]'); await p.through(); await tick(b);
     must(box(b).disabled && !box(b).checked && same(await save(), []), 'kept', row(p.vid), p.html());
   },
@@ -242,7 +258,7 @@ const CASES = {
     await p.press('[data-pb-ready]'); await p.through();
     must(who().includes('由 Claude Code 来填') && who().includes('账号没有写') && who().includes('First steps'), 'said', who());
     for (const [change, shown] of [
-      [() => done({ do: 'piece_set', id: p.piece, link }), () => p.field('link').value === link],
+      [() => done({ do: 'piece_set', id: p.piece, link }), () => p.says('link') === link],
       [() => done({ do: 'account_set', platform: 'ours', account: '@theirs' }), () => who().includes('账号是 @theirs')],
       [() => done({ do: 'fill_set', agent: 'claude', model: 'opus', effort: 'high' }), () => who().includes('由 Claude Code（opus，high）来填')],
       [() => done({ do: 'fill_set', agent: 'codex' }), () => who().includes('由 Codex 来填')],
@@ -268,15 +284,15 @@ const CASES = {
     const url = 'https://news.ycombinator.com/item?id=', p = await open('hn', { title: 'Approved', text: 'Words' });
     await p.press('[data-pb-ready]'); await p.through();
     elsewhere('version_back', p.vid); done({ do: 'version_set', id: p.vid, title: 'Other' }); elsewhere('version_ready', p.vid);
-    await p.press('[data-pb-back]'); p.field('title').focus(); await p.through();
-    must(row(p.vid).state === 'ready' && p.field('title').value === 'Approved', 'taken back', row(p.vid), p.html());
-    // (nothing is drawn over the field it stands in: what is copied is what the field says)
+    await p.press('[data-pb-back]'); p.need('[data-pb-urlform] [name=url]').focus(); await p.through();
+    must(row(p.vid).state === 'ready' && p.says('title') === 'Approved', 'taken back', row(p.vid), p.html());
+    // (nothing is drawn anew while the keyboard is in a field: what is copied is what is shown)
     p.page.fire('click', p.need('[data-pb-copy=title]')); await p.settle(); must(same(p.copied, ['Approved']), 'copied', p.copied);
-    await p.leave(); must(p.field('title').value === 'Other', 'not drawn anew', p.html());
+    await p.leave(); must(p.says('title') === 'Other', 'not drawn anew', p.html());
     await p.press('[data-pb-back]'); await p.through(); must(row(p.vid).state === 'draft', 'not taken back', row(p.vid));
     done({ do: 'version_set', id: p.vid, title: 'New final' }); elsewhere('version_ready', p.vid);
     await p.press('[data-pb-drop]'); await p.through();
-    must(row(p.vid) && row(p.vid).state === 'ready' && p.field('title').value === 'New final', 'dropped', row(p.vid), p.html());
+    must(row(p.vid) && row(p.vid).state === 'ready' && p.says('title') === 'New final', 'dropped', row(p.vid), p.html());
     elsewhere('posted', p.vid, { url: url + 1 }); await p.reads(); await p.through();
     elsewhere('unposted', p.vid); elsewhere('posted', p.vid, { url: url + 2 });
     await p.press('[data-pb-unpost]'); await p.through();
@@ -294,7 +310,7 @@ const CASES = {
       const p = await open('hn', { title: 'Old', text: 'Words' }); done({ do: 'account_set', platform: 'hn', account: '' });
       for (const what of before || []) elsewhere(what, p.vid, { url: url + 1 });
       await p.reads(); await p.through();
-      p.field('title').focus(); change(p); await p.reads(); await p.through();
+      (p.at('[data-pb-f=title]') || p.at('[data-pb-urlform] [name=url]') || p.need('[data-pb-handform] [name=value]')).focus(); change(p); await p.reads(); await p.through();
       must(p.PB.redraw && !/Newer|id=2/.test(p.html()), 'drawn over the field it stands in', button, p.html());
       const was = row(p.vid), started = deck({ started: 1 });
       await p.press(`[data-pb-${button}]`); await p.through();
@@ -383,6 +399,26 @@ const CASES = {
     const at = row(p.vid).at; done({ do: 'version_set', id: p.vid, title: 'Mine, newer' }); await p.reads(); await p.through();
     await p.press(draft); await p.through();
     must(same(p.sent[0].sure, { hn: at }) && same(p.said, [['你改过的那些没动', true]]) && row(p.vid).title === 'Mine, newer', 'went over it', p.sent, p.said);
+    // (one they only chose the pictures of is theirs too)
+    const pic = deck({ file: ['f-000000d4', 'one.png'] }), n = await open('xiaohongshu', {}, [pic]), ask = `[data-pb-draft="${n.piece}"]`; await n.press(`[data-pb-open="${n.piece}"]`);
+    done({ do: 'version_set', id: n.vid, files: [] }); await n.reads(); await n.through();
+    n.page.tick(n.need('[data-pb-pick=xiaohongshu]')); await n.settle(); await n.press(ask);
+    must(!n.sent.length && n.need(ask).textContent.includes('小红书'), 'not asked', n.sent, n.html());
+  },
+  async 'a platform’s file that cannot be read says nothing of what goes out: all of a version is shown, and given to be copied'() {
+    const long = 'Word '.repeat(40).trim(), p = await open('x', { text: long }); await p.press('[data-pb-way=look]'); await p.press('[data-pb-ready]'); await p.through();
+    deck({ spoil: 'x' }); await p.reads(); await p.through();
+    must(p.says('text') === long && !p.need('.pb-look').textContent.includes('不收') && p.need('[data-pb-ver]').textContent.includes('这个平台的文件现在用不了'), 'drawn', p.html());
+    await p.press('[data-pb-copy=text]'); must(same(p.copied, [long]), 'copied', p.copied);
+    deck({ unspoil: 'x' });
+  },
+  async 'downloaded is the version of a file that is shown, or none; that it is another now is said'() {
+    const pic = deck({ file: ['f-000000d5', 'one.png'] }), p = await open('xiaohongshu', { title: 'T', text: 'Words', files: [pic] }, [pic]);
+    await p.press('[data-pb-ready]'); await p.through(); p.said.length = 0;
+    const link = () => p.need('[data-pb-ver] a.dl'), href = link().getAttribute('href'); must(href.endsWith(`&v=${pic}-1&is=${pic}-1`), 'asked for', href);
+    await p.press(link()); await p.through(); must(!p.said.length, 'said', p.said);
+    deck({ again: pic }); await p.press(link()); await p.through();
+    must(p.said.length === 1 && p.said[0][0].startsWith('这个文件刚换过') && link().getAttribute('href').endsWith(`&is=${pic}-1%2B`), 'not said', p.said, p.html());
   },
   async 'copied is what is shown, not what a reading has brought since'() {
     const p = await open('hn', { title: 'Shown', text: 'Words' });
@@ -392,6 +428,19 @@ const CASES = {
     await p.reads(); await p.through();
     p.page.fire('click', p.need('[data-pb-copy=title]')); await p.settle();
     must(same(p.copied, ['Shown']), 'copied', p.copied, p.html());
+  },
+  async 'copied is a thread’s post as it is shown, whatever its platform’s file says by then'() {
+    const x = JSON.parse(fs.readFileSync(input.publish_js.replace('web/publish.js', 'platforms/x.json'), 'utf8')); delete x.takes.tags.mark;
+    const p = await open('x', { text: 'One\n---\nTwo', tags: 'cat' }); await p.press('[data-pb-ready]'); await p.through();
+    await p.type('[data-pb-urlform] [name=url]', 'https://'); deck({ own: ['x', JSON.stringify(x)] }); await p.reads(); await p.through();
+    p.page.fire('click', p.need('[data-pb-copy=text][data-pb-n="0"]')); await p.settle(); deck({ unspoil: 'x' });
+    must(same(p.copied, ['One\n\n#cat']) && p.need('.pb-thread .tx').textContent === 'One\n\n#cat', 'copied', p.copied, p.html());
+  },
+  async 'a video that is gone takes no picture’s place'() {
+    const [film, cover] = [['f-000000d6', 'film.mp4'], ['f-000000d7', 'cover.png']].map(f => deck({ file: f }));
+    const p = await open('youtube', { title: 'T', text: 'Words', files: [film, cover] }, [film, cover]); await p.press('[data-pb-way=look]');
+    deck({ unfile: film }); await p.reads(); await p.through();
+    must(p.need('.pb-card').querySelector('[data-pb-shot]').dataset.pbName === 'cover.png' && p.need('.pb-look').textContent.includes('有 1 个已经不在'), 'drawn', p.html());
   },
   async 'handed to a session: once, however often it is pressed; an answer lost lets go of it'() {
     const p = await open('hn', { title: 'T', text: 'Words' });
@@ -495,9 +544,9 @@ const CASES = {
     await p.press('[data-pb-ready]'); await p.through();
     const before = deck({ started: 1 });
     changed('Not seen'); await p.press('[data-pb-fill]'); await p.through();
-    must(deck({ started: 1 }) === before && row(p.vid).state === 'ready' && p.field('title').value === 'Not seen', 'handed over unseen', row(p.vid), p.html());
+    must(deck({ started: 1 }) === before && row(p.vid).state === 'ready' && p.says('title') === 'Not seen', 'handed over unseen', row(p.vid), p.html());
     changed('Nor this'); await p.type(url, link); p.page.enter(p.page.active); await p.settle(); await p.through();
-    must(row(p.vid).state === 'ready' && p.field('title').value === 'Nor this' && p.need(url).value === link, 'posted unseen', row(p.vid), p.html());
+    must(row(p.vid).state === 'ready' && p.says('title') === 'Nor this' && p.need(url).value === link, 'posted unseen', row(p.vid), p.html());
     p.need(url).focus(); p.page.enter(p.page.active); await p.settle(); await p.through();
     must(row(p.vid).state === 'posted' && same(p.PB.url, {}) && !p.at(url), 'not posted', row(p.vid), p.html());
   },
@@ -509,6 +558,159 @@ const CASES = {
     p.PB.j.platforms.push({ ...pbPlat('hn'), id: 'hn2' }, { id: 'nameless' });
     const names = ['hn', 'hn2', 'nameless', 'x'].map(id => pbPName(pbPlat(id), id));
     must(same(names, ['Hacker News (hn)', 'Hacker News (hn2)', 'nameless', 'X（推特）']), 'called', names);
+  },
+  // ---- a version as it will look
+  async 'one with words in it is shown as it will look; what is typed shows there too, and is in its field as one goes back'() {
+    const piece = done({ do: 'piece_add', matter: input.matter, title: 'A piece', say: 'Say', files: [] }).id, add = platform => done({ do: 'version_add', id: piece, platform }).id;
+    const full = add('hn'), empty = add('x'), way = k => p.press(`[data-pb-way=${k}]`), cell = id => p.press(`[data-pb-cell="${id}"]`);
+    done({ do: 'version_set', id: full, title: 'Old', text: 'See https://example.invalid/a_(b), then (https://example.invalid/c).' });
+    const p = new Sat('#/publish'); await p.through();
+    await cell(full); must(!p.at('[data-pb-f]') && !p.at('[data-pb-save]') && p.says('title') === 'Old' && same(p.need('.pb-look .tx').querySelectorAll('a').map(a => a.getAttribute('href')), ['https://example.invalid/a_(b)', 'https://example.invalid/c']), 'drawn', p.html());
+    await cell(empty); must(p.at('[data-pb-f=text]') && !p.at('.pb-look'), 'nothing to look at yet, and nowhere to write', p.html());
+    await cell(full); await way('edit'); await p.type(p.field('title'), 'New <b>'); await way('look');
+    must(p.says('title') === 'New <b>' && p.at('[data-pb-save]') && row(full).title === 'Old', 'what is typed is not shown', p.html());
+    await way('edit'); must(p.field('title').value === 'New <b>', 'lost on the way', p.html());
+    // (a press that leaves the keyboard in the field, as on a phone, shows it all the same)
+    await p.type(p.field('title'), 'Newer'); p.page.fire('click', p.need('[data-pb-way=look]')); await p.settle();
+    must(p.says('title') === 'Newer' && !p.at('[data-pb-f]') && p.page.active.tagName !== 'INPUT', 'the press did nothing', p.html());
+    await p.press('[data-pb-save]'); await p.through();
+    must(row(full).title === 'Newer' && p.says('title') === 'Newer' && !p.at('[data-pb-save]'), 'kept', row(full), p.html());
+    // (closed and opened again it is as it will look; made final there is no other way; taken back it is to be changed)
+    await way('edit'); await cell(full); await cell(full); must(p.at('.pb-look'), 'drawn', p.html());
+    await p.press('[data-pb-ready]'); await p.through(); must(p.at('.pb-look') && !p.at('[data-pb-way]') && !p.at('[data-pb-f]'), 'drawn', p.html());
+    await p.press('[data-pb-back]'); await p.through(); must(p.field('title').value === 'Newer' && !p.at('.pb-look'), 'drawn', p.html());
+  },
+  async 'a picture stays the one it was as the page is drawn anew, and a film goes on; the file given again is read again'() {
+    const [a, b, film] = [['f-000000c1', 'one.png'], ['f-000000c2', 'a, <b>.png'], ['f-000000c3', 'film.mov']].map(f => deck({ file: f }));
+    const p = await open('x', { text: 'Words', files: [a, b] }, [a, b, film]), all = sel => p.page.body.querySelectorAll('[data-pb-ver] ' + sel);
+    const change = async more => { done({ do: 'version_set', id: p.vid, ...more }); await p.reads(); await p.through(); };
+    await p.press('[data-pb-way=look]');
+    const were = all('[data-pb-shot] img'), src = were.map(x => x.getAttribute('src')), mid = encodeURIComponent(input.matter);
+    must(same(src, [`/api/file?id=${mid}&item=${a}&v=${a}-1`, `/api/file?id=${mid}&item=${b}&v=${b}-1`]), 'read from', src);
+    await change({ text: 'Newer' });
+    must(p.says('text') === 'Newer' && all('[data-pb-shot] img').length === 2 && all('[data-pb-shot] img').every((x, i) => x === were[i]), 'other pictures now', p.html());
+    deck({ again: a }); await p.reads(); await p.through();
+    const now = all('[data-pb-shot] img'); must(now[0] !== were[0] && now[0].getAttribute('src').endsWith('-1%2B') && now[1] === were[1], 'the older one is still shown', p.html());
+    // (pressed, it is opened large, by a path of its kind, whatever it is called)
+    await p.press(all('[data-pb-shot]')[1]);
+    must(same(p.g.__opened, [{ from: `file:${mid}:${b}:${b}-1`, path: './file.png', name: 'a, <b>.png' }]), 'opened', p.g.__opened);
+    // (a film: one element, playing on where it was)
+    await change({ files: [film] });
+    const show = p.need('.pb-film'), playing = p.page.make('video'); let on = 0;
+    must(show.dataset.from === `file:${mid}:${film}:${film}-1` && show.dataset.src === './file.mov', 'read from', show.dataset);
+    playing.paused = false; playing.play = async () => { on++; }; show.appendChild(playing);
+    await change({ text: 'Newest' }); must(p.says('text') === 'Newest' && p.need('.pb-film') === show && on === 1, 'the film began anew', p.html());
+    playing.paused = true; await change({ text: 'Last' }); must(p.need('.pb-film') === show && on === 1, 'played by itself', on);
+  },
+  async 'an article: the cover apart, each picture where a line names it, and those that no line names said to have no place'() {
+    const files = ['cover', 'two', 'three', 'four'].map((n, i) => deck({ file: [`f-000000d${i}`, n + '.png'] }));
+    const text = ['Words one.', '（图 2：the second）', 'Words two.', '```', '(Picture 3: in code)', '```', '(picture 9: none)', 'Here (Picture 4) is said.', '（图2）'].join('\n');
+    const p = await open('wechat-mp', { title: 'T', text, summary: 'In short', files }, files); await p.press('[data-pb-way=look]');
+    const names = sel => p.need(sel).querySelectorAll('[data-pb-shot]').map(x => x.dataset.pbName), art = p.need('.pb-art');
+    must(same(names('.pb-card'), ['cover.png']) && p.need('.pb-card').textContent.includes('In short'), 'the card', p.need('.pb-card').innerHTML, p.html());
+    const flow = [...art.inside()].filter(x => /^(P|FIGURE|CODE)$/.test(x.tagName) && !x.closest('.pb-loose')).map(x => (x.tagName === 'FIGURE' ? x.querySelector('[data-pb-shot]').dataset.pbName : x.textContent.trim()));
+    must(same(flow, ['Words one.', 'two.png', 'Words two.', '(Picture 3: in code)', '(picture 9: none) 这里还没有第 9 张图', 'Here (Picture 4) is said.', 'two.png']), 'the article', flow, p.html());
+    must(same(p.need('.pb-loose').querySelectorAll('figure').map(x => x.textContent), ['3', '4']) && same(names('.pb-loose'), ['three.png', 'four.png']), 'those without a place', p.html());
+    // (the same picture twice is two of the page: each is in its place again as it is drawn anew)
+    const were = art.querySelectorAll('img'); done({ do: 'version_set', id: p.vid, title: 'Other' }); await p.reads(); await p.through();
+    const now = p.need('.pb-art').querySelectorAll('img');
+    must(p.says('title') === 'Other' && were.length === 4 && now.length === 4 && now.every((x, i) => x === were[i]), 'the pictures', p.html());
+  },
+  async 'an article: one block of code within another, or in a list, is code to its end; a picture named three times is there three times'() {
+    const files = ['cover', 'two'].map((n, i) => deck({ file: [`f-000000d${i}`, n + '.png'] })), mark = '（图 2：of it）';
+    const text = ['````', '```', mark, '```', mark, '````', mark, '', '- one', '', '  ```', `  ${mark}`, '  ```', '', mark, '', mark].join('\n');
+    const p = await open('wechat-mp', { title: 'T', text, files }, files); await p.press('[data-pb-way=look]');
+    const art = () => p.need('.pb-art'), coded = () => art().querySelectorAll('pre').map(x => x.textContent.split('of it').length - 1);
+    must(same(coded(), [2, 1]) && art().querySelectorAll('img').length === 3, 'drawn', p.html());
+    const were = art().querySelectorAll('img'); done({ do: 'version_set', id: p.vid, title: 'Other' }); await p.reads(); await p.through();
+    const now = art().querySelectorAll('img'); must(p.says('title') === 'Other' && now.length === 3 && now.every((x, i) => x === were[i]), 'each in its place', p.html());
+  },
+  async 'a picture that is gone keeps its place and its number, and the others theirs'() {
+    const files = ['cover', 'two', 'three'].map((n, i) => deck({ file: [`f-000000d${i}`, n + '.png'] }));
+    const p = await open('wechat-mp', { title: 'T', text: 'One.\n\n（图 2：the second）\n\nTwo.\n\n（图 3：the third）', summary: 'S', files }, files); await p.press('[data-pb-way=look]');
+    const figures = () => p.need('.pb-art').querySelectorAll('figure').map(x => { const b = x.querySelector('[data-pb-shot]'); return b ? b.dataset.pbName : x.textContent; });
+    must(same(figures(), ['two.png', 'three.png']), 'drawn', p.html());
+    deck({ unfile: files[1] }); await p.reads(); await p.through();
+    must(same(figures(), ['不在了', 'three.png']) && p.need('.pb-card').querySelector('[data-pb-shot]').dataset.pbName === 'cover.png', 'drawn', p.html());
+    deck({ unfile: files[0] }); await p.reads(); await p.through();
+    must(same(figures(), ['不在了', 'three.png']) && !p.need('.pb-card').querySelector('[data-pb-shot]') && p.need('.pb-card').textContent.includes('不在了') && p.need('.pb-look').textContent.includes('有 2 个已经不在「页面和文件」里了'), 'drawn', p.html());
+  },
+  async 'made final with the pictures that are shown, or not at all: a file given again is another picture'() {
+    const pic = deck({ file: ['f-000000d1', 'one.png'] }), p = await open('xiaohongshu', { title: 'T', text: 'Words', files: [pic] }, [pic]);
+    for (const [act, before, after] of [['ready', 'draft', 'ready'], ['fill', 'ready', 'filling']]) {
+      deck({ again: pic }); p.said.length = 0; const src = () => p.need('[data-pb-ver] img').getAttribute('src'), was = src();
+      await p.press(`[data-pb-${act}]`); await p.through();
+      must(row(p.vid).state === before && p.said.length === 1 && !p.said[0][1] && src() !== was, 'done unseen', act, p.said, p.html());
+      await p.press(`[data-pb-${act}]`); await p.through(); must(row(p.vid).state === after, 'not done', act, p.said);
+    }
+  },
+  async 'tags as the platform has them: in a thread’s first post, counted there; after a note; in a field of their own'() {
+    const x = await open('x', { text: 'One\n---\nTwo', tags: 'cat, dog' }), tx = p => p.page.body.querySelectorAll('.pb-look .tx').map(e => e.textContent), counts = p => p.need('[data-pb-cnt=text]').textContent;
+    must(counts(x).includes('最长一条 14'), 'counted', counts(x));
+    await x.type(x.field('tags'), 'cat'); must(counts(x).includes('最长一条 9'), 'counted', counts(x));
+    await x.press('[data-pb-way=look]'); must(same(tx(x), ['One\n\n#cat', 'Two']) && !x.at('.pb-tags') && x.need('.pb-thread').textContent.includes('9 / 280'), 'drawn', x.html());
+    await x.press('[data-pb-ready]'); await x.through();
+    await x.press('[data-pb-copy=text][data-pb-n="0"]'); must(same(x.copied, ['One\n\n#cat']) && !x.at('[data-pb-copy=tags]'), 'copied', x.copied);
+    const film = deck({ file: ['f-000000d2', 'film.mp4'] });
+    for (const [platform, shown, copied] of [['xiaohongshu', '#a b #c', '#a b #c'], ['youtube', '标签：a b, c', 'a b, c']]) {
+      const p = await open(platform, { title: 'T', text: 'Words', tags: 'a b, c', files: [film] }, [film]);
+      await p.type(p.field('tags'), '#a b, c'); await p.press('[data-pb-way=look]'); must(p.need('.pb-tags').textContent === shown, 'drawn', p.html());
+      await p.press('[data-pb-ready]'); await p.through(); await p.press('[data-pb-copy=tags]'); must(same(p.copied, [copied]), 'copied', p.copied, p.said);
+    }
+  },
+  async 'what a platform does not take is not shown as if it went out: it is said'() {
+    const p = await open('x', { text: 'Words', title: 'A title', summary: 'In short' }); await p.press('[data-pb-way=look]');
+    const look = p.need('.pb-look'); must(!look.querySelector('h3') && look.textContent.includes('这个平台不收，不会发出去：标题「A title」、摘要「In short」'), 'drawn', p.html());
+    const m = await open('wechat-mp', { title: 'T', text: 'Words', summary: 'Line one\nline two' }); await m.press('[data-pb-way=look]');
+    must(m.need('.pb-card .sm').textContent === 'Line one\nline two' && !m.need('.pb-look').textContent.includes('不收'), 'drawn', m.html());
+  },
+  async 'what is still to mend is said of what is kept, not of what was typed since'() {
+    const p = await open('hn', { title: 'T'.repeat(90), text: 'Words' }), line = () => p.need('.pb-check').textContent;
+    must(line().startsWith('定稿前要改：'), 'said', line());
+    await p.type(p.field('title'), 'Short'); await p.press('[data-pb-way=look]'); must(p.says('title') === 'Short' && line().startsWith('照已经保存的内容，定稿前要改：'), 'said', line());
+    await p.press('[data-pb-save]'); await p.through(); must(!p.at('.pb-check'), 'said', p.html());
+  },
+  async 'which of two it is to be, pressed with the keyboard still in the field, is shown at once'() {
+    for (const [sel, title] of [['[data-pb-mine]', 'Mine'], ['[data-pb-theirs]', 'Theirs']]) {
+      const p = await open('hn', { title: 'Old' });
+      await p.type(p.field('title'), 'Mine'); done({ do: 'version_set', id: p.vid, title: 'Theirs' });
+      await p.press('[data-pb-save]'); await p.through(); p.field('title').focus();
+      p.page.fire('click', p.need(sel)); await p.settle();
+      must(!p.at('.pb-clash') && p.field('title').value === title, 'the press did nothing', p.html());
+    }
+  },
+  async 'a piece’s form has its files as they are now, though it was opened before'() {
+    const [a, b] = [deck({ file: ['f-000000d1', 'one.png'] }), deck({ file: ['f-000000d2', 'two.png'] })], p = await open('hn', { title: 'T' }, [a, b]);
+    await p.press(`[data-pb-open="${p.piece}"]`); await p.press('[data-pb-editp]'); await p.through();
+    const box = id => p.need(`[data-pb-ffile="${id}"]`).closest('label'), was = box(a).querySelector('img').getAttribute('src');
+    deck({ again: a }); deck({ unfile: b }); await p.reads(); await p.through();
+    must(box(a).querySelector('img').getAttribute('src') !== was && !box(b).querySelector('img') && box(b).textContent.includes('不在了'), 'the older ones are shown', p.html());
+  },
+  async 'in 跟踪, each 「记数」 is its own post’s as the page is drawn anew'() {
+    const ps = []; for (const [i, platform] of ['hn', 'hn'].entries()) { const p = await open(platform, { title: `T${i}`, text: "Words" }); elsewhere('version_ready', p.vid); elsewhere('posted', p.vid, { url: `https://news.ycombinator.com/item?id=${i + 1}` }); ps.push(p); }
+    const p = new Sat('#/publish/track'); await p.through();
+    const rows = () => p.page.body.querySelectorAll('.pb-prow').map(r => [r.querySelector('.pc').textContent, r.querySelector('[data-pb-goto]').dataset.pbGoto]), were = rows();
+    const post = r => r.querySelectorAll('a').map(a => (a.getAttribute('href') || '').match(/item\?id=(\d+)$/)).filter(Boolean).map(m => ps[m[1] - 1].vid)[0];
+    must(were.length === 2 && p.page.body.querySelectorAll('.pb-prow').every((r, i) => post(r) && post(r) === were[i][1]), 'a button is another post’s', were, p.html());
+    done({ do: 'stat_hand', id: ps[0].vid, name: 'views', value: 5 }); p.PB.sig = ''; await p.reads(); await p.through();
+    must(same(rows(), were), 'a button is another post’s', were, rows());
+  },
+  async 'copied to be pasted: an article with its headings and lists, a post of a thread by itself'() {
+    const pic = deck({ file: ['f-000000e1', 'cover.png'] }), text = '## Part <one>\n\nWords **here**, [a link](https://example.invalid/a).\n\n（图 2：of it）\n\n- one\n- two\n\n![x](https://example.invalid/x.png)';
+    const p = await open('wechat-mp', { title: 'T', text, files: [pic] }, [pic]);
+    await p.press('[data-pb-ready]'); await p.through(); must(row(p.vid).state === 'ready', 'not final', p.said);
+    // (a browser that takes words alone gets the text as it was written)
+    await p.press('[data-pb-copy=text]'); must(same(p.copied, [text]), 'copied', p.copied);
+    const got = []; p.g.window.ClipboardItem = class { constructor(of) { this.of = of; } }; p.g.navigator.clipboard.write = async list => { for (const x of list) got.push(Object.fromEntries(await Promise.all(Object.entries(x.of).map(async ([k, b]) => [k, b.type === k && await b.text()])))); };
+    await p.press('[data-pb-copy=text]'); await p.settle();
+    const html = got.length === 1 && got[0]['text/html']; must(html && got[0]['text/plain'] === text && p.copied.length === 1, 'copied', got);
+    must(/<h2 style="[^"]*font-weight:bold">Part &lt;one&gt;<\/h2>/.test(html) && html.includes('<b>here</b>') && /<ul>.*one.*two.*<\/ul>/s.test(html) && html.includes('<a href="https://example.invalid/a"') && html.includes('（图 2：of it）</p>'), 'its headings and lists', html);
+    must(!/<img|x-show|<one|\ue210/.test(html), 'what is not to go with it', html);
+    await p.press('[data-pb-copy=title]'); must(p.copied[1] === 'T', 'copied', p.copied);
+    const x = await open('x', { text: 'One\n---\nTwo https://example.invalid/b' });
+    await x.press('[data-pb-ready]'); await x.through();
+    must(x.page.body.querySelectorAll('.pb-thread .pb-paper').length === 2, 'drawn', x.html());
+    await x.press('[data-pb-copy=text][data-pb-n="1"]'); must(same(x.copied, ['Two https://example.invalid/b']), 'copied', x.copied);
   },
   async 'a platform whose file has a fault since sends nobody anywhere'() {
     const p = await open('mine', { title: 'T' });
@@ -538,9 +740,19 @@ async function anyOrder(seed) {
   const write = (who, f) => { const text = word(who); others.add(text); return { [f]: text }; };
   const count = k => { tally[k] = (tally[k] || 0) + 1; };
   const reads = () => p.reads();
+  // (which version of each picture is drawn: the address it is read from says it; and the one opened large, and the one to be
+  // downloaded, are the same)
+  const read = at => { const q = new URLSearchParams(at.split('?')[1]); return [q.get('item'), q.get('v')]; };
+  const which = () => {
+    const all = sel => p.page.body.querySelectorAll('[data-pb-ver] ' + sel);
+    if (!p.at('[data-pb-ver] .pb-look')) return all('.pb-file').filter(l => l.querySelector('input').checked).map(l => read(l.querySelector('img').getAttribute('src'))).sort();
+    const drawn = all('[data-pb-shot] img').map(x => read(x.getAttribute('src'))).sort(), large = all('[data-pb-shot]').map(x => x.dataset.pbShot.split(':').map(decodeURIComponent).slice(2)).sort(), to = all('a.dl').map(a => a.getAttribute('href'));
+    must(same(drawn, large) && (!to.length || same(to.map(read).sort(), drawn)) && to.every(h => new URLSearchParams(h.split('?')[1]).get('is') === read(h)[1]), 'another is opened, or downloaded, than is shown:', drawn, large, to);
+    return drawn;
+  };
+  const as_now = v => v.files.map(id => [id, deck({ which: id })]).sort();
   // (what stands on the page now: what is about to be acted on)
-  const link = () => (p.at('[data-pb-ver] [data-pb-f=link]') || { value: '' }).value;
-  const stands = () => ({ title: p.field('title').value, text: p.field('text').value, link: link(), files: p.files(), who: (p.at('.pb-fillwhat .who') || { textContent: '' }).textContent });
+  const stands = () => ({ title: p.says('title'), text: p.says('text'), link: p.says('link'), files: p.files(), which: which(), who: (p.at('.pb-fillwhat .who') || { textContent: '' }).textContent });
   const named = v => v.files.map(id => files.indexOf(id)).map(i => ['one.png', 'two.png', 'three.png'][i]);
   const says = v => ({ title: v.title, text: v.text, files: named(v) });
   const see = () => {
@@ -557,10 +769,10 @@ async function anyOrder(seed) {
     if (!w.act || !r.ok) return;
     if (w.act.do === 'version_set') for (const f of fields(w.act)) {
       if (same(typed[f], w.act[f])) delete typed[f];
-      if (others.has(was[f]) && was[f] !== w.act[f]) must(p.drawn.slice(0, w.seen).some(h => h.includes(was[f])), `${f} written over before it was shown:`, was[f], w.act);
+      if (others.has(was[f]) && was[f] !== w.act[f]) must(p.stood.slice(0, w.seen).some(h => h.includes(was[f])), `${f} written over before it was shown:`, was[f], w.act);
     }
     const s = w.shown || {}, shown = { title: s.title, text: s.text, files: s.files };
-    if (w.act.do === 'version_ready') { count('final'); must(same(shown, says(now)) && s.link === (platform === 'hn' ? deck({ piece: p.piece }).link : ''), 'made final is not what was shown:', s, now, deck({ piece: p.piece })); }
+    if (w.act.do === 'version_ready') { count('final'); must(same(shown, says(now)) && s.link === (platform === 'hn' ? deck({ piece: p.piece }).link : ''), 'made final is not what was shown:', s, now, deck({ piece: p.piece })); must(same(s.which, as_now(now)), 'made final with other pictures than were shown:', s.which, as_now(now)); }
     if (w.act.do === 'version_back') { count('taken back'); must(same(shown, says(was)), 'taken back is not what was shown:', s, was); }
     if (w.act.do === 'version_drop') {
       count('dropped');
@@ -568,7 +780,7 @@ async function anyOrder(seed) {
       for (const f of Object.keys(typed)) delete typed[f];
     }
     if (w.act.do === 'version_fill') {
-      count('handed over');
+      count('handed over'); must(same(s.which, as_now(now)), 'handed over with other pictures than were shown:', s.which, as_now(now));
       const h = deck({ handed: 1 }), told = `[post begins`, at = h.prompt.indexOf(told), said = (h.prompt.match(/posts there as: (.*?)\. If the page/) || [])[1] || '';
       for (const x of [s.title, s.text, s.link]) if (x) must(h.prompt.indexOf(x, at) > 0, 'handed over without', x, h.prompt);
       must(same((h.prompt.match(/^- \w+\.png/gm) || []).map(x => x.slice(2)), s.files), 'handed over with other files', s.files, h.prompt);
@@ -598,18 +810,21 @@ async function anyOrder(seed) {
       if (!(p.PB.edit[p.vid] || {}).files) { must(same(typed.files, p.PB.drawn[p.vid].files), 'let go of', typed.files, p.PB.drawn[p.vid]); delete typed.files; }
     }
     else if (n < .56) {
-      const all = p.page.body.querySelectorAll('[data-pb-save], [data-pb-ready], [data-pb-back], [data-pb-mine], [data-pb-theirs], [data-pb-forget], [data-pb-fill], [data-pb-drop], [data-pb-copy]').filter(x => !x.disabled && !('pbDrop' in x.dataset && d.n() < .8));
+      const all = p.page.body.querySelectorAll('[data-pb-save], [data-pb-ready], [data-pb-back], [data-pb-mine], [data-pb-theirs], [data-pb-forget], [data-pb-fill], [data-pb-drop], [data-pb-copy], [data-pb-way]:not(.on)').filter(x => !x.disabled && !('pbDrop' in x.dataset && d.n() < .8) && !('pbWay' in x.dataset && x.dataset.pbWay === 'look' && d.n() < .8));
       if (!all.length) continue;
       // (oftener what is seldom there to be pressed)
-      const el = d.of(all.flatMap(x => Array('pbFill' in x.dataset || 'pbForget' in x.dataset ? 5 : 1).fill(x))), what = Object.keys(el.dataset).find(k => k !== 'pbV'); story.push(`presses ${what}`); count(what);
+      const el = d.of(all.flatMap(x => Array(['pbFill', 'pbForget', 'pbBack'].some(k => k in x.dataset) ? 5 : 1).fill(x))), what = Object.keys(el.dataset).find(k => k !== 'pbV'); story.push(`presses ${what}`); count(what);
       if (/^pb(Ready|Back|Drop|Fill)$/.test(what) && !p.PB.going[p.vid]) shown = stands();
-      const copied = what === 'pbCopy' && ('pbTyped' in el.dataset ? p.PB.edit[p.vid][el.dataset.pbCopy] : p.field(el.dataset.pbCopy).value);
+      const copied = what === 'pbCopy' && ('pbTyped' in el.dataset ? p.PB.edit[p.vid][el.dataset.pbCopy] : p.says(el.dataset.pbCopy)), before = what === 'pbWay' && [stands(), JSON.stringify(p.PB.drawn[p.vid])];
       // (these choose nothing while it is being made final or handed over)
       if (what === 'pbTheirs' && !p.PB.going[p.vid]) for (const f of el.dataset.pbTheirs.split(' ')) delete typed[f];
       if (what === 'pbForget' && !p.PB.going[p.vid]) for (const f of Object.keys(typed)) delete typed[f];
       // (now and then the press leaves the keyboard in the field, as a phone's browser may)
       if (d.n() < .15) { p.page.fire('click', el); await p.settle(); } else await p.press(el);
       if (what === 'pbCopy') must(p.copied[p.copied.length - 1] === copied, 'copied', p.copied, copied);
+      // (as it will look, and as it is changed: the same words and the same files, what is typed and not kept too; but where
+      // what was read meanwhile is drawn with this very press)
+      if (before && p.at('.pb-way') && JSON.stringify(p.PB.drawn[p.vid]) === before[1]) must(p.need('.pb-way .on').dataset.pbWay === el.dataset.pbWay && same(stands(), before[0]), 'shown the other way with other words', before[0], stands());
     } else if (n < .86) {
       if (!p.wire.length) continue;
       const w = d.of(p.wire), lost = d.n() < .08; reach(w);
@@ -617,11 +832,12 @@ async function anyOrder(seed) {
       else if (d.n() < .8) { story.push(`the page gets the answer to ${w.act ? w.act.do : 'its reading'}`); await land(w); }
     } else if (n < .95) {
       const v = row(p.vid), k = d.n(); if (!v) continue;
+      if (files.length && d.n() < .2) { const id = d.of(files); deck({ again: id }); story.push(`elsewhere: ${id} is given again`); count('given again'); continue; }
       const ask = k < .3 ? { session: ['bot', 'version', { piece: p.piece, to: platform, title: v.title || 'x', text: v.text, ...write('bot', d.of(['title', 'text'])) }] }
         : { act: k < .6 ? { do: 'version_set', id: p.vid, ...write('else', d.of(['title', 'text'])) } : k < .66 ? { do: 'version_set', id: p.vid, files: some().reverse() }
           : k < .72 ? { do: 'piece_set', id: p.piece, files: some() } : k < .78 ? { do: 'piece_set', id: p.piece, link: `https://example.invalid/${word('else')}` }
           : k < .82 ? { do: 'account_set', platform, account: d.of(['', word('@')]) } : k < .86 ? { do: 'fill_set', agent: d.of(['claude', 'codex']), model: d.of(['', 'opus']) }
-          : { do: k < .93 ? 'version_ready' : k < .98 ? 'version_back' : 'version_drop', id: p.vid, at: v.at } };
+          : { do: k < .93 ? 'version_ready' : k < .98 ? 'version_back' : 'version_drop', id: p.vid, ...shownThere(v) } };
       const r = deck(ask); story.push(`elsewhere: ${JSON.stringify(ask)}: ${JSON.stringify(r.ok ?? r)}`); if (r.ok || r[0] === 0) count('elsewhere');
     } else { story.push('the page reads again'); await reads(); }
     mark(); see();
@@ -640,7 +856,8 @@ async function anyOrder(seed) {
     const { title, text, files: ticked } = stands(), want = { title, text, files: ticked }, is = { ...says(v), ...typed, ...(typed.files ? { files: named(typed) } : {}) };
     for (const f of ['title', 'text', 'files']) must(same(want[f], is[f]) || (!(f in typed) && same(want[f], f === 'files' && kept.files ? named(kept) : kept[f])), `${f} is not drawn as it is`, want[f], v, typed, kept);
     if (p.at('[data-pb-mine]')) await p.press('[data-pb-mine]');
-    await p.press('[data-pb-save]'); await calm();
+    const save = p.at('[data-pb-save]'); must(save || same(p.PB.edit, {}), 'cannot be saved', p.PB.edit, p.html());
+    if (save) await p.press(save); await calm();
     v = row(p.vid);
     must(same(says(v), want) && same(p.PB.edit, {}), 'could not be saved', want, v, p.PB.edit, p.said);
   }
@@ -658,10 +875,10 @@ async function toAndFro(seed) {
   let want = 'one', shown = '';
   for (let i = 0; i < 36; i++) {
     const n = d.n(), can = sel => p.at(sel) && !p.at(sel).disabled;
-    if (n < .27) { if (p.need(title).readOnly) continue; want = d.of(['one', 'two', 'three']); story.push(`types ${want}`); await p.type(title, want); }
+    if (n < .27) { if (!p.at(title) || p.need(title).readOnly) continue; want = d.of(['one', 'two', 'three']); story.push(`types ${want}`); await p.type(title, want); }
     else if (n < .36) { story.push('leaves'); await p.leave(); }
     else if (n < .48) { if (!can(save)) continue; story.push('saves'); await p.press(save); }
-    else if (n < .54) { if (!can('[data-pb-ready]')) continue; story.push('makes it final'); shown = p.need(title).value; await p.press('[data-pb-ready]'); }
+    else if (n < .54) { if (!can('[data-pb-ready]')) continue; story.push('makes it final'); shown = p.says('title'); await p.press('[data-pb-ready]'); }
     else if (n < .58) { if (!can('[data-pb-back]')) continue; story.push('takes it back'); await p.press('[data-pb-back]'); }
     else if (n < .65) { story.push('elsewhere, the text'); done({ do: 'version_set', id: p.vid, text: word('else') }); }
     else if (n < .72) { story.push('the page reads again'); await reads(); }
@@ -670,7 +887,7 @@ async function toAndFro(seed) {
       if (due && w.came.ok) must(row(p.vid).title === shown, 'made final is not what the field said', row(p.vid), shown);
       if (d.n() < .75) { story.push('and the page its answer'); await p.land(w); }
     }
-    must(p.need(title).value === want, 'the field says another', p.need(title).value, want);
+    must(p.says('title') === want, 'the page says another', p.says('title'), want);
   }
   await p.leave(); await p.through(); await reads(); await p.through();
   if (p.at('[data-pb-back]')) { await p.press('[data-pb-back]'); await p.through(); }
@@ -698,7 +915,7 @@ async function formsInAnyOrder(seed) {
     const id = w.act.do === 'piece_set' ? p.piece : '';
     if (id) for (const f of fields(w.act)) {
       must(ever[id].has(f), 'sent, and not typed:', f, w.act);
-      if (others.has(was[f]) && was[f] !== w.act[f]) must(p.drawn.slice(0, w.seen).some(h => h.includes(was[f])), `${f} written over before it was shown:`, was[f], w.act);
+      if (others.has(was[f]) && was[f] !== w.act[f]) must(p.stood.slice(0, w.seen).some(h => h.includes(was[f])), `${f} written over before it was shown:`, was[f], w.act);
     }
     for (const f of Object.keys(typed[id])) { must(w.act[f] === typed[id][f], 'sent without', f, typed[id][f], w.act); delete typed[id][f]; }
   };

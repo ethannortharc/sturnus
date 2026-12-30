@@ -2,12 +2,12 @@
 //! team's instruction to an agent, a handover note, the assistant's draft of a reply, what a built-in plugin tells a
 //! session it starts (publish's filling of a compose page), the first words of a session another session asked for
 //! (`amail session start`: the deck's line, then the asking session's words), the words that have a session go on
-//! after its usage limit started anew. An agent's own files keep all of
-//! these as the person's words (they came in where the person types), and so does the record's copy (`said`, `who =
-//! 'user'`). So each place that sends words Sturnus composed writes a row here at the moment they go into the session
-//! (typed into its pane, or its first words when it is started): when, of which kind, to which session, and a digest
-//! and the head of the text. `know` reads it where it decides who said a turn, and says such a turn by its kind, never
-//! as the person's.
+//! after its usage limit started anew. And one thing the person wrote themselves, but is not there for: what a session
+//! begun by the clock (「定时」) is told first. An agent's own files keep all of these as the person's words (they came in
+//! where the person types), and so does the record's copy (`said`, `who = 'user'`). So each place that sends such words
+//! writes a row here at the moment they go into the session (typed into its pane, or its first words when it is
+//! started): when, of which kind, to which session, and a digest and the head of the text. `know` reads it where it
+//! decides who said a turn, and says such a turn by its kind, never as the person's.
 //!
 //! A table of the sessions' record, `deck_said`: `at`, `kind` (one of `Kind`'s words), `target` (the kept id of the
 //! session the words went to, `s-…`; '' where the sending place cannot know it: a session that is not kept, whose
@@ -61,9 +61,11 @@ pub enum Kind {
     Session,
     /// The words that have a session go on after its usage limit started anew (`sessions::go_on`), typed by Sturnus.
     GoOn,
+    /// The first words of a session begun by the clock (`plans::plan_run`): the person's own, written when they set it.
+    Clock,
 }
 
-pub const KINDS: [Kind; 12] = [
+pub const KINDS: [Kind; 13] = [
     Kind::Task,
     Kind::Bot,
     Kind::BotChanged,
@@ -76,6 +78,7 @@ pub const KINDS: [Kind; 12] = [
     Kind::Plugin,
     Kind::Session,
     Kind::GoOn,
+    Kind::Clock,
 ];
 
 impl Kind {
@@ -94,6 +97,7 @@ impl Kind {
             Kind::Plugin => "plugin",
             Kind::Session => "session",
             Kind::GoOn => "go-on",
+            Kind::Clock => "clock",
         }
     }
 
@@ -116,6 +120,7 @@ impl Kind {
             Kind::Plugin => "Sturnus, a built-in plugin's instruction",
             Kind::Session => "another session, through Sturnus (amail session start)",
             Kind::GoOn => "Sturnus, going on after a usage limit reset",
+            Kind::Clock => "the person's words, said by the clock",
         }
     }
 
@@ -280,7 +285,9 @@ pub fn record_offered(book: &Book, offer: &Offer, kept: &str, text: &str, at: f6
 /// or, of a text of `HEAD` characters or more, the turn begins with the row's head (a long text the agent's file, the
 /// record or a story cut); sent within `WINDOW` before the turn (`SLACK` after it), the newest first:
 /// - a row sent to the turn's own session, first; of a text shorter than `SHORT`, only when the turn is the first the
-///   person's words began there after the row (`first_after`), which a turn of no known time is not;
+///   person's words began there after the row (`first_after`), which a turn of no known time is not; of the clock's
+///   words, only the first turn there that is them (`first_such`): a plan's words open its session, and said there
+///   once more they are the person's;
 /// - then a row whose session the sending place could not know (target ''), only of a text of `SHORT` characters or
 ///   more, and only for a turn whose time is known;
 /// - never a row sent to another session.
@@ -295,9 +302,13 @@ pub fn of_turn(c: &Connection, kept: &str, text: &str, at: f64) -> Option<Kind> 
     }
     let (lo, hi) = (at - WINDOW, at + SLACK);
     if !kept.is_empty() {
-        for (kind, sent, d) in matching(c, kept, lo, hi, &forms) {
-            if shortest >= SHORT || first_after(c, kept, sent, at, &d) {
-                return Some(kind);
+        for row in matching(c, kept, lo, hi, &forms) {
+            let its = match row.kind {
+                Kind::Clock => first_such(c, kept, &row, at),
+                _ => shortest >= SHORT || first_after(c, kept, &row, at),
+            };
+            if its {
+                return Some(row.kind);
             }
         }
     }
@@ -305,22 +316,30 @@ pub fn of_turn(c: &Connection, kept: &str, text: &str, at: f64) -> Option<Kind> 
         return matching(c, "", lo, hi, &forms)
             .into_iter()
             .next()
-            .map(|m| m.0);
+            .map(|row| row.kind);
     }
     None
 }
 
+/// A row of what was sent: its kind, when, the digest of its words and how they begin.
+struct Sent {
+    kind: Kind,
+    at: f64,
+    digest: String,
+    head: String,
+}
+
+impl Sent {
+    /// Whether FORM, a turn's words normalized, is the row's: the same, or begun as they are (a long text cut).
+    fn is(&self, form: &str) -> bool {
+        digest(form) == self.digest || (form.chars().count() >= HEAD && head(form) == self.head)
+    }
+}
+
 /// The rows sent to TARGET between LO and HI that are one of FORMS, by digest (these first, along the digests' index)
 /// or, of a form of `HEAD` characters or more, by head (among the session's newest `HEADS_LOOKED` rows in that time,
-/// along the index of the sessions and their times); the newest first: (kind, when, digest). None when there is no
-/// table.
-fn matching(
-    c: &Connection,
-    target: &str,
-    lo: f64,
-    hi: f64,
-    forms: &[String],
-) -> Vec<(Kind, f64, String)> {
+/// along the index of the sessions and their times); the newest first. None when there is no table.
+fn matching(c: &Connection, target: &str, lo: f64, hi: f64, forms: &[String]) -> Vec<Sent> {
     let d: Vec<String> = forms.iter().map(|f| digest(f)).collect();
     let h: Vec<&str> = forms
         .iter()
@@ -335,62 +354,81 @@ fn matching(
         )
     };
     let (d0, d1) = two(d);
-    let read = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Vec<(String, f64, String)> {
+    // (one of a kind this program does not know is passed over)
+    let read = |sql: &str, p: &[&dyn rusqlite::ToSql]| -> Vec<Sent> {
         c.prepare(sql)
             .and_then(|mut st| {
                 st.query_map(p, |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, f64>(1)?,
-                        r.get::<_, String>(2)?,
-                    ))
+                    let kind = Kind::of_word(&r.get::<_, String>(0)?);
+                    let (at, digest, head) = (r.get(1)?, r.get(2)?, r.get(3)?);
+                    Ok(kind.map(|kind| Sent {
+                        kind,
+                        at,
+                        digest,
+                        head,
+                    }))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()
             })
             .unwrap_or_default()
+            .into_iter()
+            .flatten()
+            .collect()
     };
     let mut got = read(
         // (along the digests' index: `+` keeps the planner off the sessions' one, which would read all the
         // session's rows of the window)
-        "SELECT kind, at, digest FROM deck_said WHERE digest IN (?, ?) AND +target = ? AND +at >= ? AND +at <= ? \
+        "SELECT kind, at, digest, head FROM deck_said WHERE digest IN (?, ?) AND +target = ? AND +at >= ? AND +at <= ? \
          ORDER BY at DESC",
         params![d0, d1, target, lo, hi],
     );
     if !h.is_empty() {
         let (h0, h1) = two(h.iter().map(|x| x.to_string()).collect());
         got.extend(read(
-            "SELECT kind, at, digest FROM (SELECT kind, at, digest, head FROM deck_said WHERE target = ? AND at >= ? \
+            "SELECT kind, at, digest, head FROM (SELECT kind, at, digest, head FROM deck_said WHERE target = ? AND at >= ? \
              AND at <= ? ORDER BY at DESC LIMIT ?) WHERE length(head) = ? AND head IN (?, ?) ORDER BY at DESC",
             params![target, lo, hi, HEADS_LOOKED, HEAD as i64, h0, h1],
         ));
     }
     // (the rows of the whole text before those of its head, each the newest first: a row the text is wholly is a
     // surer source than a newer one it only begins as)
-    got.into_iter()
-        .filter_map(|(k, at, d)| Kind::of_word(&k).map(|k| (k, at, d)))
-        .collect()
+    got
 }
 
-/// Whether the turn said at AT in the session KEPT is the first the person's words began there after a row of
-/// DIGEST sent at SENT: no other turn of theirs lies between the row and it, and none in the `SLACK` before the row
-/// (the agent's clock may be behind) holds the same words. False when the record cannot tell.
-fn first_after(c: &Connection, kept: &str, sent: f64, at: f64, d: &str) -> bool {
-    let before = c
-        .prepare(
-            "SELECT at, text FROM said WHERE kept = ? AND who = 'user' AND at >= ? AND at < ? ORDER BY at",
-        )
-        .and_then(|mut st| {
-            st.query_map(params![kept, sent - SLACK, at], |r| {
-                Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
-        });
-    let Ok(before) = before else {
-        return false;
-    };
-    !before
-        .iter()
-        .any(|(t, words)| *t >= sent || forms(words).iter().any(|f| digest(f) == d))
+/// What the person said in the session KEPT before AT, from `SLACK` before ROW was sent on (the agent's clock may be
+/// behind): when, and the words. None when the record cannot tell.
+fn said_since(c: &Connection, kept: &str, row: &Sent, at: f64) -> Option<Vec<(f64, String)>> {
+    c.prepare(
+        "SELECT at, text FROM said WHERE kept = ? AND who = 'user' AND at >= ? AND at < ? ORDER BY at",
+    )
+    .and_then(|mut st| {
+        st.query_map(params![kept, row.at - SLACK, at], |r| {
+            Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()
+    })
+    .ok()
+}
+
+/// Whether the turn said at AT in the session KEPT is the first the person's words began there after ROW: no other
+/// turn of theirs lies between the row and it, and none in the `SLACK` before the row holds the same words. False
+/// when the record cannot tell.
+fn first_after(c: &Connection, kept: &str, row: &Sent, at: f64) -> bool {
+    said_since(c, kept, row, at).is_some_and(|before| {
+        !before
+            .iter()
+            .any(|(t, words)| *t >= row.at || forms(words).iter().any(|f| digest(f) == row.digest))
+    })
+}
+
+/// Whether the turn said at AT in the session KEPT, whose words are ROW's, is the first there that is them. (Not the
+/// first of all: an agent may put words of its own before them.) False when the record cannot tell.
+fn first_such(c: &Connection, kept: &str, row: &Sent, at: f64) -> bool {
+    said_since(c, kept, row, at).is_some_and(|before| {
+        !before
+            .iter()
+            .any(|(_, words)| forms(words).iter().any(|f| row.is(f)))
+    })
 }
 
 /// How a task's brief begins (`tasks::task_brief`, in either language): the words, the task's id (a word of no white

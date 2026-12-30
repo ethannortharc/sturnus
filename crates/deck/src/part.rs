@@ -85,7 +85,11 @@ pub fn looping(
         }
         loop {
             let step = step.clone();
-            let rest = match tokio::task::spawn_blocking(move || step()).await {
+            let pass = move || {
+                let _at = sturnus_base::pace::on(format!("loop {name}"));
+                step()
+            };
+            let rest = match tokio::task::spawn_blocking(pass).await {
                 Ok(rest) => rest,
                 Err(e) if e.is_panic() => {
                     tracing::error!("the loop {name}: a pass panicked");

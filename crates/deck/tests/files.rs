@@ -672,13 +672,19 @@ fn a_file_of_the_folder_is_read_only_inside_it_and_only_as_a_plain_file() {
         "docs/out.md",
         "away/secret.txt",
         "docs",
-        "./docs/report.md",
         "docs//report.md",
+        "docs/./report.md",
+        ".docs/report.md",
         "none.md",
     ] {
         let (ok, r) = refd(path);
         assert!(!ok, "{path}: {r}");
         assert_eq!(r["msg"], "这件事的文件夹里没有这个文件", "{path}");
+    }
+    // (what leads up to the first step of a path is how it was typed: the same file)
+    for path in ["./docs/report.md", "/docs/report.md"] {
+        let (ok, r) = refd(path);
+        assert!(ok && r["item"]["id"] == id.as_str(), "{path}: {r}");
     }
     // (listed while it was a plain file, then made a link leading out: not read)
     std::fs::remove_file(repo.join("docs/report.md")).unwrap();
@@ -772,6 +778,99 @@ fn a_file_of_the_folder_is_read_only_inside_it_and_only_as_a_plain_file() {
     assert_eq!((ok, &r["msg"]), (false, &json!("这件事没有文件夹")));
 }
 
+/// What a page of the folder shows and links to lies beside it: read with that page's own id, within the folder and
+/// nowhere else, and never a file that holds keys.
+#[test]
+fn what_lies_beside_a_file_of_the_folder_is_read_with_it_and_nothing_else() {
+    let w = world("part");
+    let (repo, a) = w.repo(
+        "proj",
+        &[
+            (
+                "out/page.html",
+                "<link rel=\"stylesheet\" href=\"style.css\">",
+            ),
+            ("out/style.css", "p { color: red }"),
+            ("out/img/a b.svg", "<svg/>"),
+            ("notes/more.md", "# more\n"),
+            ("notes/deploy.key", SECRET),
+        ],
+    );
+    let repo = std::fs::canonicalize(repo).unwrap();
+    std::fs::write(repo.join(".env"), SECRET).unwrap();
+    let outside = w.d.dir.join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), SECRET).unwrap();
+    let (ok, r) = w.act(json!({"do": "file_ref", "id": a, "path": "out/page.html"}));
+    assert!(ok, "{r}");
+    let page = r["item"]["id"].as_str().unwrap().to_string();
+    let part = |item: &str, path: &str| {
+        w.f.read_answer(&Req::new(
+            "GET",
+            &format!("/api/file?id={}&item={}&part={}", q(&a), q(item), q(path)),
+            "127.0.0.1",
+            &[],
+        ))
+    };
+    let whole = repo.join("notes/more.md");
+    for (path, bytes) in [
+        ("out/style.css", "p { color: red }"),
+        ("out/img/a b.svg", "<svg/>"),
+        // (as a link in a text writes it)
+        ("out/img/a%20b.svg", "<svg/>"),
+        ("notes/more.md", "# more\n"),
+        (&*whole.to_string_lossy(), "# more\n"),
+    ] {
+        let x = part(&page, path);
+        assert_eq!((x.status, &*x.body), (200, bytes.as_bytes()), "{path}");
+        // (as the page's own file is sent: nothing a browser would run at the deck's address)
+        assert_eq!(header(&x, "X-Content-Type-Options"), Some("nosniff"));
+        let kind = header(&x, "Content-Type").unwrap();
+        assert!(
+            !kind.contains("html") && !kind.contains("css"),
+            "{path}: {kind}"
+        );
+    }
+    std::os::unix::fs::symlink(outside.join("secret.txt"), repo.join("out/away.css")).unwrap();
+    std::os::unix::fs::symlink("../.env", repo.join("out/near.css")).unwrap();
+    for path in [
+        "../outside/secret.txt",
+        "out/../../outside/secret.txt",
+        "out/../notes/more.md",
+        &outside.join("secret.txt").to_string_lossy(),
+        "out/away.css",
+        "out/near.css",
+        ".env",
+        "notes/deploy.key",
+        "out/img",
+        "out/none.css",
+        "/etc/hosts",
+        // (and no way round by writing it so)
+        "%2E%2E/outside/secret.txt",
+        "out/%2E%2E%2F%2E%2E%2Foutside/secret.txt",
+        "%2Fetc%2Fhosts",
+        "%2Eenv",
+        "notes/deploy%2Ekey",
+        "out/away%2Ecss",
+    ] {
+        let x = part(&page, path);
+        assert_eq!(x.status, 404, "{path}");
+        assert_eq!(body(&x)["msg"], "这个文件已经不在文件夹里了", "{path}");
+    }
+    {
+        let _s = Shut::these(&[&repo.join("notes")]);
+        assert_eq!(part(&page, "notes/more.md").status, 404);
+        assert_eq!(part(&page, "out/style.css").status, 200);
+    }
+    // (a copy the deck keeps has nothing beside it; nor has one that is not in the list)
+    let kept = w.put(&a, "given.html", b"<p>given</p>");
+    let kept = kept["item"]["id"].as_str().unwrap().to_string();
+    for item in [kept.as_str(), "f-000000000000"] {
+        let x = part(item, "out/style.css");
+        assert_eq!((x.status, &body(&x)["msg"]), (404, &json!("没有这个文件")));
+    }
+}
+
 // ---------- putting files there ----------
 
 #[test]
@@ -846,6 +945,17 @@ fn a_file_given_again_replaces_its_own_and_another_s_name_is_kept_beside_it() {
     let a = w.d.add("Weekly");
     let first = w.put(&a, "周报.md", b"week one")["item"].clone();
     let id = first["id"].as_str().unwrap().to_string();
+    // (asked for by the version that was shown, its copy, it is given while that is the one there, and no other is)
+    let is = |v: &str| {
+        let at = format!("/api/file?id={a}&item={id}&is={}", q(v));
+        w.f.read_answer(&Req::new("GET", &at, "127.0.0.1", &[]))
+    };
+    let copy = w.copies()[0].clone();
+    assert_eq!(
+        (is(&copy).status, is(&copy).body),
+        (200, b"week one".to_vec())
+    );
+    assert_eq!(is("another").status, 409);
     let (ok, _) = w.act(
         json!({"do": "file_name", "id": a, "item": id, "name": "第一周", "note": "这一周做了什么"}),
     );
@@ -1889,7 +1999,7 @@ fn the_page_draws_the_deck_s_own_answers_and_no_name_as_markup() {
         json!({"do": "file_name", "id": a, "item": "p:控制台", "name": "控制台", "note": MARK}),
     );
     assert!(ok, "{r}");
-    let mut texts = serde_json::Map::new();
+    let mut texts = vec![];
     for (file, bytes) in [
         (format!("{MARK}.md"), format!("# {MARK}\n\n{MARK}\n")),
         (
@@ -1906,8 +2016,7 @@ fn the_page_draws_the_deck_s_own_answers_and_no_name_as_markup() {
         let (ok, _) = w.act(json!({"do": "file_name", "id": a, "item": id, "name": r["item"]["name"], "note": MARK}));
         assert!(ok);
         if ["md", "csv", "txt"].iter().any(|e| file.ends_with(e)) {
-            let x = w.get(&a, &id);
-            texts.insert(id, json!(String::from_utf8(x.body).unwrap()));
+            texts.push(id);
         }
     }
     // (the names given again are kept beside the first: `NAME 2`)
@@ -1989,29 +2098,37 @@ fn the_page_draws_the_deck_s_own_answers_and_no_name_as_markup() {
         "{list}"
     );
     assert_eq!(list.matches("<li class=\"fl-row").count(), 6);
-    // (a text drawn as text, Markdown through the page's own reading, a table of plain text as a table)
-    let body_of = |ext: &str| {
+    // (what is there is drawn by the table of what can be shown, tests/show.rs: nothing is said in its place; where it
+    // has its source to look at as well, that is offered)
+    let of = |what: &str, ext: &str| {
         let x = lists[0]["items"]
             .as_array()
             .unwrap()
             .iter()
             .find(|x| x["file"].as_str().unwrap().ends_with(ext))
             .unwrap();
-        drawn(&format!("zh · body {}", x["id"].as_str().unwrap()))
+        drawn(&format!("zh · {what} {}", x["id"].as_str().unwrap()))
     };
-    assert!(body_of(".md").contains("<div class=\"fl-md\"><div class=\"md\">"));
-    assert!(body_of(".csv").contains("<table class=\"fl-tbl\">"));
-    assert!(body_of(".txt").starts_with("<pre class=\"fl-pre\">"));
-    assert!(body_of(".png").contains("<img class=\"fl-img\""));
-    let html = body_of(".html");
-    assert!(
-        html.contains("fl-card") && html.contains("download="),
-        "{html}"
-    );
+    for (ext, both) in [
+        (".md", true),
+        (".csv", true),
+        (".html", true),
+        (".txt", false),
+        (".png", false),
+    ] {
+        assert_eq!(of("body", ext), "", "{ext}");
+        let head = of("view head", ext);
+        assert_eq!(
+            head.contains("data-fl-way=\"words\""),
+            both,
+            "{ext}: {head}"
+        );
+        assert!(head.contains("download="), "{ext}: {head}");
+    }
     assert!(drawn(&format!("zh · foot {}", gone_id.as_str().unwrap())).contains("撤销"));
-    // (a text read before, of a file of the folder that is gone since, or grown past what is read: said so, with
-    // nothing that leads to it, and not drawn from what was read; one that changed is read anew; what the deck
-    // refuses is said in the deck's words)
+    // (a file of the folder that is gone since, or grown past what is read: said so, with nothing that leads to it;
+    // one that changed is read anew; what the deck refuses is said in the deck's words, and one it could not read
+    // this time is asked for again)
     let md = lists[0]["items"]
         .as_array()
         .unwrap()
@@ -2024,10 +2141,7 @@ fn the_page_draws_the_deck_s_own_answers_and_no_name_as_markup() {
     for (what, said) in [("gone", "已经不在文件夹里了"), ("grown", "超过 32 MB")] {
         let html = drawn(&format!("zh · {what} body {md}"));
         assert!(
-            html.contains("fl-card")
-                && html.contains(said)
-                && !html.contains("fl-md")
-                && !html.contains("/api/file"),
+            html.contains("fl-card") && html.contains(said) && !html.contains("/api/file"),
             "{what}: {html}"
         );
     }
@@ -2037,6 +2151,14 @@ fn the_page_draws_the_deck_s_own_answers_and_no_name_as_markup() {
     assert!(
         html.contains("这个文件太大，不能显示 &lt;xss") && !html.contains("过一会儿会再读"),
         "{html}"
+    );
+    // (what could not be drawn can be read as its source)
+    assert_eq!(drawn(&format!("zh · words body {md}")), "");
+    assert!(drawn(&format!("zh · late body {md}")).contains("过一会儿会再读"));
+    let part = drawn(&format!("zh · part {md}"));
+    assert!(
+        part.ends_with("&part=docs%2Fa%20b%26item%3Dx.png"),
+        "{part}"
     );
     // (what the review of the page found: the deck's words for a kept file it cannot read, and nothing that leads
     // to it; a picture given again is asked for at another address)
@@ -2075,8 +2197,8 @@ fn refuse(w: &W, tag: &str, action: &str) {
 #[test]
 fn a_file_of_a_folder_is_the_file_of_the_folder_it_was_listed_in_also_after_a_merge() {
     let w = world("merge-roots");
-    let (_, a) = w.repo("alpha", &[("notes.txt", "alpha's different file")]);
-    let (_, b) = w.repo("beta", &[("notes.txt", "beta")]);
+    let (alpha, a) = w.repo("alpha", &[("notes.txt", "alpha's different file")]);
+    let (beta, b) = w.repo("beta", &[("notes.txt", "beta")]);
     let (ok, r) = w.act(json!({"do": "file_ref", "id": b, "path": "notes.txt"}));
     assert!(ok, "{r}");
     let id = r["item"]["id"].as_str().unwrap().to_string();
@@ -2115,6 +2237,31 @@ fn a_file_of_a_folder_is_the_file_of_the_folder_it_was_listed_in_also_after_a_me
     let (ok, r) = w.act(json!({"do": "file_back", "id": a, "undo": r["undo"]}));
     assert!(ok, "{r}");
     assert_eq!(w.get(&a, &id).body, b"beta");
+    // (by its whole path it is found in the folder it lies in, whichever of the two that is of: the same two files; also
+    // by a way that leads there, and not by one that leads out)
+    let of = |id: &str, path: &str| w.act(json!({"do": "file_ref", "id": id, "path": path}));
+    let way = w.d.at("way");
+    std::os::unix::fs::symlink(&beta, &way).unwrap();
+    for (path, is) in [
+        (format!("{beta}/notes.txt"), &id),
+        (format!("{alpha}/notes.txt"), &mine),
+    ] {
+        let (ok, r) = of(&a, &path);
+        assert!(ok && r["item"]["id"] == is.as_str(), "{path}: {r}");
+    }
+    for path in [
+        format!("{beta}/none.txt"),
+        format!("{beta}/../beta/notes.txt"),
+        format!("{way}/notes.txt"),
+        beta.clone(),
+    ] {
+        assert!(!of(&a, &path).0, "{path}");
+    }
+    assert_eq!(w.list(&a)["room"]["files"], 2);
+    // (one with no folder of its own has those of what was made one with it, by their whole path alone)
+    let hand = w.d.m.add("by hand", Some(1.0)).unwrap().unwrap();
+    assert!(w.d.m.set(&b, None, None, Some(&hand), None).unwrap());
+    assert!(of(&hand, &format!("{beta}/notes.txt")).0 && !of(&hand, "notes.txt").0);
     // (the two no longer one matter: each has the file of its own folder, and reads it there)
     assert!(w.d.m.set(&b, None, None, Some(""), None).unwrap());
     assert_eq!(w.ids(&a), std::slice::from_ref(&mine));

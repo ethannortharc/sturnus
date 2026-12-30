@@ -406,6 +406,14 @@ pub fn plugin(parts: Parts) -> Rc<dyn Plugin> {
                 h.projects
                     .facts_loop(&all, shown.as_ref(), &|text, ok| h.note(text, ok))
             })?;
+            // (what the service's own work costs, for whoever looks for what it is busy with)
+            part::looping(ctx, "pace", || {
+                let file = sturnus_base::paths::tasks_db().with_file_name("pace.json");
+                if let Err(e) = sturnus_base::pace::keep(&file) {
+                    tracing::warn!("what the work costs could not be written: {e}");
+                }
+                60.0
+            })?;
             Ok(())
         },
     )

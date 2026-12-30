@@ -12,7 +12,12 @@
 //! `stopped` / `stopped_by` once a session stopped it, and `own` (new after 0.59, put into a table made before: 1, the
 //! work was handed over to it and it goes on by itself; 0, it answers the one that asked, or it is of `pass`). A row
 //! outlives its session (the person may delete one): a day's starts are counted by the rows. Rows older than
-//! `KEEP_DAYS` go.
+//! `KEEP_DAYS` go, once their session is gone too.
+//!
+//! And `kept_asked` (new after 0.66.1): every session opened at a session's word and not the person's, a team's steps
+//! among them, which have no row above (they would count against what sessions may start). It lasts as long as the
+//! session does: what it may do is still a session's word when it is gone on with later (`trust`). The steps of a team
+//! that a session began under an older deck are told by the team's own tables (`OF_TEAM`).
 
 use std::collections::HashMap;
 
@@ -29,7 +34,15 @@ const BY_TABLE: &str = "CREATE TABLE IF NOT EXISTS kept_by (kept TEXT PRIMARY KE
 /// `own` in a table an older deck made.
 const BY_OWN: &str = "ALTER TABLE kept_by ADD COLUMN own INTEGER NOT NULL DEFAULT 0";
 
-/// How long a row is kept.
+const ASKED_TABLE: &str = "CREATE TABLE IF NOT EXISTS kept_asked (kept TEXT PRIMARY KEY)";
+/// Whether a session is, or was, at work for a team a session began (`job_by`, `sturnus_teams`): on its plan or its
+/// acceptance, by its log, or on one of its pieces, by the piece or, where another took that up since, its folder.
+const OF_TEAM: &str = "SELECT 1 AS there FROM job_by b JOIN jobs j ON j.id = b.job WHERE j.lead = ?1 \
+     OR EXISTS (SELECT 1 FROM job_log l WHERE l.job = j.id AND l.text = ?1) \
+     OR EXISTS (SELECT 1 FROM pieces p WHERE p.job = j.id AND (p.by = ?1 \
+         OR p.wt <> '' AND p.wt = (SELECT folder FROM kept WHERE id = ?1)))";
+
+/// How long a row is kept whose session is gone.
 pub const KEEP_DAYS: f64 = 90.0;
 
 /// A session started at another session's word, as the record keeps it.
@@ -82,12 +95,12 @@ impl StartedBy {
     }
 }
 
-/// Whether the table is there (a deck that never started a session so made none).
-fn there(c: &rusqlite::Connection) -> anyhow::Result<bool> {
+/// Whether the TABLE is there (a deck that never started a session so made none).
+fn there(c: &rusqlite::Connection, table: &str) -> anyhow::Result<bool> {
     Ok(sturnus_store::one(
         c,
-        "SELECT 1 AS there FROM sqlite_master WHERE type = 'table' AND name = 'kept_by'",
-        [],
+        "SELECT 1 AS there FROM sqlite_master WHERE type = 'table' AND name = ?",
+        [table],
     )?
     .is_some())
 }
@@ -106,12 +119,41 @@ fn made(c: &rusqlite::Connection) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// S written down (in the place of a row of the same session), and rows past `KEEP_DAYS` let go.
+/// The session KID written down as opened at a session's word.
+pub(super) fn asked_put(book: &Book, kid: &str) -> anyhow::Result<()> {
+    book.tx(|c| {
+        c.execute(ASKED_TABLE, [])?;
+        c.execute(
+            "DELETE FROM kept_asked WHERE kept NOT IN (SELECT id FROM kept)",
+            [],
+        )?;
+        c.execute("INSERT OR REPLACE INTO kept_asked (kept) VALUES (?)", [kid])?;
+        Ok(())
+    })
+}
+
+/// Whether the session KID was opened at a session's word, and not the person's.
+pub(super) fn asked(book: &Book, kid: &str) -> anyhow::Result<bool> {
+    if by_of(book, kid)?.is_some() {
+        return Ok(true); // (one an older deck opened has this row alone)
+    }
+    book.read(|c| {
+        let row = "SELECT 1 AS there FROM kept_asked WHERE kept = ?";
+        for (table, row) in [("kept_asked", row), ("job_by", OF_TEAM)] {
+            if there(c, table)? && sturnus_store::one(c, row, [kid])?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+}
+
+/// S written down (in the place of a row of the same session), and rows past `KEEP_DAYS` whose session is gone let go.
 pub fn by_put(book: &Book, s: &StartedBy) -> anyhow::Result<()> {
     book.tx(|c| {
         made(c)?;
         c.execute(
-            "DELETE FROM kept_by WHERE at < ?",
+            "DELETE FROM kept_by WHERE at < ? AND kept NOT IN (SELECT id FROM kept)",
             [s.at - KEEP_DAYS * 86400.0],
         )?;
         c.execute(
@@ -138,7 +180,7 @@ pub fn by_put(book: &Book, s: &StartedBy) -> anyhow::Result<()> {
 /// Who asked for the session KID, when a session did.
 pub fn by_of(book: &Book, kid: &str) -> anyhow::Result<Option<StartedBy>> {
     book.read(|c| {
-        if !there(c)? {
+        if !there(c, "kept_by")? {
             return Ok(None);
         }
         Ok(
@@ -151,7 +193,7 @@ pub fn by_of(book: &Book, kid: &str) -> anyhow::Result<Option<StartedBy>> {
 /// Every session started at a session's word that the record still keeps a row of, the newest first.
 pub fn by_all(book: &Book) -> anyhow::Result<Vec<StartedBy>> {
     book.read(|c| {
-        if !there(c)? {
+        if !there(c, "kept_by")? {
             return Ok(vec![]);
         }
         Ok(

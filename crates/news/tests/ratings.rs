@@ -197,7 +197,12 @@ fn the_writer_is_given_the_examples_in_their_frame() {
     let topics: Vec<_> = l.topics.iter().map(|x| (x, 3usize)).collect();
     let p = make::prompt(
         &l,
-        ("2026-03-09", "2026-03-10"),
+        &make::Days {
+            since: "2026-03-09",
+            until: "2026-03-10",
+            week: "2026-03-04",
+            longer: &["Rust"],
+        },
         &topics,
         &t,
         &[],
@@ -224,6 +229,7 @@ fn the_writer_is_given_the_examples_in_their_frame() {
     }
     assert!(p.find("Short please.").unwrap() < p.find("[taught begins K2]").unwrap());
     assert!(p.contains("about 3"));
+    assert!(p.contains("It covers 2026-03-09 to 2026-03-10. Those days gave too little for these topics, so their candidates go back to 2026-03-04, and what came out since then is not old for them: Rust.\n"));
 }
 
 /// What was learned is written anew before an issue when five ratings or more came since it was: by a model with no

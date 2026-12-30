@@ -56,7 +56,7 @@ const given = {
   dkGet: async u => { given.__asked.push(u); const a = given.__in.answers; return a && Object.prototype.hasOwnProperty.call(a, u) ? JSON.parse(JSON.stringify(a[u])) : null; },
   toast() {}, render() {}, build() {}, drawSettings() {}, phone: () => given.__phone, dkLoad: undefined,
   confirm: () => true,
-  api: async (name, body) => { given.__sent.push([name, body]); return { ok: true, id: 'l-00000000' }; }, $: () => null, dkFrame: b => b,
+  api: (name, body) => given.__api(name, body), __api: async (name, body) => { given.__sent.push([name, body]); return { ok: true, id: 'l-00000000' }; }, $: () => null, dkFrame: b => b,
   __in: input, __out: out, __asked: [], __on: {}, __sent: [], __phone: false,
 };
 const world = new Proxy(given, {
@@ -76,15 +76,16 @@ const M = '<xss a="1">&', IMG = '<img src=x onerror=alert(1)>';
 const TEXTS = ['name', 'title', 'lead', 'summary', 'why', 'site', 'host', 'when', 'topic_name', 'want', 'wish', 'text', 'about',
   'label', 'key_label', 'path', 'docs', 'url', 'image', 'note', 'own_at', 'own_fault', 'until', 'since', 'step', 'source', 'lang', 'thumb', 'kind', 'at', 'sha',
   'to', 'service', 'state', 'by', 'from_value', 'from_label', 'from_hint', 'account_label', 'about_zh',
-  'briefing', 'codex_model', 'search_model', 'model', 'default', 'chosen', 'openrouter'];
+  'via', 'left', 'fault', 'topic', 'briefing', 'codex_model', 'search_model', 'model', 'default', 'chosen', 'openrouter'];
 const NUMS = ['n', 'size', 'weight', 'rated', 'avg', 'score', 'begun', 'ended', 'since', 'from', 'searches', 'calls', 'pages', 'pictures', 'secs', 'ratings', 'learned_at', 'by_hand_today',
-  'count', 'status', 'tries', 'email', 'sms', 'recipients', 'sends_an_hour'];
+  'count', 'status', 'tries', 'email', 'sms', 'recipients', 'sends_an_hour',
+  'read', 'fresh', 'used', 'taken', 'search', 'given'];
 function hostile(v, k, n) {
   if (Array.isArray(v)) return v.map((x, i) => hostile(x, k, n + i));
   if (v && typeof v === 'object') { const o = {}; for (const [kk, x] of Object.entries(v)) o[kk] = hostile(x, kk, n + 1); return o; }
   if (typeof v === 'string' && TEXTS.includes(k)) return n % 3 === 0 ? { x: M } : n % 3 === 1 ? [M, 5] : M + v;
   if (typeof v === 'number' && NUMS.includes(k)) return IMG;
-  if (k === 'words' || k === 'deck_words' || k === 'blocked' || k === 'faults' || k === 'skipped' || k === 'what' || k === 'models') return [M, { x: M }, 7];
+  if (k === 'words' || k === 'deck_words' || k === 'blocked' || k === 'faults' || k === 'skipped' || k === 'what' || k === 'models' || k === 'again') return [M, { x: M }, 7];
   return v;
 }
 function draw(tag, j) {
@@ -100,6 +101,10 @@ function draw(tag, j) {
     for (const x of nwA(nwO(j && j.issue).items)) if (x && typeof x.id === 'string') NW.why[x.id] = true;
     put('issue, why open', nwBodyHtml());
     NW.why = {};
+    // (what the issue looked through, pulled open)
+    NW.looked = nwT(nwO(j && j.issue).id);
+    put('issue, looked open', nwBodyHtml());
+    NW.looked = '';
     // (the issue's sending asked for: it names to whom and through what, and waits for a yes)
     NW.confirm = nwT(nwO(j && j.issue).id);
     put('issue, confirm', nwBodyHtml());
@@ -179,7 +184,7 @@ for (const lang of ['zh', 'en']) {
 // (what 调整 sends when saved, as made from the newsletter the deck answered, with a topic added and one weight moved)
 NW.j = JSON.parse(JSON.stringify(first)); NW.form = null; NW.formOf = '';
 const f = nwFormOf(nwLetter());
-f.topics.push({ id: '', name: 'Added', want: 'a line', words: 'one\\ntwo', deck: [], on: false, weight: 0, rated: 0, avg: 0 });
+f.topics.push({ id: '', name: 'Added', want: 'a line', words: 'one\\ntwo', deck: [], feeds: [{ url: 'https://forum.example/rss', name: 'Forum' }], on: false, weight: 0, rated: 0, avg: 0 });
 f.topics[0].weight = 2; f.kind = 'day'; f.at = '06:45';
 __out.push(['form body', JSON.stringify(nwFormBody(f))]);
 NW.form = null; NW.formOf = '';
@@ -219,6 +224,73 @@ async function presses() {
   await fire('click', press({ nwSendgo: issue }));
   lt.send.at = was;
   __out.push(['sent', JSON.stringify(__sent)]);
+  // (a fixed source: typed and added by its button, by Enter (there already then), one of the common ones; one removed)
+  NW.j = JSON.parse(JSON.stringify(first)); route = { name: 'news', view: 'adjust', l: '', i: '' }; NW.of = nwQ();
+  NW.form = null; NW.formOf = '';
+  const ft = nwFormOf(nwLetter()).topics[0], before0 = __sent.length, was_api = __api;
+  __api = async (name, body) => { __sent.push([name, body]); return { ok: true, feed: body.url === 'makers.example' ? { url: 'https://makers.example/rss', name: 'Makers', week: 3 } : { url: body.url, name: 'Hacker News: Show HN', week: 9 } }; };
+  ft.feedUrl = ' makers.example ';
+  await fire('click', press({ nwFeedadd: '0' }));
+  const typed0 = ft.feedUrl;
+  ft.feedUrl = 'makers.example';
+  let held = 0;
+  await fire('keydown', { key: 'Enter', target: { dataset: { nwTf: 'feedUrl', nwT: '0' } }, preventDefault() { held++; } });
+  await new Promise(r => setTimeout(r, 5));
+  await fire('click', press({ nwFeedcommon: '0', nwT: '0' }));
+  await new Promise(r => setTimeout(r, 5));
+  __api = was_api;
+  const had = JSON.parse(JSON.stringify(ft.feeds));
+  await fire('click', press({ nwFeeddrop: '0', nwT: '0' }));
+  __out.push(['feeds added', JSON.stringify({ sent: __sent.slice(before0), feeds: had, dropped: ft.feeds, typed: typed0, held })]);
+  NW.form = null; NW.formOf = '';
+  // (调整 saved: what was not changed is not sent; a source being read is waited for, one typed and not added is added;
+  // one that cannot be read holds the saving back; what is read once the form was left goes nowhere)
+  const save = () => fire('submit', { target: { closest: () => ({ dataset: { nwAdjust: '' } }) }, preventDefault() {} });
+  let slow = false;
+  const saving = async (go, answers) => {
+    NW.j = JSON.parse(JSON.stringify(first)); route = { name: 'news', view: 'adjust', l: '', i: '' }; NW.of = nwQ(); NW.form = null; NW.formOf = '';
+    const f = nwFormOf(nwLetter()), from = __sent.length, open = [];
+    __api = (name, body) => { __sent.push([name, body]); return body.do !== 'feed_look' ? new Promise(r => { f.done = () => r({ ok: true, id: f.id }); if (!slow) f.done(); }) : new Promise(r => open.push(() => r((typeof answers === 'function' ? answers(body.url) : answers) ? { ok: true, feed: { url: 'https://' + body.url + '/rss', name: body.url, week: 1 } } : { ok: false, msg: 'no' }))); };
+    const read = async () => { while (open.length) { open.shift()(); await new Promise(r => setTimeout(r, 1)); } };
+    await go(f, read, open);
+    await new Promise(r => setTimeout(r, 1));
+    __api = was_api;
+    return { did: __sent.slice(from).map(([, b]) => b.do), feeds: __sent.slice(from).filter(([, b]) => b.do === 'letter_set').map(([, b]) => b.topics.map(t => (t.feeds ? t.feeds.map(x => x.name) : null))), left: f.topics.map(t => t.feeds.length), typed: f.topics[0].feedUrl, open: NW.form === f };
+  };
+  const saved = {};
+  saved.same = await saving(async f => { f.size = 5; await save(); }, true);
+  saved.busy = await saving(async (f, read) => { nwFeedAdd(f.topics[0], 'one.example', ''); const s = save(); await new Promise(r => setTimeout(r, 1)); await read(); await s; }, true);
+  saved.typed = await saving(async (f, read) => { f.topics[0].feedUrl = 'two.example'; const s = save(); await new Promise(r => setTimeout(r, 1)); await read(); await s; }, true);
+  saved.refused = await saving(async (f, read) => { f.topics[0].feedUrl = 'no.example'; const s = save(); await new Promise(r => setTimeout(r, 1)); await read(); await s; }, false);
+  saved.gone = await saving(async (f, read) => { const a = nwFeedAdd(f.topics[0], 'late.example', ''); NW.form = null; await read(); await a; }, true);
+  saved.dropped = await saving(async (f, read) => { const t = f.topics[0], a = nwFeedAdd(t, 'late.example', ''); f.topics.splice(0, 1); await read(); await a; }, true);
+  saved.typing = await saving(async (f, read) => { const t = f.topics[0]; t.feedUrl = 'one.example'; const a = nwFeedAdd(t, t.feedUrl, ''); t.feedUrl = 'next.exam'; await read(); await a; }, true);
+  // (two topics: whichever is read first; one that begins to be read, or is typed, while another is waited for; one that
+  // could not be read while another could; a topic taken away; the button pressed twice)
+  const soon = () => new Promise(r => setTimeout(r, 1));
+  const later = (one, more) => async (f, read, open) => { nwFeedAdd(f.topics[0], 'one.example', ''); nwFeedAdd(f.topics[1], 'two.example', ''); const s = save(); await soon(); open.splice(one, 1)[0](); await soon(); if (more) await more(f); await read(); await s; };
+  saved.first = await saving(later(1), true);
+  saved.second = await saving(later(0), true);
+  saved.began = await saving(async (f, read, open) => { nwFeedAdd(f.topics[1], 'two.example', ''); const s = save(); await soon(); nwFeedAdd(f.topics[0], 'one.example', ''); open.shift()(); await soon(); f.topics[1].feedUrl = 'more.example'; await read(); await s; }, true);
+  saved.unread = await saving(later(1), url => url !== 'two.example');
+  saved.away = await saving(later(0, f => { f.topics.splice(1, 1); }), true);
+  saved.twice = await saving(async (f, read) => { f.topics[0].feedUrl = 'two.example'; const a = save(), b = save(); await soon(); await read(); await a; await b; }, true);
+  // (the page as it stands while a field is written in: it is not drawn anew, and its fields are read again with every
+  // change. Each address is read once, and its field emptied. While the form is on its way it takes nothing in)
+  const fields = ['one.example', 'two.example'].map((value, k) => ({ type: 'text', value, dataset: { nwTf: 'feedUrl', nwT: String(k) } })), whole = { inert: false }, was$ = $;
+  $ = s => (s === '#nwBody' ? { querySelectorAll: q => (q === '[data-nw-tf]' ? fields : []) } : s === '#nwBody [data-nw-adjust]' ? whole : was$(s));
+  saved.still = await saving(async (f, read) => { fields.forEach((el, k) => { f.topics[k].feedUrl = el.value; }); const s = save(); await soon(); for (let n = 0; n < 5; n++) await read(); await s; }, true);
+  let posting = null;
+  slow = true;
+  saved.posting = await saving(async f => {
+    const s = save(); await soon();
+    posting = { inert: whole.inert, drawn: / inert/.test(nwAdjustHtml()), added: await nwFeedAdd(f.topics[1], 'late.example', '') };
+    f.done(); await s;
+  }, true);
+  $ = was$; slow = false;
+  __out.push(['form held', JSON.stringify({ ...posting, after: whole.inert, fields: fields.map(el => el.value) })]);
+  __out.push(['form saved', JSON.stringify(saved)]);
+  NW.form = null; NW.formOf = '';
   // (模型: OpenRouter's button fills the address; saved, who writes, then its key, then the searches' models)
   NW.j = JSON.parse(JSON.stringify(first)); route = { name: 'news', view: 'adjust', l: '', i: '' }; NW.of = nwQ();
   NW.mopen = true; NW.mform = null;

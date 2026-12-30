@@ -16,8 +16,10 @@ mod moves;
 mod routes;
 mod rules;
 pub mod setup;
+pub(crate) mod shown;
 mod stop;
 mod talk;
+mod trust;
 mod view;
 
 use std::collections::HashMap;
@@ -111,6 +113,17 @@ pub(crate) const CURSOR: &str = "cursor";
 /// the file of one of a session's conversations, where it is now. None for one of Cursor's, whose files are not read
 /// any more: what the record copied of it while they were is what there is, and is neither read again nor replaced.
 pub(crate) fn seg_file(seg: &Obj) -> Option<String> {
+    // (since when nothing was heard of it: how often one that is not there is looked for)
+    let heard = sturnus_base::py::or(at(seg, "ended"), at(seg, "began").clone());
+    seg_found(seg, heard)
+}
+
+/// `seg_file`, where the session is about to be gone on with: looked for, whatever was found a moment ago.
+pub(crate) fn seg_file_now(seg: &Obj) -> Option<String> {
+    seg_found(seg, Value::Null)
+}
+
+fn seg_found(seg: &Obj, heard: Value) -> Option<String> {
     if text_at(seg, "kind") == CURSOR {
         return None;
     }
@@ -121,6 +134,7 @@ pub(crate) fn seg_file(seg: &Obj) -> Option<String> {
     let mut s = Obj::new();
     s.insert("kind".into(), at(seg, "kind").clone());
     s.insert("session".into(), at(seg, "conv").clone());
+    s.insert("at".into(), heard);
     transcript_of(&s).filter(|p| !p.is_empty())
 }
 
@@ -196,6 +210,10 @@ impl Keep {
 impl api::Kept for Keep {
     fn kept_view(&self, sessions: &mut [Obj]) -> anyhow::Result<(Vec<Obj>, Vec<Obj>)> {
         Keep::kept_view(self, sessions)
+    }
+
+    fn projects_view(&self, projects: &mut Obj) {
+        Keep::projects_view(self, projects)
     }
 
     fn recover_view(&self, kept: &[Obj]) -> Vec<String> {

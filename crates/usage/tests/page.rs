@@ -79,6 +79,7 @@ fn hashes() -> Vec<String> {
         "#/w/{}/projects",
         "#/w/+",
         "#/w/zq-space-1<b>/folders",
+        "#/w/zq-folder-1<b>/projects",
         "#/agents/{}",
         "#/rules/w/{}",
         "#/rules/p/{}",
@@ -89,6 +90,11 @@ fn hashes() -> Vec<String> {
         "#/s/{}/sub/abcdef12",
         "#/p/{}",
         "#/p/{}/board",
+        "#/m/{}/sessions",
+        "#/m/{}/tasks",
+        "#/m/{}/said",
+        "#/m/{}/talk",
+        "#/m/{}/material",
         "#/b/{}",
         "#/boards/{}",
         "#/term/{}",
@@ -259,6 +265,11 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
         (&format!("#/toy/{zq}"), "toy/toy-item"),
         (&format!("#/m/{zq}"), "matter"),
         (&format!("#/m/{zq}/board"), "matter/board"),
+        (&format!("#/m/{zq}/tasks"), "matter/board"),
+        (&format!("#/m/{zq}/sessions"), "matter/sessions"),
+        (&format!("#/m/{zq}/said"), "matter/said"),
+        (&format!("#/m/{zq}/talk"), "matter/talk"),
+        (&format!("#/m/{zq}/material"), "matter"),
         (&format!("#/m/{zq}/w/{zq}"), "matter/turn"),
         (&format!("#/m/{zq}/d/{zq}"), "matter/decision"),
         (&format!("#/m/{zq}/team/t-0123abcd"), "matter/team"),
@@ -279,7 +290,9 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
     }
     // (a phone reads the sessions' addresses as its own pages do)
     assert_eq!(at(&format!("#/s/{zq}/report"), true), "session/overview");
-    assert_eq!(at(&format!("#/w/{zq}/projects"), true), "ws/projects");
+    // (a folder of the settings that is no workspace has a page of its own; an address of neither is a workspace's page, which says so)
+    assert_eq!(at("#/w/zq-folder-1<b>/projects", true), "ws/projects");
+    assert_eq!(at(&format!("#/w/{zq}/projects"), true), "space/projects");
     assert_eq!(at("#/review", true), "brief");
     let over: Vec<&str> = out["names"]
         .as_array()
@@ -304,9 +317,12 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
         assert_eq!(b["opts"]["keepalive"], json!(true));
         assert_eq!(b["opts"]["headers"]["X-Deck"], json!("1"));
         assert_eq!(b["body"]["do"], json!("views"));
-        let views = b["body"]["views"].as_array().unwrap();
-        assert!(!views.is_empty() && views.len() <= 100);
-        assert_eq!(b["body"].as_object().unwrap().len(), 2);
+        // (views, times or both: a batch says something)
+        let list = |key: &str| b["body"][key].as_array().unwrap();
+        let (views, there) = (list("views"), list("there"));
+        assert!(!views.is_empty() || !there.is_empty());
+        assert!(views.len() <= 100 && there.len() <= 100);
+        assert_eq!(b["body"].as_object().unwrap().len(), 3);
         for v in views {
             let mut keys: Vec<&String> = v.as_object().unwrap().keys().collect();
             keys.sort();
@@ -324,6 +340,17 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
     );
     assert!((secs["desk"] - 60.0).abs() < 0.5, "{secs:?}");
     assert!((secs["matter/board"] - 1920.0).abs() < 0.5, "{secs:?}");
+    // (and when they were there, by the deck's clock: the desk's minute, the forty from the first thing done, whichever
+    // view they went to, the two at the end)
+    let mut there: Vec<(i64, i64)> = Vec::new();
+    for t in sent.iter().flat_map(|b| b["there"].as_array().unwrap()) {
+        let of = |i: usize| t[i].as_f64().unwrap().round() as i64;
+        match there.last_mut() {
+            Some(l) if l.1 == of(0) => l.1 = of(1),
+            _ => there.push((of(0), of(1))),
+        }
+    }
+    assert_eq!(there, [(0, 60), (610, 3000), (3900, 4020)]);
     // (no timer faster than five seconds; none left while the tab was hidden; every listener passive)
     assert!(
         c["delays"]

@@ -95,7 +95,7 @@ pub fn prompt(p: &Platform, piece: &Piece, v: &Version, files: &[FileOf], accoun
     }
     if let Some(t) = &p.takes.text {
         if t.posts > 1 {
-            let posts = super::platforms::posts_of(&v.text);
+            let posts = super::platforms::thread_of(&p.takes, &v.text, &v.tags);
             for (i, post) in posts.iter().enumerate() {
                 field(
                     &format!("Post {} of {}", i + 1, posts.len()),
@@ -113,7 +113,10 @@ pub fn prompt(p: &Platform, piece: &Piece, v: &Version, files: &[FileOf], accoun
     if p.takes.place.is_some() {
         field("Where", &v.place, &mut fields);
     }
-    if p.takes.tags.is_some() && !v.tags.is_empty() {
+    // (those that are words of a thread's first post are in it already)
+    let in_it = p.takes.text.as_ref().is_some_and(|t| t.posts > 1)
+        && p.takes.tags.as_ref().is_some_and(|t| !t.mark.is_empty());
+    if p.takes.tags.is_some() && !v.tags.is_empty() && !in_it {
         field("Tags", &v.tags.join(", "), &mut fields);
     }
     if p.takes.link.is_some() {
@@ -218,18 +221,19 @@ pub fn prompt(p: &Platform, piece: &Piece, v: &Version, files: &[FileOf], accoun
 
 impl Publish {
     /// The ready version V of PIECE handed to a session that fills the compose page of P, started as HOW says
-    /// (`settings_of`): the session's kept id. Why not, in the person's language.
+    /// (`settings_of`), with the matter's FILES as they were read to look at what the page had shown: the session's kept
+    /// id. Why not, in the person's language.
     pub fn fill_start(
         &self,
         p: &Platform,
         piece: &Piece,
         v: &Version,
+        files: &[FileOf],
         account: &str,
         how: &Map<String, Value>,
     ) -> Result<String, String> {
         let agent = how["agent"].as_str().unwrap_or("claude").to_string();
-        let files = self.around.files(&piece.matter);
-        let text = prompt(p, piece, v, &files, account);
+        let text = prompt(p, piece, v, files, account);
         let folder = self
             .around
             .matter(&piece.matter)

@@ -31,12 +31,15 @@ impl Desk {
         title: &str,
         how: &Obj,
     ) -> anyhow::Result<Option<String>> {
-        let b = dict(&[
+        let mut b = dict(&[
             ("kind", json!(kind)),
             ("cwd", json!(cwd)),
             ("prompt", json!(prompt)),
             ("title", json!(title)),
         ]);
+        if py::truthy(py::at(how, "by")) {
+            b.insert("by_session".into(), json!(true));
+        }
         let sent_at = sturnus_base::now();
         let (ok, r) = self.kept.new_session_how(&b, &how_words(kind, how))?;
         let kid = match (ok, &r) {

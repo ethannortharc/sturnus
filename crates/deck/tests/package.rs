@@ -1414,6 +1414,39 @@ fn a_folder_that_is_shut_is_not_read_for_its_package() {
         (&json!(true), &json!(0), &json!(false))
     );
     assert_eq!(facts["there"], json!(true));
+    // (nor is one whose files git could not go through, its index not being readable: the main one as little as another)
+    for (index, main) in [("worktrees/side/index", false), ("index", true)] {
+        let index = d.join(".git").join(index);
+        let kept = std::fs::read(&index).unwrap();
+        std::fs::write(&index, "no index").unwrap();
+        let facts = read(&root, NOW);
+        for w in facts["works"].as_array().unwrap() {
+            assert_eq!(w["unsure"] == json!(true), w["main"] == json!(main), "{w}");
+        }
+        std::fs::write(&index, kept).unwrap();
+    }
+    // (nor one it went through but for a folder it may not open; and one that is not there is said to be gone)
+    use std::os::unix::fs::PermissionsExt;
+    let inner = side.join("inner");
+    std::fs::create_dir(&inner).unwrap();
+    std::fs::write(inner.join("a.rs"), "x").unwrap();
+    let mode = |m| std::fs::set_permissions(&inner, std::fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let (open, facts) = (std::fs::read_dir(&inner).is_ok(), read(&root, NOW));
+    mode(0o755);
+    let there = side_of(&facts);
+    let is = if open {
+        json!([2, null])
+    } else {
+        json!([1, true])
+    };
+    assert_eq!(json!([there["dirty"], there["unsure"]]), is);
+    std::fs::rename(&side, w.d.join("away")).unwrap();
+    let there = side_of(&read(&root, NOW));
+    assert_eq!(
+        (&there["dirty"], &there["unsure"], &there["gone"]),
+        (&json!(0), &Value::Null, &json!(true))
+    );
 }
 
 #[test]
@@ -2431,6 +2464,22 @@ fn no_text_of_a_package_and_no_name_of_git_s_reaches_a_page_as_markup() {
         "{check}"
     );
     assert!(drawn("zh · life gone").contains("读不到"));
+    // (what git found in a part of a worktree is said, and that it is a part; one whose folder is gone is no worktree
+    // that still stands, and is not said to have had nothing in it)
+    let (life, check) = (drawn("zh · life part"), drawn("zh · retire part"));
+    for said in ["2 处改动没提交", "没全读到", "另有 1 个工作树的目录不在了"]
+    {
+        assert!(life.contains(said), "{said}: {life}");
+    }
+    assert!(life.contains("half") && !life.contains("lost"), "{life}");
+    for said in [
+        "有 2 处改动没提交；有没有没提交的改动，没全读到",
+        "1 个工作树的目录不在了",
+        "还有 1 个工作树没收掉",
+    ] {
+        assert!(check.contains(said), "{said}: {check}");
+    }
+    assert!(!check.contains("没有未提交的改动") && !check.contains("lost"));
     // (the overview names git's branch and tag as text too, and says of a folder that is not there that it is not)
     let page = drawn("zh · overview");
     for said in [
@@ -2500,12 +2549,11 @@ fn no_text_of_a_package_and_no_name_of_git_s_reaches_a_page_as_markup() {
         acted("act · hold from the package"),
         json!({"held": true, "git": null, "there": null, "at": 0})
     );
-    // (words in the line, not sent and meant for another matter, stay as they are; with none, the sentence is put)
+    // (the sentence for a package is put into the line, for its project; what stands there already: place_page.js)
     assert_eq!(
-        acted("act · words not sent"),
-        json!({"said": 0, "to": "other", "told": 1})
+        acted("act · words put"),
+        json!({"to": [true], "what": [true]})
     );
-    assert_eq!(acted("act · words put"), json!({"said": 1, "to": true}));
     // (and a reading that never ends is given up)
     assert_eq!(drawn("read · given up"), "given up");
     // ---- what the third review found ----
@@ -2516,11 +2564,6 @@ fn no_text_of_a_package_and_no_name_of_git_s_reaches_a_page_as_markup() {
     }
     assert!(!unread.contains("不在文件夹里"));
     assert!(!drawn("zh · overview cut pictures").contains("看过的那部分不在文件夹里"));
-    // (while words are on their way, the sentence for a package is not put into the line)
-    assert_eq!(
-        acted("act · words on their way"),
-        json!({"said": 0, "told": 1})
-    );
     // (a hold acknowledged on the package's own page shows nothing read before, there or on the desk's card; the
     // other project's line is as it was)
     assert_eq!(
@@ -3467,9 +3510,58 @@ fn a_part_of_the_page_drawn_anew_leaves_the_focus_and_the_list_where_they_were()
             ["at the top", 0, 0],
             ["above the lists", 50, 50],
             ["the row is gone", 500, 500],
+            ["a part over what is read grew", 50, 202],
             ["a panel grew by itself", 500, 800],
             ["the person opened something in it", 500, 500],
             ["that was a while ago", 500, 800],
+        ])
+    );
+    // (all that turns without an end began at the same moment, so that it moves in the same frame)
+    assert_eq!(
+        d["clock"],
+        json!([
+            ["spin without an end", 1234.5, 0],
+            ["spin without an end", null, 0],
+            ["spin once", 1234.5, 1234.5],
+            ["beat without an end", 1234.5, 1234.5],
+        ])
+    );
+    assert_eq!(
+        d["later"],
+        json!([[0, 0, 0], [200, 0, 0], [130, -30, 0], [-130, 30, 0]])
+    );
+    assert_eq!(
+        d["written"],
+        json!([
+            ["words", 0, 1234.5, 1234.5, 1234.5],
+            ["a row", 1, 0, 0, 1234.5]
+        ])
+    );
+    // (each by as many steps as it takes twenty of them a second, all in the same frames; what ends moves as it did)
+    assert_eq!(
+        d["steps"],
+        json!([
+            "steps(30)",
+            "steps(30)",
+            "linear",
+            "steps(48)",
+            "steps(32)",
+            "linear",
+            "steps(1)"
+        ])
+    );
+    assert_eq!(d["safari"], json!(["linear", "linear", 0, 7]));
+    assert_eq!(
+        d["calm"],
+        json!([
+            ["a moment after it was opened", false],
+            ["left alone", true],
+            ["the pointer moved", false],
+            ["left alone again", true],
+            ["a key was pressed", false],
+            ["another window came to the front", true],
+            ["back to this one", false],
+            ["a page within it has the keys", false],
         ])
     );
 }

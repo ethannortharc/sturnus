@@ -20,13 +20,11 @@
 //! (`POST /api/tools`: whose a tool is, by the person's word; that the connections are looked at now), its page
 //! (`web/tools.js`, `web/tools.css`).
 
-pub mod calls;
 pub mod ends;
 pub mod front;
 pub mod links;
 pub mod list;
 pub mod routes;
-pub mod shell;
 pub mod uses;
 
 use std::collections::{BTreeMap, HashMap, HashSet};

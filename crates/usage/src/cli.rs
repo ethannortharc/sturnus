@@ -32,7 +32,9 @@ use serde_json::{Value, json};
 use sturnus_mail::answered::{self, Failed};
 
 use super::store::Count;
-use super::{FOLDER, KEEP_DAYS, LINES, LINES_MOST, MARKER, MARKER_FRESH, USAGE, day_of, names};
+use super::{
+    FOLDER, KEEP_DAYS, LINES, LINES_MOST, MARKER, MARKER_FRESH, OFF, USAGE, day_of, names,
+};
 
 /// The kind of question `amail usage` asks the deck.
 pub const ASKED: &str = "usage";
@@ -50,9 +52,10 @@ pub const HELP: &str = "  amail usage [--days N]      which parts of Sturnus are
                               on this machine. --here: this folder's project only; --json: as data
   amail usage active [--by day|week] [--agent claude|codex] [--of YYYY-MM-DD] [--json]
                               how much of each of the last days (or weeks) the agents were at work: the hours with
-                              one at work and all their hours, the longest stretch, how many at once; where the
-                              hours of the last one (or of the one named) went, by project and session; which hours
-                              are usually free, and what is left of the week's allowance at this pace";
+                              one at work and all their hours, the longest stretch, how many at once; the person's
+                              time beside theirs, and the hours they worked by themselves; where the hours of the
+                              last one (or of the one named) went, by project and session; which hours are usually
+                              free, and what is left of the week's allowance at this pace";
 
 const USE: &str = "usage: amail usage [--days N|all]
        amail usage spend [--days N|all] [--by project|session|model] [--here] [--json]
@@ -65,7 +68,8 @@ folders; nothing they said): the estimated cost at the API's list price, the tok
 project, by session (the ten that cost most, or all with --by session), by model, and how much was sub-agents'.
 --here: only the project of the folder it is run in. --json: the same as data. N: 30 by default.
 active: when the agents were at work, read from the same files (times only): the last 14 days, or 8 weeks by their
-Mondays, and where the hours of the last of them went (of another: --of, its day as listed).";
+Mondays, and where the hours of the last of them went (of another: --of, its day as listed). Beside them the
+person's own time, told from when they said something and when a page of Sturnus was before them.";
 
 fn me_uid() -> u32 {
     // SAFETY: geteuid cannot fail.
@@ -77,6 +81,20 @@ fn own_folder(home: &Path) -> Option<PathBuf> {
     let d = home.join(FOLDER);
     let m = std::fs::symlink_metadata(&d).ok()?;
     (m.is_dir() && m.uid() == me_uid()).then_some(d)
+}
+
+/// The same, made for this user alone where there is none yet.
+fn made_folder(home: &Path) -> std::io::Result<PathBuf> {
+    let d = home.join(FOLDER);
+    if std::fs::symlink_metadata(&d).is_err() {
+        sturnus_mail::makedirs(&d, 0o700)?;
+    }
+    own_folder(home).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{} is not a folder of this user's own", d.display()),
+        )
+    })
 }
 
 /// Whether the plugin counts `amail` now: its marker is in HOME, and was touched within `MARKER_FRESH` seconds (by
@@ -132,17 +150,7 @@ pub fn mark(home: &Path, on: bool) -> std::io::Result<()> {
             None => Ok(()),
         };
     }
-    let d = home.join(FOLDER);
-    if std::fs::symlink_metadata(&d).is_err() {
-        sturnus_mail::makedirs(&d, 0o700)?;
-    }
-    let d = own_folder(home).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!("{} is not a folder of this user's own", d.display()),
-        )
-    })?;
-    let marker = d.join(MARKER);
+    let marker = made_folder(home)?.join(MARKER);
     if std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file()) {
         return std::fs::OpenOptions::new()
             .write(true)
@@ -407,6 +415,34 @@ pub fn fold(
     keep(&rows)?;
     let _ = std::fs::remove_file(&taking);
     Ok(rows.len())
+}
+
+/// When the person switched the plugin off (AT, seconds), kept in HOME until it is on again (None: taken away). The
+/// record is told the same, but may be too busy to hold it before this process ends.
+pub fn note_off(home: &Path, at: Option<f64>) -> std::io::Result<()> {
+    let Some(at) = at else {
+        return match own_folder(home).map(|d| std::fs::remove_file(d.join(OFF))) {
+            Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    let d = made_folder(home)?;
+    let (to, new) = (d.join(OFF), d.join(format!("{OFF}.new")));
+    let _ = std::fs::remove_file(&new);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&new)?;
+    f.write_all(format!("{at}\n").as_bytes())?;
+    std::fs::rename(&new, to)
+}
+
+/// When that was, as HOME has it (seconds).
+pub fn noted_off(home: &Path) -> Option<f64> {
+    let b = read_plain(&own_folder(home)?.join(OFF), 64)?;
+    std::str::from_utf8(&b).ok()?.trim().parse().ok()
 }
 
 /// What `amail` left in HOME thrown away unread (the counts were cleared).

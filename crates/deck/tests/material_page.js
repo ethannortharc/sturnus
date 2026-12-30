@@ -2,9 +2,8 @@
 // tests/kept.rs: listed, added, changed, taken away and put back; and what is being typed is there whatever is drawn
 // meanwhile.
 //
-// stdin: {"root": the repository, "id": the project, "matter": what GET /api/matter answers for it, "more": the same with
-//         one word more, "none", "first", "seven": what GET /api/material answers with nothing, one and seven listed,
-//         "full": with twelve, "bare": of a matter without a folder, "acts": [[what is sent, what the deck answers], …]
+// stdin: {"root": the repository, "id": the project, "matter": what GET /api/matter answers for it, "none",
+//         "first", "seven": what GET /api/material answers with nothing, one and seven listed, "full": with twelve, "bare": of a matter without a folder, "acts": [[what is sent, what the deck answers], …]
 //         in this order; "dropped": the seven after another page took one away, "later": what this one sends then,
 //         "held": and what it sends when that came to it under the pressed button; "stale": a line taken away that
 //         another page had changed; "joined": the list when another project was made one with this, "one": what is
@@ -55,14 +54,15 @@ const READ = '/api/material';
   out.wordless = [p.err(), p.on(), p.at('#mtLink').value];
   type('#mtWhat', 'Plans'); p.at('#mtWhat').setSelectionRange(2, 4);
   const was = p.at('#mtWhat');
-  p.world.more = input.more;
-  p.run(`DK.m[${JSON.stringify(id)}].v = more; render()`);
+  // (lines put there from another page meanwhile: the list is drawn anew, and what is typed stands as it was)
+  const read = list => { p.run(`mtLoad(${JSON.stringify(id)}, true)`); return p.answer(READ, list); };
+  await read(input.seven);
   if (p.at('#mtWhat') === was) throw new Error('the page was not drawn anew: the case holds nothing');
   out.anew = [p.at('#mtWhat').value, p.on(), [p.at('#mtWhat').selectionStart, p.at('#mtWhat').selectionEnd]];
   {
     const el = p.at('#mtWhat');
     p.page.fire('compositionstart', el);
-    p.run(`DK.m[${JSON.stringify(id)}].v = matter; render()`);
+    await read(input.none);
     const held = p.at('#mtWhat') === el;
     p.page.fire('compositionend', el);
     p.run('render()');
@@ -186,7 +186,13 @@ const READ = '/api/material';
   {
     const q = await open(`#/m/${id}/material`, input.first), once = q.shown.length;
     q.run('render()');
-    out.at = [q.shown.every(x => x === 'mtBox'), once, q.shown.length];
+    const again = q.shown.length;  // (what is above it came meanwhile: it is brought back)
+    q.tell('wheel', { target: q.page.body });
+    q.run('render()');
+    const left = q.shown.length;  // (the person moved the page: it stays where they are)
+    const r = await open(`#/m/${id}/material`, input.first), first = r.shown.length;
+    r.run('route.shown -= 5000; render()');
+    out.at = [q.shown.every(x => x === 'mtBox'), once, again, left, r.shown.length - first];
   }
   console.log(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });

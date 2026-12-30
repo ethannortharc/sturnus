@@ -14,6 +14,9 @@ use crate::py::{
 };
 use crate::read::lines_of;
 
+/// How much of what a tool was given stands in the record: of Claude Code's, and of Codex's.
+pub const KEPT: (usize, usize) = (120, 160);
+
 /// The words of a message's parts, and its tool calls as `name(what)`.
 pub fn text_of(content: &Value) -> (String, Vec<String>) {
     if let Value::String(s) = content {
@@ -43,7 +46,7 @@ pub fn text_of(content: &Value) -> (String, Vec<String>) {
                 at(&i, "skill"),
             ]);
             let name = py_str(or_ref(at(x, "name"), &NULL));
-            tools.push(format!("{name}({})", head(&what, 120)));
+            tools.push(format!("{name}({})", head(&what, KEPT.0)));
         }
     }
     (texts.join("\n"), tools)
@@ -378,7 +381,7 @@ pub fn line_items(d: &Value) -> Vec<Obj> {
             }
         } else if matches!(ptype, Some("function_call" | "custom_tool_call")) {
             let what = str_or(&[py::at(p, "arguments"), py::at(p, "input")]);
-            let text = format!("{}({})", py_str(py::at(p, "name")), head(&what, 160));
+            let text = format!("{}({})", py_str(py::at(p, "name")), head(&what, KEPT.1));
             out.push(item("tool".into(), &text, at, vec![]));
         } else if matches!(
             ptype,

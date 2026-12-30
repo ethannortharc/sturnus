@@ -18,6 +18,7 @@ getrandom.workspace = true
 libc.workspace = true
 sturnus-base.workspace = true
 sturnus-store.workspace = true
+sturnus-transcripts.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

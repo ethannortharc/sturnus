@@ -95,6 +95,10 @@ CREATE INDEX IF NOT EXISTS said_at ON said (at);
 // 6: a message whole (before, its first 4,000 characters, with nothing to say more was there). Made again are only the
 // copies of reading 5 that hold a message of exactly 4,000 characters, which may have been cut there; the others are
 // as reading 6 makes them, and counted so when the record is opened (`Book::open`).
+// said.made (new after 0.66, and so not in `SCHEMA`, which is the Python's): what a step changed, a line for each — the
+// files a file tool or a patch changed, and the folders its commands put work into a repository in (`sturnus_transcripts::
+// made`). Told by the whole of what the tool was given, of which the step's words here are only the beginning. '': nothing;
+// NULL: copied before this was kept. No copy is made again for it: who asks reads the beginning there is.
 pub const SAID_V: i64 = 6;
 pub const WORDS: &str = "CREATE VIRTUAL TABLE IF NOT EXISTS words USING fts5(text, kept UNINDEXED, seg UNINDEXED, n UNINDEXED, tokenize='trigram')";
 // how a conversation came to be a session's: 'new' (started for it), 'found' (already running, or on disk, when first
@@ -242,6 +246,14 @@ pub fn next_at(every: &str, after: f64) -> Option<f64> {
 /// Whether an item of a conversation is kept: one that says something, or that pictures came with.
 pub fn worth(it: &Value) -> bool {
     !strip(&text(get(it, "text"))).is_empty() || truthy(get(it, "pics"))
+}
+
+/// What a step changed, as it is written beside it: a line for each (none has a line's end in it); None for an item
+/// that says nothing of it.
+fn made_of(it: &Value) -> Option<String> {
+    let made = get(it, "made").as_array()?;
+    let lines: Vec<&str> = made.iter().filter_map(Value::as_str).collect();
+    Some(lines.join("\n"))
 }
 
 /// The pictures of one kept item, as written beside it.
@@ -423,6 +435,10 @@ impl Book {
         if !columns(&c, "said")?.contains("pics") {
             // (a record from before pictures were kept)
             c.execute_batch("ALTER TABLE said ADD COLUMN pics TEXT NOT NULL DEFAULT ''")?;
+        }
+        if !columns(&c, "said")?.contains("made") {
+            // (one from before a step's changes stood beside it, or a new one: `SCHEMA` is the Python's)
+            c.execute_batch("ALTER TABLE said ADD COLUMN made TEXT")?;
         }
         // (reading 6 keeps a message whole: of reading 5's copies, those that hold no message of exactly 4,000
         // characters, where reading 5 cut one, are what reading 6 would make, and count as of it. Once: after it, no
@@ -1557,7 +1573,8 @@ impl Book {
         })
     }
 
-    /// More of a conversation, read up to OFF of its file: items [{who, text, at, pics}] go after what the record has.
+    /// More of a conversation, read up to OFF of its file: items [{who, text, at, pics, made}] go after what the record
+    /// has.
     /// With WHOLE the file was read again from its start (or, CLIPPED, from as far back as is read at all): the items
     /// are all of it, in place of what the record had.
     #[allow(clippy::too_many_arguments)]
@@ -1612,8 +1629,8 @@ impl Book {
                 n += 1;
                 let pics = if truthy(get(it, "pics")) { dumps(get(it, "pics"), true) } else { String::new() };
                 c.execute(
-                    "INSERT INTO said (kept, seg, n, who, text, at, pics) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    params![kid, seg, n, Arg(&or(get(it, "who"), "")), text, Arg(get(it, "at")), pics],
+                    "INSERT INTO said (kept, seg, n, who, text, at, pics, made) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    params![kid, seg, n, Arg(&or(get(it, "who"), "")), text, Arg(get(it, "at")), pics, made_of(it)],
                 )?;
                 if self.fts && !strip(&text).is_empty() && matches!(get(it, "who").as_str(), Some("user" | "assistant")) {
                     c.execute("INSERT INTO words (text, kept, seg, n) VALUES (?, ?, ?, ?)", params![text, kid, seg, n])?;
@@ -1818,6 +1835,19 @@ impl Book {
         })
     }
 
+    /// One thing said, by where it is: item N of a session's conversation SEG, {who, text, at, nth}; nth: how many before
+    /// it in that conversation are the same in all three.
+    pub fn said_one(&self, kid: &str, seg: i64, n: i64) -> Result<Option<Row>> {
+        self.read(|c| {
+            one(
+                c,
+                "SELECT who, text, at, (SELECT count(*) FROM said b WHERE b.kept = a.kept AND b.seg = a.seg AND b.n < a.n \
+                 AND b.at IS a.at AND b.who = a.who AND b.text = a.text) AS nth FROM said a WHERE kept = ? AND seg = ? AND n = ?",
+                params![kid, seg, n],
+            )
+        })
+    }
+
     /// One picture as the record keeps it ({p, o, l, h, t, w, ht, k}): the I-th of item N of a session's conversation SEG.
     pub fn pic(&self, kid: &str, seg: i64, n: i64, i: i64) -> Result<Option<Value>> {
         let r = self.read(|c| {
@@ -1869,8 +1899,8 @@ impl Book {
         f.is_file().then_some(f)
     }
 
-    /// Where something was said: [{kept, seg, n, who, text, at}], the latest first. Three characters or more go by the
-    /// index; fewer, or with no index, by a plain look through.
+    /// Where something was said: [{kept, seg, n, who, text, at, pics}], the latest first. Three characters or more go by
+    /// the index; fewer, or with no index, by a plain look through.
     pub fn find(&self, q: &str, limit: i64) -> Result<Vec<Row>> {
         let q = strip(q);
         if q.is_empty() {
@@ -1878,13 +1908,13 @@ impl Book {
         }
         self.read(|c| {
             if self.fts && py_len(q) >= 3 {
-                let sql = "SELECT s.* FROM words w JOIN said s ON s.kept = w.kept AND s.seg = w.seg AND s.n = w.n WHERE words MATCH ? ORDER BY s.at DESC LIMIT ?";
+                let sql = "SELECT s.kept, s.seg, s.n, s.who, s.text, s.at, s.pics FROM words w JOIN said s ON s.kept = w.kept AND s.seg = w.seg AND s.n = w.n WHERE words MATCH ? ORDER BY s.at DESC LIMIT ?";
                 dicts(c, sql, params![format!("\"{}\"", q.replace('"', "\"\"")), limit])
             } else {
                 let like = format!("%{}%", q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
                 dicts(
                     c,
-                    "SELECT * FROM said WHERE who IN ('user', 'assistant') AND text LIKE ? ESCAPE '\\' ORDER BY at DESC LIMIT ?",
+                    "SELECT kept, seg, n, who, text, at, pics FROM said WHERE who IN ('user', 'assistant') AND text LIKE ? ESCAPE '\\' ORDER BY at DESC LIMIT ?",
                     params![like, limit],
                 )
             }

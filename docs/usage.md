@@ -4,7 +4,7 @@ Which parts of Sturnus you use, how often and for how long: the pages you open a
 
 And what the agents' work costs: the tokens their requests used, read from their own conversation files, with an estimate in dollars at the API's list price, by project, session, model and sub-agent (see [What the agents' work costs](#what-the-agents-work-costs)). It is there so that you can see where your allowance goes.
 
-And when the agents work: how much of each day and week, for how long without a stop, on what, and which hours are free, read from the same files (see [When the agents work](#when-the-agents-work)).
+And when the agents work: how much of each day and week, for how long without a stop, on what, and which hours are free, read from the same files; and beside it your own time, so that you see how much of theirs one hour of yours gave (see [When the agents work](#when-the-agents-work)).
 
 Usage is a built-in plugin. It is on unless you switch it off (see [Switching it off](#switching-it-off)).
 
@@ -19,11 +19,11 @@ Usage is a built-in plugin. It is on unless you switch it off (see [Switching it
 | An `amail` command a session runs | its first word, and its second for the commands that have one: `send`, `app deploy`, `task add`; for `help`, the topic it gave (`help mail`, also for `amail help send`). Never an argument. Not what hooks, the status line and git run (`hook`, `statusline`, `prepush`) | how many times |
 | What you said to the bot | how each ended, as 情报 → 落实 says it: carried out, under way, yours to settle, only kept, failed, dropped; and handed to a session (`other`, see below) | how many sentences, said while usage was on |
 
-The time before you counts only while the tab is seen and has the focus and you did something in the last minute (a key, the pointer, a scroll, a touch). While you work inside a page shown within Sturnus (a frame of the page, which keeps your keys and pointer to itself), you count as there for up to 10 minutes without one. One stay on a page counts at most 30 minutes. A hidden tab counts nothing and does nothing.
+The time before you counts only while the tab is seen and has the focus and you did something in the last minute (a key, the pointer, the wheel, a touch; a page that scrolls by itself as an agent's words come in is not you). While you work inside a page shown within Sturnus (a frame of the page, which keeps your keys and pointer to itself), you count as there for up to 10 minutes without one. One stay on a page counts at most 30 minutes. A hidden tab counts nothing and does nothing.
 
 Words handed to a session (a sentence sent to the matter it was judged for, or a step carried out in a session) are counted as **handed to a session** (`other`): 情报 → 落实 tells how they fared there from the live session, which the record does not hold. A sentence kept as a thought from a judging is counted as *only kept*, as the page says of a thought it cannot find. Sentences said while usage is off are never counted, also once it is on again.
 
-Counts are kept by day (a day begins at four in the morning, as the daily reports have it), for 400 days.
+Counts are kept by day (a day begins at four in the morning, as the daily reports have it), for 400 days. Beside them it is kept from when to when a page of Sturnus was before you (no page's name, no device), for your time in [When the agents work](#your-time-beside-theirs).
 
 ## Where you see it
 
@@ -48,7 +48,7 @@ Counts are kept by day (a day begins at four in the morning, as the daily report
 
 ## Nothing leaves this machine
 
-The counts are a table in Sturnus's record on this machine, and so are the agents' tokens and hours (with where each conversation file was read to). The plugin sends nothing anywhere and asks nothing of any service: the prices come with the program, and are never fetched. The page sends its counts only to Sturnus on this machine, in small batches. `amail` notes a command in a small file in the mail home (`usage/amail.log`, readable by you alone, never more than 1 MB), which Sturnus folds into its table and empties once the lines are in it; it does so only while Sturnus keeps its marker there fresh (`usage/on`, touched every 30 seconds while usage is on): a marker not touched for two minutes, of a Sturnus that stopped or of usage switched off, counts nothing, and `amail` takes away one left untouched for more than a day.
+The counts are a table in Sturnus's record on this machine, and so are the agents' tokens and hours (with where each conversation file was read to) and the times a page was before you. The plugin sends nothing anywhere and asks nothing of any service: the prices come with the program, and are never fetched. The page sends its counts only to Sturnus on this machine, in small batches. `amail` notes a command in a small file in the mail home (`usage/amail.log`, readable by you alone, never more than 1 MB), which Sturnus folds into its table and empties once the lines are in it; it does so only while Sturnus keeps its marker there fresh (`usage/on`, touched every 30 seconds while usage is on): a marker not touched for two minutes, of a Sturnus that stopped or of usage switched off, counts nothing, and `amail` takes away one left untouched for more than a day.
 
 ## Switching it off, and clearing it
 
@@ -59,7 +59,9 @@ The counts are a table in Sturnus's record on this machine, and so are the agent
 - nothing more is read of the agents' conversation files;
 - what was counted stays, and is there again when you switch it on.
 
-**Clear the counts**, under its row there while it is on, empties everything counted, the agents' tokens and hours too; it asks once more before it does. After that, counting begins anew: the agents' files are read on from where they end at that moment, and what was in them before is not read again.
+Switched on again, it reads the agents' files on from where it had stopped: what they used and did in the meantime is there after all, and so is what you said to them then, for it is in the same files. What nobody noted is lost: which pages you had before you, and when. The moment you switched it off is kept until it is on again (`usage/off` in the mail home), so that a tab left open cannot tell of that time afterwards.
+
+**Clear the counts**, under its row there while it is on, empties everything counted, the agents' tokens and hours and your own time too; it asks once more before it does. After that, counting begins anew: the agents' files are read on from where they end at that moment, and what was in them before is not read again.
 
 ## What the agents' work costs
 
@@ -134,8 +136,9 @@ In the background, while usage is on: every 5 minutes, and when the block or a s
 A panel **Activity** (「活动」) on Overview, below its counts, **by day** or **by week** (from Monday), of all agents together or of one:
 
 - **The day chosen**, today at first: a dial of its 24 hours, shaded by how many sessions were at work, with the day's index in the middle and what is usual under it; beside it the figures of the table below. A week's dial has its seven days;
-- **Day by day**: the last 14 days (or 8 weeks), a strip each on one axis, with the index, the hours at work, the hours in all and the longest stretch in columns. Press a row to choose it; what a piece of a strip or of the dial stands for is said under the pointer. Under the days, in grey, how much of each hour somebody is usually at work, with a bracket under the hours that are usually free;
-- **Where the hours went**: the hours of the day chosen by project; open a project for its sessions, each with its hours, its longest stretch, how many sentences you said to it, and its sub-agents' hours;
+- **You and the agents** (「你和 agent 的时间」), under them: your time and theirs as two bars on one scale, the one to the other (`1 : 12.7`), and the hours at work in two pieces: those you were there in, and those they worked by themselves (see [below](#your-time-beside-theirs)). A thin dark line on the dial, under each strip and under each project's bar is where you were;
+- **Day by day**: the last 14 days (or 8 weeks), the older ones folded away, a strip each on one axis, with the index, the hours at work, the hours in all, your time and the ratio in columns. Press a row to choose it; what a piece of a strip or of the dial stands for is said under the pointer. Under the days, in grey, how much of each hour somebody is usually at work, with a bracket under the hours that are usually free;
+- **Where the hours went**: the hours of the day chosen by project; open a project for its sessions, each with its hours, its longest stretch, how many sentences you said to it, and its sub-agents' hours. Your time on each stands beside theirs;
 - **Free hours**: which hours of the day are usually free, and how many a day; with a way to the scheduled tasks (「定时」);
 - **This week's allowance** of each agent: how much is used, when it starts anew, and what will be left then at this week's pace, with about how many hours of work that is; or, when it will run out before, when.
 
@@ -146,8 +149,11 @@ A panel **Activity** (「活动」) on Overview, below its counts, **by day** or
 | **Hours in all** (累计工时) | each session's hours added up: three sessions side by side for an hour are three. With it, how many worked at once, on average while any did and at most |
 | **Longest stretch** (最长连续) | a pause of up to 5 minutes between turns does not break it. By day it is cut at midnight; one that goes on now and began before the day is told whole beside it |
 | **Free** (空着) | the time that has passed with nobody at work, and the longest piece of it |
-| **Your words** (你说的话) | how many sentences you said to the agents, and the hours of work to each |
+| **Your words** (你说的话) | how many sentences you said to the agents, and the hours of work to each. Not what Sturnus or Codex put there: a notice of mail, the first words of a run by the clock |
 | **Sessions** (会话) | how many were at work, and how long their sub-agents worked |
+| **Your time** (你) | the time you were there: see [below](#your-time-beside-theirs) |
+| **Ratio** (比例) | the hours in all to one hour of yours: `1 : 12.7` |
+| **By themselves** (agent 自己干) | of the time at work, what went on while you were not there, and the longest stretch of it: your coming back ends one |
 
 A session reads the same as plain text:
 
@@ -160,11 +166,26 @@ amail usage active --agent codex --json       # of one agent; the same as data
 
 `GET /api/usage?active=1&by=day|week&agent=claude|codex&of=YYYY-MM-DD` gives it as data, to whoever is signed in; `agent` and `of` may be left out.
 
-**What is read** are the same files as for the cost, by the same rules: of a line its kind, its time, its session and its folder, and which run in the background it begins or says has ended (its number); never a word of what was said, asked or done. What is kept is a row for each stretch of work: the agent, the session, which sub-agent, the folder, from when to when.
+**What is read** are the same files as for the cost, by the same rules: of a line its kind, its time, its session and its folder, and which run in the background it begins or says has ended (its number); never a word of what was said, asked or done. What is kept is a row for each stretch of work: the agent, the session, which sub-agent, the folder, from when to when; and one for each stretch a page of Sturnus was before you: from when to when, and nothing else. When you said something is in Sturnus's record already.
 
 **How far back.** Claude Code deletes a conversation 30 days after it was last written, so the first reading goes back about that far, and the panel says from when it is whole. From then on 400 days are kept. The first reading of gigabytes of conversations is spread out as the cost's is, newest first; the panel says how far it is, and its figures grow meanwhile. If Sturnus did not read for more than 30 days, conversations may have been deleted unread: the hours then begin 30 days before it came back.
 
 **What it cannot tell.** A permission prompt in the terminal looks the same in the files as a long command: it counts for up to 15 minutes. What a session left running counts while it goes on; whether it was a server shows only when it is stopped, or after 2 hours, and what it was given until then is taken back. Codex's files do not say when a command left running ends, so of Codex nothing is counted after the turn. The allowance's outlook is this week's average pace carried on, said only once a tenth of it is used, a day has passed and two hours were worked in it.
+
+### Your time beside theirs
+
+What the agents do costs two things: their hours and yours. Two signs say that you were there:
+
+- **something you said to an agent**: from 2 minutes before it, in which you read an answer or wrote it. What Sturnus, another session, an agent's hook or a plan by the clock put there is not yours, and is not among your words; what you queued counts when it is typed in;
+- **a page of Sturnus before you**, as the pages' times are counted above: seen, in front, and something done in the last minute.
+
+Between two signs no more than 10 minutes apart you were there all along. So a talk in which you answer every few minutes is one stretch, and a night in which the agents go on is theirs alone.
+
+A stretch of yours is given to projects and sessions by what you said in it: each moment to the session you spoke to next, what comes after your last words to the last one. A stretch in which you only looked at pages belongs to none, and the list says how long that was. Of one agent, your time is what you gave its sessions.
+
+A page tells Sturnus every half a minute when it was before you. One that cannot reach it for a while (you are on the way, Sturnus is started anew) tells it afterwards, each stretch where it was, up to a day back: at once when you come back to the tab, close it, or the network is there again, and once a minute while it is hidden. Of when a page was before you while usage was off nothing is kept.
+
+**It is on the low side.** What you do elsewhere (trying in a browser what was built, an editor, another app) is not seen, and Sturnus does not watch the keyboard, the screen or another program to find out. Before the version that keeps from when to when a page was before you, only your words tell: those rows are marked `≈` (「只按你说的话推算，偏少」), in the text `*`, and in the data `partly`.
 
 ## Limits
 
@@ -173,11 +194,13 @@ amail usage active --agent codex --json       # of one agent; the same as data
 | Days kept | 400 |
 | One stay on a page | 30 minutes at most |
 | A batch from the page | 100 entries; their seconds together no more than the time since that browser's batch before it and a minute more, and never over 30 minutes (what is over is taken from the longest entries); at most 8 batches a minute from one sign-in, its tabs together; more is refused, and the page sends what was refused once more, no sooner than 30 seconds after |
+| When a page was before you, in a batch | 100 stretches, none begun more than a day ago; told again until Sturnus has them, and the same time however often it is told |
 | `amail`'s file | 1 MB; past it nothing is noted until Sturnus has folded it in (every 30 seconds) |
 | Reading the agents' files | every 5 minutes, or a minute after the last reading when asked; at most 512 MB at a time; files written within the days kept (400); a line longer than 64 MB is passed over |
 | What the agents' work costs, as shown | the 200 sessions that cost most, and 50 under each project; 50 models (the rest in one row that says how many), 50 names of models with no price; a session's 8 models and 20 kinds of sub-agents |
 | One request, as read from the agents' files | 2,000,000,000 tokens in each figure, 100,000 web searches; a count kept never passes 4,611,686,018,427,387,904 |
-| When the agents work, as shown | 14 days or 8 weeks; the 40 projects with the most hours in one, and 120 sessions in all; what is usual from the last 14 whole days, 5 at least |
+| When the agents work, as shown | 14 days or 8 weeks (10 at once, 7 on a phone, the rest by a click); the 40 projects with the most hours in one, and 120 sessions in all; what is usual from the last 14 whole days, 5 at least |
+| Your time beside theirs | 2 minutes before what you said; up to 10 minutes between two signs of you |
 | `amail usage spend`'s answer, and `amail usage active`'s | 60,000 bytes; what is over is left out, and said so |
 | Your own `prices.json` | 1 MB |
 | Different names on one day | 600, pages, actions, `amail` words and the bot's together; past them a new name is counted as `other` |

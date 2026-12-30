@@ -416,6 +416,19 @@ impl Desk {
             "set" => {
                 let s = |k: &str| py::at(b, k).as_str();
                 let hidden = py::at(b, "hidden").as_bool();
+                // (taken out of FROM, the project it was seen in: it may have been taken out, or gone to another, since)
+                if let (Some(""), Some(from)) = (s("into"), s("from")) {
+                    let rows = m.rows()?;
+                    if m.real(&rows, &mid) != m.real(&rows, from) {
+                        return Ok(ok_or(
+                            false,
+                            tx(
+                                "它已经不在这个项目里了，没有动它",
+                                "It is no longer in this project: left as it is",
+                            ),
+                        ));
+                    }
+                }
                 let ok = m.set(&mid, s("title"), hidden, s("into"), s("before"))?;
                 // (projects made one, or parted: their sessions are told accordingly from now on. Not written now, it
                 // is as soon as the record is next gone through)

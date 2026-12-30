@@ -164,6 +164,12 @@ impl Version {
             && self.place.is_empty()
             && self.tags.is_empty()
     }
+
+    /// Whether nobody has done anything with it since it was made: empty, with the files a new one gets. One the person
+    /// chose the pictures of, and wrote nothing in, is theirs by then.
+    pub fn untouched(&self) -> bool {
+        self.empty() && self.at == self.made
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -347,7 +353,7 @@ pub fn version_update(c: &Connection, v: &Version) -> anyhow::Result<bool> {
     };
     let n = c.execute(
         "UPDATE pb_versions SET title = ?, text = ?, summary = ?, where_ = ?, tags = ?, files = ?, lang = ?, state = ?,
-            by = ?, at = ?, note = ?, note_en = ?, filler = ?, proposed = ?, proposed_by = ?, proposed_at = ?
+            by = ?, made = ?, at = ?, note = ?, note_en = ?, filler = ?, proposed = ?, proposed_by = ?, proposed_at = ?
          WHERE id = ?",
         params![
             v.title,
@@ -359,6 +365,7 @@ pub fn version_update(c: &Connection, v: &Version) -> anyhow::Result<bool> {
             v.lang,
             v.state,
             v.by,
+            v.made,
             v.at,
             v.note,
             v.note_en,

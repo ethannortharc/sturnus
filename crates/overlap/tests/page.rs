@@ -59,7 +59,9 @@ fn the_line_is_drawn_escaped_opens_for_the_names_and_goes_with_the_overlap() {
         {"id": "fedcba9876543210", "a": {}, "b": {}, "files": "x"},
         {"id": "fedcba9876543211", "a": {}, "b": {}, "files": []},
         "a string"
-    ], "p-other": []}, "cut": {"p-demo": 3, "p-other": "<img src=x>"}});
+    ], "p-other": [], "p-two": [
+        {"id": "0123456789abcde0", "a": {"branch": "one"}, "b": {"branch": "two"}, "files": ["x.txt"]}
+    ]}, "cut": {"p-demo": 3, "p-other": "<img src=x>"}});
     let Some(out) = drawn(&answer, "p-demo") else {
         return;
     };
@@ -130,6 +132,14 @@ fn the_line_is_drawn_escaped_opens_for_the_names_and_goes_with_the_overlap() {
     assert!(en.contains("the main checkout (main)") && en.contains("not committed"));
     assert_eq!(out["open"], json!(["0123456789abcdef"]));
     assert_eq!(text("other"), "", "another project's page");
+    // (of a project made of several repositories, each one's lines say which it is)
+    let several = text("several");
+    assert_eq!(several.matches("class=\"lap\"").count(), 2, "{several}");
+    assert!(
+        several.contains("<span>demo：<b>feat-")
+            && several.contains("<span>two &lt;b&gt;1&lt;/b&gt;：<b>one</b> 和 <b>two</b>"),
+        "{several}"
+    );
     assert_eq!(
         text("after_bad"),
         open,
@@ -139,15 +149,22 @@ fn the_line_is_drawn_escaped_opens_for_the_names_and_goes_with_the_overlap() {
     assert_eq!(out["parts"], json!([{"view": "project", "key": "overlap"}]));
 }
 
-/// The page gives the plugin its place above a repository's work items, and draws what it adds there at each drawing.
+/// A project's first page gives the plugin its place under the changes, and draws what it adds there at each drawing; so
+/// does the page of a repository no session has worked on.
 #[test]
 fn the_project_s_page_has_the_place_and_the_frame_draws_it() {
-    let app = std::fs::read_to_string(root().join("web/app.js")).unwrap();
-    let start = app.find("function drawProjOverview(").unwrap();
-    let end = start + app[start..].find("\n}\n").unwrap();
-    let f = &app[start..end];
-    assert_eq!(f.matches("<div id=\"pjPlug\"></div>").count(), 1);
-    assert!(f.contains("if (window.dkPlugParts) dkPlugParts('project', $('#pjPlug'));"));
+    let js = std::fs::read_to_string(root().join("web/project.js")).unwrap();
+    for (built, drawn) in [
+        ("function pjBuildOver(", "function pjDrawOver("),
+        ("function pjDrawRepo(", "function pjDrawRepo("),
+    ] {
+        let body = |begins: &str| {
+            let start = js.find(begins).unwrap();
+            &js[start..start + js[start..].find("\n}\n").unwrap()]
+        };
+        assert_eq!(body(built).matches("<div id=\"pjPlug\"></div>").count(), 1);
+        assert!(body(drawn).contains("dkPlugParts('project', $('#pjPlug'));"));
+    }
     let desk = std::fs::read_to_string(root().join("web/desk.js")).unwrap();
     assert!(desk.contains("function dkPlugParts(view, box) {"));
 }

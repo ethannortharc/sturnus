@@ -289,6 +289,7 @@ impl W {
             kind: sturnus_publish::routes::kind_of(name).into(),
             path: path.to_string_lossy().into_owned(),
             size: 1,
+            version: format!("{id}-1"),
         };
         self.stand
             .files
@@ -400,14 +401,22 @@ impl W {
         };
         seen["platform"] = p["rev"].clone();
         seen["account"] = p["account"]["account"].clone();
+        for f in ["files", "files_out"]
+            .iter()
+            .flat_map(|k| pc[*k].as_array().into_iter().chain(v[*k].as_array()))
+            .flatten()
+            .filter(|f| f["id"].is_string())
+        {
+            seen["files"][f["id"].as_str().unwrap()] = f["v"].clone();
+        }
         seen
     }
 
     /// The person's act ACT on the version ID as their page shows it now: with when it last changed there and, where it
-    /// is handed to a session, what was said beside the button (`seen`).
+    /// is made final or handed to a session, what was shown with it (`seen`).
     pub fn press(&self, act: &str, id: &str) -> Value {
         let mut b = json!({"do": act, "id": id, "at": self.v(id).at});
-        if act == "version_fill" {
+        if act == "version_fill" || act == "version_ready" {
             b["seen"] = self.seen(id);
         }
         b
@@ -456,7 +465,7 @@ impl W {
             .to_string();
         let ov = self.version(&old, "hn");
         self.ok(json!({"do": "version_set", "id": ov, "title": "Show HN: old"}));
-        self.ok(json!({"do": "version_ready", "id": ov, "at": self.v(&ov).at}));
+        self.ok(self.press("version_ready", &ov));
         self.ok(json!({"do": "posted", "id": ov, "url": "https://news.ycombinator.com/item?id=4242", "at": self.v(&ov).at}));
         self.ok(json!({"do": "stat_hand", "id": ov, "name": "points", "value": 120}));
         let text: String = "长".repeat(40_000);

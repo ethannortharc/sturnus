@@ -21,7 +21,8 @@ const { p, page, at, all, words, press, serve, go, step, steps, toasts, now } = 
   p.run('build()'); p.state(); await serve();
 
   // nothing is set: each rule says so in its line; what the files say of reviews is told, and is one press from being the rule
-  a.deepEqual(all('[data-rl-row]').map(x => x.dataset.rlRow), ['review', 'subs', 'model', 'words', 'starts', 'told']);
+  a.deepEqual(all('[data-rl-row]').map(x => x.dataset.rlRow), ['review', 'subs', 'model', 'words', 'starts', 'trust', 'told']);
+  a.equal(say('trust'), '缺省信任');
   a.equal(say('review'), '没设；文件里写着Codex · gpt-6.2-sol · xhigh · 不开 Fast，最多 3 轮');
   a.equal(say('subs'), '没设；有 2 处写到它'); a.equal(say('words'), '没写'); a.equal(say('told'), '没有：上面都没设');
   a.equal(all('.rl-b').length, 0);
@@ -63,7 +64,7 @@ const { p, page, at, all, words, press, serve, go, step, steps, toasts, now } = 
   // a workspace: what holds there comes from everywhere until something else is said, and each choice says so
   a.deepEqual(all('.rl-nav a').map(x => x.dataset.rlTo), ['', input.space]); a.equal(all('.rl-nav a.on').length, 0); a.ok(at('.rl-s.top.on'));
   await go(`#/rules/w/${input.space.slice(2)}`);
-  a.ok(words('#rlTop').startsWith('garden~/'), words('#rlTop')); a.equal(at('[data-rl-row="starts"]'), null);
+  a.ok(words('#rlTop').startsWith('garden~/'), words('#rlTop')); a.equal(at('[data-rl-row="starts"]') || at('[data-rl-row="trust"]'), null);
   a.equal(words(`${row('review')} .tail`), '2 处写的不一样全局');
   press('[data-rl-open="subs"]');
   a.equal(at('[data-rl-set="subs.claude.model"]').querySelector('option').textContent, '跟全局：Opus 最新版（5.6）');
@@ -110,6 +111,9 @@ const { p, page, at, all, words, press, serve, go, step, steps, toasts, now } = 
   a.equal(p.world.location.hash, `#/new/${input.project.slice(2)}`);
   const seed = p.run('KV.seed'); a.ok(seed.includes('reviews.md「Reviews by another maker」，现在写的是 gpt-6.3-astra') && seed.includes('最多 1 轮') && seed.includes('config.toml'), seed);
   a.equal(p.waiting('new'), 0); p.run("KV.seed = ''");
+  // (from a workspace, to one there)
+  await go(`#/rules/w/${input.space.slice(2)}`); if (!at('[data-rl-align="review"]')) press('[data-rl-open="review"]'); press('[data-rl-align="review"]');
+  a.equal(p.world.location.hash, `#/new/${input.space.slice(2)}`); p.run("KV.seed = ''");
 
   // what is written, everywhere: found by what it is about, by words, and by whether it says otherwise
   await go('#/rules');
@@ -167,8 +171,8 @@ const { p, page, at, all, words, press, serve, go, step, steps, toasts, now } = 
 
   // in English no word of the page's own is left in Chinese
   p.run("LANG = 'en'; for (const k of Object.keys(sig)) delete sig[k]"); await go('#/agents'); await go('#/rules');
-  for (const key of ['review', 'subs', 'model', 'words', 'starts', 'told']) if (!at(`.open${row(key)}`)) press(`[data-rl-open="${key}"]`);
-  a.ok(all('.rl-b').length === 6); const han = page.body.textContent.match(/.{0,30}[\u4e00-\u9fff].{0,30}/); a.equal(han, null, han && han[0]);
+  for (const key of ['review', 'subs', 'model', 'words', 'starts', 'trust', 'told']) if (!at(`.open${row(key)}`)) press(`[data-rl-open="${key}"]`);
+  a.ok(all('.rl-b').length === 7); const han = page.body.textContent.match(/.{0,30}[\u4e00-\u9fff].{0,30}/); a.equal(han, null, han && han[0]);
   a.deepEqual(steps.map(s => s.sent), []);
   console.log(JSON.stringify('ok'));
 })().catch(e => { console.error(e && e.stack || e); process.exit(1); });

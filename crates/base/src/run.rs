@@ -13,6 +13,26 @@ use crate::py::repr_str;
 /// An environment given to a program in place of this process's own: name to value.
 pub type Env = BTreeMap<String, String>;
 
+/// What of an environment is one repository's to git, whatever folder it is asked about (`git rev-parse --local-env-vars`):
+/// what git starts, a hook for one, has it, and so has all that is started from there.
+pub const GIT_NAMES: [&str; 15] = [
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_CONFIG",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_GRAFT_FILE",
+    "GIT_INDEX_FILE",
+    "GIT_NO_REPLACE_OBJECTS",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_PREFIX",
+    "GIT_SHALLOW_FILE",
+    "GIT_COMMON_DIR",
+];
+
 /// What a program run left: `subprocess.CompletedProcess` (its return code, and what it wrote, as text).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ran {
@@ -203,6 +223,7 @@ impl Run {
         let Some(first) = self.argv.first() else {
             return Err(Failed::Start("list index out of range".into()));
         };
+        let _at = crate::pace::on(format!("run {}", known(&self.argv)));
         let mut cmd = Command::new(first);
         cmd.args(&self.argv[1..]);
         if let Some(env) = &self.env {
@@ -300,6 +321,45 @@ impl Run {
             stderr: text_of(&err),
         })
     }
+}
+
+/// The programs the deck runs for its own work: a run goes by their names in `pace`.
+const KNOWN: [&str; 12] = [
+    "git",
+    "tmux",
+    "zellij",
+    "claude",
+    "codex",
+    "sh",
+    "ps",
+    "lsof",
+    "tailscale",
+    "launchctl",
+    "systemctl",
+    "security",
+];
+
+/// What a run goes by in `pace`: the program's name, git's with what it is asked, and `other` for one that is not of
+/// the deck's own (its name may be the person's).
+fn known(argv: &[String]) -> String {
+    let name = argv[0].rsplit('/').next().unwrap_or("");
+    if !KNOWN.contains(&name) {
+        return "other".into();
+    }
+    let mut rest = argv[1..].iter();
+    while name == "git"
+        && let Some(a) = rest.next()
+    {
+        match a.as_str() {
+            "-C" | "-c" | "--git-dir" | "--work-tree" | "--namespace" => _ = rest.next(),
+            a if a.starts_with('-') => {}
+            a if a.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') => {
+                return format!("git {a}");
+            }
+            _ => break,
+        }
+    }
+    name.into()
 }
 
 /// `run(argv, timeout, env=ENV)`: the program's code and output; code 1 and the reason as its stderr when it could not
@@ -410,6 +470,21 @@ mod tests {
             )
         );
         assert!(t.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn a_run_goes_by_the_name_of_a_program_of_the_deck_s_and_git_s_by_what_it_is_asked() {
+        let of = |a: &[&str]| known(&sv(a));
+        let asked = ["git", "-C", "/w/app", "-c", "core.quotepath=off", "status"];
+        assert_eq!(of(&asked), "git status");
+        let bare = ["/usr/bin/git", "--git-dir=/w/a.git", "rev-list", "main...x"];
+        assert_eq!(of(&bare), "git rev-list");
+        let apart = ["git", "--git-dir", "secret", "--work-tree", "mine", "log"];
+        assert_eq!(of(&apart), "git log");
+        assert_eq!(of(&["git", "/w/Secret", "status"]), "git");
+        assert_eq!(of(&["/opt/homebrew/bin/tmux", "ls", "-F", "x"]), "tmux");
+        assert_eq!(of(&["/w/my-own-tool", "x"]), "other");
+        assert_eq!(of(&["my-git"]), "other");
     }
 
     #[test]

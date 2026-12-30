@@ -1102,7 +1102,6 @@ fn the_help_names_the_commands_and_a_session_is_told_when_to_reach_for_an_app() 
     assert!(apps::cli::HELP.contains("how to give an app tools agents can use"));
     assert_eq!(
         apps::cli::BLURB,
-        "a program this machine should keep running \u{2014} a monitor, a console, a web tool \u{2014} is sturnus's to \
-         run, not a background shell's"
+        "a program to be kept running here (a monitor, a web tool) is sturnus's to run, not a background shell's"
     );
 }

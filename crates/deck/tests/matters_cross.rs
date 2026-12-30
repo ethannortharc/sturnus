@@ -871,6 +871,8 @@ fn how_sessions_stand_and_where_words_for_a_matter_go() {
 fn what_is_said_at_the_line() {
     let mut p = setup();
     let say_app = json!({"kind": "say", "matter": "$app", "why": "a go-ahead for it"});
+    let tasks = |list: serde_json::Value| json!({"do": "tasks", "list": list});
+    let reports = json!([{"id": "t-1", "scope": "p-x", "title": "Reports", "status": "done", "now": "merged yesterday", "at": 1_764_799_000.0, "decisions": [], "sessions": []}]);
     p.extend([
         // (cards called by name, with no model asked)
         json!({"do": "card", "text": "看板", "only": "", "own": false}),
@@ -913,7 +915,7 @@ fn what_is_said_at_the_line() {
         tell("what was done yesterday"),
         save("q1", json!([1, "ask"])),
         json!({"do": "wait", "ask": "$q1"}),
-        json!({"do": "tasks", "list": [{"id": "t-1", "scope": "p-x", "title": "Reports", "status": "done", "now": "merged yesterday", "at": 1_764_799_000.0, "decisions": [], "sessions": []}]}),
+        tasks(reports.clone()),
         answers(json!([
             say_model(json!({"kind": "ask", "matter": "", "why": "about the record", "terms": ["Reports"], "days": 3})),
             say_model(json!({"answer": "It is done [S1].", "used": ["S1"], "blocks": [{"kind": "list", "title": "T", "items": [{"text": "done", "s": "S1"}]}]}))
@@ -937,6 +939,9 @@ fn what_is_said_at_the_line() {
         tell("a first page of everything said"),
         save("w1", json!([1, "ask"])),
         json!({"do": "wait", "ask": "$w1"}),
+        // (of one project, which has no task: the Python gives such a question the tasks of all others, the Rust none
+        // (crates/matters/tests/cross.rs checks that). So there is none meanwhile)
+        tasks(json!([])),
         answers(json!([
             say_model(json!({"kind": "idea", "matter": "$lib", "why": ""})),
             say_model(json!({"answer": "A thought.", "next": {"do": "keep", "matter": "$lib", "why": "a preference"}}))
@@ -944,6 +949,7 @@ fn what_is_said_at_the_line() {
         tell("I like the quiet look better"),
         save("w2", json!([1, "ask"])),
         json!({"do": "wait", "ask": "$w2"}),
+        tasks(reports),
         answers(json!([
             {"say": "not json at all"},
             {"raise": ["RuntimeError", "exit 1"]}

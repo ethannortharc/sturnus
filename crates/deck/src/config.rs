@@ -357,6 +357,12 @@ pub fn sessions_start(cfg: &Value) -> bool {
     !matches!(py::get(cfg, "sessions_start"), Value::Bool(false))
 }
 
+/// The setting `trust_folders` as it holds: whether a folder in which a session is opened is noted as trusted in its
+/// agent's own list, so that the agent does not ask first (`kept::trust`). On unless it is set to `false`.
+pub fn trust_folders(cfg: &Value) -> bool {
+    !matches!(py::get(cfg, "trust_folders"), Value::Bool(false))
+}
+
 // ---------- going on after a usage limit ----------
 
 /// The words typed into a session whose usage limit started anew, to have it go on, when the settings name none.

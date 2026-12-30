@@ -11,7 +11,7 @@
     "summary": null,
     "link": {"needed": false, "about": "Put the link into a post's text where it belongs; X shows a card for the first link.", "about_zh": "把链接写进某一条帖子的正文里；X 会给第一个链接显示卡片。"},
     "where": null,
-    "tags": {"most": 2, "each": 30, "about": "Hashtags, without #: one or two at most, or none.", "about_zh": "话题标签，不带 #：最多一两个，或不加。"},
+    "tags": {"most": 2, "each": 30, "mark": "#", "about": "Hashtags, without #: one or two at most, or none. They go at the end of the first post, and count in it.", "about_zh": "话题标签，不带 #：最多一两个，或不加。它们放在第一条的末尾，算在它的字数里。"},
     "images": {"least": 0, "most": 20, "about": "X raised a post's pictures from 4 to 20 in late 2026; an app that is behind may still take 4.", "about_zh": "X 在 2026 年底把一条帖子的图片从 4 张提到 20 张；没更新的客户端可能还只收 4 张。"},
     "video": {"needed": false},
     "apart": [["images", "video"]]

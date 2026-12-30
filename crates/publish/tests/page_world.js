@@ -1,7 +1,8 @@
 // The world publish.js is run in by the tests of its page (publish_page.js, live.js): the script whole, as the browser
 // runs it after the page's own scripts, with the page's own esc, ago and the workflows page's dkWfTxt and dkSee from
-// desk.js; the rest of what it names is given here, and a name it uses that is not given is an error, so that nothing is
-// drawn by a stand-in without this file saying so. (not strict: `with` gives the script its names)
+// desk.js, its Markdown (md.js whole) and the address of a matter's file (files.js); the rest of what it names is given
+// here, and a name it uses that is not given is an error, so that nothing is drawn by a stand-in without this file saying
+// so. (not strict: `with` gives the script its names)
 //
 // inWorld(input, driver, more): `input` {"web": the page's folder, "publish_js": the plugin's script}; `driver` text run
 // after the script, where its own names can be used; `more(given)` what else is given, or given otherwise. Answers the
@@ -26,6 +27,7 @@ module.exports = function inWorld(input, driver, more) {
     line(app, 'const esc = '), block(app, 'function ago('), line(app, 'const agoT = '),
     line(desk, 'const DKPLUG = '), line(desk, 'const dkHref = '), line(desk, 'const dkWfTxt = '),
     line(desk, 'const DKUNSEEN = '), line(desk, 'const dkSee = '),
+    line(read('files.js'), 'function flFileUrl('), read('md.js'),
   ].join('\n');
   const kept = {}, given = {};
   Object.assign(given, {
@@ -39,6 +41,8 @@ module.exports = function inWorld(input, driver, more) {
     t: (zh, more) => (more ? zh.replace(/\{(\w+)\}/g, (_, k) => more[k]) : zh),
     dkOn: () => false, dkPlugged() {}, toast() {}, render() {}, build() {}, phone: () => false, underPress: () => false,
     dkK: id => `#/k/${encodeURIComponent(id)}`, $: () => null, dkFrame: b => b, __on: {},
+    // (a picture opened large, show.js: what it is asked to show is kept; and of marks an agent writes with a colon it knows none)
+    ShThing: class { constructor(o) { Object.assign(this, o); } }, shOpen: x => given.__opened.push(x), __opened: [], shKnows: () => false,
   }, more(given));
   const world = new Proxy(given, {
     has: (t, k) => typeof k === 'string' && (k in t || !(k in globalThis)),

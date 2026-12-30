@@ -270,6 +270,15 @@ impl Home {
             .unwrap();
     }
 
+    /// Lines of a conversation as the agent's program writes them, copied into the record as the deck copies them.
+    fn lines(&self, kid: &str, all: &[Value]) {
+        let data: String = all.iter().map(|l| format!("{l}\n")).collect();
+        let file = format!("{}/{kid}.jsonl", self.home);
+        let items = sturnus_transcripts::said_of(data.as_bytes(), &file, 0, None);
+        let items: Vec<Value> = items.into_iter().map(Value::Object).collect();
+        self.book.say(kid, 1, &file, 0, &items, 0, false).unwrap();
+    }
+
     fn went(&self, kid: &str) -> Vec<(String, String)> {
         self.book
             .read(|c| {
@@ -1040,6 +1049,57 @@ fn placed_a_whole_session_goes_where_the_person_puts_it_and_back() {
     assert!(!h.m.place(&k, "m-none", "said", None).unwrap());
     assert!(!h.m.place(&k, &launch, "judged", None).unwrap());
     assert_eq!(h.went(&k)[0], ("app".into(), "steps".into()));
+}
+
+/// Which project of the record each folder of a list is (`of_roots`), as the sessions' own rows have it: by the name the
+/// person gave it, and the other's where it was made one with another, with the id it has by itself (its own address, and
+/// what was begun there, are by that one); none where no session has worked.
+#[test]
+fn placed_a_folder_is_known_by_the_project_the_record_has_of_it() {
+    let _s = serial();
+    let h = Home::two();
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let k = h.session("both", None, 1000.0);
+    h.say(&k, "user", "look at the app", json!(10));
+    h.say(&k, "tool", &format!("Read({app}/a.py)"), json!(11));
+    let roots = [app.as_str(), lib.as_str()];
+    assert!(h.m.of_roots(&roots).unwrap().is_empty()); // (never gone through)
+    h.index();
+    let of = h.m.of_roots(&roots).unwrap();
+    assert_eq!(
+        json!(of),
+        json!({&app: {"matter": h.mid("app"), "title": "app"}})
+    );
+    h.say(&k, "user", "and the library", json!(20));
+    h.say(&k, "tool", &format!("Read({lib}/c.py)"), json!(21));
+    h.index();
+    assert!(
+        h.m.set(&h.mid("app"), Some("The app"), None, None, None)
+            .unwrap()
+    );
+    assert!(
+        h.m.set(&h.mid("lib"), None, None, Some(&h.mid("app")), None)
+            .unwrap()
+    );
+    let of = h.m.of_roots(&roots).unwrap();
+    assert_eq!(
+        json!(of),
+        json!({&app: {"matter": h.mid("app"), "title": "The app"},
+               &lib: {"matter": h.mid("app"), "title": "The app", "merged": h.mid("lib")}})
+    );
+    // (the same words as the session's own row has)
+    let row = &h.m.of_sessions().unwrap()[&k];
+    assert_eq!(
+        (&row["id"], &row["title"]),
+        (&of[&app]["matter"], &of[&app]["title"])
+    );
+    // (a folder renamed in the case of its letters only is the same project, on a disk that ignores case)
+    if cfg!(target_os = "macos") {
+        let renamed = app.replace("/app", "/App");
+        std::fs::rename(&app, &renamed).unwrap();
+        let of = h.m.of_roots(&[renamed.as_str()]).unwrap();
+        assert_eq!(of[&renamed]["matter"], json!(h.mid("app")));
+    }
 }
 
 /// One session's new words gone through by themselves (`index_one`): what an answer acted on at once goes by ("this
@@ -1926,6 +1986,342 @@ fn way_a_matter_opened_and_its_threads_pulled() {
     assert_eq!(h.m.commit(&app, "main").unwrap(), None); // (a commit is named by its hash: not a branch,
     assert_eq!(h.m.commit(&app, &format!("{id}..main")).unwrap(), None); // … and not a span of them)
     assert_eq!(h.view("m-none", json!({}), &[], None), None);
+}
+
+/// What the tasks' record calls the project in the folder P while that is no repository.
+fn plain_scope(p: &str) -> String {
+    let hex = |b: &[u8]| b.iter().map(|b| format!("{b:02x}")).collect::<String>();
+    let real = std::fs::canonicalize(p).unwrap();
+    let sum = <sha1::Sha1 as sha1::Digest>::digest(real.to_str().unwrap().as_bytes());
+    format!("d-{}", &hex(&sum)[..12])
+}
+
+/// A task under way, noted for SCOPE, with one decision of its own.
+fn noted_task(id: &str, scope: &str, at: f64) -> Value {
+    json!({"id": id, "scope": scope, "title": id, "status": "doing", "now": "", "next": "", "results": [], "sessions": [], "at": at, "made": at,
+           "decisions": [{"what": format!("decided in {id}"), "by": "agent", "at": at}]})
+}
+
+/// A session at work in each of FOLDERS.
+fn at_work(h: &Home, folders: &[&str], now: f64) {
+    for (i, f) in folders.iter().enumerate() {
+        let at = now - 900.0 + i as f64;
+        let k = h.session(&format!("session {i}"), Some(f), at);
+        h.say(&k, "user", "go on", json!(at));
+        h.say(&k, "tool", &format!("Edit({f}/one.md)"), json!(at + 1.0));
+    }
+    h.index();
+}
+
+/// What agents noted is the project's, whatever its folder is: one without a repository, one that got its repository
+/// after the first notes, and one that was made one with another. Each decision keeps its name as others come, the same
+/// on the desk and on the project's page.
+#[test]
+fn way_what_was_noted_for_a_folder_is_its_project_s() {
+    let _s = serial();
+    let h = Home::two();
+    let now = now();
+    let atlas = format!("{}/atlas", h.ws);
+    write(&format!("{atlas}/one.md"), "one");
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    at_work(&h, &[&app, &lib, &atlas], now);
+    let mut tasks = vec![
+        noted_task("of the app", &(h.m.key_of)(&app), now - 500.0),
+        noted_task("before its git", &plain_scope(&app), now - 400.0),
+        noted_task("of the lib", &(h.m.key_of)(&lib), now - 300.0),
+        noted_task("of the atlas", &plain_scope(&atlas), now - 200.0),
+        noted_task("of no one here", "p-0123456789ab", now - 100.0),
+    ];
+    let mids = [h.mid("app"), h.mid("lib"), Matters::mid("repo", &atlas)];
+    let noted = |mid: &str, tasks: &[Value]| {
+        let v = h.view(mid, json!({}), tasks, Some(now)).unwrap();
+        (
+            sorted(texts(v["open"].as_array().unwrap(), "title")),
+            texts(v["settled"].as_array().unwrap(), "what"),
+        )
+    };
+    let own = |open: &[&str]| {
+        let all = |f: &dyn Fn(&&str) -> String| open.iter().map(f).collect::<Vec<_>>();
+        (all(&|x| x.to_string()), all(&|x| format!("decided in {x}")))
+    };
+    assert_eq!(
+        noted(&mids[0], &tasks),
+        own(&["before its git", "of the app"])
+    );
+    assert_eq!(noted(&mids[1], &tasks), own(&["of the lib"]));
+    assert_eq!(noted(&mids[2], &tasks), own(&["of the atlas"]));
+    // (which project each decision was for, on the desk: none said for one of a project that is not known here)
+    let of = |tasks: &[Value]| {
+        let desk = h.desk(json!({}), tasks, now);
+        let rows = desk["decided"].as_array().unwrap().clone();
+        let name = |d: &Value, k: &str| d[k].as_str().unwrap().to_string();
+        rows.iter()
+            .map(|d| (name(d, "what"), (name(d, "id"), name(d, "matter"))))
+            .collect::<HashMap<_, _>>()
+    };
+    let was = of(&tasks);
+    for (what, mid) in [
+        ("of the app", mids[0].as_str()),
+        ("before its git", mids[0].as_str()),
+        ("of the lib", mids[1].as_str()),
+        ("of the atlas", mids[2].as_str()),
+        ("of no one here", ""),
+    ] {
+        assert_eq!(was[&format!("decided in {what}")].1, mid, "{what}");
+    }
+    // (the library made one with the app: what was noted for it is the app's; and others decided since)
+    assert!(h.m.set(&mids[1], None, None, Some(&mids[0]), None).unwrap());
+    tasks[0]["decisions"].as_array_mut().unwrap().insert(
+        0,
+        json!({"what": "decided since", "by": "agent", "at": now - 10.0}),
+    );
+    let all = ["before its git", "of the app", "of the lib"];
+    let v = h.view(&mids[0], json!({}), &tasks, Some(now)).unwrap();
+    assert_eq!(sorted(texts(v["open"].as_array().unwrap(), "title")), all);
+    let is = of(&tasks);
+    assert_eq!(is["decided in of the lib"].1, mids[0]);
+    let settled = v["settled"].as_array().unwrap();
+    assert_eq!(settled.len(), 4);
+    for d in settled {
+        let (what, id) = (d["what"].as_str().unwrap(), d["id"].as_str().unwrap());
+        assert_eq!(is[what].0, id, "{what}");
+        assert!(what == "decided since" || was[what].0 == id, "{what}");
+    }
+    assert_eq!(
+        settled
+            .iter()
+            .map(|d| &d["id"])
+            .collect::<HashSet<_>>()
+            .len(),
+        4
+    );
+}
+
+/// Whose the open tasks and the decisions of the project MID are, by its page, by the desk and by a sync of it.
+fn all_noted(h: &Home, mid: &str, tasks: &[Value], now: f64) -> Vec<String> {
+    let list = |v: &Value, k: &str| sorted(texts(v.as_array().unwrap(), k));
+    let v = h.view(mid, json!({}), tasks, Some(now)).unwrap();
+    let open = list(&v["open"], "title");
+    assert_eq!(list(&v["settled"], "task"), open, "settled, on the page");
+    let desk = h.desk(json!({}), tasks, now);
+    let mut told = desk["decided"].as_array().unwrap().clone();
+    told.retain(|d| d["matter"] == v["id"]);
+    assert_eq!(list(&json!(told), "task"), open, "settled, on the desk");
+    let sync = (h.m.sync(mid, &json!({}), tasks, Some(now), &json!("")))
+        .unwrap()
+        .unwrap();
+    assert_eq!(list(&sync["open"], "title"), open, "in a sync");
+    open
+}
+
+/// A folder that had a project of its own and is by now a link to another one's: what was noted in it before is still
+/// its own project's, and what is noted in the folder it leads to is that one's, whichever of the two comes first.
+#[test]
+fn way_a_folder_that_has_become_a_link_takes_nothing_from_the_one_it_leads_to() {
+    let _s = serial();
+    for (link, real) in [("app", "lib"), ("lib", "app")] {
+        let h = Home::two();
+        let now = now();
+        let (from, to) = (h.repo(link), h.repo(real));
+        at_work(&h, &[&from, &to], now);
+        let tasks = vec![
+            noted_task("before", &(h.m.key_of)(&from), now - 40.0),
+            noted_task("before its git", &plain_scope(&from), now - 30.0),
+            noted_task("there", &(h.m.key_of)(&to), now - 20.0),
+            noted_task("there before its git", &plain_scope(&to), now - 10.0),
+        ];
+        let check = || {
+            assert_eq!(
+                all_noted(&h, &h.mid(link), &tasks, now),
+                ["before", "before its git"],
+                "{link}"
+            );
+            assert_eq!(
+                all_noted(&h, &h.mid(real), &tasks, now),
+                ["there", "there before its git"],
+                "{real}"
+            );
+        };
+        check();
+        std::fs::rename(&from, format!("{from}-before")).unwrap();
+        std::os::unix::fs::symlink(&to, &from).unwrap();
+        assert_eq!((h.m.key_of)(&from), (h.m.key_of)(&to));
+        check();
+        // (made one, all of it is there; and each has its own again when they are taken apart)
+        let into = |to: &str| h.m.set(&h.mid(link), None, None, Some(to), None).unwrap();
+        assert!(into(&h.mid(real)));
+        assert_eq!(all_noted(&h, &h.mid(real), &tasks, now).len(), 4);
+        assert!(into(""));
+        check();
+    }
+}
+
+/// A folder renamed in the case of its letters only is the same project on a disk that ignores case: what was noted
+/// before is its own still, as is what is noted since, by the name the folder has now.
+#[test]
+fn way_a_folder_renamed_in_the_case_of_its_letters_keeps_what_was_noted() {
+    let _s = serial();
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    let h = Home::two();
+    let now = now();
+    let app = h.repo("app");
+    at_work(&h, &[&app], now);
+    let mut tasks = vec![
+        noted_task("before", &(h.m.key_of)(&app), now - 40.0),
+        noted_task("before its git", &plain_scope(&app), now - 30.0),
+    ];
+    let renamed = app.replace("/app", "/App");
+    std::fs::rename(&app, &renamed).unwrap();
+    let since = (h.m.key_of)(&renamed);
+    assert_ne!(tasks[0]["scope"], json!(since));
+    h.index(); // (which folders are known is read at each pass, of what the one before wrote)
+    let known = h.m.scopes_known(&renamed);
+    assert!(tasks.iter().all(|t| known.iter().any(|k| t["scope"] == *k)));
+    tasks.push(noted_task("since", &since, now - 20.0));
+    assert_eq!(
+        all_noted(&h, &h.mid("app"), &tasks, now),
+        ["before", "before its git", "since"]
+    );
+}
+
+/// What is done is out by the releases of the repository it was noted for: one that never released anything has nothing
+/// out by being made one with another that has, whichever of the two the other became.
+#[test]
+fn way_what_is_done_is_out_by_the_releases_of_its_own_repository() {
+    let _s = serial();
+    let now = now();
+    for into in ["app", "lib"] {
+        let h = Home::two();
+        let (app, lib) = (h.repo("app"), h.repo("lib"));
+        at_work(&h, &[&app, &lib], now);
+        git(&app, &["tag", "v1.0"]);
+        let done = |id: &str, folder: &str| {
+            merged(
+                &noted_task(id, &(h.m.key_of)(folder), now - 60.0),
+                json!({"status": "done", "closed": now - 60.0}),
+            )
+        };
+        let tasks = [done("of the app", &app), done("of the lib", &lib)];
+        let stage = |mid: &str| {
+            let v = h.view(mid, json!({}), &tasks, Some(now)).unwrap();
+            let mut ps = v["parts"].as_array().unwrap().clone();
+            ps.retain(|p| p["kind"] == "task");
+            let stages = Way::by(&ps);
+            let out = json!(stages.values().any(|x| x == "out"));
+            assert_eq!(v["ships"], out, "what is out is said to be: {stages:?}");
+            // (as many of each on the desk's card, which has the release beside them where there is one)
+            let desk = h.desk(json!({}), &tasks, now);
+            let cards = desk["cards"].as_array().unwrap();
+            let card = cards.iter().find(|c| c["id"] == v["id"]).unwrap();
+            assert_eq!(card["ships"], out);
+            for (st, n) in card["bar"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|x| (&x[0], &x[1]))
+            {
+                let here = stages.values().filter(|x| *st == json!(x)).count();
+                assert_eq!(n, &json!(here), "{st} of {stages:?}");
+            }
+            stages
+        };
+        let all = |of: &[(&str, &str)]| {
+            (of.iter().map(|(a, b)| (a.to_string(), b.to_string()))).collect::<HashMap<_, _>>()
+        };
+        let (a, l) = (("of the app", "out"), ("of the lib", "done"));
+        assert_eq!(stage(&h.mid("app")), all(&[a]));
+        assert_eq!(stage(&h.mid("lib")), all(&[l]));
+        let other = if into == "app" { "lib" } else { "app" };
+        assert!(
+            h.m.set(&h.mid(other), None, None, Some(&h.mid(into)), None)
+                .unwrap()
+        );
+        assert_eq!(stage(&h.mid(into)), all(&[a, l]), "all in the {into}");
+    }
+}
+
+/// What was finished in a folder that has become a link to another project's repository is not out by the releases of that
+/// one, nor are those its own. One that was moved, with a link left in its place, is the same repository still.
+#[test]
+fn way_a_release_is_of_the_repository_the_work_was_done_in() {
+    let _s = serial();
+    let now = now();
+    for moved in [false, true] {
+        let h = Home::two();
+        let (app, lib) = (h.repo("app"), h.repo("lib"));
+        at_work(&h, &[app.as_str(), &lib][usize::from(moved)..], now);
+        let scope = (h.m.key_of)(&lib);
+        let to = if moved { format!("{lib}-new") } else { app };
+        let aside = if moved {
+            to.clone()
+        } else {
+            format!("{lib}-before")
+        };
+        std::fs::rename(&lib, aside).unwrap();
+        std::os::unix::fs::symlink(&to, &lib).unwrap();
+        at_work(&h, &[&to], now + 100.0);
+        git(&to, &["tag", "v1.0"]);
+        let tasks = [merged(
+            &noted_task("of the lib", &scope, now - 60.0),
+            json!({"status": "done", "closed": now - 60.0}),
+        )];
+        let v = h.view(&h.mid("lib"), json!({}), &tasks, Some(now)).unwrap();
+        let parts = v["parts"].as_array().unwrap();
+        let is = |kind: &str| (parts.iter().filter(|p| p["kind"] == kind)).collect::<Vec<_>>();
+        let (stage, tags) = if moved { ("out", 1) } else { ("done", 0) };
+        assert_eq!(is("task")[0]["stage"], stage, "moved: {moved}");
+        assert_eq!((is("tag").len(), &v["ships"]), (tags, &json!(moved)));
+    }
+}
+
+/// A question asked of one project has that one's tasks for it, and none where it has none: never another's.
+#[test]
+fn way_a_question_about_a_project_without_tasks_is_given_no_other_s() {
+    let _s = serial();
+    let (h, now) = (Home::two(), now());
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    at_work(&h, &[&app, &lib], now);
+    let hand = h.m.add("by hand", Some(now)).unwrap().unwrap();
+    let tasks = [&app, &lib].map(|p| noted_task(p, &(h.m.key_of)(p), now - 30.0));
+    let given = |mid: &str| {
+        let (_, src) = h.m.material(&[], 2, mid, &tasks, Some(now), 14000).unwrap();
+        src.iter().filter(|x| x["kind"] == "task").count()
+    };
+    let set = |into: &str| {
+        h.m.set(&h.mid("app"), None, None, Some(into), None)
+            .unwrap()
+    };
+    assert_eq!((given(""), given(&h.mid("lib")), given(&hand)), (2, 1, 0));
+    assert!(set(&hand));
+    assert_eq!((given(&hand), given(&h.mid("app"))), (1, 1));
+    assert!(set(""));
+    assert_eq!(given(&hand), 0);
+}
+
+/// A window in which nothing was said is in no list of sessions: not on its project's page either, and in no count.
+#[test]
+fn way_a_session_with_nothing_said_is_not_on_its_project_s_page() {
+    let _s = serial();
+    let w = Way::new();
+    let blank = w.h.session("", Some(&w.app), w.now - 60.0);
+    w.h.index();
+    let live = |unsaid: bool| json!({w.k.clone(): {"st": "idle", "at": w.now}, blank.clone(): {"st": "working", "at": w.now, "unsaid": unsaid}});
+    let on = |unsaid| {
+        let v = w.h.view(&w.mid(), live(unsaid), &[], Some(w.now)).unwrap();
+        let desk = w.h.desk(live(unsaid), &[], w.now);
+        let card = desk["cards"][0].clone();
+        let in_sync = (w.h.m._stand(&w.mid(), &live(unsaid), &[], w.now)).unwrap();
+        (
+            sorted(texts(v["sessions"].as_array().unwrap(), "kept")),
+            pick(&json!([card]), &["sessions", "lead", "st"])[0].clone(),
+            in_sync.unwrap().lv.len(),
+        )
+    };
+    let (own, both) = (vec![w.k.clone()], vec![w.k.clone(), blank.clone()]);
+    assert_eq!(on(true), (own, json!([1, w.k, "idle"]), 1));
+    assert_eq!(on(false), (sorted(both), json!([2, blank, "go"]), 2));
 }
 
 #[test]
@@ -6071,6 +6467,525 @@ fn one_project_a_session_is_the_project_s_its_steps_touched_most() {
     assert!(sums(&h, &named).is_empty());
 }
 
+impl Home {
+    /// A second workspace, with repositories of its own: its id, its folder, and theirs.
+    fn beside(&self, name: &str, repos: &[&str]) -> (String, String, Vec<String>) {
+        let ws = format!("{}/Projects/{name}", self.home);
+        std::fs::create_dir_all(&ws).unwrap();
+        let repos = (repos.iter().map(|r| repo(&format!("{ws}/{r}"), 1))).collect();
+        let id = (self.book).space_add(name, &[ws.as_str()], None, "", None);
+        (id.unwrap(), ws, repos)
+    }
+
+    /// The project a session is on, by its name, as the list has it: what it hands in is filed there too.
+    #[track_caller]
+    fn on(&self, kid: &str) -> Option<String> {
+        let of = self.m.of_sessions().unwrap();
+        let files = self.m.of_kept(kid).unwrap();
+        match of.get(kid) {
+            Some(m) => assert_eq!(json!(files), m["id"]),
+            None => assert!(files.is_empty() || files == Matters::mid("talk", kid)),
+        }
+        of.get(kid).map(|m| m["title"].as_str().unwrap().into())
+    }
+
+    /// A session opened in FOLDER, with what was said and done in it, each a second after the other.
+    fn told(&self, folder: &str, at: f64, all: &[(&str, &str)]) -> String {
+        let k = self.session("a session", Some(folder), at);
+        for (i, (who, text)) in all.iter().enumerate() {
+            self.say(&k, who, text, json!(at + i as f64));
+        }
+        k
+    }
+}
+
+/// A session is its workspace's. One that clears the disk looks into every project there is, those of other workspaces
+/// too, and is about none of them, however often it looked into the largest: it stands in its own workspace by itself, and
+/// so do its words.
+#[test]
+fn one_project_a_session_that_only_looks_into_another_workspace_s_is_on_none() {
+    let _s = serial();
+    let h = Home::two();
+    let (_, field, its) = h.beside("field", &["pad"]);
+    let (app, lib, pad) = (h.repo("app"), h.repo("lib"), &its[0]);
+    let round = [
+        ("user", "the disk is full".to_string()),
+        (
+            "tool",
+            format!("Bash(du -sh {app}/target {lib}/target {pad}/target \"$HOME/Library\")"),
+        ),
+        ("tool", format!("Bash(git -C {app} worktree list)")),
+        ("user", "clear what is left over in it".to_string()),
+        (
+            "tool",
+            format!("Bash(rm -rf {app}/target {app}/dist {lib}/target)"),
+        ),
+        ("user", "how much is free now".to_string()),
+        ("tool", "Bash(df -h)".to_string()),
+    ];
+    let round: Vec<(&str, &str)> = round.iter().map(|(w, t)| (*w, t.as_str())).collect();
+    let k = h.told(&field, 1000.0, &round);
+    h.index();
+    assert_eq!((h.on(&k), sums(&h, &k)), (None, vec![]));
+    let own = [("talk", "talk"), ("talk", "carry"), ("talk", "carry")];
+    assert_eq!(h.went(&k), went(&own));
+    // (no project has a word of it, and none has come to be by it)
+    assert!(h.words(0.0, Some(&h.mid("app"))).is_empty());
+    assert!(!h.rows().contains_key(&h.mid("app")));
+    // (in the project's own workspace the one it looked into most is its project, as ever; and in no workspace)
+    let nowhere = format!("{}/elsewhere", h.home);
+    std::fs::create_dir_all(&nowhere).unwrap();
+    for (at, folder) in [(1100.0, &h.ws), (1200.0, &nowhere)] {
+        let k = h.told(folder, at, &round);
+        h.index();
+        assert_eq!(h.on(&k).as_deref(), Some("app"));
+        let all = [("app", "steps"), ("app", "steps"), ("app", "carry")];
+        assert_eq!(h.went(&k), went(&all));
+    }
+    // (it goes on, and changes a file of one: it is that one's, and its words go there or to the one of its own
+    // workspace. The one it only looked into has none of it still)
+    h.say(&k, "tool", &format!("Edit({lib}/build.sh)"), json!(1010.0));
+    h.index();
+    assert_eq!(h.on(&k).as_deref(), Some("lib"));
+    let mut left = sums(&h, &k);
+    left.sort_by_key(|s| s.1);
+    assert_eq!(left, [(Matters::mid("repo", pad), 1), ("lib".into(), 5)]);
+    assert_eq!(h.went(&k), went(&[("lib", "steps"); 3]));
+    // (and more of its work on one of its own workspace's: of those that count, the one touched most, as ever)
+    for f in ["a.md", "b.md"] {
+        h.say(&k, "tool", &format!("Edit({pad}/{f})"), json!(1011.0));
+    }
+    h.index();
+    assert_eq!(h.on(&k).as_deref(), Some("pad"));
+}
+
+/// What a session changed in a project makes it that one's, whatever workspace it is in: a file changed by a tool or a
+/// patch, or work put into the repository by the shell. What only names files there, or clears some away, does not.
+#[test]
+fn one_project_what_a_session_changed_there_counts_in_any_workspace() {
+    let _s = serial();
+    let h = Home::two();
+    let (_, field, its) = h.beside("field", &["pad"]);
+    let (lib, pad) = (h.repo("lib"), &its[0]);
+    let on = |did: &str| {
+        let look = format!("Read({lib}/a.rs)");
+        let all = [
+            ("user", "go on"),
+            ("tool", &look),
+            ("tool", &look),
+            ("tool", did),
+        ];
+        let k = h.told(&field, 1000.0, &all);
+        h.index();
+        h.on(&k)
+    };
+    for did in [
+        format!("Edit({lib}/build.sh)"),
+        format!("Write({lib}/how it is built (short).md)"),
+        format!("apply_patch(*** Begin Patch\n*** Add File: {lib}/new file.md\n+a line)"),
+        format!(
+            r#"exec(await tools.exec_command({{cmd:"apply_patch <<'E'\n*** Begin Patch\n*** Update File: build.sh\n@@\nE",workdir:"{lib}"}}))"#
+        ),
+        format!(r#"exec({{"cmd":"cd {lib} && apply_patch <<E\n*** Update File: src/a.rs\n@@"}})"#),
+        format!("Bash(git -C {lib} commit -qam 'the build')"),
+        format!("Bash(cd {lib} && git add -A && git -c user.name=T commit -am x && git push)"),
+        format!(
+            "Bash(make -C {pad} test; (cd {lib} && GIT_EDITOR=true git rebase main) | tail -3)"
+        ),
+        format!("Bash(git -C \"{lib}\" merge --ff-only topic)"),
+        format!(r#"exec({{"cmd":"git push","workdir":"{lib}"}})"#),
+        format!(r#"shell({{"command":["bash","-lc","cd {lib} && git cherry-pick abc"]}})"#),
+    ] {
+        assert_eq!(on(&did).as_deref(), Some("lib"), "{did}");
+    }
+    for did in [
+        format!("Bash(git -C {lib} log --grep commit)"),
+        format!(
+            "Bash(git -C {lib} merge-base a b; git -C {lib} worktree prune; git -C {lib} stash)"
+        ),
+        format!("Bash(rm -rf {lib}/target)"),
+        format!("Bash(make -C {lib} test)"),
+        format!("Bash(amail send builder \"see {lib}/a.rs, then git commit and git push\")"),
+        format!("Bash(cd {lib} && ls; cd {field} && git push)"),
+    ] {
+        assert_eq!(on(&did), None, "{did}");
+    }
+    // (put into its own workspace's project, with the words from a file of the other: only the one is changed)
+    assert_eq!(
+        on(&format!("Bash(git -C {pad} commit -F {lib}/words.txt)")).as_deref(),
+        Some("pad")
+    );
+    // (what a patch puts into a file of its own workspace's project names files of the other: it changed none of those)
+    let patch = format!("*** Update File: {pad}/notes.md\n@@\n+see {lib}/one.py and {lib}/two.py");
+    assert_eq!(
+        on(&format!("apply_patch(*** Begin Patch\n{patch})")).as_deref(),
+        Some("pad")
+    );
+}
+
+/// What a session changed is read of the whole of what its tools were given, as the shell reads it: here the lines of
+/// both agents' conversations, copied into the record as the deck copies them. The first of each goes past the end of
+/// the words the record keeps of a step.
+#[test]
+fn one_project_what_a_step_changed_is_told_by_the_whole_of_it() {
+    let _s = serial();
+    let h = Home::two();
+    let (_, field, its) = h.beside("field", &["pad", "My Tool"]);
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let from = |p: &str| p.replace(&format!("{}/Projects", h.home), "..");
+    let (to_app, to_lib) = (from(&app), from(&lib));
+    let (long, pad) = ("what is new in it ".repeat(12), "pad".to_string());
+    let bash = |c: &str| {
+        json!({"type": "assistant", "cwd": &field, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "name": "Bash", "input": {"command": c}}]}})
+    };
+    let exec = |program: String| json!({"type": "response_item", "payload": {"type": "custom_tool_call", "name": "exec", "input": program}});
+    let codex = |c: &str, dir: &str| {
+        let given = json!({"cmd": c, "workdir": dir});
+        exec(format!(
+            "const r = await tools.exec_command({given}); text(r.output);"
+        ))
+    };
+    let patch = |file: &str, more: &str| {
+        format!(
+            "apply_patch <<'E'\n*** Begin Patch\n*** Update File: {file}\n@@\n-a\n+b{more}\n*** End Patch\nE"
+        )
+    };
+    // (each after two looks into the app, and one into the library)
+    let on = |did: &[Value]| {
+        let k = h.told(&field, 1000.0, &[("user", "go on")]);
+        let mut all: Vec<Value> = ["app", "app", "lib"]
+            .map(|r| bash(&format!("cat {}/a.rs", from(&h.repo(r)))))
+            .to_vec();
+        all.extend_from_slice(did);
+        h.lines(&k, &all);
+        h.index();
+        h.on(&k)
+    };
+    let the = |name: &str| Some(name.to_string());
+    let tag = format!("git -C {to_app} tag -a v2.0 -m '{long}' && git -C {to_app} push --tags");
+    let release = format!("git add -A && git commit -m \"{long}\" && git push");
+    for (did, want) in [
+        (bash(&tag), the("app")),
+        (codex(&release, &to_app), the("app")),
+        (codex(&release, &app), the("app")),
+        // (as Codex writes them down: quotes and line ends within the quotes of the program)
+        (
+            codex(&format!("git -C \"{to_app}\" push origin main"), "."),
+            the("app"),
+        ),
+        (
+            codex(&format!("cd \"{to_app}\"\ngit status\ngit push"), "."),
+            the("app"),
+        ),
+        // (words to somebody else, a text, a search)
+        (
+            bash(&format!(
+                "amail send builder 'then run\ngit -C {to_app} push --tags'"
+            )),
+            None,
+        ),
+        (
+            codex(
+                &format!("amail send builder \"git -C {to_app} fetch && git -C {to_app} push\""),
+                ".",
+            ),
+            None,
+        ),
+        (
+            bash(&format!(
+                "cat > pad/notes.md <<'E'\n*** Update File: {to_app}/a.rs\ngit -C {to_app} push\nE"
+            )),
+            None,
+        ),
+        (
+            bash(&format!("rg -F '*** Update File: {to_app}/a.rs' pad")),
+            None,
+        ),
+        // (what only looks whether it would do)
+        (
+            bash(&format!("git -C {to_app} push --dry-run origin main")),
+            None,
+        ),
+        (codex("git apply --check fix.patch", &to_app), None),
+        // (a patch is of the files it names, wherever it is run)
+        (codex(&patch("../lib/f0.txt", ""), &to_app), the("lib")),
+        (codex(&patch("../lib/f0.txt", ""), &app), the("lib")),
+        (
+            bash(&format!(
+                "cd {to_app} && {}",
+                patch(&format!("{}/a.md", its[0]), &format!(" see {app}/a.rs"))
+            )),
+            the("pad"),
+        ),
+        (
+            exec(format!(
+                "await tools.apply_patch(`*** Begin Patch\n*** Update File: {to_lib}/f0.txt\n@@\n-a\n+b\n*** End Patch`)"
+            )),
+            the("lib"),
+        ),
+        // (the ways to say where)
+        (
+            bash(&format!(
+                "git -C {to_app} -c user.name=\"Release Bot\" commit -m release"
+            )),
+            the("app"),
+        ),
+        (
+            bash(&format!(
+                "git -C {} -C app push",
+                to_app.rsplit_once('/').unwrap().0
+            )),
+            the("app"),
+        ),
+        (
+            bash(&format!(
+                "git -C \"$HOME/Projects/{}\" push",
+                to_app.strip_prefix("../").unwrap()
+            )),
+            the("app"),
+        ),
+        (bash(&format!("/usr/bin/git -C {to_app} push")), the("app")),
+        // (a shell within the shell, which is left at its end)
+        (
+            bash(&format!(
+                "cd pad; sh -c 'cd ../{to_app} && git log'; git push"
+            )),
+            Some(pad.clone()),
+        ),
+        (
+            bash(&format!("sh -c 'cd {to_app} && git push'")),
+            the("app"),
+        ),
+        // (a folder with a space in its name)
+        (bash("cd 'My Tool' && git commit -qam x"), the("My Tool")),
+        (
+            json!({"type": "assistant", "cwd": &field, "message": {"role": "assistant", "content": [
+            {"type": "tool_use", "name": "Write", "input": {"file_path": format!("{}/a b.md", its[1])}}]}}),
+            the("My Tool"),
+        ),
+    ] {
+        assert_eq!(on(std::slice::from_ref(&did)), want, "{did}");
+    }
+    // (the next step begins where the one before left the shell)
+    let at = |dir: &str, c: &str| {
+        let mut l = bash(c);
+        l["cwd"] = json!(dir);
+        l
+    };
+    assert_eq!(on(&[bash("cd pad"), at(&its[0], "git push")]), Some(pad));
+    assert_eq!(on(&[at(&app, "git push")]), the("app"));
+}
+
+/// The project a session was opened in, or for, is its own in whatever workspace it is put.
+#[test]
+fn one_project_the_one_a_session_was_opened_in_or_for_counts_in_any_workspace() {
+    let _s = serial();
+    let h = Home::two();
+    let (space, field, its) = h.beside("field", &["pad"]);
+    let (app, lib) = (h.repo("app"), h.repo("lib"));
+    let look = |p: &str| format!("Read({p}/a.rs)");
+    let in_it = h.told(
+        &app,
+        1000.0,
+        &[
+            ("user", "how does it stand"),
+            ("tool", "Bash(git status)"),
+            ("tool", &look(&app)),
+            ("user", "and the library"),
+            ("tool", &look(&lib)),
+        ],
+    );
+    h.book.set(&in_it, &json!({"space": space})).unwrap();
+    h.index();
+    assert_eq!(h.on(&in_it).as_deref(), Some("app"));
+    assert_eq!(h.went(&in_it), went(&[("app", "steps"), ("app", "carry")]));
+    // (it looks more into another, of that workspace or of neither: it is on that one no more than before)
+    for _ in 0..3 {
+        h.say(&in_it, "tool", &look(&lib), json!(1010.0));
+    }
+    h.index();
+    assert_eq!(h.on(&in_it).as_deref(), Some("app"));
+    let for_it = h.session("for the app", Some(&field), 1100.0);
+    assert!(h.m.place(&for_it, &h.mid("app"), "start", None).unwrap());
+    for (who, text) in [
+        ("user", "go on with it".to_string()),
+        ("tool", look(&its[0])),
+        ("tool", look(&app)),
+        ("tool", look(&app)),
+    ] {
+        h.say(&for_it, who, &text, json!(1101.0));
+    }
+    h.index();
+    assert_eq!(h.on(&for_it).as_deref(), Some("app"));
+    assert_eq!(h.went(&for_it), went(&[("app", "steps")]));
+}
+
+/// In a session about a project of its own workspace, what was said while the agent only looked into another workspace's
+/// was said for the session's project. A look into another of its own workspace's takes the words there, as ever.
+#[test]
+fn one_project_words_do_not_go_to_another_workspace_s_that_was_only_looked_into() {
+    let _s = serial();
+    let h = Home::two();
+    let (_, field, its) = h.beside("field", &["pad", "kit"]);
+    let app = h.repo("app");
+    let k = h.told(
+        &field,
+        1000.0,
+        &[
+            ("user", &format!("do it as {app}/README.md has it")),
+            ("tool", &format!("Read({app}/README.md)")),
+            ("user", "change the pad so"),
+            ("tool", &format!("Edit({}/a.rs)", its[0])),
+            ("tool", &format!("Edit({}/b.rs)", its[0])),
+            ("user", "how does the app test it"),
+            ("tool", &format!("Read({app}/tests.rs)")),
+            ("user", "and the kit"),
+            ("tool", &format!("Read({}/tests.rs)", its[1])),
+        ],
+    );
+    h.index();
+    assert_eq!(h.on(&k).as_deref(), Some("pad"));
+    assert_eq!(
+        h.went(&k),
+        went(&[
+            ("pad", "lead"),
+            ("pad", "steps"),
+            ("pad", "carry"),
+            ("kit", "steps")
+        ])
+    );
+    assert!(h.words(0.0, Some(&h.mid("app"))).is_empty());
+}
+
+/// Which projects count for a session goes by the workspace it is in now, whose each folder is now, and which projects are
+/// one now: when one of these has changed it is gone through again, also where nothing was said since.
+#[test]
+fn one_project_a_session_is_read_again_when_the_workspaces_have_changed() {
+    let _s = serial();
+    let h = Home::two();
+    let (space, field, its) = h.beside("field", &["pad"]);
+    let app = h.repo("app");
+    let look = format!("Read({app}/a.rs)");
+    let k = h.told(
+        &field,
+        1000.0,
+        &[("user", "how is it done"), ("tool", &look)],
+    );
+    let nowhere = format!("{}/elsewhere", h.home);
+    std::fs::create_dir_all(&nowhere).unwrap();
+    let free = h.told(&nowhere, 1100.0, &[("user", "and here"), ("tool", &look)]);
+    let work = format!("Edit({}/a.rs)", its[0]);
+    h.told(&field, 1200.0, &[("user", "the pad"), ("tool", &work)]);
+    let was = |on: Option<&str>, again: usize| {
+        assert_eq!((h.index(), h.index()), (again, 0));
+        assert_eq!(h.on(&k).as_deref(), on);
+        assert_eq!(h.on(&free).as_deref(), Some("app"));
+        // (asked about by itself, it is read by the same, and once)
+        assert!(!h.m.index_one(&k, None).unwrap());
+    };
+    was(None, 3);
+    // (moved by the person into the project's workspace, and back)
+    h.book.set(&k, &json!({"space": h.space})).unwrap();
+    was(Some("app"), 1);
+    h.book.set(&k, &json!({"space": space})).unwrap();
+    assert!(h.m.index_one(&k, None).unwrap());
+    was(None, 0);
+    // (gone through by a program from before this, one that was gone back to for a while: it did not note by what, and
+    // counted what was only looked into)
+    let old = |c: &rusqlite::Connection| {
+        let app = h.mid("app");
+        c.execute("UPDATE went SET matter = ? WHERE kept = ?", [&app, &k])?;
+        c.execute("UPDATE went_seen SET within = NULL WHERE kept = ?", [&k])?;
+        c.execute("INSERT INTO went_sum VALUES (?, ?, 1, 1)", [&k, &app])?;
+        Ok(())
+    };
+    h.book.tx(old).unwrap();
+    was(None, 1);
+    h.book.tx(old).unwrap();
+    assert!(h.m.index_one(&k, None).unwrap());
+    was(None, 0);
+    // (the project's folder given to its workspace, and taken away again: every session in a workspace is read again, one
+    // in none is not)
+    h.book.place_add(&space, &app).unwrap();
+    was(Some("app"), 2);
+    h.book.place_drop(&space, &app).unwrap();
+    was(None, 2);
+    // (the two projects made one: it is in both workspaces)
+    let pad = Matters::mid("repo", &its[0]);
+    assert!(
+        h.m.set(&h.mid("app"), None, None, Some(&pad), None)
+            .unwrap()
+    );
+    assert_eq!((h.index(), h.index()), (2, 0));
+    assert_eq!(h.on(&k).as_deref(), Some("pad"));
+    assert_eq!(h.went(&k), went(&[("app", "steps")]));
+}
+
+/// A project is in the workspace with the nearest folder above it, and in both where two have that folder; one that was
+/// archived takes nothing from the others.
+#[test]
+fn one_project_of_workspaces_one_inside_the_other_the_nearest_has_the_project() {
+    let _s = serial();
+    let h = Home::two();
+    let (_, field, its) = h.beside("field", &["pad"]);
+    let all = format!("{}/Projects", h.home);
+    let outer = repo(&format!("{all}/other"), 1);
+    let id = h
+        .book
+        .space_add("all", &[all.as_str()], None, "", None)
+        .unwrap();
+    let in_space = |space: &str, folder: &str, p: &str| {
+        let look = format!("Read({p}/a.rs)");
+        let k = h.told(
+            folder,
+            1000.0,
+            &[("user", "how is it done"), ("tool", &look)],
+        );
+        h.book.set(&k, &json!({"space": space})).unwrap();
+        h.index();
+        h.on(&k)
+    };
+    assert_eq!(in_space(&id, &all, &its[0]), None);
+    assert_eq!(in_space(&id, &all, &h.repo("app")), None);
+    assert_eq!(in_space(&id, &all, &outer).as_deref(), Some("other"));
+    // (a workspace kept in …/garden/workspace is what …/garden is for)
+    let near = repo(&format!("{all}/garden/tool"), 1);
+    assert_eq!(in_space(&id, &all, &near), None);
+    assert_eq!(in_space(&h.space, &h.ws, &near).as_deref(), Some("tool"));
+    h.book.space_set(&h.space, None, None, Some(true)).unwrap();
+    assert_eq!(in_space(&id, &all, &h.repo("lib")).as_deref(), Some("lib"));
+    assert_eq!(
+        in_space(&h.space, &h.ws, &h.repo("lib")).as_deref(),
+        Some("lib")
+    );
+    // (one folder, written in two ways on a disk that ignores the case of letters)
+    if cfg!(target_os = "macos") {
+        let again = field.replace("/Projects/", "/projects/");
+        let other = h
+            .book
+            .space_add("Field", &[again.as_str()], None, "", None)
+            .unwrap();
+        assert_eq!(in_space(&other, &field, &its[0]).as_deref(), Some("pad"));
+    }
+}
+
+/// The list and what a session hands in say the same of a session that is on no project by its steps: its last word is
+/// the last in the record, also where the clock said something else.
+#[test]
+fn one_project_the_last_word_is_the_last_in_the_record() {
+    let _s = serial();
+    let h = Home::two();
+    let archive = h.m.add("archive", None).unwrap().unwrap();
+    let k = h.told(&h.ws, 2000.0, &[("user", "what is there")]);
+    let later = [json!({"who": "user", "text": "put this away", "at": 1500.0})];
+    let file = format!("{}/next.jsonl", h.home);
+    h.book.say(&k, 2, &file, 0, &later, 0, false).unwrap();
+    h.index();
+    assert!(h.m.r#move(&k, 2, 1, &archive).unwrap());
+    assert_eq!(h.on(&k).as_deref(), Some("archive"));
+}
+
 #[test]
 fn one_project_a_folder_kept_without_git_is_a_project() {
     let _s = serial();
@@ -6281,6 +7196,40 @@ fn one_project_a_record_gone_through_by_other_rules_is_gone_through_again_once()
         assert_eq!(m.index(false, None, false, false).unwrap(), 0);
         assert_eq!(h.went(&k), went(&[("app", "steps"), ("lib", "steps")]));
     }
+    // (asked about by itself before that has begun, a session is gone through then: what is done by the answer is done by
+    // these rules. And the going-through of all comes to it once more)
+    let stale = || {
+        h.book
+            .tx(|c| Ok(c.execute("DELETE FROM went_sum", [])?))
+            .unwrap();
+        h.book.meta(TRACED_KEY, Some("3")).unwrap();
+        Matters::new(h.book.clone(), Some(h.roots.clone()), None, None).unwrap()
+    };
+    let m = stale();
+    assert_eq!(m.of_kept(&k).unwrap(), h.mid("lib"));
+    assert!(m.index_one(&k, None).unwrap());
+    assert_eq!(m.of_kept(&k).unwrap(), h.mid("app"));
+    assert_eq!(m.index(false, None, false, false).unwrap(), 2);
+    assert!(!m.index_one(&k, None).unwrap());
+    // (broken off after the first, and the other dropped from the record before its turn came: nothing of it is left)
+    let m = stale();
+    h.book
+        .tx(|c| {
+            Ok(c.execute_batch(&format!(
+                "CREATE TRIGGER stop BEFORE INSERT ON went_seen WHEN NEW.kept = '{other}' BEGIN SELECT RAISE(ABORT, 'off'); END"
+            ))?)
+        })
+        .unwrap();
+    assert!(m.index(false, None, false, false).is_err());
+    h.book
+        .tx(|c| Ok(c.execute_batch("DROP TRIGGER stop")?))
+        .unwrap();
+    assert_eq!(h.went(&k), went(&[("app", "steps"), ("lib", "steps")]));
+    h.book.set(&other, &json!({"archived": now()})).unwrap();
+    Book::drop(&h.book, &other).unwrap();
+    assert_eq!(m.index(false, None, false, false).unwrap(), 0);
+    assert!(h.went(&other).is_empty());
+    assert!(!m.of_sessions().unwrap().contains_key(&other));
 }
 
 /// (the record opened by a program that has just come up: nothing of the disk remembered)
@@ -6530,6 +7479,15 @@ fn one_project_a_session_works_where_its_shell_stands() {
     assert_eq!(stands("Bash(ls)", &ws, &lib), lib);
     assert_eq!(stands("Bash(cd ..)", &ws, &lib), ws);
     assert_eq!(stands("Bash((cd lib && ls))", &ws, &ws), ws); // (a subshell is left again)
+    // (as is a shell started by the step, and one whose output it takes: what follows is where it stood before)
+    let within = "Bash(cd app && sh -c 'cd ../lib && cat src/b.rs' && cat src/a.rs)";
+    assert_eq!(stands(within, &ws, &ws), app);
+    assert_eq!(
+        r.step(within, &ws, &ws).found,
+        [&app, &lib, &lib, &app].map(String::as_str)
+    );
+    assert_eq!(stands("Bash(bash -lc \"cd lib; ls\")", &ws, &ws), ws);
+    assert_eq!(stands("Bash(ls `cd lib && pwd`; cd app)", &ws, &ws), app);
     assert_eq!(stands("Read(lib/c.py)", &ws, &app), app);
     // (out of the session's folder Claude Code puts its shell back; so it does from where it cannot be told)
     assert_eq!(stands(&format!("Bash(cd {lib} && ls)"), &app, &app), app);
@@ -6539,6 +7497,19 @@ fn one_project_a_session_works_where_its_shell_stands() {
         stands(r#"exec_command({"cmd":"cd lib && ls"})"#, &ws, &ws),
         ws
     );
+    // (what a step changed by a path from there; one that is not there and is in the session's own folder, from that)
+    let changed = |p: &str, from: &str| r.changed(&[p.to_string()], &ws, from);
+    for (p, from, want) in [
+        (".", &lib, Some(&lib)),
+        ("src/new.rs", &lib, Some(&lib)),
+        ("../app/a.py", &lib, Some(&app)),
+        ("app", &lib, Some(&app)),
+        ("a.py", &ws, None),
+        ("/etc/hosts", &lib, None),
+        ("~/notes.md", &lib, None),
+    ] {
+        assert_eq!(changed(p, from), Vec::from_iter(want.cloned()), "{p}");
+    }
     let k = h.session("the library", None, 1000.0);
     h.say(&k, "user", "make the tests pass", json!(10));
     h.say(&k, "tool", &format!("Read({app}/a.py)"), json!(11));

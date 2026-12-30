@@ -110,6 +110,7 @@ fn the_places_are_the_python_s_constants() {
     let hands = || Hands {
         run: Arc::new(|_r: &sturnus_base::run::Run| panic!("nothing is run here")),
         sleep: Arc::new(|_| {}),
+        now: Arc::new(|| panic!("nobody asks the time here")),
         fetch: Arc::new(|_c: &sturnus_deck::fetch::Call| panic!("nothing is fetched here")),
         r#become: Arc::new(|_a: &[String]| panic!("nothing becomes anything here")),
         served: Arc::new(sturnus_deck::pages::Served::new(Arc::new(
@@ -1294,6 +1295,141 @@ fn install_with_no_service_keeps_three_versions() {
     let mut want = vec!["0.2.0", "0.3.0", V];
     want.sort();
     assert_eq!(versions, want);
+}
+
+/// The names in the folder P, in order.
+fn names_in(p: &str) -> Vec<String> {
+    let mut out: Vec<String> = std::fs::read_dir(p)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    out.sort();
+    out
+}
+
+/// What upgrades to earlier versions unpacked in the share folder is taken away once a version is installed (each left
+/// some 100 MB there for good until 0.63.0): not the folder this install is from or that holds it, however it is
+/// named, not a newer one, nothing of another name, none that has just come, none that is not as it was unpacked; and
+/// nothing anywhere else.
+#[test]
+fn an_install_takes_away_what_earlier_upgrades_unpacked() {
+    // (where this install is from within the share's `src`; how many seconds after all of it was put there; whether that
+    // `src` is a link; what is left there)
+    let all = [
+        "notes",
+        "sturnus-0.1.0",
+        "sturnus-0.2.0",
+        "sturnus-0.3.0",
+        "sturnus-0.4.0",
+        "sturnus-0.4.1",
+        "sturnus-0.4.2",
+        "sturnus-0.4.3",
+        "sturnus-0.40.2",
+        "sturnus-999.0.0",
+        "sturnus-mine",
+    ];
+    // (what an archive gives all of its members)
+    fn of_one_time(p: &std::path::Path) {
+        if p.is_dir() {
+            for e in std::fs::read_dir(p).unwrap() {
+                of_one_time(&e.unwrap().path());
+            }
+        }
+        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        std::fs::File::open(p).unwrap().set_modified(t).unwrap();
+    }
+    let kept = |gone: &[&str]| -> Vec<&str> {
+        all.iter().filter(|n| !gone.contains(n)).copied().collect()
+    };
+    let old = ["sturnus-0.1.0", "sturnus-0.40.2"];
+    let cases = [
+        ("sturnus-0.3.0", 7200.0, false, kept(&old)),
+        ("sturnus-0.3.0/in/side", 7200.0, false, kept(&old)),
+        // (the same folder by another name, where the file system takes both for one)
+        ("STURNUS-0.3.0", 7200.0, false, kept(&old)),
+        (
+            "sturnus-999.0.0",
+            7200.0,
+            false,
+            kept(&["sturnus-0.1.0", "sturnus-0.3.0", "sturnus-0.40.2"]),
+        ),
+        // (another upgrade unpacked them a moment ago, and is about to install from one)
+        ("sturnus-0.3.0", 3000.0, false, kept(&[])),
+        ("sturnus-0.3.0", 7200.0, true, kept(&[])),
+    ];
+    for (from, late, link, want) in &cases {
+        for with_service in [false, true] {
+            let (_dir, base) = base();
+            // (a folder whose name is a pattern too, and beside it what that pattern would find)
+            let root = format!("{base}/zq[1]");
+            let other = format!("{base}/zq1/{}", share("src/sturnus-0.1.0"));
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&other).unwrap();
+            let within = if *link {
+                "elsewhere".to_string()
+            } else {
+                share("src")
+            };
+            let mut files = source();
+            files.push(file("conf/config.json", "{\"port\": 7811}"));
+            for name in all.iter().filter(|n| **n != "sturnus-0.2.0") {
+                let v = name.strip_prefix("sturnus-").unwrap_or("");
+                for (f, text) in [
+                    ("README.md", "there"),
+                    ("VERSION", v),
+                    ("web/style.css", "a {}"),
+                ] {
+                    files.push(file(&format!("{within}/{name}/{f}"), &format!("{text}\n")));
+                }
+            }
+            files.push(json!({"path": format!("{within}/sturnus-0.2.0"), "link": "notes"}));
+            if *link {
+                files.push(json!({"path": share("src"), "link": "<root>/elsewhere"}));
+            }
+            // (this install is from such a folder itself)
+            let own = from.replace("STURNUS", "sturnus");
+            for f in source() {
+                let mut f = f.clone();
+                let p = f["path"].as_str().unwrap();
+                f["path"] = json!(p.replacen("src", &format!("{within}/{own}"), 1));
+                files.push(f);
+            }
+            let c = case(true, files, json!({"said": [check(0)], "late": late}));
+            lay(&root, &c["lay"]);
+            // (each as an upgrade unpacks it, but for four: a checkout of somebody's, one that says it is another
+            // version, one with a note of theirs in it, and one they changed)
+            let at = |p: &str| std::path::PathBuf::from(format!("{root}/{within}/{p}"));
+            std::fs::create_dir_all(at("sturnus-0.4.0/.git")).unwrap();
+            std::fs::write(at("sturnus-0.4.1/VERSION"), "0.4.0\n").unwrap();
+            let plain = |n: &&&str| !["sturnus-0.2.0", "sturnus-0.4.0"].contains(*n);
+            for name in all.iter().filter(plain) {
+                of_one_time(&at(name));
+            }
+            std::fs::write(at("sturnus-0.4.2/web/note.txt"), "mine\n").unwrap();
+            std::fs::write(at("sturnus-0.4.3/web/style.css"), "b {}\n").unwrap();
+            let src = share(&format!("src/{from}"));
+            if !std::path::Path::new(&format!("{root}/{src}")).is_dir() {
+                continue;
+            }
+            let (s, rec) = setup_for(&c, &root);
+            let step = json!({"do": "install", "src": format!("<root>/{src}"), "with_service": with_service});
+            let out = run_step(&s, &step, &root, &rec);
+            assert_eq!(
+                (&out["raised"], &out["code"]),
+                (&Value::Null, &json!(0)),
+                "{out}"
+            );
+            assert_eq!(
+                names_in(&format!("{root}/{within}")),
+                *want,
+                "from {from}, {late} s late, {link}"
+            );
+            // (whole, what is left; and of what lies elsewhere nothing is touched)
+            assert!(std::path::Path::new(&format!("{root}/{src}/web/index.html")).is_file());
+            assert!(std::path::Path::new(&format!("{root}/{within}/notes/README.md")).is_file());
+            assert!(std::path::Path::new(&other).is_dir());
+        }
+    }
 }
 
 /// With settings that are no whole JSON nothing is installed: they could not be written once the new version is in its

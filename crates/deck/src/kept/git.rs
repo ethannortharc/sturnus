@@ -10,17 +10,11 @@ use sturnus_base::{py, py_len, py_slice, tx};
 use sturnus_base::run::Failed;
 
 use crate::api::Obj;
-use crate::util::{Ran, Run, git, tilde};
+use crate::util::{Ran, git, git_run, tilde};
 
 /// `run(['git', '-C', top, …], timeout=N)`
 fn run_git(top: &str, args: &[&str], timeout: f64) -> Ran {
-    git_run(top, args, timeout).go()
-}
-
-fn git_run(top: &str, args: &[&str], timeout: f64) -> Run {
-    let mut argv = vec!["git".to_string(), "-C".to_string(), top.to_string()];
-    argv.extend(args.iter().map(|a| a.to_string()));
-    Run::new(argv).timeout(timeout)
+    git_run(top, args, timeout, &[]).go()
 }
 
 /// `(r.stderr or r.stdout).strip()[:n]`
@@ -41,11 +35,12 @@ fn four() -> String {
 }
 
 /// What git is asked about a folder's repository.
-const WHERE: [&str; 4] = [
+const WHERE: [&str; 5] = [
     "rev-parse",
     "--path-format=absolute",
     "--git-common-dir",
     "--show-toplevel",
+    "--git-dir",
 ];
 
 /// The git repository a folder is in: (its main checkout's folder, this checkout's top, its common git folder), or
@@ -54,31 +49,38 @@ pub fn repo_of(folder: &str) -> Option<(String, String, String)> {
     if folder.is_empty() || !py::isdir(folder) {
         return None;
     }
-    repo_said(&git(folder, &WHERE).unwrap_or_default())
-}
-
-/// `repo_of`, as git's answer OUT to WHERE has it.
-fn repo_said(out: &str) -> Option<(String, String, String)> {
-    let rows = py::splitlines(out);
-    if rows.len() != 2 {
-        return None;
-    }
-    let (common, top) = (py::realpath(rows[0]), py::realpath(rows[1]));
-    let root = if common.ends_with("/.git") {
-        py::dirname(&common).to_string()
-    } else {
-        top.clone()
+    let [common, top, _] = where_said(&git(folder, &WHERE)?)?;
+    let root = match common.ends_with("/.git") {
+        true => py::dirname(&common).to_string(),
+        false => top.clone(),
     };
     Some((root, top, common))
 }
 
-/// Whether FOLDER is in a git repository, for who must not go wrong about it (one session of its own in the folder another
-/// works in, say). Err, why it is not known: by its files there is one (a `.git` in it or above it), and git, asked
-/// twice, did not say so: it is not found, took too long, will not read that one, or is too old for the question.
-pub fn in_repo(folder: &str) -> Result<bool, String> {
-    if repo_of(folder).is_some() {
-        return Ok(true);
-    }
+/// Git's answer OUT to WHERE: the repository's git folder, the top of the checkout, and the checkout's own git folder (the
+/// same one, but in a worktree).
+fn where_said(out: &str) -> Option<[String; 3]> {
+    let rows: [&str; 3] = py::splitlines(out).try_into().ok()?;
+    Some(rows.map(py::realpath))
+}
+
+/// Where FOLDER is (as `where_said` has it), for who must not go wrong about it, nor wait for longer than SECS. None: it is
+/// in no repository, by its files. Err, why it is not known: by its files there is one (a `.git` in it or above it), and git
+/// did not say so: it is not found, took too long, will not read that one, or is too old for the question.
+pub(super) fn where_sure(folder: &str, secs: u32) -> Result<Option<[String; 3]>, String> {
+    let asked = git_run(folder, &WHERE, secs.into(), &[]).try_go();
+    let why = match asked {
+        Ok(r) if r.returncode == 0 => match where_said(py::strip(&r.stdout)) {
+            Some(its) => return Ok(Some(its)),
+            None => tx(
+                "这个 git 太旧，要 2.31 或更新的",
+                "this git is too old: 2.31 or newer is needed",
+            )
+            .into(),
+        },
+        Ok(r) => said(&r, 200).lines().next().unwrap_or("git").into(),
+        Err(e) => slow(&e, secs),
+    };
     // (looked for as git does: from the folder itself up, within its file system)
     let real = py::realpath(folder);
     let disk = |d: &Path| std::os::unix::fs::MetadataExt::dev(&d.metadata().ok()?).into();
@@ -87,21 +89,13 @@ pub fn in_repo(folder: &str) -> Result<bool, String> {
         .ancestors()
         .take_while(|d| disk(d) == on)
         .any(|d| d.join(".git").symlink_metadata().is_ok());
-    if !by_files {
-        return Ok(false);
-    }
-    match git_run(folder, &WHERE, 6.0).try_go() {
-        Ok(r) if r.returncode == 0 => match repo_said(py::strip(&r.stdout)) {
-            Some(_) => Ok(true),
-            None => Err(tx(
-                "这个 git 太旧，要 2.31 或更新的",
-                "this git is too old: 2.31 or newer is needed",
-            )
-            .into()),
-        },
-        Ok(r) => Err(said(&r, 200).lines().next().unwrap_or("git").into()),
-        Err(e) => Err(slow(&e, 6)),
-    }
+    if by_files { Err(why) } else { Ok(None) }
+}
+
+/// Whether FOLDER is in a git repository, for who must not go wrong about it (one session of its own in the folder another
+/// works in, say). Git is asked twice. Err, why it is not known (`where_sure`).
+pub fn in_repo(folder: &str) -> Result<bool, String> {
+    Ok(repo_of(folder).is_some() || where_sure(folder, 6)?.is_some())
 }
 
 /// Why git, given SECS, did not come to its end, in words.
@@ -190,7 +184,8 @@ pub fn worktree_add_carried(
             let _ = f.write_all(b"\n.claude/worktrees/\n");
         }
     }
-    let ended = git_run(&root, &["worktree", "add", &path, &branch], MAKES as f64).try_go();
+    let making: [&str; 4] = ["worktree", "add", &path, &branch];
+    let ended = git_run(&root, &making, MAKES as f64, &[]).try_go();
     if !ended.as_ref().is_ok_and(|r| r.returncode == 0) {
         return Err(not_made(&root, &path, &branch, &main, &ended));
     }
@@ -204,8 +199,22 @@ pub fn worktree_add_carried(
 /// branch or a worktree's folder has that name: (the folder for the worktree, the branch). Making the branch is what
 /// takes the name: git makes one of a name once, whoever else asks for it in the same moment (another deck, a session
 /// at its own work, the person), so what is there by that name afterwards is this worktree's, and may be taken away
-/// when it fails.
+/// when it fails. (`update-ref`, told that there must be none, makes it or makes nothing. `git branch` makes one and may
+/// end badly all the same, at noting in a config that is locked what it follows; and whose it is then, nobody can say.)
 fn claimed(root: &str, name: &str, main: &str) -> Result<(String, String), String> {
+    // (`main_branch`'s other answer is the branch HEAD is on, as git shortens it: `heads/release` where a tag is called so too)
+    let from = match main {
+        "main" | "master" => format!("refs/heads/{main}"),
+        _ => "HEAD".to_string(),
+    };
+    let Some(at) = tip(root, &format!("{from}^{{commit}}")) else {
+        return Err(tx(
+            &format!("{main} 上没有找到提交"),
+            &format!("no commit was found on {main}"),
+        )
+        .into());
+    };
+    let note = format!("branch: Created from {main}");
     let (mut branch, mut n) = (name.to_string(), 1);
     loop {
         let its = format!("refs/heads/{branch}");
@@ -214,10 +223,11 @@ fn claimed(root: &str, name: &str, main: &str) -> Result<(String, String), Strin
             &branch,
         );
         if tip(root, &its).is_none() && !py::exists(&path) {
-            match git_run(root, &["branch", &branch, main], CLAIMS as f64).try_go() {
+            let making = ["update-ref", "-m", &note, &its, &at, ""];
+            match git_run(root, &making, CLAIMS as f64, &[("LC_ALL", "C")]).try_go() {
                 Ok(r) if r.returncode == 0 => return Ok((path, branch)),
-                // (another took the name since it was looked at: the next one)
-                Ok(_) if tip(root, &its).is_some() => {}
+                // (another took the name since it was looked at, or is taking it: the next one)
+                Ok(r) if n < 200 && not_to_be_had(said(&r, usize::MAX)) => {}
                 Ok(r) => return Err(said(&r, 200).into()),
                 Err(e) => return Err(slow(&e, CLAIMS)),
             }
@@ -225,6 +235,17 @@ fn claimed(root: &str, name: &str, main: &str) -> Result<(String, String), Strin
         n += 1;
         branch = format!("{name}-{n}");
     }
+}
+
+/// Whether git, in WORDS, could not make a branch because of its name alone: another has it by now, or is taking it at this
+/// moment (its lock is there, the branch not yet; or that one was killed over it), or it is the folder of other branches
+/// (`fix`, where there is a `fix/login`).
+fn not_to_be_had(words: &str) -> bool {
+    let has = |w: &str| words.contains(w);
+    has("cannot lock ref '")
+        && (has("': reference already exists")
+            || has(".lock': File exists")
+            || has("' exists; cannot create '"))
 }
 
 /// Seconds git has for a new branch.
@@ -840,15 +861,35 @@ mod tests {
     }
 
     /// One name asked for by several at once is each time another's: making the branch takes it, and one that fails takes
-    /// away what is its own only.
+    /// away what is its own only. The same where git is slow over it: the name is locked then, and the branch not there yet.
     #[test]
     fn a_name_is_one_worktree_s_whoever_asks_in_the_same_moment() {
+        for slow in [false, true] {
+            asked_at_once(slow);
+        }
+    }
+
+    /// The hook NAME of the repository ROOT, which does what WORDS say.
+    fn hook(root: &str, name: &str, words: &str) {
         use std::os::unix::fs::PermissionsExt;
-        let (_dir, root) = repo();
-        let hook = format!("{root}/.git/hooks/post-checkout");
+        let at = format!("{root}/.git/hooks/{name}");
         std::fs::create_dir_all(format!("{root}/.git/hooks")).unwrap();
-        std::fs::write(&hook, "#!/bin/sh\ncase \"$PWD\" in *-3) exit 7;; esac\n").unwrap();
-        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::write(&at, format!("#!/bin/sh\n{words}\n")).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn asked_at_once(slow: bool) {
+        let (_dir, root) = repo();
+        hook(
+            &root,
+            "post-checkout",
+            "case \"$PWD\" in *-3) exit 7;; esac",
+        );
+        if slow {
+            // (a branch that is new, once it is locked and before it is written)
+            let new = "[ \"$1\" != prepared ] || ! grep -q '^0* [^ ]* refs/heads/' || sleep 0.3";
+            hook(&root, "reference-transaction", new);
+        }
         let gate = std::sync::Barrier::new(5);
         let made: Vec<_> = std::thread::scope(|on| {
             let ask = || {
@@ -882,6 +923,80 @@ mod tests {
         assert_eq!(tip(&root, "refs/heads/same-3"), None);
     }
 
+    /// A name that another is taking (its lock is there, the branch not yet), and one that is the folder of other branches:
+    /// the next one is taken. Where git can write no branch at all, it is said.
+    #[test]
+    fn a_name_that_cannot_be_had_is_passed_over() {
+        let (_dir, root) = repo();
+        std::fs::write(format!("{root}/.git/refs/heads/held.lock"), "").unwrap();
+        plain(&root, &["branch", "deep/er", "main"]);
+        for name in ["held", "deep"] {
+            let (path, branch) = worktree_add(&root, name).unwrap();
+            assert_eq!(branch, format!("{name}-2"));
+            assert_eq!(head_of(&path).as_deref(), Some(branch.as_str()));
+        }
+        let cannot =
+            "fatal: cannot lock ref 'refs/heads/a': Unable to create '/r/.git/refs/heads/a.lock': ";
+        assert!(not_to_be_had(&format!(
+            "{cannot}File exists.\n\nAnother git process seems"
+        )));
+        assert!(!not_to_be_had(&format!("{cannot}Permission denied")));
+        assert!(not_to_be_had(
+            "fatal: cannot lock ref 'refs/heads/a': reference already exists"
+        ));
+    }
+
+    /// A config that is locked keeps nobody from a branch, though it says that a new one is to follow what it was made from
+    /// (git made one then, could not note that, and ended badly: the next name was tried, and the next); and it is made off
+    /// the branch, where a tag is called so too, whatever the branch is called.
+    #[test]
+    fn a_branch_is_made_with_the_config_locked_and_off_the_branch_of_that_name() {
+        for main in ["main", "release"] {
+            let (_dir, root) = repo();
+            plain(&root, &["branch", "-m", main]);
+            plain(&root, &["tag", main]);
+            plain(&root, &["commit", "-q", "--allow-empty", "-m", "more"]);
+            plain(&root, &["config", "branch.autoSetupMerge", "always"]);
+            std::fs::write(format!("{root}/.git/config.lock"), "").unwrap();
+            let (told, ends) = std::sync::mpsc::channel();
+            let at = root.clone();
+            std::thread::spawn(move || told.send(worktree_add(&at, "same")));
+            let ended = ends.recv_timeout(std::time::Duration::from_secs(30));
+            let (path, branch) = ended.expect("it comes to an end").unwrap();
+            assert_eq!(branch, "same");
+            assert_eq!(head_of(&path).as_deref(), Some("same"));
+            let its = tip(&root, &format!("refs/heads/{main}"));
+            assert!(its.is_some() && tip(&root, "refs/heads/same") == its);
+            assert!(tip(&root, &format!("refs/tags/{main}")) != its);
+        }
+    }
+
+    /// What another made by the name while ours was refused is the other's: it stays. And where there is no commit to begin
+    /// at, that is said.
+    #[test]
+    fn a_branch_that_was_refused_takes_none_away() {
+        let (_dir, root) = repo();
+        // (a branch that is to be made: by another's hand just then, and this one is told no)
+        let new =
+            "[ \"$1\" = prepared ] && grep -q '^0* [^ ]*[1-9a-f][^ ]* refs/heads/same$' || exit 0";
+        let its = format!("{new}\ngit rev-parse HEAD > '{root}/.git/refs/heads/same'\nexit 1");
+        hook(&root, "reference-transaction", &its);
+        let why = with_lang(Some(Lang::En), || worktree_add(&root, "same")).unwrap_err();
+        assert!(why.starts_with("The worktree could not be made: "), "{why}");
+        assert!(
+            why.contains("aborted by") && !why.contains("still there"),
+            "{why}"
+        );
+        assert!(tip(&root, "refs/heads/same").is_some());
+        let none = tempfile::tempdir().unwrap();
+        let bare = py::realpath(&none.path().to_string_lossy());
+        plain(&bare, &["init", "-q", "-b", "main"]);
+        assert_eq!(
+            with_lang(Some(Lang::En), || worktree_add(&bare, "same")).unwrap_err(),
+            "The worktree could not be made: no commit was found on main"
+        );
+    }
+
     /// Whether there is a repository is git's word, or not known.
     #[test]
     fn a_repository_git_does_not_read_is_not_none() {
@@ -896,5 +1011,26 @@ mod tests {
         }
         let none = tempfile::tempdir().unwrap();
         assert_eq!(in_repo(&none.path().to_string_lossy()), Ok(false));
+    }
+
+    /// A checkout whose git folder was put elsewhere, and a worktree of it, are one repository's: what is kept for it by its
+    /// folder (its setup command) holds in both.
+    #[test]
+    fn a_checkout_with_its_git_folder_elsewhere_and_its_worktree_are_one_repository_s() {
+        let (_dir, root) = repo();
+        let all = tempfile::tempdir().unwrap();
+        let at = |p: &str| py::pjoin(&py::realpath(&all.path().to_string_lossy()), p);
+        std::fs::create_dir(at("meta")).unwrap();
+        let ran = |dir: &str, args: &[&str]| assert_eq!(run_git(dir, args, 20.0).returncode, 0);
+        let (its, apart) = (at("meta/.git"), at("apart"));
+        ran(
+            &root,
+            &["clone", "-q", "--separate-git-dir", &its, &root, &apart],
+        );
+        let two = at("two");
+        ran(&apart, &["worktree", "add", "-q", "-b", "two", &two]);
+        for top in [apart, two] {
+            assert_eq!(repo_of(&top), Some((at("meta"), top, its.clone())));
+        }
     }
 }

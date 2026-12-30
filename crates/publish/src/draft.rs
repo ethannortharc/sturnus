@@ -148,15 +148,19 @@ fn keys_words(p: &Platform) -> Vec<String> {
 }
 
 /// The prompt for the platform P, for the piece PIECE of the matter titled MATTER, with what the package says
-/// (PACKAGE). AGAIN: the model's last answer and what of it was over the limits, when it is asked once more.
+/// (PACKAGE) and what the pictures that go with it are called, in their order (PICTURES: said where P takes pictures, so
+/// that a text which says where each goes speaks of those there are). AGAIN: the model's last answer and what of it was
+/// over the limits, when it is asked once more.
 pub fn prompt(
     piece: &Piece,
     matter: &str,
     package: &str,
     p: &Platform,
+    pictures: &[String],
     again: Option<(&Drafted, &Checked)>,
 ) -> String {
     let lang = lang_name(&p.lang);
+    let of_pictures = p.takes.images.as_ref().filter(|f| f.most > 0);
     let thread = match &p.takes.text {
         Some(f) if f.posts > 1 => {
             " The first post must stand alone; a thread goes on one idea a post."
@@ -173,7 +177,7 @@ pub fn prompt(
          Project: {matter}\n\
          Title of the piece: {title}\n\
          What to say:\n{say}\n\
-         Link: {link}\n\n\
+         Link: {link}\n{pictures}\n\
          The project, from its package:\n{package}\n\n\
          The platform: {name}\n\
          Language of its readers: {lang}\n\
@@ -182,7 +186,7 @@ pub fn prompt(
          [data ends]\n\n\
          Write the post for {name} in {lang}: its readers' language (this holds over any note on the working language \
          below). Keep within every limit; characters are counted as a person reads them. Do not invent facts, numbers, \
-         users or quotes that are not in the material.{thread}\n\n\
+         users or quotes that are not in the material.{thread}{shown}\n\n\
          Answer with one JSON object and nothing else, with these keys:\n- {keys}\n",
         title = piece.title,
         say = piece.say,
@@ -190,6 +194,27 @@ pub fn prompt(
             "(none)"
         } else {
             &piece.link
+        },
+        pictures = match pictures {
+            _ if of_pictures.is_none() => String::new(),
+            [] => "Pictures that go with it: (none)\n".to_string(),
+            some => format!(
+                "Pictures that go with it, in their order: {}\n{}",
+                some.iter()
+                    .enumerate()
+                    .map(|(i, n)| format!("{} {n}", i + 1))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+                match of_pictures.map_or("", |f| f.about.as_str()) {
+                    "" => String::new(),
+                    how => format!("How pictures go there: {how}\n"),
+                }
+            ),
+        },
+        shown = if of_pictures.is_some() {
+            " Speak of no picture but those listed."
+        } else {
+            ""
         },
         package = if package.is_empty() {
             "(no package)"
@@ -290,8 +315,7 @@ pub enum Came {
 
 impl Publish {
     /// The files of PIECE that the platform P takes, in their order, as many as it takes: a new version's files.
-    pub fn files_for(&self, piece: &Piece, p: &Platform) -> Vec<String> {
-        let all = self.around.files(&piece.matter);
+    pub fn files_for(piece: &Piece, p: &Platform, all: &[super::FileOf]) -> Vec<String> {
         let (mut images, mut video) = (0, 0);
         let images_most = p.takes.images.as_ref().map_or(0, |f| f.most);
         let video_most = usize::from(p.takes.video.is_some());
@@ -360,6 +384,26 @@ impl Publish {
         )
     }
 
+    /// The files of PIECE's version for P, by their ids; where there is none yet, those a new one has.
+    fn goes_with(&self, piece: &Piece, p: &Platform, all: &[super::FileOf]) -> Vec<String> {
+        self.book
+            .read(|c| store::version_live(c, &piece.id, &p.id))
+            .ok()
+            .flatten()
+            .map_or_else(|| Self::files_for(piece, p, all), |v| v.files)
+    }
+
+    /// What the pictures among the files IDS are called, in their order, as the page numbers them: one that is there no
+    /// more keeps its place.
+    fn pictures_of(ids: &[String], all: &[super::FileOf]) -> Vec<String> {
+        ids.iter()
+            .filter_map(|id| match all.iter().find(|f| &f.id == id) {
+                Some(f) => (f.kind == "image").then(|| sturnus_base::clip(&f.name, 80).to_string()),
+                None => Some("(there no more)".into()),
+            })
+            .collect()
+    }
+
     /// One answer of the model for P, read; or why there is none.
     fn ask_once(&self, prompt: &str) -> Result<Drafted, String> {
         let how = Ask {
@@ -390,7 +434,12 @@ impl Publish {
             .map(|m| m.title)
             .unwrap_or_default();
         let package = package_words(self.around.package(&piece.matter).as_ref());
-        let first = self.ask_once(&prompt(piece, &matter, &package, p, None));
+        // (the files a new version gets are those the model is told of: a text that names the second picture means the
+        // second of these, whatever is done to the project's files while it writes)
+        let all = self.around.files(&piece.matter);
+        let new_files = self.goes_with(piece, p, &all);
+        let pictures = Self::pictures_of(&new_files, &all);
+        let first = self.ask_once(&prompt(piece, &matter, &package, p, &pictures, None));
         let (drafted, why) = match first {
             Err(why) => (None, Some(why)),
             Ok(d) => {
@@ -399,7 +448,8 @@ impl Publish {
                     (Some((d, false)), None)
                 } else {
                     // (too long: asked once more to shorten; then kept as it came, said to be over)
-                    match self.ask_once(&prompt(piece, &matter, &package, p, Some((&d, &c)))) {
+                    let again = Some((&d, &c));
+                    match self.ask_once(&prompt(piece, &matter, &package, p, &pictures, again)) {
                         Ok(d2) => {
                             let c2 = self.checked(&self.as_version(piece, p, &d2, ""), piece, p);
                             let over = !c2.over.is_empty();
@@ -411,7 +461,6 @@ impl Publish {
             }
         };
         let now = self.now();
-        let new_files = self.files_for(piece, p);
         self.book.tx(|c| {
             // (the live version as it is now, written by its own id; a new one only where there is none. Not as it
             // was at the click: changed meanwhile, whoever changed it and whatever the clock said, and left as it is)
@@ -459,9 +508,13 @@ impl Publish {
                 }
                 None => {
                     let why = why.clone().unwrap_or_default();
+                    let untouched = v.untouched();
                     v.note = format!("模型没写成：{why}");
                     v.note_en = format!("The model wrote nothing usable: {why}");
                     v.at = super::stamp(v.at, now);
+                    if untouched {
+                        v.made = v.at;
+                    }
                     if old.is_none() {
                         v.by = BY_MODEL.into();
                     }
@@ -479,7 +532,8 @@ impl Publish {
 
     /// D as a version of PIECE for P (its id ID), not yet kept.
     fn as_version(&self, piece: &Piece, p: &Platform, d: &Drafted, id: &str) -> Version {
-        self.as_version_with(piece, p, d, id, self.files_for(piece, p))
+        let all = self.around.files(&piece.matter);
+        self.as_version_with(piece, p, d, id, Self::files_for(piece, p, &all))
     }
 
     /// `as_version`, with its FILES given (nothing of the deck asked).
@@ -576,7 +630,7 @@ impl Publish {
                     continue;
                 }
                 if v.by.is_empty()
-                    && !v.empty()
+                    && !v.untouched()
                     && !sure.iter().any(|(p, at)| p == id && *at == v.at)
                 {
                     left.push((id.clone(), "person"));

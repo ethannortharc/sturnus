@@ -36,7 +36,7 @@ use serde_json::{Map, Value, json};
 use sturnus_base::paths::is_shut_real;
 use sturnus_base::py_slice;
 
-use crate::util::git_with;
+use crate::util::{git_status, git_with, gone};
 
 /// Seconds an answer is kept for.
 pub const KEPT: f64 = 60.0;
@@ -117,6 +117,29 @@ impl Asking {
     /// folder that is shut (`paths::shut`: a check that must open no folder macOS asks the person about): git is
     /// not run there by any reading of a package's, a step's or the overview's.
     pub(super) fn ask(&self, root: &str, args: &[&str]) -> Option<String> {
+        self.by(root, args, |root, all, may| {
+            git_with(root, all, may, &AS_STORED)
+        })
+    }
+
+    /// How many entries of the worktree at PATH are changed and not committed, and whether git went through all of it
+    /// (`git_status`); None when it did not say. (A submodule is not gone into: one at another commit than the one
+    /// recorded counts, what is changed inside it does not.)
+    fn changed(&self, path: &str) -> Option<(usize, bool)> {
+        let args = ["status", "--porcelain", "--ignore-submodules=dirty"];
+        self.by(path, &args, |root, all, may| {
+            git_status(root, all, may, &AS_STORED)
+        })
+        .map(|(said, whole)| (lines(&said).len(), whole))
+    }
+
+    /// `ask`, by RUN: what it makes of the repository, git's whole arguments and the seconds it may take.
+    fn by<T>(
+        &self,
+        root: &str,
+        args: &[&str],
+        run: impl Fn(&str, &[&str], f64) -> Option<T>,
+    ) -> Option<T> {
         if is_shut_real(root) || self.stop.as_ref().is_some_and(|stop| stop()) {
             return None;
         }
@@ -137,7 +160,7 @@ impl Asking {
         ];
         all.extend_from_slice(args);
         let (began, may) = (Instant::now(), left.min(EACH));
-        let said = git_with(root, &all, may, &AS_STORED);
+        let said = run(root, &all, may);
         if said.is_none() && began.elapsed().as_secs_f64() >= may {
             self.late.set(true);
         }
@@ -322,16 +345,19 @@ pub fn read_within(root: &str, now: f64, within: f64) -> Value {
                               "dirty": 0, "main": false, "unsure": true});
             }
             let real = canonical(path);
-            let dirty = if std::path::Path::new(path).is_dir() {
-                // (a submodule is not gone into: one at another commit than the one recorded counts, what is
-                // changed inside it does not)
-                ask(path, &["status", "--porcelain", "--ignore-submodules=dirty"])
-                    .map_or(0, |s| lines(&s).len())
-            } else {
-                0
-            };
-            json!({"path": real, "branch": branch, "head": short.get(head).cloned().unwrap_or_default(),
-                   "dirty": dirty, "main": real == me})
+            let (dirty, whole) = (std::path::Path::new(path).is_dir())
+                .then(|| asking.changed(path))
+                .flatten()
+                .unwrap_or((0, false));
+            let mut work = json!({"path": real, "branch": branch, "head": short.get(head).cloned().unwrap_or_default(),
+                                  "dirty": dirty, "main": real == me});
+            // (its folder is not there, which git still names; or git did not go through all of it)
+            if gone(path) {
+                work["gone"] = json!(true);
+            } else if !whole {
+                work["unsure"] = json!(true);
+            }
+            work
         })
         .collect();
     out.insert("works".into(), json!(works));

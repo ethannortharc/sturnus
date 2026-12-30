@@ -2155,6 +2155,714 @@ fn repo(dir: &str) {
     }
 }
 
+// ---------- a folder trusted in the agents' own lists ----------
+
+/// git with ARGS in the folder DIR.
+fn git(dir: &str, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-C", dir])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+}
+
+const CODEX_S: &str = "# mine\nmodel = \"m\"\n\n[tui]\ntheme = \"dark\"\n";
+
+/// The agents' own files in W's home folder, as on a machine both have run on: each with something of its own in it,
+/// and no folder trusted.
+fn agents_ran(w: &World) {
+    w.folder("home/.codex");
+    let claude = json!({"numStartups": 3, "projects": {}});
+    std::fs::write(w.p("home/.claude.json"), claude.to_string()).unwrap();
+    std::fs::write(w.p("home/.codex/config.toml"), CODEX_S).unwrap();
+}
+
+/// The places each agent's own list trusts, as they are called within W: Claude Code's, and Codex's. (What else the two
+/// files say is there still.)
+fn trusted(w: &World) -> [Vec<String>; 2] {
+    let base = std::fs::canonicalize(&w.dir).unwrap();
+    let short = |p: &str| {
+        let within = Path::new(p).strip_prefix(&base);
+        within.map_or(p.to_string(), |p| p.to_string_lossy().into_owned())
+    };
+    let read = |f: &str| std::fs::read_to_string(w.p(f)).unwrap();
+    let all: Value = serde_json::from_str(&read("home/.claude.json")).unwrap();
+    assert_eq!(all["numStartups"], 3);
+    let claude = (all["projects"].as_object().unwrap().iter())
+        .filter(|(_, v)| v["hasTrustDialogAccepted"] == json!(true))
+        .map(|(k, _)| short(k))
+        .collect();
+    let text = read("home/.codex/config.toml");
+    let added = text.strip_prefix(CODEX_S).expect("what was there");
+    let codex = (sturnus_base::toml::tables(added).unwrap().iter())
+        .filter(|t| !t.name.is_empty())
+        .map(|t| {
+            assert_eq!(
+                (t.name.len(), &*t.name[0], t.lines.len()),
+                (2, "projects", 1)
+            );
+            let l = &t.lines[0];
+            assert_eq!(&added[l.from..l.to], "trust_level = \"trusted\"\n");
+            short(&t.name[1])
+        })
+        .collect();
+    [claude, codex]
+}
+
+/// A session of KIND opened in the folder CWD, by what else B says.
+fn open_in(m: &Made, kind: &str, cwd: &str, b: Value) {
+    let mut all = obj(json!({"kind": kind, "cwd": cwd, "group": "tmux:work"}));
+    all.extend(obj(b));
+    m.rows.launched.lock().unwrap().clear();
+    let (ok, r) = answer(m.keep.new_session(&all));
+    assert!(ok, "{r}");
+}
+
+/// New after 0.66.1 (brief 77): Claude Code and Codex ask, in the terminal, whether to trust a folder they have not
+/// been in, and nothing begins until the person has answered. Where the person opens a session, it is noted for them.
+#[test]
+fn a_folder_the_person_opens_a_session_in_is_trusted_by_its_agent() {
+    let (w, _in_use) = (world(), InUse::new());
+    let (app, lib) = (w.p("home/proj/App"), w.p("home/proj/lib"));
+    repo(&app);
+    repo(&lib);
+    git(
+        &app,
+        &["worktree", "add", "-q", "-b", "away", &w.p("home/away")],
+    );
+    git(
+        &lib,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            &app,
+            "mod",
+        ],
+    );
+    w.folder("home/proj/App/docs/deep");
+    std::os::unix::fs::symlink(&app, w.p("home/link")).unwrap();
+    git(
+        &w.dir.to_string_lossy(),
+        &["clone", "-q", "--bare", &app, &w.p("home/bare.git")],
+    );
+    git(
+        &w.p("home/bare.git"),
+        &["worktree", "add", "-q", &w.p("home/of-bare"), "main"],
+    );
+    git(
+        &w.p("home/proj/lib/mod"),
+        &["worktree", "add", "-q", "-b", "of-mod", &w.p("home/of-mod")],
+    );
+    // (one whose git folder lies elsewhere, and a worktree of it; a bare one that is the `.git` of a folder)
+    std::fs::create_dir(w.p("home/meta")).unwrap();
+    let base = w.dir.to_string_lossy();
+    git(
+        &base,
+        &[
+            "clone",
+            "-q",
+            "--separate-git-dir",
+            &w.p("home/meta/.git"),
+            &app,
+            &w.p("home/apart"),
+        ],
+    );
+    git(
+        &w.p("home/apart"),
+        &["worktree", "add", "-q", "-b", "two", &w.p("home/of-apart")],
+    );
+    git(
+        &base,
+        &["clone", "-q", "--bare", &app, &w.p("home/hold/.git")],
+    );
+    git(
+        &w.p("home/hold/.git"),
+        &["worktree", "add", "-q", "-b", "one", &w.p("home/hold/one")],
+    );
+    // (one that lies beside its worktrees under another name, with a file `.git` that names it)
+    beside(&w, &app, "home/kept");
+    // (a folder that only says it is a worktree of App's)
+    w.folder("home/fake");
+    std::fs::copy(w.p("home/away/.git"), w.p("home/fake/.git")).unwrap();
+    let m = made(&w, vec![], tmux_opens);
+    let none: [Vec<String>; 2] = Default::default();
+    let same = |cwd, place| (cwd, [place, place]);
+    let mut cases = vec![
+        same("home/proj/App", "home/proj/App"),
+        // (a folder in it, a worktree of it elsewhere, a link to it: its main checkout)
+        same("home/proj/App/docs/deep", "home/proj/App"),
+        same("home/away", "home/proj/App"),
+        same("home/link", "home/proj/App"),
+        // (a repository within another is one of its own; so is one whose git folder lies elsewhere)
+        same("home/proj/lib/mod", "home/proj/lib/mod"),
+        same("home/apart", "home/apart"),
+        same("home/fake", "home/fake"),
+        // (a worktree goes by the folder that holds its repository's `.git`; where that has another name, Claude Code goes by
+        // the git folder itself and Codex by the worktree)
+        same("home/of-apart", "home/meta"),
+        same("home/hold/one", "home/hold"),
+        ("home/of-bare", ["home/bare.git", "home/of-bare"]),
+        // (there Codex goes by the folder that has it as its `.git`)
+        ("home/kept/one", ["home/kept/.bare", "home/kept"]),
+        (
+            "home/of-mod",
+            ["home/proj/lib/.git/modules/mod", "home/of-mod"],
+        ),
+    ];
+    if Path::new(&w.p("home/proj/app")).exists() {
+        // (written with other capitals, on a disk that does not tell them apart: as the disk has it)
+        cases.push(same("home/proj/app", "home/proj/App"));
+    }
+    for (cwd, places) in cases {
+        for (n, kind) in ["claude", "codex"].into_iter().enumerate() {
+            agents_ran(&w);
+            open_in(&m, kind, &w.p(cwd), json!({}));
+            let mut want = none.clone();
+            want[n].push(places[n].into());
+            assert_eq!(trusted(&w), want, "{kind} in {cwd}");
+        }
+    }
+    // (by where the folder lies, whatever repository this program was started with: git starts its hooks so)
+    {
+        let mut env = p13::EnvGuard::new();
+        env.set("GIT_DIR", format!("{lib}/.git"));
+        env.set("GIT_WORK_TREE", &lib);
+        agents_ran(&w);
+        for kind in ["claude", "codex"] {
+            open_in(&m, kind, &app, json!({}));
+        }
+        let its = vec!["home/proj/App".to_string()];
+        assert_eq!(trusted(&w), [its.clone(), its.clone()]);
+        // (and a worktree made for the session is one of the repository it was asked for in)
+        agents_ran(&w);
+        for kind in ["claude", "codex"] {
+            let b = json!({"worktree": true, "title": format!("hook {kind}")});
+            open_in(&m, kind, &app, b);
+            let made = w.p(&format!("home/proj/App/.claude/worktrees/hook-{kind}"));
+            assert_eq!(kept::repo_of(&made).unwrap().0, py::realpath(&app));
+        }
+        assert_eq!(trusted(&w), [its.clone(), its]);
+        assert!(!Path::new(&w.p("home/proj/lib/.claude")).exists());
+    }
+    // with a worktree of its own: the repository, once and for all that are to come
+    agents_ran(&w);
+    open_in(
+        &m,
+        "claude",
+        &lib,
+        json!({"worktree": true, "title": "One"}),
+    );
+    assert_eq!(trusted(&w)[0], ["home/proj/lib"]);
+    let stands = |f: &str| {
+        let m = std::fs::metadata(w.p(f)).unwrap();
+        (
+            std::os::unix::fs::MetadataExt::ino(&m),
+            m.modified().unwrap(),
+        )
+    };
+    let was = stands("home/.claude.json");
+    open_in(
+        &m,
+        "claude",
+        &lib,
+        json!({"worktree": true, "title": "Two"}),
+    );
+    assert_eq!(stands("home/.claude.json"), was);
+    // a folder in no repository: Claude Code's list has the folder; Codex asks there only where it has settings of its
+    // own for Codex, and else is told nothing
+    let out = tempfile::tempdir().unwrap();
+    let plain = std::fs::canonicalize(out.path()).unwrap();
+    let plain = plain.to_string_lossy();
+    agents_ran(&w);
+    open_in(&m, "claude", &plain, json!({}));
+    open_in(&m, "codex", &plain, json!({}));
+    assert_eq!(trusted(&w), [vec![plain.to_string()], vec![]]);
+    std::fs::create_dir(out.path().join(".codex")).unwrap();
+    open_in(&m, "codex", &plain, json!({}));
+    assert_eq!(
+        trusted(&w),
+        [vec![plain.to_string()], vec![plain.to_string()]]
+    );
+    // the home folder, even where it is a repository, and a terminal with no agent: nothing
+    agents_ran(&w);
+    open_in(&m, "shell", &app, json!({}));
+    repo(&w.p("home"));
+    for kind in ["claude", "codex"] {
+        open_in(&m, kind, &w.p("home"), json!({}));
+        open_in(&m, kind, &w.folder("home/notes"), json!({}));
+    }
+    assert_eq!(trusted(&w), none);
+}
+
+/// What a session opens at its own word runs a repository's own hooks with nobody asked, once it is trusted: that is
+/// the person's to say, and holds where they have said it, to either agent.
+#[test]
+fn what_a_session_opens_is_trusted_only_where_the_person_has_trusted_it() {
+    let (w, _in_use) = (world(), InUse::new());
+    let (app, lib) = (w.p("home/app"), w.p("home/lib"));
+    repo(&app);
+    repo(&lib);
+    agents_ran(&w);
+    let m = made(&w, vec![], tmux_opens);
+    let of = |p: &[&str]| p.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+    let by = json!({"by_session": true});
+    for kind in ["claude", "codex"] {
+        open_in(&m, kind, &app, by.clone());
+    }
+    assert_eq!(trusted(&w), [of(&[]), of(&[])]);
+    open_in(&m, "codex", &app, json!({}));
+    assert_eq!(trusted(&w), [of(&[]), of(&["home/app"])]);
+    open_in(&m, "claude", &app, by.clone());
+    open_in(&m, "claude", &lib, by.clone());
+    assert_eq!(trusted(&w), [of(&["home/app"]), of(&["home/app"])]);
+    // (and the other way round)
+    agents_ran(&w);
+    open_in(&m, "claude", &lib, json!({}));
+    open_in(&m, "codex", &lib, by.clone());
+    assert_eq!(trusted(&w), [of(&["home/lib"]), of(&["home/lib"])]);
+    // (a yes to one worktree is none to the repository, which is what Claude Code's list speaks for)
+    let base = w.dir.to_string_lossy();
+    git(
+        &base,
+        &["clone", "-q", "--bare", &app, &w.p("home/bare.git")],
+    );
+    for (repo, tree) in [("home/bare.git", "home/of-bare"), ("home/app", "home/away")] {
+        git(
+            &w.p(repo),
+            &["worktree", "add", "-q", "-b", "two", &w.p(tree)],
+        );
+        agents_ran(&w);
+        let place = std::fs::canonicalize(w.p(tree)).unwrap();
+        let yes = format!(
+            "{CODEX_S}\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+            place.display()
+        );
+        std::fs::write(w.p("home/.codex/config.toml"), yes).unwrap();
+        for kind in ["claude", "codex"] {
+            open_in(&m, kind, &w.p(tree), by.clone());
+        }
+        assert_eq!(trusted(&w), [of(&[]), of(&[tree])]);
+    }
+    // (one to the folder that has a repository's git folder as its own is, by whatever name that goes)
+    beside(&w, &app, "home/kept");
+    agents_ran(&w);
+    open_in(&m, "codex", &w.p("home/kept/one"), json!({}));
+    open_in(&m, "claude", &w.p("home/kept/one"), by.clone());
+    assert_eq!(trusted(&w), [of(&["home/kept/.bare"]), of(&["home/kept"])]);
+    // (taken back while Claude Code's lock is waited for: a yes to the repository that has become one to a worktree)
+    let codex = |text: &str| std::fs::write(w.p("home/.codex/config.toml"), text).unwrap();
+    let yes = |p: &str| {
+        let place = std::fs::canonicalize(w.p(p)).unwrap();
+        format!(
+            "{CODEX_S}\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+            place.display()
+        )
+    };
+    agents_ran(&w);
+    codex(&yes("home/app"));
+    let lock = w.p("home/.claude.json.lock");
+    std::fs::create_dir(&lock).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            codex(&yes("home/away"));
+            std::fs::remove_dir(&lock).unwrap();
+        });
+        open_in(&m, "claude", &w.p("home/away"), by.clone());
+    });
+    assert_eq!(trusted(&w)[0], of(&[]));
+}
+
+/// A repository that is kept as HOLDS/.bare beside its worktrees, a copy of the one in FROM: the file HOLDS/.git names it,
+/// and HOLDS/one is a worktree of it.
+fn beside(w: &World, from: &str, holds: &str) {
+    let at = w.folder(holds);
+    let bare = format!("{at}/.bare");
+    git(&at, &["clone", "-q", "--bare", from, &bare]);
+    std::fs::write(format!("{at}/.git"), "gitdir: ./.bare\n").unwrap();
+    let one = format!("{at}/one");
+    git(&at, &["worktree", "add", "-q", "-b", "one", &one]);
+}
+
+#[test]
+fn where_the_person_said_no_or_wants_to_be_asked_nothing_is_noted() {
+    let (w, in_use) = (world(), InUse::new());
+    let app = w.p("home/app");
+    repo(&app);
+    agents_ran(&w);
+    let m = made(&w, vec![], tmux_opens);
+    let files =
+        || ["home/.claude.json", "home/.codex/config.toml"].map(|f| std::fs::read(w.p(f)).unwrap());
+    let nothing_new = |why: &str| {
+        let was = files();
+        for kind in ["claude", "codex"] {
+            open_in(&m, kind, &app, json!({}));
+        }
+        assert_eq!(files(), was, "{why}");
+    };
+    // Codex was told not to trust it: that stands, and Claude Code is not told otherwise
+    let word = |p: &str, says: &str| {
+        let place = std::fs::canonicalize(p).unwrap();
+        format!(
+            "[projects.\"{}\"]\ntrust_level = \"{says}\"\n",
+            place.display()
+        )
+    };
+    let settings = |text: &str| std::fs::write(w.p("home/.codex/config.toml"), text).unwrap();
+    settings(&word(&app, "untrusted"));
+    nothing_new("a no");
+    // (said of one worktree alone, it holds there, and there only; so does a yes)
+    let away = w.p("home/away");
+    git(&app, &["worktree", "add", "-q", "-b", "away", &away]);
+    agents_ran(&w);
+    let was = files();
+    settings(&word(&away, "untrusted"));
+    for kind in ["claude", "codex"] {
+        open_in(&m, kind, &away, json!({}));
+    }
+    assert_eq!(
+        files(),
+        [was[0].clone(), word(&away, "untrusted").into_bytes()]
+    );
+    settings(&word(&away, "trusted"));
+    open_in(&m, "codex", &away, json!({}));
+    assert_eq!(files()[1], word(&away, "trusted").into_bytes());
+    open_in(&m, "codex", &app, json!({}));
+    let both = word(&away, "trusted") + "\n" + &word(&app, "trusted");
+    assert_eq!(files()[1], both.into_bytes());
+    // (a no to the repository is one to what Claude Code would be told, whatever is said of a worktree or a folder)
+    w.folder("home/away/docs");
+    let docs = w.p("home/away/docs");
+    for text in [
+        word(&app, "untrusted") + &word(&away, "trusted"),
+        word(&app, "untrusted") + &word(&docs, "trusted"),
+        word(&away, "untrusted") + &word(&docs, "trusted"),
+    ] {
+        settings(&text);
+        let was = files();
+        for kind in ["claude", "codex"] {
+            open_in(&m, kind, &docs, json!({}));
+        }
+        assert_eq!(files(), was, "{text}");
+    }
+    // (nor one to the folder that has a bare repository beside its worktrees as its own)
+    beside(&w, &app, "home/kept");
+    let (holds, one) = (w.p("home/kept"), w.p("home/kept/one"));
+    agents_ran(&w);
+    for text in [
+        word(&holds, "untrusted"),
+        word(&holds, "untrusted") + &word(&one, "trusted"),
+    ] {
+        settings(&text);
+        let was = files();
+        for kind in ["claude", "codex"] {
+            open_in(&m, kind, &one, json!({}));
+        }
+        assert_eq!(files(), was, "{text}");
+    }
+    // (a folder Codex's settings have, with nothing of trust: Codex goes by that, and a word on the repository would not
+    // be heard)
+    settings(&word(&docs, "").replace("trust_level = \"\"\n", ""));
+    let was = files();
+    open_in(&m, "codex", &docs, json!({}));
+    assert_eq!(files(), was);
+    // (settings that may hold a no which is not read here: nothing is noted for either)
+    let (yes, no) = (word(&app, "trusted"), word(&app, "untrusted"));
+    let place = no.split('"').nth(1).unwrap();
+    for text in [
+        format!("{no}trust_level = \"trusted\"\n"),
+        format!(
+            "[projects]\n\"/w/x='''\" = {{ trust_level = \"trusted\" }}\n\"{place}\".trust_level = \"untrusted\"\n# '''\n"
+        ),
+        format!("[projects]\n\"{place}\" = {{ trust_level = \"untrusted\" }}\n"),
+        format!("projects = {{ \"{place}\" = {{ trust_level = \"untrusted\" }} }}\n"),
+        no.replace("/app\"", "/\\u0061pp\""),
+        format!("[mcp_servers.\"a\\u0062\"]\ncommand = \"x\"\n{no}"),
+        format!("{no}#{}\n", "x".repeat(5 << 20)),
+    ] {
+        settings(&text);
+        nothing_new(&text[..text.len().min(120)]);
+    }
+    let mode = |f: &str, mode| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(w.p(f), PermissionsExt::from_mode(mode)).unwrap();
+    };
+    for f in ["home/.codex/config.toml", "home/.claude.json"] {
+        // (not to be read; to be read only, as the person has it)
+        for m_ in [0o000, 0o444] {
+            agents_ran(&w);
+            let was = files();
+            mode(f, m_);
+            open_in(&m, "claude", &app, json!({}));
+            open_in(
+                &m,
+                if m_ == 0 { "claude" } else { "codex" },
+                &app,
+                json!({}),
+            );
+            mode(f, 0o644);
+            let of = if f.ends_with("json") { 0 } else { 1 };
+            assert_eq!(files()[of], was[of], "{f} {m_:o}");
+            if m_ == 0 {
+                assert_eq!(files()[0], was[0], "{f} {m_:o}");
+            }
+        }
+    }
+    // (a link to settings that are not there just now)
+    agents_ran(&w);
+    let conf = w.p("home/.codex/config.toml");
+    std::fs::remove_file(&conf).unwrap();
+    std::os::unix::fs::symlink(w.p("away/config.toml"), &conf).unwrap();
+    let was = std::fs::read(w.p("home/.claude.json")).unwrap();
+    for kind in ["claude", "codex"] {
+        open_in(&m, kind, &app, json!({}));
+    }
+    assert_eq!(std::fs::read(w.p("home/.claude.json")).unwrap(), was);
+    assert!(std::fs::symlink_metadata(&conf).unwrap().is_symlink());
+    std::fs::remove_file(&conf).unwrap();
+    // (what they say while another's lock is waited for: a no to this folder, or to all of it)
+    let (lock, conf) = (w.p("home/.claude.json.lock"), m.cfg.clone());
+    let says: [&(dyn Fn() + Sync); 2] = [&|| settings(&no), &|| {
+        conf.set(obj(json!({"trust_folders": false}))).unwrap();
+    }];
+    for say in says {
+        agents_ran(&w);
+        settings(&yes.replace(place, "/w/other"));
+        let was = files()[0].clone();
+        std::fs::create_dir(&lock).unwrap();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                say();
+                std::fs::remove_dir(&lock).unwrap();
+            });
+            open_in(&m, "claude", &app, json!({}));
+        });
+        assert_eq!(files()[0], was);
+        assert!(!Path::new(&lock).exists());
+    }
+    agents_ran(&w);
+    nothing_new("switched off");
+    m.cfg.set(obj(json!({"trust_folders": true}))).unwrap();
+    // a deck to try things on changes nothing of the person's
+    drop(in_use);
+    nothing_new("a trial");
+    let _in_use = InUse::new();
+    // what cannot be noted holds nothing up: a lock another holds is waited for a while and left, a list that is none is
+    // not written over
+    std::fs::create_dir(w.p("home/.claude.json.lock")).unwrap();
+    std::fs::write(w.p("home/.codex/config.toml"), "[half").unwrap();
+    nothing_new("not to be written");
+    assert!(Path::new(&w.p("home/.claude.json.lock")).is_dir());
+    std::fs::remove_dir(w.p("home/.claude.json.lock")).unwrap();
+    // an agent that was never set up here is given no files
+    for f in ["home/.claude.json", "home/.codex/config.toml"] {
+        std::fs::remove_file(w.p(f)).unwrap();
+    }
+    std::fs::remove_dir(w.p("home/.codex")).unwrap();
+    for kind in ["claude", "codex"] {
+        open_in(&m, kind, &app, json!({}));
+    }
+    assert!(!Path::new(&w.p("home/.claude.json")).exists());
+    assert!(!Path::new(&w.p("home/.codex")).exists());
+}
+
+#[test]
+fn a_session_gone_on_with_is_trusted_where_it_worked() {
+    let (w, _in_use) = (world(), InUse::new());
+    let app = w.p("home/app");
+    repo(&app);
+    agents_ran(&w);
+    let m = made(&w, vec![], tmux_opens);
+    let kid = stopped(&w, &m, &app, "conv-1", "Fix the list", "fixer");
+    m.keep.kept_refresh().unwrap();
+    let went = |kind: &str| {
+        m.rows.launched.lock().unwrap().clear();
+        let (ok, r) = answer(m.keep.launch(&kid, "go on", "tmux:work", kind, false));
+        assert!(ok, "{r}");
+        trusted(&w).map(|p| p.join(" "))
+    };
+    assert_eq!(went(""), ["home/app", ""]);
+    assert_eq!(went("codex"), ["home/app", "home/app"]);
+    // (switched off while Claude Code's lock is waited for)
+    agents_ran(&w);
+    let (lock, conf) = (w.p("home/.claude.json.lock"), m.cfg.clone());
+    std::fs::create_dir(&lock).unwrap();
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            conf.set(obj(json!({"trust_folders": false}))).unwrap();
+            std::fs::remove_dir(&lock).unwrap();
+        });
+        assert_eq!(went(""), ["", ""]);
+    });
+    m.cfg.set(obj(json!({"trust_folders": true}))).unwrap();
+    // one that a session started is no more the person's word now than it was then
+    agents_ran(&w);
+    let by = kept::StartedBy {
+        kept: kid.clone(),
+        by: "lead".into(),
+        agent: "claude".into(),
+        place: "pass".into(),
+        ..Default::default()
+    };
+    kept::by_put(&m.book, &by).unwrap();
+    assert_eq!(went(""), ["", ""]);
+    // (as long as the record has it: the row is not let go with those whose session is gone)
+    let late = |kept: &str| kept::StartedBy {
+        kept: kept.into(),
+        at: sturnus_base::now(),
+        ..by.clone()
+    };
+    kept::by_put(&m.book, &late("k-gone")).unwrap();
+    assert_eq!(went(""), ["", ""]);
+    let of = |kid: &str| kept::by_of(&m.book, kid).unwrap().is_some();
+    assert_eq!((of(&kid), of("k-gone")), (true, true));
+    let gone = kept::StartedBy {
+        at: 0.0,
+        ..late("k-gone")
+    };
+    kept::by_put(&m.book, &gone).unwrap();
+    kept::by_put(&m.book, &late("k-new")).unwrap();
+    assert_eq!((of(&kid), of("k-gone")), (true, false));
+}
+
+/// Whose word a session was opened at is kept with it, also where no row says who asked for it (a team's steps): gone on
+/// with later, by a deck started anew, it is trusted no more than it was.
+#[test]
+fn a_session_opened_at_a_session_s_word_stays_so() {
+    let (w, _in_use) = (world(), InUse::new());
+    let app = w.p("home/app");
+    repo(&app);
+    agents_ran(&w);
+    let kid = {
+        let m = made(&w, vec![], tmux_opens);
+        let b = json!({"kind": "claude", "cwd": app, "group": "tmux:work", "by_session": true});
+        let (ok, r) = answer(m.keep.new_session(&obj(b)));
+        assert!(ok, "{r}");
+        assert!(kept::by_all(&m.book).unwrap().is_empty());
+        r["kept"].as_str().unwrap().to_string()
+    };
+    let m = made(&w, vec![], tmux_opens);
+    m.keep.kept_refresh().unwrap();
+    let goes = |kid: &str, kind: &str| {
+        m.rows.launched.lock().unwrap().clear();
+        let (ok, r) = answer(m.keep.launch(kid, "go on", "tmux:work", kind, false));
+        assert!(ok, "{r}");
+    };
+    goes(&kid, "");
+    goes(&kid, "codex");
+    assert_eq!(trusted(&w), [vec![], vec![]] as [Vec<String>; 2]);
+    // (where the person has said yes meanwhile, it goes for this one too)
+    open_in(&m, "claude", &app, json!({}));
+    goes(&kid, "codex");
+    assert_eq!(trusted(&w), [vec!["home/app"], vec!["home/app"]]);
+}
+
+/// The steps of a team a session began under a deck older than that mark: the team's own tables tell them, be a step the
+/// last on its part of the work or one that another took up since. (A team the person began is theirs.)
+#[test]
+fn the_steps_of_a_team_a_session_began_stay_so_too() {
+    let (w, _in_use) = (world(), InUse::new());
+    let app = w.p("home/app");
+    repo(&app);
+    agents_ran(&w);
+    let m = made(&w, vec![], tmux_opens);
+    let none = |_: &str| Ok(());
+    let opened = |_: &str, _: &str, _: &str, _: &str| Ok(None);
+    let stands = |_: &str| Ok(("idle".to_string(), 0.0));
+    let _teams = sturnus_teams::Teams::open(
+        m.book.clone(),
+        opened,
+        |_: &str, _: &str| Ok(false),
+        stands,
+        none,
+        &w.p("jobs"),
+        "",
+    )
+    .unwrap();
+    let step = |name: &str| {
+        let (tree, _) = kept::worktree_add(&app, name).unwrap();
+        let kid = m.book.add(name, &tree, "claude", None, "", None).unwrap();
+        (kid, tree)
+    };
+    let team = |id: &str, by: bool| {
+        let [plan, accept, first, last] =
+            ["plan", "accept", "first", "last"].map(|s| step(&format!("{id}-{s}")));
+        m.book
+            .tx(|c| {
+                let job = "INSERT INTO jobs (id, repo, goal, n, kind, check_, workflow, state, made, at, lead) \
+                     VALUES (?, ?, 'g', 1, 'claude', '', 'build', 'accepting', 1, 1, ?)";
+                c.execute(job, [id, &app, &accept.0])?;
+                if by {
+                    c.execute("INSERT INTO job_by (job, who, at) VALUES (?, 'lead', 1)", [id])?;
+                }
+                for (what, text) in [("plan", &plan.0), ("accept", &accept.0)] {
+                    let log = "INSERT INTO job_log (job, at, what, text) VALUES (?, 1, ?, ?)";
+                    c.execute(log, [id, what, text])?;
+                }
+                // (a piece whose first session ended before it was done; one that is still its first's)
+                let piece = "INSERT INTO pieces (job, id, title, brief, state, by, wt) VALUES (?, ?, 't', 'b', 'doing', ?, ?)";
+                c.execute(piece, [id, "P1", "another", &first.1])?;
+                c.execute(piece, [id, "P2", &last.0, "/w/moved"])?;
+                Ok(())
+            })
+            .unwrap();
+        [plan.0, accept.0, first.0, last.0]
+    };
+    let (its, theirs) = (team("a", true), team("b", false));
+    let goes = |kid: &str| {
+        agents_ran(&w);
+        m.rows.launched.lock().unwrap().clear();
+        m.keep.kept_refresh().unwrap();
+        let (ok, r) = answer(m.keep.launch(kid, "go on", "tmux:work", "", false));
+        assert!(ok, "{r}");
+        trusted(&w)[0].join(" ")
+    };
+    for kid in &its {
+        assert_eq!(goes(kid), "");
+    }
+    for kid in &theirs {
+        assert_eq!(goes(kid), "home/app");
+    }
+}
+
+/// Git that does not answer holds the start up for a moment, and no longer.
+#[test]
+fn a_slow_git_is_not_waited_for_where_a_folder_is_noted() {
+    use std::os::unix::fs::PermissionsExt;
+    let (w, _in_use) = (world(), InUse::new());
+    let app = w.p("home/app");
+    repo(&app);
+    agents_ran(&w);
+    let m = made(&w, vec![], tmux_opens);
+    let (bin, slow) = (w.folder("slow"), w.p("slow/git"));
+    let real = sturnus_base::run::which("git").unwrap();
+    // (only what is asked for this, which wants the checkout's own git folder too)
+    let sh = format!(
+        "#!/bin/sh\ncase \"$*\" in *--git-common-dir*) echo x >> '{bin}/asked'; exec /bin/sleep 20;; esac\nexec '{real}' \"$@\"\n"
+    );
+    std::fs::write(&slow, sh).unwrap();
+    std::fs::set_permissions(&slow, PermissionsExt::from_mode(0o755)).unwrap();
+    let mut env = p13::EnvGuard::new();
+    env.set("PATH", format!("{bin}:/usr/bin:/bin"));
+    let began = std::time::Instant::now();
+    open_in(&m, "claude", &app, json!({}));
+    let took = began.elapsed().as_secs_f64();
+    assert_eq!(trusted(&w)[0], [""; 0]);
+    let asked = std::fs::read_to_string(w.p("slow/asked")).unwrap();
+    assert_eq!(asked.lines().count(), 1);
+    assert!(took < 8.0, "{took}");
+}
+
 /// New in 0.45.2: the words a team's workflow adds to its agents' command line (a model, the tools as settings) stand
 /// after the agent's own launch words and before the prompt, each an argument of its own.
 #[test]
@@ -3179,6 +3887,503 @@ fn the_sessions_a_restart_ended_are_offered_once_to_go_on_together() {
     );
 }
 
+// ---------- what a conversation names: files, and its own steps (docs/design/briefs/75) ----------
+
+/// A file is given to the page only by leave of the very thing said that names it; what holds keys never is, what lies in a
+/// folder macOS guards only after a press; and a step is read back whole from the agent's own file.
+#[test]
+fn a_conversation_shows_the_files_it_names_and_its_steps_and_no_other() {
+    use sturnus_deck::web::{Answer, Asked, Came, Req};
+    let w = world();
+    let (proj, m) = (w.p("home/app"), made(&w, vec![], nothing));
+    let put = |p: &str, b: &[u8]| {
+        std::fs::create_dir_all(Path::new(p).parent().unwrap()).unwrap();
+        std::fs::write(p, b).unwrap();
+    };
+    put(
+        &format!("{proj}/out/chart.html"),
+        b"<p>one</p><img src=\"pic.png\">",
+    );
+    put(&format!("{proj}/out/pic.png"), &png(8, 8, 60));
+    put(&format!("{proj}/notes one.md"), "# 笔记\n".as_bytes());
+    put(&format!("{proj}/deep/a/pic.png"), b"x");
+    put(&format!("{proj}/data.bin"), &[0, 1, 2, 3]);
+    put(&format!("{proj}/.env"), b"A=1");
+    put(&w.p("home/else/pic.png"), b"y");
+    put(&w.p("home/Documents/report.html"), b"<p>two</p>");
+    put(
+        &w.p("home/film.mp4"),
+        &(0..=255u8).cycle().take(1000).collect::<Vec<u8>>(),
+    );
+    std::os::unix::fs::symlink(w.p("home/Documents"), format!("{proj}/docs")).unwrap();
+    std::os::unix::fs::symlink(format!("{proj}/.env"), format!("{proj}/plain.txt")).unwrap();
+    let mark = format!(
+        "\u{e200}visualize\u{e202}{}\u{e201}",
+        json!({"path": format!("{proj}/out/chart.html")})
+    );
+    let words = [
+        format!("Here it is:\n{mark}"),
+        format!(
+            "See [notes](<notes%20one.md:1>), ![film]({}), [env]({proj}/.env), [plain](plain.txt), [all](out), [bin](data.bin).",
+            w.p("home/film.mp4")
+        ),
+        format!(
+            "It is in {} and docs/report.html.",
+            w.p("home/Documents/report.html")
+        ),
+    ];
+    let file = w.p("home/.claude/projects/-p/conv-n.jsonl");
+    let at = |s: u32| format!("2026-11-19T10:00:{s:02}.500Z");
+    let lines = [
+        said_line("user", "draw it", &at(0)),
+        json!({"type": "assistant", "timestamp": at(1), "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": format!("{proj}/out/chart.html"), "content": "<p>one</p>"}}]}}).to_string(),
+        json!({"type": "user", "timestamp": at(2), "toolUseResult": {"type": "create", "filePath": format!("{proj}/out/chart.html")}, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "File created"}]}}).to_string(),
+        said_line("assistant", &words[0], &at(3)),
+        said_line("assistant", &words[1], &at(4)),
+        said_line("assistant", &words[2], &at(5)),
+    ];
+    put(&file, (lines.join("\n") + "\n").as_bytes());
+    m.book
+        .learn(&[json!({"kind": "claude", "conv": "conv-n", "path": file, "folder": proj, "began": 1_700_000_000, "at": 1_700_000_400, "title": "Shown"})], None)
+        .unwrap();
+    let kid = m.book.all().unwrap()[0]["id"].as_str().unwrap().to_string();
+    m.keep.kept_said(&kid, 200).unwrap();
+    let ask = |what: &str, q: &str, head: &[(&str, &str)]| -> Answer {
+        let req = Req::new(
+            "GET",
+            &format!("/api/{what}?kept={kid}&seg=1&{q}"),
+            "127.0.0.1",
+            head,
+        );
+        let a = Asked {
+            req: &req,
+            came: &Came {
+                via: String::new(),
+                https: false,
+            },
+            body: &Value::Null,
+        };
+        if what == "step" {
+            m.keep.step(&a).unwrap()
+        } else {
+            m.keep.shown(&a).unwrap()
+        }
+    };
+    let head = |a: &Answer, k: &str| {
+        a.headers
+            .iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    let pct = |s: &str| s.bytes().map(|b| format!("%{b:02X}")).collect::<String>();
+    // the number each has in the record
+    let (rows, _, _) = m.keep.history_page(&kid, None).unwrap();
+    let n_of = |text: &str| {
+        rows.iter()
+            .find(|r| r["text"].as_str().unwrap().starts_with(text))
+            .unwrap()["n"]
+            .as_i64()
+            .unwrap()
+    };
+    let (wrote, chart, more, docs) = (n_of("Write("), n_of("Here"), n_of("See"), n_of("It is"));
+    let shown = |n: i64, path: &str, rest: &str| {
+        ask("shown", &format!("n={n}&path={}{rest}", pct(path)), &[])
+    };
+    let why = |a: Answer| -> (u16, String) {
+        let v: Value = serde_json::from_slice(&a.body).unwrap_or_default();
+        (a.status, v["why"].as_str().unwrap_or("").to_string())
+    };
+
+    // the page its mark names: words, never a page of the deck's own
+    let page = format!("{proj}/out/chart.html");
+    let a = shown(chart, &page, "");
+    assert_eq!(
+        (a.status, a.body.as_slice()),
+        (200, b"<p>one</p><img src=\"pic.png\">".as_slice())
+    );
+    assert_eq!(
+        (
+            head(&a, "Content-Type"),
+            head(&a, "Content-Security-Policy"),
+            head(&a, "X-Content-Type-Options")
+        ),
+        (
+            "text/plain; charset=utf-8".into(),
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox".into(),
+            "nosniff".into()
+        )
+    );
+    // the same by the step that wrote it; not by a message that does not speak of it
+    assert_eq!(shown(wrote, &page, "").status, 200);
+    assert_eq!(why(shown(more, &page, "")), (404, "unnamed".into()));
+    assert_eq!(
+        why(ask("shown", &format!("n=999&path={}", pct(&page)), &[])),
+        (404, "unnamed".into())
+    );
+    // a picture beside the page, by leave of the page; not one of another folder, nor one the page is not in
+    let beside = format!("&beside={}", pct(&page));
+    assert_eq!(
+        head(
+            &shown(chart, &format!("{proj}/out/pic.png"), &beside),
+            "Content-Type"
+        ),
+        "image/png"
+    );
+    assert_eq!(
+        shown(chart, &format!("{proj}/deep/a/pic.png"), &beside).status,
+        200,
+        "of the folder the session works in"
+    );
+    assert_eq!(
+        why(shown(chart, &w.p("home/else/pic.png"), &beside)),
+        (404, "unnamed".into())
+    );
+    assert_eq!(
+        why(shown(more, &format!("{proj}/out/pic.png"), &beside)),
+        (404, "unnamed".into())
+    );
+    // a name from the folder it works in, written as an address writes it; bytes that are no words are for saving
+    let a = shown(more, "notes%20one.md", "");
+    assert_eq!(
+        (a.status, String::from_utf8_lossy(&a.body).as_ref()),
+        (200, "# 笔记\n")
+    );
+    let a = shown(more, "data.bin", "");
+    assert_eq!(
+        (
+            head(&a, "Content-Type").as_str(),
+            head(&a, "Content-Disposition").starts_with("attachment;")
+        ),
+        ("application/octet-stream", true)
+    );
+    assert_eq!(why(shown(more, "out", "")), (404, "folder".into()));
+    // a film by its parts, as a browser asks
+    let film = w.p("home/film.mp4");
+    let part = |r: &str| {
+        ask(
+            "shown",
+            &format!("n={more}&path={}", pct(&film)),
+            &[("Range", r)],
+        )
+    };
+    let a = part("bytes=10-19");
+    assert_eq!(
+        (
+            a.status,
+            a.body.len(),
+            a.body[0],
+            head(&a, "Content-Range").as_str(),
+            head(&a, "Content-Type").as_str()
+        ),
+        (206, 10, 10, "bytes 10-19/1000", "video/mp4")
+    );
+    assert_eq!(
+        (part("bytes=1000-").status, part("bytes=990-").body.len()),
+        (416, 10)
+    );
+    let whole = shown(more, &film, "");
+    assert_eq!(
+        head(&whole, "Content-Security-Policy"),
+        "default-src 'none'; media-src 'self'; style-src 'unsafe-inline'",
+        "opened by itself it is asked for again by the browser's player"
+    );
+    let mark = head(&whole, "ETag");
+    let same = ask(
+        "shown",
+        &format!("n={more}&path={}", pct(&film)),
+        &[("If-None-Match", &mark)],
+    );
+    assert_eq!((same.status, same.body.len()), (304, 0));
+    // what holds keys is not given, by its name or by a link that leads to it
+    for p in [format!("{proj}/.env"), "plain.txt".into()] {
+        assert_eq!(why(shown(more, &p, "&ok=1")), (403, "keys".into()), "{p}");
+    }
+    // one in a folder macOS guards waits for the person, whichever way it is reached
+    for p in [w.p("home/Documents/report.html"), "docs/report.html".into()] {
+        let first = shown(docs, &p, "");
+        if cfg!(target_os = "macos") {
+            assert_eq!(why(first), (409, "guarded".into()), "{p}");
+        } else {
+            assert_eq!(first.status, 200, "{p}");
+        }
+        assert_eq!(shown(docs, &p, "&ok=1").body, b"<p>two</p>", "{p}");
+    }
+    // gone is said to be gone
+    std::fs::remove_file(&page).unwrap();
+    assert_eq!(why(shown(chart, &page, "")), (404, "gone".into()));
+
+    // the step, whole
+    let s: Value = serde_json::from_slice(&ask("step", &format!("n={wrote}"), &[]).body).unwrap();
+    assert_eq!(
+        json!([
+            s["ok"],
+            s["name"],
+            s["given"]["content"],
+            s["text"],
+            s["bad"],
+            s["more"]["type"],
+            s["cut"]
+        ]),
+        json!([
+            true,
+            "Write",
+            "<p>one</p>",
+            "File created",
+            false,
+            "create",
+            false
+        ])
+    );
+    let none = ask("step", &format!("n={chart}"), &[]);
+    assert_eq!(none.status, 404, "words are no step");
+}
+
+/// Two conversations with everything in them there is a kind for, a session of Claude Code's and one of Codex's, drawn by
+/// the page from what the deck answers: whatever the page asks for (the steps it opens, the files the words name, the
+/// parts of a page beside it) goes to the deck's own routes, until it asks for nothing more. Every name, word and output
+/// holds markup, and none of it is read as markup (tests/show_page.js says what is to be seen).
+#[test]
+fn the_page_draws_a_conversation_from_what_the_deck_answers() {
+    use sturnus_deck::web::{Asked, Came, Req};
+    const MARK: &str = "\"><xss onx=\"1\">&";
+    let Some(node) = page::node() else { return };
+    let w = world();
+    let (proj, m) = (w.p("home/app"), made(&w, vec![], nothing));
+    let put = |p: &str, b: &[u8]| {
+        std::fs::create_dir_all(Path::new(p).parent().unwrap()).unwrap();
+        std::fs::write(p, b).unwrap();
+    };
+    put(
+        &format!("{proj}/out/chart.html"),
+        format!(
+            "<title>Costs {MARK}</title><style>p{{background:url(img/ground.png)}}</style><p>one</p><img src=\"img/ground.png\"><script src=\"../lib/draw.js\"></script><a href=\"https://written.example/a\">a</a>"
+        )
+        .as_bytes(),
+    );
+    put(&format!("{proj}/out/img/ground.png"), &png(8, 8, 60));
+    put(&format!("{proj}/lib/draw.js"), b"window.drawn = 1");
+    put(&format!("{proj}/out/pic.png"), &png(8, 8, 60));
+    put(&format!("{proj}/notes.md"), "# 笔记\n".as_bytes());
+    // (in a folder macOS itself guards: read once the person says so)
+    put(&w.p("home/Documents/plan.csv"), b"day,birds\nMon,3\n");
+    let clock = std::cell::Cell::new(0);
+    let at = || {
+        clock.set(clock.get() + 1);
+        format!(
+            "2026-11-19T10:{:02}:{:02}.500Z",
+            clock.get() / 60,
+            clock.get() % 60
+        )
+    };
+    let lines_of = |all: &[Value]| {
+        all.iter()
+            .map(|v| v.to_string() + "\n")
+            .collect::<String>()
+            .into_bytes()
+    };
+
+    // ---- Claude Code's
+    let nth = std::cell::Cell::new(0);
+    let step = |name: &str, given: Value, text: &str, more: Value, bad: bool| {
+        nth.set(nth.get() + 1);
+        let id = format!("t{}", nth.get());
+        [
+            json!({"type": "assistant", "timestamp": at(), "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": name, "input": given}]}}),
+            json!({"type": "user", "timestamp": at(), "toolUseResult": more, "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text, "is_error": bad}]}}),
+        ]
+    };
+    let says = |who: &str, text: String| {
+        serde_json::from_str::<Value>(&said_line(who, &text, &at())).unwrap()
+    };
+    let mut lines = vec![
+        says("user", format!("draw it {MARK}")),
+        says(
+            "assistant",
+            format!(
+                "See [notes {MARK}](notes.md:2).\n\n![a {MARK}](out/pic.png)\n\n```python\nprint(\"{MARK}\")\n```\n\n```csv\nname,count\nheron {MARK},12\nowl,3\n```\n\n```diff\n@@ -1 +1 @@\n-old {MARK}\n+new\n```\n\n```unheard-of\nas it is {MARK}\n```\n\n```svg\n<svg viewBox=\"0 0 40 20\"><text>{MARK}</text></svg>\n```"
+            ),
+        ),
+    ];
+    let shell = format!("\u{1b}[31mFAILED\u{1b}[0m {MARK}\nsecond line");
+    lines.extend(step("Bash", json!({"command": format!("ls {MARK}"), "description": format!("List {MARK}")}), &shell,
+        json!({"stdout": shell, "stderr": "", "interrupted": false, "bashEditDiff": {"files": [{"filePath": format!("{proj}/{MARK}.md"), "created": true, "hunks": [{"oldStart": 0, "oldLines": 0, "newStart": 1, "newLines": 1, "lines": [format!("+made {MARK}")]}]}]}}), false));
+    lines.extend(step(
+        "Bash",
+        json!({"command": "false"}),
+        &format!("Exit code 3\nno such thing {MARK}"),
+        json!(format!("Error: Exit code 3 {MARK}")),
+        true,
+    ));
+    lines.extend(step("Edit", json!({"file_path": format!("{proj}/notes.md"), "old_string": "a", "new_string": MARK}), "updated",
+        json!({"filePath": format!("{proj}/notes.md"), "structuredPatch": [{"oldStart": 3, "oldLines": 2, "newStart": 3, "newLines": 3, "lines": [" same", "-was", format!("+now {MARK}"), "+and more"]}]}), false));
+    lines.extend(step(
+        "Write",
+        json!({"file_path": format!("{proj}/new.py"), "content": format!("x = '{MARK}'\n")}),
+        "created",
+        json!({"type": "create"}),
+        false,
+    ));
+    lines.extend(step("Read", json!({"file_path": format!("{proj}/notes.md"), "offset": 4, "limit": 2}), "4\tfour\n5\tfive",
+        json!({"type": "text", "file": {"filePath": format!("{proj}/notes.md"), "content": format!("four {MARK}\nfive"), "numLines": 2, "startLine": 4, "totalLines": 90}}), false));
+    lines.extend(step("WebSearch", json!({"query": format!("herons {MARK}")}), "Links: …",
+        json!({"query": "herons", "results": [{"tool_use_id": "x", "content": [{"title": format!("Heron {MARK}"), "url": "https://found.example/heron"}, {"title": "No address", "url": format!("javascript:{MARK}")}]}]}), false));
+    lines.extend(step("TodoWrite", json!({"todos": [{"content": format!("tidy {MARK}"), "status": "completed"}, {"content": "draw", "status": "in_progress"}, {"content": "write", "status": "pending"}]}), "ok", json!({}), false));
+    lines.extend(step("AskUserQuestion", json!({"questions": [{"question": format!("By day {MARK}?"), "options": [{"label": format!("Day {MARK}")}, {"label": "Week"}]}]}), "answered",
+        json!({"answers": {format!("By day {MARK}?"): format!("Day {MARK}")}}), false));
+    lines.extend(step(
+        "mcp__notes__lookup",
+        json!({"term": MARK, "limit": 3, "filters": {"tags": [MARK]}}),
+        &json!({"hits": [MARK]}).to_string(),
+        Value::Null,
+        false,
+    ));
+    lines.extend(step("mcp__easel__chart", json!({"title": format!("Seen {MARK}"), "data": [{"day": "2026-11-01", "herons": 3, "owls": 1}, {"day": "2026-11-02", "herons": 5, "owls": 2}], "unit": MARK}), "drawn", Value::Null, false));
+    lines.extend(step(
+        "mcp__visualize__show_widget",
+        json!({"title": "bird_flow", "loading_messages": [], "widget_code": "<p>in its frame</p>"}),
+        "rendered",
+        Value::Null,
+        false,
+    ));
+    lines.extend(step(
+        "Artifact",
+        json!({"file_path": format!("{proj}/out/chart.html"), "title": format!("Page {MARK}")}),
+        "published",
+        json!({"url": "https://claude.ai/artifacts/made-up"}),
+        false,
+    ));
+    lines.push(says(
+        "assistant",
+        format!("All of it is there {MARK}, and [the plan](~/Documents/plan.csv)."),
+    ));
+    let claude = w.p("home/.claude/projects/-p/conv-t.jsonl");
+    put(&claude, &lines_of(&lines));
+
+    // ---- Codex's
+    let item = |p: Value| json!({"timestamp": at(), "type": "response_item", "payload": p});
+    let said = |role: &str, text: String| {
+        item(
+            json!({"type": "message", "role": role, "content": [{"type": if role == "user" { "input_text" } else { "output_text" }, "text": text}]}),
+        )
+    };
+    let did = |x: Value| json!({"timestamp": at(), "type": "event_msg", "payload": {"type": "item_completed", "item": x}});
+    let changed = format!("{proj}/src/{MARK}.rs");
+    let codex_lines = [
+        json!({"timestamp": at(), "type": "session_meta", "payload": {"id": "conv-x", "cwd": proj}}),
+        said("user", format!("compare them {MARK}")),
+        item(
+            json!({"type": "custom_tool_call", "name": "exec", "input": format!("await tools.exec_command({{cmd: \"{MARK}\"}});"), "call_id": "c1"}),
+        ),
+        did(
+            json!({"type": "CommandExecution", "command": ["bash", "-lc", format!("cargo test {MARK}")], "aggregated_output": format!("1 failed {MARK}"), "exit_code": 101, "duration": {"secs": 4, "nanos": 0}}),
+        ),
+        did(
+            json!({"type": "FileChange", "changes": {changed: {"type": "update", "unified_diff": format!("@@ -1 +1 @@\n-old\n+new {MARK}\n"), "move_path": null}, format!("{proj}/made.md"): {"type": "add", "content": format!("made {MARK}\n")}}}),
+        ),
+        did(
+            json!({"type": "Extension", "kind": "web_search", "query": MARK, "results": [{"domain": MARK, "title": MARK, "url": "https://found.example/b", "snippet": MARK}]}),
+        ),
+        did(
+            json!({"type": "McpToolCall", "server": "notes", "tool": MARK, "arguments": {"term": MARK}, "result": {"content": [{"type": "text", "text": format!("found {MARK}")}]}}),
+        ),
+        did(json!({"type": "ImageView", "path": format!("{proj}/out/pic.png")})),
+        did(json!({"type": "SubAgentActivity", "kind": MARK, "model": "a-model"})),
+        item(
+            json!({"type": "custom_tool_call_output", "call_id": "c1", "output": [{"type": "input_text", "text": "Script completed"}]}),
+        ),
+        item(
+            json!({"type": "function_call", "name": "update_plan", "arguments": json!({"explanation": MARK, "plan": [{"step": format!("test {MARK}"), "status": "completed"}, {"step": "draw", "status": "in_progress"}]}).to_string(), "call_id": "c2"}),
+        ),
+        item(json!({"type": "function_call_output", "call_id": "c2", "output": "Plan updated"})),
+        said(
+            "assistant",
+            format!(
+                "Here it is {MARK}:\n\n\u{e200}visualize\u{e202}{}\u{e201}\n\n::code-comment{{title=\"[P1] The edge {}\" body=\"Twice **over** {}\" file=\"{proj}/src/lib.rs\" start=4 end=6 priority=1}}\n\n::git-commit{{cwd=\"{proj}\"}}\n\n::git-create-pr{{branch=\"limits\" url=\"https://written.example/pull/1\" isDraft=true}}\n\n::created-thread{{threadId=\"conv-t\"}}\n\n::browser-complete{{url=\"https://written.example/b\" title=\"The page\"}}\n\nAs in :codex-file-citation[the file]{{path=\"{proj}/notes.md\" purpose=\"why\"}}.\n\n:codex-followup[Go on]{{prompt=\"Make it smooth {}\"}}",
+                json!({"path": format!("{proj}/out/chart.html"), "title": format!("Costs {MARK}")}),
+                MARK.replace('"', ""),
+                MARK.replace('"', ""),
+                MARK.replace('"', "")
+            ),
+        ),
+    ];
+    let codex = w.p("home/.codex/sessions/2026/11/19/rollout-2026-11-19T10-00-00-conv-x.jsonl");
+    put(&codex, &lines_of(&codex_lines));
+
+    m.book
+        .learn(
+            &[
+                json!({"kind": "claude", "conv": "conv-t", "path": claude, "folder": proj, "began": 1_700_000_000, "at": 1_700_000_400, "title": format!("Shown {MARK}")}),
+                json!({"kind": "codex", "conv": "conv-x", "path": codex, "folder": proj, "began": 1_700_000_000, "at": 1_700_000_300, "title": "Compared"}),
+            ],
+            None,
+        )
+        .unwrap();
+    for (kind, conv, phone) in [
+        ("claude", "conv-t", false),
+        ("codex", "conv-x", false),
+        ("claude", "conv-t", true),
+    ] {
+        let all = m.book.all().unwrap();
+        let k = all.iter().find(|k| k["kind"] == kind).unwrap();
+        let kid = k["id"].as_str().unwrap().to_string();
+        let row = json!({"id": kid, "kind": kind, "title": format!("Shown {MARK}"), "folder": proj, "show": "app", "conv": conv, "convs": [conv], "state": "stopped", "live": null, "at": 1_700_000_400});
+        m.keep.kept_said(&kid, 200).unwrap();
+        let mut answers = serde_json::Map::new();
+        for pass in 0.. {
+            assert!(pass < 12, "it goes on asking: {:?}", answers.keys());
+            let done = page::run(
+                &node,
+                "show_page.js",
+                json!({"scene": "talk", "check": kind, "phone": phone, "kept": row, "answers": answers, "proj": proj}),
+            );
+            let Some(asks) = done["asks"].as_array() else {
+                assert_eq!(done, "ok");
+                // (and it stands still while its parts are drawn: the one of the two that has many)
+                if kind == "claude" {
+                    let input =
+                        json!({"scene": "stays", "phone": phone, "kept": row, "answers": answers});
+                    assert_eq!(page::run(&node, "show_page.js", input), "ok");
+                }
+                break;
+            };
+            for ask in asks {
+                let (url, range) = (ask[0].as_str().unwrap(), ask[1].as_str().unwrap());
+                let head = [("Range", range)];
+                let req = Req::new(
+                    "GET",
+                    url,
+                    "127.0.0.1",
+                    if range.is_empty() { &[] } else { &head },
+                );
+                let a = Asked {
+                    req: &req,
+                    came: &Came {
+                        via: String::new(),
+                        https: false,
+                    },
+                    body: &Value::Null,
+                };
+                let r = match url.split('?').next().unwrap() {
+                    "/api/transcript" => {
+                        let v = m.keep.transcript(&a).unwrap();
+                        sturnus_deck::web::Answer::json(&req, &v, 200)
+                    }
+                    "/api/step" => m.keep.step(&a).unwrap(),
+                    "/api/shown" => m.keep.shown(&a).unwrap(),
+                    other => panic!("{other}"),
+                };
+                let key = if range.is_empty() {
+                    url.to_string()
+                } else {
+                    format!("{url} {range}")
+                };
+                answers.insert(key, json!({"status": r.status, "headers": r.headers.iter().cloned().collect::<HashMap<_, _>>(), "body": b64(&r.body)}));
+            }
+        }
+    }
+}
+
 // ---------- the part as a plugin: its routes and actions through the web side ----------
 
 #[test]
@@ -3466,6 +4671,16 @@ fn the_plugin_answers_the_page_with_its_routes_and_actions() {
                 get(&gone),
                 (404, json!({"ok": false, "msg": "这张图片已经不在了"})),
                 "{gone}"
+            );
+        }
+
+        // what a conversation names, and its steps: each has its route
+        for path in ["shown", "step"] {
+            let (code, v) = get(&format!("/api/{path}?kept={kid}&seg=1&n=1&path=/etc/hosts"));
+            assert_eq!(
+                (code, &v["ok"], v["msg"].is_string()),
+                (404, &json!(false), true),
+                "{path}"
             );
         }
 
@@ -5648,6 +6863,22 @@ fn stopped_at(
     kid
 }
 
+/// What stands in `s` between the first `from` and the `to` after it.
+fn cut_at<'a>(s: &'a str, from: &str, to: &str) -> &'a str {
+    let i = s
+        .find(from)
+        .map(|i| i + from.len())
+        .unwrap_or_else(|| panic!("no {from} in {s}"));
+    &s[i..i + s[i..].find(to).unwrap()]
+}
+
+/// The words of a piece of the page, without its tags.
+fn bare(html: &str) -> String {
+    html.split('<')
+        .map(|x| x.split_once('>').map_or(x, |(_, words)| words))
+        .collect()
+}
+
 /// What a sidebar's HTML shows, in order: `line NAME COUNT` for a project's line, `in ID` for a session's row under
 /// one, `row ID` for any other row of a session.
 fn side_shown(html: &str) -> Vec<String> {
@@ -5754,16 +6985,7 @@ fn a_session_beside_another_is_placed_where_that_one_works_now_though_the_record
 #[test]
 fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows() {
     // (node where it is found now: the test's world has only the system's folders on its PATH)
-    let node = match std::process::Command::new("node")
-        .args(["-e", "process.stdout.write(process.execPath)"])
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8(o.stdout).unwrap(),
-        _ => {
-            eprintln!("no node here: the page is not drawn");
-            return;
-        }
-    };
+    let Some(node) = page::node() else { return };
     let w = world();
     let _no_temp = NoTemp::new();
     let m = made(&w, vec![], tmux_opens);
@@ -6216,76 +7438,119 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
             );
         }
 
-        // (the workspace's page: a line over a project two are on, the project's name before the folder where the two
-        // differ)
+        // (the workspace's page: a line a project, the latest first, with the marks of its sessions; those on none in
+        // one line after them, however lately one of them moved)
         let page = d_("space page");
-        let n = |k: usize| {
-            if lang == "zh" {
-                format!("{k} 条会话")
-            } else {
-                format!("{k} sessions")
-            }
+        let lines = |html: &str| -> Vec<String> {
+            let parts = html.split("<section class=\"pl-r").skip(1);
+            parts
+                .map(|x| {
+                    let name = bare(cut_at(x, "<b>", "</b>"));
+                    let marks = cut_at(x, "<div class=\"pl-fs\">", "</div>")
+                        .matches("<a class=\"pl-f")
+                        .count();
+                    format!("{name} {marks}")
+                })
+                .collect()
         };
-        for (on, name, k) in [(&app, MT_TEXT, 5), (&tools, "tools", 2)] {
+        let none = if lang == "zh" {
+            "没归到项目的会话 1"
+        } else {
+            "Sessions on no project 1"
+        };
+        let by_time = [
+            format!("{MT_TEXT} 5"),
+            "lib 1".into(),
+            "web 1".into(),
+            "tools 2".into(),
+            none.to_string(),
+        ];
+        assert_eq!(lines(&page), by_time, "{page}");
+        assert!(!page.contains("class=\"pl-s"), "{page}");
+        // (its name leads to its page, and the + to a session that goes on from the latest of it)
+        for (on, from) in [(&app, &d), (&lib, &s2), (&web, &s6), (&tools, &t1)] {
             let id = mid(on);
-            let head = format!(
-                "<div class=\"wk-ph\"><a href=\"#/m/{id}\"><b>{name}</b></a><span>{}</span><button type=\"button\" class=\"ks-ib\" data-kgo=\"page|{id}\" aria-expanded=\"false\"",
-                n(k)
+            assert!(
+                page.contains(&format!("<a href=\"#/m/{id}\"><b>")),
+                "{page}"
             );
-            assert!(page.contains(&head), "{page}");
+            assert!(
+                page.contains(&format!("href=\"#/new/{id}\" data-kfrom=\"{from}\"")),
+                "{page}"
+            );
         }
-        // (a project's pages, brought out where it is named: under its line in the sidebar and on the workspace's
-        // page, and on top of the menu in a session's head, for a session alone on its project too)
-        for (what, on) in [
-            ("side space app pages", &app),
-            ("space page pages", &app),
-            ("head menu s4", &app),
-            ("head menu s2", &lib),
-        ] {
-            let (html, id) = (d_(what), mid(on));
-            assert_eq!(html.matches("<nav class=\"ks-go\"").count(), 1, "{html}");
-            for to in [
-                format!("#/m/{id}"),
-                format!("#/m/{id}/board"),
-                format!("#/m/{id}/pack"),
-                format!("#/m/{id}/pack/life/~issues"),
-                format!("#/m/{id}/files"),
-                format!("#/m/{id}/product"),
-                format!("#/m/{id}/team"),
-                format!("#/sync/{id}"),
-                format!("#/rules/p/{id}"),
-            ] {
-                assert!(html.contains(&format!("<a href=\"{to}\">")), "{what}: {to}");
-            }
-        }
-        assert!(!page.contains("ks-go") && !side.contains("ks-go"));
-        assert!(!d_("head menu s3").contains("ks-go"));
-        assert_eq!(page.matches("class=\"wk-ph\"").count(), 2, "{page}");
-        assert_eq!(
-            page.matches("<div class=\"wk-row in\">").count(),
-            7,
-            "{page}"
-        );
-        assert_eq!(page.matches("<div class=\"wk-row\">").count(), 3, "{page}");
-        assert!(
-            page.contains("<span class=\"w where\">lib · <span class=\"mono\">garden</span>"),
-            "{page}"
-        );
-        assert!(
-            page.contains("<span class=\"w where\"><span class=\"mono\">web"),
-            "{page}"
-        );
-        assert!(!page.contains("web · "), "{page}");
-        assert!(
-            page.contains("<span class=\"w where\"><span class=\"mono\">notes</span>"),
-            "{page}"
-        );
-        assert!(page.contains(&format!("<b>{ST_TEXT}</b>")), "{page}");
-        let order: Vec<usize> = [&w0, &d, &s1, &s4, &p, &s2, &s3, &s6, &t1, &t2]
-            .iter()
-            .map(|k| page.find(&format!("href=\"#/k/{k}\"")).unwrap())
+        // (brought out: its sessions under it, in the order of the list beside the page)
+        let out = d_("space page open");
+        assert_eq!(lines(&out), by_time, "{out}");
+        let under: Vec<&str> = out
+            .split("<a class=\"pl-s")
+            .skip(1)
+            .map(|x| cut_at(x, "href=\"#/k/", "\""))
             .collect();
-        assert!(order.windows(2).all(|x| x[0] < x[1]), "{page}");
+        assert_eq!(under, [&w0, &d, &s1, &s4, &p, &s3], "{out}");
+        assert!(out.contains(&format!("<b>{ST_TEXT}</b>")), "{out}");
+        // (and the head: the workspace's name, how many projects and sessions, how many wait for the person; the way to
+        // the other workspaces from it)
+        let (head, others) = (
+            page.split("<div class=\"pl-w\">").next().unwrap(),
+            d_("space page others"),
+        );
+        for words in if lang == "zh" {
+            ["4 个项目", "10 条会话", "1 条等你回答"]
+        } else {
+            ["4 projects", "10 sessions", "1 waiting for you"]
+        } {
+            assert!(head.contains(words), "{head}");
+        }
+        assert!(
+            !head.contains("kw-menu") && others.contains(&format!("href=\"#/w/{space}\"")),
+            "{others}"
+        );
+
+        // (a project's pages, one step away wherever it is named: under its line in the sidebar when brought out there,
+        // and over the list of the others in a session's head, for a session alone on its project too)
+        let ways = |id: &str, all: bool| -> Vec<String> {
+            let mut to: Vec<String> = ["sessions", "tasks", "files", "said", "pack"]
+                .iter()
+                .map(|x| format!("#/m/{id}/{x}"))
+                .collect();
+            if all {
+                to.extend(
+                    ["pack/life/~issues", "talk", "material", "product", "team"]
+                        .map(|x| format!("#/m/{id}/{x}")),
+                );
+                to.extend([format!("#/sync/{id}"), format!("#/rules/p/{id}")]);
+            }
+            to
+        };
+        let hrefs = |html: &str| -> Vec<String> {
+            html.split("href=\"")
+                .skip(1)
+                .map(|x| x[..x.find('"').unwrap()].to_string())
+                .collect()
+        };
+        let brought = d_("side space app pages");
+        assert_eq!(
+            brought.matches("<nav class=\"ks-go\"").count(),
+            1,
+            "{brought}"
+        );
+        let nav = cut_at(&brought, "<nav class=\"ks-go\"", "</nav>");
+        let id = mid(&app);
+        assert_eq!(
+            hrefs(nav),
+            [vec![format!("#/new/{id}")], ways(&id, true)].concat(),
+            "{nav}"
+        );
+        assert!(!side.contains("ks-go"), "{side}");
+        for (what, on) in [("head project s4", &app), ("head project s2", &lib)] {
+            let html = d_(what);
+            assert_eq!(
+                hrefs(cut_at(&html, "<div class=\"kw-ways\">", "</div>")),
+                ways(&mid(on), false),
+                "{html}"
+            );
+        }
 
         // (the page of every session: one list, with no project's line and no row set in under one; each row says
         // its project before its folder where the two differ. By 0.53.0 only the first row of the list did: the
@@ -6312,29 +7577,69 @@ fn the_page_puts_the_sessions_of_one_project_together_from_the_deck_s_own_rows()
         );
         assert!(!all.contains("web · "), "{all}");
 
-        // (the project beside a session's title: its name, or that it is on none; none on an archived one)
-        let chip = |html: &str| -> Option<String> {
-            let i = html.find("data-kplace aria-haspopup=\"menu\"")?;
-            let rest = &html[i..];
-            let j = rest.find("<span class=\"nm\">").unwrap() + "<span class=\"nm\">".len();
-            Some(rest[j..j + rest[j..].find("</span>").unwrap()].to_string())
+        // (the line of where a session is: its workspace, its project, or that it is on none, and its own name; each of
+        // the first two leads there, and an archived one says where it was too)
+        let way = |html: &str| -> Vec<(String, String)> {
+            html.split("<span class=\"kw-p ")
+                .skip(1)
+                .map(|x| {
+                    let part = &x[x.find('>').unwrap() + 1..x.find("<button").unwrap()];
+                    let to = if part.contains("href=\"") {
+                        cut_at(part, "href=\"", "\"")
+                    } else {
+                        ""
+                    };
+                    // (the letter on a workspace's tile is no part of its name)
+                    (bare(part.split("</i>").last().unwrap()), to.to_string())
+                })
+                .collect()
         };
-        assert_eq!(chip(&d_("head s1")), Some(MT_TEXT.into()));
-        assert_eq!(chip(&d_("head s2")), Some("lib".into()));
+        let there = |on: Option<(&str, &str)>, name: &str| {
+            let sp = ("garden".to_string(), format!("#/w/{space}"));
+            let none = if lang == "zh" {
+                "未归到项目"
+            } else {
+                "No project"
+            };
+            let pj = on.map_or((none.to_string(), String::new()), |(n, r)| {
+                (n.to_string(), format!("#/m/{}", mid(r)))
+            });
+            vec![sp, pj, (name.to_string(), String::new())]
+        };
+        assert_eq!(way(&d_("head s1")), there(Some((MT_TEXT, &app)), ST_TEXT));
         assert_eq!(
-            chip(&d_("head s3")),
-            Some(
-                if lang == "zh" {
-                    "未归到项目"
-                } else {
-                    "No project"
-                }
-                .into()
-            )
+            way(&d_("head s2"))[..2],
+            there(Some(("lib", &lib)), "")[..2]
         );
-        assert!(d_("head s3").contains("kh-model kh-proj none"));
-        assert_eq!(chip(&d_("head x")), None);
-        assert!(!d_("head menu x").contains("kplace-menu"));
+        assert_eq!(way(&d_("head s3"))[..2], there(None, "")[..2]);
+        assert_eq!(
+            way(&d_("head x"))[..2],
+            there(Some((MT_TEXT, &app)), "")[..2]
+        );
+        // (beside its project the others of the workspace, and those of this session's project beside it; from there
+        // which one it belongs to is changed, but for one that is archived)
+        let rows = |html: &str| hrefs(cut_at(html, "id=\"kwL\">", "</div>"));
+        let projects = [&app, &lib, &web, &tools].map(|r| format!("#/m/{}", mid(r)));
+        let sessions =
+            |of: &[&String]| -> Vec<String> { of.iter().map(|k| format!("#/k/{k}")).collect() };
+        for name in ["s1", "s2", "s3"] {
+            let html = d_(&format!("head project {name}"));
+            assert_eq!(rows(&html), projects, "{html}");
+            assert_eq!(html.matches("data-kplace>").count(), 1, "{html}");
+        }
+        assert_eq!(
+            rows(&d_("head session s1")),
+            sessions(&[&w0, &d, &s1, &s4, &p])
+        );
+        assert_eq!(rows(&d_("head session s2")), sessions(&[&s2]));
+        assert_eq!(rows(&d_("head session s3")), sessions(&[&s3]));
+        assert_eq!(
+            rows(&d_("head session x")),
+            sessions(&[&w0, &d, &s1, &s4, &p])
+        );
+        assert_eq!(rows(&d_("head space s1")), [format!("#/w/{space}")]);
+        assert!(!d_("head project x").contains("data-kplace"));
+        assert!(!d_("head s1").contains("kw-menu"));
         assert!(d_("head s1").contains(&format!(">{ST_TEXT}</h1>")));
         // (its menu: the projects of the list, the one it is on marked; the way back only where the person put it)
         let menu = d_("head menu s2");
@@ -7613,11 +8918,9 @@ fn the_page_lists_a_project_s_material_as_the_deck_has_it() {
     act(json!({"do": "drop", "link": at("0"), "had": "No. 0", "on": [a], "id": a}));
     let parted = view();
     let ours = vec![act(put(&theirs, "Ours"))];
-    let mut more = matter.clone();
-    more["words"] = json!(more["words"].as_i64().unwrap() + 1);
     let mut bare = none.clone();
     bare["folder"] = json!(false);
-    let input = json!({"id": a, "matter": matter, "more": more, "none": none, "first": first, "seven": seven, "bare": bare, "acts": acts,
+    let input = json!({"id": a, "matter": matter, "none": none, "first": first, "seven": seven, "bare": bare, "acts": acts,
                        "dropped": dropped, "later": later, "full": full, "held": held, "stale": stale, "joined": joined,
                        "one": one, "parted": parted, "ours": ours, "busy": busy});
     let d = page::run(&node, "material_page.js", input);
@@ -7629,8 +8932,8 @@ fn the_page_lists_a_project_s_material_as_the_deck_has_it() {
             "none": [true, 0, 1], "open": ["mtLink", 0],
             // (no link, no word: said in the form, and what was typed is there)
             "lacks": ["先贴上链接", "mtLink"], "wordless": ["写一句它是什么：会话靠这句话判断要不要去读", "mtWhat", copied],
-            // (drawn anew because something else on the page changed: the words, the keyboard and the mark are kept; while an
-            // input method composes, not drawn)
+            // (drawn anew because the list changed elsewhere: the words, the keyboard and the mark are kept; while an input
+            // method composes, not drawn)
             "anew": ["Plans", "mtWhat", [2, 4]], "composing": [true, false],
             "added": [[row], 0, "[data-mt-add]"], "row": [true, "_blank", "noopener noreferrer"],
             // (refused: in the deck's words, in the form, with what was typed)
@@ -7662,8 +8965,9 @@ fn the_page_lists_a_project_s_material_as_the_deck_has_it() {
             "full": [0, "最多 12 条"],
             // (an agent without a way to where they lie: said under them, once for each service, and only where it is known)
             "lack": [0, 0, [["No <b>way</b> to it", "#/tools/connector%3Agoogle-drive", true]], ["[\"google drive\",1]"]],
-            // (a matter with no folder of its own has no such list; its address opens the page at the block, once)
-            "bare": 0, "at": [true, 1, 1],
+            // (a matter with no folder of its own has no such list; its address opens the page at the block, and keeps it
+            // there as what is above comes, until the person moves the page or a few seconds are over)
+            "bare": 0, "at": [true, 1, 2, 2, 0],
         })
     );
 }
@@ -8746,16 +10050,21 @@ fn an_agent_is_brought_up_to_date_by_its_own_command() {
     let exe = w.p("agent");
     let script =
         "#!/bin/sh\necho \"asked: $*\"\nprintf '\\033[32mdone\\033[0m\\n'\nexit \"${EXIT:-0}\"\n";
-    std::fs::write(&exe, script).unwrap();
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // (a new file each time: macOS ends a program written over where it lies, once that file was run)
+    let put = |script: &str| {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::remove_file(&exe);
+        std::fs::write(&exe, script).unwrap();
+        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    put(script);
     assert_eq!(kept::update(&exe), (true, "asked: update\ndone".into()));
-    std::fs::write(&exe, script.replace("${EXIT:-0}", "3")).unwrap();
+    put(&script.replace("${EXIT:-0}", "3"));
     assert!(!kept::update(&exe).0);
     let (ok, said) = kept::update(&w.p("none"));
     assert!(!ok && !said.is_empty(), "{said}");
     // (what it leaves running holds its output: its end is not waited for)
-    std::fs::write(&exe, "#!/bin/sh\necho \"on\"\nsleep 20 &\n").unwrap();
+    put("#!/bin/sh\necho \"on\"\nsleep 20 &\n");
     let from = std::time::Instant::now();
     assert_eq!(kept::update(&exe), (true, "on".into()));
     assert!(from.elapsed().as_secs() < 10, "{:?}", from.elapsed());
@@ -9529,16 +10838,7 @@ fn what_is_typed_is_saved_over_its_own_section_only() {
 /// there are, which sessions are ticked, what each choice sends (tests/agents_page.js says each).
 #[test]
 fn the_page_of_the_agents_shows_what_the_deck_says() {
-    let node = match std::process::Command::new("node")
-        .args(["-e", "process.stdout.write(process.execPath)"])
-        .output()
-    {
-        Ok(o) if o.status.success() => String::from_utf8(o.stdout).unwrap(),
-        _ => {
-            eprintln!("no node here: the page is not drawn");
-            return;
-        }
-    };
+    let Some(node) = page::node() else { return };
     let w = world();
     let _no_temp = NoTemp::new();
     let codex = w.folder("home/.codex");
@@ -9689,6 +10989,15 @@ fn the_page_of_the_agents_shows_what_the_deck_says() {
     let (ok, said, on) = starts(json!({"do": "starts", "on": "yes"}));
     assert!(!ok && said.contains("要说开还是关") && !on, "{said}");
     assert!(starts(json!({"do": "starts", "on": true})).2);
+    // (and whether a folder is trusted where a session is opened: a switch of the same kind)
+    let trust = |on: Value| {
+        let done = act(&m, "agents", json!({"do": "trust", "on": on}));
+        (done.0, m.keep.agents_page()["trust"].clone())
+    };
+    assert_eq!(m.keep.agents_page()["trust"], json!(true));
+    assert_eq!(trust(json!(false)), (true, json!(false)));
+    assert_eq!(trust(json!(1)), (false, json!(false)));
+    assert_eq!(trust(json!(true)), (true, json!(true)));
     for (i, (kept, by_kept, by, place, own, ago)) in [
         (&older, already.as_str(), "already", "here", false, 300.0),
         (

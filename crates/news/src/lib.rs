@@ -18,6 +18,7 @@
 //! switches it on** (`Builtin::usual_on`): its tables (`nw_`, in the sessions' record, made as it loads), its routes,
 //! its action, its loop (the clock) and its page. It brings no word to `amail`.
 
+pub mod feed;
 pub mod fetch;
 pub mod files;
 pub mod letter;
@@ -221,6 +222,15 @@ impl News {
             Ok(l) => l,
             Err(w) => return Ok(Err(w)),
         };
+        // (the topics whose fixed sources were not sent: they stay as they are kept when this is)
+        let unsaid: Vec<String> = body
+            .get("topics")
+            .and_then(|v| v.as_array())
+            .into_iter()
+            .flatten()
+            .filter(|t| t.get("feeds").is_none())
+            .filter_map(|t| Some(t.get("id")?.as_str()?.to_string()))
+            .collect();
         // (a new one is put in; one that was there is kept over itself, and stays removed if it was removed since)
         // (and what the form never sets is taken from what is kept at that moment, not from the copy it was judged
         // against: a sending, a blocked site or a learned text another action kept meanwhile stays)
@@ -234,13 +244,19 @@ impl News {
                 learned_before: kept.learned_before.clone(),
                 ..letter.clone()
             };
+            // (and the topics themselves, where none were sent)
+            if body.get("topics").is_none() {
+                new.topics = kept.topics.clone();
+            }
             // (and the search words the deck wrote for a topic, as they are kept now for the topic's name and line
             // as the form has them: a making may have kept them since the form was judged)
             for t in &mut new.topics {
-                if let Some(k) = kept.topics.iter().find(|k| {
-                    k.id == t.id
-                        && !k.deck_for.is_empty()
-                        && k.deck_for == letter::words_key(&t.name, &t.want)
+                let k = kept.topics.iter().find(|k| k.id == t.id);
+                if let Some(k) = k.filter(|_| unsaid.contains(&t.id)) {
+                    t.feeds = k.feeds.clone();
+                }
+                if let Some(k) = k.filter(|k| {
+                    !k.deck_for.is_empty() && k.deck_for == letter::words_key(&t.name, &t.want)
                 }) {
                     t.deck_words = k.deck_words.clone();
                     t.deck_for = k.deck_for.clone();

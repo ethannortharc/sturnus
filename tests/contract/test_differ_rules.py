@@ -50,5 +50,14 @@ class GoesBy(unittest.TestCase):
         sd.goes_by(state, None, None)
 
 
+class WasCalled(unittest.TestCase):
+    def test_a_project_is_given_the_other_key_of_its_folder(self):
+        state = {'projects': {'p-1': {'key': 'p-1', 'path': '/made/up/a'}, 'd-2': {'key': 'd-2', 'path': '/made/up/b'}, 'd-3': {'key': 'd-3'}}}
+        sd.was_called(state)
+        self.assertEqual([p.get('was') for p in state['projects'].values()],
+                         [[sd.key_of('d', '/made/up/a')], [sd.key_of('p', '/made/up/b/.git')], None])
+        sd.was_called({})
+
+
 if __name__ == '__main__':
     unittest.main()

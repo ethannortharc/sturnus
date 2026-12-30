@@ -497,7 +497,9 @@ mod tests {
         let d = Dir::new("stand-in");
         // (it prints the title it is told by NAME, and keeps what it was given)
         let browser = |does: &str| {
+            // (a new file each time: macOS ends a program written over where it lies, once that file was run)
             let p = d.0.join("browser");
+            let _ = std::fs::remove_file(&p);
             let words = "#!/bin/sh\nfor a; do case \"$a\" in --print-to-pdf=*) out=\"${a#*=}\";; esac; done\n\
                          printf '%s\\n' \"$@\" > args; env > env\n";
             std::fs::write(&p, format!("{words}{does}\n")).unwrap();

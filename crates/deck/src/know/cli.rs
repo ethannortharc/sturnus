@@ -55,7 +55,7 @@ What was done before (Sturnus's record of the agents' work, for the agents at wo
                               in the place of an older one; --wrong ID \"WHY\" says one was found wrong. 20 a day";
 
 /// Its line among the commands most sessions use, in the index `amail help` is.
-pub const COMMAND: &str = "  amail find WORDS...         what was done, decided and learned before (amail open ID: one item whole)";
+pub const COMMAND: &str = "  amail find WORDS...         what was done, decided and learned before (amail open ID: one whole)";
 
 /// The topic `amail help record` gives (also `amail help find`, `open`, `learn`): the three commands, as `amail help
 /// all` has them.

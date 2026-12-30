@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use serde_json::{Map, Value, json};
-use sturnus_base::{Lang, with_lang};
+use sturnus_base::{Lang, pace, with_lang};
 
 use super::answer::Answer;
 use super::gate::{Came, Refused, gate, signed};
@@ -263,10 +263,6 @@ impl Web {
         f(text, ok);
     }
 
-    fn find(&self, method: &str, path: &str) -> Option<Route> {
-        self.find_put(method, path).map(|(route, _)| route)
-    }
-
     /// The route for PATH, with the path or prefix it was put on the tables with.
     fn find_put(&self, method: &str, path: &str) -> Option<(Route, String)> {
         let bare = path.split('?').next().unwrap_or("");
@@ -294,6 +290,7 @@ impl Web {
         } else {
             Lang::Zh
         };
+        let _at = pace::on("requests");
         with_lang(Some(lang), || match req.method.as_str() {
             "GET" => self.get(req),
             "POST" => self.post(req),
@@ -317,7 +314,8 @@ impl Web {
             Err(answer) => return answer,
         };
         let body = Value::Null;
-        if let Some(route) = self.find("GET", &req.path) {
+        if let Some((route, put)) = self.find_put("GET", &req.path) {
+            let _at = pace::on(format!("GET {put}"));
             return route(&Asked {
                 req,
                 came: &came,
@@ -359,6 +357,7 @@ impl Web {
             if self.counting() {
                 self.count("action", &posted_name(&put));
             }
+            let _at = pace::on(format!("POST {put}"));
             return route(&asked);
         }
         if !bare.starts_with("/api/") || bare.matches('/').count() != 2 {
@@ -411,11 +410,13 @@ impl Web {
             self.note(&msg, false);
             return Answer::json(req, &json!({"ok": false, "msg": msg}), 200);
         };
+        let at = pace::on(format!("POST /api/{what}"));
         let (ok, reply) = match action(&asked) {
             Ok(done) => done,
             // (`except Exception as e: ok, msg = False, repr(e)`, 8528)
             Err(e) => (false, Reply::Msg(crate::util::repr_of(&e))),
         };
+        drop(at);
         // (an action on the tables, by its name and the word its body says to do: whoever counts keeps the word only
         // when it is on a table of its own)
         if self.counting() {

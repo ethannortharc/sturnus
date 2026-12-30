@@ -1,5 +1,5 @@
-// Draws publish's page (its three views, every piece open with each version's panel, the forms, the line on a
-// matter's page) with crates/publish/web/publish.js's own functions, from what the deck answered, and prints the HTML
+// Draws publish's page (its three views, every piece open with each version's panel, as it is changed and as it will look
+// (「version ID」, 「look ID」), the forms, the line on a matter's page) with crates/publish/web/publish.js's own functions, from what the deck answered, and prints the HTML
 // each makes. For tests/page.rs: nothing a file, a session, a model or a platform said (titles, texts, names, notes,
 // faults, a platform file's words) may reach the page as markup, nor as "[object Object]", and what is drawn is the
 // deck's own answer in its real shape. Then the same with an answer whose texts are of another kind or are markup
@@ -29,8 +29,8 @@ const driver = `
 const M = '<xss a="1">&', IMG = '<img src=x onerror=alert(1)>';
 const TEXTS = ['title', 'say', 'text', 'summary', 'where', 'name', 'name_zh', 'voice', 'fill', 'about', 'about_zh', 'what',
   'what_zh', 'matter_title', 'note', 'fault', 'by', 'url', 'compose', 'path', 'account', 'lang', 'kind', 'for', 'for_zh', 'how',
-  'how_zh', 'takes_line', 'format', 'piece_title', 'link'];
-const NUMS = ['most', 'least', 'posts', 'value', 'change', 'at', 'made', 'looked', 'used_at', 'set_at', 'left_out', 'all_pieces',
+  'how_zh', 'takes_line', 'format', 'piece_title', 'link', 'v'];
+const NUMS = ['most', 'least', 'cover', 'posts', 'value', 'change', 'at', 'made', 'looked', 'used_at', 'set_at', 'left_out', 'all_pieces',
   'all_posts', 'pieces', 'posts_left_out', 'stars_left_out', 'totals_left_out', 'matters_left_out', 'per_matter_left_out',
   'platforms_left_out', 'skipped_more'];
 function hostile(v, k, n) {
@@ -55,8 +55,13 @@ function drawAll(tag) {
       PB.pick[pc.id] = new Set(pbPlatforms().map(p => p.id));
       PB.sure = { piece: pc.id, mine: Object.fromEntries(pbPlatforms().map(p => [p.id, 1])) };
       put('piece ' + pc.id, pbPieceHtml(pc));
-      for (const v of pbA(pc.versions)) { PB.cell = v.id; put('version ' + v.id, pbPieceHtml(pc)); put('cell ' + v.id, pbCellHtml(pc, v)); }
-      PB.cell = '';
+      for (const v of pbA(pc.versions)) {
+        PB.cell = v.id;
+        for (const [way, as] of [['edit', 'version '], ['look', 'look ']]) { PB.way = { [v.id]: way }; put(as + v.id, pbPieceHtml(pc)); }
+        put('copied ' + v.id, pbRich(v.text));
+        put('cell ' + v.id, pbCellHtml(pc, v));
+      }
+      PB.cell = ''; PB.way = {};
       // (as it is opened; with each field changed here and elsewhere; and with the matter's files not to be read again)
       const f = pbFormNew(pc), list = pbA((__in.files[pc.matter] || {}).files);
       PB.forms = { [pc.id]: f };

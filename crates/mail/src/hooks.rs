@@ -668,6 +668,7 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     e.insert("name".into(), json!(me));
     e.insert("kind".into(), json!(kind));
     e.insert("session".into(), json!(session));
+    let stirred = e.get("at").cloned();
     e.insert("at".into(), json!(now));
     let cwd = or(p.get("cwd").cloned().unwrap_or(Value::Null), || {
         Ok(e.get("cwd").cloned().unwrap_or(Value::Null))
@@ -784,6 +785,11 @@ pub fn on_event(kind: &str, ev: Option<&str>, p: &Obj) -> anyhow::Result<Option<
     if p.s("hook_event_name") == Some("Notification")
         && !text_of(p, "message")?.to_lowercase().contains("permission")
     {
+        // (nor did the session do anything: when it last did stays, or the lists that go by it would move it up a minute
+        // after it stopped)
+        if let Some(at) = stirred.filter(py::truthy) {
+            e.insert("at".into(), at);
+        }
         put(&f, &Value::Object(e), None)?;
         return Ok(None); // (only a permission prompt waits on the person; "waiting for your input" is just idle)
     }

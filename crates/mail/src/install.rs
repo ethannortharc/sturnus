@@ -699,8 +699,13 @@ pub fn install_git(repo: &str) -> anyhow::Result<String> {
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d)?;
     }
-    std::fs::write(&f, git_hook(&path_str(&stable())))?;
-    std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755))?;
+    // (a new file put in the place of the one that is there: macOS kills a script that was written over after it had been
+    // run, and the push with it. A link to it stays one)
+    let at = f.canonicalize().unwrap_or_else(|_| f.clone());
+    let new = at.with_extension(format!("{}.new", std::process::id()));
+    std::fs::write(&new, git_hook(&path_str(&stable())))?;
+    std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755))?;
+    std::fs::rename(&new, &at)?;
     Ok(format!("installed {}", f.display()))
 }
 
@@ -744,5 +749,49 @@ mod tests {
                 .unwrap()
                 .clone();
         assert!(statusline_of(&own) == "on" && !statusline_back(&mut own)); // (amail's alone, as the person set it: theirs to keep)
+    }
+
+    /// Fixed after 0.65: the hook was written over in place, and macOS kills a script that was changed after it had been
+    /// run, so that every push after a second `install-git` ended with "died of signal 9".
+    #[test]
+    fn a_hook_installed_again_is_a_new_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+        let d = tempfile::tempdir().unwrap();
+        let repo = d.path().join("repo");
+        let git = |args: &[&str]| {
+            let mut c = std::process::Command::new("git");
+            c.arg("-C").arg(d.path()).args(args);
+            assert!(c.output().unwrap().status.success(), "{args:?}");
+        };
+        git(&["init", "-q", "repo"]);
+        git(&["-C", "repo", "config", "core.hooksPath", ""]); // (whatever this machine's own settings say)
+        let (hooks, at) = (repo.join(".git/hooks"), repo.join(".git/hooks/pre-push"));
+        let install = || install_git(&repo.to_string_lossy());
+        install().unwrap();
+        let was = std::fs::metadata(&at).unwrap();
+        // (held, so that its number is not given to the next one)
+        let _held = std::fs::File::open(&at).unwrap();
+        install().unwrap();
+        let now = std::fs::metadata(&at).unwrap();
+        assert!(was.ino() != now.ino() && now.permissions().mode() & 0o777 == 0o755);
+        // one kept elsewhere, with a link to it here
+        let kept = d.path().join("kept");
+        std::fs::rename(&at, &kept).unwrap();
+        symlink(&kept, &at).unwrap();
+        install().unwrap();
+        assert!(at.symlink_metadata().unwrap().is_symlink());
+        assert!(std::fs::read_to_string(&kept).unwrap().contains("prepush"));
+        // (and nothing is left beside it)
+        let beside = |d: &Path| {
+            let all = std::fs::read_dir(d).unwrap().flatten();
+            all.filter(|e| e.file_name().to_string_lossy().ends_with(".new"))
+                .count()
+        };
+        assert_eq!((beside(&hooks), beside(d.path())), (0, 0));
+        // the person's own is not replaced
+        std::fs::remove_file(&at).unwrap();
+        std::fs::write(&at, "#!/bin/sh\nmake check\n").unwrap();
+        assert!(install().is_err());
+        assert!(std::fs::read_to_string(&at).unwrap().contains("make check"));
     }
 }

@@ -1370,6 +1370,52 @@ fn a_session_is_started_as_the_person_s_form_starts_one() {
     assert!(view[&w.asker_kid].get("by").is_none());
 }
 
+/// Brief 77: a session's word makes no folder a trusted one. What it starts is trusted where the person has trusted it,
+/// by opening a session there or by answering the agent that asked.
+#[test]
+fn what_a_session_starts_is_trusted_where_the_person_has_trusted_it() {
+    let w = world("trust");
+    let (claude, codex) = (
+        w.p("home/.claude/.claude.json"),
+        w.p("home/.codex/config.toml"),
+    );
+    for d in ["home/.claude", "home/.codex"] {
+        std::fs::create_dir_all(w.p(d)).unwrap();
+    }
+    std::fs::write(&claude, "{\"projects\": {}}").unwrap();
+    std::fs::write(&codex, "model = \"m\"\n").unwrap();
+    let files = || [&claude, &codex].map(|f| std::fs::read_to_string(f).unwrap());
+    let was = files();
+    let (code, text) = w.start(
+        "alpha-1",
+        &w.alpha_dir,
+        &["--agent", "claude", "Look at it"],
+    );
+    assert_eq!((code, files()), (0, was.clone()), "{text}");
+    // (the person's own form)
+    assert!(w.form(json!({"kind": "claude", "cwd": w.alpha_dir})).0);
+    let now = files();
+    let all: Value = serde_json::from_str(&now[0]).unwrap();
+    assert_eq!(
+        (&all["projects"], &now[1]),
+        (
+            &json!({w.alpha_dir.as_str(): {"hasTrustDialogAccepted": true}}),
+            &was[1]
+        )
+    );
+    // from then on the sessions' too, the other agent's in a worktree of its own among them
+    let (code, text) = w.start(
+        "alpha-1",
+        &w.alpha_dir,
+        &["--agent", "codex", "--worktree", "Look at it again"],
+    );
+    let noted = format!(
+        "{}\n[projects.\"{}\"]\ntrust_level = \"trusted\"\n",
+        was[1], w.alpha_dir
+    );
+    assert_eq!((code, files()), (0, [now[0].clone(), noted]), "{text}");
+}
+
 /// Codex: the launch words and the first words, no `--name` (the page names a Codex thread once it shows up); and a
 /// worktree of its own, made by the page's function.
 #[test]
@@ -4009,6 +4055,7 @@ fn hook(w: &W, does: &str) {
     use std::os::unix::fs::PermissionsExt;
     let at = format!("{}/.git/hooks/post-checkout", w.alpha_dir);
     std::fs::create_dir_all(format!("{}/.git/hooks", w.alpha_dir)).unwrap();
+    let _ = std::fs::remove_file(&at); // (a new file each time: macOS kills a script written over after it was run)
     std::fs::write(&at, format!("#!/bin/sh\n{does}\n")).unwrap();
     std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
@@ -5420,6 +5467,57 @@ fn work_is_passed_to_the_session_open_on_the_project() {
     assert!(v.get("to").is_none(), "{v}");
 }
 
+/// Who is open on a project goes by what each session has done until now: one whose last steps were not gone through yet
+/// is gone through before the answer.
+#[test]
+fn work_is_passed_by_what_the_sessions_did_until_now() {
+    let w = world("pass-now");
+    let work = w.p("work");
+    let kid = w
+        .book
+        .add("Here and there", &work, "codex", None, "roam-1", None)
+        .unwrap();
+    w.term_open(&kid, 6401, 1000.0);
+    w.running(&[
+        json!({"id": "sid-roam-1", "name": "roam-1", "kind": "codex", "kept": kid, "state": "idle",
+                       "cwd": work, "at": sturnus_base::now(), "pid": 6401, "pid_at": 1000.0}),
+    ]);
+    let did = |off: i64, items: &[(&str, String)]| {
+        let items: Vec<Value> = items
+            .iter()
+            .map(|(who, text)| json!({"who": who, "text": text, "at": sturnus_base::now()}))
+            .collect();
+        w.book
+            .say(&kid, 1, &w.p("roam.jsonl"), off, &items, 0, false)
+            .unwrap();
+    };
+    did(
+        100,
+        &[
+            ("user", "make the parser faster".into()),
+            ("tool", format!("Edit({}/parser.rs)", w.beta_dir)),
+        ],
+    );
+    let v = w.pass("alpha-1", &["beta", "Fix it"]);
+    assert_eq!(v["to"], "roam-1", "{v}");
+    // (it has gone on to the other project since: it is open on that one, and on this one no more)
+    did(
+        200,
+        &[
+            ("user", "and the same in the other".into()),
+            ("tool", format!("Edit({}/a.rs)", w.alpha_dir)),
+            ("tool", format!("Edit({}/b.rs)", w.alpha_dir)),
+        ],
+    );
+    let (_, text) = code_text(&w.pass("alpha-1", &[]));
+    let on = |name: &str| {
+        let of = |l: &&str| l.starts_with(&format!("  {name}  ")) && l.contains("open: roam-1");
+        text.lines().filter(of).count()
+    };
+    assert_eq!((on("alpha"), on("beta")), (1, 0), "{text}");
+    assert!(w.ran.lock().unwrap().is_empty());
+}
+
 /// No session is open on the project: a new one is started in the project's folder, as `amail session start`
 /// starts one (the person's launch words, the asker's own kind of agent), told who passed the work on and from
 /// which project; kept as a start of the place `pass`.
@@ -5588,8 +5686,16 @@ fn work_passed_on_twice_in_one_moment_goes_to_one_session() {
         })
     };
     let asked = [pass("Update the parser"), pass("Update its tests")];
+    // (one that is only just being written is there under another name, `.….part`: not a question yet)
+    let whole = |e: std::io::Result<std::fs::DirEntry>| {
+        e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".json"))
+    };
+    let there = || {
+        std::fs::read_dir(w.dir.join("mail/asked"))
+            .map_or(0, |d| d.map(whole).filter(|is| *is).count())
+    };
     let begun = std::time::Instant::now();
-    while std::fs::read_dir(w.dir.join("mail/asked")).map_or(0, |d| d.count()) < 2 {
+    while there() < 2 {
         assert!(begun.elapsed() < Duration::from_secs(20));
         std::thread::sleep(Duration::from_millis(5));
     }

@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use sturnus_store::py::{Arg, dicts, one};
 
 use super::views::Gathered;
-use super::{Matters, at, or_now};
+use super::{Matters, at, or_now, unsaid};
 use crate::py::{
     basename, casefold, clipv, dumps, eq, float_repr, get, int, is_num, items, loads, num0, or,
     sha1_hex, squash, text, truthy, urandom_hex,
@@ -226,17 +226,16 @@ impl Matters {
         let ks: Vec<String> =
             g.of.iter()
                 .filter(|(kid, x)| {
-                    **x == mid && g.kept.get(*kid).is_some_and(|k| !truthy(at(k, "archived")))
+                    **x == mid
+                        && g.kept.get(*kid).is_some_and(|k| !truthy(at(k, "archived")))
+                        && !unsaid(live, kid)
                 })
                 .map(|(k, _)| k.clone())
                 .collect();
-        let (ps, repo) = self.parts(&m, tasks, Some(now), true);
-        let scope = (at(&m, "kind") == "repo").then(|| json!((self.key_of)(&text(at(&m, "key")))));
-        let mine: Vec<Value> = tasks
-            .iter()
-            .filter(|t| scope.as_ref().is_some_and(|s| eq(get(t, "scope"), s)))
-            .cloned()
-            .collect();
+        let scoped = self.scoped(&g.rows);
+        let mine = Self::noted(&scoped, &mid, tasks);
+        let (ps, repo) = self.parts_of(&m, &mine, &scoped, Some(now), true);
+        let mine: Vec<Value> = mine.into_iter().cloned().collect();
         let lv: Map<String, Value> = ks
             .iter()
             .map(|k| (k.clone(), crate::py::or(get(live, k), json!({}))))
@@ -599,24 +598,16 @@ impl Matters {
             let origin = convs.get(&text(&r["origin"])).cloned().unwrap_or(json!(""));
             r["origin"] = origin; // (the session it came from, when the record has it)
         }
-        let of: Vec<(Value, String)> = rows
-            .values()
-            .filter(|m| at(m, "kind") == "repo")
-            .map(|m| (json!((self.key_of)(&text(at(m, "key")))), text(at(m, "id"))))
-            .collect();
+        let scoped = self.scoped(rows);
         let mut decided: Vec<Value> = Vec::new();
         for t in tasks {
-            let hit = of
-                .iter()
-                .rev()
-                .find(|(s, _)| eq(s, get(t, "scope")))
-                .map(|(_, m)| m.clone());
+            let hit = (get(t, "scope").as_str().and_then(|s| scoped.get(s))).map(|s| &s.of);
             for d in items(get(t, "decisions")) {
                 if !truthy(get(&d, "what")) {
                     continue;
                 }
-                let (matter, of_) = match &hit {
-                    Some(m) => (json!(self.real(rows, m)), json!(title(&self.real(rows, m)))),
+                let (matter, of_) = match hit {
+                    Some(m) => (json!(m), json!(title(m))),
                     None => (json!(""), or(get(t, "scope_name"), "")),
                 };
                 decided.push(json!({"what": clipv(&d["what"], 300), "topic": clipv(get(&d, "topic"), 40), "by": if get(&d, "by") == "user" { "you" } else { "agent" },

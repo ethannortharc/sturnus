@@ -46,17 +46,6 @@
 .mt-form .b small { flex: 1 1 140px; min-width: 0; font-size: 11.5px; line-height: 17px; color: var(--dk-faint); }
 .dk.ph .mt-form input { font-size: 16px; }
 /* (opened by its own address: the block is pointed at for a moment) */
-.mt-brief.at { animation: mt-at 1.6s ease-out 1; }
+.mt-brief.mt-lit { animation: mt-at 1.6s ease-out 1; }
 @keyframes mt-at { 0%, 35% { box-shadow: 0 0 0 2px color-mix(in srgb, var(--dk-go) 45%, transparent); } 100% { box-shadow: 0 0 0 2px transparent; } }
-@media (prefers-reduced-motion: reduce) { .mt-brief.at { animation: none; } }
-
-@media (max-width: 1180px) {
-  /* (the matter's block across the page: this one under its pages and files, what is done with it under both; its
-     package at the right, as tall as all of them) */
-  .dk-brief:has(> .pk-brief:not(.none)) > .mt-brief { grid-area: 3 / 1; }
-  .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .dk-bdo { grid-area: 4 / 1; }
-  .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .pk-brief { grid-area: 1 / 2 / 5 / 3; }
-}
-@media (max-width: 720px) {
-  .dk-brief:has(> .pk-brief:not(.none)) > .mt-brief, .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .dk-bdo, .dk-brief:has(> .pk-brief:not(.none)):has(> .mt-brief) > .pk-brief { grid-area: auto; }
-}
+@media (prefers-reduced-motion: reduce) { .mt-brief.mt-lit { animation: none; } }

@@ -280,6 +280,7 @@ impl Hub {
     pub fn step(&self) -> f64 {
         use api::Sessions;
         use sturnus_base::tx;
+        let mut parts = sturnus_base::pace::Parts::of("step");
         let seen = match self.collect() {
             Ok(()) => true,
             Err(e) => {
@@ -294,6 +295,7 @@ impl Hub {
                 false
             }
         };
+        parts.done("collect");
         let due = {
             let mut at = self.teams_at.lock().unwrap();
             let due = seen && now() - *at > 6.0;
@@ -315,6 +317,9 @@ impl Hub {
                 false,
             );
         }
+        if due {
+            parts.done("teams");
+        }
         if seen {
             self.record_tick(RECORD_EVERY);
         }
@@ -329,6 +334,7 @@ impl Hub {
                 false,
             );
         }
+        parts.done("go on");
         2.0
     }
 }
@@ -375,6 +381,7 @@ impl Hub {
         let spawned = std::thread::Builder::new()
             .name("record".into())
             .spawn(move || {
+                let _at = sturnus_base::pace::on("record");
                 let gone = record.index(false, None, false, false);
                 // (and what the projects' sessions are told is in line with which of them are one now)
                 let e = match gone.and_then(|_| crate::prefs::in_line(&cfg, &record)) {

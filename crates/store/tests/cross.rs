@@ -112,6 +112,8 @@ def make(b):
 
 def reads(b):
     ids = [k['id'] for k in b.all()]
+    # (it hands on whatever a row has: what the Rust keeps beside a step since is none of its own)
+    find = lambda *q: [{k: v for k, v in r.items() if k != 'made'} for r in b.find(*q)]
     return {
         'fts': b.fts,
         'spaces': b.spaces(),
@@ -119,8 +121,8 @@ def reads(b):
         'get': [b.get(k) for k in ids + ['s-none']],
         'said': [b.said(k) for k in ids],
         'talk': [b.said(k, 3, talk=True) for k in ids],
-        'find': [[q, b.find(q)] for q in ('改成连', 'ab', '100%', 'done_ok', 'Bash', '"quoted"', 'a_b', 'zz', '🙂 th', '词', '  ', 'more of it', 'from the')],
-        'find_limit': b.find('o', 2),
+        'find': [[q, find(q)] for q in ('改成连', 'ab', '100%', 'done_ok', 'Bash', '"quoted"', 'a_b', 'zz', '🙂 th', '词', '  ', 'more of it', 'from the')],
+        'find_limit': find('o', 2),
         'reading': [b.reading(p) for p in ('/t/c1.jsonl', '/t/c2.jsonl', '/t/none')],
         'readings': b.readings(),
         'stale': b.stale(),
@@ -688,10 +690,14 @@ fn rows_of(db: &Path) -> Value {
     let c = Connection::open(db).unwrap();
     let mut out = Map::new();
     for t in TABLES {
-        out.insert(
-            t.into(),
-            json!(dicts(&c, &format!("SELECT * FROM {t} ORDER BY rowid"), []).unwrap()),
-        );
+        let mut rows = dicts(&c, &format!("SELECT * FROM {t} ORDER BY rowid"), []).unwrap();
+        if t == "said" {
+            // (what a step changed, which the Python does not know of: nothing here says it)
+            for r in &mut rows {
+                assert!(r.shift_remove("made").is_none_or(|m| m.is_null()));
+            }
+        }
+        out.insert(t.into(), json!(rows));
     }
     out.insert(
         "words".into(),
@@ -766,7 +772,7 @@ fn schema(db: &Path) -> Value {
     json!({"master": master, "columns": info, "pragmas": pragmas})
 }
 
-/// 0.50.1 adds exactly these indexes to the Python schema. Have SQLite build
+/// 0.50.1 adds exactly these indexes to the Python schema, 0.66.1 this column. Have SQLite build
 /// the expected schema on a disposable copy, including its schema_version.
 /// The original Python database stays untouched for the read comparisons.
 fn expected_schema(python: &Path) -> Value {
@@ -777,7 +783,8 @@ fn expected_schema(python: &Path) -> Value {
         .execute_batch(
             "CREATE INDEX terms_active ON terms(kept,n DESC) WHERE ended IS NULL;
              CREATE INDEX reads_kept_clipped ON reads(kept, clipped);
-             CREATE INDEX plan_runs_plan_at ON plan_runs(plan, at DESC);",
+             CREATE INDEX plan_runs_plan_at ON plan_runs(plan, at DESC);
+             ALTER TABLE said ADD COLUMN made TEXT;",
         )
         .unwrap();
     schema(&expected)

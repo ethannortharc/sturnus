@@ -34,9 +34,10 @@ async function agAsk(force) {
   done();
   if (S) render();
 }
-async function agDo(what, body) {
+async function agDo(what, body, most) {  // (MOST: as `api` has it)
   AG.gen++; AG.at = 0;
-  const j = await api(what, body).catch(e => ({ ok: false, msg: e.message }));
+  const j = await api(what, body, most).catch(e => ({ ok: false, msg: e.message }));
+  AG.gen++;  // (one asked for while it was on its way may say what was, too)
   if (j.msg && !j.ask) toast(j.msg, !!j.ok);
   await load();
   AG.busy = false;
@@ -154,6 +155,16 @@ function agStartsHtml() {
     ${n ? `<details class="ag-day"${AG.day ? ' open' : ''}><summary data-ag-day><span>${esc(tt(`最近 24 小时开了 ${n} 条：${few}`, `${n} in the last 24 hours, by ${few}`))}</span>${chev(false)}</summary><ul>${x.day.map(d => `<li data-ag-one="${esc(d.kept)}"><b>${link(d.kept, d.name)}</b><time>${esc(agoT(d.at))}</time><small>${esc(tt('启动它的：', 'Started by '))}${link(d.by_kept, d.by)} · ${esc(tt(...AGHOW[d.how] || AGHOW.answer))}</small></li>`).join('')}</ul></details>`
       : `<p class="ag-day">${tt('最近 24 小时没有会话开过新会话。', 'No session started one in the last 24 hours.')}</p>`}
     ${x.on ? `<p class="ag-note">${tt(`一条会话一天最多开 ${x.one} 条，全部一天最多 ${x.all} 条；同时在做的，一个项目最多 ${x.project} 条，全部最多 ${x.once} 条。`, `At most ${x.one} a day from one session and ${x.all} from all; at once ${x.project} on a project and ${x.once} in all.`)}</p>` : ''}`;
+}
+
+// ---------- a folder trusted where a session is opened ----------
+// (a rule for everywhere, beside the one above: whether the agents' own question waits in the terminal first)
+function agTrustHtml() {
+  const on = !!(AG.j || {}).trust, name = tt('开会话时缺省信任所在的目录', 'Trust the folder a session is opened in');
+  return `<div class="agp-h"><span>${name}</span><label class="switch"><input type="checkbox" data-ag-trust ${on ? 'checked' : ''} aria-label="${name}"></label></div>
+    <p class="ag-lead">${on ? tt('从 Sturnus 开会话时，先把那个仓库（不在仓库里的，就是那个目录）记进要启动的 agent 自己的信任名单（Claude Code 和 Codex 各有一份），终端一开就能干活，不停下来问「是否信任这个目录」。信任了，仓库自带的设置就会照着用，包括会自动运行命令的 hooks。', 'Before a session is opened from Sturnus, its repository (outside one, the folder) is put on the list of trusted folders of the agent that starts there (Claude Code and Codex each have their own), so that the terminal is ready to work and does not stop to ask. Once trusted, the settings a repository brings along are used, hooks that run commands among them.')
+      : tt('已关掉：在没信任过的目录里开会话，由 Claude Code、Codex 自己决定问不问；要问的，会先停在终端里等你确认。已经信任过的不变。', 'Off: in a folder not trusted before, Claude Code and Codex decide themselves whether to ask; where one does, it stops in the terminal first, until you have answered. What is trusted already stays so.')}</p>
+    ${on ? `<p class="ag-note">${tt('会话自己开的新会话，只在你信任过的地方这样。主目录例外：在那里 Claude Code 每次都会问。', 'A session that another one starts is trusted only where you have trusted the place before. Your home folder is the exception: Claude Code asks there every time.')}</p>` : ''}`;
 }
 
 // ---------- the sessions there are, brought over ----------
@@ -284,11 +295,22 @@ document.addEventListener('change', e => {
     KN.use = { ...(KN.use && KN.use.kind === kind ? KN.use : { kind }), [what]: el.value.trim() };
     el.blur(); render();
   } else if (d.agPick) { AG.pick.set(d.agPick, el.checked); render(); }
-  else if ('agStarts' in d) {
-    const on = el.checked;
-    agDo('agents', { do: 'starts', on }).then(j => { if (!j.ok) el.checked = !on; else toast(on ? tt('会话可以自己开新会话了', 'Sessions may start sessions') : tt('会话不再自己开新会话', 'Sessions no longer start sessions'), true); });
-  }
+  else if ('agStarts' in d) agSet(el, on => agDo('agents', { do: 'starts', on }, 20), () => AG.j && AG.j.starts, 'on', on => on ? tt('会话可以自己开新会话了', 'Sessions may start sessions') : tt('会话不再自己开新会话', 'Sessions no longer start sessions'));
+  else if ('agTrust' in d) agSet(el, on => agDo('agents', { do: 'trust', on }, 20), () => AG.j, 'trust', on => on ? tt('开会话时缺省信任目录了', 'Folders are trusted as sessions open') : tt('开会话时不再自动信任目录', 'Folders are no longer trusted as sessions open'));
 });
+// (a switch pressed: one press after another, each done and read back before the next is sent, so that the last is what
+// holds; one that is not answered is waited for some seconds. It shows what the deck has; where that brought no answer,
+// what the person chose, if it was done)
+let agTurn = Promise.resolve();
+function agSet(el, send, has, key, words) {
+  const on = el.checked;
+  agTurn = agTurn.then(async () => {
+    const done = !!(await send(on)).ok, of = has();
+    if (done && AG.bad && of) { of[key] = on; render(); }
+    el.checked = of ? !!of[key] : done === on;
+    if (done) toast(words(on), true);
+  }).catch(() => {});
+}
 document.addEventListener('click', async e => {
   const q = x => e.target.closest && e.target.closest(x);
   let el;

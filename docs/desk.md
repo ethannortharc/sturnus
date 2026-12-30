@@ -8,7 +8,7 @@ You asked for per-key rate limits. One agent implemented them, another reviewed 
 
 Start with **Matters** on the left and **Said today** on the right. Open your console in the middle. On a wide screen you can drag a card by its header, stack it with another, and switch between their tabs. Pin a waiting list to keep it visible after the last prompt clears. Your browser remembers the layout.
 
-Select a project to see **Settled**, **Still open**, **Sessions**, and **Pages and files**. The [Desk walkthrough](demo.md#desk) shows how to go from a request to the agent’s report and the running console.
+Select a project to see its sessions, your tasks for it, what has changed, and what happened lately. **Record** holds what is settled and what is still open; **Files** its pages and files. The [Desk walkthrough](demo.md#desk) shows how to go from a request to the agent’s report and the running console.
 
 ## Project maps
 
@@ -53,7 +53,7 @@ Agents write notes with `amail learn` and search them with [`amail find`](record
 
 ## Run a team
 
-Suppose you want to display the retry time in the console, cover the HTTP response with a test, and update the docs. Open the project in **Matters** and choose **A team**. Select a [workflow](workflows.md), set the goal, choose how many agents can work at once, and enter a check command.
+Suppose you want to display the retry time in the console, cover the HTTP response with a test, and update the docs. Open the project in **Matters**, select **···**, and choose **A team**. Select a [workflow](workflows.md), set the goal, choose how many agents can work at once, and enter a check command.
 
 ![The team form specifies three concurrent agents and cargo test -p atlas-api as the check.](media/v0.50.0/team.webp)
 

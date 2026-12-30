@@ -1,2 +1,6 @@
 MIT — xterm.js and addons (c) The xterm.js authors; see xterm-LICENSE
 MIT — qrcode.js (qrcode-generator 1.4.4) (c) 2009 Kazuhiko Arase; the notice is at the top of the file
+BSD-3-Clause — highlight.min.js (highlight.js 11.13.0, its browser build with 46 more of its languages) (c) Josh Goebel and other contributors; see highlight-LICENSE
+MIT — temml.min.js, temml.css, Temml.woff2 (Temml 0.14.1) (c) Ron Kok and other contributors; see temml-LICENSE
+MIT — mermaid.min.js (Mermaid 13.0.0) (c) Knut Sveidqvist and other contributors; see mermaid-LICENSE. The notices for what it bundles are at the top of the file
+Apache-2.0 — docx-preview.min.js (docx-preview 0.4.1) (c) Volodymyr Baydalka; see docx-preview-LICENSE

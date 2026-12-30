@@ -35,6 +35,7 @@ sturnus-push.workspace = true
 sturnus-companion.workspace = true
 sturnus-machine.workspace = true
 sturnus-tools.workspace = true
+sturnus-todo.workspace = true
 sturnus-news.workspace = true
 regex.workspace = true
 libc.workspace = true

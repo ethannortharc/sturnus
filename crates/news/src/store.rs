@@ -492,7 +492,12 @@ pub fn seen(book: &Book, letter: &str) -> anyhow::Result<std::collections::HashS
     book.read(|c| {
         let mut st = c.prepare("SELECT key FROM nw_seen WHERE letter = ?")?;
         let rows = st.query_map([letter], |r| r.get::<_, String>(0))?;
-        Ok(rows.collect::<Result<_, _>>()?)
+        // (as addresses are made comparable now: those kept by an earlier version may hold what is left out since)
+        rows.map(|k| {
+            let k = k?;
+            Ok(super::make::comparable(&format!("https://{k}")).unwrap_or(k))
+        })
+        .collect()
     })
 }
 

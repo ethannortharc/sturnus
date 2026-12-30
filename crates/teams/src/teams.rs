@@ -698,6 +698,10 @@ impl Teams {
                 Value::Array(vec![Value::String(self.dir(s(j, "id")))]),
             );
         }
+        if let Some(who) = j.get("started_by").filter(|w| truthy(w)) {
+            // (a session's team, not the person's. The engine's word too, never a file's.)
+            how.insert("by".into(), who.clone());
+        }
         match &self.start_how {
             Some(start) if !how.is_empty() => start(s(j, "kind"), cwd, prompt, title, &how),
             _ => (self.start)(s(j, "kind"), cwd, prompt, title),

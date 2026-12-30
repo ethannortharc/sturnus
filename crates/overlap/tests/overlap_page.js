@@ -20,7 +20,8 @@ ${line('const esc = ')}
 ${line('const tt = ')}
 let LANG = 'zh';
 const route = { name: 'project', key: ${JSON.stringify(input.key)}, tab: 'overview' };
-const S = { sessions: [{ id: 'claude:a', title: 'A <b>title</b>' }] };
+const plKeys = () => route.keys || [route.key];  // (of a project's page, whichever address it has: place.js)
+const S = { sessions: [{ id: 'claude:a', title: 'A <b>title</b>' }], projects: { 'p-demo': { name: 'demo' }, 'p-two': { name: 'two <b>1</b>' } } };
 const DKPLUG = { tabs: [], here: [], cards: [], parts: [], rows: {} };
 const chev = open => '<chev ' + (open ? 'open' : 'shut') + '>';
 const titleOf = s => s.title;
@@ -58,6 +59,10 @@ const click = lap => env.listener({ target: { closest: sel => (sel === '[data-la
   w.route.key = 'p-other';
   drawn.other = part.html();
   w.route.key = input.key;
+  // (a project of several repositories: each one's lines, by its name)
+  w.route.keys = [input.key, 'p-two', 'p-none'];
+  drawn.several = part.html();
+  delete w.route.keys;
   // (an answer that is no answer keeps what was drawn from the last good one)
   env.answer = { ok: false };
   env.now += 31000;

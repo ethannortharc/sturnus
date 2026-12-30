@@ -112,7 +112,7 @@ fn line_text(f: &Obj, k: &str, most: usize, zh: &str, en: &str) -> Result<Option
 }
 
 /// A list of texts of the form F (a list, or one text parted by commas).
-fn list_of(f: &Obj, k: &str) -> Option<Vec<String>> {
+pub(crate) fn list_of(f: &Obj, k: &str) -> Option<Vec<String>> {
     match f.get(k) {
         Some(Value::Array(a)) => Some(
             a.iter()
@@ -131,13 +131,21 @@ fn list_of(f: &Obj, k: &str) -> Option<Vec<String>> {
     }
 }
 
+/// The tag T with no mark before it, however many stand there and whatever white space is among them: read again, it is the
+/// same.
+fn bare(t: &str) -> &str {
+    t.trim_start_matches(|c: char| c.is_whitespace() || matches!(c, '#' | '＃'))
+        .trim_end()
+}
+
 /// Tags as they are kept: each one line without `#` and without a comma (one written with a comma, by a session or
 /// the model, is parted there as it is taken in), `TAG_MOST` characters at most, `TAGS_MOST` at most.
 pub fn tags_kept(list: &[String]) -> Result<Vec<String>, No> {
     let list: Vec<String> = list
         .iter()
         .flat_map(|t| t.split([',', '，']))
-        .filter(|t| !t.trim().trim_start_matches(['#', '＃']).trim().is_empty())
+        .map(bare)
+        .filter(|t| !t.is_empty())
         .map(str::to_string)
         .collect();
     if list.len() > TAGS_MOST {
@@ -148,7 +156,8 @@ pub fn tags_kept(list: &[String]) -> Result<Vec<String>, No> {
     }
     list.iter()
         .map(|t| {
-            one_line(t.trim().trim_start_matches(['#', '＃']), TAG_MOST).ok_or_else(|| {
+            let t = one_line(t, TAG_MOST).map(|t| bare(&t).to_string());
+            t.ok_or_else(|| {
                 no(
                     format!("一个标签最多 {TAG_MOST} 个字符"),
                     format!("A tag is {TAG_MOST} characters at most"),
@@ -238,8 +247,10 @@ fn piece_fields(p: &mut Piece, f: &Obj, files: &[FileOf]) -> Result<(), No> {
 fn files_view(ids: &[String], files: &[FileOf]) -> Vec<Value> {
     ids.iter()
         .map(|id| match files.iter().find(|f| &f.id == id) {
-            Some(f) => json!({"id": f.id, "name": f.name, "kind": f.kind, "there": true}),
-            None => json!({"id": id, "name": "", "kind": "", "there": false}),
+            Some(f) => {
+                json!({"id": f.id, "name": f.name, "kind": f.kind, "v": f.version, "there": true})
+            }
+            None => json!({"id": id, "name": "", "kind": "", "v": "", "there": false}),
         })
         .collect()
 }
@@ -262,10 +273,31 @@ pub fn as_shown(v: &Version, shown: Option<f64>) -> Result<(), No> {
     }
 }
 
+/// Whether the pictures and video a version goes out with, IDS, are those the page drew (SEEN: `files`, the version of
+/// each by its id, '' of one that was not there): a file given again keeps its id, and is another picture all the same.
+/// FILES: the matter's, as they are now. One the page does not name was not seen.
+pub fn files_seen(seen: &Value, ids: &[String], files: &[FileOf]) -> Result<(), No> {
+    let now = |id: &String| {
+        files
+            .iter()
+            .find(|f| &f.id == id)
+            .map_or("", |f| f.version.as_str())
+    };
+    if ids
+        .iter()
+        .all(|id| seen["files"][id.as_str()].as_str() == Some(now(id)))
+    {
+        Ok(())
+    } else {
+        Err(changed())
+    }
+}
+
 /// Whether a version of a piece whose link is LINK, for the platform P, is handed over as the page said beside its
 /// button (SEEN): the link where the platform takes one (`link`), the platform's file (`platform`: its `rev`, so its
 /// compose page and its steps), the account the person posts as there (`account`), and the session that is started
-/// (`agent`, `model`, `effort`, `mode`). A page that does not say one of these is refused, as in `as_shown`.
+/// (`agent`, `model`, `effort`, `mode`). A page that does not say one of these is refused, as in `as_shown`. (Its files:
+/// `files_seen`.)
 pub fn as_seen(
     seen: &Value,
     link: &str,
@@ -400,6 +432,27 @@ impl Publish {
 
     /// A piece made from the form F by BY ('' the person; a session's name), on the matter F names.
     pub fn piece_add(&self, f: &Obj, by: &str) -> Result<Piece, No> {
+        let p = self.piece_of(f, by)?;
+        self.book
+            .tx(|c| Self::piece_put(c, &p))
+            .map_err(of_record)??;
+        Ok(p)
+    }
+
+    /// The new piece P put into the record, where there is room for one more: within the transaction of C.
+    pub(crate) fn piece_put(c: &rusqlite::Connection, p: &Piece) -> anyhow::Result<Result<(), No>> {
+        if store::pieces_count(c)? >= PIECES_MOST {
+            return Ok(Err(no(
+                format!("稿最多 {PIECES_MOST} 篇：先删掉一些放弃的"),
+                format!("{PIECES_MOST} pieces at most: remove some dropped ones first"),
+            )));
+        }
+        store::piece_insert(c, p)?;
+        Ok(Ok(()))
+    }
+
+    /// The piece the form F says, by BY, not kept yet.
+    pub(crate) fn piece_of(&self, f: &Obj, by: &str) -> Result<Piece, No> {
         let mid = f.get("matter").and_then(Value::as_str).unwrap_or("");
         let m = self
             .around
@@ -420,18 +473,6 @@ impl Publish {
         if p.title.is_empty() {
             return Err(no("要有一个标题", "A title is needed"));
         }
-        self.book
-            .tx(|c| {
-                if store::pieces_count(c)? >= PIECES_MOST {
-                    return Ok(Err(no(
-                        format!("稿最多 {PIECES_MOST} 篇：先删掉一些放弃的"),
-                        format!("{PIECES_MOST} pieces at most: remove some dropped ones first"),
-                    )));
-                }
-                store::piece_insert(c, &p)?;
-                Ok(Ok(()))
-            })
-            .map_err(of_record)??;
         Ok(p)
     }
 
@@ -576,7 +617,8 @@ impl Publish {
         let piece = self.piece(piece)?;
         let p = self.platform(platform)?;
         let now = self.now();
-        let v = Version {
+        let all = self.around.files(&piece.matter);
+        let mut v = Version {
             id: super::new_version_id(),
             piece: piece.id.clone(),
             platform: p.id.clone(),
@@ -584,11 +626,13 @@ impl Publish {
             state: "draft".into(),
             made: now,
             at: now,
-            files: self.files_for(&piece, &p),
             ..Version::default()
         };
         self.book
             .tx(|c| {
+                if let Some(piece) = store::piece_get(c, &piece.id)? {
+                    v.files = Self::files_for(&piece, &p, &all);
+                }
                 if store::version_live(c, &piece.id, &p.id)?.is_some() {
                     return Ok(Err(no(
                         "这个平台已经有一个版本了",
@@ -603,27 +647,44 @@ impl Publish {
     }
 
     /// The person says a version is final: the version as the page drew it (SHOWN: when it last changed, as drawn;
-    /// LINK: the piece's link beside it, where the platform takes one), refused when either has changed since, and
-    /// while anything is over a limit or missing, with which.
-    pub fn version_ready(
-        &self,
-        id: &str,
-        shown: Option<f64>,
-        link: Option<&str>,
-    ) -> Result<Version, No> {
+    /// SEEN: what was drawn with it, `link`, the piece's, where the platform takes one, `files`, `files_seen`, and
+    /// `platform`, the `rev` of its file, which says how it is shown), refused when one of them has changed since or is
+    /// not said, and while anything is over a limit or missing, with which.
+    pub fn version_ready(&self, id: &str, shown: Option<f64>, seen: &Value) -> Result<Version, No> {
         let (v, piece) = self.version(id)?;
         let p = self.platform(&v.platform)?;
-        if p.takes.link.is_some() && link.is_some_and(|l| l != piece.link) {
+        // (a page of the program before this one, open since, says none of it: what it showed is not known)
+        if seen["platform"].is_null() {
+            return Err(no(
+                "这个页面是升级以前打开的：刷新一下，看过再定稿",
+                "This page was opened before the program was brought up to date: load it again, look, and make it final then",
+            ));
+        }
+        let other = |k: &str, now: &str| seen[k].as_str() != Some(now);
+        if other(
+            "platform",
+            platforms::view(&p)["rev"].as_str().unwrap_or(""),
+        ) {
             return Err(changed());
         }
         let files = self.around.files(&piece.matter);
         let now = self.now();
-        self.version_tx(id, |_, v| {
+        self.version_tx(id, |c, v| {
             if let Err(n) = as_shown(v, shown) {
                 return Ok(Err(n));
             }
             if v.state != "draft" {
                 return Ok(Err(no("只有草稿能定稿", "Only a draft can be made final")));
+            }
+            // (the piece as it is now: another window may have given it another link since it was read)
+            let Some(piece) = store::piece_get(c, &v.piece)? else {
+                return Ok(Err(no("没有这篇稿", "No such piece")));
+            };
+            if p.takes.link.is_some() && other("link", &piece.link) {
+                return Ok(Err(changed()));
+            }
+            if let Err(n) = files_seen(seen, &v.files, &files) {
+                return Ok(Err(n));
             }
             let c = self.checked_in(v, &piece, &p, &files);
             if !c.fine() {
@@ -721,15 +782,29 @@ impl Publish {
             .unwrap_or_default();
         let how = super::fill::settings_of(&self.around.settings());
         as_seen(seen, &piece.link, &p, &account, &how)?;
+        // (read once: what is looked at here is what the session is told of)
         let files = self.around.files(&piece.matter);
+        files_seen(seen, &v.files, &files)?;
         if !v.files.iter().all(|id| files.iter().any(|f| &f.id == id)) {
             return Err(no(
                 "这一版选的文件里有不在了的：改回草稿，取消勾选，再定稿",
                 "A file chosen for this version is there no more: take it back to a draft, untick the file, and make it final again",
             ));
         }
+        // (its platform's limits may be others than when it was made final)
+        let c = self.checked_in(&v, &piece, &p, &files);
+        if !c.fine() {
+            let zh = sturnus_base::with_lang(Some(sturnus_base::Lang::Zh), || c.words());
+            let en = sturnus_base::with_lang(Some(sturnus_base::Lang::En), || c.words());
+            return Err(no(
+                format!("照这个平台现在的限制，这一版还要改：{zh}。改回草稿，改好再定稿"),
+                format!(
+                    "By this platform's limits as they are now, this version is still to mend: {en}. Take it back to a draft, and make it final again"
+                ),
+            ));
+        }
         let kid = self
-            .fill_start(&p, &piece, &v, &account, &how)
+            .fill_start(&p, &piece, &v, &files, &account, &how)
             .map_err(|why| {
                 no(
                     format!("没能交给会话：{why}"),
@@ -1374,7 +1449,7 @@ impl Publish {
                 .map(|m| self.around.files(&m.id))
                 .unwrap_or_default()
                 .iter()
-                .map(|f| json!({"id": f.id, "name": f.name, "kind": f.kind}))
+                .map(|f| json!({"id": f.id, "name": f.name, "kind": f.kind, "v": f.version}))
                 .collect();
             return Answer::json(req, &json!({"ok": true, "files": files}), 200);
         }
@@ -1474,7 +1549,7 @@ impl Publish {
                 .version_set(&id, b)
                 .map(|v| json!({"id": v.id, "at": v.at, "version": version_kept(&v)}))),
             "version_ready" => r(self
-                .version_ready(&id, at, b.get("link").and_then(Value::as_str))
+                .version_ready(&id, at, b.get("seen").unwrap_or(&Value::Null))
                 .map(|v| json!({"id": v.id, "at": v.at, "version": version_kept(&v)}))),
             "version_back" => r(self
                 .version_back(&id, at)
@@ -1589,6 +1664,46 @@ impl Real {
     }
 }
 
+/// The file X of a matter whose folder is FOLDER, as a version can go out with it: a kept one is its copy in COPIES, by
+/// whose name one given again is told from the one before; one of the folder is told by its state there. One that is there
+/// no more, moved or named anew, is None: 「页面和文件」 says so of it too. (Of a folder that is shut nothing is known: it
+/// is listed, with no version.)
+pub fn listed(
+    x: sturnus_deck::files::store::Item,
+    folder: Option<&str>,
+    copies: &std::path::Path,
+) -> Option<FileOf> {
+    use sturnus_deck::files::folder;
+    let (path, version) = if x.kept() {
+        let path = if sturnus_deck::files::is_item_id(&x.copy) {
+            copies.join(&x.copy).to_string_lossy().into_owned()
+        } else {
+            String::new()
+        };
+        (path, x.copy.clone())
+    } else {
+        let at = folder.filter(|k| k.starts_with('/'))?;
+        let state = match folder::seen(at, &x.path) {
+            Some(None) => return None,
+            known => known.flatten(),
+        };
+        (
+            folder::placed(at, &x.path)
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            state.map(|s| s.version).unwrap_or_default(),
+        )
+    };
+    Some(FileOf {
+        kind: kind_of(&x.file).into(),
+        id: x.id,
+        name: x.name,
+        path,
+        size: x.size,
+        version,
+    })
+}
+
 impl Around for Real {
     fn matters(&self) -> Vec<Matter> {
         self.shown()
@@ -1645,28 +1760,9 @@ impl Around for Real {
         ));
         items
             .into_iter()
-            .map(|x| {
-                let path = if x.kept() {
-                    if sturnus_deck::files::is_item_id(&x.copy) {
-                        copies.join(&x.copy).to_string_lossy().into_owned()
-                    } else {
-                        String::new()
-                    }
-                } else {
-                    rows.get(&x.matter)
-                        .map(|r| py::text(py::get(r, "key")))
-                        .filter(|k| k.starts_with('/'))
-                        .and_then(|k| sturnus_deck::files::folder::placed(&k, &x.path).ok())
-                        .map(|p| p.to_string_lossy().into_owned())
-                        .unwrap_or_default()
-                };
-                FileOf {
-                    kind: kind_of(&x.file).into(),
-                    id: x.id,
-                    name: x.name,
-                    path,
-                    size: x.size,
-                }
+            .filter_map(|x| {
+                let at = rows.get(&x.matter).map(|r| py::text(py::get(r, "key")));
+                listed(x, at.as_deref(), &copies)
             })
             .collect()
     }

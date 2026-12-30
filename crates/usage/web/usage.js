@@ -3,13 +3,18 @@
 // - The clock. Which view of the page is before the person, how many times each is opened, and for how long: each by a
 //   name made from the page's own route with every id taken out (usName; the deck takes only names of the form
 //   [a-z0-9/_-]{1,60}, else `other`), never the address. Time counts only while the tab is seen and has the focus and
-//   the person did something in the last minute (a key, the pointer, a scroll, a touch), or in the last ten while the
-//   focus is inside a frame of the view (a page shown within keeps keys and the pointer to itself); one stay counts at
-//   most 30 minutes. Sent in small batches to POST /api/usage every 30 seconds while there is something, and as the
-//   tab is hidden or left (fetch with keepalive: the deck's gate asks for the page's header, which sendBeacon cannot
-//   carry). What the deck did not take (its answer's `taken`) is put back once, what it refuses twice dropped, and
-//   nothing is sent for 30 seconds after a refusal. No timer faster than 5 seconds, every listener passive, and
-//   nothing at all while the tab is hidden.
+//   the person did something in the last minute (a key, the pointer, the wheel, a touch), or in the last ten while the
+//   focus is inside a frame of the view (a page shown within keeps keys and the pointer to itself); one stay in a view
+//   counts at most 30 minutes. Sent in small batches to POST /api/usage every 30 seconds while there is something, and
+//   as the tab is hidden or left (fetch with keepalive: the deck's gate asks for the page's header, which sendBeacon
+//   cannot carry). What the deck did not take (its answer's `taken`) is put back once, what it refuses twice dropped,
+//   and nothing is sent for 30 seconds after a refusal, unless the person comes back to the tab or leaves it meanwhile.
+//   No timer faster than 5 seconds, every listener passive, and while the tab is hidden nothing at all but this: what
+//   the deck has not taken yet is tried again once a minute.
+// - With it, when a page was before the person (`there`: from and to of each stretch, whichever views it went to and
+//   however long it lasted), in seconds by the deck's clock, which each of its answers tells (`now`): so a batch that
+//   comes late, or twice, says the same. Kept until the deck says that it has it, and told by itself when there is
+//   nothing else to send.
 // - What it shows: a section of 简报 (through DKPLUG.parts, desk.js) drawn from GET /api/usage?days=N, and the button
 //   that clears the counts under the plugin's row in the settings (DKPLUG.rows). An answer that fails is asked for
 //   again only after a pause (30 seconds, doubling with each failure in a row, at most 10 minutes) or when the person
@@ -28,21 +33,35 @@
 
 const US = { j: null, for: -1, at: 0, busy: false, err: false, fails: 0, failAt: 0, days: [7, 30, 0].includes(store.get('deck.usage.days', 7)) ? store.get('deck.usage.days', 7) : 7, more: false, sure: 0,
   // (the clock: the view before the person and on what kind of device, when that view was opened, the seconds of this
-  // stay so far, the last moment counted up to, the last thing the person did, whether the tab was seen and focused at
-  // that moment; what waits to be sent, when batches went, and when the deck last refused one)
-  view: '', dev: '', stay: 0, t: 0, act: 0, on: false, out: new Map(), sends: [], refused: -Infinity, timer: 0, read: false };
-const US_IDLE = 60000, US_IDLE_FRAME = 600000, US_STAY = 1800, US_BEAT = 5000, US_EVERY = 30000, US_BATCH = 100, US_RATE = 4, US_PAUSE = 30000, US_RETRY = 30000, US_RETRY_MOST = 600000;
+  // stay so far, the last moment counted up to, the last thing the person did and where the pointer was, whether the
+  // tab was seen and focused at that moment; what waits to be sent, when batches went, and when the deck last refused
+  // one. `deck`: what is known of the deck's clock; `there`: when a page was before the person, by that clock; `raw`:
+  // the same by this page's, while the deck's is not known; `apart`: how far this page's clock was from the one on the
+  // wall when that was last looked at; `later`: the timer of a hidden tab)
+  view: '', dev: '', stay: 0, t: 0, act: 0, spot: '', on: false, out: new Map(), there: [], raw: [], deck: null, sends: [], refused: -Infinity, apart: 0, timer: 0, later: 0, read: false };
+const US_IDLE = 60000, US_IDLE_FRAME = 600000, US_STAY = 1800, US_BEAT = 5000, US_EVERY = 30000, US_LATER = 60000, US_BATCH = 100, US_THERE = 100, US_KEPT = 1000, US_RATE = 4, US_PAUSE = 30000, US_RETRY = 30000, US_RETRY_MOST = 600000;
 const US_NAME = /^[a-z0-9/_-]{1,60}$/;
-const usNow = () => Date.now();
+// (this page's own clock, which nobody sets; on some machines it stands still while they sleep. How far the one on the
+// wall is from it changes when the machine slept or its clock was set)
+const usNow = () => performance.now(), usApart = () => Date.now() - performance.now(), usSame = (a, b) => Math.abs(a - b) < 2000;
+// (looked at before this page's clock is gone by, every few seconds. Should it have stood still while the machine slept,
+// what was before is longer ago than it says: the last thing the person did (a minute of theirs does not go on once the
+// machine wakes with nobody at it), and when batches went and the deck last refused one)
+function usWoke() {
+  const slept = usApart() - US.apart;
+  US.apart += slept;
+  if (slept < 2000) return;
+  US.act -= slept; US.refused -= slept; US.sends = US.sends.map(t => t - slept);
+}
 
 // ---------- the names of views ----------
 // (route names of the page's own scripts → the name counted; those with tabs keep the tab when it is one of theirs)
 const US_PLAIN = { desk: 'desk', over: 'over', review: 'brief', said: 'intel/said', sync: 'intel/align', mem: 'intel/mem', flows: 'intel/flows', learned: 'intel/learned', model: 'intel/model',
   answer: 'answer', team: 'matter/team', product: 'matter/product', files: 'matter/files', home: 'home', need: 'need', all: 'sessions', plans: 'plans', agents: 'agents', rules: 'rules',
   workspaces: 'workspaces', boards: 'channels', board: 'channel', gterm: 'term', talk: 'talk', tasks: 'tasks', reports: 'reports', queue: 'queue' };
-const US_TABS = { session: ['chat', 'overview', 'term', 'msgs', 'sub'], space: ['sessions', 'dash', 'tasks', 'boards', 'folders', 'new'], ws: ['dash', 'projects', 'works'],
+const US_TABS = { session: ['chat', 'overview', 'term', 'msgs', 'sub'], space: ['projects', 'sessions', 'dash', 'tasks', 'boards', 'folders', 'new'], ws: ['dash', 'projects', 'works'],
   project: ['overview', 'tasks', 'board', 'sessions'], pack: ['arch', 'api', 'run', 'trace', 'life'] };
-const US_SEL = { w: 'turn', p: 'part', c: 'commit', d: 'decision' };
+const US_SEL = { w: 'turn', p: 'part', c: 'commit', d: 'decision' }, US_PROJECT = { board: 'board', tasks: 'board', sessions: 'sessions', said: 'said', talk: 'talk' };  // (`tasks`: what was the board, and is counted as it was)
 const US_PANES = ['models', 'voice', 'terminal', 'notify', 'look', 'addons', 'access', 'about'];
 const usHas = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
 // (a route of the page, as parseRoute gives it, to its name: what it is, never which one)
@@ -50,7 +69,7 @@ function usName(r) {
   let n = 'other';
   if (r && typeof r.name === 'string') {
     const tab = r.tab === 'report' ? 'overview' : r.tab;
-    if (r.name === 'matter') n = !r.id ? 'board' : r.tab === 'board' ? 'matter/board' : Array.isArray(r.sel) ? 'matter/' + (usHas(US_SEL, r.sel[0]) ? US_SEL[r.sel[0]] : 'other') : 'matter';
+    if (r.name === 'matter') n = !r.id ? 'board' : Array.isArray(r.sel) ? 'matter/' + (usHas(US_SEL, r.sel[0]) ? US_SEL[r.sel[0]] : 'other') : 'matter' + (usHas(US_PROJECT, r.tab) ? '/' + US_PROJECT[r.tab] : '');
     else if (r.name === 'pack') n = 'matter/pack' + (US_TABS.pack.includes(tab) ? '/' + tab : '');
     else if (usHas(US_TABS, r.name)) n = r.name + '/' + (US_TABS[r.name].includes(tab) ? tab : 'other');
     else if (usHas(US_PLAIN, r.name)) n = US_PLAIN[r.name];
@@ -78,11 +97,37 @@ const usInFrame = () => { const a = document.activeElement; return !!a && (a.tag
 // tab was seen and focused and the person had done something in the minute before (ten, while the focus is in a frame
 // of the view), up to what a stay may count)
 function usUpTo(now) {
+  usWoke();
   if (US.view && US.on) {
     const until = Math.min(now, US.act + (usInFrame() ? US_IDLE_FRAME : US_IDLE)), secs = Math.min(Math.max(0, (until - US.t) / 1000), US_STAY - US.stay);
     if (secs > 0) { US.stay += secs; usPut(US.view, US.dev, 0, secs); }
+    // (that they were there goes on as long as they do something: the half hour is one view's)
+    if (until > US.t) usWas(US.t / 1000, until / 1000);
   }
   US.t = now; US.on = usSeen();
+}
+// (a page was before the person from A to B, seconds of this page's clock: put to what waits to be told, by the deck's
+// clock as far as it is known)
+function usWas(a, b) {
+  const d = US.deck, apart = usApart();
+  if (d && usSame(d.apart, apart)) usJoin(US.there, [a + d.on, b + d.on]); else usJoin(US.raw, [a, b, apart]);
+}
+// (T put to LIST: one that goes on from the last is the same one, up to the length of a stay (the deck takes none that
+// is longer); of very many the oldest go)
+function usJoin(list, t) {
+  const last = list[list.length - 1];
+  if (last && t[0] >= last[0] && t[0] - last[1] < 1 && t[1] - last[0] <= US_STAY && (t.length < 3 || usSame(last[2], t[2]))) last[1] = Math.max(last[1], t[1]); else list.push(t);
+  if (list.length > US_KEPT) list.splice(0, list.length - US_KEPT);
+}
+// (an answer of the deck's says what time it was there (NOW) at some moment between SENT and its coming: taken for the
+// middle of them. One that was long on its way says too little; a slower one than the last is not taken, while that one
+// holds and is not old. What waited for the deck's clock is put by it, but for what lies before a sleep)
+function usClock(now, sent, apart) {
+  const got = usNow(), took = got - sent, d = US.deck, holds = d && usSame(d.apart, apart);
+  if (typeof now !== 'number' || !isFinite(now) || took > 5000 || !usSame(apart, usApart()) || (holds && took > d.took && got - d.at < 600000)) return;
+  US.deck = { on: now - (sent + took / 2) / 1000, took, at: got, apart };
+  const raw = US.raw; US.raw = [];
+  for (const [a, b, was] of raw) if (usSame(was, apart)) usJoin(US.there, [a + US.deck.on, b + US.deck.on]);
 }
 // (AGAIN: an entry the deck did not take, put back; refused once more, it is dropped)
 function usPut(name, dev, opened, secs, again) {
@@ -95,7 +140,7 @@ function usPut(name, dev, opened, secs, again) {
 // (as the page starts, an address may be a page's of a built-in plugin whose script has not come yet: until it has, the
 // page takes it for the first page. Nothing is counted then, until the page says that the plugins are in (`plugs`,
 // plug.js); an address that means nothing is the first page from there on)
-const usUnread = () => !US.read && route.name === 'home' && !route.on && /^#\/./.test(location.hash);
+const usUnread = () => !US.read && route.name === 'home' && !route.on && !route.at && /^#\/./.test(location.hash);
 // (the view before the person now, looked at: another one is a new stay)
 function usLook(now) {
   if (!US.view && usUnread()) { US.t = now; return; }
@@ -105,44 +150,72 @@ function usLook(now) {
   US.view = name; US.dev = dev; US.stay = 0;
   usPut(name, dev, 1, 0);
 }
-function usSend() {
-  if (!US.out.size) return;
-  const now = usNow();
-  if (now - US.refused < US_PAUSE) return;  // (the deck refused a batch a moment ago: kept until the pause is over)
+const usWaits = () => US.out.size > 0 || US.there.length > 0 || US.raw.length > 0;
+// (one batch of what waits, when one may go now: whether one went. ASK: also when nothing waits, for the time it is
+// by the deck's clock)
+function usSend(ask) {
+  usWoke();
+  if (!usWaits() && !ask) return false;
+  const now = usNow(), apart = usApart();
+  if (now - US.refused < US_PAUSE) return false;  // (the deck refused a batch a moment ago: kept until the pause is over)
   US.sends = US.sends.filter(t => now - t < 60000);
-  if (US.sends.length >= US_RATE) return;  // (no more than this many a minute from a tab: kept for the next)
+  if (US.sends.length >= US_RATE) return false;  // (no more than this many a minute from a tab: kept for the next)
   US.sends.push(now);
   const went = [...US.out.values()].slice(0, US_BATCH);
   const views = went.map(e => ({ n: e.n, d: e.d, o: e.o, s: Math.round(e.s * 10) / 10 }));
+  // (the oldest first; what is more than one batch holds goes with the next)
+  const was = US.there.splice(0, US_THERE), there = was.map(t => t.map(x => Math.round(x * 10) / 10));
   US.out = new Map();
-  // (the deck says how many entries, from the first, it took; the rest is put back once, and nothing goes for a while.
-  // No answer at all is as none taken)
-  const back = taken => {
-    const n = typeof taken === 'number' && isFinite(taken) && taken > 0 ? Math.floor(taken) : 0;
-    if (n >= went.length) return;
+  // (the deck says how many entries, from the first, it took, of the views and of the times. The views it did not are put
+  // back once, the times until it has them; and nothing goes for a while. No answer at all is as none taken)
+  const back = j => {
+    const of = v => (typeof v === 'number' && isFinite(v) && v > 0 ? Math.floor(v) : 0), n = of(j && j.taken), h = of(j && j.there);
+    usClock(j && j.now, now, apart);
+    // (with the deck's clock known, what waited for it need not wait until somebody looks again)
+    if (n >= went.length && h >= was.length) { if (document.hidden && US.there.length) usAll(); return; }
     US.refused = usNow();
     for (const e of went.slice(n)) if (!e.again) usPut(e.n, e.d, e.o, e.s, true);
+    const all = [...was.slice(h), ...US.there].sort((a, b) => a[0] - b[0]);
+    US.there = [];
+    for (const t of all) usJoin(US.there, t);
+    usLater();
   };
   try {
-    fetch('/api/usage', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Deck': '1' }, body: JSON.stringify({ do: 'views', views }) })
-      .then(r => r.json()).then(j => back(j && j.taken), () => back(0));
-  } catch { back(0); }
+    fetch('/api/usage', { method: 'POST', keepalive: true, headers: { 'Content-Type': 'application/json', 'X-Deck': '1' }, body: JSON.stringify({ do: 'views', views, there }) })
+      .then(r => r.json()).then(back, () => back(null));
+  } catch { back(null); }
+  return true;
+}
+// (the tab is hidden or left, and may not be heard of again: all there is goes, in as many batches as may go)
+function usAll() { while (usSend() && (US.out.size || US.there.length)); }
+// (nobody is before the tab: what the deck has not taken is tried again once a minute, for as long as there is any)
+function usLater() {
+  if (US.later || !document.hidden || !usWaits()) return;
+  US.later = setTimeout(() => { US.later = 0; if (document.hidden) { usAll(); usLater(); } }, US_LATER);
 }
 function usBeat() {
   if (document.hidden) return usStop();
   const now = usNow();
   usLook(now);
-  if (US.out.size && now - (US.sends[US.sends.length - 1] || 0) >= US_EVERY) usSend();
+  if (usWaits() && (!US.sends.length || now - US.sends[US.sends.length - 1] >= US_EVERY)) usSend();
 }
 function usStart() { if (!US.timer) US.timer = setInterval(usBeat, US_BEAT); }
 function usStop() { if (US.timer) { clearInterval(US.timer); US.timer = 0; } }
-// (the person did something: what was idle until now is closed first, so that it is not counted)
-function usActed() {
+// (the person did something: what was idle until now is closed first, so that it is not counted. A page that scrolls by
+// itself, as an agent's words come in, is nobody's doing, nor is a pointer that stands still over it, of which some
+// browsers tell anew then)
+function usActed(e) {
+  if (e.type === 'pointermove' && typeof e.screenX === 'number') {
+    const spot = `${e.screenX},${e.screenY}`;
+    if (spot === US.spot) return;
+    US.spot = spot;
+  }
+  usWoke();
   const now = usNow();
   if (now - US.act > US_IDLE) usUpTo(now);
   US.act = now;
 }
-for (const ev of ['keydown', 'pointerdown', 'pointermove', 'wheel', 'scroll', 'touchstart']) document.addEventListener(ev, usActed, { passive: true, capture: true });
+for (const ev of ['keydown', 'pointerdown', 'pointermove', 'wheel', 'touchstart']) document.addEventListener(ev, usActed, { passive: true, capture: true });
 window.addEventListener('focus', () => usLook(usNow()), { passive: true });
 window.addEventListener('blur', () => usUpTo(usNow()), { passive: true });
 window.addEventListener('hashchange', () => usLook(usNow()), { passive: true });
@@ -150,13 +223,22 @@ document.addEventListener('plugs', e => { if (e.detail) US.read = true; if (!doc
 document.addEventListener('visibilitychange', () => {
   const now = usNow();
   // (back to the page: a new stay of the view before the person, not a new opening of it)
-  if (document.hidden) { usUpTo(now); usStop(); usSend(); } else { usUpTo(now); US.act = now; US.stay = 0; usLook(now); usStart(); }
+  if (document.hidden) { usUpTo(now); usStop(); usAll(); usLater(); return; }
+  clearTimeout(US.later); US.later = 0;
+  usUpTo(now); US.act = now; US.stay = 0; usLook(now); usStart();
+  // (what waited goes now, whenever the last one failed; and by what clock this look is to be told, should it be a short
+  // one, is asked for at once when that is not known, as after a sleep)
+  const ask = !US.deck || !usSame(US.deck.apart, usApart());
+  if (ask || US.there.length) { US.refused = -Infinity; usSend(ask); }
 }, { passive: true });
-window.addEventListener('pagehide', () => { usUpTo(usNow()); usSend(); }, { passive: true });
+// (left: a last try, also when the one before it failed a moment ago)
+window.addEventListener('pagehide', () => { usUpTo(usNow()); US.refused = -Infinity; usAll(); }, { passive: true });
+// (the network is there again: what it kept back need not wait any longer)
+window.addEventListener('online', () => { US.refused = -Infinity; if (US.there.length || US.raw.length) usSend(); }, { passive: true });
 // (a window opened over the page: the settings, drawn anew at each pane)
 const US2 = { drawSettings: window.drawSettings };
 window.drawSettings = function () { US2.drawSettings(); usLook(usNow()); };
-US.t = US.act = usNow();
+US.t = US.act = usNow(); US.apart = usApart();
 if (!document.hidden) { usLook(US.t); usStart(); }
 
 // ---------- what it shows: a section of 简报 ----------
@@ -349,10 +431,15 @@ document.addEventListener('click', async e => {
   else if (el.dataset.usClear !== undefined) {
     if (Date.now() - US.sure >= 8000) { US.sure = Date.now(); drawSettings(); setTimeout(() => { if (!$('#settings').hidden) drawSettings(); }, 8100); return; }
     US.sure = 0;
+    // (the views counted until now have no times of their own: they go with the counts, or are put back should those not
+    // be cleared. The times a page was before the person the deck cuts where it cleared them, whenever they are told)
+    usUpTo(usNow());
+    const out = US.out; US.out = new Map();
     let j = null;
     try { j = await api('usage', { do: 'clear', sure: true }); } catch {}
     toast((j && j.msg) || tt('没有清空', 'Not cleared'), !!(j && j.ok));
-    US.j = null; US.at = 0; US.fails = 0; US.out = new Map(); SP.j = null; SP.at = 0; SP.fails = 0;
+    if (!(j && j.ok)) for (const e of out.values()) usPut(e.n, e.d, e.o, e.s, e.again);
+    US.j = null; US.at = 0; US.fails = 0; SP.j = null; SP.at = 0; SP.fails = 0;
     acForget();
     drawSettings();
   }

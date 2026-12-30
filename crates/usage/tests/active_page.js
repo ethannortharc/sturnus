@@ -146,9 +146,35 @@ const draw = name => { given.LANG = 'zh'; out.html[name] = part.html(); given.LA
   scene(); instead = () => like({ read: { behind: true, bytes: 5e8, of: 2e9 } }); await read_(); out.loop.reading = await loads(60, 5); draw('reading');
   scene(); instead = () => like({ read: { behind: true, bytes: 0, of: 0 } }); await read_(); draw('reading_on');
   scene(); instead = () => like({ rows: [], open: null, run: null, usual: null, limits: [], read: { behind: true, bytes: 0, of: 0 } }); await read_(); out.loop.nothing = await loads(60, 5); draw('nothing');
-  // (twelve days: the newest seven, and the one chosen wherever it is)
-  const days = Array.from({ length: 12 }, (_, i) => ({ ...structuredClone(base.rows[i % 2]), key: new Date(Date.UTC(2026, 2, 10 - i)).toISOString().slice(0, 10) }));
-  scene(); instead = () => like({ rows: days }); await read_(); draw('folded'); press(['acPick', days[9].key]); await settle(); await settle(); draw('folded_old'); press(['acDo', 'all']); draw('unfolded');
+  // (sixteen days: the newest ten, of a phone seven, and the one chosen wherever it is)
+  const days = Array.from({ length: 16 }, (_, i) => ({ ...structuredClone(base.rows[i % 2]), key: new Date(Date.UTC(2026, 2, 10 - i)).toISOString().slice(0, 10) }));
+  scene(); instead = () => like({ rows: days }); await read_(); draw('folded'); press(['acPick', days[13].key]); await settle(); await settle(); draw('folded_old'); press(['acDo', 'all']); draw('unfolded');
+  scene(); instead = () => like({ rows: days }); given.phone = () => true; await read_(); draw('folded_phone'); given.phone = () => false;
+  // (the agents alone; the person alone; hardly any work to their hours, and hundreds of hours of it)
+  const mine = more => ({ rows: [{ ...base.rows[0], ...more }] });
+  scene(); instead = () => like(mine({ person: 0, both: 0, words: 0, alone: base.rows[0].covered })); await read_(); draw('alone');
+  scene(); instead = () => like(mine({ covered: 0, total: 0, both: 0, alone: 0, alone_longest: null })); await read_(); draw('nobody');
+  scene(); instead = () => like(mine({ person: 36000, total: 3600 })); await read_(); draw('little');
+  scene(); instead = () => like(mine({ person: 3600, total: 3600 * 412 })); await read_(); draw('much');
+  scene(); instead = () => like(mine({ person: 3600, total: 60 })); await read_(); draw('hardly');
+  scene(); instead = () => like(mine({ person: 20, both: 20, covered: 150, total: 150, alone: 130 })); await read_(); draw('seconds');
+  // (a row that begins before the page's times were kept, and one that does not)
+  scene(); instead = () => like({ there_since: '2026-03-10 08:15', ...mine({ partly: true }) }); await read_(); draw('since');
+  scene(); instead = () => like({ there_since: '2026-03-10 08:15', ...mine({ partly: false }) }); await read_(); draw('whole');
+  // (said something, and no time of this row came to it, of one agent and of all)
+  scene(); instead = () => like({ agent: 'codex', ...mine({ person: 0, both: 0, words: 2 }) }); await read_(); draw('untimed_codex');
+  scene(); instead = () => like(mine({ person: 0, both: 0, words: 2 })); await read_(); draw('untimed');
+  // (where the hours went: more projects than the deck lists; more of the person than of the agents on one; a session
+  // they spoke to that did no work; the pages alone, and no project)
+  const open = more => ({ open: { key: base.rows[0].key, person: 15300, apart: 300, rest: { projects: 0, secs: 0, person: 0 }, projects: [], ...more } });
+  const project = (i, secs, person) => ({ key: `f:/zq/${i}`, name: `zq/${i}`, matter: null, secs, person, words: 1, sessions: 1, list: [{ agent: 'claude', id: `zq-${i}`, kept: '', name: '', secs, person, longest: null, subs: 0, words: 1 }] });
+  scene(); instead = () => like(open({ projects: Array.from({ length: 40 }, (_, i) => project(i, 1000, 120)), rest: { projects: 85, secs: 14400, person: 10200 } })); await read_(); draw('many'); press(['acDo', 'more']); draw('many_all');
+  scene(); instead = () => like(open({ projects: [project(1, 120, 1800), project(2, 0, 120)] })); press(['acOpen', 'f:/zq/2']); await read_(); draw('mostly_me');
+  scene(); instead = () => like({ ...mine({ alone_longest: { from: 1000, to: 1020, begins: '2026-03-10 10:00', ends: '2026-03-10 10:00' } }), ...open({ projects: [project(1, 600, 20), project(2, 0, 12)], apart: 12 }) }); await read_(); draw('moments');
+  scene(); instead = () => like({ by: 'week', ...mine({ alone_longest: { from: 1000, to: 1020, begins: '2026-03-10 10:00', ends: '2026-03-10 10:00' }, longest: { from: 1000, to: 1040, begins: '2026-03-10 10:00', ends: '2026-03-10 10:01' } }) }); await read_(); draw('moments_week');
+  scene(); instead = () => like({ ...mine({ covered: 0, total: 0, both: 0, alone: 0, person: 900, words: 0 }), ...open({ person: 900, apart: 900 }) }); await read_(); draw('pages_only');
+  // (the last quarter hour of the day going on, by the same measure for both: of what has passed of it)
+  { const n = base.rows[0].cells.length, end = v => Array.from({ length: n }, (_, i) => (i === n - 1 ? v : 0)); scene(); instead = () => like({ clock: '2026-03-10 23:50', ...mine({ cells: end(1), worked: end(300), there: end(300), passed: end(300).map((v, i) => (i === n - 1 ? 300 : 900)) }) }); await read_(); draw('late'); }
   // (a day that has just begun; days on which nothing worked; what there is no estimate of, and why)
   scene(); instead = () => like({ rows: [{ ...base.rows[0], covered: 0, total: 0, until: base.rows[0].since, free: null, longest: null }] }); await read_(); draw('begun');
   scene(); instead = () => like({ usual: { days: 6, covered: 0, free: 86400, hours: Array(24).fill(0), ranges: [[0, 24]] } }); await read_(); draw('idle');

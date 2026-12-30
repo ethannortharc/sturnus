@@ -44,6 +44,27 @@ fn answered(w: &W, q: &Value) -> Value {
     if let Some(f) = q["file"].as_array() {
         return json!(w.file(f[0].as_str().unwrap(), f[1].as_str().unwrap()).id);
     }
+    if let Some(id) = q["again"].as_str() {
+        // (the file given again: the same one, another version of it)
+        for (_, f) in w.stand.files.lock().unwrap().iter_mut() {
+            if f.id == id {
+                f.version += "+";
+            }
+        }
+        return json!(true);
+    }
+    if let Some(id) = q["seen"].as_str() {
+        return w.seen(id);
+    }
+    if let Some(id) = q["which"].as_str() {
+        // (which version of the file is there now; '' where none is)
+        let all = w.stand.files.lock().unwrap();
+        return json!(
+            all.iter()
+                .find(|(_, f)| f.id == id)
+                .map_or("", |(_, f)| f.version.as_str())
+        );
+    }
     if let Some(id) = q["unfile"].as_str() {
         w.stand.files.lock().unwrap().retain(|(_, f)| f.id != id);
         return json!(true);
@@ -65,6 +86,10 @@ fn answered(w: &W, q: &Value) -> Value {
     }
     if let Some(p) = q["spoil"].as_str() {
         std::fs::write(w.own().join(format!("{p}.json")), "{\"format\": 5}").unwrap();
+        return json!(true);
+    }
+    if let Some(p) = q["unspoil"].as_str() {
+        std::fs::remove_file(w.own().join(format!("{p}.json"))).unwrap();
         return json!(true);
     }
     if q.get("fresh").is_some() {
@@ -151,6 +176,7 @@ fn what_a_person_types_is_kept_or_shown_whatever_comes_when() {
         "taken back",
         "dropped",
         "handed over",
+        "pbWay",
         "pbCopy",
         "pbMine",
         "pbTheirs",

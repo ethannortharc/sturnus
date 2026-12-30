@@ -1047,26 +1047,19 @@ impl Matters {
                 break;
             }
         }
-        let scope = rows
-            .get(matter)
-            .filter(|m| at(m, "kind") == "repo")
-            .map(|m| json!((self.key_of)(&text(at(m, "key")))));
+        let scoped = self.scoped(rows);
+        let of_task = |t: &Value| Some(&scoped.get(get(t, "scope").as_str()?)?.of);
+        // (of the project that is meant, also where it has none: another's are not in their place)
+        let own = (!matter.is_empty()).then(|| self.real(rows, matter));
         let mut mine: Vec<&Value> = tasks
             .iter()
             .filter(|t| {
-                scope
-                    .as_ref()
-                    .is_none_or(|s| crate::py::eq(get(t, "scope"), s))
+                own.as_ref().is_none_or(|own| of_task(t) == Some(own))
                     && get(t, "status") != "dropped"
             })
             .collect();
-        let of: Vec<(Value, String)> = rows
-            .values()
-            .filter(|m| at(m, "kind") == "repo")
-            .map(|m| (json!((self.key_of)(&text(at(m, "key")))), text(at(m, "id"))))
-            .collect();
         mine.sort_by(|a, b| num0(&or(get(b, "at"), 0)).total_cmp(&num0(&or(get(a, "at"), 0))));
-        for t in mine.into_iter().take(if scope.is_some() { 10 } else { 8 }) {
+        for t in mine.into_iter().take(if own.is_some() { 10 } else { 8 }) {
             let tail = |v: &Value| -> Vec<Value> {
                 let xs = items(&or(v, json!([])));
                 xs[xs.len().saturating_sub(3)..].to_vec()
@@ -1108,14 +1101,7 @@ impl Matters {
                 .filter(|x| !x.is_empty())
                 .collect::<Vec<_>>()
                 .join("\n");
-            let hit = of
-                .iter()
-                .rev()
-                .find(|(s, _)| crate::py::eq(s, get(t, "scope")))
-                .map(|(_, m)| m.clone());
-            let mid = hit
-                .filter(|m| !m.is_empty())
-                .map_or(String::new(), |m| self.real(rows, &m));
+            let mid = of_task(t).cloned().unwrap_or_default();
             let of_ = {
                 let t_ = title(&mid);
                 if t_.is_empty() {

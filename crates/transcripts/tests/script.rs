@@ -13,8 +13,8 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 
 use dice::{Dice, number};
-use sturnus_tools::calls;
-use sturnus_tools::shell::Did;
+use sturnus_transcripts::calls;
+use sturnus_transcripts::shell::Did;
 
 /// Where a piece of script stands.
 #[derive(Clone, Copy)]

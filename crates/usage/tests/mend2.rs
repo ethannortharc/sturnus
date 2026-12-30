@@ -541,10 +541,8 @@ fn the_page_puts_back_what_was_refused_once_and_pauses() {
             .find(|v| v["n"] == n)
             .cloned()
     };
-    let after = |i: usize| sent[i]["after"].as_f64().unwrap();
-    // (the first batch refused; the tab hidden five seconds later sends nothing)
+    let after = |i: usize| sent[i]["at"].as_f64().unwrap();
     assert_eq!(r["first"], json!(1));
-    assert_eq!(r["while_hidden"], json!(0), "{r}");
     // (the next, thirty seconds after the refusal, holds the opening put back)
     assert!(after(1) >= after(0) + 30.0, "{r}");
     assert_eq!(view(1, "desk").unwrap()["o"], json!(1), "{r}");
@@ -561,6 +559,200 @@ fn the_page_puts_back_what_was_refused_once_and_pauses() {
         .map(|v| v["o"].as_i64().unwrap())
         .sum();
     assert_eq!(opened, 2, "sent twice, taken once: {r}");
+    // (the tab hidden five seconds after a refusal sends nothing, and tries again a minute later; seen again or closed, it
+    // tries at once)
+    for (key, at) in [("left", 70), ("back", 10), ("closed", 10)] {
+        assert_eq!(
+            out[format!("refused_{key}")],
+            json!({"hidden": 1, "then": [[at, [[0, 10]]]]}),
+            "{key}"
+        );
+    }
+}
+
+/// When a page was before the person is told again until the deck has taken it, each stretch where it was: not moved to
+/// when it is told at last. The page tells by the deck's clock, which the first answer says.
+#[test]
+fn the_page_tells_when_it_was_looked_at_until_the_deck_has_it() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    // (of the first batch no answer; the second's, a minute later with nobody there, says the time, by which all of it is
+    // placed)
+    assert_eq!(
+        out["lost"],
+        json!([
+            [5, []],
+            [66, []],
+            [66, [[0, 6]]],
+            [3611, [[3606, 3611]]],
+            [3641, [[3611, 3641]]],
+            [3646, [[3641, 3646]]]
+        ])
+    );
+    // (refused, it comes again with what was since)
+    let refused = out["refused"]["sent"].as_array().unwrap();
+    let there: Vec<&Value> = refused.iter().map(|s| &s["there"]).collect();
+    assert_eq!(
+        there[..4],
+        [
+            &json!([]),
+            &json!([[0, 35]]),
+            &json!([[0, 65]]),
+            &json!([[65, 95]])
+        ]
+    );
+    // (told of late, forty minutes in two views are more than one stretch: the deck takes none longer than a stay)
+    assert_eq!(out["long"], json!([[0, 1800], [1800, 2435]]));
+}
+
+/// The deck out of reach for a time: what came before it and in it is told as soon as it is back, also when the person
+/// does nothing more there; of very much the oldest first, a batch at a time.
+#[test]
+fn what_could_not_be_told_is_told_once_the_deck_is_back() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    let after = &out["after"];
+    assert_eq!(
+        after["told"].as_array().unwrap().last(),
+        Some(&json!([0, 1200])),
+        "{after}"
+    );
+    let later: Vec<f64> = after["later"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_f64)
+        .collect();
+    // (within half a minute; and then there is nothing more to say)
+    assert!(later.len() == 1 && later[0] <= 1235.0, "{after}");
+    assert_eq!(after["left"], json!(0));
+    // (241 looks of a quarter minute, the first of five seconds)
+    let many = &out["many"];
+    assert_eq!(
+        many,
+        &json!({"sizes": [100, 100, 41], "first": [0, 5], "last": [7190, 7205], "secs": 3605, "in_order": true, "left": 0})
+    );
+    // (the browser says that the network is there again: at once)
+    assert_eq!(out["online"], json!([2, 3, 0]));
+}
+
+/// A tab closed soon after the deck is there again, hidden or after a look of two seconds, has told all there was: also
+/// after a sleep, when it has to hear the deck's time first; after a try that failed as the machine fell asleep; and of
+/// more stretches than one batch holds.
+#[test]
+fn a_tab_closed_once_the_deck_is_back_has_told_it_all() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    for (key, told) in [
+        ("wifi", json!([[0, 10], [1810, 3010], [3310, 3312]])),
+        ("wakes", json!([[0, 1210], [4810, 4812]])),
+        ("hidden", json!([[0, 1210]])),
+    ] {
+        let of = &out[format!("closed_{key}")];
+        assert_eq!(of, &json!({"told": told, "left": 0}), "{key}");
+    }
+    assert_eq!(
+        out["many_closed"],
+        json!({"sizes": [0, 100, 21], "left": 0})
+    );
+}
+
+/// The minute after the last thing the person did goes by the clock on the wall: the machine asleep for an hour in it,
+/// nothing counts once it wakes with nobody there, nor with the focus left in a frame; after half a minute's sleep, what
+/// is left of it. A look of three seconds after a sleep counts, and then nothing is asked of the deck for nothing.
+#[test]
+fn a_minute_goes_by_while_the_machine_sleeps() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    assert_eq!(out["asleep_left"], json!([[0, 10]]));
+    assert_eq!(out["asleep_frame"], json!([[0, 10]]));
+    assert_eq!(out["asleep_short"], json!([[0, 10], [40, 70]]));
+    assert_eq!(
+        out["short_look"],
+        json!({"told": [[0, 10], [3610, 3613]], "asked": 0})
+    );
+}
+
+/// How long a batch was on its way does not move what it tells of: the page takes the deck's clock from the quickest
+/// answer, to half of the time that took, and from none that took over five seconds.
+#[test]
+fn a_batch_long_on_its_way_moves_nothing() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    // (each batch tells up to the moment it was sent; so how far off that is)
+    let off = |key: &str| -> Vec<Option<f64>> {
+        let sent = out[key].as_array().unwrap();
+        let of = |v: &Value| v.as_f64();
+        sent.iter()
+            .map(|s| Some(((of(&s[1])? - of(&s[0])?) * 10.0).round() / 10.0))
+            .collect()
+    };
+    let (none, right) = (None, Some(0.0));
+    assert_eq!(off("quick_slow"), [none, right, right, right, right]);
+    assert_eq!(off("slow_quick"), [none, Some(2.4), right, right, right]);
+    assert_eq!(off("too_slow"), [none, none, none, right, right]);
+}
+
+/// The clock of the person's machine set anew neither stops the page's telling nor moves what it tells of. (Only what
+/// was before the page's first answer cannot be placed then: after a sleep it looks the same. Set ahead, the clock is
+/// that of a machine that slept: nothing counts until the person does something again.)
+#[test]
+fn a_clock_set_anew_moves_nothing() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    assert_eq!(
+        (&out["set_back"], &out["set_forward"]),
+        (
+            &json!({"at": [5, 35, 65], "told": [[20, 65]]}),
+            &json!({"at": [5, 25, 55, 85], "told": [[25, 85]]})
+        )
+    );
+    assert_eq!(out["set_later"], json!([[0, 90]]));
+    assert_eq!(out["asleep"], json!([[3605, 3645]]));
+}
+
+/// A page that scrolls by itself, as an agent's words come in, under a pointer that stands still (of which some browsers
+/// tell then) is nobody's doing: one minute counts after the last thing done, then again once the pointer is moved.
+#[test]
+fn a_page_that_scrolls_by_itself_is_not_the_person() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    assert_eq!(out["itself"], json!([[0, 60], [300, 310]]));
+}
+
+/// The counts cleared from a page, the views it had still to tell go with them, unless they were not cleared after all.
+/// When it was before the person it tells whatever came of that: the deck knows from when on it keeps them.
+#[test]
+fn a_page_that_clears_the_counts_tells_only_what_is_left_to_tell() {
+    let Some(out) = node("usage_send.js") else {
+        return;
+    };
+    let secs = |key: &str| out[format!("cleared_{key}")]["secs"].as_i64().unwrap();
+    for (key, asked) in [
+        ("soon", 1),
+        ("late", 1),
+        ("refused", 1),
+        ("unknown", 1),
+        ("never", 0),
+    ] {
+        let of = &out[format!("cleared_{key}")];
+        assert_eq!(
+            (&of["asked"], &of["there"]),
+            (&json!(asked), &json!([[0, 180]])),
+            "{key}"
+        );
+    }
+    // (cleared after a minute, there are two more until the end; a batch refused twice is dropped, here as ever)
+    assert!(secs("soon") <= 120 && secs("late") <= 120, "{out}");
+    assert_eq!(secs("refused"), secs("never"));
+    assert!((secs("never")..=175).contains(&secs("unknown")), "{out}");
 }
 
 /// Finding 7: working inside a page shown in a frame of the view, the person did nothing the page could hear, and the
@@ -572,8 +764,10 @@ fn time_inside_a_frame_of_the_view_is_seen() {
     };
     let frame = out["frame"]["secs"].as_f64().unwrap();
     let none = out["no_frame"]["secs"].as_f64().unwrap();
-    assert!((frame - 600.0).abs() <= 5.0, "{out}");
-    assert!((none - 60.0).abs() <= 5.0, "{out}");
+    assert!((frame - 600.0).abs() <= 5.0, "{}", out["frame"]);
+    assert!((none - 60.0).abs() <= 5.0, "{}", out["no_frame"]);
+    assert_eq!(out["frame"]["there"], json!([[0, 600]]));
+    assert_eq!(out["no_frame"]["there"], json!([[0, 60]]));
 }
 
 /// Finding 8: a deck that begins with usage off never touches the marker, so an earlier run's stayed there for ever.

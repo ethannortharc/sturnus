@@ -11,6 +11,8 @@
 mod w;
 
 use serde_json::{Value, json};
+use sturnus_news::letter::FeedAt;
+use sturnus_news::make::{Cand, FeedRead, Looked};
 use sturnus_news::store::{self, Issue, Item};
 use w::{KEY, W, letter_body};
 
@@ -122,11 +124,68 @@ fn every_text_from_outside_is_drawn_as_text_in_every_view() {
         from: 3,
     });
     kept.blocked = vec!["spam.example".into()];
+    kept.topics[0].feeds = vec![FeedAt {
+        url: "https://launches.example/feed?a=1&b=2".into(),
+        name: format!("Launches {MARK}"),
+    }];
     store::letter_put(&w.book, &kept).unwrap();
     let dir = sturnus_news::fetch::img_dir(&n.state);
     let pic =
         sturnus_news::fetch::keep(&dir, "png", b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR").unwrap();
     let long = "W".repeat(200);
+    // (what the issue looked through, as a run keeps it)
+    let feed = |name: &str, fault: bool| FeedRead {
+        topic: format!("Rust {MARK}"),
+        site: usize::from(fault),
+        name: format!("{name} {MARK}"),
+        // (one that could not be read has nothing)
+        read: if fault { 0 } else { 50 },
+        fresh: if fault { 0 } else { 21 },
+        wide: !fault,
+        used: if fault { 0 } else { 9 },
+        taken: usize::from(!fault),
+        fault: fault.then(|| (format!("太慢 {MARK}"), format!("too slow {MARK}"))),
+    };
+    let left_out = |k: usize, url: &str| Cand {
+        find: sturnus_news::search::Find {
+            title: format!("Left {k} {MARK}"),
+            url: url.into(),
+            text: String::new(),
+            when: String::new(),
+            image: String::new(),
+            site: String::new(),
+        },
+        host: format!("l{k}.example"),
+        via: if k == 0 {
+            format!("Launches {MARK}")
+        } else {
+            String::new()
+        },
+        ..Cand::default()
+    };
+    let looked = Looked {
+        feeds: vec![
+            feed("Launches", false),
+            feed("Quiet", true),
+            // (the same source in another topic, which had nothing of it left)
+            FeedRead {
+                topic: format!("Go {MARK}"),
+                used: 0,
+                taken: 0,
+                ..feed("Launches", false)
+            },
+        ],
+        search: 7,
+        again: vec![format!("Go {MARK}")],
+        size: 8,
+        given: 14,
+        taken: 3,
+        left: format!("The rest repeat {MARK}"),
+        others: vec![
+            left_out(0, "https://l0.example/a"),
+            left_out(1, "javascript:alert(2)"),
+        ],
+    };
     let i = Issue {
         id: "i-0000000001".into(),
         letter: l.id.clone(),
@@ -137,7 +196,7 @@ fn every_text_from_outside_is_drawn_as_text_in_every_view() {
         until: "2026-03-10".into(),
         title: format!("Today {MARK}"),
         lead: format!("Lead {MARK}"),
-        took: json!({"searches": 4, "calls": 2, "pages": 12, "pictures": 3, "secs": 41.5, "ratings": 7, "learned_at": w.now(), "none_for": [format!("Go {MARK}")]}),
+        took: json!({"searches": 4, "calls": 2, "pages": 12, "pictures": 3, "secs": 41.5, "ratings": 7, "learned_at": w.now(), "none_for": [format!("Go {MARK}")], "looked": looked.json()}),
         ..Issue::default()
     };
     store::issue_begin(&w.book, &i).unwrap();
@@ -298,7 +357,12 @@ reader.two@mail.example"},
     assert_eq!(first["issue"]["items"].as_array().unwrap().len(), 3);
     assert!(!first.to_string().contains(KEY));
     let unsigned = answer_as(&w, &n, "/api/news", false);
-    for hidden in ["reader.one@mail.example", "News <xss", "拒收"] {
+    for hidden in [
+        "reader.one@mail.example",
+        "News <xss",
+        "拒收",
+        "launches.example",
+    ] {
         assert!(!unsigned.to_string().contains(hidden), "{hidden}");
     }
     // (the empty answer under a name of its own: the page asks only for /api/news)
@@ -310,7 +374,17 @@ reader.two@mail.example"},
     let mut shown = 0;
     for (what, html) in &out {
         // (what is sent, not drawn)
-        if what == "routes" || what == "sent" || what == "form body" || what == "opened at" {
+        if [
+            "routes",
+            "sent",
+            "form body",
+            "opened at",
+            "feeds added",
+            "form saved",
+            "form held",
+        ]
+        .contains(&what.as_str())
+        {
             continue;
         }
         for raw in [
@@ -377,6 +451,26 @@ reader.two@mail.example"},
         "{why}"
     );
     assert!(drawn("real · zh · issue").contains("为什么值得看"));
+    // ---------- what the issue looked through ----------
+    for has in [
+        "Looked through 2 fixed sources and the web search: 28 new, 14 to choose from without doubles, those carried before and dead links, 3 taken.",
+        "3 of at most 8: The rest repeat &lt;xss",
+        "See what was found",
+    ] {
+        assert!(issue.contains(has), "{has} in {issue}");
+    }
+    assert!(!issue.contains("nw-looked-t"));
+    let open = drawn("real · en · issue, looked open");
+    for has in [
+        "<th scope=\"row\"><span>Launches &lt;xss a=&quot;1&quot;&gt;&amp;</span><small>Rust &lt;xss a=&quot;1&quot;&gt;&amp;</small></th><td>21<small>last week</small></td><td>9</td><td>1</td>",
+        "<td colspan=\"3\" class=\"bad\">Not read: too slow &lt;xss",
+        "<span>Web search</span></th><td>7</td><td>5</td><td>2</td>",
+        "looked for once more over a week: Go &lt;xss",
+        "<a href=\"https://l0.example/a\" target=\"_blank\" rel=\"noopener noreferrer\">Left 0 &lt;xss",
+        "<span>Left 1 &lt;xss a=&quot;1&quot;&gt;&amp;</span><small>l1.example</small>",
+    ] {
+        assert!(open.contains(has), "{has} in {open}");
+    }
     // ---------- 调整 ----------
     let adj = drawn("real · en · adjust");
     for has in [
@@ -395,9 +489,22 @@ reader.two@mail.example"},
         "Mine &lt;xss",
         "s0.example",
         "liked",
+        "not rated yet",
+        " · 1 fixed source",
+        "<span class=\"h\">Launches &lt;xss",
+        "<span class=\"u\">https://launches.example/feed?a=1&amp;b=2</span>",
+        "data-nw-feedadd=\"0\"",
+        "data-nw-feedcommon=\"0\"",
     ] {
         assert!(adj.contains(has), "{has} in {adj}");
     }
+    // (a reader not signed in: the names, nothing to press)
+    let phone = drawn("unsigned · en · adjust");
+    assert!(
+        phone.contains("<span class=\"h\">Launches &lt;xss"),
+        "{phone}"
+    );
+    assert!(!phone.contains("data-nw-feed"), "{phone}");
     // ---------- the first newsletter's form, and another ----------
     assert!(drawn("empty · zh · issue").contains("还没有资讯"));
     assert!(drawn("empty · en · issue").contains("data-nw-firstform"));
@@ -577,6 +684,14 @@ reader.two@mail.example"},
         vec![format!("rust {MARK}")],
         "the deck's words kept"
     );
+    assert_eq!(kept_now.topics[0].feeds, kept.topics[0].feeds);
+    assert_eq!(
+        kept_now.topics[2].feeds,
+        vec![FeedAt {
+            url: "https://forum.example/rss".into(),
+            name: "Forum".into()
+        }]
+    );
     assert_eq!(kept_now.topics[2].words, vec!["one", "two"]);
     assert!(!kept_now.topics[2].on);
     assert_eq!(kept_now.wish, kept.wish);
@@ -689,6 +804,77 @@ reader.two@mail.example"},
     }
     assert!(!row.contains(KEY));
     // ---------- what the handlers send ----------
+    // (a source typed is looked at first, by its button or by Enter, and then a source of the form; one of the common
+    // ones by its own name; nothing is saved by it)
+    let fed: Value = serde_json::from_str(&drawn("feeds added")).unwrap();
+    assert_eq!(
+        fed["sent"],
+        json!([
+            ["news", {"do": "feed_look", "url": "makers.example"}],
+            ["news", {"do": "feed_look", "url": "makers.example"}],
+            ["news", {"do": "feed_look", "url": "https://news.ycombinator.com/showrss"}],
+        ])
+    );
+    let names = |v: &Value| -> Vec<String> {
+        let fs = v.as_array().unwrap().iter();
+        fs.map(|f| f["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        names(&fed["feeds"]),
+        [
+            format!("Launches {MARK}"),
+            "Makers".to_string(),
+            "Show HN".to_string()
+        ]
+    );
+    assert_eq!(names(&fed["dropped"]), ["Makers", "Show HN"]);
+    let saved: Value = serde_json::from_str(&drawn("form saved")).unwrap();
+    let of = |k: &str| (saved[k]["did"].clone(), saved[k]["feeds"][0][0].clone());
+    assert_eq!(of("same"), (json!(["letter_set"]), Value::Null), "{saved}");
+    for (k, name) in [("busy", "one.example"), ("typed", "two.example")] {
+        let (did, feeds) = of(k);
+        assert_eq!(did, json!(["feed_look", "letter_set"]), "{k}: {saved}");
+        assert_eq!(feeds[1], json!(name), "{k}: {saved}");
+        assert_eq!(saved[k]["open"], json!(false), "{k}: {saved}");
+    }
+    assert_eq!(of("refused").0, json!(["feed_look"]), "{saved}");
+    assert_eq!(
+        (&saved["refused"]["typed"], &saved["refused"]["open"]),
+        (&json!("no.example"), &json!(true))
+    );
+    assert_eq!(saved["gone"]["left"][0], json!(1), "{saved}");
+    assert_eq!(saved["dropped"]["left"], json!([0]), "{saved}");
+    assert_eq!(saved["typing"]["typed"], json!("next.exam"), "{saved}");
+    assert_eq!(saved["typing"]["left"][0], json!(2), "{saved}");
+    // (each saved once, with all that was read or typed until then; none where one could not be read)
+    let kept = |k: &str| {
+        let sets = saved[k]["did"].as_array().unwrap();
+        let sets = sets.iter().filter(|d| **d == json!("letter_set")).count();
+        (sets, saved[k]["feeds"][0].clone())
+    };
+    let launches = format!("Launches {MARK}");
+    let (had, one, two) = (launches.as_str(), "one.example", "two.example");
+    for k in ["first", "second"] {
+        assert_eq!(kept(k), (1, json!([[had, one], [two]])), "{k}: {saved}");
+    }
+    let all = json!([[had, one], [two, "more.example"]]);
+    assert_eq!(kept("began"), (1, all), "{saved}");
+    assert_eq!(kept("away"), (1, json!([[had, one]])), "{saved}");
+    assert_eq!(kept("twice"), (1, json!([[had, two], null])), "{saved}");
+    assert_eq!(
+        (kept("unread").0, &saved["unread"]["open"]),
+        (0, &json!(true))
+    );
+    let once = json!(["feed_look", "feed_look", "letter_set"]);
+    assert_eq!(saved["still"]["did"], once, "{saved}");
+    assert_eq!(kept("still"), (1, json!([[had, one], [two]])), "{saved}");
+    let held: Value = serde_json::from_str(&drawn("form held")).unwrap();
+    assert_eq!(
+        held,
+        json!({"inert": true, "drawn": true, "added": false, "after": false, "fields": ["", ""]})
+    );
+    assert_eq!(kept("posting"), (1, json!([null, null])), "{saved}");
     // (发送这一期 asked first and sent nothing; 发送 sent it)
     let asked: Value = serde_json::from_str(&drawn("asked before sending")).unwrap();
     assert_eq!(asked["sent"], json!(4));

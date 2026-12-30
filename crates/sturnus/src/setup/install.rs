@@ -1,6 +1,8 @@
 //! Putting a version in place and taking everything out again. (`sturnus`: `PLUGIN_GRANTS` 8824, `grant_zellij` 8825,
 //! `ungrant_zellij` 8835, `FILES` 8899, `move_into` 8902, `adopt` 8928, `install` 8957, `uninstall` 9024.)
 
+use std::fs::Metadata;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use regex::Regex;
@@ -11,6 +13,7 @@ use sturnus_deck::config::{defaults, read_whole, save_config_at};
 use sturnus_deck::pages::{relays_off, serve_https};
 use sturnus_deck::tailnet::tailnet_urls;
 
+use super::release::{A_VERSION, newer};
 use super::service::{service, state, systemctl, write_unit};
 use super::{
     Exit, Setup, copy2, copytree, islink, lines, makedirs, makedirs_new, os_err, os_err2, remove,
@@ -348,6 +351,9 @@ fn put_back(s: &Setup) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Seconds what an upgrade unpacked is left alone by another one (`unpacked_away`).
+const UNPACKED_KEPT: f64 = 3600.0;
+
 /// Three versions kept to go back to: the older ones taken away, never DEST (the one just installed).
 fn keep_three(s: &Setup, dest: &str) -> anyhow::Result<()> {
     let mut old: Vec<(f64, String)> = Vec::new();
@@ -362,6 +368,75 @@ fn keep_three(s: &Setup, dest: &str) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// What the upgrades to versions before VER unpacked (`<share>/src/sturnus-<version>`, some 100 MB each) taken away: a
+/// version's own files are in its folder under `versions`, and an upgrade unpacks anew. (Until 0.63.0 each was left
+/// there for good.) Only folders of such a name that lie right there, with no link on the way to them, and as they were
+/// unpacked (`as_unpacked`): what somebody keeps there is theirs. Never SRC, which this install is from, nor one it lies
+/// in, by whatever name it was given; and none that came there less than `UNPACKED_KEPT` ago: another upgrade may be
+/// about to install from it.
+fn unpacked_away(s: &Setup, ver: &str, src: &str) {
+    // (a folder itself: of a link nothing is said)
+    let folder = |p: &Path| std::fs::symlink_metadata(p).ok().filter(|m| m.is_dir());
+    let all = Path::new(&s.share).join("src");
+    if folder(&all).is_none() {
+        return;
+    }
+    let of = |m: &Metadata| (m.dev(), m.ino());
+    let from: Vec<_> = Path::new(src)
+        .ancestors()
+        .filter_map(|p| Some(of(&std::fs::metadata(p).ok()?)))
+        .collect();
+    for e in std::fs::read_dir(&all).into_iter().flatten().flatten() {
+        let name = e.file_name();
+        let Some(v) = (name.to_str().and_then(|n| n.strip_prefix("sturnus-")))
+            .filter(|v| A_VERSION.is_match(v) && newer(ver, v).unwrap_or(false))
+        else {
+            continue;
+        };
+        let Some(m) = folder(&e.path()) else {
+            continue;
+        };
+        // (since it was put there: its `mtime` is what the archive says, the time of the version's commit)
+        let long_there = (s.now)() - m.ctime() as f64 >= UNPACKED_KEPT;
+        if long_there && !from.contains(&of(&m)) && as_unpacked(&e.path(), v) {
+            py::rmtree(&e.path());
+        }
+    }
+}
+
+/// Whether the folder P is the release of version V as an upgrade unpacked it, and nothing was put into it or changed in
+/// it since: it says that version, and all in it, itself too, is of the one time an archive gives its members (the
+/// version's commit's). A checkout of somebody's under such a name is not, nor a release they put a note into.
+fn as_unpacked(p: &Path, v: &str) -> bool {
+    let time = |m: &Metadata| (m.mtime(), m.mtime_nsec());
+    let Some(one) = std::fs::symlink_metadata(p).ok().map(|m| time(&m)) else {
+        return false;
+    };
+    if !std::fs::read_to_string(p.join("VERSION")).is_ok_and(|said| said.trim() == v) {
+        return false;
+    }
+    let mut folders = vec![p.to_path_buf()];
+    while let Some(d) = folders.pop() {
+        let Ok(all) = std::fs::read_dir(&d) else {
+            return false;
+        };
+        for e in all {
+            // (what a link stands for is not looked at: an archive has none)
+            let Some((path, m)) = (e.ok()).and_then(|e| Some((e.path(), e.metadata().ok()?)))
+            else {
+                return false;
+            };
+            if time(&m) != one || !(m.is_dir() || m.is_file()) {
+                return false;
+            }
+            if m.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    true
 }
 
 /// Where the program the service runs stands on macOS: one place for every version (`<share>/sturnus`), a copy of
@@ -538,6 +613,7 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
     if !with_service {
         // (three kept here too. Fixed in 0.45.1: the Python pruned only with the service)
         keep_three(s, &dest)?;
+        unpacked_away(s, &ver, &src);
         return Ok(lines(&[
             format!("sturnus {ver} installed (no service)"),
             took,
@@ -590,6 +666,7 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
     .concat();
     // (keep three to go back to)
     keep_three(s, &dest)?;
+    unpacked_away(s, &ver, &src);
     let cfg = s.config();
     Ok(lines(&[
         format!(

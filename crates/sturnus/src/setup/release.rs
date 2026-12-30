@@ -61,7 +61,7 @@ pub fn git_source(s: &Setup, src: &Value) -> Option<String> {
     })
 }
 
-static A_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+(\.\d+)*$").unwrap());
+pub static A_VERSION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\d+(\.\d+)*$").unwrap());
 
 /// `AttributeError: '<type>' object has no attribute 'get'`, what `.get` on a value that is no dict raises.
 fn no_get(v: &Value) -> anyhow::Error {

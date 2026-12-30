@@ -13,7 +13,8 @@ use regex::Regex;
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value, json};
 use sturnus_store::Book;
-use sturnus_store::py::{Arg, dicts, one};
+use sturnus_store::py::{Arg, Row, dicts, one};
+use sturnus_transcripts::made_in;
 
 use crate::py::{
     basename, clip, dumps, get, lower, normpath, pjoin, realpath, sha1_hex, squash, strip, text,
@@ -57,8 +58,9 @@ impl std::error::Error for TooLong {}
 /// The rules a session's words are traced by, as the record says which it was gone through by (`meta`, the key
 /// `TRACED_KEY`): changed whenever `_trace` would say something else of words already gone through, so that a deck
 /// that comes up with new rules goes through every session again by itself. (2: a project kept without git, paths
-/// from the session's folder in any step, what a session's steps touched in all.)
-pub const TRACED_BY: &str = "3";
+/// from the session's folder in any step, what a session's steps touched in all. 5: a project outside the session's
+/// workspace counts only where the session changed something in it. 4 was a rule that never came into use.)
+pub const TRACED_BY: &str = "5";
 pub const TRACED_KEY: &str = "traced_by";
 /// The record's mark (`meta`) that the person's merges of sessions' own matters were kept as placings: done once
 /// for a record, when it is first opened by a program that reads a session's project from all its steps (brief 60).
@@ -72,8 +74,8 @@ static WRITES: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// What each session's steps touched in all, by project (`_walk` writes it, `_of_c` reads the session's project from
-/// it): the matter, its weight, and the first word (`seg * 1000000 + n`) that touched it. New after 0.53 (brief 60),
-/// and so not in `SCHEMA`, which is the Python's.
+/// it): the matter, its weight, and the first word (`seg * 1000000 + n`) that touched it. Only of the projects that count
+/// for the session (`only_its_own`). New after 0.53 (brief 60), and so not in `SCHEMA`, which is the Python's.
 const SUM_TABLE: &str = "CREATE TABLE IF NOT EXISTS went_sum (kept TEXT NOT NULL, matter TEXT NOT NULL, hits INTEGER NOT NULL, first INTEGER NOT NULL, PRIMARY KEY (kept, matter))";
 
 const PLACED_TABLE: &str = "CREATE TABLE IF NOT EXISTS placed (kept TEXT NOT NULL, how TEXT NOT NULL, matter TEXT NOT NULL, at REAL NOT NULL, PRIMARY KEY (kept, how))";
@@ -160,11 +162,55 @@ struct Turn {
 /// A session's words traced, and what its steps touched in all: each project's folder, its weight (a changed file
 /// and a path in the person's own words three, any other step one; a step that names no file of any project counts
 /// one for the project of the session's own folder, where it stands in one), and the first line
-/// (`seg * 1000000 + n`) that touched it. Nothing for a trial's, nor for a session the person placed whole: that one
-/// is where they put it.
+/// (`seg * 1000000 + n`) that touched it. Only of the projects that count for it (`only_its_own`), and nothing for a
+/// trial's, nor for a session the person placed whole: that one is where they put it.
 pub(crate) struct Trace {
     pub rows: Vec<Traced>,
     pub sums: Vec<(String, i64, i64)>,
+}
+
+/// What the reading of a session's steps rests on beside its words and the disk (`place_roots` reads it).
+pub struct Ground {
+    /// The workspaces, with their folders.
+    spaces: Vec<Row>,
+    /// The matters there are: whose folder each is, and which the person made one.
+    known: Rows,
+    /// All that of it which has a say, in short.
+    mark: String,
+}
+
+impl Ground {
+    fn new(spaces: Vec<Row>, known: Rows) -> Ground {
+        let mut all: Vec<String> = Vec::new();
+        for sp in &spaces {
+            let (id, away) = (crate::py::at(sp, "id"), crate::py::at(sp, "archived"));
+            for p in crate::py::at(sp, "places").as_array().into_iter().flatten() {
+                all.push(format!("{id} {} {}", truthy(away), get(p, "path")));
+            }
+        }
+        // (a session's own matter put into a project makes no two projects one)
+        let made_one = (known.iter())
+            .filter(|(_, m)| at(m, "kind") != "talk" && truthy(at(m, "into_")))
+            .map(|(id, m)| format!("{id} {}", at(m, "into_")));
+        all.extend(made_one);
+        all.sort();
+        let mark = sha1_hex(&all.join("\n"))[..12].to_string();
+        Ground {
+            spaces,
+            known,
+            mark,
+        }
+    }
+
+    /// What the session K was gone through by: the workspace it is in, and all this. Another one later (it was moved to
+    /// another workspace, one's folders have changed, two projects were made one), and it is gone through again. '' for
+    /// one in no workspace, which is read the same whatever there is.
+    fn of(&self, k: &Value) -> String {
+        match text(at(k, "space")) {
+            s if s.is_empty() => s,
+            s => format!("{s} {}", self.mark),
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -202,6 +248,21 @@ fn name_at(t: &str, low: &str) -> Option<(usize, usize)> {
 /// The words with the part between A and B taken out, white space run together: what is left once a name is.
 fn without(low: &str, span: (usize, usize)) -> String {
     squash(&format!("{} {}", &low[..span.0], &low[span.1..]))
+}
+
+/// Whose the tasks of a scope are (`Matters::scoped`): `of`, the project; `folder`, the one of its folders they were
+/// noted in, which was another project's before it was made one with it; `elsewhere`, that this folder leads to another
+/// project's repository by now: how far the releases there have come says nothing of what was noted here.
+pub(crate) struct Whose {
+    pub(crate) of: String,
+    pub(crate) folder: String,
+    pub(crate) elsewhere: bool,
+}
+pub(crate) type Scoped = HashMap<String, Whose>;
+
+/// A window in which nothing was said yet, as LIVE has it: no list has those, and no count.
+pub(crate) fn unsaid(live: &Value, kid: &str) -> bool {
+    truthy(get(get(live, kid), "unsaid"))
 }
 
 pub struct Matters {
@@ -259,6 +320,11 @@ impl Matters {
             c.execute("INSERT OR IGNORE INTO pages (matter, name, url, made, at) SELECT matter, '', url, at, at FROM products", [])?;
             c.execute("DELETE FROM products", [])?;
             c.execute(SUM_TABLE, [])?;
+            // (a record from before a session's workspace had a say in which projects count for it: `Ground::of`. None there:
+            // gone through by a program from before that, which one gone back to for a while may do again)
+            if !columns(c, "went_seen")?.contains("within") {
+                c.execute("ALTER TABLE went_seen ADD COLUMN within TEXT", [])?;
+            }
             // (a session's own matter that the person merged into a project was their word on where that session
             // belongs. By these rules the session may have a project of its folder, and its words would pass the
             // merge by: so the merge is kept as what it meant, the session placed on that project. Only where the
@@ -356,14 +422,14 @@ impl Matters {
     /// kept by what the word says and when (why holds that), so it stays with its word when the conversation is read
     /// again from further back and every number in it changes; and the words after it follow it as they would follow
     /// a counted one.
-    pub(crate) fn _trace(&self, k: &Value) -> Result<Trace> {
+    pub(crate) fn _trace(&self, k: &Value, ground: &Ground) -> Result<Trace> {
         let (kid, folder) = (text(at(k, "id")), text(at(k, "folder")));
         let temp = Self::temp(&folder);
         // (read whole and let go of: the deck writes to this file meanwhile, and would wait)
         let (placed, lines, whole) = self.book.read(|c| {
             Ok((
                 dicts(c, "SELECT seg, n, matter, why, at FROM went WHERE kept = ? AND how = 'said' ORDER BY seg, n", [&kid])?,
-                dicts(c, "SELECT seg, n, who, text, at FROM said WHERE kept = ? AND who IN ('user', 'tool') ORDER BY seg, n", [&kid])?,
+                dicts(c, "SELECT seg, n, who, text, at, made FROM said WHERE kept = ? AND who IN ('user', 'tool') ORDER BY seg, n", [&kid])?,
                 placed_of(c, &kid)?,
             ))
         })?;
@@ -404,6 +470,8 @@ impl Matters {
                 )),
             }
         };
+        // (the projects it changed something in)
+        let mut changed: HashSet<String> = HashSet::new();
         // (whether the session has gone to work elsewhere: into another project's folder, or changing its files)
         let mut away = false;
         // (where its shell stands, which the next step begins in)
@@ -437,13 +505,39 @@ impl Matters {
                 let step = self
                     .roots
                     .step(&rt, if temp { "" } else { &folder }, &stands);
+                // (what it changed, as its line in the conversation told it; of a step kept before that was noted, as
+                // far as the beginning of it that was kept tells)
+                let paths: Vec<String> = match crate::py::at(r, "made").as_str() {
+                    _ if temp => Vec::new(),
+                    Some(l) => l.lines().map(str::to_string).collect(),
+                    None => made_in(&rt),
+                };
+                // (Codex says beside each command where it runs, from the session's folder)
+                let shell = rt.starts_with("Bash(");
+                let from = if shell { &stands } else { &folder };
+                let made = self.roots.changed(&paths, &folder, from);
                 stands = step.stands;
+                let of_home = |r: &String| Some(r) == home.as_ref();
+                // (a step that changes files counts for the projects of these, not for what else stands in it: the
+                // folder it was run in, the paths in what it writes. And a project it changed something in counts also
+                // where its words name nothing of it: a path with a space in it, a command by a path from where the
+                // shell stands. Of its own project only where it changes files: work put into the repository the
+                // session is in is as any command there)
+                let mut found = step.found;
+                if weight == 3 && !paths.is_empty() {
+                    found.retain(|r| made.contains(r));
+                }
+                for root in &made {
+                    if !found.contains(root) && (weight == 3 || !of_home(root)) {
+                        found.push(root.clone());
+                    }
+                }
                 // (a step that names no file of any project is done where the session stands: a command run there,
                 // say. It counts for the project there, so that a session opened in a project is not moved by the
                 // one file of another it looked at. Until the session goes to work elsewhere — it goes into another
                 // project's folder, or changes a file of another: from then on such a step in its own folder is
                 // about either, and counts for none, until it changes a file of its own project again)
-                if step.found.is_empty() {
+                if found.is_empty() {
                     let at = if step.stood == folder {
                         home.clone()
                     } else {
@@ -453,19 +547,24 @@ impl Matters {
                         touched(&at, 1, line);
                     }
                 }
-                let of_home = |r: &String| Some(r) == home.as_ref();
-                if weight == 3 && !step.found.is_empty() {
-                    away = !step.found.iter().any(of_home);
+                if weight == 3 && !found.is_empty() {
+                    away = !found.iter().any(of_home);
                 } else if step.into.iter().any(|r| !of_home(r)) {
                     away = true;
                 }
-                let found = step.found;
                 for root in found {
                     t.hits.add(&root, 1);
                     touched(&root, weight, line);
                 }
+                changed.extend(made);
             }
         }
+        // (its own wherever they are: those it changed something in, the one it was opened in, the one it was opened for)
+        let own = (changed.iter().chain(&home)).map(|r| Self::mid("repo", r));
+        let own = (own.chain(opened.clone()))
+            .map(|m| self.real(&ground.known, &m))
+            .collect();
+        self.only_its_own(ground, &text(at(k, "space")), &own, &mut sums, &mut turns);
         let mut said: HashMap<(i64, i64), String> = HashMap::new();
         let mut taken: HashSet<(i64, i64)> = HashSet::new();
         for p in &placed {
@@ -577,6 +676,77 @@ impl Matters {
         Ok(Trace { rows, sums })
     }
 
+    /// Take out of what a session's steps touched (SUMS) and its turns named what does not count for it. A session is
+    /// its workspace's (SPACE): one that is in another workspace than a project may look into it on the way, to clear the
+    /// disk or to see how something was done there, and is not about that project however often it looks. So a project
+    /// outside the session's workspace counts only where it is one of OWN: the session changed something in it, or was
+    /// opened in it or for it. And where the project it touched most is one that does not count, its looks say nothing
+    /// of what it is about at all: then nothing is left but OWN, or a session that looked into every project there is
+    /// would be on whichever of its own workspace's it came by. For a session in no workspace all of it counts.
+    /// Projects the person made one are one here, in the workspace where any of them is.
+    fn only_its_own(
+        &self,
+        ground: &Ground,
+        space: &str,
+        own: &HashSet<String>,
+        sums: &mut Vec<(String, i64, i64)>,
+        turns: &mut [Turn],
+    ) {
+        if space.is_empty() {
+            return;
+        }
+        let known = &ground.known;
+        let whose = |root: &str| self.real(known, &Self::mid("repo", root));
+        let near: HashSet<String> = known
+            .iter()
+            .filter(|(_, m)| at(m, "kind") == "repo")
+            .filter(|(_, m)| self.in_space(&ground.spaces, space, &text(at(m, "key"))))
+            .map(|(id, _)| self.real(known, id))
+            .collect();
+        let inside =
+            |root: &str| near.contains(&whose(root)) || self.in_space(&ground.spaces, space, root);
+        let top = self.top(
+            known,
+            sums.iter().map(|s| (Self::mid("repo", &s.0), s.1, s.2)),
+        );
+        let passed = top.is_some_and(|m| {
+            !own.contains(&m) && !sums.iter().any(|s| whose(&s.0) == m && inside(&s.0))
+        });
+        let counts = |root: &str| own.contains(&whose(root)) || (!passed && inside(root));
+        sums.retain(|s| counts(&s.0));
+        for t in turns {
+            t.hits.retain(counts);
+        }
+    }
+
+    /// Whether the project in the folder KEY is in the workspace SPACE: one of that workspace's folders holds it, and
+    /// no other workspace has a folder nearer to it. (Two workspaces may have the same folder, written in another case:
+    /// it is in both. An archived one takes nothing from the others, as with the sessions: `nearest`.)
+    fn in_space(&self, spaces: &[Row], space: &str, key: &str) -> bool {
+        let (mut its, mut others) = (0, 0);
+        for sp in spaces {
+            let own = crate::py::at(sp, "id") == space;
+            if !own && truthy(crate::py::at(sp, "archived")) {
+                continue;
+            }
+            for p in crate::py::at(sp, "places").as_array().into_iter().flatten() {
+                let base = self.base_of(p);
+                if Roots::same(key, &base) || Roots::under(key, &base) {
+                    let nearest = if own { &mut its } else { &mut others };
+                    *nearest = base.len().max(*nearest);
+                }
+            }
+        }
+        its > 0 && its >= others
+    }
+
+    /// Whether what was gone through of a session, by its row SEEN of `went_seen`, is all there is: MARK is how far its
+    /// record goes now, ON what it is gone through by (`Ground::of`).
+    fn still(seen: &Row, mark: &str, on: &str) -> bool {
+        let of = |k: &str| crate::py::at(seen, k).as_str();
+        of("mark") == Some(mark) && of("within") == Some(on)
+    }
+
     /// Write down where a session's words went, as traced, in place of what was there: the matters they lead to
     /// are made here when new. And what its steps touched in all (`went_sum`): the project they touched most is the
     /// session's (`_of_c`), and has its matter made here where no word led to it by itself.
@@ -623,8 +793,9 @@ impl Matters {
         Ok(())
     }
 
-    /// Tell what finds the project of a folder the workspaces' folders, and those of the projects there are.
-    pub fn place_roots(&self) -> Result<()> {
+    /// Tell what finds the project of a folder the workspaces' folders, and those of the projects there are. Gives what
+    /// the reading of a session's steps rests on.
+    pub fn place_roots(&self) -> Result<Ground> {
         let spaces = self.book.spaces()?;
         let paths: Vec<String> = spaces
             .iter()
@@ -638,14 +809,15 @@ impl Matters {
             .collect();
         self.roots.place(paths.iter().map(String::as_str));
         // (and the folders the record knows projects by: one that is gone from the disk is still its project's)
-        let known: Vec<String> = self.book.read(|c| {
-            Ok(dicts(c, "SELECT key FROM matters WHERE kind = 'repo'", [])?
-                .iter()
-                .map(|r| text(crate::py::at(r, "key")))
+        let known: Rows = self.book.read(|c| {
+            Ok(dicts(c, "SELECT id, kind, key, into_ FROM matters", [])?
+                .into_iter()
+                .map(|r| (text(crate::py::at(&r, "id")), Value::Object(r)))
                 .collect())
         })?;
-        self.roots.know(known.iter().map(String::as_str));
-        Ok(())
+        let repos = known.values().filter(|m| at(m, "kind") == "repo");
+        self.roots.know(repos.filter_map(|m| at(m, "key").as_str()));
+        Ok(Ground::new(spaces, known))
     }
 
     /// Bring the index up to what was said: the sessions whose record changed since they were last gone through.
@@ -662,7 +834,7 @@ impl Matters {
                 Err(TryLockError::WouldBlock) => return Ok(0),
             }
         };
-        self.place_roots()?;
+        let ground = self.place_roots()?;
         // (a record gone through by other rules than these: every session is gone through again, once)
         if self.book.meta(TRACED_KEY, None)?.as_deref() != Some(TRACED_BY) {
             self.book.tx(|c| {
@@ -675,7 +847,8 @@ impl Matters {
                     "DELETE FROM went_sum WHERE kept NOT IN (SELECT id FROM kept)",
                     [],
                 )?;
-                c.execute("DELETE FROM went_seen", [])?;
+                // (their marks say nothing any more; they stay, for one that is dropped before its turn comes to be found by)
+                c.execute("UPDATE went_seen SET mark = ''", [])?;
                 Ok(())
             })?;
             self.book.meta(TRACED_KEY, Some(TRACED_BY))?;
@@ -700,17 +873,13 @@ impl Matters {
                 )
             })
             .collect();
-            let seen: Map<String, Value> = dicts(c, "SELECT kept, mark FROM went_seen", [])?
-                .into_iter()
-                .map(|r| {
-                    (
-                        text(crate::py::at(&r, "kept")),
-                        crate::py::at(&r, "mark").clone(),
-                    )
-                })
-                .collect();
+            let seen: HashMap<String, Row> =
+                dicts(c, "SELECT kept, mark, within FROM went_seen", [])?
+                    .into_iter()
+                    .map(|r| (text(crate::py::at(&r, "kept")), r))
+                    .collect();
             let kept: Map<String, Value> =
-                dicts(c, "SELECT id, folder, title, made FROM kept", [])?
+                dicts(c, "SELECT id, folder, title, made, space FROM kept", [])?
                     .into_iter()
                     .map(|r| (text(crate::py::at(&r, "id")), Value::Object(r)))
                     .collect();
@@ -729,28 +898,28 @@ impl Matters {
             Some((when, took)) => sturnus_base::now() - when >= 30f64.min(took * walk_rest()),
             None => true,
         };
-        let mut todo: Vec<&(String, String)> = marks
+        let mut todo: Vec<(&(String, String), String)> = marks
             .iter()
-            .filter(|(k, m)| {
-                kept.contains_key(k)
-                    && (force
-                        || (seen.get(k).and_then(Value::as_str) != Some(m.as_str())
-                            && (eager || rested(k))))
+            .filter_map(|it| Some((it, ground.of(kept.get(&it.0)?))))
+            .filter(|((k, m), on)| {
+                let same = seen.get(k).is_some_and(|r| Self::still(r, m, on));
+                force || (!same && (eager || rested(k)))
             })
             .collect();
         // (the oldest first: matters take their places in the order they began)
         todo.sort_by(|a, b| {
-            crate::py::num0(&kept[&a.0]["made"]).total_cmp(&crate::py::num0(&kept[&b.0]["made"]))
+            let made = |it: &(&(String, String), String)| crate::py::num0(&kept[&it.0.0]["made"]);
+            made(a).total_cmp(&made(b))
         });
         let mut n = 0;
-        for (kid, mark) in todo {
+        for ((kid, mark), on) in todo {
             let t = sturnus_base::now();
-            let traced = self._trace(&kept[kid])?;
+            let traced = self._trace(&kept[kid], &ground)?;
             self.book.tx(|c| {
                 self._walk(c, &kept[kid], &traced)?;
                 c.execute(
-                    "INSERT OR REPLACE INTO went_seen (kept, mark, at) VALUES (?, ?, ?)",
-                    params![kid, mark, now],
+                    "INSERT OR REPLACE INTO went_seen (kept, mark, at, within) VALUES (?, ?, ?, ?)",
+                    params![kid, mark, now, on],
                 )?;
                 Ok(())
             })?;
@@ -785,12 +954,17 @@ impl Matters {
         rows: &Rows,
         sums: impl Iterator<Item = (String, i64, i64)>,
     ) -> Option<String> {
+        self.top(
+            rows,
+            sums.filter(|s| rows.contains_key(&self.real(rows, &s.0))),
+        )
+    }
+
+    /// (as `most`, of matters that have a row and of those that have none)
+    fn top(&self, rows: &Rows, sums: impl Iterator<Item = (String, i64, i64)>) -> Option<String> {
         let mut by: HashMap<String, (i64, i64)> = HashMap::new();
         for (matter, hits, first) in sums {
             let m = self.real(rows, &matter);
-            if !rows.contains_key(&m) {
-                continue;
-            }
             let e = by.entry(m).or_insert((0, i64::MAX));
             e.0 += hits;
             e.1 = e.1.min(first);
@@ -820,6 +994,75 @@ impl Matters {
             mid = text(into);
         }
         mid
+    }
+
+    /// What the tasks' record calls the project in FOLDER, a name from its path: a repository's, by its `.git` (`p-`), and
+    /// the one the folder has while it is no repository (`d-`: `sturnus_mail::channels::key_of`). Both, of any folder: one
+    /// can become a repository after its first tasks were noted. NOW: by where the path leads now, and as the disk
+    /// spells it now (the case of its letters may have been changed since the record had it); else by the path as the
+    /// record has it, which the folder had when its first tasks were noted, whatever stands there now.
+    fn scopes_of(&self, folder: &str, now: bool) -> Vec<String> {
+        let name = |kind: &str, p: &str| format!("{kind}-{}", &sha1_hex(p)[..12]);
+        if !now {
+            return vec![name("p", &pjoin(folder, ".git")), name("d", folder)];
+        }
+        let mut out = Vec::new();
+        for f in [folder, &Roots::r#true(folder)] {
+            out.extend([(self.key_of)(f), name("d", &realpath(f))]);
+        }
+        out
+    }
+
+    /// Whether the folder KEY of a project, which leads to TO by now, was another's than the one at TO: there was work on
+    /// both at one time. (A folder that was moved, with a link left in its place, has its work at TO after that at KEY.)
+    fn elsewhere(&self, key: &str, to: &str) -> bool {
+        let to = self.roots.as_known(to.to_string());
+        let when = |c: &Connection, which: &str, key: &str| {
+            c.query_row(
+                &format!("SELECT {which}(at) FROM went WHERE matter = ? AND at > 0"),
+                [Self::mid("repo", key)],
+                |r| r.get::<_, Option<f64>>(0),
+            )
+        };
+        self.book
+            .read(|c| Ok((when(c, "MIN", &to)?, when(c, "MAX", key)?)))
+            .is_ok_and(|(first, last)| first.zip(last).is_some_and(|(first, last)| first < last))
+    }
+
+    /// The names the tasks' record may have for the project of the repository or folder ROOT, from the path it had when
+    /// the record of projects first had it: a repository's, and a plain folder's.
+    pub fn scopes_known(&self, root: &str) -> Vec<String> {
+        self.scopes_of(&self.roots.as_known(root.to_string()), false)
+    }
+
+    /// Whose each scope of the tasks' record is: of a project that was made one with another, that one's. Two folders
+    /// that had a project each may be one by now, the first a link to the second: what is noted there is the second's,
+    /// and the first keeps what was noted in it before. So a folder has its own names before another gets them by
+    /// leading to it, whichever of the two the record has first.
+    pub(crate) fn scoped(&self, rows: &Rows) -> Scoped {
+        let mut all: Vec<(bool, String, String, bool)> = (rows.values())
+            .filter(|m| at(m, "kind") == "repo")
+            .map(|m| {
+                let (id, key) = (text(at(m, "id")), text(at(m, "key")));
+                let to = realpath(&key);
+                let (moved, elsewhere) = (to != key, to != key && self.elsewhere(&key, &to));
+                (moved, key, self.real(rows, &id), elsewhere)
+            })
+            .collect();
+        all.sort();
+        let mut out = Scoped::new();
+        for now in [false, true] {
+            for (_, folder, of, elsewhere) in &all {
+                for s in self.scopes_of(folder, now) {
+                    out.entry(s).or_insert_with(|| Whose {
+                        of: of.clone(),
+                        folder: folder.clone(),
+                        elsewhere: *elsewhere,
+                    });
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn rows_c(&self, c: &Connection) -> Result<Rows> {
@@ -915,7 +1158,7 @@ impl Matters {
             let _busy = lock(&self.busy);
             let k = self.book.tx(|c| {
                 let w = one(c, "SELECT at, text FROM said WHERE kept = ? AND seg = ? AND n = ? AND who = 'user'", params![kept, seg, n])?;
-                let k = one(c, "SELECT id, folder, title, made FROM kept WHERE id = ?", [kept])?;
+                let k = one(c, "SELECT id, folder, title, made, space FROM kept WHERE id = ?", [kept])?;
                 let (Some(w), Some(k)) = (w, k) else { return Ok(None) };
                 if !mid.is_empty() && one(c, "SELECT 1 FROM matters WHERE id = ?", [mid])?.is_none() {
                     return Ok(None);
@@ -933,8 +1176,8 @@ impl Matters {
                 Ok(Some(Value::Object(k)))
             })?;
             let Some(k) = k else { return Ok(false) };
-            self.place_roots()?;
-            let traced = self._trace(&k)?;
+            let ground = self.place_roots()?;
+            let traced = self._trace(&k, &ground)?;
             // (its mark is left unset: the next look goes through it once more, with whatever was said since)
             self.book.tx(|c| self._walk(c, &k, &traced))?;
         }
@@ -954,7 +1197,7 @@ impl Matters {
             Ok((
                 one(
                     c,
-                    "SELECT id, folder, title, made FROM kept WHERE id = ?",
+                    "SELECT id, folder, title, made, space FROM kept WHERE id = ?",
                     [kept],
                 )?,
                 one(
@@ -962,7 +1205,11 @@ impl Matters {
                     "SELECT MAX(seg * 1000000 + n) m, COUNT(*) c FROM said WHERE kept = ?",
                     [kept],
                 )?,
-                one(c, "SELECT mark FROM went_seen WHERE kept = ?", [kept])?,
+                one(
+                    c,
+                    "SELECT mark, within FROM went_seen WHERE kept = ?",
+                    [kept],
+                )?,
             ))
         })?;
         let (Some(k), Some(mark)) = (k, mark) else {
@@ -977,17 +1224,21 @@ impl Matters {
             crate::py::py_str(at(&mark, "m")),
             crate::py::py_str(at(&mark, "c"))
         );
-        if seen.is_some_and(|r| crate::py::at(&r, "mark").as_str() == Some(mark.as_str())) {
+        let ground = self.place_roots()?;
+        let on = ground.of(&k);
+        // (gone through by other rules than these, it is gone through now: those of all the others come after)
+        if self.book.meta(TRACED_KEY, None)?.as_deref() == Some(TRACED_BY)
+            && seen.is_some_and(|r| Self::still(&r, &mark, &on))
+        {
             return Ok(false);
         }
-        self.place_roots()?;
         let t = sturnus_base::now();
-        let traced = self._trace(&k)?;
+        let traced = self._trace(&k, &ground)?;
         self.book.tx(|c| {
             self._walk(c, &k, &traced)?;
             c.execute(
-                "INSERT OR REPLACE INTO went_seen (kept, mark, at) VALUES (?, ?, ?)",
-                params![kept, mark, now],
+                "INSERT OR REPLACE INTO went_seen (kept, mark, at, within) VALUES (?, ?, ?, ?)",
+                params![kept, mark, now, on],
             )?;
             Ok(())
         })?;
@@ -1012,7 +1263,7 @@ impl Matters {
             let k = self.book.tx(|c| {
                 let Some(k) = one(
                     c,
-                    "SELECT id, folder, title, made FROM kept WHERE id = ?",
+                    "SELECT id, folder, title, made, space FROM kept WHERE id = ?",
                     [kept],
                 )?
                 else {
@@ -1045,8 +1296,8 @@ impl Matters {
                 Ok(Some(Value::Object(k)))
             })?;
             let Some(k) = k else { return Ok(false) };
-            self.place_roots()?;
-            let traced = self._trace(&k)?;
+            let ground = self.place_roots()?;
+            let traced = self._trace(&k, &ground)?;
             // (its mark is left unset, as after a word moved: the next look goes through it once more)
             self.book.tx(|c| self._walk(c, &k, &traced))?;
         }
@@ -1504,7 +1755,7 @@ impl Matters {
     pub fn of_kept(&self, kid: &str) -> Result<String> {
         let (r, spoke, placed, rows, sums) = self.book.read(|c| {
             Ok((
-                one(c, "SELECT matter FROM went WHERE kept = ? AND matter != '' ORDER BY at DESC, seg DESC, n DESC LIMIT 1", [kid])?,
+                one(c, "SELECT matter FROM went WHERE kept = ? AND matter != '' ORDER BY seg DESC, n DESC LIMIT 1", [kid])?,
                 one(c, "SELECT 1 FROM went WHERE kept = ? LIMIT 1", [kid])?.is_some(),
                 placed_of(c, kid)?,
                 self.rows_c(c)?,

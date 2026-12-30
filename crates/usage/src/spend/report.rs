@@ -47,6 +47,14 @@ pub struct Project {
     pub matter: Option<String>,
 }
 
+/// A session as the deck's record knows it: the record's id, its name, and the folder it is in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Known {
+    pub kept: String,
+    pub name: String,
+    pub folder: String,
+}
+
 /// Its last two parts, as a folder that is no matter's is named.
 pub fn last_two(folder: &str) -> String {
     let parts: Vec<&str> = folder.split('/').filter(|p| !p.is_empty()).collect();
@@ -210,25 +218,29 @@ impl Usage {
         }
     }
 
-    /// The names the deck knows the sessions by: (agent, session) -> (its record's id, its name).
+    /// What the deck knows the sessions by: (agent, session) -> its record's.
     pub(crate) fn session_names(
         &self,
         sessions: &[(String, String)],
-    ) -> HashMap<(String, String), (String, String)> {
+    ) -> HashMap<(String, String), Known> {
         self.book
             .read(|c| {
                 let Ok(mut st) = c.prepare(
-                    "SELECT k.id, COALESCE(NULLIF(k.title, ''), NULLIF(k.name, ''), '') FROM segs s JOIN kept k
-                     ON k.id = s.kept WHERE s.kind = ? AND s.conv = ? LIMIT 1",
+                    "SELECT k.id, COALESCE(NULLIF(k.title, ''), NULLIF(k.name, ''), ''), k.folder FROM segs s
+                     JOIN kept k ON k.id = s.kept WHERE s.kind = ? AND s.conv = ? LIMIT 1",
                 ) else {
                     return Ok(HashMap::new());
                 };
                 let mut out = HashMap::new();
                 for (agent, session) in sessions {
-                    if let Ok((id, name)) = st.query_row([agent, session], |r| {
-                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    if let Ok(known) = st.query_row([agent, session], |r| {
+                        Ok(Known {
+                            kept: r.get(0)?,
+                            name: clean(&r.get::<_, String>(1)?),
+                            folder: r.get(2)?,
+                        })
                     }) {
-                        out.insert((agent.clone(), session.clone()), (id, clean(&name)));
+                        out.insert((agent.clone(), session.clone()), known);
                     }
                 }
                 Ok(out)
@@ -336,7 +348,7 @@ impl Usage {
         let names = self.session_names(&order);
         let session_json = |key: &(String, String), whole: bool| -> Value {
             let s = &sessions[key];
-            let (kept, name) = names.get(key).cloned().unwrap_or_default();
+            let Known { kept, name, .. } = names.get(key).cloned().unwrap_or_default();
             let folder = s.folder.clone().unwrap_or_default();
             let p = project(&folder);
             let mut v = json!({

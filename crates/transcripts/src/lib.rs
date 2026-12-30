@@ -13,6 +13,8 @@
 //! the Python.
 
 mod back;
+pub mod calls;
+mod changes;
 mod codex;
 mod convs;
 mod files;
@@ -21,9 +23,12 @@ mod model;
 mod pics;
 mod py;
 mod read;
+pub mod shell;
+mod step;
 mod stop;
 
 pub use back::{ENDED_KEPT, Ended, FURTHEST_BACK, Kind, Left, Run, ends_noted, left_running};
+pub use changes::{made, made_in};
 pub use codex::{
     CODEX_NOT_TUI, CODEX_VALUED, CodexSub, codex_asked, codex_family, codex_fileless,
     codex_launch_thread, codex_meta, codex_run_elsewhere, codex_sub,
@@ -37,13 +42,14 @@ pub use files::{
     subs_shown, transcript_cwd, transcript_of,
 };
 pub use items::{
-    CODEX_NOT_SAID, answers_of, items_of, kept_words, line_items, opening, pics_of, recent,
+    CODEX_NOT_SAID, KEPT, answers_of, items_of, kept_words, line_items, opening, pics_of, recent,
     text_of, transcript_items,
 };
 pub use model::{conv_meta, conv_model};
 pub use pics::{Keep, Spot, pic_kind, pic_seen, pics_out, said_of};
 pub use py::{Obj, dumps, float_repr, loads, loads_bytes, py_repr, py_str, truthy, with_home};
 pub use read::{FURTHEST, LONGEST, PIC_MOST, PIC_TYPES, last_said, lines_of, tail_lines};
+pub use step::{Came, Step, holds, step_at};
 pub use stop::{ERROR_TAIL, codex_error};
 
 /// The caches emptied (the Python's tests empty its module's dicts so).

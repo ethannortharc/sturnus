@@ -15,8 +15,8 @@ use sturnus_store::Book;
 use super::store::{self, Count};
 use super::{
     AWAY, BATCH_MOST, BATCH_SLACK, BATCHES_A_MINUTE, BOT_DAYS, BROWSERS_MOST, END_WAITS, KEEP_DAYS,
-    OPENED_MOST, PASS, RARE, STAY_MOST, TOP, USAGE, Usage, Work, active, cli, day_of, days_before,
-    names, spend,
+    OPENED_MOST, PASS, RARE, STAY_MOST, THERE_AGO, THERE_AHEAD, TOP, USAGE, Usage, Work, active,
+    cli, day_of, days_before, names, spend,
 };
 use sturnus_deck::api::{self, Done};
 use sturnus_deck::part;
@@ -38,6 +38,25 @@ fn data(v: Value) -> anyhow::Result<Done> {
         true,
         Reply::Data(v.as_object().cloned().unwrap_or_default()),
     ))
+}
+
+/// When a page was before the person, as a batch tells it at NOW, in milliseconds: LIST holds from and to of each
+/// stretch, in seconds by the deck's clock, which its answers tell the page. So one told late, or again since the answer
+/// to a batch was lost, is the same time. One that is not over yet by this clock (the page knows it to a second or two)
+/// ends now; none counts that began more than `THERE_AGO` ago, lies ahead, or is longer than a stay.
+fn there_of(list: &[Value], now: f64) -> Vec<(i64, i64)> {
+    let ms = |s: f64| (s * 1000.0).round() as i64;
+    list.iter()
+        .take(BATCH_MOST)
+        .filter_map(|t| {
+            let at = |i: usize| t.get(i).and_then(Value::as_f64);
+            let (from, to) = (at(0)?, at(1)?);
+            let fits =
+                now - from <= THERE_AGO && to <= now + THERE_AHEAD && to - from <= STAY_MOST + 1.0;
+            let (from, to) = (ms(from), ms(to.min(now)));
+            (fits && from < to).then_some((from, to))
+        })
+        .collect()
 }
 
 /// A whole number of 0 to MOST from V; 0 for anything else.
@@ -176,7 +195,8 @@ impl Usage {
     }
 
     /// Switched off by the person, on the kernel's thread, which it does not keep waiting: `amail` no longer counts
-    /// itself (the marker is taken away at once), and nothing more is counted. What was counted is kept: what was held
+    /// itself (the marker is taken away at once), when that was is noted beside it (for the part made after, should the
+    /// record be too busy to hold it), and nothing more is counted. What was counted is kept: what was held
     /// is taken now and written by a thread of its own, with what `amail` noted while it was on and the moment it was
     /// switched off, under the plugin's lock (`Work`: after a pass under way), tried again while the record is busy
     /// for `rest_for`, then given up with a warning. What comes after is dropped. The thread, when it could be begun.
@@ -186,9 +206,15 @@ impl Usage {
             tracing::warn!("usage: the marker could not be taken away: {e}");
         }
         let at = self.now();
+        if let Err(e) = cli::note_off(&self.home, Some(at)) {
+            tracing::warn!(
+                "usage: when it was switched off could not be noted in the mail home: {e}"
+            );
+        }
         let held: HashMap<(String, String), i64> = self.held().actions.drain().collect();
         // (the passes of a part made meanwhile wait for these writes: the switch-off is marked first)
         let resting = Resting::new(self.work.clone());
+        *self.work.rested() = Some(at);
         let me = self.clone();
         let begun = std::thread::Builder::new()
             .name("usage-rest".into())
@@ -259,11 +285,13 @@ impl Usage {
     // ---------- what the page sends ----------
     // (the `do` words `act` takes are `DOS`, a test holding the two together)
 
-    /// `POST /api/usage`: `{do: "views", views: [{n, d, o, s}]}` from the page's script (a view's name, the kind of
-    /// device, the times it was opened, the seconds it was before the person), at most `BATCHES_A_MINUTE` a minute
-    /// from the browser BY (a sign-in: its tabs together); `{do: "clear", sure: true}`, the person's. What is more than
-    /// may be sent is dropped without a word. The answer to a batch says how many of its entries, from the first, were
-    /// taken (`taken`; 0 for a batch refused): the page puts back what was not, once.
+    /// `POST /api/usage`: `{do: "views", views: [{n, d, o, s}], there: [[from, to]]}` from the page's script (a view's
+    /// name, the kind of device, the times it was opened, the seconds it was before the person; and when a page was
+    /// before them, `there_of`), at most `BATCHES_A_MINUTE` a minute from the browser BY (a sign-in: its tabs
+    /// together); `{do: "clear", sure: true}`, the person's. What is more than may be sent is dropped without a word.
+    /// The answer to a batch says how many of its entries, from the first, were taken, of the views (`taken`) and of
+    /// the times (`there`), 0 of a batch refused: the page puts back what was not. And what time it is here (`now`): by
+    /// this clock the page tells its times.
     pub fn act(&self, a: &Asked, by: &str) -> anyhow::Result<Done> {
         let empty = Map::new();
         let b = a.body.as_object().unwrap_or(&empty);
@@ -275,11 +303,11 @@ impl Usage {
                 } else {
                     self.may_take(by)
                 };
-                let taken = match allowed {
-                    Some(secs) => self.take_views(b.get("views"), secs)?,
-                    None => 0,
+                let (taken, there) = match allowed {
+                    Some(secs) => self.take_views(b.get("views"), b.get("there"), secs)?,
+                    None => (0, 0),
                 };
-                data(json!({"taken": taken}))
+                data(json!({"taken": taken, "there": there, "now": self.now()}))
             }
             "clear" if b.get("sure") == Some(&Value::Bool(true)) => {
                 self.clear()?;
@@ -347,12 +375,18 @@ impl Usage {
 
     /// The views of a batch added to today's: each name as a name has it (else `other`), the device `wide` or
     /// `phone`, the times and seconds bounded, and the seconds of the batch together at most ALLOWED (what is over is
-    /// taken from the longest entries first). How many entries, from the first, were taken.
-    fn take_views(&self, views: Option<&Value>, allowed: f64) -> anyhow::Result<usize> {
-        let Some(list) = views.and_then(Value::as_array) else {
-            return Ok(0);
-        };
-        let day = day_of(self.now());
+    /// taken from the longest entries first). When a page was before the person goes in with them (THERE), or by
+    /// itself. How many entries, from the first, were taken of each.
+    fn take_views(
+        &self,
+        views: Option<&Value>,
+        there: Option<&Value>,
+        allowed: f64,
+    ) -> anyhow::Result<(usize, usize)> {
+        let list_of = |v: Option<&Value>| v.and_then(Value::as_array).cloned().unwrap_or_default();
+        let (list, there) = (list_of(views), list_of(there));
+        let now = self.now();
+        let day = day_of(now);
         let mut rows: Vec<Count> = Vec::new();
         let taken = list.len().min(BATCH_MOST);
         for v in list.iter().take(BATCH_MOST) {
@@ -393,8 +427,11 @@ impl Usage {
             }
         }
         rows.retain(|r| r.times > 0 || r.secs > 0.0);
-        store::add(&self.book, &rows)?;
-        Ok(taken)
+        let times = there_of(&there, now);
+        if !rows.is_empty() || !times.is_empty() {
+            store::add_with(&self.book, &rows, |c| active::store::there_in(c, &times))?;
+        }
+        Ok((taken, there.len().min(BATCH_MOST)))
     }
 
     /// Everything counted taken away: the record's rows, what waits in memory and in the mail home; the bot's

@@ -539,6 +539,12 @@ impl Counter {
         self.keys.is_empty()
     }
 
+    /// Only what STAYS is counted.
+    pub fn retain(&mut self, stays: impl Fn(&str) -> bool) {
+        self.keys.retain(|k| stays(k));
+        self.n.retain(|k, _| stays(k));
+    }
+
     /// `most_common(n)`: the most first, those counted as often in the order they were first counted.
     pub fn most_common(&self, n: usize) -> Vec<(String, i64)> {
         let mut v: Vec<(String, i64)> = self.keys.iter().map(|k| (k.clone(), self.n[k])).collect();

@@ -12,12 +12,14 @@
 //! - `POST /api/news`, `do`: `letter_set`, `letter_drop`, `weight`, `make`, `stop`, `rate`, `block`, `learn`,
 //!   `learned_back`, `learned_clear`; and, **only for the person in a browser signed in** (a phone's key is let in by the
 //!   deck's gate and not here), `key_set`, `key_drop`, `trust` (an own search file's switch), the models
-//!   (`search_model`, `codex_model`, `service_model`, `writer_set`, `writer_key_set`, `writer_key_drop`), and
-//!   every word of the sending: `send_set` (where a newsletter's issues go), `send` (an issue, by hand, after the page
+//!   (`search_model`, `codex_model`, `service_model`, `writer_set`, `writer_key_set`, `writer_key_drop`), `feed_look`
+//!   (what an address typed as a fixed source holds: fetched, nothing kept), and every word of the sending: `send_set` (where a newsletter's issues go), `send` (an issue, by hand, after the page
 //!   showed to whom), `send_test`, `send_key_set`, `send_key_drop`, `send_account_set`, `send_account_drop`,
 //!   `send_from`, `send_trust` (an own send file's switch).
 //!
-//! Reading, rating, changing a newsletter and making an issue are open to whoever the deck's gate lets in. No word of
+//! Reading, rating, changing a newsletter and making an issue are open to whoever the deck's gate lets in; a topic's fixed
+//! sources are told by name only to a reader not signed in (an address may carry a key), and stay as they are when such
+//! a one saves the newsletter. No word of
 //! `amail` reads or changes any of it.
 
 use std::path::PathBuf;
@@ -68,6 +70,7 @@ pub const DOS: &[&str] = &[
     "search_model",
     "codex_model",
     "service_model",
+    "feed_look",
     "writer_set",
     "writer_key_set",
     "writer_key_drop",
@@ -89,6 +92,7 @@ pub const SIGNED_ONLY: &[&str] = &[
     "search_model",
     "codex_model",
     "service_model",
+    "feed_look",
     "writer_set",
     "writer_key_set",
     "writer_key_drop",
@@ -109,6 +113,21 @@ fn said(ok: bool, zh: &str, en: &str) -> anyhow::Result<Done> {
 
 fn refused(w: Why) -> anyhow::Result<Done> {
     Ok((false, Reply::Msg(tx(&w.0, &w.1).to_string())))
+}
+
+/// The newsletter a reader not signed in sends (B), without the fixed sources of its topics: those kept stay.
+fn without_feeds(b: &Map<String, Value>) -> Map<String, Value> {
+    let mut b = b.clone();
+    for t in b
+        .get_mut("topics")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        t.remove("feeds");
+    }
+    b
 }
 
 /// A WHY in the language of the moment.
@@ -140,6 +159,11 @@ impl News {
                 t["rated"] = json!(n);
                 t["avg"] = json!(avg);
                 t.as_object_mut().map(|o| o.remove("deck_for"));
+                for f in t["feeds"].as_array_mut().into_iter().flatten() {
+                    if !signed {
+                        f.as_object_mut().map(|o| o.remove("url"));
+                    }
+                }
             }
         }
         v["sites"] = json!(
@@ -370,7 +394,8 @@ impl News {
                 "signed": signed, "dry": self.dry, "now": self.now(),
                 "limits": {"letters": super::LETTERS_MOST, "topics": letter::TOPICS_MOST,
                            "size": [letter::SIZE_LEAST, letter::SIZE_MOST], "name": letter::NAME_MOST,
-                           "want": letter::WANT_MOST, "words": letter::WORDS_MOST, "wish": letter::WISH_MOST,
+                           "want": letter::WANT_MOST, "words": letter::WORDS_MOST, "feeds": letter::FEEDS_MOST,
+                           "feed_name": letter::FEED_NAME_MOST, "wish": letter::WISH_MOST,
                            "why": rate::WHY_MOST, "hand_a_day": HAND_A_DAY, "weight": letter::WEIGHT_MOST,
                            "recipients": letter::RECIPIENTS_MOST, "sends_an_hour": sending::AN_HOUR},
             }),
@@ -413,7 +438,11 @@ impl News {
         let letter = word("letter");
         let ok = |zh: &str, en: &str| said(true, zh, en);
         match what.as_str() {
-            "letter_set" => match self.letter_set(b)? {
+            "letter_set" => match self.letter_set(&if web.signed(a.req).is_some() {
+                b.clone()
+            } else {
+                without_feeds(b)
+            })? {
                 Ok(l) => {
                     let mut d = Map::new();
                     d.insert("id".into(), json!(l.id));
@@ -520,6 +549,19 @@ impl News {
             }
             "codex_model" => match self.codex_model_set(&word("model"))? {
                 Ok(()) => ok("保存了", "Saved"),
+                Err(w) => refused(w),
+            },
+            "feed_look" => match self.feed_look(&word("url")) {
+                Ok(f) => {
+                    let mut d = Map::new();
+                    d.insert(
+                        "feed".into(),
+                        json!({"url": f.url, "name": f.name, "entries": f.entries, "week": f.week,
+                               "latest": f.latest, "when": f.when}),
+                    );
+                    d.insert("msg".into(), json!(tx("读到了", "It was read")));
+                    Ok((true, Reply::Data(d)))
+                }
                 Err(w) => refused(w),
             },
             "service_model" => match self.service_model_set(&word("service"), &word("model"))? {

@@ -2,14 +2,15 @@
 // HTML each of them makes. For tests/files.rs: no name, note, file name or matter title may reach the page as markup,
 // and the counts are the deck's.
 //
-// stdin: {"web": the page's folder, "lists": [what GET /api/files answered, …], "texts": {item id: what GET /api/file
-//         answered for it, as text}, "gone": [{"id": matter, "item", "name", "undo"}: what file_drop answered, as the
-//         page keeps it], "over": what GET /api/overview answered}
+// stdin: {"web": the page's folder, "lists": [what GET /api/files answered, …], "texts": [the ids of the files of
+//         words], "gone": [{"id": matter, "item", "name", "undo"}: what file_drop answered, as the page keeps it],
+//         "over": what GET /api/overview answered}
 // stdout: [[what was drawn, its HTML], …]
 //
 // files.js is run whole, as the browser runs it after the scripts before it, with the page's own `esc` and `md`, the
 // desk's own small helpers and the overview's and the package's that it uses (taken out of their files by their first
-// words); the rest of what it names is given here, and a name it uses that is not given is an error, so that nothing is
+// words), and the table of what can be shown (show.js, kinds.js), which draws what is in a file (tests/show.rs); the rest
+// of what it names is given here, and a name it uses that is not given is an error, so that nothing is
 // drawn by a stand-in without this file saying so.
 
 const fs = require('fs');
@@ -35,12 +36,13 @@ const between = (src, from, to) => {
 };
 const app = read('app.js'), desk = read('desk.js'), over = read('over.js'), pack = read('pack.js');
 const real = [
-  line(app, 'const esc = '), between(app, '// Markdown, as agents write it', 'function md('),
+  line(app, 'const esc = '), read('md.js'),
   line(desk, 'const dkClock = '), line(desk, 'const dkMatter = '), line(desk, 'const dkHref = '), line(desk, 'const DKX = '),
   line(desk, 'function dkPageName('),
   line(pack, 'const pkDay = '), line(pack, 'const pkDec = '), line(pack, 'const pkWeb = '),
   line(over, 'const ovDayN = '), block(over, 'function ovWhen('), line(over, 'function ovSize('),
   line(over, 'const ovKeptSay = '), block(over, 'function ovKept('),
+  read('show.js'), read('kinds.js'),
 ].join('\n');
 
 const out = [];
@@ -55,6 +57,9 @@ const given = {
   // (what the page escapes a selector with: the browser's own, here as the standard says for these names)
   CSS: { escape: s => String(s).replace(/[^a-zA-Z0-9_ -￿-]/g, c => '\\' + c) },
   toast() {}, render() {}, dkOn: () => false,
+  // (nothing is drawn as it comes into sight, or anew by how wide it is: there is no sight here, and no width)
+  IntersectionObserver: undefined, ResizeObserver: undefined, MutationObserver: undefined, customElements: undefined, addEventListener() {},
+  WORDS: new Map(), WORDS_OPEN: {}, WORDS_AS: {},  // (nothing is begun in a form of the page here)
   __in: input, __out: out,
 };
 const world = new Proxy(given, {
@@ -82,32 +87,35 @@ for (const lang of ['zh', 'en']) {
     put('count ' + id, esc(flCount(v.room || {})));
     for (const x of v.items || []) {
       route.item = x.id;
-      const k = flVer(id, x);
-      if (__in.texts[x.id] !== undefined) FS.txt[k] = { text: __in.texts[x.id], busy: false, at: Date.now() };
+
+
       put('row ' + x.id, flRowHtml(id, x));
       put('view head ' + x.id, flViewHead(id, x));
       put('title ' + x.id, esc(flSay(x)));
       if (x.kind === 'file') put('body ' + x.id, flBodyHtml(id, x));
       // (a text that was read, of a file of the folder: gone from the folder since, grown past what is read,
       // changed, or refused by the deck in its own words. What was read before is not what is drawn)
-      if (x.kind === 'file' && __in.texts[x.id] !== undefined) {
+      if (x.kind === 'file' && __in.texts.includes(x.id)) {
         const of = { ...x, where: 'folder', path: 'docs/' + x.file, there: true, changed: 5 };
-        const read = y => { FS.txt[flVer(id, y)] = { text: __in.texts[x.id], busy: false, at: Date.now() }; return y; };
-        put('gone body ' + x.id, flBodyHtml(id, read({ ...of, there: false })));
+        const not = (y, how) => { FS.no.set(flNo(id, y), { late: false, gone: false, why: __in.why, at: Date.now(), ...how }); return y; };
+        put('gone body ' + x.id, flBodyHtml(id, { ...of, there: false }));
         put('gone head ' + x.id, flViewHead(id, { ...of, there: false }));
-        put('grown body ' + x.id, flBodyHtml(id, read({ ...of, size: 64 * 1024 * 1024 })));
-        put('same ' + x.id, String([{ changed: 6 }, { version: 'another' }].some(v => flVer(id, read(of)) === flVer(id, { ...of, ...v }))));
-        const no = { ...of, changed: 7 };
-        FS.txt[flVer(id, no)] = { busy: false, gone: false, why: __in.why, at: Date.now() };
-        put('refused body ' + x.id, flBodyHtml(id, no));
+        put('grown body ' + x.id, flBodyHtml(id, { ...of, size: 64 * 1024 * 1024 }));
+        put('same ' + x.id, String([{ changed: 6 }, { version: 'another' }].some(v => flVer(id, of) === flVer(id, { ...of, ...v }))));
+        put('refused body ' + x.id, flBodyHtml(id, not({ ...of, changed: 7 })));
+        // (it could not be drawn: its words may be asked for all the same)
+        FS.way = 'words';
+        put('words body ' + x.id, flBodyHtml(id, { ...of, changed: 7 }));
+        FS.way = 'look';
+        put('late body ' + x.id, flBodyHtml(id, not({ ...of, changed: 8 }, { late: true })));
         // (a kept file the deck says cannot be read: in the deck's words, with nothing that leads to it. A picture
         // given again: another address, so that it is not drawn from the one the window has)
         const lost = { ...x, where: 'kept', path: '', changed: 0, at: (x.at || 0) + 7 };
-        FS.txt[flVer(id, lost)] = { busy: false, gone: true, why: __in.why, at: Date.now() };
-        put('lost body ' + x.id, flBodyHtml(id, lost));
+        put('lost body ' + x.id, flBodyHtml(id, not(lost, { gone: true })));
         const pic = { ...x, type: 'image', where: 'kept', path: '', changed: 0 };
-        const src = y => (/src="([^"]*)"/.exec(flBodyHtml(id, y)) || [])[1] || '';
-        put('pic again ' + x.id, String(!!src(pic) && src(pic) !== src({ ...pic, version: 'another' })));
+        put('pic again ' + x.id, String(!!flThing(id, pic).url() && flThing(id, pic).url() !== flThing(id, { ...pic, version: 'another' }).url()));
+        // (a picture of the page's own folder, by leave of the page; a name with what an address is made of in it)
+        put('part ' + x.id, new ShThing({ from: flThing(id, of).from, path: 'docs/a b&item=x.png', beside: of.path }).url());
       }
     }
     route.item = '';

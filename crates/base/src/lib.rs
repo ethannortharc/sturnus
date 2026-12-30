@@ -8,6 +8,7 @@ pub mod carry;
 pub mod difflib;
 pub mod front;
 pub mod lang;
+pub mod pace;
 pub mod paths;
 pub mod procs;
 pub mod py;

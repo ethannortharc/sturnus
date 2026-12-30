@@ -26,8 +26,8 @@ static RELTOK: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
 });
 // (a folder a command goes into: `cd NAME` where a command begins — at the start of what a tool was given, after a
 // shell's joining signs, after the opening of `sh -c '…'` or of Codex's `"cmd":"…"`. Not the word in a sentence or in a message. The first
-// group says where it began: `(` alone is a subshell, which is left again at its `)`. The folder: in quotes (it may
-// have spaces), or a bare word)
+// group says where it began: `(` alone is a subshell, which is left again at its `)`, and what `sh -c` is given is one
+// too, to the end of its quotes. The folder: in quotes (it may have spaces), or a bare word)
 static CD: LazyLock<fancy_regex::Regex> = LazyLock::new(|| {
     fre(
         r#"(^\w+\(|\b(?:cmd|command)"?\s*:\s*["'`]|[;&|({\n`]|-l?c["',\s]*["'])[ \t]*cd[ \t]+(?:--[ \t]+)?(?:"([^"\n]*)"|'([^'\n]*)'|([^\s;&|()'"`<>]+))"#,
@@ -239,7 +239,7 @@ impl Roots {
     /// The folder as the record knows its project by it: a folder renamed in the case of its letters only, on a
     /// disk that ignores case, is the same folder and the same project, by the spelling the record has (its own
     /// spelling where the record has that one too).
-    fn as_known(&self, root: String) -> String {
+    pub(crate) fn as_known(&self, root: String) -> String {
         if !cfg!(target_os = "macos") {
             return root;
         }
@@ -250,7 +250,7 @@ impl Roots {
     }
 
     /// Whether two paths name one folder as they are written (on a Mac the disk ignores case).
-    fn same(a: &str, b: &str) -> bool {
+    pub(crate) fn same(a: &str, b: &str) -> bool {
         a == b || (cfg!(target_os = "macos") && a.eq_ignore_ascii_case(b))
     }
 
@@ -435,7 +435,7 @@ impl Roots {
 
     /// Whether P lies under the folder PLACE (and is not it). On a Mac the disk ignores case, and a path may be
     /// written either way.
-    fn under(p: &str, place: &str) -> bool {
+    pub(crate) fn under(p: &str, place: &str) -> bool {
         let n = place.len();
         p.len() > n
             && p.as_bytes()[n] == b'/'
@@ -662,7 +662,7 @@ impl Roots {
             };
             enum At {
                 Run(Option<String>),
-                Cd(String, bool),
+                Cd(String, Option<char>),
                 DashC(String),
                 Path(String),
             }
@@ -670,6 +670,7 @@ impl Roots {
                 Some((i, _)) => &text[..i],
                 None => text,
             };
+            let shell = text.starts_with("Bash(");
             let mut evs: Vec<(usize, usize, At)> = Vec::new();
             for c in CD.captures_iter(text).flatten() {
                 let (Some(m), Some(pre)) = (c.get(0), c.get(1)) else {
@@ -678,11 +679,14 @@ impl Roots {
                 let Some(target) = c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)) else {
                     continue;
                 };
-                evs.push((
-                    m.start(),
-                    m.end(),
-                    At::Cd(target.as_str().to_string(), pre.as_str() == "("),
-                ));
+                // (what ends the shell that goes there, where it is not the step's own. In a step of Codex's the quotes
+                // are those of the text its command stands in, and each command begins anew)
+                let ends = match pre.as_str() {
+                    "(" => Some(')'),
+                    p if shell => p.chars().last().filter(|q| matches!(q, '"' | '\'' | '`')),
+                    _ => None,
+                };
+                evs.push((m.start(), m.end(), At::Cd(target.as_str().into(), ends)));
             }
             for c in DASH_C.captures_iter(text).flatten() {
                 if let Some(m) = c.get(0) {
@@ -780,8 +784,8 @@ impl Roots {
                             }
                         }
                         .filter(|p| near(p));
-                        if sub {
-                            let close = text[end..].find(')').map_or(text.len(), |i| end + i);
+                        if let Some(sign) = sub {
+                            let close = text[end..].find(sign).map_or(text.len(), |i| end + i);
                             back.push((close, was));
                         }
                         named_to = named_to.max(end);
@@ -827,7 +831,7 @@ impl Roots {
             if let Some((_, was)) = back.into_iter().next() {
                 base = was;
             }
-            if text.starts_with("Bash(") {
+            if shell {
                 stands = base
                     .filter(|b| owned && (Self::same(b, &own) || Self::under(b, &own)))
                     .unwrap_or_else(|| own.clone());
@@ -846,5 +850,36 @@ impl Roots {
             stood,
             stands,
         }
+    }
+
+    /// The projects a step changed something in, each once: those the PATHS are in that it changed
+    /// (`sturnus_transcripts::made`). One that is no whole path is from FROM, where its shell stood in a session that
+    /// works in FOLDER. Of the disk only the home folder and the workspaces' folders are asked, as for a path in the
+    /// step's words.
+    pub fn changed(&self, paths: &[String], folder: &str, from: &str) -> Vec<String> {
+        let places = self.places();
+        let mine = |p: &str| {
+            let mut all = places.iter().chain([&self.home]);
+            all.any(|d| Self::same(p, d) || Self::under(p, d))
+        };
+        let mut out: Vec<String> = Vec::new();
+        for p in paths {
+            let whole = if p.starts_with(['/', '~']) {
+                self.whole(p)
+            } else {
+                // (where a command before it failed, or was not seen whole, the shell stands elsewhere than was read:
+                // a folder that is not there, and is in the session's own folder, is that one)
+                let first = p.split('/').next().unwrap_or("");
+                let there = |d: &str| self.dir_there(&normpath(&pjoin(d, first)));
+                let lost = !there(from) && there(folder);
+                Some(normpath(&pjoin(if lost { folder } else { from }, p)))
+            };
+            if let Some(r) = whole.filter(|p| mine(p)).and_then(|p| self.project(&p))
+                && !out.contains(&r)
+            {
+                out.push(r);
+            }
+        }
+        out
     }
 }

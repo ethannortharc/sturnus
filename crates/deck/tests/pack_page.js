@@ -38,9 +38,10 @@ const given = {
   tt: (zh, en) => (given.LANG === 'en' ? en : zh),
   $: sel => (sel === '#ov' ? el('ov') : sel === '#pkApiT' ? el('api') : null),
   store: { get: (k, d) => d, set() {} }, phone: () => false, underPress: () => false,
-  dkFrame: body => body, dkOn: () => false, dkLoad() {}, dkGet: async () => null,
+  dkFrame: body => body, dkOwn: () => '', dkOn: () => false, dkLoad() {}, dkGet: async () => null,
   toast(text) { given.__told.push(String(text)); }, api: async () => ({}), parseRoute: () => ({ name: '' }), build() {}, render() {},
-  toClipboard: async () => true, dkBack(text) { given.__said.push(text); }, dkLoadM() {}, __said: [],
+  toClipboard: async () => true, dkPutFor(to, text) { given.__said.push([to, text]); }, dkLoadM() {}, __said: [],  // (what the line does with it: place_page.js)
+  dkV: id => { const { v } = given.DK.m[id] || {}; return v && v.id === id ? v : null; },
   __in: input, __out: out, __drawn: drawn, __on: {}, __told: [], __pending: [],
 };
 const world = new Proxy(given, {
@@ -98,6 +99,10 @@ for (const lang of ['zh', 'en']) {
     // (what git was too slow to say in full, and a folder that cannot be read)
     const late = Object.assign({}, v, { facts: Object.assign({}, v.facts, { late: true, works: [] }) });
     put('life late', pkLife(late, m)); put('retire late', pkRetire(late, m));
+    // (a worktree it went through only a part of, and one whose folder is not there any more)
+    const work = (name, more) => Object.assign({ path: '/r/' + name, branch: name, head: 'abc1234', dirty: 0, main: false }, more);
+    const part = Object.assign({}, v, { facts: Object.assign({}, v.facts, { there: true, late: false, works: [work('main', { main: true }), work('half', { dirty: 2, unsure: true }), work('lost', { gone: true })] }) });
+    put('life part', pkLife(part, m)); put('retire part', pkRetire(part, m));
     put('life gone', pkLife(Object.assign({}, v, { facts: { root: v.facts.root, there: false } }), m));
     for (const e of v.events || []) put('event', esc(pkEventSay(e)));
   }
@@ -160,16 +165,9 @@ __pending.push((async () => {
   __out.push(['act · hold from the package', JSON.stringify({ held: r.held, git: r.git, there: r.there, at: OV.at })]);
   const press = id => { for (const h of __on.click || []) h({ target: { closest: s => (s === '[data-ov-write]' ? { dataset: { ovWrite: id } } : null) } }); };
   j = fresh(); r = pick(j); OV.j = j; route = { name: 'over' };
-  __said.length = 0; __told.length = 0; DK.draft = '给另一件事的话'; DK.picked = true; DK.to = 'other';
-  press(r.id);
-  __out.push(['act · words not sent', JSON.stringify({ said: __said.length, to: DK.to, told: __told.length })]);
-  DK.draft = ''; press(r.id);
-  __out.push(['act · words put', JSON.stringify({ said: __said.length, to: DK.to === r.id })]);
+  __said.length = 0; press(r.id);
+  __out.push(['act · words put', JSON.stringify({ to: __said.map(x => x[0] === r.id), what: __said.map(x => x[1].includes('amail pack format')) })]);
   // ---- what the third review found ----
-  // (while words are on their way the sentence is not put: words that do not go come back to the line)
-  __said.length = 0; __told.length = 0; DK.draft = ''; DK.sending = true; press(r.id);
-  __out.push(['act · words on their way', JSON.stringify({ said: __said.length, told: __told.length })]);
-  DK.sending = false;
   // (a hold acknowledged on the package's own page: nothing read before is shown there, nor on the desk's card,
   // and a step is not said to be under way on the word of an answer of before)
   const id3 = r.id;

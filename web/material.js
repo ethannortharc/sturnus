@@ -49,11 +49,13 @@ window.parseRoute = function () {
 
 // ---------- reading ----------
 function mtState(id) { return MT.of[id] || (MT.of[id] = { v: null, at: 0, busy: false, gen: 0, lang: '', none: false }); }
+// (what was read for ID, as long as it is ID's own: an answer of the time it was made one with another names that one)
+const mtV = id => { const { v } = mtState(id); return v && v.id === plId(id) ? v : null; };
 // (an answer asked for before the person changed something says what was: it is not shown, and the page asks again)
 async function mtLoad(id, force) {
   if (!id) return;
   const c = mtState(id);
-  if (c.busy || document.hidden || (!force && c.lang === LANG && Date.now() - c.at < (c.bad ? 5000 : 20000))) return;
+  if (c.busy || document.hidden || (!force && c.lang === LANG && Date.now() - c.at < (c.bad ? 5000 : c.v && !mtV(id) ? 2000 : 20000))) return;
   c.busy = true;
   const gen = c.gen, lang = LANG, stop = new AbortController(), late = setTimeout(() => stop.abort(), 20000);
   let got = false;
@@ -83,7 +85,7 @@ async function mtDo(body) {
 }
 
 // ---------- the block ----------
-const mtList = id => { const v = mtState(id).v; return v && Array.isArray(v.list) ? v.list : []; };
+const mtList = id => { const v = mtV(id); return v && Array.isArray(v.list) ? v.list : []; };
 const mtLine = (id, link) => (link ? mtList(id).find(x => x.link === link) : null) || null;
 // What is to be said over what is typed: another page did something to the line X meanwhile, or took it away, or
 // projects were made one or parted; or what was sent is kept, and this is not.
@@ -95,7 +97,7 @@ function mtNote(f, x) {
   return f.part ? tt('刚才那样已经存好了，后来改的还没存', 'As it was it is kept; what you changed since is not yet') : '';
 }
 function mtForm(id, x) {
-  const f = MT.form, ids = (mtState(id).v || {}).ids || [];
+  const f = MT.form, ids = (mtV(id) || {}).ids || [];
   f.shown = x ? { had: String(x.what || ''), on: mtOn(x) } : null;
   f.apart = !x && f.on.some(p => !ids.includes(p));
   const note = mtNote(f, x);
@@ -118,7 +120,7 @@ function mtReach(id) {
   return [...n].map(([of, k]) => DKX.reach(of, k)).filter(Boolean);
 }
 function mtBlock(id) {
-  const c = mtState(id), v = c.v, f = MT.form && MT.form.id === id ? MT.form : null, g = MT.gone && MT.gone.id === id ? MT.gone : null;
+  const v = mtV(id), f = MT.form && MT.form.id === id ? MT.form : null, g = MT.gone && MT.gone.id === id ? MT.gone : null;
   if (!v || !v.folder) return '';
   const all = mtList(id), wide = MT.wide.has(id) || all.length <= MT_ROWS + 1 || (f && f.was), rows = wide ? all : all.slice(0, MT_ROWS), most = v.most || 12;
   // (what is typed for a line that is there no more has a place of its own, as for a new one)
@@ -132,8 +134,8 @@ function mtBlock(id) {
 }
 function mtBlockSig(id) {
   mtLoad(id);
-  const c = mtState(id), f = MT.form;
-  return [c.v ? [c.v.folder, c.v.most, c.v.ids, mtList(id), mtReach(id)] : c.none, f && f.id === id ? [f.was, f.had, f.on, f.part, f.err] : 0, MT.gone && MT.gone.id === id ? MT.gone.n : 0, MT.wide.has(id), MT.going];
+  const v = mtV(id), f = MT.form;
+  return [v ? [v.folder, v.most, v.ids, mtList(id), mtReach(id)] : mtState(id).none, f && f.id === id ? [f.was, f.had, f.on, f.part, f.err] : 0, MT.gone && MT.gone.id === id ? MT.gone.n : 0, MT.wide.has(id), MT.going];
 }
 Object.assign(DKX, { brief: (id, repo) => mtBlock(id) + MT2.brief(id, repo), briefSig: id => [mtBlockSig(id), MT2.briefSig(id)], hold: () => MT.ime });
 
@@ -235,7 +237,7 @@ window.render = function () {
   const box = $('#mtBox');
   if (!box) return;
   // (what the person just did leaves the keys where they go on, in a field at the end of what it holds, unless they
-  // write somewhere else on the page by then; and the address that means this block brings it into sight, once)
+  // write somewhere else on the page by then; and the address that means this block brings it into sight)
   if (MT.focus) {
     const x = box.querySelector(MT.focus), on = document.activeElement;
     MT.focus = '';
@@ -244,7 +246,10 @@ window.render = function () {
       if (x.tagName === 'INPUT') x.setSelectionRange(x.value.length, x.value.length);
     }
   }
-  if (route.to === 'material' && !route.shown) { route.shown = true; box.scrollIntoView({ block: 'nearest' }); box.classList.add('at'); }
+  if (route.to === 'material' && !route.left && Date.now() - (route.shown = route.shown || Date.now()) < 4000) { box.scrollIntoView({ block: 'nearest' }); box.classList.add('mt-lit'); }
 };
+// (what stands above it is still being read when the page comes up, and pushes it down as it comes: it is brought back
+// until the person moves the page, or a few seconds are over)
+for (const what of ['wheel', 'touchmove', 'pointerdown', 'keydown']) document.addEventListener(what, () => { if (route && route.to === 'material') route.left = true; }, { capture: true, passive: true });
 // (opened at this page: the scripts before this one read the address as they know it, so it is read again)
 if (mtAt()) { for (const k in sig) delete sig[k]; route = parseRoute(); build(); render(); }

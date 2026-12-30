@@ -1223,13 +1223,7 @@ fn git(
         .args(["--no-optional-locks", "-c", "core.fsmonitor=false"])
         .args(args);
     // (the repository is the one named, whatever this process's own environment says of another)
-    for k in [
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-    ] {
+    for k in crate::run::GIT_NAMES {
         cmd.env_remove(k);
     }
     cmd.envs(AS_STORED)

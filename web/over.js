@@ -322,7 +322,7 @@ function ovStay(el, fn) {
   fn();
   const now = el.querySelector('.ov-body');
   if (now && y) {
-    now.scrollTop = y;
+    if (now !== was) now.scrollTop = y;  // (a part written in it has kept the place already: app.js's stayPut)
     const same = markId ? [...now.querySelectorAll(markIn)].find(x => x.dataset.id === markId) : null;
     if (same) now.scrollTop += same.getBoundingClientRect().top - markY;
   }
@@ -331,12 +331,13 @@ function ovDraw() {
   ovPage();
   // (what built-in plugins add to this page, below its counts: desk.js's dkPlugParts. One that grew by itself does not
   // push the lists away under the person's eyes; what the person opened in it opens where it stands)
-  const el = $('#ov'), box = $('#ovPlug');
+  const el = $('#ov'), box = $('#ovPlug'), first = $('#ovTop');
+  if (first) dkPlugParts('top', first);  // (the person's own come first of all, and nothing over them moves them)
   if (!box) return;
   const draw = () => dkPlugParts('over', box);
   if (Date.now() - OV.plugged < 2000) draw(); else ovStay(el, draw);
 }
-document.addEventListener('click', e => { if (route.name === 'over' && e.target.closest && e.target.closest('#ovPlug')) OV.plugged = Date.now(); }, true);
+for (const on of ['click', 'keydown']) document.addEventListener(on, e => { if (route.name === 'over' && e.target.closest && e.target.closest('#ovTop, #ovPlug')) OV.plugged = Date.now(); }, true);
 function ovPage() {
   dkLoad();
   const el = $('#ov'), j = OV.j;
@@ -354,18 +355,18 @@ function ovPage() {
   const act = document.activeElement, at = act && el.contains(act) ? ovKey(act) : '';
   const atN = at ? [...el.querySelectorAll('button, a')].filter(x => ovKey(x) === at).indexOf(act) : -1;
   // (the plugins' own part of the page is not drawn anew with it: the same box is put back in its place)
-  const plug = el.querySelector('#ovPlug'), inPlug = !!(plug && act && plug.contains(act));
+  const kept = ['#ovTop', '#ovPlug'].map(s => [s, el.querySelector(s)]).filter(x => x[1]), inPlug = !!act && kept.some(x => x[1].contains(act));
   ovStay(el, () => {
     el.innerHTML = `<header class="pk-head ov-head"><div class="t"><h1>${tt('总览', 'Overview')}</h1></div>
       <p class="say">${tt(`在做的 ${sp.under.length} 件事：软件项目 ${sp.nSoft} 个，其他 ${sp.nOther} 件${sp.rest.length ? `；另有 ${sp.rest.length} 件一个月没动` : ''}。`, `${sp.under.length} matters under way: ${sp.nSoft} software, ${sp.nOther} other${sp.rest.length ? `; ${sp.rest.length} more untouched for a month` : ''}.`)}</p></header>
-    <div class="pk-body ov-body">${ovKeep(j)}${ovFacts(sp)}${ovLate(j)}<div id="ovPlug" class="ov-plug"></div>
+    <div class="pk-body ov-body"><div id="ovTop" class="ov-plug"></div>${ovKeep(j)}${ovFacts(sp)}${ovLate(j)}<div id="ovPlug" class="ov-plug"></div>
       <div class="ov-pans">${ovAttention(j, sp)}${ovRhythm(j)}${ovNeeds(j, sp)}</div>
       ${f ? `<p class="ov-only">${tt('只看：', 'Only: ')}<b>${tt(f[1], f[2])}</b><button type="button" class="ov-lnk" data-ov-filter="${f[0]}">${tt('看全部', 'Show all')}</button></p>` : ''}
       ${ovList('software', sp.soft, sp.nSoft, j, top)}${ovList('other', sp.other, sp.nOther, j, top)}
       ${sp.rest.length ? `<section class="ov-sec rest"><h2><button type="button" class="ov-fold" data-ov-rest aria-expanded="${OV.rest}">${PK_DOWN}${tt('一个月没动的', 'Untouched for a month')}</button><span>${sp.rest.length}</span></h2>
         ${OV.rest ? `<ol class="ov-old">${sp.rest.map(r => `<li data-id="${esc(r.id)}"><a href="${r.has ? pkHref(r.id) : dkHref(r.id)}">${esc(ovName(r))}</a>${ovOldSort(r)}<span class="q">${esc(ovWhen(r.at, j.now))}</span><span class="sw">${r.folder && j.on ? ovHold(r) : ''}</span></li>`).join('')}</ol>` : ''}</section>` : ''}
     </div>`;
-    if (plug) el.querySelector('#ovPlug').replaceWith(plug);
+    for (const [s, was] of kept) el.querySelector(s).replaceWith(was);
   });
   if (inPlug) act.focus({ preventScroll: true });
   if (at) { const same = [...el.querySelectorAll('button, a')].filter(x => ovKey(x) === at), again = same[atN] || same[0]; if (again) again.focus({ preventScroll: true }); }
@@ -395,19 +396,8 @@ document.addEventListener('click', e => {
   if ((b = q('[data-ov-write]'))) {
     const r = ((OV.j || {}).rows || []).find(x => x.id === b.dataset.ovWrite);
     if (!r) return;
-    // (the line is set to this matter, as picking it there does: words drafted for one project never go to the one
-    // that was picked before)
-    // (and words already in the line, not sent, stay as they are and for whom they were meant: this sentence is not
-    // set before them, nor are they turned to this project)
-    // (nor while words are on their way: if they do not go, they come back to the line, and would stand under
-    // this project's name)
-    if (DK.sending) { toast(tt('上一句还在发：等它发完再放这句。', 'The words before are still on their way: put these in once they are sent.'), false); return; }
-    const had = $('#dkSay'), draft = String((had ? had.value : DK.draft) || '').trim();
-    if (draft && !(DK.picked && DK.to === r.id)) { toast(tt('输入框里还有没发出去的话：先发出去或清掉，再放这句。', 'The line holds words not sent yet: send or clear them, then put these in.'), false); return; }
-    DK.picked = true; DK.to = r.id; DK.pickN = (DK.pickN || 0) + 1;
-    dkBack(tt('读一遍这个项目的代码和文档，照 amail pack format 的格式写一份项目档案，用 amail pack check 验过之后用 amail pack 交上来，rev 写你核对到的提交。', 'Read this project’s code and documents, write its package in the format amail pack format prints, check it with amail pack check and hand it in with amail pack, with rev at the commit you checked against.'));
-    const line = $('#dkSay');
-    if (line) line.focus();
+    // (the line is set to this matter, as picking it there does)
+    dkPutFor(r.id, tt('读一遍这个项目的代码和文档，照 amail pack format 的格式写一份项目档案，用 amail pack check 验过之后用 amail pack 交上来，rev 写你核对到的提交。', 'Read this project’s code and documents, write its package in the format amail pack format prints, check it with amail pack check and hand it in with amail pack, with rev at the commit you checked against.'));
   }
 });
 

@@ -414,7 +414,15 @@ fn fake_git(dir: &Path, version: &str, merge_fails: bool) -> String {
     std::fs::write(&f, sh).unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+    looked_at(&f);
     f.to_string_lossy().into_owned()
+}
+
+/// The stand-in PROGRAM run once: macOS looks a new one through the first time it starts, which on a busy machine takes
+/// longer than a command of a reading may (`EACH`).
+fn looked_at(program: &Path) {
+    let r = std::process::Command::new(program).arg("version").output();
+    assert!(r.unwrap().status.success());
 }
 
 #[test]
@@ -720,6 +728,7 @@ fn the_conflict_question_is_asked_once_for_two_commits() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    looked_at(&fake);
     let mut o = w.overlap();
     o.git = fake.to_string_lossy().into_owned();
     let count = || std::fs::read_to_string(&asked).map_or(0, |t| t.lines().count());
@@ -912,6 +921,8 @@ fn a_project_the_person_holds_is_left_alone() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    looked_at(&fake);
+    std::fs::remove_file(&seen).unwrap();
     let mut o = w.overlap();
     o.git = fake.to_string_lossy().into_owned();
     let asked = || std::fs::read_to_string(&seen).map_or(0, |t| t.lines().count());
@@ -957,6 +968,7 @@ fn a_repository_that_cannot_be_read_is_tried_ever_later() {
     .unwrap();
     use std::os::unix::fs::PermissionsExt;
     std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+    looked_at(&fake);
     let mut o = w.overlap();
     o.git = fake.to_string_lossy().into_owned();
     // (a reading asks for the list of checkouts twice: by `-z`, then line by line)

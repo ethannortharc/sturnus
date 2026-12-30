@@ -8,6 +8,7 @@
 //! nothing).
 
 mod p16;
+mod page;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -3538,6 +3539,10 @@ struct Whole {
 
 fn whole(w: &World, table: Vec<P>) -> Whole {
     let (hub, table) = hub_over(w, table);
+    whole_of(hub, table)
+}
+
+fn whole_of(hub: Arc<Hub>, table: Arc<Table>) -> Whole {
     let (ended, slow): (Arc<Mutex<Vec<i64>>>, Arc<std::sync::atomic::AtomicBool>) =
         Default::default();
     let (told, takes, all) = (ended.clone(), slow.clone(), table.clone());
@@ -4200,4 +4205,432 @@ fn what_a_session_started_is_ended_only_while_its_process_is_its_own() {
     // (its own: this deck only shows what it would do)
     table.0.lock().unwrap()[0].start = now - 60.0;
     assert_eq!(stop(), (false, "（试用）这里不会真的结束进程".into()));
+}
+
+// ---------- a workspace's pages, a project's and a session's (brief 74) ----------
+
+/// The matters' part as far as the state asks it: the record of matters, over the test's own record.
+struct Record(Arc<sturnus_matters::Matters>);
+
+impl api::Matters for Record {
+    fn matters_live(&self) -> Obj {
+        unimplemented!()
+    }
+    fn matters_tasks(&self) -> Arc<Vec<Value>> {
+        unimplemented!()
+    }
+    fn show_page(&self, _: &Obj, _: Option<&Obj>, _: Option<f64>) -> anyhow::Result<Option<Obj>> {
+        unimplemented!()
+    }
+    fn record(&self) -> Arc<sturnus_matters::Matters> {
+        self.0.clone()
+    }
+    fn remembered_view(&self) -> anyhow::Result<Value> {
+        unimplemented!()
+    }
+    fn teams_tick(&self) -> anyhow::Result<()> {
+        Ok(())
+    }
+    fn matters_tasks_anew(&self) {}
+}
+
+/// The test's own folders counted as no temporary ones while this lives (a session in one is a trial, on no matter),
+/// and what counted as temporary before put back after.
+struct NoTemp(Vec<String>);
+
+impl NoTemp {
+    fn new() -> NoTemp {
+        let was = sturnus_matters::temp_dirs();
+        sturnus_matters::set_temp(&[]);
+        NoTemp(was)
+    }
+}
+
+impl Drop for NoTemp {
+    fn drop(&mut self) {
+        let was: Vec<&str> = self.0.iter().map(String::as_str).collect();
+        sturnus_matters::set_temp(&was);
+    }
+}
+
+/// `git` run in FOLDER.
+fn git(folder: &str, args: &[&str]) {
+    let done = std::process::Command::new("git")
+        .args(["-C", folder])
+        .args(args)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success(), "{args:?}: {said}");
+}
+
+/// A title no page may write as it stands: the words of it are, the rest is no markup.
+const HOSTILE: &str = "The till <img src=x onerror=alert(1)>";
+
+/// The state of the deck over two workspaces, with their projects and sessions, as every page reads it. In `ws`: the
+/// repository `shop` (a branch of it not merged; a session that asks the person something, stopped ones, one put
+/// away), `blank`, which no session has worked on, the folder `minutes`, a project though it is no repository, with a
+/// session in it, `demo`, a folder no session has worked in; one session on no project, and one in the folder `scratch`,
+/// which by its name is none; in `other`: the repository `tools` with one session. And MANY projects more in `ws`, each
+/// with a session, where that is asked for.
+///
+/// Answered: what the pages are told of it (tests/place_page.js says what each is).
+fn joined_up(w: &World, many: usize) -> Value {
+    let me = i64::from(std::process::id());
+    let now = sturnus_base::now();
+    let (ws, other) = (w.p("ws"), w.p("other"));
+    let (shop, minutes, tools) = (
+        format!("{ws}/shop"),
+        format!("{ws}/minutes"),
+        format!("{other}/tools"),
+    );
+    for d in [&minutes, &format!("{ws}/scratch")] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    // (a branch may be called what would be markup in a page: git allows it)
+    for (r, main) in [
+        (&shop, "main"),
+        (&format!("{ws}/blank"), "main"),
+        (&tools, "main<b>1</b>"),
+    ] {
+        std::fs::create_dir_all(r).unwrap();
+        git(r, &["init", "-q", "-b", main]);
+        git(r, &["commit", "-q", "--allow-empty", "-m", "First"]);
+    }
+    let till = format!("{shop}/.claude/worktrees/till");
+    std::fs::write(format!("{shop}/.git/info/exclude"), ".claude/\n").unwrap();
+    git(&shop, &["worktree", "add", "-q", "-b", "till", &till]);
+    git(&till, &["commit", "-q", "--allow-empty", "-m", "Round up"]);
+    std::fs::write(format!("{till}/list.py"), "1\n").unwrap();
+    // (one that is merged and has nobody in it; where the repository is on the web; who has its branch locked for a push)
+    git(
+        &shop,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "done",
+            &format!("{shop}/.claude/worktrees/done"),
+        ],
+    );
+    git(
+        &shop,
+        &["remote", "add", "origin", "git@git.example:team/shop.git"],
+    );
+    sturnus_mail::locks::lock("till", &shop, "main", "a new <b>1</b>", false).unwrap();
+    put(
+        w.dir.join("conf/config.json"),
+        &json!({"workspaces": [ws, other]}),
+    );
+    // (the one that asks: this very process stands for it, as its agent's own list says)
+    put(
+        w.dir.join(format!("claude/{me}.json")),
+        &json!({"pid": me, "sessionId": "C-1", "name": "till", "cwd": till, "status": "waiting", "waitingFor": "a choice", "kind": "interactive",
+                "entrypoint": "cli", "updatedAt": (now - 60.0) * 1000.0, "statusUpdatedAt": (now - 90.0) * 1000.0}),
+    );
+    let (terms, table, _) = terms(vec![]);
+    let cfg = Arc::new(Config::load());
+    let projects = Arc::new(sturnus_deck::projects::Projects::new(cfg.clone()));
+    let hub = Arc::new(Hub::new(With {
+        cfg,
+        terms,
+        book: Arc::new(Book::new(Some(&w.dir.join("state/sessions.db"))).unwrap()),
+        projects: projects.clone(),
+        accounts: Arc::new(NoAccounts),
+        amail: vec!["/usr/bin/false".into()],
+    }));
+    let m = whole_of(hub, table);
+    let book = &m.hub.book;
+    for (name, folder) in [("ws", &ws), ("other", &other)] {
+        book.space_add(name, &[folder.as_str()], None, "", None)
+            .unwrap();
+    }
+    let known = || -> Vec<String> { book.all().unwrap().iter().map(|k| py_s(&k["id"])).collect() };
+    // (one that has stopped, in FOLDER, AGO seconds ago, and what was said and done in it)
+    let stopped = |conv: &str, folder: &str, ago: f64, words: &str, step: &str| {
+        let (file, at, before) = (w.p(&format!("home/{conv}.jsonl")), now - ago, known());
+        let first = json!({"type": "user", "cwd": folder, "sessionId": conv, "timestamp": iso(at), "message": {"role": "user", "content": words}});
+        std::fs::write(&file, first.to_string() + "\n").unwrap();
+        book.learn(&[json!({"kind": "claude", "conv": conv, "path": file, "folder": folder, "began": at - 100.0, "at": at, "title": words, "name": ""})], None)
+            .unwrap();
+        let kid = known().into_iter().find(|k| !before.contains(k)).unwrap();
+        let mut rows = vec![json!({"who": "user", "text": words, "at": at})];
+        if !step.is_empty() {
+            rows.push(json!({"who": "tool", "text": step, "at": at + 1.0}));
+        }
+        book.say(&kid, 1, &format!("/none/{kid}.jsonl"), 0, &rows, 0, false)
+            .unwrap();
+        kid
+    };
+    let day = 86_400.0;
+    let ids = json!({
+        "list": stopped("c-list", &shop, 0.5 * day, HOSTILE, ""),
+        "round": stopped("c-round", &ws, 0.6 * day, "round it up", &format!("Edit({shop}/till.py)")),
+        "away": stopped("c-away", &shop, 9.0 * day, "an old try", ""),
+        "talk": stopped("c-talk", &minutes, 0.3 * day, "write up the talk", ""),
+        "alone": stopped("c-alone", &ws, 0.7 * day, "a note to self", ""),
+        "aside": stopped("c-aside", &format!("{ws}/scratch"), 0.8 * day, "a try at it", ""),
+        "tools": stopped("c-tools", &tools, 0.2 * day, "the build", ""),
+    });
+    for n in 0..many {
+        let r = format!("{ws}/part-{n:02}");
+        std::fs::create_dir_all(&r).unwrap();
+        git(&r, &["init", "-q", "-b", "main"]);
+        git(&r, &["commit", "-q", "--allow-empty", "-m", "First"]);
+        let ago = 0.1 * day + 600.0 * n as f64;
+        stopped(&format!("c-{n}"), &r, ago, &format!("part {n}"), "");
+    }
+    let roots = Arc::new(sturnus_matters::Roots::new(Some(&w.p("home")), &[]));
+    let record =
+        Arc::new(sturnus_matters::Matters::new(book.clone(), Some(roots), None, None).unwrap());
+    m.keep.matters.set(Some(
+        Arc::new(Record(record.clone())) as Arc<dyn api::Matters>
+    ));
+    m.hub.collect().unwrap(); // (the one that runs is in the record from here on)
+    record.index(false, None, true, true).unwrap();
+    let mid = |r: &str| sturnus_matters::Matters::mid("repo", r);
+    // (a project the person has named, with a name that would be markup)
+    assert!(
+        record
+            .set(&mid(&tools), Some("Tools <b>1</b>"), None, None, None)
+            .unwrap()
+    );
+    assert!(m.put_away(ids["away"].as_str().unwrap()).0);
+    m.hub.collect().unwrap();
+    // (a word of the person's in the discussion of one of them)
+    let key = |r: &str| sturnus_mail::key_of("p", &format!("{r}/.git"));
+    let said = act(
+        &m.hub,
+        "board_post",
+        json!({"key": key(&tools), "text": "which compiler?"}),
+    );
+    assert!(said.0, "{}", said.1);
+    m.hub.collect().unwrap();
+    // (what git says of each repository of the page: read by the deck's own loop, a moment after)
+    let unread = m.hub.state()["projects"].clone();
+    projects.facts_loop(&m.hub.everyone(), None, &|_, _| {});
+    let all: std::collections::HashSet<String> = (m.hub.state()["projects"].as_object().unwrap())
+        .keys()
+        .cloned()
+        .collect();
+    projects.facts_loop(&m.hub.everyone(), Some(&all), &|_, _| {});
+    m.hub.collect().unwrap();
+    // (what agents noted: for a repository, for a folder that is none, and for the repository the person has named)
+    let task = |id: &str, scope: String, title: &str, decided: Value| {
+        json!({"id": id, "scope": scope, "title": title, "status": "doing", "now": "", "next": "", "results": [], "sessions": [],
+               "at": now - 1000.0, "made": now - day, "decisions": decided})
+    };
+    let tasks = [
+        task(
+            "t-1",
+            key(&shop),
+            "Till",
+            json!([{"what": "keep the old flag <b>1</b>", "by": "agent", "at": now - 3600.0}, {"what": "ship on friday", "by": "user", "at": now - 3000.0}]),
+        ),
+        task(
+            "t-2",
+            sturnus_mail::key_of("d", &minutes),
+            "Minutes of May",
+            json!([]),
+        ),
+        task(
+            "t-3",
+            key(&tools),
+            "Build",
+            json!([{"what": "one lock file", "by": "agent", "at": now - 1800.0}]),
+        ),
+    ];
+    let live = json!({});
+    let told = || {
+        let of = |r: &str| record.view(&mid(r), &live, &tasks, None, false).unwrap();
+        json!({
+            "state": *m.hub.state(), "desk": record.desk(&live, &tasks, None).unwrap(),
+            "matter": {"shop": of(&shop), "tools": of(&tools), "minutes": of(&minutes)},
+        })
+    };
+    let mut out = told();
+    let state = &out["state"];
+    let keys: Obj = (state["projects"].as_object().unwrap().iter())
+        .map(|(key, p)| (py_s(&p["name"]), json!(key)))
+        .collect();
+    let mut ids = ids;
+    let runs = (state["kept"].as_array().unwrap().iter()).find(|k| !k["live"].is_null());
+    ids["till"] = runs.unwrap()["id"].clone();
+    out["unread"] = unread;
+    out["keys"] = Value::Object(keys);
+    out["mids"] = json!({"shop": mid(&shop), "tools": mid(&tools), "minutes": mid(&minutes)});
+    // (the page of the one put away, which is in no list; and the discussion of the tools)
+    let away = ids["away"].as_str().unwrap();
+    out["away"] = json!(m.keep.kept_page(away).unwrap());
+    out["board"] = json!({"meta": {"name": "tools"}, "posts": sturnus_mail::posts(&key(&tools), 0.0, None, Some(400)).unwrap(), "topics": [], "members": []});
+    out["ids"] = ids;
+    // (the same once the person has made the tools one with the shop)
+    let into = record.set(&mid(&tools), None, None, Some(&mid(&shop)), None);
+    assert!(into.unwrap());
+    m.hub.collect().unwrap();
+    out["merged"] = told();
+    out
+}
+
+/// The state says of each repository, and of each folder of a workspace, which project of the record it is, by which its
+/// page is known; of one no session has worked on, and of one that by its name is no project, nothing. It is the same
+/// project as the row of a session that works there has.
+#[test]
+fn the_state_says_which_project_of_the_record_a_folder_is() {
+    let w = world();
+    let _no_temp = NoTemp::new();
+    let t = joined_up(&w, 0);
+    let of = |name: &str| &t["state"]["projects"][py_s(&t["keys"][name])];
+    let on = |name: &str| {
+        let rows = t["state"]["kept"].as_array().unwrap();
+        &rows.iter().find(|k| k["id"] == t["ids"][name]).unwrap()["matter"]
+    };
+    for (name, git, title, kept) in [
+        ("shop", true, "shop", "list"),
+        ("tools", true, "Tools <b>1</b>", "tools"),
+        ("minutes", false, "minutes", "talk"),
+    ] {
+        let p = of(name);
+        assert_eq!(p["matter"], t["mids"][name], "{name}");
+        assert_eq!((&p["git"], &p["title"]), (&json!(git), &json!(title)));
+        assert_eq!(
+            (&on(kept)["id"], &on(kept)["title"]),
+            (&p["matter"], &p["title"])
+        );
+    }
+    for (name, git) in [("blank", true), ("demo", false), ("scratch", false)] {
+        assert_eq!(
+            (&of(name)["name"], &of(name)["git"]),
+            (&json!(name), &json!(git))
+        );
+        assert!(of(name).get("matter").is_none(), "{}", of(name));
+    }
+    assert_eq!((on("alone"), on("aside")), (&Value::Null, &Value::Null));
+    // (and by which other names it may have been known: a repository's folder before it was one, and the other way round)
+    for (name, git) in [
+        ("shop", true),
+        ("blank", true),
+        ("minutes", false),
+        ("demo", false),
+    ] {
+        let p = of(name);
+        let path = p["path"].as_str().unwrap();
+        let was = if git {
+            sturnus_mail::key_of("d", path)
+        } else {
+            named("p", &format!("{path}/.git"))
+        };
+        assert_eq!(p["was"], json!([was]), "{name}");
+    }
+}
+
+/// The key of KIND of what is at the path P, by that path as it is written.
+fn named(kind: &str, p: &str) -> String {
+    let sum = <sha1::Sha1 as sha1::Digest>::digest(p.as_bytes());
+    let hex: String = sum.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{kind}-{}", &hex[..12])
+}
+
+/// From a workspace to its projects, to their sessions, back up and sideways, wide and on a phone, over what the deck
+/// answers for one world (`place_page.js` says each scene): the line of where one is and its lists, by the mouse and by
+/// the keyboard; the addresses a repository was known by; a folder that is no repository; many projects in one
+/// workspace; several repositories made one project, and taken apart again. No title reaches a page as markup; nothing
+/// the person has begun to write is lost, or gets to somebody else, by what goes on under it, by another width or by an
+/// answer that is late or a refusal; and what is in sight stays where it is.
+#[test]
+fn the_pages_of_a_workspace_a_project_and_a_session_lead_to_each_other() {
+    let Some(node) = page::node() else { return };
+    let made = |many: usize| {
+        let w = world();
+        let _no_temp = NoTemp::new();
+        joined_up(&w, many)
+    };
+    let (few, many) = (made(0), made(28));
+    let both = [
+        "space",
+        "session",
+        "project",
+        "repo",
+        "led",
+        "gone",
+        "words",
+        "said",
+        "sent",
+        "discussed",
+        "apart",
+        "first",
+        "written",
+        "quoted",
+        "handed",
+        "begun",
+        "filed",
+        "reread",
+        "known",
+        "rooms",
+        "unread",
+        "again",
+        "rows",
+        "aligned",
+        "noted",
+        "decided",
+        "begin",
+        "across",
+        "meant",
+        "away",
+        "still",
+        "stays",
+        "moved",
+        "back",
+        "named",
+        "lasting",
+        "picked",
+        "onway",
+        "heard",
+        "entries",
+        "channel",
+        "stowed",
+        "adding",
+        "reopened",
+        "material",
+        "grown",
+        "heldup",
+        "renamed",
+    ];
+    let one = [
+        ("keys", false, &few),
+        ("carried", false, &few),
+        ("founded", false, &few),
+        ("split", false, &few),
+        ("tasked", false, &few),
+        ("composed", false, &few),
+        ("many", false, &many),
+        ("pick", false, &few),
+        ("running", true, &few),
+    ];
+    let scenes: Vec<_> = both
+        .iter()
+        .flat_map(|x| [(*x, false, &few), (*x, true, &few)])
+        .chain(one)
+        .collect();
+    // (a few at a time: each is a program of its own)
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|s| {
+        for _ in 0..10 {
+            s.spawn(|| {
+                while let Some((scene, phone, t)) =
+                    scenes.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                {
+                    let mut input = (*t).clone();
+                    input["scene"] = json!(scene);
+                    input["phone"] = json!(phone);
+                    assert_eq!(
+                        page::run(&node, "place_page.js", input),
+                        "ok",
+                        "{scene}, on a phone: {phone}"
+                    );
+                }
+            });
+        }
+    });
 }

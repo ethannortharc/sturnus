@@ -23,6 +23,7 @@ fn builtin_list() -> Vec<builtins::Builtin> {
         sturnus_companion::builtin(),
         sturnus_machine::builtin(),
         sturnus_tools::builtin(),
+        sturnus_todo::builtin(),
     ]
 }
 
@@ -160,6 +161,9 @@ fn amail(args: Vec<String>) -> i32 {
     if rest.first().map(String::as_str) == Some("publish") {
         return sturnus_publish::cli::program(as_name, &rest[1..]);
     }
+    if rest.first().map(String::as_str) == Some("todo") {
+        return sturnus_todo::cli::program(as_name, &rest[1..]);
+    }
     if rest.first().map(String::as_str) == Some("workflow") {
         return matters::flows_cli::program(&rest[1..]);
     }
@@ -201,6 +205,12 @@ fn main() {
     let code = match args.get(1).map(String::as_str) {
         Some("serve") => {
             hand_over(&args);
+            // (it serves every repository, and opens terminals in them: one it was started from is not in its environment,
+            // nor in theirs)
+            for name in sturnus_base::run::GIT_NAMES {
+                // SAFETY: no thread is started yet.
+                unsafe { std::env::remove_var(name) };
+            }
             serve()
         }
         // (the deck made and looked at, not run: what a new version is asked before it becomes the current one)
@@ -533,14 +543,17 @@ mod tests {
             .iter()
             .filter_map(|b| b.word())
             .collect();
-        assert_eq!(words, ["app", "publish", "usage"]);
+        assert_eq!(words, ["app", "publish", "usage", "todo"]);
         let on = |_: &super::builtins::Builtin| true;
         let named = |sessions| -> Vec<_> {
             let ours = super::triggers_of(&on, sessions);
             ours.iter().map(|(n, _)| *n).collect()
         };
-        assert_eq!(named(false), ["teams", "pass", "app", "publish"]);
-        assert_eq!(named(true), ["teams", "sessions", "pass", "app", "publish"]);
+        assert_eq!(named(false), ["teams", "pass", "app", "publish", "todo"]);
+        assert_eq!(
+            named(true),
+            ["teams", "sessions", "pass", "app", "publish", "todo"]
+        );
         let ours = super::triggers_of(&on, true);
         let topics = super::topics_of(&on);
         for (name, clause) in sturnus_mail::help::TRIGGERS_FIRST
@@ -606,7 +619,8 @@ mod tests {
                 ("news", false),
                 ("companion", false),
                 ("machine", true),
-                ("tools", true)
+                ("tools", true),
+                ("todo", true)
             ]
         );
     }

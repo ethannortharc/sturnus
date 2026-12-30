@@ -14,27 +14,35 @@ function between(src, start, end) {
 }
 const fn = (src, start) => between(src, start, '\n}') + '\n}';
 const line = (src, start) => between(src, start, '\n');
+// (the words begun and not sent, as app.js keeps them for every field that says whose words are in it; and a document
+// whose fields are those of NODES. WRITE: what is written in one by the person)
+const words = `${line(app, 'let anew = ')}\n${between(app, 'const WORDS = new Map();', '// ---------- and kept as they are typed ----------')}\nObject.assign(globalThis, { WORDS, wordsOf });`;
+const fields = nodes => sel => (sel === '[data-words]' ? Object.values(nodes).filter(n => n && n.dataset && n.dataset.words !== undefined) : []);
+const write = (v, el, text) => { el.value = text; v.wordsKeep(el.dataset.words, text); };
 
 function page() {
   const nodes = {
     '#view': {}, '#kpFoot': {}, '#sess': { scrollHeight: 100, scrollTop: 40, clientHeight: 60 },
-    '#rText': { value: 'message for A', focus() {} }, '#convo': {},
+    '#rText': { id: 'rText', dataset: { words: 's:A' }, value: 'message for A', focus() {} }, '#convo': { of: 'kept A' },
   };
+  nodes['#kpFoot'].querySelectorAll = () => [];
   const view = vm.createContext({
     nodes, $: sel => nodes[sel], sig: {}, LANG: 'en', tt: (cn, en) => en, esc: s => s,
     KV: { sentN: 0, sent: {}, full: {} }, S: { sessions: [], launch: { codex: 'codex' } },
-    route: { name: 'session', kept: 'A', tab: 'chat' }, document: { querySelectorAll: () => [] },
-    kChatHtml: k => 'history ' + k.id, picsCount: () => 0, sayHow: () => 'type', mark: () => '',
+    route: { name: 'session', kept: 'A', tab: 'chat' }, document: { querySelectorAll: fields(nodes) },
+    kChatRows: k => [{ k: 'h', h: 'history ' + k.id }], keyed: (box, list) => { box.innerHTML = list.map(x => x.h).join(''); }, shNow() {}, shAgain() {}, picsCount: () => 0, sayHow: () => 'type', mark: () => '',
     KSENT: { sending: ['', 'sending'], type: ['', 'typed'] }, FULL: { codex: 'Codex' }, KI: {},
     md: s => s, toast() {}, load() {}, render() {}, kGoLabel() {}, kInfoW() {},
     micBtn: () => '', I: { arrow: '' }, replyBox: s => 'reply box of ' + s.id, drawSay() {},
-    matchMedia: () => ({ matches: false }), kidsOf: () => [], standing: s => [s.state], subOn: () => false,
+    matchMedia: () => ({ matches: false }), phone: () => false, kidsOf: () => [], standing: s => [s.state], subOn: () => false,
+    // (the line of where one is, place.js: here a session's own name alone)
+    PL: { way: '', q: '' }, plBusy: () => false, plOfKept: () => null, plLine: (w, own) => own, plStrip: (el, write) => write(), kHere: () => false,
   });
   vm.runInContext([
     line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('), 'KV.pages = new Map()', fn(kept, 'function kPage('),
     line(kept, 'const kLive ='), line(kept, 'const kAt ='), line(kept, 'const kNewest ='), between(kept, 'const kNorm =', 'async function kDrawChat('),
     line(kept, 'const kNarrow ='), line(kept, 'const kInfoOn ='), fn(app, 'function backOf('), line(app, 'const backN ='), line(app, 'const jobName ='),
-    line(kept, 'const kLone ='), fn(kept, 'async function kSay('), fn(kept, 'function kBuildKept('), fn(kept, 'function kDrawFoot('),
+    line(kept, 'const kLone ='), fn(kept, 'async function kSay('), fn(kept, 'function kBuildKept('), fn(kept, 'function kDrawFoot('), words,
   ].join('\n'), view);
   return view;
 }
@@ -44,14 +52,81 @@ test('a late send failure in A cannot replace B’s conversation or draft', asyn
   let finish;
   v.api = () => new Promise(resolve => { finish = resolve; });
   v.kPage('A').items = [{ text: 'old', who: 'assistant' }];
-  const request = v.kSay({ id: 'A' }, { id: 'sa', state: 'idle' }, 'message for A', false);
+  const request = v.kSay({ id: 'A' }, { id: 'sa', kept: 'A', state: 'idle' }, 'message for A', false);
   v.route.kept = 'B';
-  v.nodes['#rText'] = { value: '' };
-  v.nodes['#convo'] = { innerHTML: 'history B' };
+  v.nodes['#rText'] = { id: 'rText', dataset: { words: 's:B' }, value: '' };
+  v.nodes['#convo'] = { of: 'kept B', innerHTML: 'history B' };
   finish({ ok: false, msg: 'offline' });
   await request;
   assert.deepEqual([v.nodes['#rText'].value, v.nodes['#convo'].innerHTML], ['', 'history B']);
-  assert.equal(v.kPage('A').draft, 'message for A');
+  assert.equal(v.wordsOf('s:A'), 'message for A');
+});
+
+test('of the forty sessions’ pages that are remembered none with a handover begun in it is let go', () => {
+  const v = page();
+  v.kPage('begun').hand = { kind: 'codex', note: 'as I changed it' };
+  for (let n = 0; n < 90; n++) v.kPage('s' + n);
+  assert.equal(v.KV.pages.size, 40);
+  assert.deepEqual([v.kPage('begun').hand.note, v.KV.pages.has('s89'), v.KV.pages.has('s0')], ['as I changed it', true, false]);
+});
+
+test('words that could not be sent are back before those written since', async () => {
+  const v = page(), box = v.nodes['#rText'];
+  let finish;
+  v.api = () => new Promise(resolve => { finish = resolve; });
+  const say = words => v.kSay({ id: 'A' }, { id: 'sa', kept: 'A', state: 'idle' }, words, false);
+  const first = say('first');
+  assert.equal(box.value, '');
+  write(v, box, 'second');
+  finish({ ok: false, msg: 'offline' });
+  await first;
+  assert.deepEqual([box.value, v.wordsOf('s:A')], ['first\nsecond', 'first\nsecond']);
+  // (sent: what was written since is left as it is)
+  const both = say(box.value);
+  write(v, box, 'third');
+  finish({ ok: true });
+  await both;
+  assert.deepEqual([box.value, v.wordsOf('s:A')], ['third', 'third']);
+});
+
+test('several that could not be sent are back in the order they were sent in, whichever was refused first', async () => {
+  const v = page(), box = v.nodes['#rText'], ends = [];
+  v.api = () => new Promise(resolve => ends.push(resolve));
+  const say = words => { write(v, box, words); return v.kSay({ id: 'A' }, { id: 'sa', kept: 'A', state: 'idle' }, words, false); };
+  const all = [say('one'), say('two'), say('three')];
+  write(v, box, 'being written');
+  for (const n of [1, 0, 2]) { ends[n]({ ok: false }); await all[n]; }
+  assert.equal(box.value, 'one\ntwo\nthree\nbeing written');
+  // (written over by the person: what comes back after that stands before what is there now)
+  const last = say('four');
+  write(v, box, 'five');
+  ends[3]({ ok: false }); await last;
+  assert.equal(box.value, 'four\nfive');
+});
+
+test('words taken along by the person: those that came back stand first, in the order they were sent, whichever they were for', () => {
+  const v = page(), run = code => vm.runInContext(code, v);
+  run(`first = wordsOut('k:A', 'one'); second = wordsOut('k:B', 'two'); third = wordsOut('k:A', 'three'); wordsPut('k:A', 'begun for A'); wordsPut('k:B', 'begun for B'); third(); second(); first(); wordsTake('k:A', 'k:B')`);
+  assert.deepEqual([v.wordsOf('k:A'), v.wordsOf('k:B')], ['', 'one\ntwo\nthree\nbegun for A\nbegun for B']);
+});
+
+test('words that got there leave their field, unless something else is written in it by then', () => {
+  const v = page(), done = (is, sent) => { vm.runInContext(`wordsPut('t:c', ${JSON.stringify(is)}); wordsDone('t:c', ${JSON.stringify(sent)})`, v); return v.wordsOf('t:c'); };
+  assert.deepEqual([done(' a title ', 'a title'), done('a title, longer', 'a title'), done('another', 'a title')], ['', 'a title, longer', 'another']);
+});
+
+test('all that the person sends is counted while it is on its way: an upgrade of the page waits for it', () => {
+  // (what a page sends as it is left waits for nothing)
+  const root = path.join(__dirname, '../../..'), files = [path.join(root, 'web'), ...fs.readdirSync(path.join(root, 'crates')).map(c => path.join(root, 'crates', c, 'web'))].filter(d => fs.existsSync(d)).flatMap(d => fs.readdirSync(d).filter(f => f.endsWith('.js')).map(f => path.join(d, f)));
+  let n = 0;
+  for (const f of files) {
+    const src = fs.readFileSync(f, 'utf8');
+    for (const m of src.matchAll(/fetch\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*?method: 'POST'[^;]*/g)) {
+      n++;
+      assert.ok(/posted\((?:\(async \(\) => \{\s*const r = await )?$/.test(src.slice(0, m.index)) || m[0].includes('keepalive: true'), `${path.basename(f)}: ${m[0].slice(0, 160)}`);
+    }
+  }
+  assert.ok(n >= 6, String(n));
 });
 
 test('the handover of a stopped session stays with it', async () => {
@@ -84,7 +159,7 @@ test('a session of an agent there is no more is shown by its word and handed to 
   v.t = v.esc = s => s;
   Object.assign(v.KI, { play: '', pin: '', dots: '' });
   v.I.panel = ''; v.KV.info = false;
-  v.nodes['#kpHead'] = {};
+  v.nodes['#kpHead'] = { querySelectorAll: () => [] };
   Object.assign(v, { AG: { j: null }, chev: () => '', acctChip: () => '', acctSig: () => '', agHeadLine: () => '', kStopLine: () => '', kStand: () => ['stopped', 'Stopped'],
     kTitle: k => k.title, kSpace: () => null, kPast: () => true, kBy: () => '', kAfter: () => '', kHref: k => '#/k/' + k.id, folder: s => s, kModelName: s => s, kFast: () => false,
     OV: { at: 0 }, kProjects: () => [] });
@@ -369,33 +444,75 @@ test('a project with nothing new in it is folded by itself, and opened by a clic
   assert.deepEqual([...v.KV.mold], []);
 });
 
-test('the sessions under way hold their places through their turns; those at rest follow, the latest first', () => {
-  const now = Date.now() / 1000, state = {}, v = vm.createContext({
-    KV: { sort: 'at' }, KNEED: ['waiting'], LANG: 'en', kTitle: k => k.id, kLive: k => state[k.id] || null, kStand: k => [(state[k.id] || { state: 'stopped' }).state],
+test('those at work stand above those at rest, each in a place of its own; at rest, the latest first', () => {
+  let clock = 1_790_000_000;
+  const now = clock, state = {}, v = vm.createContext({
+    Date: { now: () => clock * 1000 }, KV: { sort: 'at' }, KNEED: ['waiting'], LANG: 'en', kTitle: k => k.id, kLive: k => state[k.id] || null, kStand: k => [(state[k.id] || { state: 'stopped' }).state],
   });
   vm.runInContext(between(kept, 'const kAt = ', 'const kDay = '), v);
   const rows = [['b', 200, 40], ['a', 100, 90], ['c', 300, 3000], ['old', 50, 90000], ['older', 400, 900000], ['ended', 350, 600]].map(([id, made, ago]) => ({ id, made, at: now - ago }));
-  const run = (id, st, ago) => { state[id] = { state: st, at: now - ago }; };
+  const run = (id, st, ago, more) => { state[id] = { state: st, at: clock - ago, ...more }; };
   const order = sort => { v.KV.sort = sort; return rows.slice().sort(vm.runInContext('kSorter()', v)).map(k => k.id).join(' '); };
-  // (in the order they were begun in, whichever stirred last, at work or between two turns, or just ended)
-  for (const [a, b, c] of [[1, 60, 3000], [60, 1, 2], [5000, 30, 1]]) {
-    run('a', 'working', a); run('b', 'idle', b); run('c', b > 40 ? 'working' : 'idle', c);
-    assert.deepEqual([order('at'), order('state')], ['a b c ended old older', 'a b c ended old older']);
-  }
+  const both = () => [order('at'), order('state')];
+  // (one at work stands above one that came to rest, whichever was begun first and however short ago that one stopped)
+  run('a', 'idle', 5); run('b', 'working', 5000); run('c', 'working', 1);
+  assert.deepEqual(both(), ['b c a ended old older', 'b c a ended old older']);
+  // (those at work in the order they were begun in, whichever stirred last)
+  run('b', 'working', 1); run('c', 'working', 5000);
+  assert.equal(order('at'), 'b c a ended old older');
+  // (one that stops keeps its place for half a minute from then on, then goes just below those still at work: also one
+  // that said nothing for long, whose last words are older than those of others at rest)
+  run('b', 'idle', 4000);
+  assert.equal(order('at'), 'b c a ended old older');
+  clock += 29.9;
+  assert.equal(order('at'), 'b c a ended old older');
+  clock += 0.1;
+  assert.equal(order('at'), 'c b a ended old older');
+  // (a note to one at rest does not put it among those at work)
+  run('b', 'idle', 0);
+  assert.equal(order('at'), 'c b a ended old older');
+  // (one whose terminal is closed at work keeps it as long)
+  run('a', 'working', 1);
+  assert.equal(order('at'), 'a c b ended old older');
+  state.a = null; clock += 20;
+  assert.equal(order('at'), 'a c b ended old older');
+  clock += 10;
+  assert.equal(order('at'), 'c a b ended old older');
+  // (a window nothing was said in yet is not at work; its time, always now, says nothing: it stands by when it was opened)
+  run('older', 'idle', 0, { starting: true, unknown: true });
+  assert.equal(order('at'), 'c a b ended old older');
   // (one at a prompt is brought up where those that need the person come first, and only there)
-  run('c', 'waiting', 10);
-  assert.deepEqual([order('at'), order('state')], ['a b c ended old older', 'c a b ended old older']);
-  // (two hours without a stir, its terminal open still: at rest)
-  run('c', 'idle', 10); run('a', 'idle', 7300);
-  assert.equal(order('at'), 'b c ended a old older');
+  run('a', 'working', 1); run('c', 'waiting', 10);
+  assert.deepEqual(both(), ['a c b ended old older', 'c a b ended old older']);
   assert.deepEqual([order('made'), order('name')], ['older ended c b a old', 'a b c ended old older']);
+  // (a workspace is as near for two hours after a session of it last did something, so that a turn moves none)
+  const near = id => vm.runInContext('kNear', v)(rows.find(k => k.id === id));
+  run('b', 'idle', 0); clock += 7199;
+  assert.deepEqual([near('b'), near('old')], [true, false]);
+  clock += 2;
+  assert.equal(near('b'), false);
+});
+
+test('the page of every session is drawn anew when one that stopped gives up its place', () => {
+  let clock = 1_790_000_000;
+  const dom = {}, a = { state: 'working', at: clock }, b = { state: 'working', at: clock }, v = vm.createContext({
+    Date: { now: () => clock * 1000 }, KV: { sort: 'at', allQ: '', allShow: 'open' }, S: { kept: [{ id: 'a', made: 1 }, { id: 'b', made: 2 }] }, KNEED: ['waiting'], LANG: 'en', FULL: {}, I: {}, sig: {}, tt: (cn, en) => en,
+    kAll() {}, underPress: () => false, kSpace: () => null, kTitle: k => k.id, kLive: k => ({ a, b })[k.id], kStand: k => [({ a, b })[k.id].state], kLine: k => `<row>${k.id}</row>`, $: id => (dom[id] = dom[id] || {}),
+  });
+  vm.runInContext([line(app, 'function draw('), between(kept, 'const kAt = ', 'const kDay = '), fn(kept, 'function kDrawAll(')].join('\n'), v);
+  const shown = () => { v.kDrawAll(); return [...dom['#allList'].innerHTML.matchAll(/<row>(.)/g)].map(m => m[1]).join(''); };
+  assert.equal(shown(), 'ab');
+  a.state = 'idle'; a.at = clock; clock += 29;
+  assert.equal(shown(), 'ab');
+  clock += 2;
+  assert.equal(shown(), 'ba');
 });
 
 // (a workspace's part of the list, drawn by the page's own functions: each row as its id, each project as its line)
 function list(rows, sort = 'at') {
   const v = vm.createContext({
     KV: { sort, shut: new Set(), open: new Set(), mshut: new Set(), mopen: new Set(), mold: new Set() }, LANG: 'en', route: {}, S: { kept: rows }, KNEED: ['waiting'], OV: {},
-    kTitle: k => k.id, kLive: k => (k.live ? k : null), kStand: k => [k.state || 'stopped'], kRow: k => `<row>${k.id}</row>`, chev: () => '', tt: (cn, en) => en, esc: String, big: String,
+    kHere: () => false, kTitle: k => k.id, kLive: k => (k.live ? k : null), kStand: k => [k.state || 'stopped'], kRow: k => `<row>${k.id}</row>`, chev: () => '', tt: (cn, en) => en, esc: String, big: String,
     store: { set() {} }, I: { plus: '', folder: '' }, KI: { dots: '' }, kNewHref: id => id,
   });
   vm.runInContext([fn(kept, 'function kLined('), fn(kept, 'function kTogether('), between(kept, 'const kAt = ', 'const kDay = '), between(kept, 'function kGroup(', "// (a workspace's mark where")].join('\n'), v);
@@ -408,7 +525,7 @@ const six = () => Array.from({ length: 6 }, (_, i) => ({ id: 's' + i, made: i + 
 
 test('no row is out of reach: "more" is there whenever one is neither in sight nor behind a line that is', () => {
   // (an older one looked at, opened from another list, does not stand in for the project's row of today)
-  const two = list([...six(), { id: 'recent', at: NOW - 60, made: 7, matter: garden, unseen: true }, { id: 'old', at: OLD, matter: garden }]);
+  const two = list([...six(), { id: 'recent', at: NOW - 90, made: 7, matter: garden, unseen: true }, { id: 'old', at: OLD, matter: garden }]);
   two.route.kept = 'old';
   assert.equal(two.shown(), 's0 s1 s2 s3 s4 s5 # Garden old 1 more');
   assert.match(two.draw(), /1 more<i class="ks-dot"/);
@@ -442,11 +559,11 @@ test('what a project keeps behind its line of older sessions takes no place, and
   assert.equal(v.shown(), 's0 s1 s2 s3 s4 s5 1 more');
   v.KV.open.add('w');
   assert.equal(v.shown(), 's0 s1 s2 s3 s4 s5 # Garden today 1 older');
-  // (the seventh at work: in sight, and its older ones come with a click)
-  v = list([...six(), { id: 'work', made: 8, at: NOW, live: 's', state: 'working', matter: garden }, { id: 'old', at: OLD, matter: garden }]);
-  assert.equal(v.shown(), 's0 s1 s2 s3 s4 s5 # Garden work 1 older');
+  // (the seventh with its terminal open: in sight, and its older ones come with a click)
+  v = list([...six(), { id: 'here', made: 8, at: NOW - 100, live: 's', state: 'idle', matter: garden }, { id: 'old', at: OLD, matter: garden }]);
+  assert.equal(v.shown(), 's0 s1 s2 s3 s4 s5 # Garden here 1 older');
   v.KV.mold.add('w|m');
-  assert.equal(v.shown(), 's0 s1 s2 s3 s4 s5 # Garden work old');  // ("Fold the older ones" under them)
+  assert.equal(v.shown(), 's0 s1 s2 s3 s4 s5 # Garden here old');  // ("Fold the older ones" under them)
   // (by name an old one comes first: six are shown all the same)
   v = list([{ id: 'a', at: OLD, matter: garden }, ...six(), { id: 'z', at: NOW, matter: garden }], 'name');
   assert.equal(v.shown(), 's0 s1 s2 s3 s4 s5 1 more');
@@ -474,7 +591,7 @@ test('a folded part of the list says what is in it: at work, at a prompt, replie
   Object.assign(rows[0], { state: 'waiting' }); rows[1].unseen = true; v.route.kept = 'one';
   assert.match(v.draw(), /ks-dot.*n hot.*<row>one</s);
   // (behind "N more": a reply not read)
-  const far = [...six(), { id: 'far', made: 9, at: NOW, unseen: true }], w = list(far);
+  const far = [...six(), { id: 'far', made: 9, at: NOW - 90, unseen: true }], w = list(far);
   assert.match(w.draw(), /1 more<i class="ks-dot"/);
   far[6].unseen = false;
   assert.match(w.draw(), /1 more<\/button>/);
@@ -484,16 +601,16 @@ test('the order is one order: a row equals itself, and ties and missing times go
   const rows = [{ id: 'b', at: NOW + 40000 }, { id: 'a', at: NOW + 40000 }, { id: 'c', made: 90, at: NOW + 50000 }, { id: 'old', at: NOW - 900000 }, { id: 'none' }, { id: 'absent' }];
   const v = list(rows), cmp = vm.runInContext('kSorter()', v), order = l => l.sort(cmp).map(k => k.id).join(' ');
   for (const a of rows) assert.equal(cmp(a, a), 0);
-  assert.deepEqual([order(rows.slice()), order(rows.slice().reverse())], ['a b c old absent none', 'a b c old absent none']);
+  assert.deepEqual([order(rows.slice()), order(rows.slice().reverse())], ['c a b old absent none', 'c a b old absent none']);
 });
 
 // ---------- the form for a new session, for a project ----------
 // (the page's own form, drawn and sent; the deck a stand-in that writes down what it is asked)
 function form(on) {
-  const nodes = {}, calls = [], said = [], sent = [];
+  const nodes = {}, calls = [], said = [], sent = [], told = [];
   for (const id of ['view', 'knH', 'knRow', 'knOpts', 'knRecover', 'knRv', 'knCwd']) nodes['#' + id] = { innerHTML: '' };
   delete nodes['#knCwd'];
-  nodes['#knText'] = { value: '', on: {}, addEventListener(what, does) { this.on[what] = does; }, focus() {} };
+  nodes['#knText'] = { id: 'knText', dataset: {}, value: '', on: {}, addEventListener(what, does) { this.on[what] = does; }, focus() {} };
   nodes['#knForm'] = { addEventListener() {} };
   nodes['#knGo'] = { disabled: false };
   const v = vm.createContext({
@@ -509,17 +626,19 @@ function form(on) {
     AG: { j: { into: { 'm-old': 'm-app' }, projects: [
       { id: 'm-app', title: 'app', path: '/home/me/work/app', paths: ['/home/me/work/app'] }, { id: 'm-lib', title: 'lib', path: '/home/me/work/lib', paths: ['/home/me/work/lib'] },
       { id: 'm-far', title: 'far', path: '/home/me/other/far', paths: ['/home/me/other/far'] }, { id: 'm-idea', title: 'idea', path: '', paths: [] }] } },
-    location: { hash: '' }, history: { replaceState: (_a, _b, h) => { v.location.hash = h; } }, document: { activeElement: null }, store: { get: (_k, d) => d, set() {} },
+    location: { hash: '' }, history: { replaceState: (_a, _b, h) => { v.location.hash = h; } }, document: { activeElement: null, querySelectorAll: fields(nodes), dispatchEvent: e => told.push([e.type, e.detail.kept, e.detail.text]) }, CustomEvent: class { constructor(type, o) { this.type = type; this.detail = o.detail; } }, store: { get: (_k, d) => d, set() {} },
     FULL: { claude: 'Claude Code', codex: 'Codex' }, KWAY: {}, KI: {}, I: { arrow: '', plus: '' }, RSPAN: {}, ago: () => '1h', mark: () => '', micBtn: () => '', kEnter: () => false,
     load: async () => {}, agAsk() {}, agNewHtml: (kind, cwd) => `<i class="use">${kind} at ${cwd}</i>`, drawAttn() {}, setTimeout: () => 0, render() {}, kSetupLook() {}, kSent: (...a) => sent.push(a),
     toast: (m, ok) => said.push([m, ok]), kDo: async (what, body) => { calls.push([what, JSON.parse(JSON.stringify(body))]); return { ok: true, kept: 'N' }; },
     api: async (what, body) => { calls.push([what, JSON.parse(JSON.stringify(body))]); return { ok: true, note: `note of ${body.id}. ${body.text}` }; },
   });
-  vm.runInContext([line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('), line(kept, 'const kSpace ='), line(kept, 'const kOf ='), line(kept, 'const kLive ='), line(kept, 'const kTitle ='), line(kept, 'const kAt ='),
+  // (which project one is now, by the state: place.js. This state names none, so that the deck's word with the agents' models does)
+  v.plIs = () => ''; v.plWordsOf = () => {};
+  vm.runInContext([words, between(kept, 'const knKey = ', '});\n'), '});', line(app, 'function readdress('), line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('), line(kept, 'const kSpace ='), line(kept, 'const kOf ='), line(kept, 'const kLive ='), line(kept, 'const kTitle ='), line(kept, 'const kAt ='), line(kept, 'const kDepth ='),
     between(kept, 'const kNewHref =', '// ---------- what needs the person, on a page of its own')].join('\n'), v);
   const draw = () => { for (const k of Object.keys(v.sig)) delete v.sig[k]; v.kDrawHome(); };
   v.kBuildHome(); draw();
-  return { v, nodes, calls, said, sent, draw, row: () => nodes['#knRow'].innerHTML, opts: () => nodes['#knOpts'].innerHTML };
+  return { v, nodes, calls, said, sent, told, draw, row: () => nodes['#knRow'].innerHTML, opts: () => nodes['#knOpts'].innerHTML, write: text => write(v, nodes['#knText'], text) };
 }
 const picked = (html, id) => (between(html, `id="${id}"`, '</select>').match(/value="([^"]*)" selected/) || [])[1];
 
@@ -531,13 +650,14 @@ test('a new session for a project: in its own folder, going on from its latest s
   assert.doesNotMatch(f.opts(), /Put away|A lib/);  // (neither one put away nor another project's)
   assert.match(f.row(), /<optgroup label="In this workspace">.*app.*lib.*<optgroup label="Others">.*far/s);
   assert.doesNotMatch(f.row(), /idea/);  // (no folder and no session: nowhere to start one)
-  f.nodes['#knText'].value = ' mend the switch ';
+  f.write(' mend the switch ');
   await f.v.kStart();
   assert.deepEqual(f.calls, [
     ['handover', { id: 'B', kind: 'claude', beside: true, text: 'mend the switch' }],
     ['new', { kind: 'claude', cwd: '/home/me/work/app', prompt: 'note of B. mend the switch', space: 'w1', worktree: false, matter: 'm-app', after: 'B' }]]);
   assert.equal(f.v.location.hash, '#/k/N');
   assert.deepEqual([f.sent.length, f.v.KN.busy, f.nodes['#knGo'].disabled], [0, false, false]);
+  assert.deepEqual(f.told, [['kstarted', 'N', 'mend the switch']]);  // (the person's words, without the note's)
 });
 
 test('from another of its sessions, or from none; by its old id; with none of its own', async () => {
@@ -549,7 +669,7 @@ test('from another of its sessions, or from none; by its old id; with none of it
   f = form('m-old');
   f.v.KN.from = ''; f.draw();
   assert.match(f.opts(), /<option value="" selected>From the start/);
-  f.nodes['#knText'].value = 'begin';
+  f.write('begin');
   await f.v.kStart();
   assert.deepEqual(f.calls, [['new', { kind: 'claude', cwd: '/home/me/work/app', prompt: 'begin', space: 'w1', worktree: false, matter: 'm-app' }]]);
   assert.equal(f.sent.length, 1);
@@ -557,6 +677,7 @@ test('from another of its sessions, or from none; by its old id; with none of it
   assert.deepEqual([picked(f.row(), 'knSpace'), picked(f.row(), 'knDir'), f.opts().includes('knFrom')], ['w2', '/home/me/other/far', false]);
   await f.v.kStart();
   assert.deepEqual(f.calls, [['new', { kind: 'claude', cwd: '/home/me/other/far', prompt: '', space: 'w2', worktree: false, matter: 'm-far' }]]);
+  assert.deepEqual(f.told, []);  // (nothing was written)
 });
 
 test('the + of a project’s line says which session; a project picked in the form is in the address', () => {
@@ -579,7 +700,7 @@ test('no session is started twice, on a note that failed, or before the project�
   assert.deepEqual(f.calls.map(c => c[0]), ['handover', 'new']);
   f = form('m-app');
   f.v.api = async () => ({ ok: false, msg: 'no such session' });
-  f.nodes['#knText'].value = 'kept';
+  f.write('kept');
   await f.v.kStart();
   assert.deepEqual([f.calls, f.said, f.nodes['#knText'].value, f.v.KN.busy], [[], [['no such session', false]], 'kept', false]);
   f = form('m-app');
@@ -652,24 +773,26 @@ test('what is started is what the form shows, though the deck’s word on it cha
   assert.deepEqual([f.calls.at(-1)[1].matter, f.calls.at(-1)[1].cwd], ['m-idea', '/home/me/work/new']);
 });
 
-test('words being written stay when another project’s link is followed, until they are sent', async () => {
-  const f = form('');
-  f.nodes['#knText'].value = 'a draft';
-  f.v.route.on = 'm-app'; f.v.kBuildHome(); f.draw();
-  assert.deepEqual([f.nodes['#knText'].value, picked(f.row(), 'knOn')], ['a draft', 'm-app']);
-  f.v.KV.seed = 'an idea'; f.v.kBuildHome(); f.draw();  // (an idea handed over from a report: under it)
-  assert.equal(f.nodes['#knText'].value, 'a draft\nan idea');
-  f.nodes['#knText'].on.input({ target: { value: 'typed' } });  // (what is typed is remembered for when the page is left)
-  assert.equal(f.v.KV.words, 'typed');
+test('words being written are those of the project they were begun for, until they are sent', async () => {
+  const f = form(''), text = f.nodes['#knText'], go = on => { f.v.route.on = on; f.v.kBuildHome(); f.draw(); return text.value; };
+  f.write('a draft');
+  // (another project's link followed: a form of its own; and there again on the way back)
+  assert.deepEqual([go('m-app'), picked(f.row(), 'knOn'), go(undefined)], ['', 'm-app', 'a draft']);
+  // (another picked in the form itself: they go along, before those that were begun for it)
+  go('m-app'); f.write('of the app'); go(undefined);
+  f.v.kOnGo('m-app'); f.draw();
+  assert.deepEqual([text.value, go(undefined), go('m-app')], ['a draft\nof the app', '', 'a draft\nof the app']);
+  f.v.KV.seed = 'an idea';  // (handed over from a report: under it)
+  assert.equal(go('m-app'), 'a draft\nof the app\nan idea');
   await f.v.kStart();
-  assert.match(f.calls[0][1].text, /a draft\nan idea/);
-  assert.deepEqual([f.nodes['#knText'].value, f.v.KV.words], ['', '']);
+  assert.match(f.calls[0][1].text, /a draft\nof the app\nan idea/);
+  assert.deepEqual([text.value, f.v.KV.words, f.v.WORDS.size], ['', '', 0]);
 });
 
 test('a note about another project than the form’s starts nothing', async () => {
   const f = form('m-app');
   f.v.api = async () => ({ ok: true, note: 'about lib', project: 'm-lib' });
-  f.nodes['#knText'].value = 'go on';
+  f.write('go on');
   await f.v.kStart();
   assert.deepEqual([f.calls, f.said.length, f.nodes['#knText'].value, f.v.KN.busy], [[], 1, 'go on', false]);
   f.v.api = async () => ({ ok: true, note: 'about nothing', project: '' });  // (taken out of the project)
@@ -702,8 +825,8 @@ test('a note shown on a session’s page goes with the project it is about', asy
 
 test('on a phone a second tap waits for the first one’s answer, and no form is opened over another', async () => {
   const f = form('m-app'), known = f.v.AG.j, opened = [];
-  let answer, asks = 0;
-  Object.assign(f.v, { phone: () => true, AbortController, clearTimeout() {}, fetch: () => { asks++; return new Promise(r => { answer = r; }); }, openNew: (_, o) => { opened.push(o.cwd || ''); f.nodes['#newSess'].hidden = false; } });
+  let answer, words, asks = 0;
+  Object.assign(f.v, { nsAsked: 0, phone: () => true, AbortController, clearTimeout() {}, fetch: () => { asks++; return new Promise(r => { answer = r; }); }, openNew: (_, o) => { opened.push(o.cwd); words = o.prompt; f.nodes['#newSess'].hidden = false; } });
   f.nodes['#newSess'] = { hidden: true };
   vm.runInContext([fn(source('agents.js'), 'async function agAsk('), 'async function tap(href) { let el; const e = { preventDefault() {} }, q = () => ({ getAttribute: () => href });',
     between(kept, '  if (phone()) {  // (a phone: its own form', '  const cur = () =>'), '}'].join('\n'), f.v);
@@ -713,6 +836,12 @@ test('on a phone a second tap waits for the first one’s answer, and no form is
   let taps = [f.v.tap('#/new/m-app'), f.v.tap('#/new/m-app')];
   answer(found); await Promise.all(taps);
   assert.deepEqual([asks, opened], [1, ['/home/me/work/app']]);
+  // (another project's + tapped meanwhile: that one opens, and only that one)
+  known.projects.push({ id: 'm-lib', title: 'Library', path: '/home/me/work/lib' });
+  none();
+  taps = [f.v.tap('#/new/m-app'), f.v.tap('#/new/m-lib')];
+  answer(found); await Promise.all(taps);
+  assert.deepEqual([asks, opened], [1, ['/home/me/work/lib']]);
   // (the plain form opened, or another page gone to, while it was asked)
   none();
   taps = f.v.tap('#/new/m-app'); f.nodes['#newSess'].hidden = false; answer(found); await taps;
@@ -724,10 +853,14 @@ test('on a phone a second tap waits for the first one’s answer, and no form is
   none();
   taps = f.v.tap('#/new/m-app'); answer({ ok: false }); await taps;
   assert.deepEqual([opened, f.said.length], [[], 2]);
-  // (answered, and none of that name: the plain form)
+  // (answered, and none of that name: the form, with no folder, so that it does not start in the one used last)
   none();
   taps = f.v.tap('#/new/m-none'); answer(found); await taps;
   assert.deepEqual([opened, f.said.length], [[''], 2]);
+  // (opened with words for it, as the person’s tasks do: they stand in the form, in the project’s folder)
+  none();
+  taps = f.v.kNewPhone('m-app', { prompt: 'write it' }); answer(found); await taps;
+  assert.deepEqual([opened, words], [['/home/me/work/app'], 'write it']);
 });
 
 test('the + of the project whose form is in front already takes the latest too', async () => {
@@ -744,20 +877,20 @@ test('while the note is being written the words stand still: none written meanwh
   // (dictated ones come into the box all the same: they stay in it)
   const d = form('m-app');
   let done;
-  d.nodes['#knText'].value = 'send this';
+  d.write('send this');
   d.v.api = () => new Promise(r => { done = r; });
   const start = d.v.kStart();
   assert.match(d.nodes['#knText'].readOnly + '', /true/);
   d.v.kBuildHome();  // (the form made anew meanwhile, by another project's link)
   assert.match(d.nodes['#view'].innerHTML, /<textarea id="knText" rows="3" readonly /);
-  d.nodes['#knText'].value = 'send this, after a look';
+  d.write('send this after a look');
   done({ ok: true, note: 'note' });
   await start;
-  assert.deepEqual([d.nodes['#knText'].value, d.v.KV.words], ['send this, after a look', 'send this, after a look']);
+  assert.deepEqual([d.nodes['#knText'].value, d.v.KV.words], ['after a look', 'after a look']);  // (what was sent leaves it)
 
   const f = form('m-app');
   let go;
-  f.nodes['#knText'].value = 'first';
+  f.write('first');
   f.v.api = () => new Promise(r => { go = r; });
   const one = f.v.kStart();
   assert.equal(f.nodes['#knText'].readOnly, true);
@@ -868,9 +1001,9 @@ test('a stalled poll times out and releases a queued refresh', async () => {
 // (the deck's first answer may be here before the last script is read: what was drawn then goes with the frame that a
 // later script builds again, and is drawn anew only if what `draw` remembers of it is let go of first)
 test('a page a later script builds again is drawn anew', () => {
-  for (const name of ['app.js', 'kept.js', 'desk.js', 'pack.js', 'over.js', 'files.js']) {
-    const at = source(name).split('\n').filter(l => /route = parseRoute\(\);.*build\(\); render\(\);/.test(l));
+  for (const name of ['app.js', 'kept.js', 'desk.js', 'pack.js', 'over.js', 'files.js', 'material.js', 'project.js']) {
+    const text = source(name), at = [...text.matchAll(/route = (to \|\| )?parseRoute\(\);/g)].map(m => text.slice(Math.max(0, m.index - 130), m.index + 330)).filter(s => /parseRoute\(\);((?!function |addEventListener)[\s\S])*?\bbuild\(\);\s*render\(\);/.test(s));
     assert.ok(at.length, name);
-    for (const l of at) assert.match(l, /delete sig\[k\];/, name + ': ' + l.trim().slice(0, 160));
+    for (const s of at) assert.match(s, /delete sig\[k\];/, name + ': ' + s.trim());
   }
 });

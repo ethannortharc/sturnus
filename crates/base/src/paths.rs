@@ -282,7 +282,13 @@ pub fn is_shut(p: &str) -> bool {
 /// really lies. Each step is asked of before anything is read at it, so that nothing in a shut folder is looked at,
 /// not a name: `realpath` would read every step of the way, the last of them inside the folder.
 pub fn is_shut_real(p: &str) -> bool {
-    if !shuts() || p.is_empty() {
+    shuts() && leads_into(p, &is_shut)
+}
+
+/// Whether P, followed link by link from the root, comes to a place that is INTO. Each step is asked of before anything
+/// is read at it.
+pub fn leads_into(p: &str, into: &dyn Fn(&str) -> bool) -> bool {
+    if p.is_empty() {
         return false;
     }
     // (the steps still to be taken, the next one last)
@@ -313,7 +319,7 @@ pub fn is_shut_real(p: &str) -> bool {
             continue;
         }
         let next = format!("{}/{c}", at.trim_end_matches('/'));
-        if is_shut(&next) {
+        if into(&next) {
             return true;
         }
         let to = std::fs::symlink_metadata(&next)

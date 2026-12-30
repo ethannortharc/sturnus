@@ -11,7 +11,7 @@
     "summary": null,
     "link": null,
     "where": null,
-    "tags": {"most": 10, "each": 20, "about": "Topics, without #.", "about_zh": "话题，不带 #。"},
+    "tags": {"most": 10, "each": 20, "mark": "#", "about": "Topics, without #.", "about_zh": "话题，不带 #。"},
     "images": {"least": 0, "most": 18, "about": "The first picture is the cover.", "about_zh": "第一张图是封面。"},
     "video": {"needed": false},
     "either": [["images", "video"]],

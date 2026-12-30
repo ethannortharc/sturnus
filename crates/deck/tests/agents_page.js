@@ -33,6 +33,7 @@ const real = [
   line(read('rules.js'), 'const rlHref = '), line(read('rules.js'), 'const agTabs = '), read('agents.js').replace(/^'use strict';$/m, ''),
 ].join('\n');
 
+const held = () => (input.held ? new Promise(go => input.held.push(go)) : null);
 const heard = {}, calls = [], toasts = [], answers = [], waits = [];  // (WAITS: what the page does a moment later)
 const node = () => ({ innerHTML: '', contains: () => false, classList: { toggle() {} } });
 const nodes = { '#view': node(), '#agList': node(), '#agMvs': node() };
@@ -42,8 +43,9 @@ const given = {
   document: { hidden: false, activeElement: null, addEventListener: (what, f) => { heard[what] = f; }, querySelector: () => null, querySelectorAll: () => [] },
   $: sel => nodes[sel] || null, setInterval() {}, setTimeout: f => waits.push(f), clearTimeout() {}, render() {}, load: async () => {}, confirm: () => true,
   toast: (msg, ok) => toasts.push([msg, ok]), kAgentsHtml: () => '', kAgentsSig: () => null,
-  fetch: async url => ({ ok: true, status: 200, json: async () => (url === '/api/agents' ? JSON.parse(JSON.stringify(input.page)) : (calls.push([url]), answers.shift())) }),
-  api: async (what, body) => { calls.push([what, JSON.parse(JSON.stringify(body))]); return answers.shift() || { ok: true }; },
+  // (HELD: what is asked for now is answered when it is let go, with what was so when it was asked)
+  fetch: async url => { if (input.deaf) throw new Error('no answer'); const page = JSON.stringify(input.page); await held(); return { ok: true, status: 200, json: async () => (url === '/api/agents' ? JSON.parse(page) : (calls.push([url]), answers.shift())) }; },
+  api: async (what, body) => { calls.push([what, JSON.parse(JSON.stringify(body))]); await held(); return answers.shift() || { ok: true }; },
   __late: async () => { for (const f of waits.splice(0)) await f(); }, __waits: () => waits.length,
   __in: input, __assert: assert, __heard: heard, __calls: calls, __toasts: toasts, __answers: answers, __nodes: nodes,
 };
@@ -173,9 +175,38 @@ __done = (async () => {
     // (pulled open, it is so when it is drawn again)
     { const d = { open: false }, tap = () => __heard.click({ target: { closest: x => (x === '[data-ag-day]' ? { dataset: {}, closest: () => d } : null) } });
       await tap(); a.ok(/<details class="ag-day" open/.test(starts())); d.open = true; await tap(); a.ok(!/<details class="ag-day" open/.test(starts())); }
-    { sent(); __toasts.length = 0; const box = { dataset: { agStarts: '' }, checked: false, blur() {} };
-      __heard.change({ target: box }); await settle(); await settle(); a.deepEqual(sent(), [['agents', { do: 'starts', on: false }]]); a.equal(__toasts.length, 1); a.equal(box.checked, false);
-      __answers.push({ ok: false, msg: 'no' }); __heard.change({ target: box }); await settle(); await settle(); a.equal(box.checked, true, 'refused, the switch stands as it was'); sent(); }
+    // (each switch: it shows what the deck has once it was asked again; where that brings no answer, what was done, or
+    // where nothing was, what it had last)
+    const switched = async (name, what, has, put) => {
+      const was = has(__in.page), box = { dataset: { [name]: '' }, checked: false, blur() {} };
+      const go = async (on, deck, deaf, answer) => { put(__in.page, deck); __in.deaf = deaf; if (answer) __answers.push(answer); box.checked = on; __toasts.length = 0; __heard.change({ target: box }); await settle(); await settle(); a.deepEqual(sent(), [['agents', { do: what, on }]]); return [box.checked, has(AG.j), __toasts.length]; };
+      sent();
+      a.deepEqual(await go(false, false, false), [false, false, 1], what + ': done');
+      a.deepEqual(await go(true, true, false), [true, true, 1]);
+      a.deepEqual(await go(false, true, false, { ok: false, msg: 'no' }), [true, true, 1], 'refused, it stands as it was');
+      a.deepEqual(await go(false, false, true), [false, false, 1], 'done, and not read again');
+      a.deepEqual(await go(true, false, true, { ok: false, msg: 'no' }), [false, false, 1], 'refused, and not read again');
+      // (pressed twice: the second goes out once the first is done and was asked about, and is what holds at the end)
+      const rest = async () => { for (let i = 0; i < 12; i++) await settle(); }, press2 = on => { box.checked = on; __heard.change({ target: box }); };
+      for (const deaf of [false, true]) {
+        put(__in.page, true); __in.deaf = false; AG.at = 0; await agAsk(true); __in.deaf = deaf; __in.held = [];
+        press2(false); await rest(); press2(true); await rest(); a.deepEqual(sent(), [['agents', { do: what, on: false }]]);
+        put(__in.page, false); while (__in.held.length) { __in.held.shift()(); await rest(); if (__calls.length) break; }
+        a.deepEqual(sent(), [['agents', { do: what, on: true }]]); put(__in.page, true); while (__in.held.length) { __in.held.shift()(); await rest(); }
+        a.deepEqual([box.checked, has(AG.j)], [true, true], 'the last of two');
+      }
+      // (what was asked for before it was done says what was, and comes last)
+      __in.deaf = false; AG.at = 0; __in.held = []; press2(false); await rest(); AG.busy = false; agAsk(true); await rest(); const [done, old] = __in.held.splice(0);
+      __in.held = null; put(__in.page, false); done(); await rest(); a.deepEqual([box.checked, has(AG.j)], [false, false]); old(); await rest(); a.deepEqual([box.checked, has(AG.j)], [false, false], 'an older answer');
+      sent();
+      put(__in.page, was); __in.deaf = false; AG.at = 0; await agAsk(true); a.equal(has(AG.j), was);
+    };
+    await switched('agStarts', 'starts', j => j.starts.on, (j, on) => { j.starts.on = on; });
+    // (whether a folder is trusted where a session is opened: what each means, and the switch)
+    { const said = on => { const was = AG.j.trust; AG.j.trust = on; const h = agTrustHtml(); AG.j.trust = was; return safe(h); }, zh = lang === 'zh', h = said(true), off = said(false);
+      a.match(h, /<input type="checkbox" data-ag-trust checked/); a.ok(h.includes('hooks') && /Claude Code[^<]*Codex/.test(h), h); a.match(h, zh ? /只在你信任过的地方/ : /only where you have trusted/);
+      a.ok(!/data-ag-trust checked/.test(off) && !off.includes('hooks'), off); a.match(off, zh ? /自己决定问不问；[^<]*等你确认/ : /decide themselves whether to ask; [^<]*until you have answered/);
+      await switched('agTrust', 'trust', j => j.trust, (j, on) => { j.trust = on; }); }
 
     // an update: where others would be cut off the deck asks first, and only a yes goes on
     a.ok(!agUpHtml({ kind: 'claude', here: false })); a.match(safe(agUpHtml({ kind: 'claude', here: true, version: '2.0.0' })), /data-ag-update="claude"/);

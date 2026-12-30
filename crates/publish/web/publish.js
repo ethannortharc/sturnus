@@ -39,8 +39,9 @@
 // Of a version, by its id: `drawn`: what the page shows it to say, when it had last changed, and what goes with it (its
 // piece's link; `seen`: what a session would be given beside it); `edit`: the fields typed
 // into since; `base`: `drawn` as the person began to type; `kept`: what the deck kept of it for this page, until a
-// reading has it too; `going`: being made final or handed over)
-const PB = { j: null, t: null, lots: [], lotsOf: '', lotsAt: 0, at: 0, busy: false, again: false, run: null, open: {}, cell: '', forms: {}, drawn: {}, edit: {}, base: {}, kept: {}, going: {}, pick: {}, sure: null, files: {}, url: {}, hand: {}, acct: {}, fill: null, turn: {}, n: 0, read: 0, laid: [], keys: null, stood: '', plat: {}, how: false, sig: '', redraw: false };
+// reading has it too; `going`: being made final or handed over; `way`: which the person picked of the two it is shown in,
+// as it will look (`look`) or its fields (`edit`))
+const PB = { j: null, t: null, lots: [], lotsOf: '', lotsAt: 0, at: 0, busy: false, again: false, run: null, open: {}, cell: '', forms: {}, drawn: {}, edit: {}, base: {}, kept: {}, going: {}, pick: {}, way: {}, sure: null, files: {}, url: {}, hand: {}, acct: {}, fill: null, turn: {}, n: 0, read: 0, laid: [], keys: null, stood: '', plat: {}, how: false, sig: '', redraw: false };
 const PB2 = { parseRoute: window.parseRoute, build: window.build, render: window.render, crumb: window.dkCrumb, brief: DKX.brief, briefSig: DKX.briefSig };
 const PB_HASH = /^#\/publish(\/|$)/;
 DKP.push('publish');
@@ -74,6 +75,13 @@ const pbCountX = s => {
 const pbCountAs = (take, s) => (take && take.count === 'x' ? pbCountX(s) : pbCount(s));
 // (a thread's posts, parted by a line that holds only ---: platforms.rs posts_of)
 const pbPosts = s => pbT(s).split('\n').reduce((a, l) => { if (l.trim() === '---') a.push(''); else a[a.length - 1] = a[a.length - 1] ? a[a.length - 1] + '\n' + l : l; return a; }, ['']).map(p => p.trim()).filter(Boolean);
+// (a version's tags one by one, and as they are put in: with the mark that stands before each where they are words of the
+// post; else parted by commas, as a field of them takes them. platforms.rs tags_words)
+const pbTagsOf = s => pbT(s).split(/[,，]/).map(t => t.replace(/^[\s#＃]+/, '').replace(/\s+/g, ' ').trim()).filter(Boolean);
+const pbTagMark = p => pbT(pbO(pbTake(p, 'tags')).mark);
+const pbTagged = (p, s) => pbTagsOf(s).map(t => pbTagMark(p) + t).join(pbTagMark(p) ? ' ' : ', ');
+// (a thread's posts as they go out: its tags stand at the end of the first where they are words of it. thread_of there)
+const pbThread = (p, text, tags) => { const [first, ...more] = pbPosts(text), words = pbTagMark(p) && pbTagged(p, tags); return first === undefined ? [] : [words ? `${first}\n\n${words}` : first, ...more]; };
 const pbNum = v => { const n = pbN(v); return n == null ? '' : esc((Math.round(n * 100) / 100).toLocaleString()); };
 const pbWhen = t => (pbN(t) > 0 ? esc(agoT(t)) : '');
 // (an address is drawn as a link only when it is a whole http or https one)
@@ -256,15 +264,15 @@ function pbFilesOf(pc, v) {
 const pbTicked = (picked, files, id, on) => [...picked.filter(x => x !== id && !files.some(f => f.id === x && f.there === false)), ...(on ? [id] : [])];
 const pbAsOf = (pc, v) => ({ at: pbN(v.at), pc: { id: pc.id, files: pbFilesOf(pc, v) }, platform: v.platform, ...pbSays(v) });
 // (what a session is given beside the version, as it is said beside 「让会话去填」 and sent as that is pressed: the piece's
-// link, the platform's page and steps (`rev`), the account, the agent and how it is started. What was typed of these and is
-// not kept yet is kept first)
-function pbGoesWith(pc, p) {
+// link, the platform's page and steps (`rev`), the account, the agent and how it is started, and which picture each file is
+// (`files`: a file given again keeps its id). What was typed of these and is not kept yet is kept first)
+function pbGoesWith(pc, v, p) {
   const f = { ...pbO(PB.j && PB.j.fill), ...PB.fill }, w = k => pbT(f[k]).trim();
-  return { link: pbTake(p, 'link') ? pbT(pc.link) : '', platform: pbT(p.rev), account: Object.prototype.hasOwnProperty.call(PB.acct, p.id) ? PB.acct[p.id] : pbT(pbO(p.account).account), agent: w('agent') || 'claude', model: w('model'), effort: w('effort'), mode: w('mode') };
+  return { files: Object.fromEntries(pbFilesOf(pc, v).map(f => [f.id, f.there === false ? '' : pbT(f.v)])), link: pbTake(p, 'link') ? pbT(pc.link) : '', platform: pbT(p.rev), account: Object.prototype.hasOwnProperty.call(PB.acct, p.id) ? PB.acct[p.id] : pbT(pbO(p.account).account), agent: w('agent') || 'claude', model: w('model'), effort: w('effort'), mode: w('mode') };
 }
 const pbTakesWords = v => pbT(v.state) === 'draft' && v.cut !== true;
 const pbForget = vid => { delete PB.edit[vid]; delete PB.base[vid]; };
-const pbEdit = vid => { if (!PB.edit[vid]) { PB.edit[vid] = {}; PB.base[vid] = pbO(PB.drawn[vid]); } return PB.edit[vid]; };
+const pbEdit = vid => { if (!PB.edit[vid]) { PB.edit[vid] = {}; PB.base[vid] = pbO(PB.drawn[vid]); PB.way[vid] = 'edit'; } return PB.edit[vid]; };
 // (the fields typed into that another changed too since the person began, and not to the same)
 const pbClash = v => { const ed = PB.edit[v.id], b = PB.base[v.id], now = pbSays(v); return ed && b && b.at !== pbN(v.at) ? Object.keys(ed).filter(f => !pbSame(f, now[f], b[f]) && !pbSame(f, now[f], ed[f])) : []; };
 // (before the versions are drawn: what was typed and is kept by now is no change any more; and where another changed only
@@ -359,12 +367,13 @@ function pbCellHtml(pc, v) {
 }
 // (a field's count against its limit, counted as its platform counts: [the words, whether it is over]; of a thread,
 // its longest post)
-function pbCnt(take, val) {
+function pbCnt(p, f, val, tags) {
+  const take = pbTake(p, f);
   const most = pbN(take && take.most) || 0, posts = pbN(take && take.posts) || 0;
   if (!most) return ['', false];
   const how = take.count === 'x' ? tt('（按 X 的算法）', ' (as X counts)') : '';
   if (posts > 1) {
-    const n = Math.max(0, ...pbPosts(val).map(p => pbCountAs(take, p)));
+    const n = Math.max(0, ...pbThread(p, val, tags).map(x => pbCountAs(take, x)));
     return [tt(`每条 ≤ ${most}${how}，用只有 --- 的一行分开 · 最长一条 ${n}`, `each post ≤ ${most}${how}, parted by a line of --- · the longest ${n}`), n > most];
   }
   const n = pbCountAs(take, val);
@@ -374,48 +383,48 @@ function pbCnt(take, val) {
 function pbFieldHtml(v, p, f, edit) {
   const t = pbTake(p, f);
   if (!t) return '';
-  const val = edit && Object.prototype.hasOwnProperty.call(edit, f) ? edit[f] : pbSays(v)[f];
-  const [cnt, over] = f === 'tags' ? ['', false] : pbCnt(t, val);
-  const lock = !pbTakesWords(v) || !!PB.going[v.id];  // (a final one is copied and handed over as it is kept: to change it, 「改回草稿」)
+  const says = { ...pbSays(v), ...edit }, val = says[f];
+  const [cnt, over] = f === 'tags' ? ['', false] : pbCnt(p, f, val, says.tags);
+  const lock = !!PB.going[v.id];
   const about = esc(LANG === 'en' ? pbT(t.about) : (pbT(t.about_zh) || pbT(t.about)));
   const count = cnt ? `<span class="pb-cnt${over ? ' over' : ''}" data-pb-cnt="${esc(f)}">${esc(cnt)}</span>` : '';
   const big = f === 'text' || f === 'summary';
   const wide = big || f === 'title' || f === 'link';  // (a title and a link are read whole: a row of their own)
   const input = big ? `<textarea class="pb-in" data-pb-f="${esc(f)}" rows="${f === 'text' ? 8 : 2}"${lock ? ' readonly' : ''} spellcheck="false">${esc(val)}</textarea>`
     : `<input class="pb-in" data-pb-f="${esc(f)}" value="${esc(val)}"${lock ? ' readonly' : ''} autocomplete="off" spellcheck="false">`;
-  return `<label class="pb-f${wide ? ' wide' : ''}"><span>${pbField(f)}${t.needed ? '<i aria-hidden="true">*</i>' : ''}${count}</span>${input}${about ? `<small>${about}</small>` : ''}${v.state === 'ready' || v.state === 'filling' || v.state === 'posted' ? `<button type="button" class="dk-btn pb-copy" data-pb-copy="${esc(f)}" data-pb-v="${esc(v.id)}">${tt('复制', 'Copy')}</button>` : ''}</label>`;
+  return `<label class="pb-f${wide ? ' wide' : ''}"><span>${pbField(f)}${t.needed ? '<i aria-hidden="true">*</i>' : ''}${count}</span>${input}${about ? `<small>${about}</small>` : ''}</label>`;
 }
-// (the link it goes out with is its piece's: shown here, where it is made final and copied, and changed there)
-function pbLinkHtml(pc, v, p) {
+// (the link it goes out with is its piece's: shown here, and changed there)
+function pbLinkHtml(pc, p) {
   const t = pbTake(p, 'link');
   if (!t) return '';
   const about = LANG === 'en' ? pbT(t.about) : (pbT(t.about_zh) || pbT(t.about));
-  return `<label class="pb-f wide"><span>${pbField('link')}${t.needed ? '<i aria-hidden="true">*</i>' : ''}</span><input class="pb-in" data-pb-f="link" value="${esc(pbT(pc.link))}" readonly placeholder="${esc(tt('这篇稿没有填链接', 'The piece has no link'))}" autocomplete="off" spellcheck="false"><small>${about ? `${esc(about)} ` : ''}${tt('这篇稿的几个版本共用它，在「改这篇稿」里改。', 'Every version of the piece shares it: change it with “Change the piece”.')}</small>${pbT(pc.link) && (v.state === 'ready' || v.state === 'filling' || v.state === 'posted') ? `<button type="button" class="dk-btn pb-copy" data-pb-copy="link" data-pb-v="${esc(v.id)}">${tt('复制', 'Copy')}</button>` : ''}</label>`;
+  return `<label class="pb-f wide"><span>${pbField('link')}${t.needed ? '<i aria-hidden="true">*</i>' : ''}</span><input class="pb-in" data-pb-f="link" value="${esc(pbT(pc.link))}" readonly placeholder="${esc(tt('这篇稿没有填链接', 'The piece has no link'))}" autocomplete="off" spellcheck="false"><small>${about ? `${esc(about)} ` : ''}${tt('这篇稿的几个版本共用它，在「改这篇稿」里改。', 'Every version of the piece shares it: change it with “Change the piece”.')}</small></label>`;
 }
 // (what keeps it from being final: over a limit, missing, otherwise wrong)
-function pbCheckHtml(v) {
+// (it is said of what is kept: with something typed and not saved, UNSAVED, the line says so)
+function pbCheckHtml(v, unsaved) {
   const c = pbO(v.check), over = pbA(c.over).filter(o => o && typeof o === 'object'), miss = pbA(c.missing).filter(m => typeof m === 'string'), wrong = pbA(c.wrong).filter(w => typeof w === 'string');
   if (!over.length && !miss.length && !wrong.length) return '';
   const words = [...over.map(o => o.field === 'post' ? tt(`第 ${pbN(o.post) || 0} 条 ${pbN(o.n) || 0}/${pbN(o.most) || 0}`, `post ${pbN(o.post) || 0}: ${pbN(o.n) || 0}/${pbN(o.most) || 0}`) : `${pbField(pbT(o.field).replace(/^(tag|tags_total)$/, 'tags').replace(/^posts$/, 'text'))} ${pbN(o.n) || 0}/${pbN(o.most) || 0}`),
     ...miss.map(m => tt(`缺${m.split('|').map(pbField).join('或')}`, `${m.split('|').map(pbField).join(' or ')} needed`)),
     ...wrong.map(w => w.startsWith('apart:') ? tt(`${w.slice(6).split('|').map(pbField).join('和')}不能一起`, `${w.slice(6).split('|').map(pbField).join(' and ')} not together`) : w.startsWith('where') ? tt('发到哪里的写法不对', 'where it goes is not of the right shape') : tt('有不能发的文件', 'a file of a kind it does not take'))];
-  return `<p class="pb-check">${tt('定稿前要改：', 'To mend before it is final: ')}${words.join(tt('；', '; '))}</p>`;
+  return `<p class="pb-check">${unsaved ? tt('照已经保存的内容，定稿前要改：', 'As it was last saved, to mend before it is final: ') : tt('定稿前要改：', 'To mend before it is final: ')}${words.join(tt('；', '; '))}</p>`;
 }
-// (FILES, each with a box (ATTR), those in PICKED ticked and, where there are two or more, numbered as they go out: in the
-// order they were picked in. BESIDE: what stands after a ticked one)
-function pbTicks(files, picked, attr, lock, beside) {
+// (FILES of the matter MID, each with a box (ATTR), a picture shown small, those in PICKED ticked and, where there are two or
+// more, numbered as they go out: in the order they were picked in. KEY: whose boxes these are)
+function pbTicks(mid, key, files, picked, attr, lock) {
   const many = picked.length > 1;
   return files.map(f => {
     const i = picked.indexOf(f.id), gone = f.there === false;
-    return `<label class="pb-file${i < 0 ? '' : ' on'}"><input type="checkbox" ${attr}="${esc(f.id)}"${i < 0 ? '' : ' checked'}${lock || (gone && i < 0) ? ' disabled' : ''}>${many && i >= 0 ? `<b class="i">${i + 1}</b>` : ''}<span>${gone ? tt('（不在了）', '(gone)') : pbLine(f.name)}</span><small>${f.out ? tt('这篇稿里已经拿掉了', 'taken off the piece') : esc(pbT(f.kind))}</small>${beside && i >= 0 && !gone ? beside(f) : ''}</label>`;
+    return `<label class="pb-file${i < 0 ? '' : ' on'}"><input type="checkbox" ${attr}="${esc(f.id)}"${i < 0 ? '' : ' checked'}${lock || (gone && i < 0) ? ' disabled' : ''}>${many && i >= 0 ? `<b class="i">${i + 1}</b>` : ''}${!gone && pbT(f.kind) === 'image' ? pbImg(mid, f, `t ${key}`) : ''}<span>${gone ? tt('（不在了）', '(gone)') : pbLine(f.name)}</span><small>${f.out ? tt('这篇稿里已经拿掉了', 'taken off the piece') : esc(pbKind(f))}</small></label>`;
   }).join('') + (many ? `<small class="ord">${tt('数字是发出去的先后：后勾的排在后面', 'The numbers are the order they go out in: the one ticked last goes last')}</small>` : '');
 }
-// (the files of the version, each picked or not; the picked ones downloadable once it is final)
-function pbFilesHtml(pc, v) {
-  const files = pbFilesOf(pc, v), takes = pbTakesWords(v), final = v.state === 'ready' || v.state === 'filling';
-  if (!files.length) return '';
-  const dl = f => (final ? `<a class="dl" href="/api/file?id=${encodeURIComponent(pbT(pc.matter))}&item=${encodeURIComponent(pbT(f.id))}" download title="${esc(tt('下载', 'Download'))}">↓</a>` : '');
-  return `<div class="pb-files"><span class="h">${tt('图片和视频', 'Pictures and video')}</span>${pbTicks(files, (takes && PB.edit[v.id] || {}).files || pbSays(v).files, 'data-pb-file', !takes || !!PB.going[v.id], dl)}</div>`;
+// (the files of the version, each picked or not; and where the piece has none, how it comes to have some)
+function pbFilesHtml(pc, v, p) {
+  const files = pbFilesOf(pc, v), shows = pbTake(p, 'images') && pbN(pbTake(p, 'images').most) > 0 || pbTake(p, 'video');
+  if (!files.length && !shows) return '';
+  return `<div class="pb-files"><span class="h">${tt('图片和视频', 'Pictures and video')}</span>${files.length ? pbTicks(pc.matter, v.id, files, pbO(PB.edit[v.id]).files || pbSays(v).files, 'data-pb-file', !!PB.going[v.id]) : `<span class="none">${tt('这篇稿还没有图片和视频：点下面的「改这篇稿」，从项目的「页面和文件」里选', 'The piece has no pictures or video yet: press “Change the piece” below, and choose from the project’s pages and files')}</span>`}</div>`;
 }
 // (what a field holds, in words: the files picked by their names, in their order)
 const pbWords = (pc, f, x) => { const s = f === 'files' ? pbA(x).map(id => { const o = pbA(pc.files).find(o => o && o.id === id); return o ? dkSee(o.name) : tt('（不在了）', '(gone)'); }).join(tt('、', ', ')) : pbT(x); return s ? esc(s) : f === 'files' ? tt('（没有选）', '(none picked)') : tt('（空的）', '(empty)'); };
@@ -442,15 +451,129 @@ const pbLostHtml = pc => Object.keys(PB.edit).filter(vid => pbO(pbO(PB.base[vid]
   const id = PB.base[vid].platform, name = pbPName(pbPlat(id), id);
   return pbUnsavedHtml(vid, tt(`「${name}」那一版不在了，你还有没保存的改动：`, `The version for ${name} is gone; changes of yours were not saved:`));
 }).join('');
+// ---------- a version as it will look ----------
+// A version is shown as its post will be, with its pictures, its video and its text laid out; its fields are a press away
+// (「修改」), for as long as it takes words. How a platform's posts look is read from its file, not known by its name: a text
+// that is a thread is a card for each post; one that is Markdown is an article, with each picture at the line that names it;
+// any other is its pictures, then its words. What is typed and not saved yet is shown too: it is what the person looks at.
+// What a platform does not take does not go out there, and is said under the post, not shown in it.
+const pbWay = v => (!pbTakesWords(v) ? 'look' : PB.way[v.id] || (PB.edit[v.id] || !(pbT(v.title) || pbT(v.text)) ? 'edit' : 'look'));
+const pbKind = f => { const k = pbT(f.kind); return k === 'image' ? tt('图片', 'picture') : k === 'video' ? tt('视频', 'video') : k ? tt('别的文件', 'another file') : ''; };
+// (a file by its name, with the ending of what it is: by that the page knows how to show it, whatever it was called; and a
+// path of that ending, for what a name can hold is not always a path)
+const pbNamed = f => { const n = dkSee(f.name), film = pbT(f.kind) === 'video'; return (film ? /\.(mp4|mov|m4v|webm)$/i : /\.(png|jpe?g|gif|webp)$/i).test(n) ? n : `${n}${film ? '.mp4' : '.png'}`; };
+const pbPath = f => './file.' + pbNamed(f).split('.').pop().toLowerCase();
+// (where show.js reads it: files.js, SHOW.from.file)
+const pbFrom = (mid, f) => ['file', mid, f.id, f.v].map(x => encodeURIComponent(pbT(x))).join(':');
+const pbSrc = (mid, f) => flFileUrl(pbT(mid), pbT(f.id), pbT(f.v));
+// (to be downloaded: the very version that is shown, or none)
+const pbGet = (mid, f) => pbSrc(mid, f) + (pbT(f.v) ? `&is=${encodeURIComponent(f.v)}` : '');
+// (KEY and the file say which picture of the page this is, and which version of the file: one that is still there as the page
+// is drawn anew stays the one it was, pbHold)
+const pbMedia = (key, f) => esc(`${key} ${pbT(f.id)} ${pbT(f.v)}`);
+const pbImg = (mid, f, key) => `<img data-pb-media="${pbMedia(key, f)}" src="${esc(pbSrc(mid, f))}" alt="${esc(pbNamed(f))}" loading="lazy" decoding="async">`;
+// (a picture, pressed to be seen large, cut to SHAPE where it is shown at one; a film with its controls, read as it comes
+// near what is in sight. One that is there no more keeps its place, and says so)
+function pbShot(mid, f, key, shape) {
+  const name = pbNamed(f), cut = shape ? ` style="aspect-ratio:${shape}"` : '';
+  if (f.there === false) return `<p class="pb-lack pb-gone"${cut}>${tt('不在了', 'gone')}</p>`;
+  if (pbT(f.kind) === 'video') return `<x-show class="pb-film" kind="media" data-pb-media="${pbMedia(key, f)}" data-from="${esc(pbFrom(mid, f))}" data-src="${pbPath(f)}">${esc(name)}</x-show>`;
+  return `<button type="button" class="pb-shot"${cut} data-pb-shot="${esc(pbFrom(mid, f))}" data-pb-path="${pbPath(f)}" data-pb-name="${esc(name)}" title="${esc(name)}">${pbImg(mid, f, key)}</button>`;
+}
+// (what stays on the page as it is drawn anew is not read again, and a film goes on where it was; what it is called is as it
+// is now)
+const pbHeld = body => new Map([...body.querySelectorAll('[data-pb-media]')].map(x => [x.dataset.pbMedia, [x, [...x.querySelectorAll('video')].filter(f => !f.paused)]]));
+function pbHold(body, held) {
+  if (!held.size) return;
+  for (const x of [...body.querySelectorAll('[data-pb-media]')]) {
+    const was = held.get(x.dataset.pbMedia), alt = x.getAttribute('alt');
+    if (!was) continue;
+    held.delete(x.dataset.pbMedia);
+    if (alt !== null) was[0].setAttribute('alt', alt);
+    x.replaceWith(was[0]);
+    for (const f of was[1]) f.play().catch(() => {});
+  }
+}
+// (pictures side by side, COLS at most, each with its number under it: NTH of it, or as they stand where there are several)
+const pbShots = (mid, list, key, cols, nth) => (list.length ? `<div class="pb-shots" style="--n:${Math.min(cols, list.length)}">${list.map((f, i) => `<figure>${pbShot(mid, f, key)}${nth || list.length > 1 ? `<figcaption>${nth ? nth(f) : i + 1}</figcaption>` : ''}</figure>`).join('')}</div>` : '');
+// (words as they are written, each whole address in them a link: what ends the sentence is no part of it, md.js)
+const pbSaid = s => pbT(s).split(/(https?:\/\/[!#-&(-;=?-_a-~]+)/i).map((x, i, all) => {
+  const own = i % 2 ? mdAddress(x, all[i - 1].slice(-200), all[i + 1].slice(0, 9)) : '', u = pbHref(own);
+  return u ? `<a href="${u}" target="_blank" rel="noopener noreferrer">${u}</a>${esc(x.slice(own.length))}` : esc(x);
+}).join('');
+// (Markdown as the page writes it, md.js, with nothing in it that draws or fetches by itself: what gets a place of its own
+// there, code, a formula, a picture somewhere else, stands here as it was written)
+const pbMd = s => md(s).replace(/<\/?x-show\b[^>]*>/g, '');
+// (a line of an article that says where a picture goes, `（图 2：…）` or `(Picture 2: …)`: the second of the version's)
+const PB_MARK = /^\s*[(（]\s*(?:图|picture)\s*(\d{1,2})\s*(?:[:：](.*))?[)）]\s*$/i;
+// (an article's text with what PUT gives for each such line, in its place; a line within a block of code is code, by md.js's
+// own reading of where one begins and ends)
+function pbArticle(text, put) {
+  const marks = [], all = pbT(text).replace(/[\ue210\ue211]/g, '').split(/[\n\u2028\u2029]/), coded = mdCoded(all);
+  const lines = all.flatMap((l, i) => {
+    const m = !coded(i) && l.length < 300 && PB_MARK.exec(l);
+    return m ? ['', `\ue210${marks.push([+m[1], l.trim()]) - 1}\ue211`, ''] : [l];
+  });
+  return pbMd(lines.join('\n')).replace(/<p>\ue210(\d+)\ue211<\/p>|\ue210(\d+)\ue211/g, (all, a, b) => put(...marks[a ?? b]));
+}
+// (an article as it is copied into an editor that takes its headings, lists and bold words; how large a heading is goes with
+// it, for an editor of such things keeps no style but what stands on the thing itself. Where a picture goes stays as the line
+// that says so: the picture itself is put there by hand)
+const pbRich = text => pbArticle(text, (n, line) => `<p>${esc(line)}</p>`)
+  .replace(/<h6 class="h([1-6])">([\s\S]*?)<\/h6>/g, (all, n, words) => `<h${n} style="margin:1.4em 0 .6em;font-size:${n < 2 ? 22 : n < 3 ? 19 : 17}px;font-weight:bold">${words}</h${n}>`)
+  .replace(/<blockquote(?=[ >])/g, '<blockquote style="margin:1em 0;padding-left:12px;border-left:3px solid #ccc;color:#666"')
+  .replace(/<p>/g, '<p style="margin:0 0 1em">');
+function pbLookHtml(pc, v, p) {
+  const mid = pc.matter, says = { ...pbSays(v), ...(pbTakesWords(v) ? PB.edit[v.id] : null) }, final = ['ready', 'filling', 'posted'].includes(pbT(v.state)), key = `v ${v.id}`;
+  const text = pbTake(p, 'text'), thread = !!text && pbN(text.posts) > 1, article = !!text && !thread && pbT(text.format) === 'markdown', takes = f => !p || p.usable !== true || !!pbTake(p, f);
+  const unsaid = ['title', 'text', 'summary', 'where', 'tags'].filter(f => says[f] && !takes(f)), left = unsaid.map(f => `${pbField(f)}${tt('「', ' “')}${pbLine([...says[f]].slice(0, 60).join(''))}${[...says[f]].length > 60 ? '…' : ''}${tt('」', '”')}`).join(tt('、', ', '));
+  for (const f of unsaid) says[f] = '';
+  const all = pbFilesOf(pc, v), picked = says.files.map(id => all.find(f => f.id === id) || { id, there: false }), here = picked.filter(f => f.there !== false);
+  // (one that is gone keeps its place among the pictures: the others keep their numbers, by which a text may name them)
+  // (where there has to be a video and none is here, the first that is gone was it: no picture's place)
+  const films = here.filter(f => pbT(f.kind) === 'video'), lost = !films.length && pbO(pbTake(p, 'video')).needed ? picked.find(f => f.there === false) : null, pics = picked.filter(f => f !== lost && (f.there === false || pbT(f.kind) === 'image')), tags = pbTagsOf(says.tags), mark = pbTagMark(p);
+  const copy = (f, words, n) => (final ? `<button type="button" class="dk-btn pb-copy" data-pb-copy="${f}"${n == null ? '' : ` data-pb-n="${n}"`} data-pb-v="${esc(v.id)}">${words}</button>` : '');
+  const lack = (zh, en) => `<p class="pb-lack">${esc(tt(zh, en))}</p>`, needs = f => !final && !!pbTake(p, f);
+  const title = says.title ? `<h3>${pbLine(says.title)}</h3>` : needs('title') ? lack('还没有标题', 'No title yet') : '';
+  const none = needs('text') ? lack('还没有正文', 'No text yet') : '';
+  // (said only where there has to be one: elsewhere a post without is whole)
+  const eitherOf = k => pbA(pbO(p && p.takes).either).some(g => pbA(g).includes(k) && !pbA(g).includes('text')), must = (k, n) => needs(k) && (n || eitherOf(k));
+  const shows = films.length || pics.length ? '' : must('images', pbN(pbO(pbTake(p, 'images')).least) > 0) ? lack('还没有选图片：在「修改」里选', 'No pictures chosen yet: choose them under “Edit”') : must('video', pbO(pbTake(p, 'video')).needed) ? lack('还没有选视频：在「修改」里选', 'No video chosen yet: choose it under “Edit”') : '';
+  const film = films.map((f, i) => pbShot(mid, f, `${key} f${i}`)).join(''), tagged = !tags.length ? '' : `<p class="pb-tags">${mark ? tags.map(t => `<span>${esc(mark)}${pbLine(t)}</span>`).join(' ') : `<span>${tt('标签：', 'Tags: ')}${pbLine(tags.join(', '))}</span>`}</p>`;
+  const bar = [says.title && takes('title') ? copy('title', tt('复制标题', 'Copy the title')) : '', says.text && !thread ? copy('text', tt('复制正文', 'Copy the text')) : '', says.summary && takes('summary') ? copy('summary', tt('复制摘要', 'Copy the summary')) : '', tags.length && !(thread && mark) ? copy('tags', tt('复制标签', 'Copy the tags')) : ''].join('');
+  let post = '';
+  if (thread) {
+    const posts = pbThread(p, says.text, says.tags), most = pbN(text.most) || 0;
+    post = `<ol class="pb-thread">${posts.map((t, i) => { const n = pbCountAs(text, t); return `<li class="pb-paper"><div class="tx">${pbSaid(t)}</div>${i ? '' : film + pbShots(mid, pics, key, 2) + shows}<footer>${posts.length > 1 ? `<span>${i + 1} / ${posts.length}</span>` : ''}${most ? `<span class="${n > most ? 'over' : ''}">${n} / ${most}</span>` : ''}${copy('text', tt('复制这一条', 'Copy this post'), i)}</footer></li>`; }).join('') || `<li class="pb-paper">${none}${film}${pbShots(mid, pics, key, 2)}${shows}</li>`}</ol>${title}${posts.length && mark ? '' : tagged}`;
+  } else {
+    // (a cover stands apart from the others, at the shape it is shown in where the post is listed)
+    const shape = pbN(pbO(pbTake(p, 'images')).cover) || 0, cover = shape ? pics[0] : null, rest = cover ? pics.slice(1) : pics, placed = new Map();
+    if (article) {
+      // (each picture where a line names it, by its number among all the version's)
+      const body = says.text ? pbArticle(says.text, (n, line) => { const f = pics[n - 1]; if (!f) return lack(`${line} 这里还没有第 ${n} 张图`, `${line} There is no picture ${n} yet`); placed.set(n, (placed.get(n) || 0) + 1); return `<figure>${pbShot(mid, f, `${key} p${n} ${placed.get(n)}`)}</figure>`; }) : none;
+      const loose = rest.filter((f, i) => !placed.has(i + (cover ? 2 : 1)));
+      const left = loose.length ? `<div class="pb-loose">${cover || says.text ? lack('正文里没写放在哪里的图，会话去填时不会放进去。在它该在的地方单独写一行（图 3：说明），它就在那里：', 'Pictures the text gives no place: a session that fills the page leaves them out. Write a line of its own where one goes, (Picture 3: what it shows), and it stands there:') : ''}${pbShots(mid, loose, `${key} l`, 3, f => pics.indexOf(f) + 1)}</div>` : '';
+      post = `<article class="pb-paper pb-art">${title}${film}${body}${left}${shape ? '' : shows}${tagged}</article>`;
+    } else post = `<div class="pb-paper pb-note1${film || rest.length || shows ? ' two' : ''}">${film || rest.length || shows ? `<div class="pics">${film}${pbShots(mid, rest, key, 3)}${shows}</div>` : ''}<div class="wd">${title}${says.text ? `<div class="tx">${pbSaid(says.text)}</div>` : pbO(text).needed ? none : ''}${tagged}</div></div>`;
+    if (cover || (takes('summary') && (p || says.summary))) post = `<div class="pb-withcard">${post}<aside><small>${tt('在列表里、转发时是这样', 'In a list, and when it is shared')}</small><div class="pb-paper pb-card">${cover ? pbShot(mid, cover, `${key} c`, shape) : shows}<div class="wd"><b>${pbLine(says.title)}</b>${takes('summary') ? (says.summary ? `<span class="sm">${says.summary.split('\n').map(pbLine).join('\n')}</span>` : needs('summary') ? lack('还没有摘要', 'No summary yet') : '') : ''}</div></div></aside></div>`;
+  }
+  const about = [says.where && takes('where') ? [pbField('where'), pbLine(says.where), copy('where', tt('复制', 'Copy'))] : null, pbTake(p, 'link') && pbT(pc.link) ? [tt('这篇稿的链接', 'The piece’s link'), pbHref(pc.link) ? `<a href="${pbHref(pc.link)}" target="_blank" rel="noopener noreferrer">${pbLine(pc.link)}</a>` : pbLine(pc.link), copy('link', tt('复制链接', 'Copy the link'))] : null,
+    final && here.length ? [tt('下载', 'Download'), here.map(f => `<a class="dl" href="${esc(pbGet(mid, f))}" data-pb-dl="${esc(pbT(f.id))} ${esc(pbT(f.v))}" download>${picked.length > 1 ? `${picked.indexOf(f) + 1}. ` : ''}${pbLine(f.name)}</a>`).join(' '), ''] : null].filter(Boolean);
+  const gone = picked.length - here.length, other = picked.length - films.length - pics.length - (lost ? 1 : 0);
+  return `<div class="pb-look">${post}${bar ? `<div class="pb-acts">${bar}</div>` : ''}${about.length ? `<dl class="pb-about">${about.map(([k, x, b]) => `<dt>${k}</dt><dd>${x}${b}</dd>`).join('')}</dl>` : ''}
+    ${left ? `<p class="pb-lack">${tt(`这个平台不收，不会发出去：${left}`, `Not taken by this platform, and not going out: ${left}`)}</p>` : ''}${gone ? lack(`选好的文件里有 ${gone} 个已经不在「页面和文件」里了`, `${gone} of the files chosen ${gone === 1 ? 'is' : 'are'} no longer among the project’s pages and files`) : ''}${other ? lack(`选好的文件里有 ${other} 个不是图片也不是视频`, `${other} of the files chosen ${other === 1 ? 'is' : 'are'} neither a picture nor a video`) : ''}</div>`;
+}
 function pbVersionHtml(pc, v) {
-  const p = pbPlat(v.platform), post = pbO(v.post), st = pbT(v.state), edit = pbTakesWords(v) ? PB.edit[v.id] : null, going = PB.going[v.id], seen = p ? pbGoesWith(pc, p) : null;
-  PB.drawn[v.id] = { ...pbAsOf(pc, v), link: seen ? seen.link : '', seen };
-  const fields = ['title', 'text', 'summary', 'link', 'where', 'tags'].map(f => (f === 'link' ? pbLinkHtml(pc, v, p) : pbFieldHtml(v, p, f, edit))).join('');
+  const p = pbPlat(v.platform), post = pbO(v.post), st = pbT(v.state), edit = pbTakesWords(v) ? PB.edit[v.id] : null, going = PB.going[v.id], seen = p ? pbGoesWith(pc, v, p) : null, way = pbWay(v);
+  PB.drawn[v.id] = { ...pbAsOf(pc, v), link: seen ? seen.link : '', seen, posts: pbThread(p, pbSays(v).text, pbSays(v).tags), tagged: pbTagged(p, pbSays(v).tags), rich: pbT(pbO(pbTake(p, 'text')).format) === 'markdown' };
   const prop = pbO(v.proposed), voice = pbT(p && p.voice);
+  const shown = way === 'look' ? (v.cut === true ? '' : pbLookHtml(pc, v, p)) : `${voice ? `<details class="pb-voice"><summary>${tt('在这里怎么写', 'How to write there')}</summary><p>${esc(voice)}</p></details>` : ''}
+    <div class="pb-fields">${['title', 'text', 'summary', 'link', 'where', 'tags'].map(f => (f === 'link' ? pbLinkHtml(pc, p) : pbFieldHtml(v, p, f, edit))).join('')}</div>${pbFilesHtml(pc, v, p)}`;
+  const ways = pbTakesWords(v) ? `<span class="pb-way" role="group" aria-label="${esc(tt('怎么看这一版', 'How this version is shown'))}">${[['look', tt('预览', 'Preview')], ['edit', tt('修改', 'Edit')]].map(([k, l]) => `<button type="button" class="${k === way ? 'on' : ''}" aria-pressed="${k === way}" data-pb-way="${k}" data-pb-v="${esc(v.id)}">${l}</button>`).join('')}</span>` : '';
   const b = (attr, cls, zh, en, title) => `<button type="button" class="dk-btn${cls}" ${attr} data-pb-v="${esc(v.id)}"${going ? ' disabled' : ''}${title ? ` title="${esc(title)}"` : ''}>${tt(zh, en)}</button>`;
   const sound = p && p.usable === true && pbHref(p.compose);  // (a file with a fault sends nobody anywhere)
   let acts = '';
-  if (pbTakesWords(v)) acts = b('data-pb-save', '', '保存', 'Save') + b('data-pb-ready', v.can_ready ? ' key' : '', '定稿', 'Make it final', v.can_ready ? '' : tt('还有没改好的，见上面', 'Something is still to mend: see above')) + b('data-pb-drop', ' danger', '放弃这个版本', 'Drop this version');
+  if (pbTakesWords(v)) acts = (way === 'edit' || edit ? b('data-pb-save', '', '保存', 'Save') : '') + b('data-pb-ready', v.can_ready ? ' key' : '', '定稿', 'Make it final', v.can_ready ? '' : tt('还有没改好的，见上面', 'Something is still to mend: see above')) + b('data-pb-drop', ' danger', '放弃这个版本', 'Drop this version');
   else if (st === 'ready') acts = (!sound ? '' : `<a class="dk-btn" href="${pbHref(p.compose)}" target="_blank" rel="noopener noreferrer">${tt('打开发布页', 'Open the compose page')}</a>` + (going === 'fill' ? b('data-pb-fill', '', '正在开会话……', 'Starting a session…') : b('data-pb-fill', '', '让会话去填', 'Have a session fill it', tt('开一条会话，在你登录着的浏览器里把内容填好，停在最后一个按钮前', 'A session fills the compose page in your signed-in browser and stops before the last button')))) + b('data-pb-back', '', '改回草稿', 'Back to draft');
   else if (st === 'filling') acts = (v.filler ? `<a class="dk-btn" href="${esc(dkK(pbT(v.filler)))}">${tt('看那条会话', 'Open the session')}</a>` : '') + b('data-pb-back', '', '拿回来', 'Take it back');
   else if (st === 'posted') acts = (p && pbT(p.track) !== 'none' ? b('data-pb-look', '', '现在看', 'Look now') : '') + b('data-pb-unpost', ' danger', '其实没发出去', 'It was not posted');
@@ -459,10 +582,9 @@ function pbVersionHtml(pc, v) {
   const fillWhat = st === 'ready' && sound ? pbFillWhatHtml(p, seen) : '';
   const postHtml = st === 'posted' ? `<div class="pb-post">${pbHref(post.url) ? `<a href="${pbHref(post.url)}" target="_blank" rel="noopener noreferrer">${pbLine(post.url)}</a>` : ''}<span class="w">${pbWhen(post.at)}</span><span class="ns">${pbNums(post)}</span>${pbCurve(post.curve)}${pbT(post.fault) ? `<p class="pb-fault">${tt('上次没读到：', 'Last reading failed: ')}${esc(pbT(post.fault))}</p>` : ''}
     <form class="pb-hand" data-pb-handform="${esc(v.id)}"><input class="pb-in" name="name" value="${esc(PB.hand[v.id + ':n'] || 'views')}" list="pbNames" aria-label="${esc(tt('哪个数', 'Which number'))}"><input class="pb-in" name="value" value="${esc(PB.hand[v.id + ':v'] || '')}" inputmode="decimal" placeholder="${esc(tt('今天的数', 'today’s number'))}" aria-label="${esc(tt('数', 'Number'))}"><button type="submit" class="dk-btn">${tt('记下', 'Write it down')}</button></form></div>` : '';
-  return `<section class="pb-ver" data-pb-ver="${esc(v.id)}"><header><b>${esc(pbPName(p, v.platform))}</b><span class="st">${esc(pbSt(st))}</span><span class="by">${esc(pbWrote(v.by))} · ${pbWhen(v.at)}</span>${p ? `<span class="tk">${pbTakesLine(p)}</span>` : ''}${p && p.usable === true ? '' : `<span class="pb-fault">${tt('这个平台的文件现在用不了', 'This platform’s file cannot be used now')}</span>`}</header>
+  return `<section class="pb-ver" data-pb-ver="${esc(v.id)}"><header><b>${esc(pbPName(p, v.platform))}</b><span class="st">${esc(pbSt(st))}</span><span class="by">${esc(pbWrote(v.by))} · ${pbWhen(v.at)}</span>${ways}${p && way === 'edit' ? `<span class="tk">${pbTakesLine(p)}</span>` : ''}${p && p.usable === true ? '' : `<span class="pb-fault">${tt('这个平台的文件现在用不了', 'This platform’s file cannot be used now')}</span>`}</header>
     ${pbT(v.note) ? `<p class="pb-note">${esc(pbT(v.note))}</p>` : ''}${v.drafting ? `<p class="pb-note">${tt('模型在写这个版本……', 'The model is writing this version…')}</p>` : ''}${v.cut === true ? `<p class="pb-note">${esc(tt(`这篇稿太大，这里没有给出版本的正文，也就不能在这里改；会话可以用 amail publish show ${pbT(pc.id)} --version ${pbT(v.id)} 读这个版本的全文。`, `This piece is too large: the versions’ texts are not given here, so they cannot be changed here; a session reads this one whole with amail publish show ${pbT(pc.id)} --version ${pbT(v.id)}.`))}</p>` : ''}
-    ${voice ? `<details class="pb-voice"><summary>${tt('在这里怎么写', 'How to write there')}</summary><p>${esc(voice)}</p></details>` : ''}
-    <div class="pb-fields">${fields}</div>${pbFilesHtml(pc, v)}${edit ? pbClashHtml(pc, v) : PB.edit[v.id] ? pbUnsavedHtml(v.id, tt('你还有没保存的改动，没有算进这一版：', 'Changes of yours were not saved, and are not in this version:')) : ''}${st === 'draft' ? pbCheckHtml(v) : ''}${propHtml}${postHtml}${sent}
+    ${shown}${edit ? pbClashHtml(pc, v) : PB.edit[v.id] ? pbUnsavedHtml(v.id, tt('你还有没保存的改动，没有算进这一版：', 'Changes of yours were not saved, and are not in this version:')) : ''}${st === 'draft' ? pbCheckHtml(v, !!edit) : ''}${propHtml}${postHtml}${sent}
     <div class="pb-acts">${acts}</div>${fillWhat}</section>`;
 }
 // (beside 「让会话去填」: the compose page the session will work on, which agent it is and whose account it is told of
@@ -522,10 +644,12 @@ function pbFormsSettle() {
     f.was = now; f.at = pbN(pc.at);
   }
 }
-// (the files its boxes are for: the matter's, and those the piece has that are there no more)
+// (the files its boxes are for: the matter's, and those the piece has that are there no more. The matter's were read as the
+// form was opened; of those the piece has, the page's own reading says since which they are and whether they are there)
 function pbFormFiles(f) {
-  const all = pbA(pbO(PB.files[f.matter]).list).filter(x => x && typeof x === 'object'), pc = f.id && pbPiece(f.id);
-  return [...all, ...pbA(pc && pc.files).filter(x => x && typeof x === 'object' && !all.some(o => o.id === x.id))];
+  const all = pbA(pbO(PB.files[f.matter]).list).filter(x => x && typeof x === 'object'), pc = f.id && pbPiece(f.id), own = new Map(pbA(pc && pc.files).filter(x => x && typeof x === 'object').map(x => [x.id, x]));
+  const now = o => { const x = own.get(o.id); own.delete(o.id); return !x ? o : { ...o, v: x.v, there: x.there, name: pbT(x.name) || o.name }; };
+  return [...all.map(now), ...own.values()];
 }
 function pbFormHtml(f) {
   const mats = pbA(PB.j && PB.j.matters).filter(m => m && typeof m === 'object'), read = pbO(PB.files[f.matter]), files = read.list ? pbFormFiles(f) : null;
@@ -537,7 +661,7 @@ function pbFormHtml(f) {
     <label class="pb-f"><span>${tt('标题', 'Title')}</span><input class="pb-in" name="title" value="${esc(f.title || '')}" placeholder="${esc(tt('例如：0.5 版发布了', 'e.g. version 0.5 is out'))}">${clash('title')}</label>
     <label class="pb-f wide"><span>${tt('要说什么', 'What to say')}<span class="pb-cnt" data-pb-cnt="say">${pbCount(f.say || '')} / 8000</span></span><textarea class="pb-in" name="say" rows="6" placeholder="${esc(tt('说清楚是什么、对谁有用、新在哪里。模型按每个平台的规矩改写。', 'What it is, who it is for, what is new. The model rewrites it to each platform’s rules.'))}">${esc(f.say || '')}</textarea>${clash('say')}</label>
     <label class="pb-f"><span>${tt('链接（可以不填）', 'Link (may be empty)')}</span><input class="pb-in" name="link" value="${esc(f.link || '')}" placeholder="https://example.invalid/" spellcheck="false">${clash('link')}</label>
-    ${f.matter ? `<div class="pb-files"><span class="h">${tt('从「页面和文件」里选图片或视频', 'Pictures or video from the matter’s pages and files')}</span>${files == null ? (read.fault ? '' : `<span class="dk-wait">${tt('读取中……', 'Loading…')}</span>`) : files.length ? pbTicks(files, f.files, 'data-pb-ffile') : `<span class="none">${tt('这件事还没有文件', 'The matter has no files yet')}</span>`}${read.fault ? `<span class="none">${files ? tt('没能重新读取文件，这是上次读到的', 'The files could not be read again: these are the last ones read') : tt('没能读到这件事的文件', 'The matter’s files could not be read')}</span><button type="button" class="dk-btn" data-pb-files="${esc(f.matter)}">${tt('再试一次', 'Try again')}</button>` : ''}${clash('files')}</div>` : ''}
+    ${f.matter ? `<div class="pb-files"><span class="h">${tt('从「页面和文件」里选图片或视频', 'Pictures or video from the matter’s pages and files')}</span>${files == null ? (read.fault ? '' : `<span class="dk-wait">${tt('读取中……', 'Loading…')}</span>`) : files.length ? pbTicks(f.matter, `f ${f.id}`, files, f.files, 'data-pb-ffile') : `<span class="none">${tt('这件事还没有文件', 'The matter has no files yet')}</span>`}${read.fault ? `<span class="none">${files ? tt('没能重新读取文件，这是上次读到的', 'The files could not be read again: these are the last ones read') : tt('没能读到这件事的文件', 'The matter’s files could not be read')}</span><button type="button" class="dk-btn" data-pb-files="${esc(f.matter)}">${tt('再试一次', 'Try again')}</button>` : ''}${clash('files')}</div>` : ''}
     <div class="pb-acts"><button type="submit" class="dk-btn key">${f.id ? tt('保存', 'Save') : tt('建好', 'Make it')}</button><button type="button" class="dk-btn" data-pb-cancel>${tt('取消', 'Cancel')}</button></div>
     <p class="pb-err"${f.id ? '' : ' id="pbErr"'} role="alert"${f.err ? '' : ' hidden'}>${esc(f.err || '')}</p></form>`;
 }
@@ -678,16 +802,17 @@ function pbDraw() {
   pbLoad();
   if (!j) return;
   pbNewer();
-  const sigOf = () => JSON.stringify([j.pieces, j.left_out, j.all_pieces, j.all_posts, PB.lots.map(l => [l.pieces, l.left_out]), route.view === 'track' ? PB.t : null, pbFresh(), j.platforms, j.fill, !!j.model_ok, j.matters && j.matters.length, route.view, route.m, PB.open, PB.cell, PB.plat, PB.how, Object.values(PB.forms).map(f => [f.id, f.matter, f.files, !!f.sent, f.err, pbFormTyped(f)]), PB.sure, Object.entries(PB.edit).map(([k, ed]) => [k, pbO(PB.base[k]).at, Object.keys(ed), ed.files]), PB.going, PB.acct, PB.fill, [...Object.entries(PB.pick)].map(([k, s]) => [k, [...s]]), PB.files, LANG, phone(), Math.floor(Date.now() / 60000)]);
+  const sigOf = () => JSON.stringify([j.pieces, j.left_out, j.all_pieces, j.all_posts, PB.lots.map(l => [l.pieces, l.left_out]), route.view === 'track' ? PB.t : null, pbFresh(), j.platforms, j.fill, !!j.model_ok, j.matters && j.matters.length, route.view, route.m, PB.open, PB.cell, PB.way, PB.plat, PB.how, Object.values(PB.forms).map(f => [f.id, f.matter, f.files, !!f.sent, f.err, pbFormTyped(f)]), PB.sure, Object.entries(PB.edit).map(([k, ed]) => [k, pbO(PB.base[k]).at, Object.keys(ed), ed.files]), PB.going, PB.acct, PB.fill, [...Object.entries(PB.pick)].map(([k, s]) => [k, [...s]]), PB.files, LANG, phone(), Math.floor(Date.now() / 60000)]);
   if (sigOf() === PB.sig) return;
   if (pbTyping() || underPress()) { PB.redraw = true; return; }
   pbSettle(); pbFormsSettle();
   PB.sig = sigOf(); PB.redraw = false;
   el.querySelector('.pb-head').innerHTML = pbHeadHtml();
-  const body = $('#pbBody'), top = el.scrollTop, a0 = document.activeElement, stood = pbMark(a0) || (!a0 || a0 === document.body ? PB.stood : ''), keys = new Map([...(PB.keys || []), ...pbKeysIn(body)]);
+  const body = $('#pbBody'), top = el.scrollTop, a0 = document.activeElement, stood = pbMark(a0) || (!a0 || a0 === document.body ? PB.stood : ''), keys = new Map([...(PB.keys || []), ...pbKeysIn(body)]), held = pbHeld(body);
   body.innerHTML = route.view === 'platforms' ? pbPlatformsHtml() : route.view === 'track' ? pbTrackHtml() : pbContentHtml();
   if (!document.getElementById('pbNames')) body.insertAdjacentHTML('beforeend', `<datalist id="pbNames">${Object.keys(PB_NUM).map(n => `<option value="${n}">`).join('')}</datalist>`);
   for (const [k, i] of pbKeyFields(body)) if (keys.get(k)) i.value = keys.get(k);
+  pbHold(body, held);
   el.scrollTop = top;
   PB.stood = ''; PB.keys = null;
   if (stood) pbStand(body, stood);
@@ -706,13 +831,25 @@ window.render = function () { PB2.render(); if (!S) return; if (route.name === '
 document.addEventListener('focusout', () => setTimeout(() => { if (PB.redraw && !pbTyping() && route.name === 'publish') pbDraw(); }, 0));
 
 // ---------- what the person does ----------
+// (a press that has something else shown: the field they are in is left for it, which on a phone a press alone does not do,
+// and nothing is drawn over a field that is typed into)
+const pbShow = () => { if (pbTyping()) pbLeave(document.activeElement); render(); };
 document.addEventListener('click', async e => {
   const q = s => e.target.closest && e.target.closest(s);
   let el;
-  if ((el = q('[data-pb-open]'))) { const id = el.dataset.pbOpen; PB.open[id] = !PB.open[id]; return void render(); }
+  if ((el = q('[data-pb-open]'))) { const id = el.dataset.pbOpen; PB.open[id] = !PB.open[id]; return void pbShow(); }
   if (q('[data-pb-how]')) { PB.how = !PB.how; return void render(); }
   if ((el = q('[data-pb-plat]'))) { const id = el.dataset.pbPlat; PB.plat[id] = !PB.plat[id]; return void render(); }
-  if ((el = q('[data-pb-cell]'))) { const id = el.dataset.pbCell; PB.cell = PB.cell === id ? '' : id; return void render(); }
+  if ((el = q('[data-pb-cell]'))) { const id = el.dataset.pbCell; delete PB.way[id]; PB.cell = PB.cell === id ? '' : id; return void pbShow(); }
+  if ((el = q('[data-pb-shot]'))) return void shOpen(new ShThing({ from: el.dataset.pbShot, path: el.dataset.pbPath, name: el.dataset.pbName }));
+  // (the deck gives the version that was shown, or none: which it was, the page finds out by reading anew)
+  if ((el = q('[data-pb-dl]'))) {
+    const [id, was] = el.dataset.pbDl.split(' '), box = el.closest('[data-pb-ver]');
+    await pbLoad(true);
+    const f = pbA(pbO(pbVer(box && box.dataset.pbVer)[0]).files).find(f => f.id === id);
+    if (was && pbT(pbO(f).v) !== was) toast(tt('这个文件刚换过：看过新的，再下载一次', 'This file was changed since you saw it: look at the new one, then download it again'), false);
+    return;
+  }
   if ((el = q('[data-pb-new]'))) { const f = PB.forms[''] = pbFormNew(null, route.m || ''); pbLoadFiles(f.matter); render(); const t = $('#pbForm [name=title]'); if (t) t.focus(); return; }
   if ((el = q('[data-pb-editp]'))) { const pc = pbPiece(el.dataset.pbEditp); if (!pc) return; PB.forms[pc.id] = pbFormNew(pc); pbLoadFiles(pbT(pc.matter)); return void render(); }
   if ((el = q('[data-pb-cancel]'))) { delete PB.forms[el.closest('[data-pb-form]').dataset.pbForm]; return void render(); }
@@ -722,9 +859,9 @@ document.addEventListener('click', async e => {
     const id = el.dataset.pbDraft, pc = pbPiece(id), pick = [...(PB.pick[id] || [])];
     if (!pc || !pick.length) return;
     // (which of the person's own it would write over, each with when it had last changed as they are asked: one that has
-    // changed again since is left as it is)
+    // changed again since is left as it is. One they changed nothing but the pictures of is theirs too)
     const mine = {}, sure = PB.sure && PB.sure.piece === id ? PB.sure.mine : null;
-    for (const v of pbA(pc.versions)) if (v && pick.includes(v.platform) && v.state === 'draft' && v.by === '' && ['title', 'text', 'summary', 'where', 'tags'].some(f => pbSays(v)[f])) mine[v.platform] = pbN(v.at);
+    for (const v of pbA(pc.versions)) if (v && pick.includes(v.platform) && v.state === 'draft' && v.by === '' && (pbN(v.at) !== pbN(v.made) || ['title', 'text', 'summary', 'where', 'tags'].some(f => pbSays(v)[f]))) mine[v.platform] = pbN(v.at);
     if (!sure && Object.keys(mine).length) { PB.sure = { piece: id, mine }; return void render(); }
     PB.sure = null; el.disabled = true;
     const j = await pbDo({ do: 'versions_draft', id, platforms: pick, sure: sure || {} });
@@ -732,22 +869,34 @@ document.addEventListener('click', async e => {
     return;
   }
   const vid = (el = q('[data-pb-v]')) ? el.dataset.pbV : '';
-  // (what is copied is what stands in the field, not what a reading or a save has brought since)
-  if (vid && (el = q('[data-pb-copy]'))) { const f = el.dataset.pbCopy, text = 'pbTyped' in el.dataset ? pbT(pbO(PB.edit[vid])[f]) : el.closest('[data-pb-ver]').querySelector(`[data-pb-f="${f}"]`).value; try { await navigator.clipboard.writeText(text); toast(tt('复制了', 'Copied'), true); } catch { toast(tt('没能复制', 'It could not be copied'), false); } return; }
+  if (vid && (el = q('[data-pb-way]'))) { PB.way[vid] = el.dataset.pbWay; return void pbShow(); }
+  // (what is copied is what is shown, not what a reading or a save has brought since, of the version or of its platform's
+  // file; of a thread, the one post)
+  if (vid && (el = q('[data-pb-copy]'))) {
+    const f = el.dataset.pbCopy, had = pbO(PB.drawn[vid]), all = pbT(('pbTyped' in el.dataset ? pbO(PB.edit[vid]) : had)[f]), text = el.dataset.pbN ? pbT(pbA(had.posts)[+el.dataset.pbN]) : f === 'tags' && !('pbTyped' in el.dataset) ? pbT(had.tagged) : all;
+    const rich = f === 'text' && !('pbTyped' in el.dataset) && had.rich === true && !!window.ClipboardItem;
+    try {
+      if (rich) await navigator.clipboard.write([new window.ClipboardItem({ 'text/html': new Blob([pbRich(text)], { type: 'text/html' }), 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
+      else await navigator.clipboard.writeText(text);
+      toast(rich ? tt('复制了，贴进编辑器会带着标题、加粗和列表', 'Copied: its headings, bold words and lists go with it') : tt('复制了', 'Copied'), true);
+    } catch { toast(tt('没能复制', 'It could not be copied'), false); }
+    return;
+  }
   if (vid && (el = q('[data-pb-save]'))) { if (!PB.edit[vid]) return void toast(tt('没有要保存的改动', 'Nothing was changed'), true); el.disabled = true; await pbSave(vid); el.disabled = false; return; }
   // (which of two it is to be: theirs, over what is kept as it was just shown; or what is kept, in the fields it was shown
   // for. Not while it is made final or handed over: what was typed as that was asked goes with it)
   if (vid && PB.going[vid] && q('[data-pb-mine], [data-pb-theirs], [data-pb-forget]')) return;
-  if (vid && q('[data-pb-mine]')) { if (PB.edit[vid]) PB.base[vid] = PB.drawn[vid]; PB.sig = ''; return void render(); }
-  if (vid && (el = q('[data-pb-theirs]'))) { for (const f of el.dataset.pbTheirs.split(' ')) if (PB.edit[vid]) delete PB.edit[vid][f]; PB.sig = ''; return void render(); }
-  if (vid && q('[data-pb-forget]')) { pbForget(vid); PB.sig = ''; return void render(); }
+  if (vid && q('[data-pb-mine]')) { if (PB.edit[vid]) PB.base[vid] = PB.drawn[vid]; PB.sig = ''; return void pbShow(); }
+  if (vid && (el = q('[data-pb-theirs]'))) { for (const f of el.dataset.pbTheirs.split(' ')) if (PB.edit[vid]) delete PB.edit[vid][f]; PB.sig = ''; return void pbShow(); }
+  if (vid && q('[data-pb-forget]')) { pbForget(vid); PB.sig = ''; return void pbShow(); }
   // (what is made final is what was on the page as this was pressed: what was drawn, with what was typed into it, once
-  // that is kept. When that was, and the link beside it, go with it, and the deck refuses when the record holds another. Typed
-  // on since, it is not final yet)
-  if (vid && q('[data-pb-ready]')) return void pbGo(vid, 'ready', async ({ at, link }, typed) => {
+  // that is kept. When that was, and the link, the pictures and the platform's rules it was shown by, go with it, and the deck
+  // refuses when the record holds another. Typed on since, it is not final yet)
+  if (vid && q('[data-pb-ready]')) return void pbGo(vid, 'ready', async ({ at, seen }, typed) => {
     if (PB.edit[vid] || PB.turn['version ' + vid]) { const r = await pbSave(vid); at = r && Object.keys(r.sent).every(f => pbIs(r.sent[f], typed[f])) ? r.at : null; }
-    if (at && !PB.edit[vid]) pbKept(await pbDo({ do: 'version_ready', id: vid, at, link }));
+    if (at && !PB.edit[vid]) pbKept(await pbDo({ do: 'version_ready', id: vid, at, seen }));
   });
+  if (vid && q('[data-pb-back]')) PB.way[vid] = 'edit';  // (taken back to be changed)
   if (vid && q('[data-pb-back]')) return void pbGo(vid, 'back', async ({ at }) => pbKept(await pbDo({ do: 'version_back', id: vid, at })));
   if (vid && q('[data-pb-drop]')) return void pbGo(vid, 'drop', async ({ at }) => { const j = await pbDo({ do: 'version_drop', id: vid, at }); if (j && j.ok) { pbForget(vid); if (PB.cell === vid) PB.cell = ''; } });
   // (with the account and the agent typed: what the deck has not got yet is kept first, and refused, nothing is handed over)
@@ -787,10 +936,11 @@ document.addEventListener('input', e => {
   if (F && (t.name === 'matter' || PB_FORM.includes(t.name))) { F[t.name] = t.value; const c = f.querySelector(`[data-pb-cnt="${t.name}"]`); if (c) c.textContent = `${pbCount(t.value)} / 8000`; const err = f.querySelector('.pb-err'); F.err = ''; if (err) err.hidden = true; return; }
   const box = t.dataset && t.dataset.pbF && t.closest('[data-pb-ver]');
   if (box) {
-    const vid = box.dataset.pbVer, ed = pbEdit(vid), [, v] = pbVer(vid), p = v && pbPlat(v.platform), take = p && pbTake(p, t.dataset.pbF);
+    const vid = box.dataset.pbVer, ed = pbEdit(vid), [, v] = pbVer(vid), p = v && pbPlat(v.platform);
     ed[t.dataset.pbF] = t.value;
-    const c = box.querySelector(`[data-pb-cnt="${t.dataset.pbF}"]`);
-    if (c && take) { const [words, over] = pbCnt(take, t.value); c.textContent = words; c.classList.toggle('over', over); }
+    // (tags count in the first post of a thread)
+    const on = t.dataset.pbF === 'tags' ? 'text' : t.dataset.pbF, c = box.querySelector(`[data-pb-cnt="${on}"]`), says = v && { ...pbSays(v), ...ed };
+    if (c && p && pbTake(p, on)) { const [words, over] = pbCnt(p, on, says[on], says.tags); c.textContent = words; c.classList.toggle('over', over); }
     return;
   }
   const af = t.closest('[data-pb-acctform]');

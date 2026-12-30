@@ -12,13 +12,16 @@ use sturnus_store::Book;
 use sturnus_terms::{Loc, NAME, Stands, Terms};
 use sturnus_transcripts::began_in;
 
+use super::by::{asked, asked_put};
 use super::git::{repo_of, worktree_add_carried, worktree_undone};
 use super::moves::{pick_put, picked};
 use super::setup;
+use super::trust::{self, By};
 use super::view::obj;
-use super::{CURSOR, Keep, rows_at, seg_file};
+use super::{CURSOR, Keep, rows_at, seg_file, seg_file_now};
 use crate::api::Kept as _;
 use crate::api::{Done, Obj};
+use crate::config::{Config, trust_folders};
 use crate::prefs::standing::{self, Begins};
 use crate::prefs::{self, Near, Pref, tell};
 use crate::sessions::world::loc_of;
@@ -291,6 +294,8 @@ pub struct How {
     pub begins: Begins,
     /// What the project it is on goes by, and its workspace: it is told them where it would not know (`tell::given`).
     pub place: Option<(Vec<String>, String)>,
+    /// The settings as they are, where the person may change them while it is started (None: they are as given).
+    pub live: Option<Arc<Config>>,
 }
 
 /// What `launch_session` opened.
@@ -350,7 +355,7 @@ pub fn launch_session(
         .filter(|s| how.conv.as_deref().is_none_or(|c| c == text_at(s, "conv")))
         .last()
         .filter(|s| text_at(s, "kind") == kind && kind == was);
-    let path = seg.and_then(seg_file);
+    let path = seg.and_then(seg_file_now);
     if path.is_none() {
         // (its latest conversation has no file: cleared and nothing said since, or cleaned away: a new one)
         seg = None;
@@ -429,6 +434,17 @@ pub fn launch_session(
         let base = py::basename(&cwd);
         format!("{kind}·{}", if base.is_empty() { "~" } else { &base })
     };
+    // (one a session started stays that session's word, whoever has it go on: where its agent asked and the person said
+    // yes, that agent's own list has it)
+    let by = match asked(book, kid) {
+        Ok(false) => By::Person,
+        _ => By::Session,
+    };
+    let wanted = || match &how.live {
+        Some(live) => trust_folders(&live.all()),
+        None => trust_folders(cfg),
+    };
+    trust::note(&wanted, kind, &cwd, by);
     // (the first process seen with this mark is the session's; what that one starts is not)
     let began = now();
     book.start(&marker, kid, None)?;
@@ -753,6 +769,7 @@ impl Keep {
             conv: how.conv.clone(),
             begins: self.begins(&cfg, &near, known),
             place: Some((ids, text_at(&row, "space").into())),
+            live: Some(self.cfg.clone()),
         };
         let r = match launch_session(
             &self.terms,
@@ -841,6 +858,10 @@ impl Keep {
     /// name of its own. It is placed on the matter that session's work is on (`matter` names another), the tie is
     /// kept (`kept_after`), and its first words, when they are the note the deck wrote for it (`handover`), are
     /// written down as Sturnus's. `matter` alone: a session opened for that matter.
+    ///
+    /// `by_session`: it is a session's word that opens it, not the person's (`amail session start`, `amail pass`, a
+    /// team a session put on something), and is kept as such. Its folder is then trusted only where the person has
+    /// trusted it before (`trust`), now and when it is gone on with.
     pub fn new_session_how(&self, b: &Obj, more: &[String]) -> anyhow::Result<Done> {
         let mut b = b.clone();
         let kind = text_at(&b, "kind").to_string();
@@ -1165,6 +1186,9 @@ impl Keep {
                 if !more.is_empty() {
                     how_keep(&self.book, new, &kind, more)?;
                 }
+                if has(&b, "by_session") {
+                    asked_put(&self.book, new)?;
+                }
                 if let Some((place, branch, _)) = &wt {
                     // (the worktree made for it: the only one that is its to merge and clear away)
                     self.book
@@ -1204,6 +1228,11 @@ impl Keep {
                     std::mem::take(&mut argv),
                 );
             }
+            let by = match has(&b, "by_session") {
+                true => By::Session,
+                false => By::Person,
+            };
+            trust::note(&|| trust_folders(&self.cfg.all()), &kind, &cwd, by);
             // (the first process seen with this mark is the session's; what that one starts is not)
             sent_at = now();
             if let Some(kid) = &kid {

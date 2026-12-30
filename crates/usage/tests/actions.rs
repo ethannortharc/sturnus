@@ -30,12 +30,14 @@ use sturnus_deck::api;
 use sturnus_deck::web::table::a_counted_word;
 use sturnus_usage::names;
 
-const SCRIPTS: [&str; 10] = [
+const SCRIPTS: [&str; 12] = [
     "app.js",
     "agents.js",
     "rules.js",
     "desk.js",
+    "place.js",
     "kept.js",
+    "project.js",
     "files.js",
     "material.js",
     "over.js",
@@ -591,19 +593,22 @@ fn each_sender_sends_where_the_test_says() {
         });
         let (file, body) =
             def.unwrap_or_else(|| panic!("{name} is defined in none of the scripts"));
+        // (with how long the answer is waited for, or without)
+        let calls = |what: String| {
+            [")", ", "]
+                .iter()
+                .any(|e| body.contains(&(what.clone() + e)))
+        };
         let ok = match to {
             Some(a) => {
-                // (by `api` or another that takes the action, with how long its answer is waited for or without; or by
-                // one that sends there itself)
+                // (by `api` or another that takes the action, or by one that sends there itself)
                 SENDERS.iter().any(|(o, t)| match t {
-                    None => [")", ", "]
-                        .iter()
-                        .any(|e| body.contains(&format!("{o}('{a}', body{e}"))),
+                    None => calls(format!("{o}('{a}', body")),
                     Some(t) => o != name && t == a && body.contains(&format!("{o}(body")),
                 })
             }
             None if *name == "api" => body.contains("fetch('/api/' + what"),
-            None => body.contains("api(what, body)"),
+            None => calls("api(what, body".into()),
         };
         assert!(
             ok,

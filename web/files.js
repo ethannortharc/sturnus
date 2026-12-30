@@ -12,10 +12,12 @@
 
 // (`gone`: what the person took out of a list in this browser, newest last, each to be taken back for ten minutes;
 // `edit`, `move`: the one row being renamed or moved, with what is typed or picked; `adding`: the form open under the
-// head ('url', 'file' or none); `y`: where each matter's list was scrolled to; `txt`: texts read, by item and version;
-// `as`: what the person picked an item to be saved to Drive as; `over`: the question about an item that they left by
-// picking; `soon`: how a copy stands is asked after shortly)
-const FS = { m: {}, gone: [], edit: null, move: null, adding: '', add: { url: '', name: '', path: '', pname: '' }, up: 0, going: new Map(), y: {}, txt: {}, bad: new Set(), focus: '', as: {}, over: {}, soon: 0 };
+// head ('url', 'file' or none; what is written in it is kept by matter, under `x:`, with the words begun: app.js);
+// `y`: where each matter's list was scrolled to; `no`: why a file could not be shown, by item and version; `way`: the
+// file that is open shown as it looks, or its source; `n`: the last drawing of it that was begun; `as`: what the person
+// picked an item to be saved to Drive as; `over`: the question about an item that they left by picking; `soon`: how a
+// copy stands is asked after shortly)
+const FS = { m: {}, gone: [], edit: null, move: null, adding: '', up: 0, going: new Map(), y: {}, no: new Map(), way: 'look', n: 0, focus: '', as: {}, over: {}, soon: 0 };
 const FS2 = { parseRoute: window.parseRoute, build: window.build, render: window.render, crumb: window.dkCrumb, brief: DKX.brief, briefSig: DKX.briefSig };
 DKP.push('files');
 
@@ -29,7 +31,7 @@ const FL_SIGN = {
 };
 const FL_BACK = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M11.5 5 6.5 10l5 5"/></svg>';
 const FL_CLOUD = '<svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7 15.5H6a3.3 3.3 0 0 1-.5-6.6 4.6 4.6 0 0 1 8.9-.4 3.6 3.6 0 0 1 .1 7H13M10 16.5v-6M7.8 12.4l2.2-2.2 2.2 2.2"/></svg>';
-const FL_TEXT_MOST = 512 * 1024, FL_FILE_MOST = 32 * 1024 * 1024, FL_UNDO = 600000, FL_ROWS_MOST = 1000;
+const FL_FILE_MOST = 32 * 1024 * 1024, FL_UNDO = 600000;
 
 // ---------- addresses ----------
 window.parseRoute = function () {
@@ -42,10 +44,14 @@ const flHref = (id, item) => `${dkHref(id)}/files${item ? '/' + encodeURICompone
 // (where a file's bytes are read: the deck answers with a type of its fixed table, never as something to run)
 // (V: a version to tell this address from the one before, where the window would else draw what it has)
 function flFileUrl(id, item, v) { return `/api/file?id=${encodeURIComponent(id)}&item=${encodeURIComponent(item)}${v ? '&v=' + encodeURIComponent(v) : ''}`; }
+// (a project's file as show.js asks for one, and what lies beside it in its folder: the pictures of a page, a file it
+// links to. The deck gives such a file whole)
+SHOW.from.file = { whole: true, file: ([id, item, v], path, more) => flFileUrl(...[id, item, v].map(decodeURIComponent)) + (more && more.beside ? '&part=' + encodeURIComponent(path) : '') };
 
 // ---------- small things ----------
 const flName = x => String(x.name || (x.kind === 'page' ? dkPageName({ url: x.url || '' }) : x.file) || tt('没有名字', 'unnamed'));
-const flKind = x => tt(...(FL_TYPE[x.kind === 'page' ? 'page' : x.type] || FL_TYPE.other));
+// (what the deck has no word of its own for is called by what shows it: an archive, a film)
+const flKind = x => { const by = FL_TYPE[x.kind === 'page' ? 'page' : x.type], row = by && x.type !== 'other' ? null : shRow('ext', shExt(x.file)); return by && x.type !== 'other' ? tt(...by) : row ? shName(row) : tt(...FL_TYPE.other); };
 const flBy = x => (!x.by || x.by === 'you' ? tt('你', 'you') : String(x.by));
 const flSign = x => FL_SIGN[x.kind === 'page' ? 'page' : { image: 'image', sheet: 'sheet', slides: 'slides' }[x.type] || 'doc'];
 // (when, as a person says it: the time of day today, else how many days ago)
@@ -55,6 +61,8 @@ const flDay = ts => { if (!ts) return ''; const now = Date.now() / 1000; return 
 // (one version of a file: what was read of it is kept under this. `version`: the deck's own word for it, '' where it
 // does not know)
 const flVer = (id, x) => `${id}|${x.id}|${x.at}|${x.size}|${x.changed || 0}|${x.version || ''}`;
+// (one that could not be drawn may well be read: what went wrong is kept for the way it was to be shown)
+const flNo = (id, x) => `${flVer(id, x)}|${FS.way}`;
 const flCut = (s, n) => { const a = [...String(s || '')]; return a.length > n ? a.slice(0, n - 1).join('') + '…' : a.join(''); };
 // (a row's grey words: what it is, how big, who gave it and when; a page out on the web that waits for the person's word says so)
 function flMeta(x, size) {
@@ -63,9 +71,6 @@ function flMeta(x, size) {
 const flWhere = x => (x.where !== 'folder' || !x.path ? '' : x.there === false ? tt(`已经不在文件夹里了：${x.path}`, `No longer in the folder: ${x.path}`) : tt(`在文件夹里：${x.path}`, `In the folder: ${x.path}`));
 const flSay = x => [flName(x), x.note, flMeta(x, true), flWhere(x), x.kind === 'page' ? x.url : x.file].filter(Boolean).join('\n');
 const flIsMd = x => /\.(md|markdown)$/i.test(String(x.file || ''));
-const flIsCsv = x => /\.(csv|tsv)$/i.test(String(x.file || ''));
-// (what is drawn on the page itself: text and Markdown, a table of plain text, a picture; everything else is a card)
-const flDrawn = x => x.kind === 'file' && (x.type === 'text' || x.type === 'image' || (x.type === 'sheet' && flIsCsv(x)));
 // (the one most likely come for: what is pinned, else what was given or changed last, as the matter's own page lists them)
 const flFirst = v => flSort(v.items || [])[0];
 function flSort(items) { return items.slice().sort((a, b) => (!!b.pin - !!a.pin) || ((b.at || 0) - (a.at || 0))); }
@@ -74,6 +79,8 @@ function flSort(items) { return items.slice().sort((a, b) => (!!b.pin - !!a.pin)
 function flState(id) { return FS.m[id] || (FS.m[id] = { v: null, at: 0, busy: false, none: false, err: false, gen: 0, again: false }); }
 // (an answer asked for before the person changed something says what was, not what is: it is not shown, and the page
 // asks again. One that never comes is given up after a while (`pkRead`), and is asked for again in a few seconds)
+// (the list and what is open stand side by side: files.css, "one pane")
+const flTwo = () => { const p = $('.fl-page'); return !!p && p.clientWidth > 720; };
 async function flLoad(id, force) {
   if (!id) return;
   const c = flState(id);
@@ -87,40 +94,13 @@ async function flLoad(id, force) {
     if (r.status === 401) location.reload();
     else if (gen !== c.gen) got = true;
     else if (r.status === 404) { c.none = true; c.v = null; got = true; }
-    else if (r.j && r.j.ok) { c.v = r.j; c.none = false; got = true; }
+    else if (r.j && r.j.ok) { c.v = r.j.id === id ? r.j : null; c.none = false; got = true; }  // (made one with another since: the list is that one's, on its own page)
   } catch {}
   c.busy = false; c.at = Date.now(); c.err = !got;
   if (FS.m[id] !== c) return;
   if (c.again || gen !== c.gen) return flLoad(id, true);
   if (dkOn()) render();
 }
-// (a text is read once for each version of its file; a few are kept while the page is open. One that got no answer
-// is asked for again after ten seconds, while it is open)
-async function flText(id, x) {
-  const k = flVer(id, x), had = FS.txt[k];
-  if (had && !(had.late && Date.now() - had.at > 10000)) return had;
-  const keys = Object.keys(FS.txt);
-  if (keys.length > 8) delete FS.txt[keys[0]];
-  const c = FS.txt[k] = { busy: true };
-  const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 30000);
-  try {
-    const r = await fetch(flFileUrl(id, x.id), { cache: 'no-store', signal: ctl.signal });
-    if (r.status === 401) return location.reload();
-    if (r.ok) c.text = await r.text();
-    else {
-      // (the deck's own words on why not; with none, it is asked again in a while)
-      const j = await r.json().catch(() => null);
-      c.gone = r.status === 404 || r.status === 410; c.why = String((j && (j.msg || j.error)) || '');
-      // (a failure of the deck's own may pass, and is asked again; what it refused in words is not)
-      if (!c.gone && (!c.why || r.status >= 500)) c.late = true;
-    }
-  } catch { c.late = true; }
-  finally { clearTimeout(t); }
-  c.busy = false; c.at = Date.now();
-  if (route.name === 'files') render();
-  return c;
-}
-
 // ---------- acting ----------
 // (an action on a matter, and what the deck says to it: sent as `pkSend` sends a package's, and given up the same
 // way when no answer comes, so that the control it was pressed on is free again)
@@ -211,9 +191,21 @@ async function flBack(g) {
   }
   render();
 }
+// (what is written in the fields NAMES of the matter ID as it is sent, [[where that is, what it says]]. What was ADDED leaves
+// the form, but for a field that was written over meanwhile; the form shuts when nothing more was begun in it)
+const flSent = (id, names) => names.map(n => { const at = wordsAt(`x:${plId(id)}|${n}`); return [at, wordsOf(at.key)]; });
+function flAdded(id, kind, sent) {
+  for (const [at, was] of sent) if (wordsOf(at.key) === was || (was && wordsOf(at.key).endsWith(`/${was}`))) wordsPut(at.key, '');
+  if (route.name === 'files' && plId(route.id) === plId(id) && FS.adding === kind && !sent.some(([at]) => wordsOf(at.key))) FS.adding = '';
+}
+// (what was begun in them for a matter ID is there when its page is opened: which of the two forms has something in it)
+const flBegun = id => ['url', 'name'].some(n => wordsOf(`x:${plId(id)}|${n}`)) ? 'url' : ['path', 'pname'].some(n => wordsOf(`x:${plId(id)}|${n}`)) ? 'file' : '';
+WORDS_OPEN.x = key => { if (route.name === 'files' && key.startsWith(`x:${plId(route.id)}|`)) FS.adding = /\|p/.test(key) ? 'file' : 'url'; };
+// (a path within the folder of one that was made one with another is written whole from then on: it means the same file)
+WORDS_AS.x = (key, text) => { const p = key.endsWith('|path') && plRepos().find(x => x.merged === key.slice(2, -5)), rel = text.trim().replace(/^\.?\/+/, ''); return p && rel && !text.trim().startsWith(`${p.path}/`) ? `${p.path}/${rel}` : text; };
 // (a page added by the person: `file_page`, as a new one and only as that)
 async function flAddPage(id) {
-  const v = flState(id).v, url = FS.add.url.trim(), name = FS.add.name.replace(/\s+/g, ' ').trim();
+  const v = flState(id).v, sent = flSent(id, ['url', 'name']), url = sent[0][1].trim(), name = sent[1][1].replace(/\s+/g, ' ').trim();
   if (!v) return;
   if (!pkWeb(url)) return toast(tt('要一个完整的网址，以 http:// 或 https:// 开头。', 'A whole address is wanted, beginning with http:// or https://.'), false);
   if ([...name].length > 40) return toast(tt('名字最多 40 个字。', 'A name is 40 characters at most.'), false);
@@ -225,18 +217,19 @@ async function flAddPage(id) {
   // (added as a new one: whether a page of that name or address is there is the deck's to say, as it tells names apart)
   const j = await flAct({ do: 'file_page', id, url, name });
   if (!j.ok) return;
-  FS.adding = ''; FS.add.url = ''; FS.add.name = '';
+  flAdded(id, 'url', sent);
   if (route.name === 'files' && route.id === id) location.hash = flHref(id, (j.item && j.item.id) || 'p:' + name);
   render();
 }
-// (a file of the matter's own folder, listed where it is and never copied)
+// (a file of the matter's own folder, listed where it is and never copied. A whole path is held against the folders of those
+// made one with it, too: which of them it lies in is the deck's to say)
 async function flAddRef(id) {
-  const path = FS.add.path.trim().replace(/^\.?\/+/, ''), name = FS.add.pname.replace(/\s+/g, ' ').trim();
-  if (!path) return toast(tt('写文件夹里的路径，比如 docs/report.md。', 'Give the path within the folder, as docs/report.md.'), false);
+  const sent = flSent(id, ['path', 'pname']), path = sent[0][1].trim(), name = sent[1][1].replace(/\s+/g, ' ').trim();
+  if (!path.replace(/^\.?\/+/, '')) return toast(tt('写文件夹里的路径，比如 docs/report.md。', 'Give the path within the folder, as docs/report.md.'), false);
   if ([...name].length > 40) return toast(tt('名字最多 40 个字。', 'A name is 40 characters at most.'), false);
   const j = await flAct({ do: 'file_ref', id, path, name });
   if (!j.ok) return;
-  FS.adding = ''; FS.add.path = ''; FS.add.pname = '';
+  flAdded(id, 'file', sent);
   if (j.item && j.item.id && route.name === 'files' && route.id === id) location.hash = flHref(id, j.item.id);
   render();
 }
@@ -255,9 +248,9 @@ async function flUpload(id, files) {
     let j = null, failed = '';
     const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 120000);
     try {
-      const r = await fetch(`/api/file?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Deck': '1', 'X-Lang': LANG }, body: f, signal: ctl.signal });
+      const r = await posted(fetch(`/api/file?id=${encodeURIComponent(id)}&name=${encodeURIComponent(f.name)}`, { method: 'POST', headers: { 'Content-Type': 'application/octet-stream', 'X-Deck': '1', 'X-Lang': LANG }, body: f, signal: ctl.signal }));
       if (r.status === 401) return location.reload();
-      j = await r.json().catch(() => null);
+      j = await posted(r.json()).catch(() => null);
       if (!j) failed = tt(`sturnus 服务答了 ${r.status}`, `the sturnus service answered ${r.status}`);
     } catch (e) { failed = e.name === 'AbortError' ? tt('sturnus 服务没有回应', 'the sturnus service did not answer') : e.message; }
     finally { clearTimeout(t); }
@@ -406,8 +399,8 @@ Object.assign(DKX, { brief: (id, repo) => flBlock(id) + FS2.brief(id, repo), bri
 // ---------- the page of its own ----------
 function flBuild() {
   const el = $('#fl');
-  if (el && el.dataset.for === route.id) return;  // (another item of the same matter: the page stays, and only what is open changes)
-  FS.edit = null; FS.move = null; FS.adding = ''; FS.focus = '';
+  if (el && el.dataset.for === route.id) return dkStays(el.closest('.dk-page'));  // (another item of the same matter: the page stays, and only what is open changes)
+  FS.edit = null; FS.move = null; FS.adding = flBegun(route.id); FS.focus = '';
   $('#view').innerHTML = dkFrame(`<div class="dk-page pk-page fl-page"><div class="dk-panel pk-root fl-root" id="fl" data-for="${esc(route.id)}">
     <header class="pk-head fl-head" id="flHead"></header><div class="fl-adds" id="flAdd" hidden></div>
     <div class="fl-body"><section class="fl-list" id="flList" aria-label="${tt('页面和文件', 'Pages and files')}"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></section><section class="fl-view" id="flView" aria-label="${tt('打开的一项', 'The item open')}"></section></div>
@@ -451,12 +444,13 @@ function flHead(v, stale) {
     <div class="r"><button type="button" class="dk-btn${FS.adding === 'url' ? ' on' : ''}" data-fl-add="url" aria-expanded="${FS.adding === 'url'}">${tt('加网址', 'Add an address')}</button><button type="button" class="dk-btn${FS.adding === 'file' ? ' on' : ''}" data-fl-add="file"${v.folder ? ` aria-expanded="${FS.adding === 'file'}"` : ''}>${tt('加文件', 'Add a file')}</button></div>`;
 }
 function flAddHtml(v) {
-  if (FS.adding === 'url') return `<form class="fl-addf" data-fl-form="url" autocomplete="off"><label class="dk-hide" for="flUrl">${tt('网址', 'Address')}</label><input id="flUrl" name="url" type="url" inputmode="url" spellcheck="false" maxlength="1992" value="${esc(FS.add.url)}" placeholder="${tt('网址，比如 http://localhost:3000', 'An address, as http://localhost:3000')}">
-    <label class="dk-hide" for="flUName">${tt('名字', 'Name')}</label><input id="flUName" name="name" class="n" type="text" maxlength="40" spellcheck="false" value="${esc(FS.add.name)}" placeholder="${tt('名字，可以不填', 'A name, if you like')}">
+  const words = n => `data-words="x:${esc(route.id)}|${n}"`;
+  if (FS.adding === 'url') return `<form class="fl-addf" data-fl-form="url" autocomplete="off"><label class="dk-hide" for="flUrl">${tt('网址', 'Address')}</label><input id="flUrl" name="url" type="url" inputmode="url" spellcheck="false" maxlength="1992" ${words('url')} placeholder="${tt('网址，比如 http://localhost:3000', 'An address, as http://localhost:3000')}">
+    <label class="dk-hide" for="flUName">${tt('名字', 'Name')}</label><input id="flUName" name="name" class="n" type="text" maxlength="40" spellcheck="false" ${words('name')} placeholder="${tt('名字，可以不填', 'A name, if you like')}">
     <button type="submit" class="dk-btn key" data-fl-go="url">${tt('加上', 'Add')}</button><button type="button" class="dk-btn" data-fl-add="">${tt('取消', 'Cancel')}</button></form>`;
   if (FS.adding === 'file') return `<div class="fl-addf file"><button type="button" class="dk-btn key" data-fl-pick>${tt('从电脑上选，复制一份进来', 'Pick from this computer: a copy is kept')}</button>
-    <form class="fl-ref" data-fl-form="ref" autocomplete="off"><span class="l">${tt('或者列出这件事文件夹里的一个，不复制：', 'Or list one of this matter’s folder, not copied:')}</span><label class="dk-hide" for="flPath">${tt('文件夹里的路径', 'Path within the folder')}</label><input id="flPath" name="path" type="text" spellcheck="false" maxlength="1000" value="${esc(FS.add.path)}" placeholder="${tt('文件夹里的路径，比如 docs/report.md', 'Path within the folder, as docs/report.md')}">
-    <label class="dk-hide" for="flPName">${tt('名字', 'Name')}</label><input id="flPName" name="pname" class="n" type="text" maxlength="40" spellcheck="false" value="${esc(FS.add.pname)}" placeholder="${tt('名字，可以不填', 'A name, if you like')}"><button type="submit" class="dk-btn" data-fl-go="ref">${tt('列出', 'List it')}</button></form>
+    <form class="fl-ref" data-fl-form="ref" autocomplete="off"><span class="l">${tt('或者列出这件事文件夹里的一个，不复制：', 'Or list one of this matter’s folder, not copied:')}</span><label class="dk-hide" for="flPath">${tt('文件夹里的路径', 'Path within the folder')}</label><input id="flPath" name="path" type="text" spellcheck="false" maxlength="1000" ${words('path')} placeholder="${tt('文件夹里的路径，比如 docs/report.md', 'Path within the folder, as docs/report.md')}">
+    <label class="dk-hide" for="flPName">${tt('名字', 'Name')}</label><input id="flPName" name="pname" class="n" type="text" maxlength="40" spellcheck="false" ${words('pname')} placeholder="${tt('名字，可以不填', 'A name, if you like')}"><button type="submit" class="dk-btn" data-fl-go="ref">${tt('列出', 'List it')}</button></form>
     <button type="button" class="dk-btn" data-fl-add="">${tt('取消', 'Cancel')}</button></div>`;
   return '';
 }
@@ -492,61 +486,53 @@ function flListHtml(id, v) {
   return sec(tt('页面', 'Pages'), pages, tt('还没有页面。会话用 amail show 放上来，或者点上面的「加网址」。', 'No pages yet. A session shows one with amail show, or press “Add an address” above.'))
     + sec(tt('文件', 'Files'), files, tt('还没有文件。会话用 amail file 交上来，或者点上面的「加文件」，也可以把文件拖到这一页上。', 'No files yet. A session hands one in with amail file, or press “Add a file” above, or drop files on this page.'));
 }
-// (the item open: a page as the desk's cards show one; text as text, Markdown by the page's own reading of it, a table
-// of plain text as a table, a picture as a picture; anything else as a quiet card that opens or saves it)
+// (the item open: a page as the desk's cards show one; a file as its kind is shown everywhere, show.js; one that cannot
+// be, as a quiet card that says why)
 function flViewHead(id, x) {
-  const where = flWhere(x), dl = x.kind === 'file' && flDrawn(x) && x.there !== false ? `<a class="dk-lnk" href="${esc(flFileUrl(id, x.id))}" download="${esc(x.file || flName(x))}">${tt('下载', 'Download')}</a>` : '';
+  const where = flWhere(x), row = x.kind === 'file' && x.there !== false && shRow('ext', shExt(x.file)), dl = x.kind === 'file' && x.there !== false ? `<a class="dk-lnk" href="${esc(flFileUrl(id, x.id))}" download="${esc(x.file || flName(x))}">${tt('下载', 'Download')}</a>` : '';
   return `<div class="fl-vh"><a class="fl-back" href="${flHref(id)}">${FL_BACK}<span>${tt('页面和文件', 'Pages and files')}</span></a>
-    <div class="t"><b class="nm" title="${esc(flName(x))}">${esc(flName(x))}</b>${dl}${flSaveHtml(x)}</div>${x.note ? `<p class="note" title="${esc(x.note)}">${esc(x.note)}</p>` : ''}
+    <div class="t"><b class="nm" title="${esc(flName(x))}">${esc(flName(x))}</b>${row && row.both ? `<span class="shv-way" role="group">${[['look', '效果', 'Preview'], ['words', '源码', 'Source']].map(([w, zh, en]) => `<button type="button" data-fl-way="${w}" class="${FS.way === w ? 'on' : ''}" aria-pressed="${FS.way === w}">${tt(zh, en)}</button>`).join('')}</span>` : ''}${dl}${flSaveHtml(x)}</div>${x.note ? `<p class="note" title="${esc(x.note)}">${esc(x.note)}</p>` : ''}
     <p class="meta"><span title="${esc(flMeta(x, true))}">${esc(flMeta(x, true))}</span>${where ? `<span class="path" title="${esc(x.path)}">${esc(where)}</span>` : ''}</p>${flDriveHtml(id, x)}</div>`;
 }
-// (what the deck sends for a browser to show as it is; everything else it sends as a download)
-const FL_SHOWN = new Set(['text', 'image', 'pdf']);
 function flCard(id, x, why, bare) {
-  const url = esc(flFileUrl(id, x.id));
   return `<div class="fl-card"><i class="sg" aria-hidden="true">${flSign(x)}</i><b class="nm" title="${esc(x.file || flName(x))}">${esc(x.file || flName(x))}</b>
     <span class="q">${esc([flKind(x), ovSize(x.size || 0)].join(' · '))}</span>${why ? `<p>${why}</p>` : ''}
-    ${bare ? '' : `<div class="dk-acts">${FL_SHOWN.has(x.type) ? `<a class="dk-btn" href="${url}" target="_blank" rel="noopener noreferrer">${tt('在新窗口打开', 'Open in a new window')}</a>` : ''}<a class="dk-btn" href="${url}" download="${esc(x.file || flName(x))}">${tt('下载', 'Download')}</a></div>`}</div>`;
+    ${bare ? '' : `<div class="dk-acts"><a class="dk-btn" href="${esc(flFileUrl(id, x.id))}" download="${esc(x.file || flName(x))}">${tt('下载', 'Download')}</a></div>`}</div>`;
 }
-function flCsv(text, sep) {
-  const rows = [];
-  let row = [], cell = '', q = false;
-  for (let i = 0; i < text.length && rows.length <= FL_ROWS_MOST; i++) {
-    const ch = text[i];
-    if (q) { if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch; }
-    else if (ch === '"' && cell === '') q = true;
-    else if (ch === sep) { row.push(cell); cell = ''; }
-    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
-    else cell += ch;
-  }
-  if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
-  return rows;
-}
-function flTextHtml(x, text) {
-  if (flIsMd(x)) return `<div class="fl-md">${md(text)}</div>`;
-  if (flIsCsv(x)) {
-    const rows = flCsv(text, /\.tsv$/i.test(x.file || '') ? '\t' : ','), head = rows[0] || [], body = rows.slice(1, FL_ROWS_MOST + 1), w = Math.max(1, ...rows.map(r => r.length));
-    const cells = (r, tag) => Array.from({ length: w }, (_, i) => `<${tag}>${esc(r[i] || '')}</${tag}>`).join('');
-    return `<div class="fl-tblw"><table class="fl-tbl"><thead><tr>${cells(head, 'th')}</tr></thead><tbody>${body.map(r => `<tr>${cells(r, 'td')}</tr>`).join('')}</tbody></table></div>${rows.length > FL_ROWS_MOST ? `<p class="fl-q">${tt(`只显示了前 ${FL_ROWS_MOST} 行。`, `Only the first ${FL_ROWS_MOST} rows are shown.`)}</p>` : ''}`;
-  }
-  return `<pre class="fl-pre">${esc(text)}</pre>`;
-}
+// (why the file X is not to be shown, as a card; '' where there is nothing against it. What the list says comes first: one
+// that is gone, or grown past what is read, is not drawn from what was read of it before. Then the deck's own words, and
+// what it says is not there offers nothing that leads to it)
 function flBodyHtml(id, x) {
   if (x.kind === 'page') return '';
-  // (what the list says comes first: a file that is gone, or grown past what is read, is not drawn from what was read of it before)
   if (x.where === 'folder' && x.there === false) return flCard(id, x, tt('这个文件已经不在文件夹里了。', 'This file is no longer in the folder.'), true);
   if ((x.size || 0) > FL_FILE_MOST) return flCard(id, x, tt('它现在超过 32 MB，这里读不了。', 'It is over 32 MB now and cannot be read here.'), true);
-  const k = flVer(id, x), gone = tt('这个文件现在读不到了：它可能已经不在文件夹里了。', 'This file cannot be read now: it may be gone from the folder.');
-  // (a picture's address carries its version: one given again, or changed in the folder, is asked for anew, and not
-  // drawn from the one the window has)
-  if (x.type === 'image') return FS.bad.has(k) ? flCard(id, x, x.where === 'folder' ? gone : tt('这张图片打不开。', 'This picture cannot be shown.')) : `<div class="fl-pic"><img class="fl-img" data-k="${esc(k)}" src="${esc(flFileUrl(id, x.id, x.version || x.changed || x.at || 0))}" alt="${esc(flName(x))}"></div>`;
-  if (!flDrawn(x)) return flCard(id, x, x.type === 'html' ? tt('网页文件不在这里打开。', 'A page of HTML is not opened here.') : '');
-  if ((x.size || 0) > FL_TEXT_MOST) return flCard(id, x, tt(`它有 ${ovSize(x.size)}，太长，不在这里显示。`, `It is ${ovSize(x.size)}, too long to be shown here.`));
-  const t = FS.txt[k];
-  if (!t || t.busy) { if (!t) flText(id, x); return `<div class="dk-wait">${tt('读取中……', 'Loading…')}</div>`; }
-  // (the deck's own words first; what the deck says is not there offers nothing that leads to it)
-  if (t.text === undefined) { return flCard(id, x, t.why ? esc(t.why) : t.gone ? (x.where === 'folder' ? gone : tt('这个文件读不到了。', 'This file cannot be read.')) : tt('这个文件这次没读到，过一会儿会再读。', 'This file could not be read this time; it is read again shortly.'), !!t.gone); }
-  return flTextHtml(x, t.text);
+  const no = FS.no.get(flNo(id, x));
+  return !no ? '' : no.late ? flCard(id, x, tt('这个文件这次没读到，过一会儿会再读。', 'This file could not be read this time; it is read again shortly.')) : flCard(id, x, esc(no.why), no.gone);
+}
+// (the file drawn into its pane by its kind. Another version of the one that is open takes its place once it is drawn, and
+// what the person had scrolled to stays; one that got no answer is asked for again after ten seconds, while it is open)
+const flThing = (id, x) => new ShThing({ from: `file:${[id, x.id, x.version || x.changed || x.at || ''].map(encodeURIComponent).join(':')}`, path: x.path || x.file || flName(x), name: x.file || flName(x) });
+async function flLook(vb, id, x) {
+  const k = flNo(id, x), n = ++FS.n, box = document.createElement('div');
+  if (!vb.querySelector(':scope > .shv-in')) vb.innerHTML = `<div class="dk-wait">${tt('读取中……', 'Loading…')}</div>`;
+  box.className = 'shv-in sh-wait';
+  vb.appendChild(box);
+  try { await shLook(box, flThing(id, x), FS.way); }
+  catch (e) {
+    box.remove();
+    if (FS.n !== n) return;
+    if (e && e.status === 401) { location.reload(); return; }
+    const late = !!e && (e.status === 0 || e.status >= 500);
+    if (FS.no.size > 30) FS.no.clear();
+    FS.no.set(k, { late, gone: !!e && (e.status === 404 || e.status === 410), why: (e && e.message) || String(e), at: Date.now() });
+    if (route.name === 'files') render();
+    return;
+  }
+  if (FS.n !== n) { box.remove(); return; }
+  const top = vb.scrollTop;
+  for (const c of [...vb.children]) if (c !== box) c.remove();
+  box.classList.remove('sh-wait');
+  vb.scrollTop = top;
 }
 // (the head of an item that is not in the list any more)
 const flGoneHead = id => `<div class="fl-vh"><a class="fl-back" href="${flHref(id)}">${FL_BACK}<span>${tt('页面和文件', 'Pages and files')}</span></a><div class="t"><b class="nm">${tt('不在了', 'Gone')}</b></div></div>`;
@@ -570,16 +556,14 @@ function flDraw() {
     });
     return;
   }
-  // (merged into another: its address)
-  if (v.id && v.id !== id) return location.replace(location.hash.replace(encodeURIComponent(id), encodeURIComponent(v.id)));
   // (two panes and nothing asked for: the first of the list is open, so that the wide pane is never empty; in one pane
   // the list is what is shown)
-  if (!route.item && (v.items || []).length && !FS.adding && matchMedia('(min-width: 901px)').matches) return location.replace(flHref(id, flFirst(v).id));
+  if (!route.item && (v.items || []).length && !FS.adding && flTwo()) return location.replace(flHref(id, flFirst(v).id));
   if ((v.items || []).some(flSaving)) flSoon(id);
   const x = route.item ? (v.items || []).find(y => y.id === route.item) : null, had = el.classList.contains('has-item');
   el.classList.toggle('has-item', !!route.item);
   draw('fl-head', [v.title, v.id, v.room, v.folder, FS.adding, FS.up > 0, !!c.err, LANG], () => flKeep($('#flHead'), () => { $('#flHead').innerHTML = flHead(v, !!c.err); }));
-  draw('fl-add', [FS.adding, v.folder, LANG], () => flKeep($('#flAdd'), () => { const a = $('#flAdd'); a.innerHTML = flAddHtml(v); a.hidden = !a.innerHTML; }));
+  draw('fl-add', [FS.adding, v.folder, LANG], () => flKeep($('#flAdd'), () => { const a = $('#flAdd'); a.innerHTML = flAddHtml(v); a.hidden = !a.innerHTML; wordsFill(a); }));
   const list = $('#flList');
   draw('fl-list', [id, v.items, FS.over, route.item, FS.edit && [FS.edit.id, FS.edit.item], FS.move && [FS.move.id, FS.move.item, FS.move.to, ((DK.d || {}).cards || []).length], ovDayN(Date.now() / 1000), LANG], () => flKeep(list, () => { list.innerHTML = flListHtml(id, v); }, '.fl-row'));
   // (one pane: back from an item to the list, which is where the person had it)
@@ -594,13 +578,13 @@ function flDraw() {
   // a drawing; its head and, for a file, what it holds are drawn again when they change)
   const view = $('#flView'), today = ovDayN(Date.now() / 1000), vkey = route.item ? `${id}|${route.item}|${x ? x.kind : '-'}` : `none|${!!(v.items || []).length}|${LANG}`;
   if (view.dataset.k !== vkey) {
-    view.dataset.k = vkey;
+    view.dataset.k = vkey; FS.way = 'look'; FS.n++;
     view.innerHTML = !route.item ? `<div class="fl-none"><p>${(v.items || []).length ? tt('选左边的一项，在这里打开。', 'Pick one on the left to open it here.') : tt('这里会显示打开的那一项。', 'The item opened is shown here.')}</p></div>`
       : `<div id="flVH"></div><div class="fl-vb${x && x.kind === 'page' ? ' pg' : ''}" id="flVB"></div>`;
     delete sig['fl-vh']; delete sig['fl-vb'];
   }
   const vh = $('#flVH'), vb = $('#flVB');
-  if (vh) draw('fl-vh', [x && [x.name, x.note, x.kind, x.type, x.size, x.by, x.at, x.where, x.path, x.ask, x.file, x.there, x.drive, FS.as[x.id], FS.over[x.id], ((flDrive(x).job || {}).stand === 'unlinked' && DKX.reach('google drive', 1)) || 0], today, LANG], () => flKeep(vh, () => { vh.innerHTML = x ? flViewHead(id, x) : flGoneHead(id); }));
+  if (vh) draw('fl-vh', [x && [x.name, x.note, x.kind, x.type, x.size, x.by, x.at, x.where, x.path, x.ask, x.file, x.there, x.drive, FS.as[x.id], FS.over[x.id], FS.way, ((flDrive(x).job || {}).stand === 'unlinked' && DKX.reach('google drive', 1)) || 0], today, LANG], () => flKeep(vh, () => { vh.innerHTML = x ? flViewHead(id, x) : flGoneHead(id); }));
   // (a page: mounted as the desk's cards mount one, which asks its own way whether it can be shown, and is drawn
   // again only when that changes)
   if (vb && x && x.kind === 'page') {
@@ -609,11 +593,14 @@ function flDraw() {
       dkWebMount(vb, x.url, x.ask ? '' : `<a class="dk-btn fl-point" href="${dkHref(id)}/product" data-fl-point="${esc(x.name || '')}" title="${tt('在产品页上指着页面说，评论交给会话', 'On the product page: point at the page and remark; remarks go to its session')}">${tt('指着说', 'Point and say')}</a>`, '', ask);
     }
   } else if (vb) {
-    const k = x ? flVer(id, x) : '', t = FS.txt[k];
-    if (t && t.late && !t.busy) flText(id, x);
-    draw('fl-vb', [k, x && [x.type, x.file, x.where, x.there], t && [t.busy, t.text !== undefined, t.gone, t.why, t.late, t.at], FS.bad.has(k), LANG], () => {
-      const top = vb.scrollTop;
-      flKeep(vb, () => { vb.innerHTML = x ? flBodyHtml(id, x) : `<div class="fl-none"><p>${tt('这一项已经不在这件事里了：可能被移除了，或者移到了别的事。', 'This item is no longer in this matter: it may have been removed, or moved to another.')}</p></div>`; });
+    const k = x ? flNo(id, x) : '', no = FS.no.get(k);
+    if (no && no.late && Date.now() - no.at > 10000) FS.no.delete(k);
+    draw('fl-vb', [k, x && [x.file, x.where, x.there], FS.no.has(k), LANG], () => {
+      const top = vb.scrollTop, card = x ? flBodyHtml(id, x) : `<div class="fl-none"><p>${tt('这一项已经不在这件事里了：可能被移除了，或者移到了别的事。', 'This item is no longer in this matter: it may have been removed, or moved to another.')}</p></div>`;
+      vb.classList.toggle('lk', !card);
+      if (!card) { flLook(vb, id, x); return; }
+      FS.n++;
+      flKeep(vb, () => { vb.innerHTML = card; });
       vb.scrollTop = top;
     });
   }
@@ -640,6 +627,7 @@ document.addEventListener('click', e => {
     const to = b.dataset.flAdd;
     // (a matter with no folder takes files only from this computer: the picker opens at once)
     if (to === 'file' && !(flState(id).v || {}).folder) { FS.adding = ''; render(); const p = $('#flPick'); if (p) p.click(); return; }
+    if (!to) for (const [at] of flSent(id, FS.adding === 'url' ? ['url', 'name'] : ['path', 'pname'])) wordsPut(at.key, '');  // (given up)
     FS.adding = FS.adding === to ? '' : to; render();
     const f = $(FS.adding === 'url' ? '#flUrl' : FS.adding === 'file' ? '[data-fl-pick]' : `[data-fl-add="${to || 'url'}"]`);
     if (f) f.focus();
@@ -647,6 +635,7 @@ document.addEventListener('click', e => {
   }
   if (q('[data-fl-pick]')) { const p = $('#flPick'); if (p) p.click(); return; }
   if ((b = q('[data-fl-pin]'))) { flPin(id, b.dataset.flPin); return; }
+  if ((b = q('[data-fl-way]'))) { FS.way = b.dataset.flWay; render(); return; }
   if ((b = q('[data-fl-edit]'))) {
     const x = ((flState(id).v || {}).items || []).find(y => y.id === b.dataset.flEdit);
     if (!x) return;
@@ -686,9 +675,7 @@ document.addEventListener('input', e => {
   const f = e.target.form, k = f && f.dataset && f.dataset.flForm;
   if (!k) return;
   const n = e.target.name;
-  if (k === 'url' && (n === 'url' || n === 'name')) FS.add[n] = e.target.value;
-  else if (k === 'ref' && (n === 'path' || n === 'pname')) FS.add[n] = e.target.value;
-  else if (k === 'edit' && FS.edit && (n === 'name' || n === 'note')) FS.edit[n] = e.target.value;
+  if (k === 'edit' && FS.edit && (n === 'name' || n === 'note')) FS.edit[n] = e.target.value;
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'flPick' && flOn()) { const files = [...e.target.files]; e.target.value = ''; flUpload(route.id, files); return; }
@@ -708,7 +695,6 @@ document.addEventListener('keydown', e => {
   render();
 }, true);
 // (a picture that cannot be shown: said in its place, once for that version of it)
-document.addEventListener('error', e => { const t = e.target; if (t && t.classList && t.classList.contains('fl-img')) { FS.bad.add(t.dataset.k); if (flOn()) render(); } }, true);
 // (files dropped anywhere on the page are put here)
 const flDragged = e => !!(e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files'));
 const flDragShow = on => { const d = $('#flDrop'); if (d) d.hidden = !on; };

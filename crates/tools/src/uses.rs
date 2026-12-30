@@ -8,10 +8,10 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use sturnus_store::Book;
+use sturnus_transcripts::shell::Did;
+use sturnus_transcripts::{KEPT, calls};
 
-use crate::calls;
 use crate::list::{self, Kind, Tool};
-use crate::shell::Did;
 
 /// One step that used a tool.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,9 +26,6 @@ pub struct Use {
     /// which it is of the steps alike in the same second of the same conversation, and how many those are
     pub nth: (usize, usize),
 }
-
-/// Characters the record keeps of what a step was given (`sturnus_transcripts::items`): Claude Code's, Codex's.
-const KEPT: (usize, usize) = (120, 160);
 
 /// The tools as they are looked for in a step.
 pub struct Known {

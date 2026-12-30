@@ -4,9 +4,10 @@
 //!
 //! What a session may do: read the platforms (what each takes, its voice); draft a piece on the matter of the folder
 //! it is in, with empty drafts for platforms it names; write a version of one of that matter's pieces (always a
-//! `draft`, said to be the session's; never over one the person changed, nor one past `draft`); read this matter's
-//! pieces, versions, posts and numbers; and say where a version's post is (`posted`): a proposal the person
-//! confirms on the page. A session never makes a version `ready`, never sets or reads a secret, never makes a post.
+//! `draft`, said to be the session's; never over one the person changed, nor one past `draft`); name the pictures and
+//! video either goes out with, from that matter's 「页面和文件」 alone (`files_said`); read this matter's pieces,
+//! versions, posts and numbers; and say where a version's post is (`posted`): a proposal the person confirms on the
+//! page. A session never makes a version `ready`, never sets or reads a secret, never makes a post.
 //! Limits: `PIECES_A_DAY` pieces and `VERSIONS_A_DAY` versions a day from all sessions together, `PIECES_MOST` in
 //! all, and `ASKS_A_MINUTE_ALL` questions a minute.
 //!
@@ -26,7 +27,8 @@ use sturnus_mail::answered::{self, Asked};
 use super::platforms::{self, Platform};
 use super::store::{self, Piece, Version};
 use super::{
-    ASKS_A_MINUTE_ALL, PIECES_A_DAY, Publish, TEXT_MOST, VERSIONS_A_DAY, count, is_version_id,
+    ASKS_A_MINUTE_ALL, FILES_MOST, FileOf, PIECES_A_DAY, Publish, TEXT_MOST, VERSIONS_A_DAY, count,
+    is_version_id,
 };
 
 /// The kinds of question this answers.
@@ -146,6 +148,36 @@ pub fn bounded(mut v: Value) -> Value {
 /// A clip of S to MOST characters, with … where it was cut.
 fn clip(s: &str, most: usize) -> String {
     sturnus_base::clip(s, most)
+}
+
+/// Those of ALL that were given the name of F when it was taken: "NAME 2" to "NAME 9" (the deck's
+/// `files::routes::free_name`: a file given under a taken name is kept beside it, the name cut to make room).
+fn beside<'a>(all: &'a [FileOf], f: &FileOf) -> Vec<&'a FileOf> {
+    let room = sturnus_deck::files::NAME_MOST - 2;
+    let cut: String = f.name.chars().take(room).collect();
+    all.iter()
+        .filter(|o| {
+            (2..10).any(|n| name_of(&o.name) == name_of(&format!("{} {n}", cut.trim_end())))
+        })
+        .collect()
+}
+
+/// A file's name as one is told from another by it: composed as Unicode has it (macOS gives some names apart), its
+/// white space run together.
+pub(crate) fn name_of(s: &str) -> String {
+    super::kept(&sturnus_base::py::squash(s), 400)
+}
+
+/// The files IDS by their names, numbered as they go out, by what the matter's 「页面和文件」 (ALL) say of them now.
+fn files_words(ids: &[String], all: &[FileOf]) -> String {
+    ids.iter()
+        .enumerate()
+        .map(|(i, id)| match all.iter().find(|f| &f.id == id) {
+            Some(f) => format!("{} {} ({}, {id})", i + 1, clip(&f.name, 80), f.kind),
+            None => format!("{} {id} (gone)", i + 1),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 fn day(t: f64) -> String {
@@ -334,6 +366,112 @@ impl Publish {
         })
     }
 
+    /// The pictures and video a session names (`files` of what it asks: their names in the 「页面和文件」 of the matter
+    /// MID, or their ids), by their ids, in the order it names them; None when it names none. Or why not: one that is
+    /// not there, a name two have, one that is neither a picture nor a video, or more than a piece holds.
+    fn files_said(&self, mid: &str, b: &Value) -> Result<Option<Vec<String>>, Value> {
+        let Some(named) = b
+            .as_object()
+            .and_then(|b| super::routes::list_of(b, "files"))
+        else {
+            return Ok(None);
+        };
+        let all = self.around.files(mid);
+        let shown = |f: &FileOf| matches!(f.kind.as_str(), "image" | "video");
+        let mut out: Vec<String> = vec![];
+        for x in &named {
+            let found: Vec<&FileOf> = match all.iter().find(|f| &f.id == x) {
+                Some(f) => vec![f],
+                None => all
+                    .iter()
+                    .filter(|f| name_of(&f.name) == name_of(x))
+                    .collect(),
+            };
+            match found[..] {
+                // (called as it says, and another beside it under the same name with a number, as one is that was
+                // handed in when the name was taken: which of the two is meant is not guessed)
+                [f] if shown(f) && &f.id != x && !beside(&all, f).is_empty() => {
+                    let both: Vec<String> = std::iter::once(f)
+                        .chain(beside(&all, f))
+                        .map(|f| format!("{} ({})", clip(&f.name, 80), f.id))
+                        .collect();
+                    return Err(said(
+                        1,
+                        format!(
+                            "{} may be more than one: a file handed in under a name that was taken is kept beside it, with a number. Name the one you mean by its id: {}",
+                            clip(x, 80),
+                            both.join("; ")
+                        ),
+                    ));
+                }
+                [f] if shown(f) => {
+                    if !out.contains(&f.id) {
+                        out.push(f.id.clone());
+                    }
+                }
+                [f] => {
+                    return Err(said(
+                        1,
+                        format!(
+                            "{} is neither a picture (png, jpg, gif, webp) nor a video (mp4, mov, m4v, webm)",
+                            clip(&f.name, 80)
+                        ),
+                    ));
+                }
+                [] => {
+                    let there: Vec<&FileOf> = all.iter().filter(|f| shown(f)).collect();
+                    let names = |n: usize| {
+                        there
+                            .iter()
+                            .take(n)
+                            .map(|f| format!("{} ({})", clip(&f.name, 80), f.id))
+                            .collect::<Vec<_>>()
+                            .join("; ")
+                    };
+                    let mut no = said(
+                        1,
+                        format!(
+                            "no file {} among the project's pages and files: hand it in first (amail file PATH --name NAME), then name it as it is called there, or by its id. {}",
+                            clip(x, 80),
+                            match there.len() {
+                                0 => "There is no picture or video there yet.".to_string(),
+                                n if n > 30 => format!(
+                                    "The pictures and videos there: {}; and {} more.",
+                                    names(30),
+                                    n - 30
+                                ),
+                                n => format!("The pictures and videos there: {}.", names(n)),
+                            }
+                        ),
+                    );
+                    // (by which the command knows that one it has just seen taken in is not written down yet)
+                    no["lacks"] = json!(true);
+                    return Err(no);
+                }
+                _ => {
+                    return Err(said(
+                        1,
+                        format!(
+                            "{} files are called {}: name the one you mean by its id ({})",
+                            found.len(),
+                            clip(x, 80),
+                            found
+                                .iter()
+                                .take(9)
+                                .map(|f| f.id.as_str())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    ));
+                }
+            }
+        }
+        if out.len() > FILES_MOST {
+            return Err(said(1, format!("{FILES_MOST} files at most")));
+        }
+        Ok(Some(out))
+    }
+
     /// `amail publish draft`: a piece on the matter of the folder, with empty drafts for the platforms named.
     fn draft_answer(&self, who: &str, cwd: &str, b: &Value) -> anyhow::Result<Value> {
         let m = match self.matter_here(cwd) {
@@ -382,6 +520,10 @@ impl Publish {
                 ),
             ));
         }
+        let named = match self.files_said(&m.id, b) {
+            Ok(n) => n,
+            Err(no) => return Ok(no),
+        };
         let mut f = serde_json::Map::new();
         f.insert("matter".into(), json!(m.id));
         for k in ["title", "say", "link"] {
@@ -389,20 +531,22 @@ impl Publish {
                 f.insert(k.into(), v.clone());
             }
         }
-        let piece = match self.piece_add(&f, who) {
+        if let Some(ids) = named {
+            f.insert("files".into(), json!(ids));
+        }
+        let piece = match self.piece_of(&f, who) {
             Ok(p) => p,
             Err(n) => return Ok(said(1, n.en)),
         };
         let mut made = vec![];
-        // (each takes the piece's files its platform takes, as a version the person adds does)
-        let files: Vec<Vec<String>> = plats.iter().map(|p| self.files_for(&piece, p)).collect();
-        self.book.tx(|c| {
+        let all = self.around.files(&m.id);
+        // (the piece, its versions and what is counted of them at once: all of it is there, or nothing is)
+        let put = self.book.tx(|c| {
+            if let Err(n) = Self::piece_put(c, &piece)? {
+                return Ok(Err(n));
+            }
             store::asked_add(c, "piece", who, now)?;
-            for (p, files) in plats.iter().zip(files) {
-                // (one the person added to the new piece in the meantime is theirs: left as it is)
-                if store::version_live(c, &piece.id, &p.id)?.is_some() {
-                    continue;
-                }
+            for p in &plats {
                 let v = Version {
                     id: super::new_version_id(),
                     piece: piece.id.clone(),
@@ -412,15 +556,19 @@ impl Publish {
                     by: who.to_string(),
                     made: now,
                     at: now,
-                    files,
+                    // (each takes the piece's files its platform takes, as a version the person adds does)
+                    files: Self::files_for(&piece, p, &all),
                     ..Version::default()
                 };
                 store::version_insert(c, &v)?;
                 store::asked_add(c, "version", who, now)?;
                 made.push(format!("{} for {}", v.id, p.id));
             }
-            Ok(())
+            Ok(Ok(()))
         })?;
+        if let Err(n) = put {
+            return Ok(said(1, n.en));
+        }
         let next = if made.is_empty() {
             format!(
                 " Write a version for a platform with amail publish version {} --to PLATFORM --text-file FILE (amail publish platforms says what each takes).",
@@ -485,12 +633,22 @@ impl Publish {
                 ),
             ));
         }
+        // (what the platform does not take is not kept: it would go nowhere, and the page would not show it)
         let mut f = serde_json::Map::new();
+        let mut not_taken = vec![];
         for k in ["title", "text", "summary", "where", "tags"] {
-            if let Some(v) = b.get(k) {
-                f.insert(k.into(), v.clone());
+            match b.get(k) {
+                Some(v) if pl.takes.field(k).is_some() => {
+                    f.insert(k.into(), v.clone());
+                }
+                Some(_) => not_taken.push(k),
+                None => {}
             }
         }
+        let named = match self.files_said(&m.id, b) {
+            Ok(n) => n,
+            Err(no) => return Ok(no),
+        };
         // (looked at here to say why early; looked at again where it is written, below: the person may change it in
         // between)
         let refusal = |o: &Version| -> Option<Value> {
@@ -504,7 +662,7 @@ impl Publish {
                     ),
                 ));
             }
-            if o.by.is_empty() && !o.empty() {
+            if o.by.is_empty() && !o.untouched() {
                 return Some(said(
                     1,
                     format!(
@@ -522,8 +680,28 @@ impl Publish {
         {
             return Ok(no);
         }
-        let new_files = self.files_for(&piece, &pl);
+        let all = self.around.files(&m.id);
+        // (one that was named and is gone again since: nothing is written, so that no version names what is not there)
+        if let Some(id) = named
+            .iter()
+            .flatten()
+            .find(|id| !all.iter().any(|f| &f.id == *id))
+        {
+            return Ok(said(
+                1,
+                format!(
+                    "the file {id} has just gone from the project's pages and files: nothing was written. Look again (amail publish show {}), then name what is there",
+                    piece.id
+                ),
+            ));
+        }
         let written = self.book.tx(|c| {
+            // (the piece as it is now: the person may have ended it, or changed its files, since it was read)
+            let mut p = match store::piece_get(c, &piece.id)? {
+                Some(p) if p.state == "open" => p,
+                Some(_) => return Ok(Err(said(1, "this piece is done or dropped"))),
+                None => return Ok(Err(said(1, "this piece is there no more"))),
+            };
             // (the live version as it is now: another's row is never replaced; one a session may write over is
             // written by its own id)
             let old = store::version_live(c, &piece.id, &pl.id)?;
@@ -539,12 +717,34 @@ impl Publish {
                 state: "draft".into(),
                 made: now,
                 at: now,
-                files: new_files.clone(),
+                files: Self::files_for(&p, &pl, &all),
                 ..Version::default()
             });
             // (the fields named laid over it: through the same checks as the person's)
             if let Err(n) = fields_of_session(&mut v, &f) {
                 return Ok(Err(said(1, n.en)));
+            }
+            // (the files it names are the piece's too from now on, as those ticked in its form are: what it lacks is put
+            // after what it has)
+            if let Some(ids) = &named {
+                let more: Vec<String> =
+                    ids.iter().filter(|id| !p.files.contains(id)).cloned().collect();
+                if p.files.len() + more.len() > FILES_MOST {
+                    return Ok(Err(said(
+                        1,
+                        format!(
+                            "a piece has {FILES_MOST} files at most, and this one has {}: with these it would have {}",
+                            p.files.len(),
+                            p.files.len() + more.len()
+                        ),
+                    )));
+                }
+                if !more.is_empty() {
+                    p.files.extend(more);
+                    p.at = super::stamp(p.at, now);
+                    store::piece_update(c, &p)?;
+                }
+                v.files = ids.clone();
             }
             v.by = who.to_string();
             v.at = super::stamp(v.at, now);
@@ -557,13 +757,29 @@ impl Publish {
                 store::version_update(c, &v)?;
             }
             store::asked_add(c, "version", who, now)?;
-            Ok(Ok(v))
+            Ok(Ok((p, v)))
         })?;
-        let v = match written {
-            Ok(v) => v,
+        // (the piece as it was written to: what it lacks is said of that one)
+        let (piece, v) = match written {
+            Ok(x) => x,
             Err(no) => return Ok(no),
         };
-        let c = self.checked(&v, &piece, &pl);
+        let all = self.around.files(&piece.matter);
+        let c = self.checked_in(&v, &piece, &pl, &all);
+        let with = if v.files.is_empty() {
+            String::new()
+        } else {
+            format!(" It goes out with: {}.", files_words(&v.files, &all))
+        };
+        let left = if not_taken.is_empty() {
+            String::new()
+        } else {
+            format!(
+                " Not kept, for {} takes none: {}.",
+                pl.id,
+                not_taken.join(", ")
+            )
+        };
         let stand = if c.fine() {
             "Nothing is over a limit or missing.".to_string()
         } else {
@@ -575,7 +791,7 @@ impl Publish {
         Ok(said(
             0,
             format!(
-                "written: {} for {} on the piece {}, a draft saying it is yours. {stand} The person sees it on the deck's page 「发布」.",
+                "written: {} for {} on the piece {}, a draft saying it is yours.{with}{left} {stand} The person sees it on the deck's page 「发布」.",
                 v.id, pl.id, piece.id
             ),
         ))
@@ -673,8 +889,12 @@ impl Publish {
         if !v.tags.is_empty() {
             out.push(format!("    tags: {}", v.tags.join(", ")));
         }
+        let all = self.around.files(&p.matter);
+        if !v.files.is_empty() {
+            out.push(format!("    files: {}", files_words(&v.files, &all)));
+        }
         if let Ok(pl) = self.platform(&v.platform) {
-            let c = self.checked(v, p, &pl);
+            let c = self.checked_in(v, p, &pl, &all);
             if !c.fine() {
                 out.push(format!("    to mend: {}", c.words()));
             }
@@ -814,6 +1034,10 @@ impl Publish {
             return Ok(said(0, l.text()));
         }
         l.add_all(Self::piece_head(&p, true));
+        if !p.files.is_empty() {
+            let all = self.around.files(&p.matter);
+            l.add(format!("  files: {}", files_words(&p.files, &all)));
+        }
         let (mut words_left, mut unnamed) = (0usize, 0usize);
         for v in &versions {
             let mut all = vec![self.version_line(v)];
@@ -922,7 +1146,7 @@ impl Publish {
 }
 
 /// The fields a session named (F) laid over the version V, through the same checks as the person's form (its files
-/// aside: a session names none).
+/// aside: a session names those by what they are called, `files_said`).
 fn fields_of_session(
     v: &mut Version,
     f: &serde_json::Map<String, Value>,

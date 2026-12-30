@@ -65,7 +65,7 @@ async function rlDo(what, body) {
   RL.gen++; AG.gen++; RL.doing++;
   const j = await api(what, body).catch(e => ({ ok: false, msg: tt(`没连上 sturnus 服务：${e.message}`, `The sturnus service did not answer: ${e.message}`) }));
   if (j.msg) toast(j.msg, !!j.ok);
-  RL.gen++; RL.doing--; RL.text = {};
+  RL.gen++; AG.gen++; RL.doing--; RL.text = {};
   if (what === 'rules' && j.ok) {
     rlDid(body, j);
     const x = body.do === 'write' && rlDraft(body.piece);
@@ -277,6 +277,7 @@ const RL_RULES = {
   model: { name: ['新会话用什么', 'New sessions use'], body: () => rlModels() },
   words: { name: ['其他规则', 'Other rules'], body: () => rlWordsHtml() },
   starts: { name: ['会话自己开会话', 'Starting sessions'], only: '', body: () => agStartsHtml() },
+  trust: { name: ['信任目录', 'Trusting folders'], only: '', body: () => agTrustHtml() },
   told: { name: ['agent 读到的原话', 'As agents read it'], body: () => rlTold() },
 };
 function rlModels() {
@@ -309,6 +310,7 @@ function rlSay(key) {
     return first ? `<span class="pt">${esc(tt(`${all.length} 条`, `${all.length}`))}</span><span class="pt cut">${esc(first)}</span>` : none(tt('没写', 'None written'));
   }
   if (key === 'starts') { const x = (AG.j || {}).starts || { day: [] }; return `<span class="pt">${x.on ? tt('可以', 'Allowed') : tt('不可以', 'Not allowed')}</span>${x.day.length ? `<span class="pt">${esc(tt(`最近 24 小时开了 ${x.day.length} 条`, `${x.day.length} in the last 24 hours`))}</span>` : ''}`; }
+  if (key === 'trust') return `<span class="pt">${(AG.j || {}).trust ? tt('缺省信任', 'By default') : tt('不自动信任', 'Not by default')}</span>`;
   if (key === 'told') { const t = String(((j.told || {}).claude) || (j.told || {}).codex || ''); return t ? `<span class="pt cut">${esc(tt(`${rlLines(t).length} 段，按上面设的写成`, `${rlLines(t).length} paragraphs, made of what is set above`))}</span>` : none(tt('没有：上面都没设', 'Nothing: none is set above')); }
   const parts = rlParts(key, j.holds || {});
   if (parts.length) return parts.map(([l, v]) => `<span class="pt">${l ? `<i>${esc(l)}</i>` : ''}${esc(v)}</span>`).join('');
@@ -452,8 +454,8 @@ function kBuildRules() {
 }
 // (drawn anew, what has the keyboard keeps it: found again by its own mark)
 function rlDraw(sel, html) {
-  const box = $(sel), a = document.activeElement, at = a && a !== box && box.contains(a) && [...a.attributes].find(x => x.name.startsWith('data-rl-') || ['data-ag-starts', 'data-ag-day', 'href'].includes(x.name)), one = x => { const r = x.closest('[data-ag-one]'); return r ? r.dataset.agOne : ''; }, in_ = at && one(a);
-  box.innerHTML = html;
+  const box = $(sel), a = document.activeElement, at = a && a !== box && box.contains(a) && [...a.attributes].find(x => x.name.startsWith('data-rl-') || ['data-ag-starts', 'data-ag-trust', 'data-ag-day', 'href'].includes(x.name)), one = x => { const r = x.closest('[data-ag-one]'); return r ? r.dataset.agOne : ''; }, in_ = at && one(a);
+  stayPut(box, () => { box.innerHTML = html; });
   // (a link by where it leads, and in the same row of the list of a day)
   const el = at && [...box.querySelectorAll(`[${at.name}]`)].find(x => x.getAttribute(at.name) === at.value && one(x) === in_);
   if (el) el.focus({ preventScroll: true });
@@ -478,7 +480,7 @@ function kDrawRules() {
   const seen = [RL.n, RL.of, LANG, Math.floor(Date.now() / 60000), rlDrafts().map(x => [x.n, x.id, x.lost, x.lone])], models = AG.j.agents.map(x => [x.kind, x.here, x.own, x.models, x.version]);
   if (!inside('#rlSide')) draw('rlside', [j.scopes, RL.of, [...RL.side], LANG], () => { rlDraw('#rlSide', rlSideHtml()); if (RL.sideAt) { $('#rlSide').scrollTop = RL.sideAt; RL.sideAt = 0; } });
   draw('rltop', [rlScope(RL.of), RL.of, LANG], () => { $('#rlTop').innerHTML = rlHeadHtml(); });
-  if (!inside('#rlRows')) draw('rlrows', [seen, models, [...RL.open], [...RL.wide], RL.told, RL.going, Object.keys(RL.words), AG.j.starts, AG.day, phone()], () => rlDraw('#rlRows', rlRowsHtml()));
+  if (!inside('#rlRows')) draw('rlrows', [seen, models, [...RL.open], [...RL.wide], RL.told, RL.going, Object.keys(RL.words), AG.j.starts, AG.j.trust, AG.day, phone()], () => rlDraw('#rlRows', rlRowsHtml()));
   draw('rlsift', [RL.n, RL.of, RL.about, LANG], () => rlDraw('#rlSift', rlSiftHtml()));
   if (!inside('#rlList')) draw('rllist', [seen, models, [...RL.open], [...RL.wide], RL.about, RL.q, RL.going], () => rlDraw('#rlList', rlFoundHtml()));
 }
@@ -550,8 +552,7 @@ function rlAlign(key) {
   const say = rlParts(key, rlJ().holds || {}).map(([l, v]) => (l ? `${l}：${v}` : v)).join(tt('；', '; ')), rows = rlOff(key).map(p => `- ${p.leads || p.show}${p.what === 'text' ? ':' + p.line : ''}${p.title ? tt(`「${rlTitle(p)}」`, ` “${rlTitle(p)}”`) : ''}${rlNames(p) ? tt(`，现在写的是 ${rlNames(p)}`, `, which names ${rlNames(p)}`) : ''}`);
   KV.seed = tt(`把下面这些地方改成和我现在的规则一致。\n${tt(...RL_RULES[key].name)}的规则：${say}（原文用 amail rules 看）\n${rows.join('\n')}\n只改和这条规则有关的句子，别的不动；在仓库里的改完提交。最后告诉我每处改了什么。`,
     `Bring these places in line with my rule as it is now.\nThe rule on ${tt(...RL_RULES[key].name).toLowerCase()}: ${say} (amail rules shows it whole)\n${rows.join('\n')}\nChange only the sentences about this rule; commit what is in a repository. Then tell me what you changed in each.`);
-  if (RL.of[0] === 'w') { KN.space = RL.of.slice(2); KN.on = ''; }
-  location.hash = RL.of[0] === 'p' ? kNewHref(RL.of.slice(2)) : '#/';
+  location.hash = RL.of ? kNewHref(RL.of.slice(2)) : '#/';
 }
 document.addEventListener('change', e => {
   const el = e.target, d = el.dataset || {};

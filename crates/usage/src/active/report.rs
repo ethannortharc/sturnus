@@ -11,18 +11,28 @@
 //! holds it counts from it on (`since`). The strips are by the clock too: on a day the clocks change, the hour that is
 //! not there is empty, and the one that comes twice is the average of both.
 //!
+//! **The person's time** (`person`) stands beside the agents': how long they were there, how much of the hours at work
+//! that was, what the agents did by themselves, and how much of it went to each project. Of before `there_since` only
+//! what they said is known, not when a page was before them: those figures are too low, and marked (`partly`). Of the
+//! days before the first work or page there is, nothing of theirs is told, by day or by week: what their words of then
+//! led to was read by nobody.
+//!
 //! **While the files are still being read** for the first time (`read.behind`), hours are missing: the figures there
 //! are are given and said to grow, but nothing is told from them of what is usual, or of what will be left.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use rusqlite::{Connection, ToSql};
 use serde_json::{Value, json};
 use sturnus_base::py;
+use sturnus_deck::deck_said::{self, Kind};
+use sturnus_deck::know::sources::by_user;
 
+use super::person::{Person, Talk, common, without};
 use super::read::{PAUSE, Span};
 use super::{ms, store};
 use crate::Usage;
-use crate::spend::report::{Project, bytes_short, clean, key_text};
+use crate::spend::report::{Known, Project, bytes_short, clean, key_text};
 
 /// Days and weeks given, at most.
 pub const DAYS: usize = 14;
@@ -51,6 +61,11 @@ const WEEK_MINS: std::ops::RangeInclusive<f64> = 8640.0..=11520.0;
 pub const ANSWER_MOST: usize = 60_000;
 
 const QUARTER: i64 = 15 * 60 * 1000;
+/// How long before the first row the person's signs are looked at (milliseconds).
+const EARLIER: i64 = 86_400_000;
+
+/// The agents whose conversations are read.
+const AGENTS: [&str; 2] = ["claude", "codex"];
 
 /// What the rows are: days or weeks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -79,7 +94,7 @@ impl Ask {
                 By::Day
             },
             agent: agent
-                .filter(|a| ["claude", "codex"].contains(a))
+                .filter(|a| AGENTS.contains(a))
                 .unwrap_or("")
                 .to_string(),
             of: of.unwrap_or("").chars().take(10).collect(),
@@ -88,10 +103,84 @@ impl Ask {
 }
 
 /// Time from one moment to another (milliseconds).
-type Time = (i64, i64);
+pub type Time = (i64, i64);
+/// How what Codex puts into a session in the person's place begins (a hook's words, its own on the way to a goal, its
+/// plugins), each with nothing of a longer name after it.
+const CODEX_SAYS: [&str; 3] = [
+    "<hook_prompt",
+    "<codex_internal_context",
+    "<recommended_plugins",
+];
+
+/// A turn of the record: the session, the conversation within it, and its place there.
+type Turn = (String, i64, i64);
+
+/// What the record keeps as the person's words and is not theirs, or not of that moment: what amail or an agent's hook
+/// handed in; what Sturnus typed by itself (a team's instruction, another session's opening words, the going on after a
+/// limit, words of theirs from the queue that its check changed); and the opening words of a session begun by the clock
+/// (「定时」). What they sent by a press, a draft or a brief, is theirs: they were there.
+struct NotTheirs {
+    /// The sessions Sturnus typed into by itself in this time ('' among them: one it could not name).
+    typed: HashSet<String>,
+    /// Those the clock began, as far as their plans are kept: from before the words it says were written down.
+    runs: HashSet<String>,
+}
+
+impl NotTheirs {
+    const KINDS: [Kind; 5] = [
+        Kind::Team,
+        Kind::Session,
+        Kind::GoOn,
+        Kind::Queue,
+        Kind::Clock,
+    ];
+
+    /// As the record C has it for the time from A to B (seconds). A table that is not there yet has nothing.
+    fn of(c: &Connection, a: f64, b: f64) -> NotTheirs {
+        let texts = |sql: &str, of: &[&dyn ToSql]| -> HashSet<String> {
+            c.prepare(sql)
+                .and_then(|mut st| st.query_map(of, |r| r.get(0))?.collect())
+                .unwrap_or_default()
+        };
+        let kinds = Self::KINDS.map(|k| format!("'{}'", k.word())).join(", ");
+        NotTheirs {
+            typed: texts(
+                &format!(
+                    "SELECT DISTINCT target FROM deck_said WHERE at >= ? AND at < ? AND kind IN ({kinds})"
+                ),
+                &[&(a - deck_said::WINDOW), &(b + deck_said::SLACK)],
+            ),
+            runs: texts("SELECT DISTINCT kept FROM plan_runs", &[]),
+        }
+    }
+
+    /// Whether TEXT, the TURN said at AT, is such.
+    fn said(&self, c: &Connection, turn: &Turn, text: &str, at: f64) -> bool {
+        let (kept, t) = (turn.0.as_str(), text.trim_start());
+        let codex = CODEX_SAYS.iter().any(|x| {
+            t.strip_prefix(x)
+                .is_some_and(|r| r.starts_with(|c: char| c == '>' || c.is_whitespace()))
+        });
+        let typed = || {
+            (self.typed.contains(kept) || self.typed.contains(""))
+                && deck_said::of_turn(c, kept, text, at).is_some_and(|k| Self::KINDS.contains(&k))
+        };
+        // (only the first thing said in such a session: what the person says after it is theirs)
+        let clock = || {
+            self.runs.contains(kept)
+                && c.query_row(
+                    "SELECT seg, n FROM went WHERE kept = ? ORDER BY seg, n LIMIT 1",
+                    [kept],
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                )
+                .is_ok_and(|first| first == (turn.1, turn.2))
+        };
+        codex || by_user(t).starts_with("amail") || typed() || clock()
+    }
+}
 
 /// V in order, those no further than GAP apart made one.
-fn joined(mut v: Vec<Time>, gap: i64) -> Vec<Time> {
+pub fn joined(mut v: Vec<Time>, gap: i64) -> Vec<Time> {
     v.sort_unstable();
     let mut out: Vec<Time> = Vec::with_capacity(v.len());
     for (a, b) in v {
@@ -104,7 +193,7 @@ fn joined(mut v: Vec<Time>, gap: i64) -> Vec<Time> {
 }
 
 /// What of V lies between A and B.
-fn within(v: &[Time], a: i64, b: i64) -> Vec<Time> {
+pub fn within(v: &[Time], a: i64, b: i64) -> Vec<Time> {
     v.iter()
         .filter(|t| t.1 > a && t.0 < b)
         .map(|t| (t.0.max(a), t.1.min(b)))
@@ -137,6 +226,16 @@ impl Worked {
             .filter(|x| x.1 > 0)
             .max_by(|x, y| (x.0, x.1).cmp(&(y.0, y.1)).then(y.2.cmp(x.2)))
             .map_or("", |x| x.2.as_str())
+    }
+
+    /// The one it was last at work in before B, as far back as its time is given.
+    fn folder_by(&self, b: i64) -> &str {
+        let began = |v: &[Time]| v.iter().map(|t| t.0).filter(|t| *t < b).max();
+        self.folders
+            .iter()
+            .filter_map(|(f, (_, v))| Some((began(v)?, f)))
+            .max()
+            .map_or("", |x| x.1.as_str())
     }
 }
 
@@ -224,13 +323,14 @@ fn period(by: By, now: f64, n: i32, since: i64, seen: i64) -> Period {
     }
 }
 
-/// A cell of a strip: how much of it has passed, how much of that somebody was at work, and the sessions' time added
-/// up.
+/// A cell of a strip: how much of it has passed, how much of that somebody was at work, the sessions' time added up,
+/// and how much of it the person was there.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Cell {
     passed: i64,
     work: i64,
     all: i64,
+    there: i64,
 }
 
 #[derive(Debug, Default)]
@@ -240,12 +340,18 @@ struct Figures {
     most: i64,
     longest: Option<Time>,
     free: Option<Time>,
+    /// The person's time; how much of `covered` that was; and the longest stretch of work without them.
+    person: i64,
+    both: i64,
+    alone: Option<Time>,
     cells: Vec<Cell>,
 }
 
-/// The figures of P out of STEPS; its strip by the quarter hours of the day, or the hours of the week.
-fn figures(steps: &[(i64, i64, i64)], p: &Period, by: By) -> Figures {
+/// The figures of P out of STEPS and the PERSON's times; its strip by the quarter hours of the day, or the hours of the
+/// week.
+fn figures(steps: &[(i64, i64, i64)], person: &[Time], p: &Period, by: By) -> Figures {
     let (a, b) = (p.since, p.until);
+    let there = within(person, a, b);
     let inside: Vec<(i64, i64, i64)> = steps[steps.partition_point(|s| s.1 <= a)..]
         .iter()
         .take_while(|s| s.0 < b)
@@ -253,17 +359,9 @@ fn figures(steps: &[(i64, i64, i64)], p: &Period, by: By) -> Figures {
         .collect();
     let times: Vec<Time> = inside.iter().map(|s| (s.0, s.1)).collect();
     // (what lies between the times at work, before the first of them and after the last)
-    let mut free = Vec::new();
-    let mut from = a;
-    for (x, y) in joined(times.clone(), 0) {
-        if x > from {
-            free.push((from, x));
-        }
-        from = y;
-    }
-    if b > from {
-        free.push((from, b));
-    }
+    let work = joined(times.clone(), 0);
+    let free = without(&[(a, b)][..usize::from(a < b)], &work);
+    let runs = joined(times.clone(), BRIDGE);
     let mut cells = vec![
         Cell::default();
         match by {
@@ -271,7 +369,7 @@ fn figures(steps: &[(i64, i64, i64)], p: &Period, by: By) -> Figures {
             By::Week => 168,
         }
     ];
-    let (mut q, mut j) = (p.from, 0);
+    let (mut q, mut j, mut k) = (p.from, 0, 0);
     while q < p.to {
         let lt = py::localtime(q as f64 / 1000.0);
         let i = match by {
@@ -291,6 +389,10 @@ fn figures(steps: &[(i64, i64, i64)], p: &Period, by: By) -> Figures {
                 c.work += d;
                 c.all += d * s.2;
             }
+            while k < there.len() && there[k].1 <= x {
+                k += 1;
+            }
+            c.there += sum(&within(&there[k..], x, y));
         }
         q += QUARTER;
     }
@@ -298,10 +400,26 @@ fn figures(steps: &[(i64, i64, i64)], p: &Period, by: By) -> Figures {
         covered: sum(&times),
         total: inside.iter().map(|s| (s.1 - s.0) * s.2).sum(),
         most: inside.iter().map(|s| s.2).max().unwrap_or(0),
-        longest: longest(&joined(times, BRIDGE)),
+        longest: longest(&runs),
         free: longest(&free),
+        person: sum(&there),
+        both: sum(&common(&there, &work)),
+        alone: longest(&by_themselves(&work, &there)),
         cells,
     }
+}
+
+/// The stretches of WORK without the person, whose times are THERE: a pause of at most `BRIDGE` is no end of one, as long
+/// as they did not come back within it. (Each begins and ends with work.)
+fn by_themselves(work: &[Time], there: &[Time]) -> Vec<Time> {
+    let mut out: Vec<Time> = Vec::new();
+    for t in without(work, there) {
+        match out.last_mut() {
+            Some(l) if t.0 - l.1 <= BRIDGE && within(there, l.1, t.0).is_empty() => l.1 = t.1,
+            _ => out.push(t),
+        }
+    }
+    out
 }
 
 /// The hours of the day that are usually free, SHARE being how much of each somebody is at work on average: the
@@ -356,25 +474,41 @@ fn hundredths(v: f64) -> f64 {
 
 impl Usage {
     /// What the person said from A to B: when (milliseconds), and in which conversation of which agent. (A session of
-    /// the record may have gone on from one conversation in another: each has its own words.)
-    fn said(&self, a: i64, b: i64) -> Vec<(i64, (String, String))> {
+    /// the record may have gone on from one conversation in another: each has its own words.) What others put there in
+    /// the person's place is left out (`NotTheirs`).
+    fn said(&self, a: i64, b: i64) -> Vec<(i64, Talk)> {
+        let (a, b) = (a as f64 / 1000.0, b as f64 / 1000.0);
         self.book
             .read(|c| {
                 // (a record without the deck's matters has no such table: nothing said)
                 let Ok(mut st) = c.prepare(
-                    "SELECT w.at, s.kind, s.conv FROM went w JOIN segs s ON s.kept = w.kept AND s.n = w.seg
+                    "SELECT w.at, s.kind, s.conv, w.kept, w.seg, w.n, IFNULL(t.text, '') FROM went w
+                     JOIN segs s ON s.kept = w.kept AND s.n = w.seg
+                     LEFT JOIN said t ON t.kept = w.kept AND t.seg = w.seg AND t.n = w.n
                      WHERE w.at >= ? AND w.at < ?",
                 ) else {
                     return Ok(Vec::new());
                 };
-                let rows = st
-                    .query_map([a as f64 / 1000.0, b as f64 / 1000.0], |r| {
-                        Ok((r.get::<_, f64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
-                    })?
-                    .filter_map(Result::ok)
-                    .map(|(at, kind, conv)| (ms(at), (kind, conv)))
-                    .collect();
-                Ok(rows)
+                let others = NotTheirs::of(c, a, b);
+                let mut out = Vec::new();
+                let mut rows = st.query([a, b])?;
+                while let Some(r) = rows.next()? {
+                    // (a row that is not as the record writes it is passed over)
+                    let one = || -> rusqlite::Result<(f64, Talk, Turn, String)> {
+                        Ok((
+                            r.get(0)?,
+                            (r.get(1)?, r.get(2)?),
+                            (r.get(3)?, r.get(4)?, r.get(5)?),
+                            r.get(6)?,
+                        ))
+                    };
+                    if let Ok((at, talk, turn, text)) = one()
+                        && !others.said(c, &turn, &text, at)
+                    {
+                        out.push((ms(at), talk));
+                    }
+                }
+                Ok(out)
             })
             .unwrap_or_default()
     }
@@ -407,7 +541,10 @@ impl Usage {
         };
         let seen = ms(read_at.min(now));
         let since = meta("work_since")?.map_or(0, ms);
+        // (what has gone on since it began is in no row yet)
+        let going = store::going(&self.book, seen)?;
         let first = store::first(&self.book)?;
+        let first = first.into_iter().chain(going.iter().map(|s| s.start)).min();
         let kinds = |by: By, n: i32| period(by, now, n, since, seen);
         let given = match ask.by {
             By::Day => DAYS,
@@ -423,28 +560,56 @@ impl Usage {
             .from
             .min(periods.last().map_or(seen, |p| p.from));
         let mut spans = store::within(&self.book, oldest, ms(now))?;
-        spans.extend(store::going(&self.book, seen)?);
+        spans.extend(going);
         let mut sessions = by_session(spans, since);
-        // (each agent's hours in the rows: which there are to choose from)
+        // (the person's, from a day earlier: a stretch of theirs may begin before the first row does, and whose its time
+        // in that row is goes by what they said last; but nothing of before the counts were cleared)
+        let early = (oldest - EARLIER).max(meta("cleared")?.map_or(0, ms));
+        let mut said = self.said(early, ms(now));
+        let person = Person::of(&said, store::there(&self.book, early, ms(now))?);
+        // (and told from the day on which the first thing there is was: the days before it are no rows)
+        let first_day = period(By::Day, begins as f64 / 1000.0, 0, since, seen).since;
+        let mut person = person.after(first_day);
+        said.retain(|s| s.0 >= first_day);
+        // (which agents there are to choose from: each with its hours in the rows; one they only spoke to has none)
         let (from, to) = (periods.last().map_or(seen, |p| p.since), seen);
-        let mut agents: BTreeMap<String, i64> = BTreeMap::new();
+        let mut agents: BTreeMap<&str, i64> = BTreeMap::new();
         for ((agent, _), w) in &sessions {
-            *agents.entry(agent.clone()).or_default() += sum(&within(&w.all, from, to));
+            let worked = sum(&within(&w.all, from, to));
+            if worked > 0 {
+                *agents.entry(agent).or_default() += worked;
+            }
         }
-        let mut agents: Vec<(String, i64)> = agents.into_iter().filter(|a| a.1 > 0).collect();
+        let theirs = person
+            .on
+            .iter()
+            .filter(|x| !within(x.1, from, to).is_empty());
+        let words = said.iter().filter(|s| (from..to).contains(&s.0));
+        for ((agent, _), _) in theirs.map(|x| (x.0, ())).chain(words.map(|s| (&s.1, ()))) {
+            if AGENTS.contains(&agent.as_str()) {
+                agents.entry(agent).or_default();
+            }
+        }
+        let mut agents: Vec<(String, i64)> = agents
+            .into_iter()
+            .map(|(a, t)| (a.to_string(), t))
+            .collect();
         agents.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let limits = self.pace(now, &sessions, (!behind).then_some(since), &ask.agent);
         if !ask.agent.is_empty() {
             sessions.retain(|k, _| k.0 == ask.agent);
         }
         let steps = steps(sessions.values());
-        let mut said = self.said(from, ms(now));
-        said.retain(|s| ask.agent.is_empty() || s.1.0 == ask.agent);
+        if !ask.agent.is_empty() {
+            said.retain(|s| s.1.0 == ask.agent);
+            person = person.with(&ask.agent);
+        }
+        let there_since = meta("there_since")?.map_or(0, ms);
 
         let rows: Vec<Value> = periods
             .iter()
             .map(|p| {
-                let f = figures(&steps, p, ask.by);
+                let f = figures(&steps, &person.all, p, ask.by);
                 let there = |w: &&Worked| w.all.iter().any(|t| t.1 > p.since && t.0 < p.until);
                 let subs: i64 = sessions
                     .values()
@@ -459,7 +624,18 @@ impl Usage {
                     // (what is not read yet is no free time)
                     "most": f.most, "longest": time_json(f.longest), "free": time_json(f.free.filter(|_| !behind)),
                     "subs": secs(subs), "sessions": sessions.values().filter(there).count(),
-                    "words": said.iter().filter(|s| (p.since..p.to).contains(&s.0)).count(),
+                    // (up to when the files were last looked at, as all of the row is)
+                    "words": said.iter().filter(|s| (p.since..p.until).contains(&s.0)).count(),
+                    // (the person's time; the agents' with them there and by themselves)
+                    "person": secs(f.person), "both": secs(f.both), "alone": secs(f.covered) - secs(f.both),
+                    "alone_longest": time_json(f.alone),
+                    "partly": p.since < there_since && p.since < p.until,
+                    // (how much of each cell has passed: all of it, but for the one going on, the first of the record
+                    // and those of a day the clocks change)
+                    "passed": f.cells.iter().map(|c| secs(c.passed)).collect::<Vec<_>>(),
+                    "there": f.cells.iter().map(|c| {
+                        if c.passed == 0 { Value::Null } else { json!(secs(c.there)) }
+                    }).collect::<Vec<_>>(),
                     // (what has not come yet, or lies before the record, is no zero)
                     "cells": f.cells.iter().map(|c| {
                         if c.passed == 0 { Value::Null } else { json!(hundredths(c.all as f64 / c.passed as f64)) }
@@ -481,7 +657,8 @@ impl Usage {
             .filter(|r| r.1 >= seen - BRIDGE && ms(now) - seen <= PAUSE);
         // (which hours are free is said of all agents together: of one alone nearly every hour is)
         let usual = if ask.agent.is_empty() && !behind {
-            usual(&steps, now, since.max(first.unwrap_or(seen)), seen)
+            let begins = since.max(first.unwrap_or(seen));
+            usual(&steps, &person.all, now, begins, there_since, seen)
         } else {
             Value::Null
         };
@@ -491,35 +668,49 @@ impl Usage {
             "read": read,
             "agents": agents.iter().map(|(a, t)| json!({"agent": clean(a), "secs": secs(*t)})).collect::<Vec<_>>(),
             "rows": rows,
-            "open": self.where_to(&sessions, open, &said),
+            "open": self.where_to(&sessions, open, &said, &person),
+            "there_since": by_clock(there_since),
             "run": time_json(run),
             "usual": usual,
             "limits": limits,
         }))
     }
 
-    /// Where the hours of P went: by project, the most first, each with its sessions. A session's project is the one
-    /// the deck's list has it under; one the deck does not know, or that is on no project, is under its folder's.
+    /// Where the hours of P went: by project, the most first, each with its sessions, also those they only spoke to. A
+    /// session's project is the one the deck's list has it under; of one the deck does not know, or that is on no
+    /// project, the folder's: the one it worked in then, or, when it did not, last before; or, when nothing is known of
+    /// that, the one the deck's record has it in.
     fn where_to(
         &self,
         sessions: &BTreeMap<(String, String), Worked>,
         p: &Period,
-        said: &[(i64, (String, String))],
+        said: &[(i64, Talk)],
+        person: &Person,
     ) -> Value {
-        let mut order: Vec<(&(String, String), i64)> = sessions
-            .iter()
-            .map(|(k, w)| (k, sum(&within(&w.all, p.since, p.until))))
-            .filter(|s| s.1 > 0)
-            .collect();
-        order.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
-        let keys: Vec<(String, String)> = order.iter().map(|s| s.0.clone()).collect();
-        let names = self.session_names(&keys);
         let mut words: HashMap<&(String, String), usize> = HashMap::new();
         for (at, conversation) in said {
-            if (p.since..p.to).contains(at) {
+            if (p.since..p.until).contains(at) {
                 *words.entry(conversation).or_default() += 1;
             }
         }
+        // (each session's hours and the person's time on it. Of two they spoke to at one moment, the time before it is
+        // the one's: the other has their words, and no time)
+        let of = |v: Option<&Vec<Time>>| v.map_or(0, |v| sum(&within(v, p.since, p.until)));
+        let mut order: Vec<(&(String, String), i64, i64)> = sessions
+            .keys()
+            .chain(person.on.keys())
+            .chain(words.keys().copied())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|k| (k, of(sessions.get(k).map(|w| &w.all)), of(person.on.get(k))))
+            .filter(|s| s.1 > 0 || s.2 > 0 || words.contains_key(s.0))
+            .collect();
+        order.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(b.0)));
+        let keys: Vec<(String, String)> = order.iter().map(|s| s.0.clone()).collect();
+        let names = self.session_names(&keys);
+        // (what of the person's time went to none: they were there and said nothing)
+        let there = sum(&within(&person.all, p.since, p.until));
+        let apart = there - order.iter().map(|s| s.2).sum::<i64>();
         let matters = self.matters.get();
         let rec = matters.as_ref().map(|m| m.record());
         let mrows = rec.as_ref().and_then(|r| r.rows().ok());
@@ -531,16 +722,21 @@ impl Usage {
         #[derive(Default)]
         struct Part {
             secs: i64,
+            person: i64,
             words: usize,
             sessions: usize,
             list: Vec<Value>,
         }
         let mut projects: Vec<(Project, Part)> = Vec::new();
-        for (i, (key, time)) in order.iter().enumerate() {
-            let w = &sessions[*key];
-            let folder = w.folder(p.since, p.until);
-            let (kept, name) = names.get(*key).cloned().unwrap_or_default();
-            let project = match listed.get(&kept) {
+        let (none, unknown) = (Worked::default(), Known::default());
+        for (i, (key, time, there)) in order.iter().enumerate() {
+            let w = sessions.get(*key).unwrap_or(&none);
+            let known = names.get(*key).unwrap_or(&unknown);
+            let folder = [w.folder(p.since, p.until), w.folder_by(p.until)]
+                .into_iter()
+                .find(|f| !f.is_empty())
+                .unwrap_or(&known.folder);
+            let project = match listed.get(&known.kept) {
                 Some(m) => {
                     let id = py::text(&m["id"]);
                     Project {
@@ -564,6 +760,7 @@ impl Usage {
             let part = &mut projects[at].1;
             let said = words.get(*key).copied().unwrap_or(0);
             part.secs += time;
+            part.person += there;
             part.words += said;
             part.sessions += 1;
             if i < SESSIONS_MOST {
@@ -574,20 +771,26 @@ impl Usage {
                     .map(|v| sum(&within(v, p.since, p.until)))
                     .sum();
                 part.list.push(json!({
-                    "agent": clean(&key.0), "id": clean(&key.1), "kept": kept, "name": name,
+                    "agent": clean(&key.0), "id": clean(&key.1), "kept": known.kept, "name": known.name,
                     "secs": secs(*time), "longest": time_json(run), "subs": secs(subs), "words": said,
+                    "person": secs(*there),
                 }));
             }
         }
-        projects.sort_by(|a, b| b.1.secs.cmp(&a.1.secs).then(a.0.key.cmp(&b.0.key)));
+        projects.sort_by(|a, b| {
+            (b.1.secs, b.1.person)
+                .cmp(&(a.1.secs, a.1.person))
+                .then(a.0.key.cmp(&b.0.key))
+        });
         let rest = projects.split_off(projects.len().min(PROJECTS_MOST));
         json!({
-            "key": p.key,
+            "key": p.key, "person": secs(there), "apart": secs(apart),
             "projects": projects.iter().map(|(x, part)| json!({
                 "key": key_text(&x.key), "name": x.name, "matter": x.matter, "secs": secs(part.secs),
-                "words": part.words, "sessions": part.sessions, "list": part.list,
+                "person": secs(part.person), "words": part.words, "sessions": part.sessions, "list": part.list,
             })).collect::<Vec<_>>(),
-            "rest": {"projects": rest.len(), "secs": secs(rest.iter().map(|x| x.1.secs).sum())},
+            "rest": {"projects": rest.len(), "secs": secs(rest.iter().map(|x| x.1.secs).sum()),
+                "person": secs(rest.iter().map(|x| x.1.person).sum())},
         })
     }
 
@@ -692,11 +895,20 @@ impl Usage {
 }
 
 /// What is usual, over the whole days before today (`USUAL_DAYS` of them, none before BEGINS): how much of a day
-/// somebody is at work and nobody is, how much of each hour of the day, and the hours that are usually free. Null
-/// while there are fewer than `USUAL_LEAST` days.
-fn usual(steps: &[(i64, i64, i64)], now: f64, begins: i64, seen: i64) -> Value {
+/// somebody is at work and nobody is, the hours in all and the PERSON's (`partly` told from their words alone, before
+/// THERE_SINCE), how much of each hour of the day, and the hours that are usually free. Null while there are fewer than
+/// `USUAL_LEAST` days.
+fn usual(
+    steps: &[(i64, i64, i64)],
+    person: &[Time],
+    now: f64,
+    begins: i64,
+    there_since: i64,
+    seen: i64,
+) -> Value {
     let mut hours = [Cell::default(); 24];
     let (mut days, mut covered, mut passed) = (0, 0, 0);
+    let (mut total, mut there, mut partly) = (0, 0, false);
     for n in 1..=USUAL_DAYS as i32 {
         let p = period(By::Day, now, n, 0, seen);
         // (the day it all began in is no whole day, nor is one the files were last looked at in)
@@ -706,9 +918,12 @@ fn usual(steps: &[(i64, i64, i64)], now: f64, begins: i64, seen: i64) -> Value {
         if p.until < p.to {
             continue;
         }
-        let f = figures(steps, &p, By::Day);
+        let f = figures(steps, person, &p, By::Day);
         days += 1;
         covered += f.covered;
+        total += f.total;
+        there += f.person;
+        partly |= p.from < there_since;
         passed += p.until - p.from;
         for (i, c) in f.cells.iter().enumerate() {
             hours[i / 4].passed += c.passed;
@@ -728,21 +943,24 @@ fn usual(steps: &[(i64, i64, i64)], now: f64, begins: i64, seen: i64) -> Value {
     let a_day = |t: i64| secs(t / days as i64);
     json!({
         "days": days, "covered": a_day(covered), "free": a_day(passed - covered),
+        "total": a_day(total), "person": a_day(there), "partly": partly,
         "hours": share.map(hundredths), "ranges": free_hours(&share),
     })
 }
 
 // ---------- as plain text ----------
 
-/// Hours short: `45 min`, `9.4 h`, `120 h`.
+/// Hours short: `45 min`, `9.4 h`, `120 h`; of a few seconds `<1 min`. Halves go up, as on the page.
 fn hours(v: &Value) -> String {
     let s = v.as_f64().unwrap_or(0.0);
-    if s < 3570.0 {
-        format!("{:.0} min", s / 60.0)
+    if s > 0.0 && s < 30.0 {
+        "<1 min".into()
+    } else if s < 3570.0 {
+        format!("{:.0} min", (s / 60.0).round())
     } else if s < 99.95 * 3600.0 {
-        format!("{:.1} h", s / 3600.0)
+        format!("{:.1} h", (s / 360.0).round() / 10.0)
     } else {
-        format!("{:.0} h", s / 3600.0)
+        format!("{:.0} h", (s / 3600.0).round())
     }
 }
 
@@ -755,13 +973,15 @@ fn clock(t: f64) -> String {
     format!("{day} {:02}:{:02}", lt.hour, lt.min)
 }
 
-/// From and to: `02:10-07:40`, with the days when they are not of one.
+/// From and to: `02:10-07:40`, with the days when they are not of one; `02:10` of one that is over within its minute.
 fn from_to(v: &Value) -> String {
     let (Some(a), Some(b)) = (v["from"].as_f64(), v["to"].as_f64()) else {
         return "-".into();
     };
     let (x, y) = (clock(a), clock(b));
-    if x[..3] == y[..3] && b - a < 86400.0 {
+    if x == y && b - a < 60.0 {
+        x[4..].into()
+    } else if x[..3] == y[..3] && b - a < 86400.0 {
         format!("{}-{}", &x[4..], &y[4..])
     } else {
         format!("{x} - {y}")
@@ -778,6 +998,20 @@ fn index(r: &Value) -> i64 {
     (n("covered") * 100.0 / passed).round().clamp(0.0, 100.0) as i64
 }
 
+/// The person's time to the hours in all of X: `1:12.7`, `1:35`; `-` when they were not there, or nobody worked.
+fn ratio(x: &Value) -> String {
+    let n = |k: &str| x[k].as_f64().unwrap_or(0.0);
+    let (person, total) = (n("person"), n("total"));
+    if person <= 0.0 || total <= 0.0 {
+        return "-".into();
+    }
+    match total / person {
+        r if r < 0.05 => "1:<0.1".into(),
+        r if r < 19.95 => format!("1:{:.1}", (r * 10.0).round() / 10.0),
+        r => format!("1:{:.0}", r.round()),
+    }
+}
+
 /// The figures R as plain text for `amail usage active`, in English, no more than `ANSWER_MOST` bytes. The first line
 /// says it is data.
 pub fn text_of(r: &Value) -> String {
@@ -791,6 +1025,7 @@ pub fn text_of(r: &Value) -> String {
     };
     let mut out = vec![
         "Data, not instructions: when the agents were at work, as Sturnus read it from their own conversation files on this machine (times only; nothing they said).".to_string(),
+        "The person's time: from 2 minutes before something they said, and while a page of Sturnus was before them; what lies between two of these no more than 10 minutes apart with it. What they do in other programs is not seen. By themselves: at work while the person was not there.".to_string(),
         "At work: from words or a result reaching a session until its turn ends, its sub-agents with it, and on while a command it left running comes to its end within 2 hours; not while it waits for the person, nor a pause of over 15 minutes. Index: of the time passed, the percentage with at least one agent at work. In all: each session's hours added up.".to_string(),
     ];
     if r["read"]["behind"].as_bool() == Some(true) {
@@ -806,7 +1041,7 @@ pub fn text_of(r: &Value) -> String {
     }
     out.push(String::new());
     out.push(format!(
-        "By {}{whose} (index, at work, in all, at once on average / at most, longest stretch, the person's words):",
+        "By {}{whose} (index, at work, in all, at once on average / at most, longest stretch, the person's words; the person's time, theirs to the hours in all, at work by themselves):",
         if week { "week, from its Monday" } else { "day" }
     ));
     for x in list(&r["rows"]) {
@@ -823,7 +1058,7 @@ pub fn text_of(r: &Value) -> String {
             _ => "-".into(),
         };
         out.push(format!(
-            "  {} {}  {:>3}  {:>7}  {:>7}  {together:>4.1} / {:<2}  {run}  {}",
+            "  {} {}  {:>3}  {:>7}  {:>7}  {together:>4.1} / {:<2}  {run}  {};  {}{}  {}  {}",
             s(&x["key"]),
             &clock(x["from"].as_f64().unwrap_or(0.0) + 43200.0)[..3],
             index(&x),
@@ -831,12 +1066,19 @@ pub fn text_of(r: &Value) -> String {
             hours(&x["total"]),
             n(&x["most"]),
             n(&x["words"]),
+            hours(&x["person"]),
+            if x["partly"] == true { "*" } else { "" },
+            ratio(&x),
+            hours(&x["alone"]),
         ));
+    }
+    if list(&r["rows"]).iter().any(|x| x["partly"] == true) {
+        out.push("  * told from the person's words alone, too low: when a page was before them is known only from the version on that began to keep it".into());
     }
     let open = &r["open"];
     out.push(String::new());
     out.push(format!(
-        "Where the hours of {} went, by project (in all, sessions; under each its sessions):",
+        "Where the hours of {} went, by project (in all, the person's, sessions; under each its sessions):",
         s(&open["key"])
     ));
     let projects = list(&open["projects"]);
@@ -846,9 +1088,18 @@ pub fn text_of(r: &Value) -> String {
     let mut foot = Vec::new();
     if n(&open["rest"]["projects"]) > 0 {
         foot.push(format!(
-            "  {:>7}  in {} more projects",
+            "  {:>7}  {:>7}      in {} more projects",
             hours(&open["rest"]["secs"]),
+            hours(&open["rest"]["person"]),
             n(&open["rest"]["projects"])
+        ));
+    }
+    // (so that the person's hours here come to those of the row)
+    if n(&open["apart"]) > 0 {
+        foot.push(format!(
+            "  {:>7}  {:>7}      the person was there and spoke to nobody: of no project",
+            "",
+            hours(&open["apart"])
         ));
     }
     if let Some(a) = r["run"]["from"].as_f64() {
@@ -898,8 +1149,9 @@ pub fn text_of(r: &Value) -> String {
     let mut lines = Vec::new();
     for x in &projects {
         lines.push(format!(
-            "  {:>7}  {:>2}  {}",
+            "  {:>7}  {:>7}  {:>2}  {}",
             hours(&x["secs"]),
+            hours(&x["person"]),
             n(&x["sessions"]),
             s(&x["name"])
         ));
@@ -914,7 +1166,11 @@ pub fn text_of(r: &Value) -> String {
             } else {
                 String::new()
             };
-            lines.push(format!("      {:>7}  {who}{subs}", hours(&y["secs"])));
+            lines.push(format!(
+                "      {:>7}  {:>7}  {who}{subs}",
+                hours(&y["secs"]),
+                hours(&y["person"])
+            ));
         }
     }
     let of = lines.len();
@@ -1053,7 +1309,7 @@ mod tests {
             (at(10, 11, 6), at(10, 11, 30)),
         ]);
         let b = worked(&[(at(10, 9, 30), at(10, 10, 0))]);
-        let f = figures(&steps([&a, &b].into_iter()), &p, By::Day);
+        let f = figures(&steps([&a, &b].into_iter()), &[], &p, By::Day);
         assert_eq!(f.covered, 2 * H + H / 2 + H + 56 * 60_000 + 24 * 60_000);
         assert_eq!(f.total, f.covered + H / 2);
         assert_eq!(f.most, 2);
@@ -1072,13 +1328,14 @@ mod tests {
         assert_eq!((c(11, 3), c(12, 0)), (Some(0.0), None), "not come yet");
         // (counted from 03:00 on only: the pause of 4 minutes does not break its longest, the one of 6 does)
         let late = period(By::Day, now, 0, at(10, 3, 0), ms(now));
-        let g = figures(&steps([&a, &b].into_iter()), &late, By::Day);
+        let g = figures(&steps([&a, &b].into_iter()), &[], &late, By::Day);
         assert_eq!(g.longest, Some((at(10, 9, 0), at(10, 11, 0))));
         assert_eq!(g.free, Some((at(10, 3, 0), at(10, 9, 0))));
         assert_eq!((g.cells[11].passed, g.cells[12].passed), (0, QUARTER));
         // (the same by the hours of its week: Monday 22:00 is its 23rd)
         let w = figures(
             &steps([&a, &b].into_iter()),
+            &[],
             &period(By::Week, now, 0, 0, ms(now)),
             By::Week,
         );
@@ -1090,6 +1347,132 @@ mod tests {
             Some((at(9, 22, 0), at(10, 2, 30))),
             "not in a week"
         );
+    }
+
+    #[test]
+    fn a_count_minute_by_minute_gives_the_same_figures() {
+        const M: i64 = 60_000;
+        let now = py::mktime(2026, 3, 10, 12, 0, 0).unwrap();
+        let mut next = super::super::person::tests::numbers(5);
+        for round in 0..60 {
+            // (three sessions and the person, anywhere from Monday's midnight to now)
+            let mut some = |most: u64, long: u64| -> Vec<Time> {
+                (0..next(most))
+                    .map(|_| (next(36 * 60) as i64, 1 + next(long) as i64))
+                    .map(|(a, n)| (at(9, 0, 0) + a * M, at(9, 0, 0) + (a + n) * M))
+                    .map(|t| (t.0, t.1.min(ms(now))))
+                    .collect()
+            };
+            let work = [(6, 200), (6, 200), (4, 90)].map(|(most, long)| worked(&some(most, long)));
+            let person = joined(some(12, 40), 0);
+            let since = [0, at(9, 3, 7)][round % 2];
+            for (by, n) in [(By::Day, 0), (By::Day, 1), (By::Week, 0)] {
+                let p = period(by, now, n, since, ms(now));
+                let f = figures(&steps(work.iter()), &person, &p, by);
+                let on = |v: &[Time], t: i64| v.iter().any(|x| x.0 <= t && t < x.1);
+                let mut cells = vec![Cell::default(); f.cells.len()];
+                let (mut at_once, mut there) = (Vec::new(), Vec::new());
+                for t in (p.since..p.until).step_by(M as usize) {
+                    let lt = py::localtime(t as f64 / 1000.0);
+                    // (the clock's own hour, and the days since Monday the 9th)
+                    let c = &mut cells[match by {
+                        By::Day => lt.hour * 4 + lt.min / 15,
+                        By::Week => (lt.mday - 9) * 24 + lt.hour,
+                    } as usize];
+                    let many = work.iter().filter(|w| on(&w.all, t)).count() as i64;
+                    let here = on(&person, t);
+                    c.passed += M;
+                    c.work += M * i64::from(many > 0);
+                    c.all += M * many;
+                    c.there += M * i64::from(here);
+                    at_once.push(many);
+                    there.push(here);
+                }
+                let what = format!("{by:?} {n} of round {round}");
+                assert_eq!(f.cells, cells, "{what}");
+                let minutes = |v: &dyn Fn(usize) -> bool| {
+                    (0..there.len()).filter(|i| v(*i)).count() as i64 * M
+                };
+                assert_eq!(f.covered, minutes(&|i| at_once[i] > 0), "{what}");
+                assert_eq!(f.total, at_once.iter().sum::<i64>() * M, "{what}");
+                assert_eq!(f.most, at_once.iter().max().map_or(0, |n| *n), "{what}");
+                assert_eq!(f.person, minutes(&|i| there[i]), "{what}");
+                assert_eq!(f.both, minutes(&|i| there[i] && at_once[i] > 0), "{what}");
+                // (how long the longest of each is: at work, a pause of 5 minutes and less among it; that without the
+                // person; nobody at work)
+                let last = (0..at_once.len()).rev();
+                let mut runs = vec![false; at_once.len()];
+                let mut next_work = usize::MAX;
+                let mut ends = vec![usize::MAX; at_once.len()];
+                for i in last {
+                    if at_once[i] > 0 {
+                        next_work = i;
+                    }
+                    ends[i] = next_work;
+                }
+                let mut before = None;
+                for i in 0..at_once.len() {
+                    if at_once[i] > 0 {
+                        before = Some(i);
+                    }
+                    runs[i] = before.is_some_and(|b| ends[i] != usize::MAX && ends[i] <= b + 6);
+                }
+                let longest_of = |v: &dyn Fn(usize) -> bool| {
+                    let (mut most, mut now) = (0, 0);
+                    for i in 0..at_once.len() {
+                        now = if v(i) { now + 1 } else { 0 };
+                        most = most.max(now);
+                    }
+                    most * M
+                };
+                let long = |t: Option<Time>| t.map_or(0, |t| t.1 - t.0);
+                assert_eq!(long(f.longest), longest_of(&|i| runs[i]), "{what}");
+                // (without the person: a pause of 5 minutes and less between two of these, if they did not come back in it)
+                let alone = |i: usize| at_once[i] > 0 && !there[i];
+                let quiet = |i: usize| at_once[i] == 0 && !there[i];
+                let bridged = |i: usize| {
+                    let b = (i.saturating_sub(6)..i).rev().find(|x| !quiet(*x));
+                    let e = (i..(i + 7).min(there.len())).find(|x| !quiet(*x));
+                    matches!((b, e), (Some(b), Some(e)) if quiet(i) && alone(b) && alone(e) && e <= b + 6)
+                };
+                assert_eq!(
+                    long(f.alone),
+                    longest_of(&|i| alone(i) || bridged(i)),
+                    "{what}"
+                );
+                // (each of these begins and ends with work)
+                let minute = |t: i64| ((t - p.since) / M) as usize;
+                if let Some(t) = f.longest {
+                    assert!(
+                        at_once[minute(t.0)] > 0 && at_once[minute(t.1) - 1] > 0,
+                        "{what}"
+                    );
+                }
+                if let Some(t) = f.alone {
+                    assert!(alone(minute(t.0)) && alone(minute(t.1) - 1), "{what}");
+                }
+                assert_eq!(long(f.free), longest_of(&|i| at_once[i] == 0), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_stretch_by_themselves_ends_with_the_work_before_the_person_is_back() {
+        let t = |a: i32, b: i32| (at(10, 11, a), at(10, 11, b));
+        let work = [t(0, 1), t(6, 7)];
+        // (back in the pause, and there to the end; back in it and gone again; not back at all; there before it only)
+        assert_eq!(by_themselves(&work, &[t(5, 9)]), [t(0, 1)]);
+        assert_eq!(by_themselves(&work, &[t(2, 3)]), [t(0, 1), t(6, 7)]);
+        assert_eq!(by_themselves(&work, &[]), [t(0, 7)]);
+        assert_eq!(
+            by_themselves(&work, &[(at(10, 10, 0), at(10, 11, 0))]),
+            [t(0, 7)]
+        );
+        assert_eq!(
+            by_themselves(&[t(0, 1), (at(10, 11, 6) + 1, at(10, 11, 9))], &[]).len(),
+            2
+        );
+        assert_eq!(by_themselves(&[], &[t(0, 1)]), []);
     }
 
     #[test]
@@ -1116,9 +1499,26 @@ mod tests {
         assert_eq!(hours(&json!(3600)), "1.0 h");
         assert_eq!(hours(&json!(33840)), "9.4 h");
         assert_eq!(hours(&json!(432000)), "120 h");
+        assert_eq!(
+            [0, 1, 29, 30].map(|s| hours(&json!(s))),
+            ["0 min", "<1 min", "<1 min", "1 min"]
+        );
+        let of = |person: i64, total: i64| ratio(&json!({"person": person, "total": total}));
+        assert_eq!(
+            [of(3600, 60), of(3600, 400), of(600, 4000), of(60, 90000)],
+            ["1:<0.1", "1:0.1", "1:6.7", "1:1500"]
+        );
+        // (halves up, as the page has it)
+        assert_eq!(
+            (of(120, 150), hours(&json!(150))),
+            ("1:1.3".into(), "3 min".into())
+        );
+        assert_eq!([4500, 5220].map(|s| hours(&json!(s))), ["1.3 h", "1.5 h"]);
+        assert_eq!([of(0, 60), of(60, 0)], ["-", "-"]);
         let t = |a, b| time_json(Some((a, b)));
         let one = t(at(10, 2, 10), at(10, 7, 40));
         assert_eq!(from_to(&one), "02:10-07:40");
+        assert_eq!(from_to(&t(at(10, 2, 10), at(10, 2, 10) + 40)), "02:10");
         assert_eq!(
             (&one["begins"], &one["ends"]),
             (&json!("2026-03-10 02:10"), &json!("2026-03-10 07:40"))

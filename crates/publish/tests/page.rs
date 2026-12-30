@@ -36,14 +36,14 @@ fn every_text_from_outside_is_drawn_as_text() {
                         "link": "https://github.com/OWNER/REPO", "files": [f.id]}))["id"].as_str().unwrap().to_string();
     let hn = w.version(&p, "hn");
     w.ok(json!({"do": "version_set", "id": hn, "title": format!("Show HN: {MARK}"), "text": format!("Text {MARK}")}));
-    w.ok(json!({"do": "version_ready", "id": hn, "at": w.v(&hn).at}));
+    w.ok(w.press("version_ready", &hn));
     w.ok(json!({"do": "posted", "id": hn, "url": "https://news.ycombinator.com/item?id=99", "at": w.v(&hn).at}));
     w.ok(json!({"do": "stat_hand", "id": hn, "name": "views", "value": 10}));
     let x = w.version(&p, "x");
     w.ok(json!({"do": "version_set", "id": x, "text": format!("One {MARK}\n---\nTwo {MARK}"), "tags": [MARK]}));
     let mine = w.version(&p, "mine");
     w.ok(json!({"do": "version_set", "id": mine, "title": MARK, "where": MARK}));
-    w.ok(json!({"do": "version_ready", "id": mine, "at": w.v(&mine).at}));
+    w.ok(w.press("version_ready", &mine));
     // (a version a session wrote under a name that reads as the person's)
     let r = w.version(&p, "reddit");
     w.ok(json!({"do": "account_set", "platform": "mine", "account": MARK, "note": ""}));
@@ -149,34 +149,51 @@ fn drawn_by_node(
     serde_json::from_slice(&r.stdout).unwrap()
 }
 
-fn check_drawn(out: &[(String, String)], ids: &[&String; 4]) {
-    let [hn, x, mine, r] = *ids;
-    assert!(out.len() > 40, "{}", out.len());
+/// Nothing that came from outside stands in what was drawn as markup; the pictures and films in it are those the page
+/// shows of the project's files, read from the deck. How often the mark came out as text.
+fn all_text(out: &[(String, String)]) -> usize {
+    let own = regex::Regex::new(concat!(
+        r#"<img data-pb-media="[^"<>]*" src="/api/file\?id=[^"<>]*" alt="[^"<>]*" loading="lazy" decoding="async">"#,
+        r#"|<x-show class="pb-film" kind="media" data-pb-media="[^"<>]*" data-from="file:[^"<>]*" data-src="\./file\.(?:mp4|mov)">"#
+    ))
+    .unwrap();
     let mut shown = 0;
     for (what, html) in out {
+        let rest = own.replace_all(html, "");
         for raw in [
             "<xss",
             "<img",
+            "<x-show",
             "a=\"1\"",
             "[object",
             "undefined",
             "NaN",
-            "javascript:",
+            "=\"javascript:",
         ] {
             assert!(
-                !html.contains(raw),
+                !rest.contains(raw),
                 "{what}: {raw} comes out as it is: {html}"
             );
         }
         shown += html.matches("&lt;xss a=&quot;1&quot;&gt;&amp;").count();
     }
+    shown
+}
+
+/// What was drawn under the name WHAT.
+fn one(out: &[(String, String)], what: &str) -> String {
+    out.iter()
+        .find(|(w, _)| w == what)
+        .map(|(_, h)| h.clone())
+        .unwrap_or_else(|| panic!("{what} not drawn"))
+}
+
+fn check_drawn(out: &[(String, String)], ids: &[&String; 4]) {
+    let [hn, x, mine, r] = *ids;
+    assert!(out.len() > 40, "{}", out.len());
+    let shown = all_text(out);
     assert!(shown > 60, "{shown}");
-    let drawn = |what: &str| {
-        out.iter()
-            .find(|(w, _)| w == what)
-            .map(|(_, h)| h.clone())
-            .unwrap_or_else(|| panic!("{what} not drawn"))
-    };
+    let drawn = |what: &str| one(out, what);
     // what is drawn is the answer: the version open, its fields, its post, its curve, the proposal
     let v = drawn(&format!("real · en · version {hn}"));
     assert!(
@@ -306,18 +323,23 @@ fn check_drawn(out: &[(String, String)], ids: &[&String; 4]) {
                 .contains("由 Claude Code 来填，账号没有写，用浏览器里登录着的那个"),
         "{mv}"
     );
+    let rv = drawn(&format!("real · en · version {r}"));
+    assert!(
+        rv.contains("data-pb-f=\"link\" value=\"https://github.com/OWNER/REPO\" readonly"),
+        "{rv}"
+    );
+    // (one that takes no more words has no fields: the link stands beside what will be posted)
     for of in [hn, x] {
         let v = drawn(&format!("real · en · version {of}"));
         assert!(
-            v.contains("data-pb-f=\"link\" value=\"https://github.com/OWNER/REPO\" readonly"),
+            !v.contains("data-pb-f=")
+                && v.contains(
+                    "<dt>The piece’s link</dt><dd><a href=\"https://github.com/OWNER/REPO\""
+                )
+                && v == drawn(&format!("real · en · look {of}")),
             "{v}"
         );
     }
-    // (with what its platform says of it)
-    assert!(
-        xv.contains("X shows a card for the first link. Every version of the piece shares it"),
-        "{xv}"
-    );
     // a form whose fields were changed elsewhere too says what is kept now under each; files not read are said, not "none"
     let of_piece = |what: &str| {
         let head = format!("real · zh · {what} ");
@@ -338,8 +360,162 @@ fn check_drawn(out: &[(String, String)], ids: &[&String; 4]) {
         unread.contains("没能读到这件事的文件") && !unread.contains("还没有文件"),
         "{unread}"
     );
-    // X's text counted as X counts it
-    assert!(xv.contains("(as X counts)"), "{xv}");
+}
+
+#[test]
+fn a_version_is_drawn_as_it_will_look_with_its_pictures_and_its_video() {
+    let w = W::new();
+    let file = |id: &str, name: &str| {
+        let f = w.file(id, name);
+        let mut all = w.stand.files.lock().unwrap();
+        let (_, last) = all.last_mut().unwrap();
+        last.name = format!("{MARK} {name}");
+        f.id
+    };
+    let [cover, two, film] = [
+        file("f-00000001", "cover.png"),
+        file("f-00000002", "two.png"),
+        file("f-00000003", "film.mov"),
+    ];
+    let p = w.ok(
+        json!({"do": "piece_add", "matter": MID, "title": "T", "say": "s",
+                        "link": "https://example.invalid/demo", "files": [cover, two, film]}),
+    )["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let set = |platform: &str, mut b: Value| {
+        let v = w.version(&p, platform);
+        b["do"] = json!("version_set");
+        b["id"] = json!(v);
+        w.ok(b);
+        v
+    };
+    let article = format!(
+        "## Part {MARK}\n\nWords **{MARK}** [here](javascript:alert(1)) ![a](https://example.invalid/a.png)\n\n（图 2：{MARK}）\n\nMore.\n\n(Picture 7: {MARK})\n\n```\n(Picture 2: {MARK})\n```"
+    );
+    let title = format!("Title {MARK}");
+    let hn = set(
+        "hn",
+        json!({"title": title, "text": format!("See https://example.invalid/a?b=1&c=\"{MARK}\".")}),
+    );
+    let reddit = set(
+        "reddit",
+        json!({"title": title, "text": article, "where": "demo", "files": [film]}),
+    );
+    let x = set(
+        "x",
+        json!({"text": format!("One {MARK}\n---\n{}", "long ".repeat(60)), "files": [cover, two]}),
+    );
+    let yt = set(
+        "youtube",
+        json!({"title": title, "text": "Words", "tags": [MARK], "files": [film, cover]}),
+    );
+    let xhs = set(
+        "xiaohongshu",
+        json!({"title": "标题", "text": format!("正文 {MARK}"), "tags": ["工具"], "files": [two, cover]}),
+    );
+    let mp = set(
+        "wechat-mp",
+        json!({"title": title, "text": article, "summary": MARK, "files": [cover, two]}),
+    );
+    let files: Value =
+        serde_json::from_slice(&w.get_raw(&format!("?files={}", urlenc(MID))).1).unwrap();
+    assert_eq!(files["files"][0]["v"], "f-00000001-1");
+    let out = drawn_by_node(&w.get(), &files, &[], &json!({}));
+    let shown = all_text(&out);
+    assert!(shown > 100, "{shown}");
+    let look = |v: &str| one(&out, &format!("real · en · look {v}"));
+    let edit = |v: &str| one(&out, &format!("real · en · version {v}"));
+    let src = |id: &str| {
+        format!(
+            "src=\"/api/file?id={}&amp;item={id}&amp;v={id}-1\"",
+            urlenc(MID)
+        )
+    };
+    // an article: its cover as the list shows it, at its shape, with the title and the summary; the second picture in the
+    // place of its line, between the words before and after it; a line that names none there is kept, and said
+    let h = look(&mp);
+    let (post, card) = h.split_once("<aside>").unwrap();
+    assert!(
+        card.contains("aspect-ratio:2.35")
+            && card.contains(&src(&cover))
+            && card.contains("&lt;xss"),
+        "{card}"
+    );
+    let at = |s: &str| post.find(s).unwrap_or_else(|| panic!("{s} not in {post}"));
+    assert!(
+        at("Part &lt;xss") < at("<b>&lt;xss")
+            && at("<b>&lt;xss") < at(&src(&two))
+            && at(&src(&two)) < at("More.")
+            && at("More.") < at("There is no picture 7 yet")
+            && at("There is no picture 7 yet") < at("<pre><code>(Picture 2: &lt;xss"),
+        "{post}"
+    );
+    assert_eq!(post.matches("<img ").count(), 1, "{post}");
+    assert!(!post.contains("pb-loose"), "{post}");
+    // (nothing somewhere else is fetched, nor a link of another kind followed)
+    assert!(
+        !post.contains("src=\"https:") && !post.contains("href=\"javascript"),
+        "{post}"
+    );
+    // a film: played by the page's own player, from the deck
+    let from = format!("data-from=\"file:{}:{film}:{film}-1\"", urlenc(MID));
+    for v in [&reddit, &yt] {
+        let h = look(v);
+        assert!(
+            h.contains(&from) && h.contains("data-src=\"./file.mov\""),
+            "{h}"
+        );
+    }
+    let h = look(&yt);
+    assert!(
+        h.contains("aspect-ratio:1.7778")
+            && h.contains(&src(&cover))
+            && h.contains("<span>Tags: &lt;xss"),
+        "{h}"
+    );
+    // a thread: a card for each post, the pictures with the first, each post counted as X counts it, one too long marked
+    let h = look(&x);
+    let posts: Vec<&str> = h.split("<li ").skip(1).collect();
+    assert_eq!(posts.len(), 2, "{h}");
+    assert!(
+        posts[0].contains(&src(&cover))
+            && posts[0].contains(&src(&two))
+            && posts[0].contains("<figcaption>2</figcaption>")
+            && posts[0].contains("<span>1 / 2</span>")
+            && !posts[1].contains("<img ")
+            && posts[1].contains("<span class=\"over\">299 / 280</span>"),
+        "{h}"
+    );
+    // a note: its pictures in the order they go out in, then its words and tags; an address in it is a link
+    let h = look(&xhs);
+    assert!(
+        h.find(&src(&two)).unwrap() < h.find(&src(&cover)).unwrap()
+            && h.find(&src(&cover)).unwrap() < h.find("正文 &lt;xss").unwrap()
+            && h.contains("<span>#工具</span>")
+            && !h.contains("<aside>"),
+        "{h}"
+    );
+    let h = look(&hn);
+    assert!(
+        h.contains("<a href=\"https://example.invalid/a?b=1&amp;c=\""),
+        "{h}"
+    );
+    // to be changed: each file with its box, a picture shown small; how to write there, and what of X is counted
+    let h = edit(&x);
+    assert!(
+        h.contains(&src(&two))
+            && h.contains(&format!("data-pb-file=\"{two}\" checked"))
+            && h.contains(&format!("data-pb-file=\"{film}\">"))
+            && h.contains("How to write there")
+            && h.contains("(as X counts)")
+            && h.contains(
+                "X shows a card for the first link. Every version of the piece shares it"
+            ),
+        "{h}"
+    );
+    assert!(!h.contains("pb-look") && !look(&x).contains("data-pb-f="));
 }
 
 /// How X counts a text: the deck (`count_x`) and the page (`pbCountX`) give the same answers on a table of cases, and

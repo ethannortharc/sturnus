@@ -598,6 +598,12 @@ fn a_session_starts_a_team_with_the_person_s_workflow_as_the_form_does() {
     let started = w.d.kept.started();
     assert_eq!(started.len(), 3);
     assert_eq!(started[1]["kind"], started[2]["kind"]);
+    // (and is said to be a session's word where it is one: its folder is trusted only where the person has trusted it)
+    let by: Vec<bool> = started
+        .iter()
+        .map(|b| b.contains_key("by_session"))
+        .collect();
+    assert_eq!(by, [false, false, true]);
     assert!(
         started[2]["cwd"].as_str().unwrap().contains("/work/alpha/"),
         "{started:?}"

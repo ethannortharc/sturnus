@@ -307,3 +307,135 @@ fn a_newsletter_removed_takes_what_was_of_it() {
     assert_eq!(left, 1);
     assert_eq!(n.letters().unwrap(), vec![other]);
 }
+
+/// A topic's fixed sources: kept as sent, each once, named by the site where no name is given; more than eight, or what
+/// is no address, is refused; a page that sends none of them leaves those kept, an empty list takes them away.
+#[test]
+fn a_topic_keeps_its_fixed_sources() {
+    let w = W::new();
+    let n = w.news();
+    let body = |feeds: Option<Value>, id: &str, topic: &str| {
+        let mut t = json!({"name": "Apps"});
+        if !topic.is_empty() {
+            t["id"] = json!(topic);
+        }
+        if let Some(f) = feeds {
+            t["feeds"] = f;
+        }
+        let v = json!({"id": id, "name": "Makers", "topics": [t], "when": {"kind": "hand"}});
+        v.as_object().unwrap().clone()
+    };
+    let l = n
+        .letter_set(&body(
+            Some(json!([
+                {"url": "https://launches.example/feed", "name": " Launches "},
+                {"url": "https://www.launches.example/feed/", "name": "The same"},
+                {"url": "https://forum.example/rss?tag=new"}])),
+            "",
+            "",
+        ))
+        .unwrap()
+        .unwrap();
+    let of = |l: &letter::Letter| -> Vec<(String, String)> {
+        l.topics[0]
+            .feeds
+            .iter()
+            .map(|f| (f.url.clone(), f.name.clone()))
+            .collect()
+    };
+    let want = vec![
+        (
+            "https://launches.example/feed".to_string(),
+            "Launches".to_string(),
+        ),
+        (
+            "https://forum.example/rss?tag=new".to_string(),
+            "forum.example".to_string(),
+        ),
+    ];
+    assert_eq!(of(&l), want);
+    let t = l.topics[0].id.clone();
+    assert_eq!(of(&n.letter(&l.id).unwrap().unwrap()), want);
+    let same = n.letter_set(&body(None, &l.id, &t)).unwrap().unwrap();
+    assert_eq!(of(&same), want);
+    let many: Vec<Value> = (0..9)
+        .map(|i| json!({"url": format!("https://s{i}.example/feed")}))
+        .collect();
+    for bad in [
+        json!(many),
+        json!([{"url": "javascript:alert(1)"}]),
+        json!([{"url": "https://a.example/", "name": "x".repeat(61)}]),
+        json!([{"name": "no address"}]),
+    ] {
+        let w = refused(&w, Value::Object(body(Some(bad), &l.id, &t)));
+        assert!(w.1.contains("fixed sources"), "{w:?}");
+    }
+    assert_eq!(of(&n.letter(&l.id).unwrap().unwrap()), want);
+    let none = n
+        .letter_set(&body(Some(json!([])), &l.id, &t))
+        .unwrap()
+        .unwrap();
+    assert!(none.topics[0].feeds.is_empty());
+}
+
+/// Fixed sources not sent with a form stay as they are kept when it is, not as they were when it was read: another
+/// window's, kept in between, is not taken away.
+#[test]
+fn sources_another_window_added_meanwhile_stay() {
+    let w = W::new();
+    let mut n = w.news();
+    let l = n
+        .letter_set(&letter_body("Daily", &[("Makers", "")], json!({})))
+        .unwrap()
+        .unwrap();
+    let form = |feeds: Option<Value>| {
+        let mut t = json!({"id": l.topics[0].id, "name": "Makers", "want": ""});
+        if let Some(f) = feeds {
+            t["feeds"] = f;
+        }
+        let mut b = letter_body("Daily", &[], json!({"id": l.id}));
+        b.insert("topics".into(), json!([t]));
+        b
+    };
+    let other = w.news();
+    let added = form(Some(
+        json!([{"url": "https://forum.example/rss", "name": "Forum"}]),
+    ));
+    let clock = w.clock_fn();
+    // (the time is asked for after the newsletter was read and before it is kept)
+    n.clock = std::sync::Arc::new(move || {
+        other.letter_set(&added).unwrap().unwrap();
+        clock()
+    });
+    n.letter_set(&form(None)).unwrap().unwrap();
+    let kept = w.news().letter(&l.id).unwrap().unwrap();
+    assert_eq!(kept.topics[0].feeds[0].name, "Forum");
+    // (no topics sent at all: they stay as they are kept then, too)
+    let more = form(Some(json!([
+        {"url": "https://forum.example/rss", "name": "Forum"},
+        {"url": "https://second.example/rss", "name": "Second"},
+    ])));
+    let (other, clock) = (w.news(), w.clock_fn());
+    n.clock = std::sync::Arc::new(move || {
+        other.letter_set(&more).unwrap().unwrap();
+        clock()
+    });
+    let mut only = letter_body("Weekly", &[], json!({"id": l.id}));
+    only.remove("topics");
+    n.letter_set(&only).unwrap().unwrap();
+    let kept = w.news().letter(&l.id).unwrap().unwrap();
+    assert_eq!(
+        (kept.name.as_str(), kept.topics[0].feeds.len()),
+        ("Weekly", 2)
+    );
+    // (none sent as none: that is the person taking them away)
+    w.news()
+        .letter_set(&form(Some(json!([]))))
+        .unwrap()
+        .unwrap();
+    assert!(
+        w.news().letter(&l.id).unwrap().unwrap().topics[0]
+            .feeds
+            .is_empty()
+    );
+}

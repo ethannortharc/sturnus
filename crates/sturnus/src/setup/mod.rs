@@ -49,6 +49,8 @@ pub type BecomeFn = dyn Fn(&[String]) -> anyhow::Result<()> + Send + Sync;
 
 /// `time.sleep`: seconds.
 pub type SleepFn = dyn Fn(f64) + Send + Sync;
+/// What time it is, in seconds.
+pub type NowFn = dyn Fn() -> f64 + Send + Sync;
 
 /// Where agentdeck (this program's name before) kept its things, which the first install takes over (`adopt`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -106,6 +108,7 @@ pub struct Setup {
     pub version: String,
     pub run: Arc<RunFn>,
     pub sleep: Arc<SleepFn>,
+    pub now: Arc<NowFn>,
     /// A URL's bytes: the release list and the archives.
     pub fetch: Arc<Fetch>,
     /// This process becomes another program: `upgrade`'s last step.
@@ -120,6 +123,7 @@ pub struct Setup {
 pub struct Hands {
     pub run: Arc<RunFn>,
     pub sleep: Arc<SleepFn>,
+    pub now: Arc<NowFn>,
     pub fetch: Arc<Fetch>,
     pub r#become: Arc<BecomeFn>,
     pub served: Arc<Served>,
@@ -192,6 +196,7 @@ impl Setup {
             record,
             run: hands.run,
             sleep: hands.sleep,
+            now: hands.now,
             fetch: hands.fetch,
             r#become: hands.r#become,
             served: hands.served,
@@ -225,6 +230,7 @@ impl Setup {
         let hands = Hands {
             run: Arc::new(|r: &Run| r.go()),
             sleep: Arc::new(|s| std::thread::sleep(std::time::Duration::from_secs_f64(s.max(0.0)))),
+            now: Arc::new(sturnus_base::now),
             fetch: Arc::new(sturnus_deck::fetch::fetch),
             r#become: Arc::new(|argv: &[String]| {
                 use std::os::unix::process::CommandExt;

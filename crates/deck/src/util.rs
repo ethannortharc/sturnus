@@ -7,6 +7,7 @@
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::sync::Mutex;
+use sturnus_base::run::GIT_NAMES;
 use sturnus_base::{now, paths, py};
 
 pub type Obj = Map<String, Value>;
@@ -203,25 +204,70 @@ pub fn git(cwd: &str, args: &[&str]) -> Option<String> {
     git_within(cwd, args, 6.0)
 }
 
+/// `git`, and whether git itself said it: not where it did not get to its end (its time was up, it was stopped, there is
+/// none).
+pub(crate) fn git_own(cwd: &str, args: &[&str]) -> (Option<String>, bool) {
+    match git_run(cwd, args, 6.0, &[]).try_go() {
+        Ok(r) if r.returncode == 0 => (Some(py::strip(&r.stdout).to_string()), true),
+        Ok(r) => (None, r.returncode > 0),
+        Err(_) => (None, false),
+    }
+}
+
 pub fn git_within(cwd: &str, args: &[&str], timeout: f64) -> Option<String> {
     git_with(cwd, args, timeout, &[])
 }
 
 /// `git_within`, with MORE set in git's environment over the deck's own.
 pub fn git_with(cwd: &str, args: &[&str], timeout: f64, more: &[(&str, &str)]) -> Option<String> {
+    let r = git_ran(cwd, args, timeout, more);
+    (r.returncode == 0).then(|| py::strip(&r.stdout).to_string())
+}
+
+/// `git_with` for a `status` (ARGS), and whether git went through the whole of the worktree. A folder it may not open it
+/// passes over with a line beside its answer, and ends well all the same: what is in there is then not known.
+pub fn git_status(
+    cwd: &str,
+    args: &[&str],
+    timeout: f64,
+    more: &[(&str, &str)],
+) -> Option<(String, bool)> {
+    // (its line as it is written, in no translation)
+    let more: Vec<(&str, &str)> = more.iter().copied().chain([("LC_ALL", "C")]).collect();
+    let r = git_ran(cwd, args, timeout, &more);
+    let whole = !r.stderr.contains("could not open directory");
+    (r.returncode == 0).then(|| (py::strip(&r.stdout).to_string(), whole))
+}
+
+/// Whether nothing is at PATH now. What may not be looked at is not said to be gone.
+pub fn gone(path: &str) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    std::fs::symlink_metadata(path).is_err_and(|e| matches!(e.kind(), NotFound | NotADirectory))
+}
+
+fn git_ran(cwd: &str, args: &[&str], timeout: f64, more: &[(&str, &str)]) -> Ran {
+    git_run(cwd, args, timeout, more).go()
+}
+
+/// Git, to be asked about the folder CWD: by where that lies alone, whatever repository this program was started with, and
+/// with MORE in its environment.
+pub(crate) fn git_run(cwd: &str, args: &[&str], timeout: f64, more: &[(&str, &str)]) -> Run {
     let mut argv = vec!["git".to_string(), "-C".to_string(), cwd.to_string()];
     argv.extend(args.iter().map(|a| a.to_string()));
-    let mut run = Run::new(argv).timeout(timeout);
-    if !more.is_empty() {
-        // (the deck's own environment, as far as it is text, and these over it)
-        let mut env: sturnus_base::run::Env = std::env::vars_os()
-            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-            .collect();
-        env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
-        run = run.env(env);
-    }
-    let r = run.go();
-    (r.returncode == 0).then(|| py::strip(&r.stdout).to_string())
+    let mut env = own_env();
+    env.retain(|name, _| !GIT_NAMES.contains(&name.as_str()));
+    // (a `status` holds the repository's lock while it looks, to write down what it found: a command of an agent's that
+    // needs the lock in that moment fails. With this it does without)
+    env.insert("GIT_OPTIONAL_LOCKS".into(), "0".into());
+    env.extend(more.iter().map(|(k, v)| (k.to_string(), v.to_string())));
+    Run::new(argv).timeout(timeout).env(env)
+}
+
+/// The deck's own environment, as far as it is text, to start a program with more in it, or less.
+pub(crate) fn own_env() -> sturnus_base::run::Env {
+    std::env::vars_os()
+        .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+        .collect()
 }
 
 const GENERIC: [&str; 10] = [
@@ -416,6 +462,14 @@ mod read_own_tests {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn git_takes_no_lock_it_can_do_without() {
+        let d = tempfile::tempdir().unwrap();
+        let asks = ["-c", "alias.asks=!printenv GIT_OPTIONAL_LOCKS", "asks"];
+        let said = git(d.path().to_str().unwrap(), &asks);
+        assert_eq!(said.as_deref(), Some("0"));
+    }
 
     /// (each as Python 3.9 says `repr(e)` of the same error)
     #[test]

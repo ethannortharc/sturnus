@@ -181,6 +181,7 @@ impl Keep {
             "old": old,
             "cannot": self.cannot_all(),
             "starts": self.starts(&cfg),
+            "trust": crate::config::trust_folders(&cfg),
         })
     }
 
@@ -255,7 +256,8 @@ impl Keep {
 
     /// The action `agents`: `do: set` (`kind`, `model`, `effort`), `words` (`text`), `review` and `subs` (`rule`: all of
     /// it, as the settings keep it: `prefs::standing`), each for a `project`, a `space` or everywhere; `update` (`kind`,
-    /// `anyway`), `starts` (`on`: whether sessions start sessions by themselves).
+    /// `anyway`), `starts` (`on`: whether sessions start sessions by themselves), `trust` (`on`: whether a folder is
+    /// noted as trusted where a session is opened: `kept::trust`).
     pub(crate) fn agents_act(&self, b: &Obj) -> anyhow::Result<Done> {
         let say = |ok, t: String| Ok((ok, Reply::Msg(t)));
         let project = Some(text_at(b, "project")).filter(|p| !p.is_empty());
@@ -377,11 +379,15 @@ impl Keep {
                 }
                 Ok((true, Reply::Data(Obj::new())))
             }
-            "starts" => {
+            what @ ("starts" | "trust") => {
                 let Some(on) = at(b, "on").as_bool() else {
                     return say(false, tx("要说开还是关", "Say on or off").into());
                 };
-                self.cfg.switch(obj(json!({"sessions_start": on})), on)?;
+                let key = match what {
+                    "starts" => "sessions_start",
+                    _ => "trust_folders",
+                };
+                self.cfg.switch(obj(json!({key: on})), on)?;
                 Ok((true, Reply::Data(Obj::new())))
             }
             "update" if matches!(kind, "claude" | "codex") => {

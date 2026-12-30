@@ -82,8 +82,7 @@ pub const CLAUSE: &str = "one session works for one project: work that is anothe
 pub fn topic() -> sturnus_mail::help::Topic {
     sturnus_mail::help::Topic {
         name: "pass",
-        about: "work that belongs to another project, passed to its session or to a new one there"
-            .into(),
+        about: "work of another project, passed to its session or to a new one there".into(),
         words: &[],
         text: HELP_MORE.trim_start_matches('\n').to_string(),
         command: "",
@@ -486,6 +485,8 @@ impl Desk {
     pub(super) fn session_pass_to(&self, a: &Asker, b: &Value) -> anyhow::Result<PassTo> {
         let word = |k: &str| b.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         let (project, words) = (word("project"), word("words"));
+        // (which session is on which project as of now: something is sent somewhere by it)
+        self.matters.index(false, None, true, true)?;
         let all = self.pass_projects()?;
         let open = self.pass_open()?;
         let of = self.matters.of_sessions()?;

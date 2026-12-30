@@ -1,8 +1,9 @@
-// Draws the sessions of a workspace by project, and a session's project and its other agent's panel, with web/kept.js's
-// own functions, from what the deck answered, and prints the HTML each of them makes. For tests/kept.rs: the list
-// arranged by matter as the server's rows say (a line only where two or more of the list are on one), its folding and
-// its cut, the workspace page's list, the project beside a session's title and its menu, the panel's "goes on from",
-// the line with an undo after a placing; and no matter title or session title reaching the page as markup.
+// Draws the sessions of a workspace by project, and a session's project and its other agent's panel, with the own
+// functions of web/kept.js and web/place.js, from what the deck answered, and prints the HTML each of them makes. For
+// tests/kept.rs: the list arranged by matter as the server's rows say (a line only where two or more of the list are on
+// one), its folding and its cut, the workspace page's projects, the line of where a session is and the lists of each of
+// its parts, the panel's "goes on from", the line with an undo after a placing; and no matter title or session title
+// reaching the page as markup.
 //
 // stdin: {"web": the page's folder, "space": the workspace's id, "first": {"kept", "spaces", "sessions"}: the rows of
 //         /api/state as the deck made them (kept_view's list and workspaces, and the rows that run the sessions),
@@ -11,8 +12,8 @@
 // stdout: [[what was drawn, its HTML], …]
 //
 // The page's functions are taken out of app.js and kept.js by their first words, as the browser has them after those
-// scripts ran; the rest of what they name is given here, and a name they use that is not given is an error, so that
-// nothing is drawn by a stand-in without this file saying so.
+// scripts ran (place.js is there as it is); the rest of what they name is given here, and a name they use that is not
+// given is an error, so that nothing is drawn by a stand-in without this file saying so.
 
 const fs = require('fs');
 const input = JSON.parse(fs.readFileSync(0, 'utf8'));
@@ -21,24 +22,25 @@ const { line, block, stmt, worldOf } = require('./from_page.js');
 const app = read('app.js'), kept = read('kept.js');
 const real = [
   // (app.js: the small things the list is drawn with)
-  line(app, 'const FULL = '), line(app, 'const esc = '), block(app, 'function ago('), line(app, 'const folder = '),
+  line(app, 'const FULL = '), line(app, 'const esc = '), line(app, 'const home = '), block(app, 'function ago('), line(app, 'const folder = '),
   line(app, 'let downAt = '), line(app, 'function underPress('), line(app, 'function draw('), stmt(app, 'const I = {'), stmt(app, 'const MARK = {'), line(app, 'const AT_REST = '),
   block(app, 'function mark('), block(app, 'function attention('), block(app, 'function standing('),
-  line(app, 'const stopLine = '), line(app, 'const asking = '), line(app, 'const wsOf = '), line(app, 'const tt = '),
+  line(app, 'const stopLine = '), line(app, 'const asking = '), block(app, 'function needOf('), line(app, 'const wsOf = '), line(app, 'const tt = '),
   line(app, 'const t = '), line(app, 'const big = '), line(app, 'const SIDE_RANK = '), line(app, 'const chev = '),
-  line(app, 'const kidsOf = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '), line(app, 'const taskOpen = '), block(app, 'function sayBeside('),
+  line(app, 'const kidsOf = '), line(app, 'const subOn = '), block(app, 'function backOf('), line(app, 'const backN = '), line(app, 'const taskOpen = '), line(app, 'const TASKX = '), block(app, 'function sayBeside('),
+  read('place.js').replace("'use strict';", ''),
   // (kept.js: what the person's choices are kept in, and the list, a session's head, foot and side, a workspace's page)
   stmt(kept, 'const KV = '), line(kept, 'KV.shut = '), line(kept, 'KV.mshut = '), line(kept, 'KV.mopen = '), line(kept, 'KV.mold = '), line(kept, 'const KNEED = '),
   line(kept, 'const KGROUP = '), line(kept, 'const KSORT = '), line(kept, 'KV.sort = '), line(kept, 'KV.arr = '),
   line(kept, 'Object.assign(KV, { sent:'), stmt(kept, 'const KI = {'), line(kept, 'KV.pages = '), block(kept, 'function kPage('),
   line(kept, 'const kSpace = '), line(kept, 'const kOf = '), line(kept, 'const kLive = '), line(kept, 'const kTitle = '),
-  line(kept, 'const kStand = '), line(kept, 'const kNarrow = '), line(kept, 'const kInfoOn = '), line(kept, 'const kLone = '), line(kept, 'const kHref = '), line(kept, 'const kNewHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '),
+  line(kept, 'const kStand = '), line(kept, 'const kHere = '), line(kept, 'const kNarrow = '), line(kept, 'const kInfoOn = '), line(kept, 'const kLone = '), line(kept, 'const kHref = '), line(kept, 'const kNewHref = '), line(kept, 'const kBy = '), line(kept, 'const kAfter = '),
   block(kept, 'function kLined('), block(kept, 'function kTogether('), block(kept, 'function kProjects('), block(kept, 'function kUndo('),
-  block(kept, 'async function kPlace('), line(kept, 'const kAt = '), line(kept, 'const KQUIET = '), line(kept, 'const kBand = '), line(kept, 'const kHeld = '), line(kept, 'const kOrder = '),
+  block(kept, 'async function kPlace('), line(kept, 'const kAt = '), line(kept, 'const KREST = '), line(kept, 'const kBusy = '), line(kept, 'const kStirred = '), line(kept, 'const kRested = '), block(kept, 'const kBand = '), line(kept, 'const kNear = '), line(kept, 'const kHeld = '), line(kept, 'const kOrder = '),
   stmt(kept, 'const kSorter = '), line(kept, 'const kOld = '), line(kept, 'const kMShut = '), line(kept, 'const kTucked = '), line(kept, 'const kNewest = '), line(kept, 'const kInside = '), line(kept, 'const kScopes = '), line(kept, 'const kDo = '),
   line(kept, 'const kStopLine = '), block(kept, 'function kRow('), block(kept, 'function kGroup('), line(kept, 'const kGoHref = '),
   block(kept, 'function kGoWays('), line(kept, 'const kGoSay = '), line(kept, 'const kGoHtml = '), block(kept, 'function kParts('),
-  line(kept, 'const kAbbr = '), line(kept, 'const kSideList = '), block(kept, 'function kSideHold('), block(kept, 'function kSidePut('),
+  line(kept, 'const kAbbr = '), line(kept, 'const kSideList = '), line(kept, 'const kFront = '), block(kept, 'function kSideHold('), block(kept, 'function kSidePut('),
   line(kept, 'const kNamed = '), block(kept, 'function kChips('), block(kept, 'function kInMenu('), block(kept, 'function kDrawSide('), block(kept, 'function kPast('), line(kept, 'const kModelName = '), line(kept, 'const kFast = '),
   block(kept, 'function kPlaceMenu('), block(kept, 'function kDrawHead('), block(kept, 'function kDrawFoot('),
   line(kept, 'const kSideTabs = '), block(kept, 'function kDrawInfo('), block(kept, 'function kGoLabel('),
@@ -46,18 +48,18 @@ const real = [
 ].join('\n');
 
 // (where the page writes what it draws, and the line it puts up after a placing: the last of them is kept here)
-const node = () => ({ innerHTML: '', classList: { toggle() {} }, contains: () => false });
+const node = () => ({ innerHTML: '', classList: { toggle() {} }, contains: () => false, querySelector: () => null });
 const nodes = { '#ks': node(), '#kpHead': node(), '#kpFoot': node(), '#kpInfo': node(), '#spHead': node(), '#spBody': node(),
   '#allSub': node(), '#allShow': node(), '#allList': node() };
 const toasts = [];
 nodes['#toasts'] = { appendChild: el => toasts.push(el) };
 const out = [], calls = [];
 const given = {
-  window: {}, matchMedia: () => ({ matches: false }), location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', S: null, route: { name: 'home' },
+  window: { addEventListener() {} }, matchMedia: () => ({ matches: false }), location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', S: null, route: { name: 'home' },
   lastOk: Date.now(), sideOff: false, phone: () => false,
   store: { get: (_k, d) => d, set() {} },
   document: {
-    activeElement: null, visibilityState: 'visible', documentElement: { dataset: { theme: 'light' } },
+    activeElement: null, addEventListener() {}, visibilityState: 'visible', documentElement: { dataset: { theme: 'light' } },
     createElement: () => {
       const el = { className: '', innerHTML: '', style: {}, remove() { el.gone = true; } };
       const button = { addEventListener: (_what, fn) => { el.undo = fn; } };
@@ -74,6 +76,7 @@ const given = {
   kAcct: () => null,
   // (what the overview has read of each project, and what agents.js says in a session's head: neither read here)
   OV: { j: null }, ovLoad() {}, DKPLUG: { tabs: [], chips: [] }, AG: { j: null }, agHeadLine: () => '', agModels: () => [], agTyped: () => true,
+  stayPut: (at, fn) => fn(), wordsFill() {},  // (nothing scrolls here, nor is anything written: place_page.js)
   // (the page of every session reads the list again from the deck: here it draws the rows it has)
   kAll: () => {},
   __in: input, __out: out, __calls: calls, __toasts: toasts, __nodes: nodes,
@@ -119,18 +122,23 @@ __done = (async () => {
     onto(W.pinned);
     KV.open.add(W.space); side('pinned'); KV.open.clear();
     onto(W.first);
-    // (the workspace's own page)
-    route = { name: 'space', key: W.space, tab: 'sessions' }; fresh(); kDrawSpace(); put('space page', N['#spBody'].innerHTML);
-    KV.go = 'page|' + mids.app; fresh(); kDrawSpace(); put('space page pages', N['#spBody'].innerHTML); KV.go = '';
+    // (the workspace's own page: a line a project, and one of them and those on none brought out)
+    route = { name: 'space', key: W.space, tab: 'projects' };
+    const page = what => { fresh(); kDrawSpace(); put(what, N['#spHead'].innerHTML + N['#spBody'].innerHTML); };
+    page('space page');
+    PL.open.add(mids.app); PL.open.add('~' + W.space); page('space page open'); PL.open.clear();
+    PL.way = 'space'; page('space page others'); PL.way = '';
     // (the page of every session: each row says its project, in one list with no project's line over any)
     route = { name: 'all' }; fresh(); kDrawAll(); put('all page', N['#allList'].innerHTML);
-    // (a session's head, with its menu of projects open and shut)
+    // (a session's head: with each of the lists of its line, and the one of which project it belongs to)
     for (const [name, id] of Object.entries(ids)) {
       const k = one(id) || (id === W.archived.id ? W.archived : null);
       if (!k) throw new Error('no row for ' + name);
       route = { name: 'session', kept: id, tab: 'chat' };
-      for (const open of [false, true]) { KV.place = open; fresh(); kDrawHead(k, kLive(k), 'chat'); put('head ' + (open ? 'menu ' : '') + name, N['#kpHead'].innerHTML); }
-      KV.place = false;
+      for (const [say, way, place] of [['', '', false], ['space ', 'space', false], ['project ', 'project', false], ['session ', 'session', false], ['menu ', 'project', true]]) {
+        PL.way = way; KV.place = place; fresh(); kDrawHead(k, kLive(k), 'chat'); put('head ' + say + name, N['#kpHead'].innerHTML);
+      }
+      PL.way = ''; KV.place = false;
     }
     // (beside the words of a session: the way to another session that goes on from it)
     KV.full[W.archived.id] = { kept: W.archived };

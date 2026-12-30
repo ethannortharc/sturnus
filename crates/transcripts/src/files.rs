@@ -9,7 +9,7 @@ use regex::Regex;
 use serde_json::Value;
 
 use crate::py::{
-    Obj, S, at, exists, get, getmtime, glob, head, loads_bytes, lock, or_ref, pjoin, py_str,
+    Obj, S, at, exists, get, getmtime, glob, head, loads_bytes, lock, num0, or_ref, pjoin, py_str,
     readline, strip, strptime, timegm, truthy, under_home,
 };
 use crate::read::tail_lines;
@@ -21,6 +21,8 @@ type SubHit = ((f64, f64), Obj);
 static SUBS: LazyLock<Mutex<HashMap<String, SubHit>>> = LazyLock::new(Default::default);
 // ((session, file) -> whether that file is another thread's than the session's own)
 static OTHERS: LazyLock<Mutex<HashMap<(String, String), bool>>> = LazyLock::new(Default::default);
+// (where a conversation was looked for and not found -> when that was)
+static MISSED: LazyLock<Mutex<HashMap<String, f64>>> = LazyLock::new(Default::default);
 
 pub(crate) fn forget() {
     lock(&TRANSCRIPTS).clear();
@@ -28,6 +30,7 @@ pub(crate) fn forget() {
     lock(&BEGAN).clear();
     lock(&SUBS).clear();
     lock(&OTHERS).clear();
+    lock(&MISSED).clear();
 }
 
 static MODEL_LINE: LazyLock<Regex> =
@@ -332,40 +335,62 @@ pub fn codex_others_file(s: &Obj, sub_thread: &dyn Fn(&str, &str) -> bool) -> bo
 
 /// The conversation file of a session: the one its hooks named (unless that is a sub-agent thread's), else the one
 /// found on disk by its id. SUB_THREAD is amail's `codex_sub_thread`.
+///
+/// One that is not found is not looked for at every ask. Codex keeps a folder for each day, to go through them all
+/// takes milliseconds, and the short runs of its app, which keep no conversation, stand on the board for three days,
+/// where they are asked for at every pass: two thirds of what the service cost at rest was this. So it is taken for
+/// not there for a tenth of the time nothing was heard of the session (`at`), a minute at most: one that has just
+/// stirred, and one of which that time is not known, is looked for each time.
 pub fn transcript_of(s: &Obj, sub_thread: &dyn Fn(&str, &str) -> bool) -> Option<String> {
+    let (kind, session) = (at(s, "kind"), at(s, "session"));
+    let id = py_str(session);
+    let places = match kind.as_str() {
+        _ if !truthy(session) => None,
+        Some("claude") => Some(format!(".claude/projects/*/{id}.jsonl")),
+        Some("codex") => Some(format!(".codex/sessions/*/*/*/rollout-*-{id}.jsonl")),
+        _ => None,
+    }
+    .map(|p| under_home(&p));
     if let Some(t) = at(s, "transcript").as_str()
         && exists(t)
         && !codex_others_file(s, sub_thread)
     {
+        // (its file is there: who asks by the id alone looks for it anew)
+        if let Some(p) = &places {
+            lock(&MISSED).remove(p);
+        }
         return Some(t.to_owned());
     }
-    let (kind, session) = (at(s, "kind"), at(s, "session"));
     let key = format!("{kind}\u{0}{session}");
     if let Some(p) = lock(&TRANSCRIPTS).get(&key)
         && exists(p)
     {
         return Some(p.clone());
     }
-    let id = py_str(session);
-    let found = if !truthy(session) {
-        None
+    let places = places?;
+    let (now, heard) = (sturnus_base::now(), num0(at(s, "at")));
+    let wait = if heard > 0.0 {
+        ((now - heard) / 10.0).min(60.0)
     } else {
-        match kind.as_str() {
-            Some("claude") => glob(&under_home(&format!(".claude/projects/*/{id}.jsonl")))
-                .into_iter()
-                .next(),
-            Some("codex") => {
-                let mut all = glob(&under_home(&format!(
-                    ".codex/sessions/*/*/*/rollout-*-{id}.jsonl"
-                )));
-                all.sort();
-                all.into_iter().next()
-            }
-            _ => None,
-        }
+        0.0
     };
+    let looked = lock(&MISSED).get(&places).copied();
+    if looked.is_some_and(|t| (0.0..wait).contains(&(now - t))) {
+        return None;
+    }
+    let mut all = glob(&places);
+    if kind.as_str() == Some("codex") {
+        all.sort();
+    }
+    let found = all.into_iter().next();
     if let Some(f) = &found {
         lock(&TRANSCRIPTS).insert(key, f.clone());
+    } else {
+        let mut missed = lock(&MISSED);
+        if missed.len() >= 2000 {
+            missed.clear();
+        }
+        missed.insert(places, now);
     }
     found
 }

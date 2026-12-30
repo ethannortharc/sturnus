@@ -541,6 +541,28 @@ fn a_run_starts_a_session_and_the_record_keeps_it() {
     let p = plan_of(&m, &pid).unwrap();
     assert_eq!(p["runs"][0]["kept"], "s-run");
     assert!((p["last"].as_f64().unwrap() - sturnus_base::now()).abs() < 60.0);
+    // (and that the words were the clock's, which stays when the run and the plan are gone)
+    let whose = |text: &str| {
+        m.book
+            .read(|c| Ok(sturnus_deck::deck_said::of_turn(c, "s-run", text, t + 2.0)))
+            .unwrap()
+    };
+    assert_eq!(
+        whose("Tidy the\n notes"),
+        Some(sturnus_deck::deck_said::Kind::Clock)
+    );
+    assert_eq!(whose("Tidy the notes, please"), None);
+    // (they open the session once: in the record as said there, the same words later on are the person's)
+    m.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO said (kept, seg, n, who, text, at) VALUES ('s-run', 0, 0, 'user', 'Tidy the notes', ?)",
+                [t + 1.0],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(whose("Tidy the\n notes"), None);
     // (not due: its next time stays; due: counted from now)
     assert_eq!(p["next"].as_f64(), Some(next));
     assert_eq!(m.rows.st("plans")[0]["runs"][0]["kept"], "s-run");

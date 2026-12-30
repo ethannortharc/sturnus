@@ -44,6 +44,8 @@ pub const POSTS_MOST: usize = 50;
 pub const TRACKS: [&str; 4] = ["hn", "reddit", "youtube", "none"];
 /// How a field's characters may be counted beside as the person reads them (`count`): `x`, as X counts them.
 pub const COUNTS: [&str; 1] = ["x"];
+/// What may stand before each of a post's tags where they are words of it (`mark`).
+pub const MARKS: [&str; 1] = ["#"];
 /// Faults said of a file at most, characters of each, and of what a file says quoted in one.
 pub const FAULTS_MOST: usize = 8;
 pub const FAULT_MOST: usize = 300;
@@ -97,6 +99,12 @@ pub struct Field {
     /// How its characters are counted against its limits: '' as the person reads them, `x` as X counts them
     /// (`count_x`).
     pub count: String,
+    /// Of pictures: the shape (its width to its height) the first is shown at where the post is listed, as its cover,
+    /// apart from the others; 0: it is one of them.
+    pub cover: f64,
+    /// Of tags: what stands before each where they are words of the post itself (`#`); '': they go into a field of their
+    /// own, parted by commas.
+    pub mark: String,
     pub about: String,
     pub about_zh: String,
     /// Of a place within the platform: what it is called, and the shape it must have.
@@ -260,6 +268,29 @@ fn field_of(
             Some(_) => {
                 faults.push(format!("{at}.needed is true or false"));
                 false
+            }
+        },
+        cover: match o.get("cover") {
+            None | Some(Value::Null) => 0.0,
+            Some(n) if n.as_f64().is_some_and(|n| (0.2..=5.0).contains(&n)) => {
+                n.as_f64().unwrap_or(0.0)
+            }
+            Some(_) => {
+                faults.push(format!(
+                    "{at}.cover is a shape, its width to its height, from 0.2 to 5"
+                ));
+                0.0
+            }
+        },
+        mark: match o.get("mark") {
+            None | Some(Value::Null) => String::new(),
+            Some(Value::String(m)) if MARKS.contains(&m.as_str()) => m.clone(),
+            Some(_) => {
+                faults.push(format!(
+                    "{at}.mark is one of {} or left out",
+                    MARKS.join(", ")
+                ));
+                String::new()
             }
         },
         posts: n_of(o, "posts", POSTS_MOST, &at, faults),
@@ -920,7 +951,8 @@ pub fn view(p: &Platform) -> Value {
         match p.takes.field(name) {
             None => Value::Null,
             Some(f) => {
-                json!({"most": f.most, "least": f.least, "needed": f.needed, "posts": f.posts,
+                json!({"most": f.most, "least": f.least, "needed": f.needed, "posts": f.posts, "cover": f.cover,
+                              "mark": f.mark,
                               "each": f.each, "total": f.total, "format": f.format, "count": f.count, "about": f.about,
                               "about_zh": f.about_zh, "what": f.what, "what_zh": f.what_zh,
                               "pattern": f.pattern.as_ref().map(|r| r.as_str().to_string()).unwrap_or_default()})
@@ -1151,6 +1183,29 @@ pub fn posts_of(text: &str) -> Vec<String> {
         .collect()
 }
 
+/// TAGS as they are put in: each with the mark that stands before it, where they are words of the post; else parted by
+/// commas, as a field of them takes them.
+pub fn tags_words(t: &Takes, tags: &[String]) -> String {
+    let mark = t.tags.as_ref().map_or("", |f| f.mark.as_str());
+    if mark.is_empty() {
+        return tags.join(", ");
+    }
+    let marked: Vec<String> = tags.iter().map(|x| format!("{mark}{x}")).collect();
+    marked.join(" ")
+}
+
+/// A thread's posts as they go out: those of TEXT, and TAGS on a line of their own at the end of the first where they are
+/// words of the post (a thread has no field for them).
+pub fn thread_of(t: &Takes, text: &str, tags: &[String]) -> Vec<String> {
+    let mut posts = posts_of(text);
+    let words = t.tags.as_ref().is_some_and(|f| !f.mark.is_empty()) && !tags.is_empty();
+    if let Some(first) = posts.first_mut().filter(|_| words) {
+        first.push_str("\n\n");
+        first.push_str(&tags_words(t, tags));
+    }
+    posts
+}
+
 /// The version V held against what the platform P takes.
 pub fn check(p: &Platform, v: &Shape) -> Checked {
     let t = &p.takes;
@@ -1168,6 +1223,8 @@ pub fn check(p: &Platform, v: &Shape) -> Checked {
     let has = |name: &str| -> bool {
         match name {
             "title" => !v.title.trim().is_empty(),
+            // (a thread of nothing but the lines that part its posts says nothing)
+            "text" if t.text.as_ref().is_some_and(|f| f.posts > 1) => !posts_of(v.text).is_empty(),
             "text" => !v.text.trim().is_empty(),
             "summary" => !v.summary.trim().is_empty(),
             "link" => !v.link.trim().is_empty(),
@@ -1202,7 +1259,7 @@ pub fn check(p: &Platform, v: &Shape) -> Checked {
     }
     if let Some(f) = &t.text {
         if f.posts > 1 {
-            let posts = posts_of(v.text);
+            let posts = thread_of(t, v.text, v.tags);
             for (i, post) in posts.iter().enumerate() {
                 let n = count_as(&f.count, post);
                 if f.most > 0 && n > f.most {
@@ -1215,6 +1272,11 @@ pub fn check(p: &Platform, v: &Shape) -> Checked {
                 }
             }
             over(&mut c, "posts", posts.len(), f.posts);
+            // (its tags are words of the first post: where there is none, they would go nowhere)
+            let words = t.tags.as_ref().is_some_and(|f| !f.mark.is_empty()) && !v.tags.is_empty();
+            if posts.is_empty() && words && !c.missing.iter().any(|m| m == "text") {
+                c.missing.push("text".into());
+            }
         } else {
             over(&mut c, "text", count_as(&f.count, v.text), f.most);
         }
@@ -1225,10 +1287,12 @@ pub fn check(p: &Platform, v: &Shape) -> Checked {
             over(&mut c, "tag", count_as(&f.count, tag), f.each);
         }
         if f.total > 0 {
+            // (all together as they stand in one field, with a mark between each two of them)
+            let each: usize = v.tags.iter().map(|t| count_as(&f.count, t)).sum();
             over(
                 &mut c,
                 "tags_total",
-                v.tags.iter().map(|t| count_as(&f.count, t)).sum(),
+                each + v.tags.len().saturating_sub(1),
                 f.total,
             );
         }

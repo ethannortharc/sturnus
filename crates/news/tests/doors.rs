@@ -3,7 +3,8 @@
 //! writes and its key, the models the agents' own searches and a search service run on) only to the person in a browser
 //! signed in, who alone is told where the writer is; and so every action of the sending (its services' keys, accounts,
 //! senders and switches, where an issue goes, the sending itself), whose recipients, senders and record no other reader
-//! is given; no word of `amail`. The `do` words declared are those the action takes. Off until the person switches it
+//! is given; a topic's fixed sources, whose addresses no other reader is told and whose list no other reader's save
+//! changes; no word of `amail`. The `do` words declared are those the action takes. Off until the person switches it
 //! on: no route, no action, no loop, no page file, no table; on and off again with the deck running, as any plugin.
 
 mod w;
@@ -74,6 +75,7 @@ fn a_phone_reads_and_rates_and_only_a_signed_in_browser_sets_keys_and_switches()
             json!({"do": "key_drop", "service": "brave"}),
             json!({"do": "trust", "service": "mine", "sha": sha, "on": true}),
             json!({"do": "search_model", "model": "opus"}),
+            json!({"do": "feed_look", "url": "https://launches.example/feed"}),
         ] {
             let (st, j) = w.post_as("/api/news", body.clone(), &phone);
             assert_eq!((st, j["ok"].clone()), (200, json!(false)), "{body}: {j}");
@@ -83,6 +85,22 @@ fn a_phone_reads_and_rates_and_only_a_signed_in_browser_sets_keys_and_switches()
         assert_eq!(std::fs::read(w.dir.join("conf/config.json")).unwrap(), conf);
         let (all, _) = n.services();
         assert!(!n.trusted(all.iter().find(|s| s.id == "mine").unwrap()));
+        // (the fixed sources: set in the browser; the phone is told their names, and its save leaves them)
+        let of = |url: &str| json!([{"name": "Rust", "id": l.topics[0].id, "feeds": [{"url": url, "name": "Launches"}]}]);
+        let set = |topics: Value| json!({"do": "letter_set", "id": id, "name": "Phone's", "when": {"kind": "hand"}, "topics": topics});
+        let (_, j) = w.post_as("/api/news", set(of("https://launches.example/feed?key=k1")), &signed);
+        assert_eq!(j["ok"], json!(true), "{j}");
+        let (_, j) = w.get_as("/api/news", &phone);
+        assert_eq!(j["letters"][0]["topics"][0]["feeds"], json!([{"name": "Launches"}]));
+        assert!(!j.to_string().contains("launches.example"), "{j}");
+        for topics in [of("https://other.example/feed"), json!([{"name": "Rust", "id": l.topics[0].id, "feeds": []}])] {
+            let (_, j) = w.post_as("/api/news", set(topics), &phone);
+            assert_eq!(j["ok"], json!(true), "{j}");
+            let feeds = n.letter(&id).unwrap().unwrap().topics[0].feeds.clone();
+            assert_eq!((feeds.len(), feeds[0].url.as_str()), (1, "https://launches.example/feed?key=k1"));
+        }
+        let (_, j) = w.get_as("/api/news", &signed);
+        assert_eq!(j["letters"][0]["topics"][0]["feeds"][0]["url"], "https://launches.example/feed?key=k1");
         // (the browser signed in: all of it)
         for body in [
             json!({"do": "key_set", "service": "brave", "key": KEY}),

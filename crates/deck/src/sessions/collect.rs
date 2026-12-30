@@ -267,14 +267,17 @@ impl Hub {
         let t = &self.terms;
         let cache = paths::cache().to_string_lossy().into_owned();
         let cache_was = paths::cache_was();
+        let mut parts = sturnus_base::pace::Parts::of("collect");
         let ps = t.procs();
         let born: Born = ps.iter().map(|p| (p.pid, p.start)).collect();
+        parts.done("processes");
         let raw = sturnus_mail::board()?;
         let rows = sturnus_mail::rows()?;
         let reg: HashMap<String, Obj> = sturnus_mail::claude_sessions()
             .into_iter()
             .map(|s| (py::py_str(at(&s, "name")), s))
             .collect();
+        parts.done("board");
         let mut sessions: Vec<Obj> = Vec::new();
         for (name, e) in &rows {
             let Some(e) = e.as_object() else { continue };
@@ -386,6 +389,7 @@ impl Hub {
             }
             sessions.push(s);
         }
+        parts.done("rows");
         // (the commands the agents have running; what each is, and whether its session waits for it, is told below:
         // `back`. `bg`: a Claude Code session whose turn is over and that left a command or a Monitor running, and what)
         let pids: Vec<i64> = sessions
@@ -415,6 +419,7 @@ impl Hub {
             }
             set(s, "bg", bg);
         }
+        parts.done("commands");
         // Codex windows: the TUI processes, each showing one thread (by its resume id, else by its folder)
         let mut tuis: Vec<Tui> = Vec::new();
         for p in &ps {
@@ -689,6 +694,7 @@ impl Hub {
         // (why a turn ended on an error: the board's word, or a Codex thread's file's: `go_on`)
         self.go_on_mark(own, &mut sessions, &raw);
         let now = now();
+        parts.done("codex");
         // (what the deck opened before it started anew: its cards again, those of the setup commands that still run too)
         self.launched_again(own);
         self.setups_seen();
@@ -785,6 +791,7 @@ impl Hub {
                 self.linking.lock().unwrap().shift_remove(&marker);
             }
         }
+        parts.done("started");
         let mut loose: Vec<usize> = Vec::new();
         // (the sessions of which a sub-agent goes on in the background)
         let mut agents: HashSet<String> = HashSet::new();
@@ -831,6 +838,7 @@ impl Hub {
                 }
             }
         }
+        parts.done("background");
         names_follow(own, &sessions)?;
         let by_name: HashMap<String, usize> = sessions
             .iter()
@@ -1041,6 +1049,7 @@ impl Hub {
             }
         }
         back::busy_backs(&mut sessions, &agents);
+        parts.done("who and what");
         if let Some(spaces) = self.spaces.get() {
             let bound = spaces
                 .first_spaces()
@@ -1072,6 +1081,7 @@ impl Hub {
             Err(e) if record_trouble(&e) => {}
             Err(e) => return Err(e),
         }
+        parts.done("record");
         let (clients, tclients) = (t.zellij_clients(&ps), t.tmux().clients());
         let mut zs = Obj::new();
         // (from the processes just read: no Zellij server is connected to for it)
@@ -1110,6 +1120,7 @@ impl Hub {
                 set(z, "agents", agents);
             }
         }
+        parts.done("terminals");
         if now - own.dirs_at > 60.0 {
             // (where sessions were opened)
             let mut newest: Vec<&Obj> = sessions.iter().collect();
@@ -1152,10 +1163,17 @@ impl Hub {
                 locks.push(Value::Object(l));
             }
         }
+        parts.done("folders");
         *self.all.write().unwrap() = Arc::new(sessions.clone());
         self.publish(&sessions)?;
-        let (workspaces, projects) = self.layout(&sessions);
+        let (workspaces, mut projects) = self.layout(&sessions);
+        parts.done("layout");
+        if let Some(k) = self.kept.get() {
+            k.projects_view(&mut projects);
+        }
+        parts.done("projects");
         let boards = self.boards_view(own)?;
+        parts.done("talks");
         let task_rows = self
             .tasks
             .get()
@@ -1185,6 +1203,7 @@ impl Hub {
             }
             Err(e) => return Err(e),
         };
+        parts.done("kept");
         // (and how it is shown, its sessions bound to their accounts and kept: `go_on`)
         self.go_on_view(&mut sessions, now);
         let cfg = self.cfg.all();
@@ -1448,6 +1467,7 @@ impl Hub {
                 "summaries": sums.as_ref().map_or(0, |x| x.data_len()),
             }),
         );
+        parts.done("state");
         let off;
         {
             let mut shown = self.shown.lock().unwrap();
@@ -1475,6 +1495,7 @@ impl Hub {
             let everyone = self.everyone();
             self.retitle(own, &everyone)?;
         }
+        parts.done("shown");
         Ok(())
     }
 }

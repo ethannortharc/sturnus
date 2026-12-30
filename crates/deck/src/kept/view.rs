@@ -66,6 +66,37 @@ pub fn kept_words(args: &[String]) -> String {
 }
 
 impl Keep {
+    /// On each of PROJECTS, a repository or a folder, the project the record has of it (`api::Kept::projects_view`); and
+    /// `was`, the other keys what was noted there may have: the one its folder has while it is no repository, and those of
+    /// the path it had when the record first had it (the case of its letters may have been changed since).
+    pub fn projects_view(&self, projects: &mut Obj) {
+        let record = self.matters.get();
+        for p in projects.values_mut().filter_map(Value::as_object_mut) {
+            let (key, path) = (text_at(p, "key").to_string(), text_at(p, "path"));
+            let mut was = vec![sturnus_mail::key_of("d", path)];
+            if let Some(m) = &record {
+                was.extend(m.record().scopes_known(path));
+            }
+            was.sort();
+            was.dedup();
+            was.retain(|k| *k != key);
+            p.insert("was".into(), json!(was));
+        }
+        let Some(m) = record else { return };
+        let roots: Vec<String> = (projects.values())
+            .map(|p| py::py_str(py::get(p, "path")))
+            .collect();
+        let roots: Vec<&str> = roots.iter().map(String::as_str).collect();
+        let Ok(of) = m.record().of_roots(&roots) else {
+            return;
+        };
+        for p in projects.values_mut().filter_map(Value::as_object_mut) {
+            if let Some(m) = of.get(text_at(p, "path")) {
+                p.extend(m.clone());
+            }
+        }
+    }
+
     /// The sessions that last as the page lists them, each with the row that runs it now: the pinned and the running
     /// ones, and the latest 120 of the rest (all of them, the archived too, are at /api/kept). And the workspaces,
     /// each with its folders, how many sessions it has, and the group most of its running ones are in. A window with
@@ -354,6 +385,14 @@ impl Keep {
             s.map_or(Value::Null, |s| at(&s, "id").clone()),
         );
         k.insert("show".into(), tilde(text_at(&k, "folder")).into());
+        // (which project it works for: its page says so, and the list beside it has no row of one that is archived)
+        if let Some(m) = self
+            .kept_row(kid)
+            .map(|row| at(&row, "matter").clone())
+            .filter(py::truthy)
+        {
+            k.insert("matter".into(), m);
+        }
         if let Some(failed) = super::setup::said(&self.book, kid)? {
             // (the setup command run before its agent ended with a failure: {cmd, code})
             k.insert("setup".into(), failed);
