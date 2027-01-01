@@ -158,6 +158,9 @@ fn exec(c: &Connection, q: &str, args: &[Value]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// How many characters of each of a task's texts are kept.
+pub const TASK_LONG: [(&str, usize); 3] = [("title", 120), ("now", 400), ("next", 400)];
+
 /// One line of text: it may be shown in a terminal, or typed into one.
 pub fn task_line(x: Option<&Value>, n: usize) -> String {
     let s: String = py::text_opt(x)
@@ -451,7 +454,7 @@ pub fn task_apply(c: &Connection, op: &Obj) -> anyhow::Result<Option<String>> {
         )?;
     }
     let mut new = Obj::new();
-    for (k, n) in [("title", 120), ("now", 400), ("next", 400)] {
+    for (k, n) in TASK_LONG {
         if op.get(k).is_some_and(|v| !v.is_null()) && !(do_ == "add" && k == "title") {
             new.insert(k.into(), json!(task_line(op.get(k), n)));
         }

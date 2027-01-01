@@ -7,9 +7,11 @@
 //!
 //! Nothing here asks a model. What is read from git is little (`brief`: where the head stands, what is not committed,
 //! not pushed, not released) and kept two minutes; a project the person holds (`pk_hold`), and every project while
-//! packages are switched off (`pack_on`), is not read at all: its row is what the record alone says.
+//! packages are switched off (`pack_on`), is not read at all: its row is what the record alone says. (So the desk's own
+//! cards, which ask every repository for its releases, are not what the rows are made of: `cards_said`.)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Instant;
 
@@ -49,6 +51,8 @@ pub const NAMED: usize = 20_000;
 pub const FILES_SAID: f64 = 60.0;
 /// A reading of one folder that came to nothing after this long marks the folder as slow.
 pub const SLOW_AFTER: f64 = 2.0;
+/// Repositories read side by side for one answer, at most: most of a reading is waiting for git.
+const ABREAST: usize = 6;
 /// The folders whose readings are kept at most, of each kind of reading.
 const FOLDERS: usize = 256;
 
@@ -254,12 +258,16 @@ fn canonical(p: &str) -> String {
 /// Whether ROOT is there, is a folder macOS does not ask the person about just now, and is the top of a repository.
 /// None: git did not say in time.
 fn is_top(asking: &Asking, root: &str) -> Option<bool> {
+    // (told to stop: not looked at, so a folder that went away meanwhile is not said to be none)
+    if asking.stopped() {
+        return None;
+    }
     if is_shut_real(root) || !std::path::Path::new(root).is_dir() {
         return Some(false);
     }
     match asking.ask(root, &["rev-parse", "--show-toplevel"]) {
         Some(top) => Some(canonical(&top) == canonical(root)),
-        None if asking.late() => None,
+        None if asking.late() || asking.stopped() => None,
         None => Some(false),
     }
 }
@@ -298,6 +306,10 @@ fn listed(asking: &Asking, root: &str, now: f64) -> Option<Listing> {
         Some(false) => return None,
         None => None,
     };
+    // (told to stop meanwhile: nothing of it is taken, and the folder is not slow for it)
+    if asking.stopped() {
+        return None;
+    }
     let Some(said) = said else {
         gave_up(&SLOW, root, now, began);
         return None;
@@ -375,8 +387,9 @@ fn materials(asking: &Asking, root: &str, l: &Listing, all: bool) -> Value {
     let (mut stopped, mut seen) = (false, 0);
     for p in l.named.iter() {
         let Some(kind) = material(p) else { continue };
-        // (the files are asked one by one: a reading whose time is over asks no more, and says so)
-        if asking.over() {
+        // (the files are asked one by one: a reading whose time is over asks no more, and says so; and one that is told
+        // to stop, which is looked at now and then)
+        if asking.over() || (seen % 64 == 0 && asking.stopped()) {
             stopped = true;
             break;
         }
@@ -430,6 +443,9 @@ fn files_of(asking: &Asking, root: &str, now: f64) -> Option<Value> {
         return None;
     }
     let v = materials(asking, root, &l, false);
+    if asking.stopped() {
+        return None;
+    }
     // (a reading that stopped for want of time is not kept: the next answer asks again)
     if v.get("late").is_none() {
         keep(&FILES, root, now, FILES_SAID, v.clone());
@@ -451,9 +467,14 @@ fn brief(asking: &Asking, root: &str, now: f64) -> Option<Value> {
     }
     let began = Instant::now();
     let Some(v) = brief_now(asking, root) else {
-        gave_up(&SLOW, root, now, began);
+        if !asking.stopped() {
+            gave_up(&SLOW, root, now, began);
+        }
         return None;
     };
+    if asking.stopped() {
+        return None;
+    }
     keep(&BRIEFS, root, now, BRIEF_KEPT, v.clone());
     Some(v)
 }
@@ -520,7 +541,7 @@ fn brief_now(asking: &Asking, root: &str) -> Option<Value> {
         _ => Value::Null,
     };
     // (nor is the version read from the folder's files by a reading whose time is over)
-    if asking.late() || asking.over() {
+    if asking.late() || asking.over() || asking.stopped() {
         return None;
     }
     let said = version(root).map_or(String::new(), |v| text_of(v.get("text")));
@@ -532,19 +553,209 @@ fn brief_now(asking: &Asking, root: &str) -> Option<Value> {
     )
 }
 
+/// How a matter is sorted, by whom, when, and what was seen of its folder then, as the record keeps it.
+type Sorted = (String, String, f64, Value);
+
+/// How a matter is sorted by what is kept (STORED), and by whom: `you`, `package` (HAS), `none` (it has no FOLDER),
+/// `folder`, `stale` (an old reading, which stands until the folder is read again) or `unread` (never read: taken for
+/// what a repository mostly is).
+fn sorted(stored: Option<&Sorted>, has: bool, folder: bool, now: f64) -> (String, &'static str) {
+    match stored {
+        Some((s, b, _, _)) if b == "you" => (s.clone(), "you"),
+        _ if has => ("software".to_string(), "package"),
+        _ if !folder => ("other".to_string(), "none"),
+        Some((s, _, at, _)) if now >= *at && now - at < SORT_KEPT => (s.clone(), "folder"),
+        Some((s, _, _, _)) => (s.clone(), "stale"),
+        None => ("software".to_string(), "unread"),
+    }
+}
+
+/// A folder an answer has something to ask of, with what the record says of its matter.
+struct Folder {
+    id: String,
+    root: String,
+    sort: String,
+    by: &'static str,
+    under: bool,
+    has: bool,
+}
+
+impl Folder {
+    /// Whether it is gone through to sort it: a matter's under way whose reading is old, and once one never read, so
+    /// that it stands in the right list.
+    fn to_sort(&self) -> bool {
+        self.by == "unread" || (self.by == "stale" && self.under)
+    }
+
+    /// Whether its git, or its files, are asked anything for its row.
+    fn wanted(&self) -> bool {
+        self.under || self.has || self.to_sort()
+    }
+}
+
+/// What was read of a folder for its matter's row.
+#[derive(Default)]
+struct Read {
+    sort: String,
+    by: &'static str,
+    /// what was seen of the folder, when it was gone through to sort it
+    seen: Option<Value>,
+    /// where its code stands (`brief`)
+    code: Option<Value>,
+    /// how far its package is behind the code (`behind_within`)
+    lag: Option<Value>,
+    files: Option<Value>,
+    /// git did not say in time something the row was to show
+    slow: bool,
+    /// something is not there, or is from before: a whole answer asks for it
+    soon: bool,
+}
+
+impl Read {
+    fn new(f: &Folder) -> Read {
+        Read {
+            sort: f.sort.clone(),
+            by: f.by,
+            ..Read::default()
+        }
+    }
+
+    /// Whether the folder is the top of a repository, as far as its code was asked.
+    fn top(&self) -> bool {
+        self.code.as_ref().is_some_and(|b| b["there"] == true)
+    }
+}
+
 impl Pack {
+    /// The folders of WANT read, `ABREAST` at a time, within ALL's time: by the matter's id. A project that is held,
+    /// and every one while packages are off, is not in it: that is asked again before each folder and before each
+    /// command, so that the person's word ends a reading that is under way, of which nothing is kept.
+    fn read_all(&self, all: &Asking, now: f64, want: &[Folder]) -> HashMap<String, Read> {
+        let (next, asking) = (AtomicUsize::new(0), all.beside());
+        let got = Mutex::new(HashMap::new());
+        let work = || {
+            while let Some(f) = want.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let ask = asking().unless({
+                    let (pack, id) = (self.clone(), f.id.clone());
+                    move || pack.quiet(&id).unwrap_or(true)
+                });
+                if ask.stopped() || is_shut_real(&f.root) || !std::path::Path::new(&f.root).is_dir()
+                {
+                    continue;
+                }
+                let read = self.read(&ask, f, now);
+                if !ask.stopped() {
+                    let mut got = got.lock().unwrap_or_else(|e| e.into_inner());
+                    got.insert(f.id.clone(), read);
+                }
+            }
+        };
+        std::thread::scope(|s| {
+            for _ in 1..want.len().min(ABREAST) {
+                s.spawn(work);
+            }
+            work();
+        });
+        got.into_inner().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The folder F read for its row, within ASK's time.
+    fn read(&self, ask: &Asking, f: &Folder, now: f64) -> Read {
+        let mut r = Read::new(f);
+        let slow = |c: &Lately<()>| kept_of(c, &f.root, now, BRIEF_KEPT).is_some();
+        if f.to_sort() {
+            match listed(ask, &f.root, now) {
+                Some(l) => {
+                    r.sort = sort_of(&l.seen).to_string();
+                    (r.by, r.seen) = ("folder", Some(l.seen));
+                }
+                None => r.slow = ask.late() || slow(&SLOW),
+            }
+        }
+        // (where the code stands: of a software project under way, and of one with a package whether under way or not,
+        // since only a folder that is the repository's own top is asked how far its package is behind)
+        if r.sort == "software" && (f.under || f.has) {
+            r.code = brief(ask, &f.root, now);
+            r.slow = r.slow || r.code.is_none();
+        }
+        if f.has {
+            // (a package of a matter sorted otherwise is still a repository's: its folder is asked by itself. One that
+            // did not say in time is left alone for a while like any slow reading, and the row says it was not read)
+            let top = if r.sort == "software" {
+                r.top()
+            } else if slow(&SLOW_LAG) {
+                r.slow = true;
+                false
+            } else {
+                let began = Instant::now();
+                let top = is_top(ask, &f.root);
+                if top.is_none() && !ask.stopped() {
+                    gave_up(&SLOW_LAG, &f.root, now, began);
+                }
+                r.slow = r.slow || top.is_none();
+                top == Some(true)
+            };
+            if top && let Ok(Some(k)) = self.store.get(&f.id) {
+                let lag = self.lag(ask, &f.root, &k.doc, now);
+                r.slow = r.slow || lag["late"] == true;
+                r.lag = Some(lag);
+            }
+        }
+        if r.sort == "other" && f.under {
+            r.files = files_of(ask, &f.root, now);
+            r.slow = r.slow || r.files.as_ref().is_none_or(|f| f["late"] == true);
+        }
+        r
+    }
+
+    /// The same by what is kept of git from before, for a quick answer: nothing is asked. How far a package is behind is
+    /// not in it, since the head it is counted to would have to be asked.
+    fn read_kept(f: &Folder, now: f64) -> Read {
+        let mut r = Read::new(f);
+        // (from before: longer than a whole answer takes it for true)
+        fn before(cache: &Lately<Value>, root: &str, now: f64, kept: f64) -> (Option<Value>, bool) {
+            (
+                kept_of(cache, root, now, 10.0 * kept),
+                kept_of(cache, root, now, kept).is_none(),
+            )
+        }
+        r.soon = f.to_sort() || f.has;
+        let mut old = false;
+        if r.sort == "software" && (f.under || f.has) {
+            (r.code, old) = before(&BRIEFS, &f.root, now, BRIEF_KEPT);
+        } else if r.sort == "other" && f.under {
+            (r.files, old) = before(&FILES, &f.root, now, FILES_SAID);
+        }
+        r.soon = r.soon || old;
+        r
+    }
+
+    /// How far the package DOC is behind its repository at ROOT. A folder of which git did not say this in time is not
+    /// asked it again for a while: it would take the time of the rows after it at every answer.
+    fn lag(&self, ask: &Asking, root: &str, doc: &Value, now: f64) -> Value {
+        if kept_of(&SLOW_LAG, root, now, BRIEF_KEPT).is_some() {
+            return json!({"rev": text_of(doc["about"].get("rev")), "known": false, "late": true});
+        }
+        let began = Instant::now();
+        let b = behind_within(ask, root, doc, now, false);
+        if b["late"] == true && !ask.stopped() {
+            gave_up(&SLOW_LAG, root, now, began);
+        }
+        b
+    }
+
     /// What a row says of the package KEPT of M: its name and first words, its three main languages, what it counts,
     /// where it is deployed, its open issues, how far it is behind the code and where its keeping current stands.
-    /// Git is asked within ASK's time, and not at all with None (QUIET: the project is held, or packages are off;
-    /// else its folder is not here, or is not the repository's own top): `behind` is null then, as whenever it is
-    /// not known, and `late` says that git was not waited for.
+    /// LAG: what git said of that (`lag`); None: it was not asked (QUIET: the project is held, or packages are off;
+    /// else its folder is not here, or is not the repository's own top). `behind` is null then, as whenever it is not
+    /// known, and `late` says that git was not waited for.
     fn pack_brief(
         &self,
         m: &Shown,
         kept: &Kept,
         now: f64,
         quiet: bool,
-        ask: Option<&Asking>,
+        lag: Option<&Value>,
     ) -> anyhow::Result<Value> {
         let d = &kept.doc;
         let mut langs: Vec<&Value> = d["about"]["langs"]
@@ -592,25 +803,20 @@ impl Pack {
         );
         if m.kind == "repo"
             && !quiet
-            && let Some(ask) = ask
+            && let Some(b) = lag
         {
-            // (a folder of which git did not say this in time is not asked it again for a while: it would take the
-            // time of the rows after it at every answer)
-            let b = if kept_of(&SLOW_LAG, &m.key, now, BRIEF_KEPT).is_some() {
-                json!({"rev": text_of(d["about"].get("rev")), "known": false, "late": true})
-            } else {
-                let began = Instant::now();
-                let b = behind_within(ask, &m.key, d, now, false);
-                if b["late"] == true {
-                    gave_up(&SLOW_LAG, &m.key, now, began);
-                }
+            // (a package handed in while git was asked is another: how far that one is behind the next answer says)
+            let other = json!({"known": false, "late": true});
+            let b = if b["rev"] == text_of(d["about"].get("rev")) {
                 b
+            } else {
+                &other
             };
             if b["known"] == true {
                 late = json!(b["commits"].as_i64().unwrap_or(0));
             }
             slow = b["late"] == true;
-            let st = self.standing(m, &b, now)?;
+            let st = self.standing(m, b, now)?;
             auto = json!({"state": st.state, "today": st.today, "why": st.why, "next": st.next});
         }
         Ok(json!({
@@ -651,7 +857,7 @@ impl Pack {
 
     /// `GET /api/overview`: `{"ok", "now", "on", "mode", "spend", "late", "rows"}`, a row for each matter the desk
     /// shows, in the desk's order: what the desk says of it (`st`, `at`, `said_at`, `text`, `last`, `words`,
-    /// `sessions`, `bar`), the person's words to it day by day (`days`, `DAYS` of them, with `w7` and `w30`), whether
+    /// `sessions`), the person's words to it day by day (`days`, `DAYS` of them, with `w7` and `w30`), whether
     /// it is `under` way, whether it has a `folder` and whether that is `there` (null: not asked, of a project that
     /// is held and of every one while packages are off), how it is sorted (`sort`, and by whom: `you`, `package`,
     /// `folder`, `none` for a matter with no folder, `unread` for a folder not read yet), whether the person holds
@@ -661,6 +867,18 @@ impl Pack {
     /// is missing is not known (not nothing); `late` of the answer: so it is for one row at least. `weeks`: the day
     /// each of the eight weeks of `days` began on, `[month, day]` by the deck's calendar.
     pub fn overview(&self) -> anyhow::Result<Value> {
+        self.overview_of(false)
+    }
+
+    /// `GET /api/overview?quick=1`: the same without asking git anything, for a page that has nothing to show yet. What
+    /// git said before is there while it is kept (ten times as long as the whole answer takes it for true). `soon` of
+    /// the answer: the whole one says more; of a row: something of its folder or its git is not there, and is asked for
+    /// by the whole one.
+    pub fn overview_quick(&self) -> anyhow::Result<Value> {
+        self.overview_of(true)
+    }
+
+    fn overview_of(&self, quick: bool) -> anyhow::Result<Value> {
         let now = self.now();
         let cfg = self.cfg.all();
         let mut on = pack_on(&cfg);
@@ -674,7 +892,7 @@ impl Pack {
             .collect();
         let record = self.record();
         let live = Value::Object(self.matters.matters_live());
-        let desk = record.desk(&live, &self.matters.matters_tasks(), Some(now))?;
+        let cards = record.cards_said(&live, Some(now))?;
         let days = record.days(now, DAYS)?;
         let (have, held, sorts) = (
             self.store.matters()?,
@@ -699,14 +917,38 @@ impl Pack {
             .into_iter()
             .map(|m| (m.id.clone(), m))
             .collect();
-        let all = Asking::within(WITHIN);
-        let (mut rows, mut late) = (vec![], false);
-        for card in desk["cards"].as_array().into_iter().flatten() {
+        let folder_of = |card: &Value, m: &Shown| {
+            let has = have.contains(&m.id);
+            let when = card["at"].as_f64().unwrap_or(0.0);
+            let (sort, by) = sorted(sorts.get(&m.id), has, m.kind == "repo", now);
+            Folder {
+                id: m.id.clone(),
+                root: m.key.clone(),
+                sort,
+                by,
+                under: card["st"] != "idle" || now - when < UNDER_WAY,
+                has,
+            }
+        };
+        let mut reads = if on && !quick {
+            let want: Vec<Folder> = cards
+                .iter()
+                .filter_map(|card| {
+                    let m = keys.get(&text_of(card.get("id")))?;
+                    let f = folder_of(card, m);
+                    (m.kind == "repo" && !held.contains(&m.id) && f.wanted()).then_some(f)
+                })
+                .collect();
+            self.read_all(&Asking::within(WITHIN), now, &want)
+        } else {
+            HashMap::new()
+        };
+        let mut rows = vec![];
+        for card in &cards {
             let id = text_of(card.get("id"));
             let Some(m) = keys.get(&id) else { continue };
-            // (one reading's time for all the rows; each row says for itself whether it was cut short)
-            let asking = all.part();
-            let has = have.contains(&id);
+            let f = folder_of(card, m);
+            let (has, under) = (f.has, f.under);
             // (asked anew at each row with a folder: the person may have held the project, or switched packages off,
             // while the rows before it were read. Nothing of it is read then)
             let mut is_held = held.contains(&id);
@@ -726,99 +968,51 @@ impl Pack {
                 }
             };
             let here = there == Some(true);
-            let when = card["at"].as_f64().unwrap_or(0.0);
-            let under = card["st"] != "idle" || now - when < UNDER_WAY;
             let series = days.get(&id).cloned().unwrap_or_else(|| vec![0; DAYS]);
             let last_n = |n: usize| series.iter().rev().take(n).sum::<i64>();
 
-            // ---- how it is sorted ----
-            let stored = sorts.get(&id).cloned();
-            let (mut sort, mut by) = match &stored {
-                Some((s, b, _, _)) if b == "you" => (s.clone(), "you"),
-                _ if has => ("software".to_string(), "package"),
-                _ if !folder => ("other".to_string(), "none"),
-                Some((s, _, at, _)) if now >= *at && now - at < SORT_KEPT => (s.clone(), "folder"),
-                // (an old reading stands until the folder is read again; a folder never read is taken for what a
-                // repository mostly is)
-                Some((s, _, _, _)) => (s.clone(), "stale"),
-                None => ("software".to_string(), "unread"),
+            // ---- what was read of it ----
+            // (one that could be read only just now, let go or switched on while the others were, is read for the next)
+            let mut read = match (here, quick) {
+                (false, _) => Read::new(&f),
+                (true, true) => Self::read_kept(&f, now),
+                (true, false) => reads.remove(&id).unwrap_or_else(|| Read {
+                    slow: f.wanted(),
+                    ..Read::new(&f)
+                }),
             };
-            // (a folder is read anew for a matter under way; one never read is read once, so that it stands in the
-            // right list. Neither for a project that is held or while packages are off: `here` is false then)
-            let mut slow = false;
-            if here && (by == "unread" || (by == "stale" && under)) {
-                match listed(&asking, &m.key, now) {
-                    Some(l) => {
-                        sort = sort_of(&l.seen).to_string();
-                        self.store.sort(&id, &sort, "folder", &l.seen, now)?;
-                        by = "folder";
-                    }
-                    None => {
-                        slow = slow
-                            || asking.late()
-                            || kept_of(&SLOW, &m.key, now, BRIEF_KEPT).is_some()
-                    }
-                }
+            if let Some(seen) = &read.seen
+                && !self.store.sort(&id, &read.sort, "folder", seen, now)?
+                && let Some((theirs, _, _, _)) = self.store.sorts()?.remove(&id)
+            {
+                // (the person sorted it meanwhile: theirs stands, and what goes with it the next answer reads)
+                read = Read {
+                    sort: theirs,
+                    by: "you",
+                    slow: true,
+                    ..Read::default()
+                };
             }
-            if by == "stale" {
-                by = "folder";
-            }
-
-            // ---- by its sort ----
-            // (where the code stands: of a software project under way, and of one with a package whether under way
-            // or not, since only a folder that is the repository's own top is asked how far its package is behind)
-            let code = if here && sort == "software" && (under || has) {
-                let b = brief(&asking, &m.key, now);
-                slow = slow || b.is_none();
-                b
+            let by = if read.by == "stale" {
+                "folder"
             } else {
-                None
+                read.by
             };
-            let top = code.as_ref().is_some_and(|b| b["there"] == true);
+            let mut slow = read.slow;
             let pack = match (has, self.store.get(&id)?) {
                 (true, Some(k)) => {
-                    // (a package of a matter sorted otherwise is still a repository's: its folder is asked by itself.
-                    // One that did not say in time is left alone for a while like any slow reading, and the row
-                    // says it was not read)
-                    let top = top
-                        || (here && sort != "software" && {
-                            if kept_of(&SLOW_LAG, &m.key, now, BRIEF_KEPT).is_some() {
-                                slow = true;
-                                false
-                            } else {
-                                let began = Instant::now();
-                                let top = is_top(&asking, &m.key);
-                                if top.is_none() {
-                                    gave_up(&SLOW_LAG, &m.key, now, began);
-                                    slow = true;
-                                }
-                                top == Some(true)
-                            }
-                        });
-                    let p = self.pack_brief(m, &k, now, quiet, top.then_some(&asking))?;
+                    let p = self.pack_brief(m, &k, now, quiet, read.lag.as_ref())?;
                     slow = slow || p["late"] == true;
                     p
                 }
                 _ => Value::Null,
             };
-            let git = if under {
-                code.unwrap_or(Value::Null)
-            } else {
-                Value::Null
-            };
-            let files = if here && sort == "other" && under {
-                let f = files_of(&asking, &m.key, now);
-                slow = slow || f.as_ref().is_none_or(|f| f["late"] == true);
-                f.unwrap_or(Value::Null)
-            } else {
-                Value::Null
-            };
-            late = late || slow;
+            let git = read.code.filter(|_| under).unwrap_or(Value::Null);
+            let files = read.files.unwrap_or(Value::Null);
             let life = self.store.life(&id)?;
             let mut row = Map::new();
             for k in [
                 "id", "kind", "title", "st", "at", "said_at", "text", "last", "words", "sessions",
-                "bar",
             ] {
                 row.insert(k.into(), card[k].clone());
             }
@@ -826,7 +1020,7 @@ impl Pack {
                 json!({
                     "key": m.key, "folder": folder, "there": there, "under": under, "days": series,
                     "w7": last_n(7), "w30": last_n(30),
-                    "sort": sort, "sort_by": by, "held": is_held, "has": has, "late": slow,
+                    "sort": read.sort, "sort_by": by, "held": is_held, "has": has, "late": slow,
                     "life": {"stage": life["stage"], "outcome": life["outcome"], "set": life["set"]},
                     "pack": pack, "git": git, "files": files,
                     "kept": kept.get(&id).cloned()
@@ -837,32 +1031,51 @@ impl Pack {
                 .cloned()
                 .unwrap_or_default(),
             );
+            if quick {
+                row.insert("soon".into(), json!(read.soon));
+            }
             rows.push(Value::Object(row));
         }
-        // (packages switched off while the rows were read: the answer says so, and shows nothing read of any row,
-        // those read before the switch too)
+        // (the person's word while the rows were read: packages switched off, a project held, one made one with another.
+        // The answer says so, and shows nothing read of those rows, the ones read before the word too)
         on = on && pack_on(&self.cfg.all());
-        if !on {
-            late = false;
-            for r in &mut rows {
-                if r["folder"] != true {
-                    continue;
-                }
-                for k in ["there", "git", "files"] {
-                    r[k] = Value::Null;
-                }
-                r["late"] = json!(false);
-                if r["pack"].is_object() {
-                    r["pack"]["behind"] = Value::Null;
-                    r["pack"]["late"] = json!(false);
-                    r["pack"]["auto"] = json!({"state": "quiet"});
+        let held = self.store.holds()?;
+        let shown = self.shown()?;
+        let still: HashSet<&str> = (shown.iter().filter(|m| !m.merged && !m.hidden))
+            .map(|m| m.id.as_str())
+            .collect();
+        rows.retain(|r| r["id"].as_str().is_some_and(|id| still.contains(id)));
+        for r in &mut rows {
+            let is_held = r["id"].as_str().is_some_and(|id| held.contains(id));
+            if r["folder"] != true || (on && !is_held) {
+                continue;
+            }
+            if is_held {
+                r["held"] = json!(true);
+            }
+            for k in ["there", "git", "files"] {
+                r[k] = Value::Null;
+            }
+            for k in ["late", "soon"] {
+                if let Some(v) = r.get_mut(k) {
+                    *v = json!(false);
                 }
             }
+            if r["pack"].is_object() {
+                r["pack"]["behind"] = Value::Null;
+                r["pack"]["late"] = json!(false);
+                r["pack"]["auto"] = json!({"state": "quiet"});
+            }
         }
-        Ok(json!({
+        let late = rows.iter().any(|r| r["late"] == true);
+        let mut out = json!({
             "ok": true, "now": now, "on": on, "mode": pack_auto(&cfg), "spend": self.spend(now)?,
             "late": late, "weeks": weeks, "rows": rows,
-        }))
+        });
+        if quick {
+            out["soon"] = json!(true);
+        }
+        Ok(out)
     }
 
     /// `GET /api/overview?files=ID`: every file of material in the folder of the matter ID, the newest first:
@@ -875,9 +1088,14 @@ impl Pack {
         let now = self.now();
         let quiet = self.store.held(&m.id)? || !pack_on(&self.cfg.all());
         let files = if m.kind == "repo" && !quiet {
-            let asking = Asking::within(WITHIN);
-            listed(&asking, &m.key, now)
-                .map_or(Value::Null, |l| materials(&asking, &m.key, &l, true))
+            let asking = Asking::within(WITHIN).unless({
+                let (pack, id) = (self.clone(), m.id.clone());
+                move || pack.quiet(&id).unwrap_or(true)
+            });
+            let files = listed(&asking, &m.key, now)
+                .map_or(Value::Null, |l| materials(&asking, &m.key, &l, true));
+            // (held, or packages switched off, while they were read: they are not given)
+            if asking.stopped() { Value::Null } else { files }
         } else {
             Value::Null
         };
@@ -1004,14 +1222,14 @@ mod tests {
     #[test]
     fn a_part_of_a_reading_ends_with_the_whole_and_is_late_for_itself() {
         let all = Asking::within(5.0);
-        let slow = all.part();
+        let slow = all.beside()();
         slow.cut_short();
-        let next = all.part();
+        let next = all.beside()();
         assert!(slow.late() && !next.late() && !all.late());
         assert!(!next.over() && !next.late());
         // (a part of a reading whose time is over has none left)
         let ended = Asking::within(0.0);
-        let part = ended.part();
+        let part = ended.beside()();
         assert!(part.over() && part.late());
         assert_eq!(part.ask("/", &["--version"]), None);
     }

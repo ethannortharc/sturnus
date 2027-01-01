@@ -12,8 +12,8 @@ const frame = require('./whole_page.js')({ root: input.root, plugins: [] });
 const READ = '/api/product', state = `dkProdState(${JSON.stringify(id)})`;
 
 // (the page open at HASH; MARKUP: which of its elements are real ones)
-function open(hash, markup) {
-  const p = frame(false, hash), page = p.real(markup);
+function open(hash, markup, more) {
+  const p = frame(false, hash, more), page = p.real(markup);
   p.state();
   // (read again, as it is every few seconds)
   return { ...p, page, at: s => page.body.querySelector(s), draw: () => p.run('render()'), again: () => p.run(`${state}.at = 0; render()`) };
@@ -95,6 +95,17 @@ async function card() {
     while (p.waiting(READ)) await p.answer(READ, input.put);
     out.page_sent = [sent.url, sent.name === input.two.page, sent.was === input.two.page];
     out.page_put = [field().value, field().defaultValue];
+  }
+  {
+    // (signed in for this time only: the page is loaded, on its own page and on its card, once it is let in here, and then
+    // on both; a session's word that it is to be asked about first comes before that)
+    const p = open(`#/m/${encodeURIComponent(id)}/product`, { dkPHead: '', dkPNone: '', dkPins: '', dkPNotes: '' }, { brief: true });
+    const far = 'https://shop.example/', card = p.page.body.querySelector('#dkPins'), held = () => p.page.body.querySelectorAll('[data-framed]').length;
+    const shows = () => { p.run(`dkWebMount(document.querySelector('#dkPins'), ${JSON.stringify(far)})`); const n = card.querySelectorAll('[data-framed]').length; card.innerHTML = ''; card._sig = ''; return n; };
+    await p.answer(READ, JSON.parse(JSON.stringify(input.has).replaceAll(first, far)));
+    out.brief = [p.ids.dkPFrame.dataset.url, held(), !!p.at('[data-dk-pmark]'), shows()];
+    p.page.press(p.at('[data-framed]'));
+    out.brief_in = [p.ids.dkPFrame.dataset.url === p.run(`dkWebSrc(${JSON.stringify(far)})`), held(), !!p.at('[data-dk-pmark]'), shows()];
   }
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });

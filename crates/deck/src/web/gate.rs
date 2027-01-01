@@ -17,10 +17,13 @@ use super::req::Req;
 use crate::access::Access;
 use crate::tailnet::Tailnet;
 
-/// (what the sign-in page itself needs)
+/// (what the sign-in page itself needs; and `there.sh`, that a computer is looked over with: asked for in a terminal, which
+/// has no sign-in, and with nothing of the deck's content in it)
 static OPEN: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^/(fonts/[A-Za-z0-9._-]+|login\.html|style\.css|icon\.svg|icon-180\.png)$")
-        .unwrap()
+    Regex::new(
+        r"^/(fonts/[A-Za-z0-9._-]+|login\.html|style\.css|icon\.svg|icon-180\.png|there\.sh)$",
+    )
+    .unwrap()
 });
 static DECK_COOKIE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|;\s*)deck=([^;]+)").unwrap());
@@ -129,6 +132,16 @@ pub fn who(req: &Req, tailnet: &dyn Tailnet) -> Option<Came> {
 /// tool the person runs, a page the deck passes on) can put one of the same name before the real one, and one that
 /// does not hold is passed over, not taken for "not signed in".
 pub fn signed(req: &Req, access: &Access) -> Option<String> {
+    cookies(req).into_iter().find(|v| access.check(v))
+}
+
+/// Whether the browser that asks carries a sign-in that is over and is to forget what it kept (`Access::forgets`).
+pub fn forgets(req: &Req, access: &Access) -> bool {
+    cookies(req).iter().any(|v| access.forgets(v))
+}
+
+/// What a request sends under the name of the sign-in, the first few of them.
+fn cookies(req: &Req) -> Vec<String> {
     let said: Vec<String> = req
         .header_all("Cookie")
         .iter()
@@ -139,7 +152,7 @@ pub fn signed(req: &Req, access: &Access) -> Option<String> {
                 .collect::<Vec<_>>()
         })
         .collect();
-    said.into_iter().take(8).find(|v| access.check(v))
+    said.into_iter().take(8).collect()
 }
 
 /// The host and port of `scheme://host[:port]…` or `//host[:port]…`, as `urlsplit` gives them: the host in lower
@@ -587,7 +600,10 @@ mod tests {
         assert!(ask("POST", "/api/app/pair", &[]).is_ok());
         assert_eq!(ask("GET", "/api/login", &[]), Err(Refused::SignIn));
         // (a paired phone's key)
-        let key = a.pair(&a.pair_code(), "phone", "tailnet").0.unwrap();
+        let key = a
+            .pair(&a.pair_code().unwrap(), "phone", "tailnet")
+            .0
+            .unwrap();
         assert!(
             ask(
                 "GET",

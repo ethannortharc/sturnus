@@ -1977,6 +1977,8 @@ fn the_part_is_a_plugin_that_answers_its_routes_and_its_action_and_goes_with_the
         );
         assert_eq!(get("/api/packs").1["rows"].as_array().unwrap().len(), 2);
         // the overview and what the person says there, asked as the page asks: over the web, of the same part
+        let (code, v) = get("/api/overview?quick=1");
+        assert_eq!((code, &v["soon"]), (200, &json!(true)));
         let (code, v) = get("/api/overview");
         assert_eq!(
             (code, &v["ok"], &v["on"], &v["mode"]),
@@ -2732,7 +2734,39 @@ fn the_overview_sorts_every_matter_and_reads_nothing_of_a_project_that_is_held()
             .unwrap_or(Value::Null)
     };
     let act = |v: Value| pack.act(v.as_object().unwrap()).unwrap().0;
+    // ---- the quick answer, before any folder was read: every matter has its row, with what the record says of it; what
+    // is still to be asked of a folder or of git is said to come, and nothing is looked into for it ----
+    let quick = pack.overview_quick().unwrap();
+    assert_eq!(
+        (&quick["ok"], &quick["soon"], &quick["late"]),
+        (&json!(true), &json!(true), &json!(false))
+    );
+    let r = row(&quick, &a);
+    assert_eq!(
+        (&r["git"], &r["soon"], &r["late"], &r["w7"], &r["sort"]),
+        (
+            &Value::Null,
+            &json!(true),
+            &json!(false),
+            &json!(4),
+            &json!("software")
+        ),
+        "{r}"
+    );
+    // (its package is there, but for how far it is behind the code)
+    assert_eq!(
+        (&r["pack"]["issues"], &r["pack"]["behind"]),
+        (&json!([1, 2]), &Value::Null),
+        "{r}"
+    );
+    let r = row(&quick, "m-talk");
+    assert_eq!((&r["sort"], &r["soon"]), (&json!("other"), &json!(false)));
+    assert!(
+        pack.store.sorts().unwrap().is_empty(),
+        "a folder was looked through"
+    );
     let over = pack.overview().unwrap();
+    assert!(over.get("soon").is_none() && row(&over, &a).get("soon").is_none());
     assert_eq!(
         (&over["ok"], &over["on"], &over["mode"], &over["late"]),
         (&json!(true), &json!(true), &json!("follow"), &json!(false)),
@@ -2835,6 +2869,20 @@ fn the_overview_sorts_every_matter_and_reads_nothing_of_a_project_that_is_held()
         p["counts"],
         json!({"parts": 6, "interfaces": 2, "features": [1, 1], "needs": [0, 0]}),
         "{p}"
+    );
+
+    // ---- the quick answer after a whole one says the same of the code and of the files, but for the lag ----
+    let quick = pack.overview_quick().unwrap();
+    for id in [&a, &n] {
+        let (q, r) = (row(&quick, id), row(&over, id));
+        for k in ["git", "files", "sort", "sort_by", "days"] {
+            assert_eq!(q[k], r[k], "{k} of {id}");
+        }
+    }
+    assert_eq!(row(&quick, &a)["pack"]["behind"], Value::Null);
+    assert_eq!(
+        (&row(&quick, &a)["soon"], &row(&quick, &n)["soon"]),
+        (&json!(true), &json!(false))
     );
 
     // ---- the notes: no program is built in the folder, so its files of material are counted ----
@@ -3329,6 +3377,25 @@ fn the_overview_asks_the_folder_itself_and_none_before_the_person_lets_it() {
         json!(true)
     );
     *clock.lock().unwrap() = NOW + BRIEF_KEPT + 1.0;
+    // (the quick answer asks git nothing: it gives what git said before, for a while longer, and nothing after that)
+    let quick = |at: f64| {
+        *clock.lock().unwrap() = at;
+        let r = row(&pack.overview_quick().unwrap(), &u);
+        (r["git"]["gone"].clone(), r["soon"].clone())
+    };
+    let later = NOW + BRIEF_KEPT + 1.0;
+    assert_eq!(quick(later), (json!(true), json!(true)));
+    assert_eq!(
+        quick(NOW + 10.0 * BRIEF_KEPT + 1.0),
+        (Value::Null, json!(true))
+    );
+    // (and nothing of a project that is held, nor while packages are off)
+    assert!(act(json!({"do": "hold", "id": u, "on": true})));
+    assert_eq!(quick(later), (Value::Null, json!(false)));
+    assert!(act(json!({"do": "hold", "id": u, "on": false})));
+    assert!(act(json!({"do": "switch", "on": false})));
+    assert_eq!(quick(later), (Value::Null, json!(false)));
+    assert!(act(json!({"do": "switch", "on": true})));
     let r = row(&pack.overview().unwrap(), &u);
     assert_eq!(
         (&r["git"]["upstream"], &r["git"]["ahead"], &r["git"]["gone"]),
@@ -3373,6 +3440,305 @@ fn the_overview_asks_the_folder_itself_and_none_before_the_person_lets_it() {
         (&json!(true), &json!("other"), &json!("you"), &Value::Null),
         "{r}"
     );
+}
+
+/// More repositories than are read side by side for one answer: each row says what is so of its own folder, a folder of
+/// material among them, one that is held is not read, and one that cannot be read keeps nobody else's row from it.
+#[test]
+fn many_repositories_read_side_by_side_each_say_what_is_their_own() {
+    use sturnus_deck::package::Pack;
+    use sturnus_matters::{Matters, Roots};
+
+    let _one = serial();
+    let w = world();
+    sturnus_matters::set_temp(&[]);
+    let home = w.d.join("home");
+    let book = Arc::new(Book::new(Some(&w.d.join("sessions.db"))).unwrap());
+    let roots = Arc::new(Roots::new(Some(&s(&home)), &[]));
+    let rec = Arc::new(Matters::new(book.clone(), Some(roots.clone()), None, None).unwrap());
+    let mut ids = vec![];
+    for i in 0..15 {
+        let d = home.join(format!("p{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        git(&d, &["init", "-q", "-b", &format!("b{i}")], NOW);
+        if i % 5 == 4 {
+            commit(&d, "a.pdf", "%PDF-1.4\n", "A", NOW - DAY);
+        } else {
+            commit(&d, "Cargo.toml", "[package]\n", "A", NOW - DAY);
+            commit(&d, "main.rs", "fn main() {}\n", "B", NOW - DAY);
+            for n in 0..i {
+                std::fs::write(d.join(format!("new{n}.rs")), "").unwrap();
+            }
+        }
+        ids.push((roots.of(&s(&d)).unwrap(), i));
+    }
+    // (no repository any more, though it was one when the record noted it)
+    std::fs::remove_dir_all(home.join("p7/.git")).unwrap();
+    std::fs::write(home.join("p7/.git"), "gitdir: nowhere\n").unwrap();
+    book.tx(|c| {
+        for (k, i) in &ids {
+            let id = Matters::mid("repo", k);
+            c.execute(
+                "INSERT INTO matters (id, kind, key, title, pos, made) VALUES (?, 'repo', ?, '', ?, 1)",
+                rusqlite::params![id, k, i],
+            )?;
+            c.execute(
+                "INSERT INTO went (kept, seg, n, matter, how, why, at) VALUES (?, 0, 0, ?, 'said', '', ?)",
+                rusqlite::params![format!("k{i}"), id, NOW - 10.0 - f64::from(*i)],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let pack = Pack::new(
+        Store::open(book.clone()).unwrap(),
+        Arc::new(Desk(rec.clone())),
+        Arc::new(|| NOW),
+        Arc::new(NoModel),
+        Arc::new(sturnus_deck::config::Config::load_at(
+            &w.d.join("config.json"),
+        )),
+    );
+    let of = |i: usize| Matters::mid("repo", &ids[i].0);
+    let hold = json!({"do": "hold", "id": of(3), "on": true});
+    assert!(pack.act(hold.as_object().unwrap()).unwrap().0);
+    let over = pack.overview().unwrap();
+    assert_eq!(over["rows"].as_array().unwrap().len(), 15);
+    for r in over["rows"].as_array().unwrap() {
+        let i = (0..15).find(|i| r["id"] == json!(of(*i))).unwrap();
+        let is = (&r["sort"], &r["git"]["branch"], &r["git"]["dirty"]);
+        match i {
+            3 => assert_eq!(
+                (&r["held"], &r["git"], &r["sort_by"]),
+                (&json!(true), &Value::Null, &json!("unread"))
+            ),
+            4 | 9 | 14 => {
+                assert_eq!((&r["sort"], &r["files"]["n"]), (&json!("other"), &json!(1)))
+            }
+            7 => assert_ne!(r["git"]["there"], json!(true), "{r}"),
+            _ => assert_eq!(
+                is,
+                (&json!("software"), &json!(format!("b{i}")), &json!(i)),
+                "{r}"
+            ),
+        }
+    }
+    assert!(!pack.store.sorts().unwrap().contains_key(&of(3)));
+}
+
+/// What the overview asks of git, command by command. The quick answer asks nothing of any project, the desk's own cards
+/// ask nothing on its behalf, and a whole one asks where a head stands once. A project held, or packages switched off,
+/// while its git is being asked: no further command is begun, the answer on its way shows nothing of it, and nothing of
+/// that reading is kept. One made one with another meanwhile has no row in it.
+#[test]
+fn the_overview_asks_git_no_more_once_the_person_says_so() {
+    use sturnus_deck::package::Pack;
+    use sturnus_matters::{Matters, Roots};
+
+    let _one = serial();
+    let w = world();
+    sturnus_matters::set_temp(&[]);
+    let home = w.d.join("home");
+    let mut heads = vec![];
+    for i in 0..3 {
+        let d = home.join(format!("p{i}"));
+        std::fs::create_dir_all(&d).unwrap();
+        git(&d, &["init", "-q", "-b", "main"], NOW);
+        commit(&d, "Cargo.toml", "[package]\n", "A", NOW - 2.0 * DAY);
+        git(&d, &["tag", "v1"], NOW);
+        heads.push(git(&d, &["rev-parse", "--short=7", "HEAD"], NOW));
+        commit(&d, "main.rs", "fn main() {}\n", "B", NOW - DAY);
+    }
+    let book = Arc::new(Book::new(Some(&w.d.join("sessions.db"))).unwrap());
+    let roots = Arc::new(Roots::new(Some(&s(&home)), &[]));
+    let rec = Arc::new(Matters::new(book.clone(), Some(roots.clone()), None, None).unwrap());
+    let ids: Vec<String> = (0..3)
+        .map(|i| Matters::mid("repo", &roots.of(&s(&home.join(format!("p{i}")))).unwrap()))
+        .collect();
+    book.tx(|c| {
+        for (i, id) in ids.iter().enumerate() {
+            let k = roots.of(&s(&home.join(format!("p{i}")))).unwrap();
+            c.execute(
+                "INSERT INTO matters (id, kind, key, title, pos, made) VALUES (?, 'repo', ?, '', ?, 1)",
+                rusqlite::params![id, k, i as i64],
+            )?;
+            c.execute(
+                "INSERT INTO went (kept, seg, n, matter, how, why, at) VALUES (?, 0, 0, ?, 'said', '', ?)",
+                rusqlite::params![format!("k{i}"), id, NOW - 10.0 - i as f64],
+            )?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let clock = Arc::new(Mutex::new(NOW));
+    let c = clock.clone();
+    let pack = Pack::new(
+        Store::open(book.clone()).unwrap(),
+        Arc::new(Desk(rec.clone())),
+        Arc::new(move || *c.lock().unwrap()),
+        Arc::new(NoModel),
+        Arc::new(sturnus_deck::config::Config::load_at(
+            &w.d.join("config.json"),
+        )),
+    );
+    let mut doc = full();
+    doc["about"]["rev"] = json!(heads[0]);
+    taken(pack.store.put(&ids[0], &doc, "agent", NOW - 50.0).unwrap());
+    let act = |v: Value| assert!(pack.act(v.as_object().unwrap()).unwrap().0, "{v}");
+    let row = |v: &Value, i: usize| {
+        let rows = v["rows"].as_array().unwrap();
+        rows.iter().find(|r| r["id"] == json!(ids[i])).cloned()
+    };
+
+    // (from here on every command git is given is noted; and one that is like what the file `wait` says waits for it to go)
+    let (bin, log) = (w.d.join("bin"), w.d.join("log"));
+    std::fs::create_dir_all(&bin).unwrap();
+    let real = std::env::split_paths(&std::env::var_os("PATH").unwrap())
+        .map(|p| p.join("git"))
+        .find(|p| p.is_file())
+        .unwrap();
+    let sh = format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{log}'\nif [ -e '{d}/wait' ]; then of=$(cat '{d}/wait'); case \"$*\" in $of) \
+         : > '{d}/waits'; while [ -e '{d}/wait' ]; do sleep 0.01; done;; esac; fi\nexec '{real}' \"$@\"\n",
+        log = s(&log),
+        d = s(&w.d),
+        real = s(&real),
+    );
+    std::fs::write(bin.join("git"), sh).unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(bin.join("git"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", s(&bin), std::env::var("PATH").unwrap());
+    let mut env = EnvGuard(vec![]);
+    env.set("PATH", path);
+    let asked = |of: &str| {
+        let all = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_file(&log);
+        all.lines()
+            .filter(|l| l.contains(of))
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    // (CALL answered, with MEANWHILE done while git is at a command like OF for it. What git is asked after that is what
+    // `asked` gives then)
+    let during = |of: &str, call: &(dyn Fn() -> Value + Sync), meanwhile: &dyn Fn()| {
+        std::fs::write(w.d.join("wait"), of).unwrap();
+        let _ = std::fs::remove_file(w.d.join("waits"));
+        std::thread::scope(|t| {
+            let on_its_way = t.spawn(call);
+            let by = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !w.d.join("waits").exists() {
+                assert!(std::time::Instant::now() < by, "never asked {of}");
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            meanwhile();
+            asked("");
+            std::fs::remove_file(w.d.join("wait")).unwrap();
+            on_its_way.join().unwrap()
+        })
+    };
+
+    // ---- the desk's data for the overview's page: the desk's, but for what its cards say of releases ----
+    let said = rec.desk_said(&json!({}), &[], Some(NOW)).unwrap();
+    assert_eq!(asked(""), Vec::<String>::new());
+    let mut whole = rec.desk(&json!({}), &[], Some(NOW)).unwrap();
+    assert!(!asked("").is_empty());
+    for c in whole["cards"].as_array_mut().unwrap() {
+        assert_eq!(c["ships"], json!(true));
+        (c["bar"], c["ships"], c["ahead"]) = (json!([]), json!(false), json!(0));
+    }
+    assert_eq!(said, whole);
+
+    // ---- the quick answer, with nothing kept of anything ----
+    let quick = pack.overview_quick().unwrap();
+    assert_eq!(quick["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(asked(""), Vec::<String>::new());
+
+    // ---- one held from before is not asked; the head a package is measured to is asked once ----
+    act(json!({"do": "hold", "id": ids[1], "on": true}));
+    let over = pack.overview().unwrap();
+    let r = row(&over, 0).unwrap();
+    assert_eq!(
+        (&r["git"]["branch"], &r["pack"]["behind"], &r["late"]),
+        (&json!("main"), &json!(1), &json!(false)),
+        "{r}"
+    );
+    let all = asked("");
+    assert!(!all.iter().any(|l| l.contains("/p1")), "{all:?}");
+    let head = |l: &&String| l.contains("/p0") && l.contains("--abbrev=7");
+    assert_eq!(all.iter().filter(head).count(), 1, "{all:?}");
+    act(json!({"do": "hold", "id": ids[1], "on": false}));
+
+    // ---- while p0 is being asked: held, then (the next time) packages switched off, p2 made one with p1 meanwhile ----
+    for (n, word, back) in [
+        (
+            1.0,
+            json!({"do": "hold", "id": ids[0], "on": true}),
+            json!({"do": "hold", "id": ids[0], "on": false}),
+        ),
+        (
+            2.0,
+            json!({"do": "switch", "on": false}),
+            json!({"do": "switch", "on": true}),
+        ),
+    ] {
+        // (so much later that nothing kept from before is given any more)
+        *clock.lock().unwrap() = NOW + n * 3600.0;
+        // (what the others are asked meanwhile is not looked at: only what p0 is asked after the word)
+        let over = during("*/p0*porcelain=v2*", &|| pack.overview().unwrap(), &|| {
+            act(word.clone());
+            if n == 2.0 {
+                book.tx(|c| {
+                    let sql = "UPDATE matters SET into_ = ? WHERE id = ?";
+                    c.execute(sql, rusqlite::params![ids[1], ids[2]])?;
+                    Ok(())
+                })
+                .unwrap();
+            }
+        });
+        assert_eq!(asked("/p0"), Vec::<String>::new(), "{word}");
+        let r = row(&over, 0).unwrap();
+        assert_eq!(
+            (&r["git"], &r["there"], &r["pack"]["behind"], &r["late"]),
+            (&Value::Null, &Value::Null, &Value::Null, &json!(false)),
+            "{word}: {r}"
+        );
+        assert_eq!(
+            (&r["held"], &over["on"]),
+            (&json!(n == 1.0), &json!(n == 1.0))
+        );
+        assert_eq!(row(&over, 2).is_some(), n == 1.0);
+        act(back);
+        let r = row(&pack.overview_quick().unwrap(), 0).unwrap();
+        assert_eq!(
+            (&r["git"], &r["soon"]),
+            (&Value::Null, &json!(true)),
+            "kept: {r}"
+        );
+    }
+
+    // ---- p1 held while it is sorted anew, and its folder away just then: it is not said to be no repository ----
+    let hold = |on: bool| act(json!({"do": "hold", "id": ids[1], "on": on}));
+    let (p1, away) = (home.join("p1"), home.join("away"));
+    *clock.lock().unwrap() = NOW + 3.0 * DAY;
+    let over = during("*/p1*ls-files*", &|| pack.overview().unwrap(), &|| {
+        hold(true);
+        std::fs::rename(&p1, &away).unwrap();
+    });
+    assert_eq!(asked("/p1"), Vec::<String>::new());
+    assert_eq!(row(&over, 1).unwrap()["git"], Value::Null);
+    std::fs::rename(&away, &p1).unwrap();
+    hold(false);
+    let r = row(&pack.overview_quick().unwrap(), 1).unwrap();
+    assert_eq!((&r["git"], &r["soon"]), (&Value::Null, &json!(true)), "{r}");
+
+    // ---- and while its files are read for the row that is open: no more is asked, and none are given ----
+    let files = || pack.overview_files(&ids[1]).unwrap().unwrap();
+    let v = during("*/p1*show-toplevel*", &files, &|| hold(true));
+    assert_eq!(asked("/p1"), Vec::<String>::new());
+    assert_eq!(v["files"], Value::Null);
+    hold(false);
+    assert!(files()["files"].is_object());
 }
 
 /// The table of interfaces and what stands beside the map are filled in after the page they stand on. That page drawn
@@ -3449,7 +3815,7 @@ fn the_page_s_files_are_loaded_over_the_desk_s() {
     let (pack, desk, over) = (read("pack.js"), read("desk.js"), read("over.js"));
     assert!(pack.contains("DKP.push('pack')"));
     // (the pages' actions go to the deck through one sender, which gives up one that gets no answer)
-    assert!(pack.contains("api('pack', body)"));
+    assert!(pack.contains("api('pack', body, "));
     assert!(over.contains("DKP.push('over')"));
     for asked in [
         "'/api/overview'",

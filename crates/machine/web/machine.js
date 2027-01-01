@@ -1,14 +1,16 @@
 // Sturnus: this machine (the built-in plugin `machine`, crates/machine). Three places:
 //
-// - 「统计」 (`#/machine`), in the row over the sessions' list: memory, the processor and the disk as they stand and as they
-//   went over the last day, and which sessions and programs hold the most of the machine.
+// - A group of 「统计」's figures (DKPLUG.figs, figures.js: the row on that page and on 总览, and the desk's card): memory,
+//   the processor and the disk as they stand.
+// - 「这台机器」, on that page, and pulled out on 总览: the same as they went over the last day, and which sessions and
+//   programs hold the most of the machine.
 // - On the desk, in the corner left of the bot's line: a watch of clear glass, with the same three figures as small dials
-//   in it, and the way to 「统计」. A small dial turns amber, as a dot in the row says, when memory or the disk runs short.
+//   in it, which calls up the card. A small dial turns amber, as a dot in the row says, when memory or the disk runs short.
 //   Where the cards leave it no room, and for one who switched the watch off under the plugin's row in the settings,
 //   the three small dials stand there alone.
 //
-// Drawn from GET /api/machine, asked for only while the page is in sight: every 5 seconds on 「统计」 (with who uses the
-// machine, which is looked at only then), every 10 on the desk, once a minute elsewhere. Every name the deck sends is
+// Drawn from GET /api/machine, asked for only while the page is in sight: every 5 seconds where who uses the machine is
+// in sight (which is looked at only then), every 10 where the figures are, once a minute elsewhere. Every name the deck sends is
 // escaped before it is drawn, and only what has the shape the deck gives is drawn at all.
 //
 // Carried in the program and given to the page only while the plugin is on (plug.js loads it after the page's own
@@ -16,9 +18,8 @@
 
 'use strict';
 
-const MC = { j: null, tried: -1e9, failed: false, busy: false, who: null, line: null, lineAt: 0, more: new Set(), x: null, plots: {} };
-const MC_HASH = /^#\/machine$/, MC_ICON = '<svg viewBox="0 0 20 20"><path d="M3.5 16.5h13M5.5 13.5v-3M10 13.5v-9M14.5 13.5V7"/></svg>';
-const MC2 = { parseRoute: window.parseRoute, render: window.render };
+const MC = { j: null, tried: -1e9, failed: false, busy: false, who: null, whoAt: 0, line: null, lineAt: 0, more: new Set(), x: null, plots: {} };
+const MC2 = { render: window.render };
 const mcNum = v => (typeof v === 'number' && isFinite(v) && v > 0 ? v : 0);
 const mcLv = v => (v === 1 || v === 2 ? v : 0);
 // (what came, brought into shape as it is taken and not as it is drawn: a row or a point that is none is left out)
@@ -29,30 +30,37 @@ const mcPoint = p => (Array.isArray(p) && p.length >= 5 && mcNum(p[0]) ? [p[0], 
 
 // ---------- reading ----------
 const mcOnDesk = () => dkSurfOn() && !!$('#dkSurf');
-const mcEvery = () => (route.name === 'machine' ? 5000 : mcOnDesk() ? 10000 : 60000);
+// (what is before the person: who uses the machine, for which every process is gone through, and so only where that is in
+// sight; the lines over the day; the figures alone)
+const mcWhoOn = () => (fgShows('machine') && fgSeen($('#mcWho'))) || (fgPulled('who') && fgSeen($('#mcTop'), $('#dkSurf'))), mcLineOn = () => fgShows('machine') || fgCardOn();
+const mcEvery = () => (mcWhoOn() ? 5000 : mcOnDesk() || fgRowOn() ? 10000 : 60000);
 const mcNow = () => performance.now();  // (not the time of day, which can be set back: nothing would be asked for until it came round again)
 async function mcLoad() {
   if (MC.busy || !S || document.hidden) return;
-  const now = mcNow(), page = route.name === 'machine', line = page && (!MC.lineAt || now - MC.lineAt > 30000);
+  const now = mcNow(), who = mcWhoOn(), line = mcLineOn() && (!MC.lineAt || now - MC.lineAt > 30000), ask = [who ? 'who=1' : '', line ? 'line=1' : ''].filter(Boolean).join('&');
   MC.busy = true; MC.tried = now;
   let j = null;
-  try { j = await dkGet(`/api/machine${page ? `?who=1${line ? '&line=1' : ''}` : ''}`); } catch {}
+  try { j = await dkGet(`/api/machine${ask ? '?' + ask : ''}`); } catch {}
   MC.busy = false;
   if (!j || j.ok !== true || !mcObj(j.mem) || !mcObj(j.cpu) || !mcObj(j.disk)) {
     // (no answer: perhaps another window switched the plugin off. The page asks which are on, and is loaded anew without it)
     MC.failed = true;
     if (typeof plugLoad === 'function') plugLoad();
-    if (page) render();
+    if (fgRowOn() || fgCardOn()) render();
     return;
   }
   MC.failed = false;
   MC.j = { mem: { total: mcNum(j.mem.total), used: mcNum(j.mem.used), swap_used: mcNum(j.mem.swap_used), level: mcLv(j.mem.level) }, disk: { total: mcNum(j.disk.total), left: mcNum(j.disk.left), level: mcLv(j.disk.level) },
     cpu: { share: mcShare(j.cpu.share), cores: mcNum(j.cpu.cores), load: mcNum((Array.isArray(j.cpu.load) ? j.cpu.load : [])[0]) } };
-  if (mcObj(j.who)) { MC.who = mcWhoOf(j.who); if (j.who.soon === true) MC.tried = mcNow() - mcEvery() + 3200; }  // (the first look: nothing is known of the processor by program until a second one a moment later)
-  if (mcObj(j.line) && Array.isArray(j.line.points)) { MC.line = j.line.points.map(mcPoint).filter(Boolean); MC.lineAt = mcNow(); }
+  if (who) MC.whoAt = mcNow();  // (also when an answer lacks it: it is not asked for again before its time)
+  if (line) MC.lineAt = mcNow();
+  if (mcObj(j.who)) { MC.who = mcWhoOf(j.who); if (j.who.soon === true) MC.tried = mcNow() - mcEvery() + 1000; }  // (the first look: nothing is known of the processor by program until a second one a moment later)
+  if (mcObj(j.line) && Array.isArray(j.line.points)) { MC.line = j.line.points.map(mcPoint).filter(Boolean); }
   render();
 }
-setInterval(() => { if (!document.hidden && mcNow() - MC.tried >= mcEvery()) mcLoad(); }, 1000);
+// (or something was opened that needs more than was asked for last: at once, unless the last try failed)
+const mcLacks = () => !MC.failed && ((mcWhoOn() && (!MC.whoAt || mcNow() - MC.whoAt > 12000)) || (mcLineOn() && (!MC.lineAt || mcNow() - MC.lineAt > 45000)));
+setInterval(() => { if (!document.hidden && (mcNow() - MC.tried >= mcEvery() || (mcNow() - MC.tried >= 900 && mcLacks()))) mcLoad(); }, 1000);
 
 // ---------- figures and words ----------
 const mcGB = (b, unit) => { const g = b / unit; return g >= 1 ? `${g.toFixed(g >= 100 ? 0 : g >= 10 ? 1 : 2).replace(/\.0+$/, '')} GB` : `${Math.max(b > 0 ? 1 : 0, Math.round(g * (unit > 1e9 ? 1024 : 1000)))} MB`; };
@@ -71,26 +79,24 @@ function mcTight() {  // (what runs short, in a line; '' when nothing does)
 }
 const mcWorst = () => (MC.j ? Math.max(mcLv(MC.j.mem.level), mcLv(MC.j.disk.level)) : 0);
 
-// ---------- the page 「统计」 ----------
-window.parseRoute = function () { return MC_HASH.test(location.hash) ? { name: 'machine' } : MC2.parseRoute(); };
+// ---------- 「这台机器」, in full ----------
 window.render = function () { MC2.render(); if (S) mcDesk(); };
-DKPLUG.pages.machine = { zh: '统计', en: 'Machine', build: mcBuild, draw: mcDraw };
-function mcBuild() {
+DKPLUG.parts.push({ view: 'figures', key: 'machine', tab: 'machine', at: 3, mount: el => { if (!$('#mcWho')) mcBuild(el); mcDraw(); } });
+function mcBuild(el) {
   const box = (k, zh, en) => `<section class="mc-c" data-mc="${k}"><h3>${tt(zh, en)}</h3><div class="mc-now" id="mcNow-${k}"></div><div class="mc-plot" id="mcPlot-${k}" data-mc-plot="${k}" tabindex="0" role="img"></div></section>`;
-  $('#view').innerHTML = `<div class="page mc"><div class="h-title"><h2>${tt('统计', 'Machine')}</h2><span class="sub">${tt('这台机器现在的内存、处理器和磁盘，过去一天的变化，以及谁占得多', 'This machine’s memory, processor and disk, the last day of them, and who uses the most')}</span></div>
+  el.innerHTML = `<section class="mc" aria-label="${tt('这台机器', 'This machine')}"><h2>${tt('这台机器', 'This machine')}<small>${tt('现在的内存、处理器和磁盘，过去一天的变化，以及谁占得多', 'Memory, processor and disk now and over the last day, and who uses the most')}</small></h2>
     <div class="mc-3">${box('mem', '内存', 'Memory')}${box('cpu', '处理器', 'Processor')}${box('disk', '磁盘', 'Disk')}</div>
-    <div class="mc-2" id="mcWho"></div><p class="mc-foot" id="mcFoot"></p></div>`;
-  MC.plots = {}; MC.x = null; MC.lineAt = 0; MC.tried = -1e9;
+    <div class="mc-2" id="mcWho"></div><p class="mc-foot" id="mcFoot"></p></section>`;
+  MC.plots = {}; MC.x = null;
   for (const k of Object.keys(sig)) if (k.startsWith('mc-')) delete sig[k];
-  mcLoad();
+  if (!MC.j || mcLacks()) mcLoad();
 }
 function mcDraw() {
-  if (!$('#mcWho')) build();  // (opened at this page: this script came before the deck's first word, and nothing was built)
   const j = MC.j;
   if (!j) { draw('mc-wait', [MC.failed, LANG], () => { $('#mcWho').innerHTML = `<p class="mc-foot">${MC.failed ? tt('读不到，稍后再试。', 'It could not be read; it is tried again shortly.') : tt('读取中……', 'Loading…')}</p>`; }); return; }
-  const now = (k, lv, head, sub) => draw(`mc-now-${k}`, [lv, head, sub, LANG], () => {
+  const now = (k, lv, head, sub) => draw(`mc-now-${k}`, [lv, head, sub, LANG], () => stayPut($(`#mcNow-${k}`), () => {
     $(`#mcNow-${k}`).innerHTML = `<b>${esc(head)}</b>${MC_WORD[k] ? `<span class="mc-st lv${lv}">${lv ? `<i aria-hidden="true">!</i>` : ''}${tt(...MC_WORD[k][lv])}</span>` : ''}<small>${sub.map(esc).join('<br>')}</small>`;
-  });
+  }));
   const day = mcDayDisk(), load = j.cpu.load.toFixed(1);
   now('mem', mcLv(j.mem.level), mcPct(mcMemShare(j)), [tt(`用了 ${mcMem(j.mem.used)}，共 ${mcMem(j.mem.total)}`, `${mcMem(j.mem.used)} used of ${mcMem(j.mem.total)}`), mcNum(j.mem.swap_used) > 1048576 ? tt(`另有 ${mcMem(j.mem.swap_used)} 换到了磁盘上`, `${mcMem(j.mem.swap_used)} more swapped to the disk`) : tt('没有换到磁盘上的', 'Nothing swapped to the disk')]);
   now('cpu', 0, mcCpuKnown(j) ? mcPct(j.cpu.share) : '…', [tt(`${mcNum(j.cpu.cores)} 核加在一起`, `Over ${mcNum(j.cpu.cores)} cores together`), tt(`最近一分钟平均 ${load} 个任务在跑或在排队`, `${load} tasks running or waiting, the last minute’s mean`)]);
@@ -156,7 +162,7 @@ function mcHover() {
 }
 const mcNoHover = () => { if (MC.x !== null) { MC.x = null; mcHover(); } };
 document.addEventListener('pointermove', e => {
-  if (route.name !== 'machine') return;
+  if (!fgShows('machine')) return;
   const el = e.target.closest && e.target.closest('[data-mc-plot]'), g = el && MC.plots[el.dataset.mcPlot];
   if (!g) return void mcNoHover();
   const a = g.P[0][0], b = g.P[g.P.length - 1][0], f = (e.clientX - el.getBoundingClientRect().left) / (g.w - g.R);
@@ -178,14 +184,20 @@ document.addEventListener('keydown', e => {
 
 // ---------- who uses the machine ----------
 const MC_FEW = 8;
+const mcCpuOf = x => (x.cpu !== null ? (x.cpu < .05 ? '0' : x.cpu < 10 ? x.cpu.toFixed(1) : String(Math.round(x.cpu))) + '%' : '…');
+// (each by the name it is known by here; a phone's pages know a session by its live id)
+function mcNamed() {
+  const w = MC.who;
+  const ses = w.sessions.map(x => { const k = (S.kept || []).find(k => k.live === x.id), s = S.sessions.find(s => s.id === x.id); return { ...x, title: k ? kTitle(k) : s ? titleOf(s) : tt('一条会话', 'A session'), href: k && !phone() ? kHref(k) : k || s ? `#/s/${encodeURIComponent(x.id)}` : '', kind: (k || s || {}).kind || '' }; });
+  const others = w.others.map(x => ({ ...x, title: x.name || tt('没有名字的程序', 'A program without a name') }));
+  return { ses, others };
+}
 function mcWho(j) {
   const w = MC.who;
   if (!w) return void draw('mc-who', ['wait', LANG], () => { $('#mcWho').innerHTML = `<p class="mc-foot">${tt('正在数各个程序……', 'Counting the programs…')}</p>`; });
-  // (a phone's pages know a session by its live id)
-  const ses = w.sessions.map(x => { const k = (S.kept || []).find(k => k.live === x.id), s = S.sessions.find(s => s.id === x.id); return { ...x, title: k ? kTitle(k) : s ? titleOf(s) : tt('一条会话', 'A session'), href: k && !phone() ? kHref(k) : k || s ? `#/s/${encodeURIComponent(x.id)}` : '', kind: (k || s || {}).kind || '' }; });
-  const others = w.others.map(x => ({ ...x, title: x.name || tt('没有名字的程序', 'A program without a name') }));
+  const { ses, others } = mcNamed();
   const most = Math.max(1, ...ses.concat(others).map(x => mcNum(x.mem)));
-  const cpu = x => (x.cpu !== null ? (x.cpu < .05 ? '0' : x.cpu < 10 ? x.cpu.toFixed(1) : String(Math.round(x.cpu))) + '%' : '…');
+  const cpu = mcCpuOf;
   // (a session that is there only in a service it shares with others: it runs, and what it uses cannot be told)
   const said = x => (x.id && !x.n ? `<td class="mc-m"><span class="mc-v mc-co">${tt('共用', 'shared')}</span></td><td class="mc-v">–</td><td class="mc-v mc-p">–</td>`
     : `<td class="mc-m"><span class="mc-bar" aria-hidden="true"><i style="width:${Math.max(1, mcNum(x.mem) / most * 100).toFixed(1)}%"></i></span><span class="mc-v">${mcMem(x.mem)}</span></td><td class="mc-v">${cpu(x)}</td><td class="mc-v mc-p">${mcNum(x.n)}</td>`);
@@ -197,12 +209,12 @@ function mcWho(j) {
   };
   // (what those with only a shared service use is not in the sum: it says so, or says no sum where there is none)
   const apart = ses.filter(x => x.n).length, sum = (n, m) => (!apart ? tt(`${n} 条`, `${n}`) : apart < n ? tt(`${n} 条，共 ${m} 内存，不算共用的`, `${n}, ${m} of memory without what is shared`) : tt(`${n} 条，共 ${m} 内存`, `${n}, ${m} of memory`));
-  draw('mc-who', [w, ses.map(x => [x.title, x.href]), [...MC.more], LANG], () => {
+  draw('mc-who', [w, ses.map(x => [x.title, x.href]), [...MC.more], LANG], () => stayPut($('#mcWho'), () => {
     // (written anew every few seconds: who stands on something in it with the keyboard goes on standing there)
     const held = document.activeElement, on = held && held.closest && held.closest('#mcWho') ? { more: held.dataset.mcMore, href: held.getAttribute('href') } : null;
     $('#mcWho').innerHTML = table('ses', tt('会话', 'Sessions'), sum, ses, null, tt('现在没有会话在跑。', 'No session is running now.')) + table('oth', tt('别的程序', 'Other programs'), (n, m) => tt(`共 ${m} 内存`, `${m} of memory`), others, w.more, tt('没有读到别的程序。', 'No other program was read.'));
     if (on) { const all = [...document.querySelectorAll('#mcWho a, #mcWho button')], to = all.find(x => (on.more ? x.dataset.mcMore === on.more : x.getAttribute('href') === on.href)) || all[0]; if (to) to.focus({ preventScroll: true }); }
-  });
+  }));
   const own = w.self || mcRow({});
   draw('mc-foot', [mcMem(own.mem), cpu(own), w.shared, LANG], () => {
     $('#mcFoot').textContent = tt(`一条会话算上它自己和它启动的所有程序。只数得到你自己的进程，系统占的不在里面，所以加起来会和上面的总数对不上。${w.shared ? '几条会话共用的后台服务分不出是谁用的，算在「别的程序」里；只在这种服务里跑的会话写着「共用」。' : ''}Sturnus 自己用了 ${mcMem(own.mem)} 内存、${cpu(own)} 处理器。`,
@@ -214,7 +226,7 @@ function mcWho(j) {
 // Beside the line, on the ground: a watch of clear glass that tells the time, with three small dials in it for memory,
 // the processor and the disk. It is as large as the corner has room for between the cards, the dock and the line, and
 // never lies over any of them: where a card comes too near it is drawn smaller, and with too little room (or switched
-// off in the settings) the three small dials stand there alone. Either way it is one link, to 「统计」.
+// off in the settings) the three small dials stand there alone. Either way it is one button, for the card 「统计」.
 //
 // Nothing in it moves by itself: the hands are set once a second by the clock that is there anyway, the small dials when
 // a reading comes. So a desk with the watch on it is drawn no more often than one without.
@@ -264,7 +276,7 @@ function mcDesk() {
   let el = $('#mcDial');
   if (!mcOnDesk() || !line || !MC.j) { if (el) el.remove(); if (DIAL.seen) DIAL.seen.disconnect(); DIAL.on = []; DIAL.d = -1; return; }
   const home = line.parentNode;
-  if (!el) { el = document.createElement('a'); el.id = 'mcDial'; el.href = '#/machine'; home.appendChild(el); DIAL.d = -1; delete sig['mc-dial']; delete sig['mc-dial-v']; }
+  if (!el) { el = document.createElement('button'); el.id = 'mcDial'; el.type = 'button'; el.dataset.dkCard = 'figures'; home.appendChild(el); DIAL.d = -1; delete sig['mc-dial']; delete sig['mc-dial-v']; }
   // (what makes room or takes it: a card that grows, a pile that comes or goes, the window; and the piles moved sideways, below)
   const on = [...document.querySelectorAll('#dkSurf, #dkSurf > .dk-pile, #dkDock')];
   if (window.ResizeObserver && (on.length !== DIAL.on.length || on.some((e, i) => e !== DIAL.on[i]))) {
@@ -286,7 +298,7 @@ function mcDialDraw(el = $('#mcDial')) {
     DIAL.min = -1; delete sig['mc-dial-v'];
   })) mcHands(true);
   draw('mc-dial-v', [rows.map(r => [r[2] === null ? null : mcPct(r[2]), r[2] === null ? 0 : Math.round(r[2] * 200), r[3]]), LANG, mcTight()], () => {
-    const say = mcTight() || tt('这台机器现在的内存、处理器和磁盘，点开看详细', 'This machine’s memory, processor and disk now; open for more');
+    const say = mcTight() || tt('这台机器现在的内存、处理器和磁盘，按一下看详细', 'This machine’s memory, processor and disk now; press for more');
     el.title = say; el.setAttribute('aria-label', `${rows.map(r => `${r[1]} ${r[2] === null ? tt('还没有读数', 'not known yet') : mcPct(r[2])}`).join(tt('，', ', '))}. ${say}`);
     for (const [k, , v, lv] of rows) {  // (the processor's share is not known at the first look)
       const g = el.querySelector('.k-' + k), nd = g.querySelector('.nd'), pc = g.querySelector('.pc');
@@ -315,8 +327,37 @@ setInterval(() => { if (!document.hidden) mcHands(false); }, 1000);
 document.addEventListener('scroll', e => { if (e.target && e.target.id === 'dkSurf') mcDialDraw(); }, { capture: true, passive: true });
 matchMedia('(prefers-reduced-motion: reduce)').addEventListener('change', () => { if (S) render(); });
 
-// ---------- the frame ----------
-DKPLUG.chips.push({ key: 'machine', href: '#/machine', zh: '统计', en: 'Machine', at: ['machine'], icon: MC_ICON, say: () => mcTight() || tt('统计：这台机器的内存、处理器和磁盘', 'This machine’s memory, processor and disk'), dot: () => ['', 'warn', 'bad'][mcWorst()] });
+// ---------- the figures: in the row on 总览 and on 「统计」, and on the desk's card ----------
+// (a day's line in little, for the card: of its own span, broken where nothing was read)
+function mcSmall(v, lo, hi) {
+  const P = mcPoints();
+  if (P.length < 3) return '';
+  const a = P[0][0], b = P[P.length - 1][0], x = p => ((p[0] - a) / (b - a || 1) * 100).toFixed(1), y = n => (23 - (n - lo) / (hi - lo || 1) * 22).toFixed(1);
+  let d = '', cut = true;
+  for (const p of P) { cut = cut || p[5]; const n = v(p); if (typeof n !== 'number') continue; d += `${cut ? 'M' : 'L'}${x(p)} ${y(n)}${cut ? 'h.01' : ''}`; cut = false; }
+  return `<svg class="mc-l" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><path d="${d}"/></svg>`;
+}
+function mcFigs() {
+  const j = MC.j, left = mcPoints().map(p => p[4]), lo = left.length ? Math.min(...left) : 0, hi = left.length ? Math.max(...left) : 0, half = Math.max((hi - lo) * .65, 5e9), mid = (lo + hi) / 2;
+  const fig = (k, zh, en, value, sub, lv, pic) => ({ k, name: tt(zh, en), value: `<b>${value}</b>`, sub, word: lv ? tt(...MC_WORD[k][lv]) : '', lv, pic });
+  if (!j) return [['mem', '内存', 'Memory'], ['cpu', '处理器', 'Processor'], ['disk', '磁盘可用', 'Disk free']].map(([k, zh, en]) => fig(k, zh, en, '–', '', 0));
+  return [fig('mem', '内存', 'Memory', mcPct(mcMemShare(j)), tt(`${mcMem(j.mem.used)}，共 ${mcMem(j.mem.total)}`, `${mcMem(j.mem.used)} of ${mcMem(j.mem.total)}`), mcLv(j.mem.level), () => mcSmall(p => p[3], 0, j.mem.total)),
+    fig('cpu', '处理器', 'Processor', mcCpuKnown(j) ? mcPct(j.cpu.share) : '…', tt(`${mcNum(j.cpu.cores)} 核加在一起`, `over ${mcNum(j.cpu.cores)} cores`), 0, () => mcSmall(p => p[1], 0, 1)),
+    fig('disk', '磁盘可用', 'Disk free', mcDisk(j.disk.left), tt(`共 ${mcDisk(j.disk.total)}，用了 ${mcPct(mcDiskShare(j))}`, `of ${mcDisk(j.disk.total)}, ${mcPct(mcDiskShare(j))} used`), mcLv(j.disk.level), () => mcSmall(p => p[4], Math.max(0, mid - half), mid + half))];
+}
+// (the card's thread: who holds the most memory, sessions and other programs in one list)
+const MC_TOP = 8;
+function mcTop() {
+  if (!MC.who) return `<div id="mcTop"><p class="mc-foot">${tt('正在数各个程序……', 'Counting the programs…')}</p></div>`;
+  const { ses, others } = mcNamed(), all = ses.filter(x => x.n).concat(others).sort((a, b) => b.mem - a.mem).slice(0, MC_TOP), most = Math.max(1, ...all.map(x => x.mem));
+  return `<div class="mc-top" id="mcTop"><p class="h" aria-hidden="true"><span></span><i></i><b>${tt('内存', 'Memory')}</b><b>${tt('处理器', 'Processor')}</b></p>${all.map(x => `<p><span>${x.kind ? mark(x.kind, '', 'xs') : ''}${x.href ? `<a href="${esc(x.href)}">${esc(x.title)}</a>` : `<em title="${esc(x.title)}">${esc(x.title)}</em>`}</span><i aria-hidden="true"><i style="width:${Math.max(1, x.mem / most * 100).toFixed(1)}%"></i></i><b>${mcMem(x.mem)}</b><b>${mcCpuOf(x)}</b></p>`).join('')}</div>`;
+}
+DKPLUG.figs.push({ key: 'machine', at: 2, zh: '这台机器', en: 'This machine', part: 'machine', more: ['谁占得多', 'Who uses the most'],
+  list: mcFigs, note: () => (MC.j ? (MC.failed ? tt('刚才没读到新的。', 'The newest could not be read.') : '') : MC.failed ? tt('读不到，稍后再试。', 'It could not be read; it is tried again shortly.') : tt('读取中……', 'Loading…')),
+  say: mcTight, lv: mcWorst,
+  threads: () => [{ key: 'who', head: `<b>${tt('谁占得多', 'Who uses the most')}</b><span class="t">${tt('会话和别的程序，按内存排', 'Sessions and other programs, by memory')}</span>`, body: mcTop }] });
+
+// ---------- the settings ----------
 DKPLUG.rows.machine = () => (phone() ? '' : `<div class="mc-set"><span>${tt('桌面左下角的表', 'The watch on the desk')}<small>${tt('指针走现在的时间，里面三个小表盘是内存、处理器和磁盘。关了只留三个小表盘', 'It tells the time; the small dials in it are memory, the processor and the disk. Off, only the three small dials stay')}</small></span><div class="seg">${[[true, tt('开', 'On')], [false, tt('关', 'Off')]].map(([k, l]) => `<button type="button" data-mc-dial="${k ? 1 : 0}" class="${mcDialWanted() === k ? 'on' : ''}" aria-pressed="${mcDialWanted() === k}">${l}</button>`).join('')}</div></div>`);
 document.addEventListener('click', e => {
   const q = s => e.target.closest && e.target.closest(s);
@@ -325,8 +366,6 @@ document.addEventListener('click', e => {
   else if ((el = q('[data-mc-dial]'))) { store.set('deck.dial', el.dataset.mcDial === '1'); drawSettings(); render(); }
 });
 
-// (opened at this page: the scripts before this one read the address as they know it)
-if (MC_HASH.test(location.hash)) { route = parseRoute(); if (S) build(); }
 if (S) render();
 dkPlugged();
 mcLoad();

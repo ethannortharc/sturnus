@@ -431,7 +431,13 @@ fn who_uses_the_processor_is_said_from_the_second_look_on_and_not_from_one_long_
         )
     };
     assert_eq!(of(&t.m.view(true, false)), (json!(true), Value::Null));
-    *t.at.lock().unwrap() += 5.0;
+    // (the second look comes soon after the first, and from then on no more often than before)
+    *t.at.lock().unwrap() += 1.0;
+    assert_eq!(of(&t.m.view(true, false)), (json!(false), json!(0.0)));
+    *t.at.lock().unwrap() += 1.0;
+    t.m.view(true, false);
+    assert_eq!(t.looks.load(Ordering::SeqCst), 2);
+    *t.at.lock().unwrap() += 4.0;
     t.cpu.store(2_000_000_000, Ordering::SeqCst); // (two seconds of processor in five, on one of four)
     assert_eq!(of(&t.m.view(true, false)), (json!(false), json!(10.0)));
     *t.at.lock().unwrap() += 600.0;

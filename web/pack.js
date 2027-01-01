@@ -69,11 +69,7 @@ async function pkRead(url, ms) {
 }
 // (an action, and what the deck says to it. One that gets no answer is given up after a while like a reading: the
 // control it was pressed on is free again, and the page asks how things stand)
-function pkSend(body, ms) {
-  let t;
-  const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(tt('sturnus 服务没有回应', 'the sturnus service did not answer'))), ms || PK.wait || 30000); });
-  return Promise.race([api('pack', body), late]).finally(() => clearTimeout(t));
-}
+function pkSend(body, ms) { return api('pack', body, (ms || PK.wait || 30000) / 1000); }
 // (what the list of packages said of a project before the person held it, or of every project before packages were
 // switched off, is not shown on the desk's cards either; a list asked for before that word is not taken)
 function pkListHush(id, off) {

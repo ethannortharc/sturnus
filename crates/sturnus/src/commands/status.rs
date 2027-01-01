@@ -53,7 +53,10 @@ pub fn status(w: &World, out: &mut dyn Write) -> i32 {
 pub fn pair(w: &World, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     let cfg = w.config();
     let code = match Access::open(&w.access) {
-        Ok(access) => access.pair_code(),
+        Ok(access) => match access.pair_code() {
+            Some(code) => code,
+            None => return failed(err, &anyhow::anyhow!(Access::unwritten())),
+        },
         Err(e) => return failed(err, &e),
     };
     let (url, _) = pair_link(&cfg, w.tailnet.as_ref(), &code);

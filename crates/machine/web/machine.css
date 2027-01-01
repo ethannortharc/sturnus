@@ -1,9 +1,12 @@
-/* Sturnus: this machine (the built-in plugin `machine`): the page 「统计」, and the watch on the desk. */
+/* Sturnus: this machine (the built-in plugin `machine`): 「这台机器」 among the figures (figures.css), its part of the
+   desk's card, and the watch on the desk. */
 
-/* ---------- the page ---------- */
-.mc { font-variant-numeric: tabular-nums; }
+/* ---------- in full ---------- */
+.mc { font-variant-numeric: tabular-nums; min-width: 0; }
+.mc > h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; margin: 2px 0 12px; font-size: 15px; line-height: 22px; font-weight: 650; color: var(--ink); }
+.mc > h2 small { min-width: 0; font-size: 12px; font-weight: 400; color: var(--muted); overflow-wrap: anywhere; }
 .mc-3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; }
-.mc-c, .mc-w { min-width: 0; padding: 16px 18px 14px; border-radius: 14px; border: 1px solid var(--hair); background: var(--panel); }
+.mc-c, .mc-w { min-width: 0; padding: 16px 18px 14px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); }
 .mc h3 { margin: 0; font-size: 13px; font-weight: 600; color: var(--ink-2); }
 .mc-now { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-height: 84px; align-content: flex-start; margin-top: 6px; }
 .mc-now > b { font-size: 30px; line-height: 38px; font-weight: 620; letter-spacing: -.025em; color: var(--ink); white-space: nowrap; }
@@ -63,10 +66,26 @@
   .mc-w th.mc-m { text-align: right; }
 }
 
+/* ---------- on the desk's card: a day's line in little, and who holds the most ---------- */
+.dk .mc-l { display: block; width: 100%; height: 24px; margin-top: 6px; overflow: visible; fill: none; stroke: none; }
+.dk .mc-l path { fill: none; stroke: var(--dk-mut); stroke-width: 1.5; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.dk .lv1 .mc-l path, .dk .lv2 .mc-l path { stroke: var(--dk-you); }
+.mc-top p { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(24px, 1fr) 5.2em 4em; align-items: center; gap: 10px; margin: 0; padding: 4px 0; font-size: 12.5px; line-height: 19px; font-variant-numeric: tabular-nums; }
+.mc-top p.h { padding: 0 0 2px; font-size: 11.5px; line-height: 16px; color: var(--dk-faint); }
+.mc-top p > span { display: flex; align-items: center; gap: 7px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dk-ink); }
+.mc-top p > span :is(a, em) { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: inherit; font-style: normal; }
+.mc-top p > span a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.mc-top p > span .mark { flex: none; }
+.mc-top p > i { height: 6px; }
+.mc-top p > i > i { display: block; height: 100%; min-width: 2px; border-radius: 0 3px 3px 0; background: var(--dk-mut); }
+.mc-top p > b { font-weight: 500; text-align: right; white-space: nowrap; color: var(--dk-mut); }
+.mc-top p > b:first-of-type { color: var(--dk-ink); }
+.mc-top p.h > b { font-weight: 400; color: inherit; }
+
 /* ---------- the desk: the watch, or its three small dials alone ---------- */
 /* (on the ground left of the line, in the page's ink; amber where something runs short. DIAL_X and DIAL_FOOT in machine.js) */
 .dk { position: relative; }
-.mc-dial { position: absolute; left: 20px; bottom: 12px; display: flex; align-items: flex-end; min-height: 54px; border-radius: 12px; color: var(--dk-ink) !important; }
+.mc-dial { position: absolute; left: 20px; bottom: 12px; display: flex; align-items: flex-end; min-height: 54px; border-radius: 12px; color: var(--dk-ink); padding: 0; border: 0; background: none; font: inherit; cursor: pointer; }
 .mc-dial.whole { left: 16px; display: block; border-radius: 50%; }
 /* (a card in the hand goes over it) */
 .dk-body:has(.dk-surf.moving) ~ .mc-dial { pointer-events: none; }

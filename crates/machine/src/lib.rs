@@ -39,6 +39,8 @@ pub const POINTS: usize = 288;
 /// Seconds within which a reading, or a look at the processes, is given again rather than taken anew.
 pub const FRESH: f64 = 2.0;
 pub const WHO_FRESH: f64 = 3.0;
+/// The same after a look that had none before it to count the processor's time from: the next one comes sooner.
+pub const WHO_SOON: f64 = 0.9;
 /// Seconds after which a look at the processes is too old for the time since it to be shown as "now".
 pub const WHO_OLD: f64 = 45.0;
 
@@ -213,14 +215,20 @@ impl Machine {
         out
     }
 
-    /// The processes counted (`who::who`), looked at no more often than every `WHO_FRESH` seconds. `soon`: nothing can
+    /// The processes counted (`who::who`), looked at no more often than every `WHO_FRESH` seconds (`WHO_SOON` after a
+    /// first look). `soon`: nothing can
     /// be said of the processor yet, as there was no look a moment ago to count from: ask again shortly.
     fn who(&self) -> Value {
         let mut seen = self.seen.lock().unwrap_or_else(|e| e.into_inner());
         // (its own time, not that of the reading beside it, which may be `FRESH` old: a share is of the time between)
         let at = (self.clock)();
         if let Some((l, v)) = &*seen
-            && (0.0..WHO_FRESH).contains(&(at - l.at))
+            && (0.0..if v["soon"] == true {
+                WHO_SOON
+            } else {
+                WHO_FRESH
+            })
+                .contains(&(at - l.at))
         {
             return v.clone();
         }

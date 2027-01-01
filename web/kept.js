@@ -195,7 +195,8 @@ async function kAll(force) {  // (every session, the archived too: for the page 
   KV.allAt = Date.now();
   try { KV.all = (await (await fetch('/api/kept', { cache: 'no-store' })).json()).kept || []; render(); } catch {}
 }
-const kDo = async (what, body) => { const j = await api(what, body).catch(e => ({ ok: false, msg: e.message })); if (j.msg) toast(j.msg, j.ok); await load(); return j; };
+// (on its way until the one who asked goes on: what did not get there is put back only then)
+const kDo = (what, body) => posted((async () => { const j = await api(what, body).catch(e => ({ ok: false, msg: e.message })); if (j.msg) toast(j.msg, j.ok); await load(); return j; })());
 const kStopLine = s => stopLine(s);  // (app.js's: why its turn ended on an error, and whether it goes on)
 
 // ---------- addresses ----------
@@ -351,9 +352,10 @@ function kSidePut(list, cur, drawn, held) {  // (after: the list as it is now, t
   if (cur && KV.sideAt !== kFront()) { KV.sideAt = kFront(); cur.scrollIntoView({ block: 'nearest' }); }
 }
 // (the places built-in plugins have in the row over the list, `DKPLUG.chips` (desk.js): its name, its mark, its address, the
-// pages it is on for, and as it stands now a line on it and whether it wants a look, '' or 'warn' or 'bad')
+// pages it is on for, and as it stands now a line on it and whether it wants a look, '' or 'warn' or 'bad'; `if`: whether
+// it is there now)
 function kChips() {
-  return (typeof DKPLUG === 'undefined' ? [] : DKPLUG.chips).map(c => ({ key: c.key, href: c.href, at: c.at, icon: c.icon, zh: c.zh, en: c.en, name: tt(c.zh, c.en), say: (c.say && c.say()) || tt(c.zh, c.en), dot: (c.dot && c.dot()) || '' }));
+  return (typeof DKPLUG === 'undefined' ? [] : DKPLUG.chips.filter(c => !c.if || c.if())).map(c => ({ key: c.key, href: c.href, at: c.at, icon: c.icon, zh: c.zh, en: c.en, name: tt(c.zh, c.en), say: (c.say && c.say()) || tt(c.zh, c.en), dot: (c.dot && c.dot()) || '' }));
 }
 // (a page of a built-in plugin's that opens on this side, `DKPLUG.pages`, by its route's name: { zh, en, build, draw })
 const kPlugPage = name => (typeof DKPLUG !== 'undefined' && Object.prototype.hasOwnProperty.call(DKPLUG.pages, name) ? DKPLUG.pages[name] : null);
@@ -377,7 +379,7 @@ function kDrawSide() {
   const narrow = sideOff && !phone();
   $('#ks').classList.toggle('strip', narrow);  // (not 'rail': that is the old frame's, and hidden here)
   let held = null;
-  const drawn = draw('ks', [route, narrow, KV.view, KV.sort, KV.arr, kept.map(k => (kBand(k) < 2 ? kBand(k) : Math.floor(kStirred(k) / 60))), [...KV.mopen], [...KV.mold], [...KV.open], [...KV.shut], KV.go, KV.go && OV.at, KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k), (kLive(k) || {}).unread || 0, k.unseen, kBy(k), kStopLine(kLive(k)), k.matter && [k.matter.id, k.matter.title], kAfter(k), (k.moving || {}).stage]), [...KV.mshut], spaces.map(w => [w.id, w.name, w.places.length]),
+  const drawn = draw('ks', [route, narrow, CK.bad, KV.view, KV.sort, KV.arr, kept.map(k => (kBand(k) < 2 ? kBand(k) : Math.floor(kStirred(k) / 60))), [...KV.mopen], [...KV.mold], [...KV.open], [...KV.shut], KV.go, KV.go && OV.at, KV.places, kept.map(k => [k.id, kTitle(k), k.space, k.pinned, k.live, k.kind, kStand(k), (kLive(k) || {}).unread || 0, k.unseen, kBy(k), kStopLine(kLive(k)), k.matter && [k.matter.id, k.matter.title], kAfter(k), (k.moving || {}).stage]), [...KV.mshut], spaces.map(w => [w.id, w.name, w.places.length]),
     need, bCalls, tNeed, qReady, off, S.version, kChips().map(c => [c.key, c.dot, c.say]), Math.floor(Date.now() / 60000), LANG, document.documentElement.dataset.theme, (t => t && [t.k, t.kind, Math.round(t.pct)])(kAgentsTop())], () => {
     held = kSideHold(kSideList());
     // (the row over the list, four places at most: the agents, what built-in plugins put there, the tasks; the rest under
@@ -402,7 +404,7 @@ function kDrawSide() {
         const say = `${name}${n ? tt(`：${n} 条等你回答`, `: ${n} waiting for your answer`) : fresh ? tt(`：${fresh} 条有新回复`, `: ${fresh} replied`) : live ? tt(`：${live} 条在跑`, `: ${live} running`) : ''}`;
         return `<a class="kr-b kr-w${here === id ? ' on' : ''}" href="${href}" title="${esc(say)}" aria-label="${esc(say)}"><span class="ks-tile${cls}">${cls ? '' : esc(kAbbr(name))}</span>${n ? `<span class="n hot">${big(n)}</span>` : fresh ? '<i class="new"></i>' : live ? '<i></i>' : ''}</a>`;
       };
-      $('#ks').innerHTML = `<button class="kr-b" id="ksShow" title="${tt('展开侧栏（⌘B）', 'Show the sidebar (⌘B)')}" aria-label="${tt('展开侧栏', 'Show the sidebar')}">${KI.side}</button>
+      $('#ks').innerHTML = `<button class="kr-b" id="ksShow" title="${tt('展开侧栏（⌘B）', 'Show the sidebar (⌘B)')}" aria-label="${tt('展开侧栏', 'Show the sidebar')}">${KI.side}</button>${briefIcon()}
         <a class="kr-b kr-new" href="#/" title="${tt('新会话（N）', 'New session (N)')}" aria-label="${tt('新会话', 'New session')}">${I.plus}</a>
         <button class="kr-b" id="ksFind" title="${tt('搜索会话、工作区（⌘K）', 'Search sessions, workspaces (⌘K)')}" aria-label="${tt('搜索', 'Search')}">${KI.find}</button>
         <span class="kr-sep"></span>
@@ -412,7 +414,7 @@ function kDrawSide() {
         ${at === 'talk' ? rb('#/talk', true, I.mail, tt('消息', 'Messages')) : at === 'reports' ? rb('#/reports', true, I.doc, tt('报告', 'Reports')) : at === 'plans' ? rb('#/plans', true, KI.clock, tt('定时', 'By the clock'), plans) : ''}
         <span class="kr-sep"></span>
         <div class="kr-list">${byLive.map(w => tile(w.id, w.name, kept.filter(k => k.space === w.id), `#/w/${encodeURIComponent(w.id)}`)).join('')}${none.length ? tile('~none', tt('未归入工作区', 'In no workspace'), none, '#/all', ' none') : ''}</div>
-        <div class="kr-foot"><span class="ks-conn${off ? ' off' : ''}" title="${off ? tt('连接中断，重试中', 'Reconnecting') : tt('实时', 'Live')} · Sturnus ${esc(S.version || '')}"><i></i></span>
+        <div class="kr-foot">${ckLive(off, true)}
           <button class="kr-b" id="ksAsst" title="${tt('助手：问各个会话的事（⌘J）', 'Assistant: ask about the sessions (⌘J)')}" aria-label="${tt('助手', 'Assistant')}">${I.spark}</button>
           <button class="kr-b" id="ksSet" title="${tt('设置', 'Settings')}" aria-label="${tt('设置', 'Settings')}">${KI.gear}</button></div>`;
       return;
@@ -467,7 +469,7 @@ function kDrawSide() {
       <div class="ks-list" id="ksList">${list}
         <a class="ks-more" href="#/w/+">${I.plus}${tt('新建工作区', 'New workspace')}</a>
         <a class="ks-more${at === 'all' ? ' on' : ''}" href="#/all">${I.list}${tt('查看全部会话和已归档的', 'All sessions, and the archived')}</a></div>
-      <div class="ks-foot"><span class="ks-conn${off ? ' off' : ''}"><i></i>${off ? tt('连接中断，重试中', 'Reconnecting') : tt('实时', 'Live')}</span><span class="v">Sturnus ${esc(S.version || '')}</span>
+      <div class="ks-foot">${ckLive(off)}${BRIEF ? briefHtml('v') : `<span class="v">Sturnus ${esc(S.version || '')}</span>`}
         <button class="ks-ib" id="ksAsst" title="${tt('助手：问各个会话的事（⌘J）', 'Assistant: ask about the sessions (⌘J)')}" aria-label="${tt('助手', 'Assistant')}">${I.spark}</button>
         <button class="ks-ib" id="ksTheme" title="${tt('主题', 'Theme')}" aria-label="${tt('主题', 'Theme')}">${document.documentElement.dataset.theme === 'dark' ? I.moon : I.sun}</button>
         <button class="ks-ib" id="ksSet" title="${tt('设置', 'Settings')}" aria-label="${tt('设置', 'Settings')}">${KI.gear}</button></div>`;
@@ -1261,7 +1263,7 @@ async function kSay(k, s, text, now) {
   const how = now ? 'type' : sayHow(s), p = kSent(k, text, how === 'type' && s.state === 'working' ? 'wait' : how, 'sending'), back = wordsOut(wordsSess(s), text);
   if ($('#rText')) $('#rText').focus();
   kChatPaint(k, true);
-  const j = await api('say', { id: s.id, text, now }).catch(() => ({ ok: false, msg: tt('没连上服务', 'The service could not be reached') }));
+  const j = await api('say', { id: s.id, text, now }).catch(e => ({ ok: false, msg: e.message }));
   if (!j.ok) {
     KV.sent[k.id] = (KV.sent[k.id] || []).filter(x => x !== p);
     back();
@@ -2089,7 +2091,7 @@ document.addEventListener('click', async e => {
     if (what === 'fast' && v === 'on' && !confirm(tt('快速模式不在订阅额度里，按用量额度另外计费。给这条会话打开？', 'Fast mode is not part of the plan: it is billed from usage credits. Turn it on for this session?'))) return;
     const text = `/${what === 'fast' ? 'fast' : what} ${v}`;
     KV.model = false; render();
-    const j = await api('type', { id: s.id, text, enter: true, clear: true }).catch(() => ({ ok: false, msg: tt('没连上服务', 'The service could not be reached') }));
+    const j = await api('type', { id: s.id, text, enter: true, clear: true }).catch(e => ({ ok: false, msg: e.message }));
     toast(j.ok ? tt(`已在它的终端里输入 ${text}`, `Typed ${text} into its terminal`) : (j.msg || tt('没发出去', 'Not sent')), !!j.ok);
     return;
   }

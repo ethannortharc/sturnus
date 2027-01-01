@@ -30,6 +30,29 @@ pub fn cache() -> PathBuf {
         .unwrap_or_else(|| user(".cache/sturnus"))
 }
 
+/// The folders of the settings and of the cache are this user's alone (0700): they hold the titles of what is worked
+/// on, summaries, the names of projects. Set as the service begins, whoever made them. Only a folder of the program's
+/// own name is touched: the environment may name a place that holds other things too.
+pub fn close_to_others() {
+    // (the cache is made by whoever writes into it first: here, so that it is closed from its first day)
+    let _ = std::fs::create_dir_all(cache());
+    let conf = conf().parent().map(|p| p.to_path_buf());
+    for dir in conf.into_iter().chain([cache()]) {
+        close(&dir);
+    }
+}
+
+/// The folder DIR 0700, where it is one (no link) of the name `sturnus` that others may look into.
+fn close(dir: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if dir.file_name().is_some_and(|n| n == "sturnus")
+        && std::fs::symlink_metadata(dir)
+            .is_ok_and(|m| m.is_dir() && m.permissions().mode() & 0o077 != 0)
+    {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+}
+
 static CACHE_WAS: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
 
 /// From here on `cache()` names a copy of the cache at LIVE (`sturnus check` works on copies:
@@ -366,6 +389,31 @@ mod tests {
         if unsafe { libc::geteuid() } != 0 {
             assert!(!super::ours_or_absent(std::path::Path::new("/")));
         }
+    }
+
+    #[test]
+    fn the_program_s_own_folders_are_closed_to_others_and_no_other_folder_is() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        let made = |n: &str| {
+            let p = d.path().join(n);
+            std::fs::create_dir_all(&p).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let (own, other, aim) = (made("a/sturnus"), made("a/zq"), made("aim"));
+        let (link, none) = (d.path().join("b/sturnus"), d.path().join("c/sturnus"));
+        std::fs::create_dir(d.path().join("b")).unwrap();
+        std::os::unix::fs::symlink(&aim, &link).unwrap();
+        for p in [&own, &other, &link, &none] {
+            super::close(p);
+        }
+        assert_eq!(
+            (mode(&own), mode(&other), mode(&aim)),
+            (0o700, 0o755, 0o755)
+        );
+        assert!(!none.exists());
     }
 
     #[test]

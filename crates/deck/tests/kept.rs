@@ -4656,7 +4656,7 @@ fn the_plugin_answers_the_page_with_its_routes_and_actions() {
             [
                 ("Content-Type", "image/png"),
                 ("Content-Length", len.as_str()),
-                ("Cache-Control", "private, max-age=31536000, immutable"),
+                ("Cache-Control", "no-store"),
                 ("X-Content-Type-Options", "nosniff"),
                 ("Content-Security-Policy", "default-src 'none'")
             ]

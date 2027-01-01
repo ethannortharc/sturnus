@@ -725,10 +725,13 @@ fn test_an_older_zellij_is_asked_through_the_plugin_as_before() {
     *m.old.lock().unwrap() = true;
     assert_eq!(m.t.type_in(&m.loc, "hi", true, true), (true, ""));
     let s = |a: &str, b: &str| (a.to_string(), b.to_string());
-    assert_eq!(m.plugin(), vec![s("grp", "type 7 hi"), s("grp", "enter 7")]);
+    assert_eq!(
+        m.plugin(),
+        vec![s("grp", "@1 type 7 hi"), s("grp", "@1 enter 7")]
+    );
     m.runs.clear();
     assert!(m.t.rename_pane(&m.loc, "t"));
-    assert_eq!(m.plugin().last(), Some(&s("grp", "rename 7 t")));
+    assert_eq!(m.plugin().last(), Some(&s("grp", "@1 rename 7 t")));
     *m.plugin_ok.lock().unwrap() = false;
     assert_eq!(
         (
@@ -743,6 +746,145 @@ fn test_an_older_zellij_is_asked_through_the_plugin_as_before() {
             .iter()
             .any(|a| a.contains(&"launch-or-focus-plugin".to_string()))
     ); // (asked for in their terminal)
+}
+
+/// An older Zellij as it is (0.43.1 looked at): the plugin runs once for every client, a pipe goes to each of these
+/// instances, the clients that left leave theirs behind, and the one named by its client's number does it alone.
+struct Instances {
+    /// the clients attached now, and those with an instance
+    there: Vec<u32>,
+    have: Vec<u32>,
+    /// what is done and not answered in time, once for each time it stands here
+    late: Vec<&'static str>,
+    /// what stands in the pane, as it was typed; Enter is a new line
+    pane: String,
+}
+
+fn older(
+    tmp: &common::Tmp,
+    name: &str,
+) -> (sturnus_terms::Terms, Arc<Runs>, Arc<Mutex<Instances>>) {
+    let d = fresh(tmp, name);
+    let runs = Runs::new(vec![], None);
+    let world = Arc::new(Mutex::new(Instances {
+        there: vec![],
+        have: vec![],
+        late: vec![],
+        pane: String::new(),
+    }));
+    let w = world.clone();
+    *runs.answer.lock().unwrap() = Some(Box::new(move |argv: &[String]| {
+        let mut w = w.lock().unwrap();
+        let has = |x: &str| argv.iter().any(|a| a == x);
+        if has("--pane-id") {
+            return Some(Ran::new(
+                2,
+                "",
+                "error: Found argument '--pane-id' which wasn't expected",
+            ));
+        }
+        if has("list-clients") {
+            let rows: String = w
+                .there
+                .iter()
+                .map(|c| format!("{c} terminal_7 claude\n"))
+                .collect();
+            return Some(Ran::new(
+                0,
+                &format!("CLIENT_ID ZELLIJ_PANE_ID RUNNING_COMMAND\n{rows}"),
+                "",
+            ));
+        }
+        if !has("pipe") {
+            return Some(Ran::new(0, "", ""));
+        }
+        if w.have.is_empty() {
+            return Some(Ran::new(
+                2,
+                "",
+                "Plugins must have a client id, none was provided and none are connected",
+            ));
+        }
+        let said = argv.last().unwrap().clone();
+        let (whom, words) = match said.strip_prefix('@').and_then(|r| r.split_once(' ')) {
+            Some((c, words)) => (c.parse::<u32>().ok(), words.to_string()),
+            None => (None, said),
+        };
+        let does = words.split(' ').next().unwrap().to_string();
+        let mut out = String::new();
+        for c in w.have.clone() {
+            if whom.is_some_and(|x| x != c) {
+                continue;
+            }
+            match words.split_once(' ') {
+                Some(("type", rest)) => w.pane.push_str(rest.split_once(' ').unwrap().1),
+                Some(("enter", _)) => w.pane.push('\n'),
+                _ => {}
+            }
+            out.push_str("ok\n");
+        }
+        if let Some(i) = w.late.iter().position(|x| *x == does) {
+            w.late.remove(i);
+            return Some(Ran::new(
+                1,
+                "",
+                "Command 'zellij' timed out after 8 seconds",
+            ));
+        }
+        Some(Ran::new(0, &out, ""))
+    }));
+    (common::terms(&d, Fake::new(vec![]), &runs), runs, world)
+}
+
+#[test]
+fn words_go_in_once_however_many_terminals_an_older_zellij_had() {
+    let tmp = lock();
+    let (t, runs, world) = older(&tmp, "typed-once");
+    let loc = Loc::zellij("grp", "7");
+    let set = |there: &[u32], have: &[u32], late: &[&'static str]| {
+        *world.lock().unwrap() = Instances {
+            there: there.to_vec(),
+            have: have.to_vec(),
+            late: late.to_vec(),
+            pane: String::new(),
+        };
+    };
+    let pane = || world.lock().unwrap().pane.clone();
+    let typed = |enter: bool| t.type_in(&loc, "say it once", enter, false);
+    for (there, have) in [
+        (&[][..], &[1][..]),
+        (&[], &[1, 2]), // (nobody there, after two at a time)
+        (&[], &[1, 2, 3]),
+        (&[], &[3, 4]), // (the first of them went with its terminal)
+        (&[2], &[1, 2]),
+        (&[1, 2], &[1, 2]),
+    ] {
+        set(there, have, &[]);
+        assert_eq!(typed(true), (true, ""), "{there:?} of {have:?}");
+        assert_eq!(pane(), "say it once\n", "{there:?} of {have:?}");
+    }
+    // (none is left: nothing goes in, and that is said, without going through all the numbers)
+    set(&[], &[], &[]);
+    runs.clear();
+    assert_eq!(typed(true), (false, "detached"));
+    let pipes = |a: &&Vec<String>| a.contains(&"pipe".to_string());
+    assert_eq!(runs.argvs().iter().filter(pipes).count(), 1);
+    // (one that typed and did not say so in time is not asked again, nor another in its place)
+    for there in [&[][..], &[1]] {
+        set(there, &[1, 2], &["type"]);
+        assert!(!typed(true).0);
+        assert_eq!(pane(), "say it once");
+    }
+    // (Enter does no harm twice, and what it sent is not said to have failed for one answer that came late)
+    set(&[], &[1, 2], &["enter"]);
+    assert_eq!(typed(true), (true, ""));
+    assert_eq!(pane(), "say it once\n\n");
+    // (where nobody pressed it, it is not said to have gone; nor is a name that nobody gave)
+    set(&[], &[99], &[]);
+    assert_eq!(t.type_in(&loc, "", true, false), (false, "failed"));
+    assert!(!t.rename_pane(&loc, "a name"));
+    set(&[], &[3], &[]);
+    assert!(t.rename_pane(&loc, "a name"));
 }
 
 #[test]

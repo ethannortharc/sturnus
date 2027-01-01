@@ -6,7 +6,22 @@ use std::io::Write;
 
 use serde_json::{Value, json};
 
+const OTHERS: [&str; 8] = [
+    "apps",
+    "publish",
+    "usage",
+    "usage/active",
+    "overlap",
+    "push",
+    "news",
+    "companion",
+];
+
 fn page(phone: bool, bare: bool) -> Option<Value> {
+    page_of(phone, bare, &OTHERS)
+}
+
+fn page_of(phone: bool, bare: bool, others: &[&str]) -> Option<Value> {
     if std::process::Command::new("node")
         .arg("--version")
         .output()
@@ -24,7 +39,7 @@ fn page(phone: bool, bare: bool) -> Option<Value> {
         .spawn()
         .expect("node");
     let input = json!({"root": format!("{here}/../.."), "phone": phone, "bare": bare,
-                       "plugins": ["apps", "publish", "usage", "overlap", "push", "news", "companion"]});
+                       "plugins": others});
     p.stdin
         .take()
         .unwrap()
@@ -40,25 +55,43 @@ fn page(phone: bool, bare: bool) -> Option<Value> {
 }
 
 #[test]
-fn without_the_plugin_there_is_no_way_in_anywhere() {
+fn without_the_plugin_the_page_goes_on_with_the_others_figures() {
     for phone in [false, true] {
         let Some(d) = page(phone, true) else { return };
-        let nothing = json!({"zh": [], "en": []});
+        let found = json!({"zh": ["#/figures"], "en": ["#/figures"]});
         assert_eq!(
-            (&d["search"], &d["route"], &d["menu"]),
-            (&nothing, &json!("home"), &json!(false)),
+            (&d["search"], &d["route"], &d["menu"], &d["docks"]),
+            (&found, &json!("figures"), &json!(true), &json!(true)),
             "phone {phone}"
         );
+        assert_eq!(d["page"], json!(["today"]), "phone {phone}");
         assert_eq!(d["off"], json!([true, []]));
-        assert_eq!(d["remembered"], json!(["machine", [["machine", 1]]]));
+        assert_eq!(d["remembered"], json!(["figures", [["figures", 1]]]));
         assert_eq!(
             d["late"],
             json!([
-                ["home", 1, []],
-                ["machine", 2, [["machine", 1]]],
+                ["figures", 1, 1, [["figures", 1]]],
+                ["figures", 2, 2, [["figures", 1]]],
                 [false, false, true, true]
             ])
         );
+    }
+}
+
+/// Neither plugin on: nothing leads there from anywhere, and who keeps its address is told what is off.
+#[test]
+fn with_neither_plugin_there_is_no_way_in_anywhere() {
+    for phone in [false, true] {
+        let others = OTHERS.into_iter().filter(|p| !p.starts_with("usage"));
+        let Some(d) = page_of(phone, true, &others.collect::<Vec<_>>()) else {
+            return;
+        };
+        assert_eq!(
+            (&d["search"], &d["menu"], &d["docks"]),
+            (&json!({"zh": [], "en": []}), &json!(false), &json!(false)),
+            "phone {phone}"
+        );
+        assert_eq!(d["said"], json!([true, true]), "phone {phone}");
     }
 }
 
@@ -67,19 +100,24 @@ fn its_page_opens_at_its_address_and_is_found_on_every_width() {
     for (phone, to) in [(false, "#/k/s-1"), (true, "#/s/claude%3Aa")] {
         let Some(d) = page(phone, false) else { return };
         // (the script read before the deck's first word: the page is there once that word has come)
-        assert_eq!(d["cold"], json!(["machine", true]), "phone {phone}");
+        assert_eq!(d["cold"], json!(["figures", true]), "phone {phone}");
         assert_eq!(d["row"], json!([to, "session"]), "phone {phone}");
         // (by its name in either language, whichever the page is in)
-        let found = json!({"zh": ["#/machine"], "en": ["#/machine"]});
+        let found = json!({"zh": ["#/figures"], "en": ["#/figures"]});
         assert_eq!((&d["search"], &d["search_en"]), (&found, &found));
         assert_eq!(d["menu"], json!(true));
         // (opened at it: counted as itself, and not as the first page while its script was on the way)
-        assert_eq!(d["counted_before"], json!([]));
         let width = if phone { "phone" } else { "wide" };
-        assert_eq!(d["counted"], json!([["machine", width, 1]]));
+        assert_eq!(d["counted_before"], json!([format!("figures|{width}")]));
+        assert_eq!(d["counted"], json!([["figures", width, 1]]));
         assert_eq!(
             d["counted_next"],
-            json!([["machine", width, 1], ["agents", width, 1]])
+            json!([["figures", width, 1], ["agents", width, 1]])
+        );
+        // (the address it had leads there still, and is counted as what it is)
+        assert_eq!(
+            d["counted_old"],
+            json!([["figures", width, 2], ["agents", width, 1]])
         );
         assert_eq!(d["nowhere"], json!([[], [["home", width, 1]]]));
         if !phone {
@@ -99,7 +137,7 @@ fn the_row_holds_four_names_and_no_count() {
         r["names"],
         json!([
             ["#/agents", "Agent"],
-            ["#/machine", "统计"],
+            ["#/figures", "统计"],
             ["#/tools", "工具"],
             ["#/tasks", "任务"]
         ])

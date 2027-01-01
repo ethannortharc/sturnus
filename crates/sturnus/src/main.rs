@@ -219,6 +219,24 @@ fn main() {
             println!("{VERSION}");
             0
         }
+        // (a code for one sign-in on another computer, which then never sees the token)
+        Some("token") if args.iter().any(|a| a == "--once") => match access::Access::new() {
+            Ok(a) => {
+                if let Some(code) = a.once_code() {
+                    let minutes = (access::PAIR_LIFE / 60.0) as i64;
+                    println!("{}-{}", &code[..4], &code[4..]);
+                    eprintln!("(good for {minutes} minutes, once)");
+                    0
+                } else {
+                    eprintln!("{}", access::Access::unwritten());
+                    1
+                }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
         // (the sign-in token, for the person at this terminal; --rotate signs every browser out)
         Some("token") => {
             let rotate = args.iter().any(|a| a == "--rotate");
@@ -441,6 +459,7 @@ fn serve() -> i32 {
     let Some(runtime) = runtime() else {
         return 1;
     };
+    sturnus_base::paths::close_to_others();
     // (said where the service's log is read: the mail is then in another place than a session in a sandbox can
     // write to, and somebody on this machine made the usual one)
     let mail_at = sturnus_base::paths::mail_home();

@@ -40,7 +40,7 @@ use sturnus_kernel::{Inject, Plugin, plugin_fn};
 use crate::access::Access;
 use crate::api::{self, Done, Obj};
 use crate::config::Config;
-use crate::tailnet::Tailnet;
+use crate::tailnet::{Tailnet, by_https};
 use crate::web::Reply;
 
 pub use crate::fetch::http_json;
@@ -368,10 +368,12 @@ impl Pages {
         self.through_keep_in(&mut g);
     }
 
-    /// The addresses a page passed on is listened for on: this machine's own, and each of its tailnet ones.
-    fn listen_ips(&self) -> Vec<String> {
+    /// The addresses a page passed on is listened for on: this machine's own, and each of its tailnet ones. Not those
+    /// where the deck itself is reached by https: such a page then comes by https too, from Tailscale to this machine's
+    /// own address, and nothing is to be had in the plain.
+    pub fn listen_ips(&self) -> Vec<String> {
         let mut ips = vec!["127.0.0.1".to_string()];
-        if self.tailnet_on() {
+        if self.tailnet_on() && !by_https(&self.cfg_all()) {
             ips.extend(self.tailnet.ips().into_iter().filter(|ip| ip.contains('.')));
         }
         ips

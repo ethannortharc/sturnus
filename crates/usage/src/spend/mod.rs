@@ -2,7 +2,8 @@
 //! from the agents' own conversation files (Claude Code's and Codex's), by day, agent, folder, session, model and
 //! sub-agent; priced when asked for at the API's list price (`prices`), with the cache's hit rate. Of a line only its
 //! usage figures, model, time, session and folder are taken; nothing it says. Kept on this machine, sent nowhere; with
-//! the plugin switched off nothing is read.
+//! the plugin switched off nothing is read. A day is one of the calendar here (`clock_day`), as the agents' hours have
+//! it; what was counted before 0.72.0 is by days that began at four, as the deck's other counts do.
 //!
 //! **The pass.** A loop of its own (`Usage::spend_loop`, off the deck's loop as every loop of a part is) reads every
 //! `PASS_EVERY` seconds, and when the page or a session asks and the last pass is more than `ASKED_AFTER` seconds old:
@@ -33,7 +34,7 @@ use serde_json::Value;
 use read::{Answer, Found, Place, Reader, Sources};
 
 use crate::prices::{Prices, Tokens};
-use crate::{KEEP_DAYS, Usage, day_of, days_before};
+use crate::{KEEP_DAYS, Usage, clock_day, days_before};
 
 /// Seconds between passes.
 pub const PASS_EVERY: f64 = 300.0;
@@ -254,7 +255,7 @@ impl Usage {
             .ok()
             .filter(|c| c.is_finite())
             .unwrap_or(0.0);
-        let first = days_before(&day_of(now), KEEP_DAYS);
+        let first = days_before(&clock_day(now), KEEP_DAYS);
         Ok((
             (now - (KEEP_DAYS + 1) as f64 * 86400.0).max(at),
             first,

@@ -17,6 +17,7 @@
 <link rel="stylesheet" href="material.css">
 <link rel="stylesheet" href="place.css">
 <link rel="stylesheet" href="show.css">
+<link rel="stylesheet" href="figures.css">
 <script>
   try { const t = JSON.parse(localStorage.getItem('deck.theme') || '"auto"'); document.documentElement.dataset.theme = t === 'auto' ? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : t } catch {}
   try { document.documentElement.dataset.skin = JSON.parse(localStorage.getItem('deck.skin') || '"graphite"') } catch {}
@@ -89,6 +90,8 @@
 </div>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
+<!-- (what keeps the page from writing anything down on somebody else's computer: without it nothing after it runs) -->
+<script src="brief.js" onerror="window.stop(); document.body.textContent = '页面没有加载全，刷新一下。 The page did not load in full: reload it.'"></script>
 <script src="md.js"></script>
 <script src="app.js"></script>
 <script src="show.js"></script>
@@ -98,6 +101,7 @@
 <script src="kinds.js"></script>
 <script src="agents.js"></script>
 <script src="rules.js"></script>
+<script src="check.js"></script>
 <script src="place.js"></script>
 <script src="kept.js"></script>
 <script src="desk.js"></script>
@@ -106,6 +110,7 @@
 <script src="material.js"></script>
 <script src="files.js"></script>
 <script src="project.js"></script>
+<script src="figures.js"></script>
 <script src="plug.js"></script>
 </body>
 </html>

@@ -43,8 +43,12 @@ Counts are kept by day (a day begins at four in the morning, as the daily report
   ```
 
 - `GET /api/usage?days=N` gives the same as data (7, 30, or 0 for all), to whoever is signed in.
-- Below the section, **Cost**: what the agents' work cost (see [What the agents' work costs](#what-the-agents-work-costs)).
-- **Overview** (总览), below its counts: **Activity** (「活动」): when the agents were at work (see [When the agents work](#when-the-agents-work)).
+
+What the agents did and cost is one set of figures, shown in two places, each in its own form:
+
+- **Figures** (「统计」), in the row over the sessions (on a phone, in the menu): the figures of today in one row (the hours in all, your time, the cost at API prices; beside them this machine's memory, processor and disk, see [This machine](operations.md#this-machine)), and under it two tabs, each with an address of its own: **Agents** (「Agent」, `#/figures`) has **Activity** (「活动」, see [When the agents work](#when-the-agents-work)), **Cost** (「费用明细」, see [What the agents' work costs](#what-the-agents-work-costs)), which grow with the projects; **This machine** (「这台机器」, `#/figures/machine`) has the machine in full. With only one of the two plugins on there are no tabs.
+- **Overview** (总览), on the desk's side, below its counts: the same row over **Activity**; **Cost** and the machine in full open under the row by a press on *费用明细* and *谁占得多*.
+- **On the desk**, a card **Figures**, by a press on the watch in the corner or from the row of what can be called up: the same row in a card, with today's 24 hours, the last seven days, the projects today's hours went to, and who uses the machine.
 
 ## Nothing leaves this machine
 
@@ -55,7 +59,7 @@ The counts are a table in Sturnus's record on this machine, and so are the agent
 **Settings → Program & plugins**, under *Built-in plugins*: **Usage**. Switched off:
 
 - nothing more is counted: the page no longer loads the script that counts, `amail` no longer notes its commands, and what you do is no longer told to it;
-- the section on Briefings, the panel on Overview, `GET /api/usage` and `amail usage` are gone (`amail usage` says it is switched off); what was waiting to be written is written as it is switched off, on a thread of its own: Sturnus does not wait for it when its record is busy, and gives it up after a minute of trying;
+- the section on Briefings, the agents' part of Figures and of Overview, `GET /api/usage` and `amail usage` are gone (`amail usage` says it is switched off); what was waiting to be written is written as it is switched off, on a thread of its own: Sturnus does not wait for it when its record is busy, and gives it up after a minute of trying;
 - nothing more is read of the agents' conversation files;
 - what was counted stays, and is there again when you switch it on.
 
@@ -65,10 +69,10 @@ Switched on again, it reads the agents' files on from where it had stopped: what
 
 ## What the agents' work costs
 
-A block **Cost** (「费用」) under the section on Briefings, for the same span (7 days, 30 days, all):
+A block **Cost** (「费用明细」) in Figures, and in Overview when you open it, for the last 7 days, 30 days, or all that is kept:
 
 - one line: the estimated cost, **estimated at API list price** (click it for the prices' date and what the dollars mean), the tokens (input, cache write, cache read, output), the cache's hit rate, and how much of the cost was sub-agents';
-- **By project**: each matter as Sturnus knows it (a folder in a repository counts in that repository's matter, a worktree's too; a folder that is no matter's is named by its last two parts): cost, a bar of its share, tokens, cache hit rate, sessions. Click a project to see its sessions;
+- **By project**: each session under the project your list has it under, wherever it worked; one that Sturnus does not know, or that is on no project, by the folder of each request (a folder in a repository counts in that repository's matter, a worktree's too; a folder that is no matter's is named by its last two parts): cost, a bar of its share, tokens, cache hit rate, sessions. Click a project to see its sessions;
 - **By session**: the ten that cost most (more by a click), by the name Sturnus knows them by (else the agent and the first eight characters of the id), with their project, models, cost, cache hit rate, and how much was sub-agents' (click it: by kind, `worker-opus`, `general-purpose`, …);
 - **By model**: each model and agent: requests, tokens in, cache write, cache read, out, cache hit rate, cost.
 
@@ -76,7 +80,7 @@ A session reads the same as plain text, so that an agent can see what its own pr
 
 ```sh
 amail usage spend                    # the last 30 days: projects, the ten sessions that cost most, models
-amail usage spend --days 7 --here    # only the project of the folder it is run in
+amail usage spend --days 7 --here    # only the project of the folder it is run in (of one that is no project's: what worked in it and is on no project of the list)
 amail usage spend --by session       # every session (or --by project, --by model)
 amail usage spend --json             # the same as data
 ```
@@ -133,12 +137,12 @@ In the background, while usage is on: every 5 minutes, and when the block or a s
 
 ## When the agents work
 
-A panel **Activity** (「活动」) on Overview, below its counts, **by day** or **by week** (from Monday), of all agents together or of one:
+A panel **Activity** (「活动」), in Figures and on Overview, **by day** or **by week** (from Monday), of all agents together or of one:
 
 - **The day chosen**, today at first: a dial of its 24 hours, shaded by how many sessions were at work, with the day's index in the middle and what is usual under it; beside it the figures of the table below. A week's dial has its seven days;
 - **You and the agents** (「你和 agent 的时间」), under them: your time and theirs as two bars on one scale, the one to the other (`1 : 12.7`), and the hours at work in two pieces: those you were there in, and those they worked by themselves (see [below](#your-time-beside-theirs)). A thin dark line on the dial, under each strip and under each project's bar is where you were;
-- **Day by day**: the last 14 days (or 8 weeks), the older ones folded away, a strip each on one axis, with the index, the hours at work, the hours in all, your time and the ratio in columns. Press a row to choose it; what a piece of a strip or of the dial stands for is said under the pointer. Under the days, in grey, how much of each hour somebody is usually at work, with a bracket under the hours that are usually free;
-- **Where the hours went**: the hours of the day chosen by project; open a project for its sessions, each with its hours, its longest stretch, how many sentences you said to it, and its sub-agents' hours. Your time on each stands beside theirs;
+- **Day by day**: the last 14 days (or 8 weeks), the older ones folded away, a strip each on one axis, with the index, the hours at work, the hours in all, your time, the ratio and the cost in columns. Press a row to choose it; what a piece of a strip or of the dial stands for is said under the pointer. Under the days, in grey, how much of each hour somebody is usually at work, with a bracket under the hours that are usually free;
+- **Where the hours went**: the hours of the day chosen by project; open a project for its sessions, each with its hours, its longest stretch, how many sentences you said to it, its sub-agents' hours and its tokens. Your time on each stands beside theirs, and what its tokens cost. A session on no project of your list that worked in two folders has its hours under the one it worked longest in, and what each of the two cost under each;
 - **Free hours**: which hours of the day are usually free, and how many a day; with a way to the scheduled tasks (「定时」);
 - **This week's allowance** of each agent: how much is used, when it starts anew, and what will be left then at this week's pace, with about how many hours of work that is; or, when it will run out before, when.
 
@@ -153,6 +157,8 @@ A panel **Activity** (「活动」) on Overview, below its counts, **by day** or
 | **Sessions** (会话) | how many were at work, and how long their sub-agents worked |
 | **Your time** (你) | the time you were there: see [below](#your-time-beside-theirs) |
 | **Ratio** (比例) | the hours in all to one hour of yours: `1 : 12.7` |
+| **At API prices** (按 API 价格), **Cost** (费用) | what the tokens used in that time, the sub-agents' too, would cost by the API: an estimate at the list price, not a bill (see [What the dollars are](#what-the-dollars-are)). With it, what an hour of work came to. A `*`: a part of it has no price and is not in the figure (nor in what an hour came to); *no price* (「无价格」): none of it has |
+| **Tokens used** (用掉的 token) | input, cache writes, cache reads and output together, and how much of what was sent came from the cache |
 | **By themselves** (agent 自己干) | of the time at work, what went on while you were not there, and the longest stretch of it: your coming back ends one |
 
 A session reads the same as plain text:
@@ -164,7 +170,9 @@ amail usage active --of 2027-01-15            # where the hours of that day went
 amail usage active --agent codex --json       # of one agent; the same as data
 ```
 
-`GET /api/usage?active=1&by=day|week&agent=claude|codex&of=YYYY-MM-DD` gives it as data, to whoever is signed in; `agent` and `of` may be left out.
+`GET /api/usage?active=1&by=day|week&agent=claude|codex&of=YYYY-MM-DD` gives it as data, to whoever is signed in; `agent` and `of` may be left out. The cost is `spent` on each row, project and session: `{cost, unpriced, tokens, hit}`, or null where no token was used.
+
+**A day** here is one of the calendar, from midnight to midnight by the clock of the machine, for the hours and for the tokens. (Tokens counted before version 0.72.0 were by days that begin at four in the morning, as the other counts are; those days stay as they were counted.)
 
 **What is read** are the same files as for the cost, by the same rules: of a line its kind, its time, its session and its folder, and which run in the background it begins or says has ended (its number); never a word of what was said, asked or done. What is kept is a row for each stretch of work: the agent, the session, which sub-agent, the folder, from when to when; and one for each stretch a page of Sturnus was before you: from when to when, and nothing else. When you said something is in Sturnus's record already.
 

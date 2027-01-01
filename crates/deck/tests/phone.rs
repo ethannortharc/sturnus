@@ -2387,7 +2387,7 @@ fn the_plugin_answers_the_phone_with_its_routes() {
         assert_eq!((no.status, json_of(&no)["ok"].clone()), (401, json!(false)));
 
         // pair then read and answer with the key
-        let code = pairs.pair_code();
+        let code = pairs.pair_code().unwrap();
         let paired = ask(
             "POST",
             "/api/app/pair",

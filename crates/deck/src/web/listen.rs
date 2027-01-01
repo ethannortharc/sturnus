@@ -268,7 +268,12 @@ pub async fn bind_tailnet(web: Arc<Web>, port: u16, again: Duration) {
             let Ok(listener) = bind(addr).await else {
                 continue; // (Tailscale not up yet)
             };
-            println!("sturnus also on http://{ip}:{port}");
+            match web.https_now() {
+                None => println!("sturnus also on http://{ip}:{port}"),
+                Some(https) => {
+                    println!("http://{ip}:{port} leads to {https} and gives nothing else")
+                }
+            }
             if let Err(e) = serve(web.clone(), listener).await {
                 tracing::error!("the listener on {ip} ended: {e}");
             }
@@ -538,6 +543,32 @@ mod tests {
                 Err(_) => return (String::from_utf8_lossy(&all).into_owned(), false),
             }
         }
+    }
+
+    #[test]
+    fn a_browser_taken_out_keeps_no_connection_it_had_open() {
+        let (_rt, deck, dir) = listening(Waits::default());
+        let mut conn = deck.connect();
+        conn.write_all(&deck.ask(
+            "GET /api/shout",
+            "Connection: Upgrade\r\nUpgrade: shout\r\n",
+        ))
+        .unwrap();
+        let (head, _) = rest(&mut conn, Duration::from_millis(300));
+        assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+        // (looked at more than once while it holds)
+        std::thread::sleep(crate::web::answer::LOOK * 2);
+        conn.write_all(b"here").unwrap();
+        assert_eq!(
+            rest(&mut conn, Duration::from_millis(300)),
+            ("HERE".into(), false)
+        );
+        let sid = deck.head.split("deck=").nth(1).unwrap().trim();
+        // (as another process does it: the file is read anew)
+        let other = Access::open(&dir.path().join("access.json")).unwrap();
+        other.drop_key(&Access::key(sid));
+        let (_, closed) = rest(&mut conn, crate::web::answer::LOOK * 3);
+        assert!(closed);
     }
 
     #[test]

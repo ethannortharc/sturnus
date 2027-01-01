@@ -40,6 +40,9 @@ fn content_type(ext: &str) -> &'static str {
     }
 }
 
+/// How often the sign-in of a connection that stays open is looked at again.
+pub const LOOK: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// What a connection is handed to once its upgrade has been answered: the connection itself (blocking), and what was
 /// already read from it past the request.
 pub type Taking = Box<dyn FnOnce(std::net::TcpStream, Vec<u8>) + Send>;
@@ -162,6 +165,25 @@ impl JsonSnapshot {
     }
 }
 
+/// A sign-in looked at every two seconds as long as this lives; when HOLDS says no, the connections LINES are shut,
+/// whatever waits on them.
+pub struct Watch(#[allow(dead_code)] std::sync::mpsc::Sender<()>);
+
+pub fn watch(lines: Vec<std::net::TcpStream>, holds: impl Fn() -> bool + Send + 'static) -> Watch {
+    let (done, told) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        while told.recv_timeout(LOOK) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            if !holds() {
+                for line in &lines {
+                    let _ = line.shutdown(std::net::Shutdown::Both);
+                }
+                return;
+            }
+        }
+    });
+    Watch(done)
+}
+
 impl Answer {
     fn new(status: u16) -> Answer {
         Answer {
@@ -192,6 +214,46 @@ impl Answer {
 
     fn head(mut self, name: &str, value: impl Into<String>) -> Answer {
         self.headers.push((name.to_string(), value.into()));
+        self
+    }
+
+    /// The same answer, with the browser told to forget what it kept of the deck: what lies in its cache and what the
+    /// page wrote there. (Not its cookies: they are of the machine's name, whatever the port, and the person's other
+    /// pages of that name would be signed out with it. Over plain http a browser does not follow this.)
+    pub fn forgetting(self) -> Answer {
+        self.head("Clear-Site-Data", "\"cache\", \"storage\"")
+    }
+
+    /// The same answer, left out of the browser's disk whatever its route says: what the deck answers under `/api/` is
+    /// the person's (a conversation's picture, a file). The program's own files (`carried`) are kept as before.
+    pub fn unkept(mut self) -> Answer {
+        const CACHE: &str = "Cache-Control";
+        if self.header(CACHE) != Some("no-cache") && self.header(CACHE) != Some("no-store") {
+            self.headers.retain(|(k, _)| !k.eq_ignore_ascii_case(CACHE));
+            self = self.head(CACHE, "no-store");
+        }
+        self
+    }
+
+    /// The same answer with one header more.
+    pub fn also(self, name: &str, value: &str) -> Answer {
+        self.head(name, value)
+    }
+
+    /// An answer that hands its connection over, held to a sign-in: looked at every two seconds while the connection
+    /// is open, which ends when HOLDS says no. (A browser that was taken out keeps no terminal.)
+    pub fn watched(mut self, holds: impl Fn() -> bool + Send + 'static) -> Answer {
+        let Some(then) = self.takeover.take().and_then(|t| t.take()) else {
+            return self;
+        };
+        let held: Taking = Box::new(move |conn, ahead| {
+            let Ok(line) = conn.try_clone() else {
+                return;
+            };
+            let _watch = watch(vec![line], holds);
+            then(conn, ahead);
+        });
+        self.takeover = Some(Takeover(Arc::new(Mutex::new(Some(held)))));
         self
     }
 
@@ -326,6 +388,45 @@ impl Answer {
         a = a.head("Content-Length", body.len().to_string());
         a.body = body;
         a.secure()
+    }
+
+    /// One of the page's two documents with words for its scripts on it, there before any of them runs
+    /// (`<html data-NAME="VALUE">`): that this browser is to keep nothing, and the mark of its sign-in, or that it is to
+    /// forget what it kept. Not kept itself.
+    pub fn page_told(req: &Req, web: &Path, name: &str, told: &[(&str, &str)]) -> Answer {
+        let Ok(text) = std::fs::read_to_string(web.join(name)) else {
+            return Answer::empty(404);
+        };
+        let told: String = told
+            .iter()
+            .map(|(k, v)| format!("data-{k}=\"{v}\" "))
+            .collect();
+        let data = text
+            .replacen("<html ", &format!("<html {told}"), 1)
+            .into_bytes();
+        let packed = takes_gzip(req);
+        let data = if packed { gz(&data, 5) } else { data };
+        let mut a = Answer::new(200)
+            .head("Content-Type", content_type(".html"))
+            .head("Cache-Control", "no-store");
+        if packed {
+            a = a.head("Content-Encoding", "gzip");
+        }
+        a = a
+            .head("Vary", "Accept-Encoding")
+            .head("Content-Length", data.len().to_string());
+        a.body = data;
+        a.secure()
+    }
+
+    /// A text made now, of a kind nobody keeps.
+    pub fn text(text: &str) -> Answer {
+        let mut a = Answer::new(200)
+            .head("Content-Type", "text/plain; charset=utf-8")
+            .head("Cache-Control", "no-store")
+            .secure();
+        a.body = text.as_bytes().to_vec();
+        a
     }
 
     /// One of the page's own files, from the folder they are in. (the browser keeps a file and asks each time whether

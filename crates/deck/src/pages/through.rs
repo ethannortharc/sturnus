@@ -28,6 +28,7 @@ use super::near::{Resolve, To, near_addrs};
 use crate::access::Access;
 use crate::tailnet::Tailnet;
 use crate::web::Req;
+use crate::web::answer::watch;
 use crate::web::gate::{signed, who};
 
 /// (seconds a connection that is passed on may stay silent: a page that keeps an answer open says something more
@@ -599,6 +600,8 @@ struct Through<'a> {
     headers: Vec<(String, String)>,
     headers_buffer: Vec<u8>,
     https: bool,
+    /// The sign-in the request came with: looked at again as long as its connection is open.
+    sid: String,
 }
 
 impl<'a> Through<'a> {
@@ -615,6 +618,7 @@ impl<'a> Through<'a> {
             headers: Vec::new(),
             headers_buffer: Vec::new(),
             https: false,
+            sid: String::new(),
         }
     }
 
@@ -861,6 +865,7 @@ impl<'a> Through<'a> {
             return;
         }
         self.https = came.is_some_and(|c| c.https);
+        self.sid = signed(&req, &self.to.access).unwrap_or_default();
         if let Some(used) = &self.to.used {
             put_time(used, now());
         }
@@ -1026,6 +1031,15 @@ impl<'a> Through<'a> {
             .into_iter()
             .flatten()
             .collect();
+        // (a browser that was taken out keeps nothing of a page: not one that streams, nor one still waited for. Its own
+        // end first: it is not told that the page went away either)
+        let lines = both
+            .iter()
+            .rev()
+            .filter_map(|s| s.try_clone().ok())
+            .collect();
+        let (access, sid) = (self.to.access.clone(), self.sid.clone());
+        let watched = watch(lines, move || access.holds(&sid));
         let under = self.to.live.as_ref().map(|live| live.note(both));
         let went = self.carry_up(
             up.as_mut(),
@@ -1038,6 +1052,7 @@ impl<'a> Through<'a> {
             chunked,
             !upgrade.is_empty(),
         );
+        drop(watched);
         drop(under);
         drop(up);
         went
@@ -1116,6 +1131,8 @@ impl<'a> Through<'a> {
             vec![host]
         };
         let usual = port == if scheme == "https" { 443 } else { 80 };
+        // (a browser that is to keep nothing keeps nothing of the pages passed on either)
+        let unkept = self.to.access.brief(&self.sid);
         let own = |v: &str| -> Option<usize> {
             let s = starts_ci(v, &format!("{scheme}://"))?;
             for name in &names {
@@ -1220,6 +1237,9 @@ impl<'a> Through<'a> {
                 {
                     continue;
                 }
+                if unkept && ["cache-control", "expires", "pragma"].contains(&low.as_str()) {
+                    continue;
+                }
                 let mut line = line.to_string();
                 if low == "location"
                     && let Some(m) = own(v)
@@ -1245,6 +1265,9 @@ impl<'a> Through<'a> {
                 out.push(line);
             }
             if !tunnel && !before {
+                if unkept {
+                    out.push("Cache-Control: no-store".into());
+                }
                 out.push("Connection: close".into());
             }
             let text = format!("{}\r\n\r\n", out.join("\r\n"));

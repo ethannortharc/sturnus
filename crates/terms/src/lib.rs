@@ -345,6 +345,11 @@ pub const PANE_TERM: [&str; 2] = ["TERM=xterm-256color", "COLORTERM=truecolor"];
 /// The browser's own tmux sessions, grouped with an agent's: not groups of their own.
 pub const WEB_TMUX: &str = "deck-web-";
 
+/// How many of the plugin's instances are asked in turn, by their client's number, where no terminal is attached to a
+/// Zellij: it gives a new client the next number after the highest there, so these stay low; one that is not there
+/// answers in some milliseconds.
+const INSTANCES: u32 = 32;
+
 /// Words after which a `zellij` process is a command, not a terminal: it does its thing and is gone.
 pub const ZJ_COMMANDS: &[&str] = &[
     "action",
@@ -1236,48 +1241,51 @@ impl Terms {
             .collect()
     }
 
-    /// (it may type into panes and share the session on the web, which the person allows once per Zellij server;
-    /// Zellij hands a pipe to the plugin's instance in every client, so one client's is named to do it: by default
-    /// the first)
+    /// (it may type into panes and share the session on the web, which the person allows once per Zellij server.
+    /// Zellij runs the plugin once in every client, hands a pipe to each of these instances, and keeps those of the
+    /// clients that left while another was there: so one is always named to do it, by default the first client's. With
+    /// no client attached nobody says which are left, and they are asked by their numbers until one answers. Fixed
+    /// after 0.75.0: none was named then, and each of them typed the words, once for every terminal that had been there
+    /// at a time)
     pub fn plugin(&self, session: &str, text: &str, client: Option<&str>) -> Ran {
-        let first;
-        let client = match client.filter(|c| !c.is_empty()) {
-            Some(c) => Some(c),
-            None => {
-                first = self.clients_of(session).into_iter().next();
-                first.as_deref()
-            }
+        let named = match client.filter(|c| !c.is_empty()) {
+            Some(c) => Some(c.to_string()),
+            None => self.clients_of(session).into_iter().next(),
         };
-        let said = match client {
-            Some(c) => format!("@{c} {text}"),
-            None => text.to_string(),
+        // (an instance just launched may be another client's: by then each client has one, and it is asked once more)
+        let whom: Vec<String> = match named {
+            Some(c) => vec![c.clone(), c],
+            None => (1..=INSTANCES).map(|c| c.to_string()).collect(),
         };
         let wasm = format!("file:{}", self.wasm.to_string_lossy());
         let v = format!("v={}", self.plugin_v());
+        // (-s: a new instance compiles this build, not Zellij's cached copy of the same path)
+        let ask = |c: &str| {
+            let said = format!("@{c} {text}");
+            let pipe = ["action", "pipe", "-s", "--plugin", &wasm];
+            let with = ["--plugin-configuration", &v, "--", &said];
+            self.zj(session, &[&pipe[..], &with[..]].concat(), 8)
+        };
+        // (after a failure, or no answer in time, it may have been done all the same: words are not typed again, which
+        // would stand there twice; anything else is as it was when it is done twice, and is asked for once more)
+        let twice = !text.starts_with("type ");
         let mut r = Ran::default();
-        for _ in 0..2 {
-            // (an instance just launched may be another client's: by then each client has one)
-            // (-s: a new instance compiles this build, not Zellij's cached copy of the same path)
-            r = self.zj(
-                session,
-                &[
-                    "action",
-                    "pipe",
-                    "-s",
-                    "--plugin",
-                    &wasm,
-                    "--plugin-configuration",
-                    &v,
-                    "--",
-                    &said,
-                ],
-                8,
-            );
-            if !strip(&r.stdout).is_empty() {
-                return r;
+        for c in whom {
+            r = ask(&c);
+            if r.returncode != 0 && twice {
+                r = ask(&c);
+            }
+            // (the one that does it says so: where nothing was said and all went well, nobody did it)
+            if r.returncode != 0 || !strip(&r.stdout).is_empty() {
+                break;
             }
         }
         r
+    }
+
+    /// Whether the plugin says that it did what it was asked (`plugin`): where nobody answered, nobody did it.
+    fn did(r: &Ran) -> bool {
+        r.returncode == 0 && r.stdout.contains("ok")
     }
 
     /// Show the plugin in a session's terminal, so the person can allow it (Zellij's own prompt); the one already
@@ -1624,7 +1632,7 @@ impl Terms {
             match self.pane_action(loc, "write-chars", &[text]) {
                 None => {
                     let r = self.plugin(&loc.session, &format!("type {} {text}", loc.pane), None);
-                    if r.returncode != 0 || !r.stdout.contains("ok") {
+                    if !Terms::did(&r) {
                         if attached {
                             self.ask_grant(&loc.session);
                             return (false, "grant");
@@ -1638,11 +1646,14 @@ impl Terms {
         }
         if enter {
             sleep(0.15); // (a TUI takes pasted text, then the key)
-            let r = match self.pane_action(loc, "write", &["13"]) {
-                None => self.plugin(&loc.session, &format!("enter {}", loc.pane), None),
-                Some(r) => r,
+            let went = match self.pane_action(loc, "write", &["13"]) {
+                None => {
+                    let r = self.plugin(&loc.session, &format!("enter {}", loc.pane), None);
+                    Terms::did(&r)
+                }
+                Some(r) => r.returncode == 0,
             };
-            if r.returncode != 0 {
+            if !went {
                 return (false, "failed"); // (typed and not sent: it is not said to have gone)
             }
         }
@@ -1739,11 +1750,13 @@ impl Terms {
 
     /// A Zellij pane's title (how the deck shows a session's state in it): by the command line, see pane_action.
     pub fn rename_pane(&self, loc: &Loc, title: &str) -> bool {
-        let r = match self.pane_action(loc, "rename-pane", &[title]) {
-            None => self.plugin(&loc.session, &format!("rename {} {title}", loc.pane), None),
-            Some(r) => r,
-        };
-        r.returncode == 0
+        match self.pane_action(loc, "rename-pane", &[title]) {
+            None => {
+                let r = self.plugin(&loc.session, &format!("rename {} {title}", loc.pane), None);
+                Terms::did(&r)
+            }
+            Some(r) => r.returncode == 0,
+        }
     }
 
     /// Take the terminal this process runs in to a pane (`sturnus open`). In the same multiplexer it switches there and

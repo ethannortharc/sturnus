@@ -6,8 +6,10 @@
 
 pub mod access_page;
 pub mod answer;
+pub mod check;
 pub mod gate;
 pub mod listen;
+pub mod once;
 pub mod req;
 pub mod table;
 

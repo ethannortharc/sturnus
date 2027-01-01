@@ -88,7 +88,11 @@ impl Desk {
         let now = Some(self.now());
         Ok(match path {
             "/api/desk" => {
-                let mut out = m.desk(live, tasks, now)?;
+                let mut out = if qs("said") == "1" {
+                    m.desk_said(live, tasks, now)?
+                } else {
+                    m.desk(live, tasks, now)?
+                };
                 // (the teams under way: what the page shows as going on)
                 let rows = m.rows()?;
                 let t = self.now();

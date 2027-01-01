@@ -1,6 +1,7 @@
-// Sturnus: how much of the day the agents work (the built-in plugin `usage`, crates/usage): the panel 「活动」 on 总览,
-// under its counts (through DKPLUG.parts, desk.js's dkPlugParts; over.js gives the place), drawn from
-// GET /api/usage?active=1&by=&agent=&of=. By day or by week, of all agents together or of one:
+// Sturnus: how much of the day the agents work (the built-in plugin `usage`, crates/usage): the panel 「活动」 on 总览 and
+// on 「统计」 (through DKPLUG.parts, desk.js's dkPlugParts), and today's figures in the row over it and on the desk's card
+// (DKPLUG.figs, figures.js), all drawn from GET /api/usage?active=1&by=&agent=&of=. The panel, by day or by week, of all
+// agents together or of one:
 //
 // - the day chosen (today at first): a dial of its 24 hours (of a week: its seven days) shaded by how many sessions
 //   were at work, the index in its middle (of the time that has passed, the per cent in which at least one was at
@@ -9,13 +10,14 @@
 //   how much of the work went on with them there and how much without;
 // - a row a day: its strip, on one axis with the others, and its figures in columns. Pressing a row chooses it. Under
 //   them which hours are usually at work and which usually free (all agents together, by day);
-// - where its hours went: by project, pulled open: its sessions; the person's time beside the agents';
+// - where its hours went: by project, pulled open: its sessions; the person's time beside the agents', and what the
+//   tokens used would cost by the API (an estimate at the list price: `spend`; the same figure by day and in all);
 //
 // The agents are blue, the person is one thin line in ink: around the dial, under a strip, under a project's bar.
 //
 // - which hours are usually free, with the way to 「定时」; and what will be left of the week's allowance at this pace.
 //
-// Asked for every minute while the page is before the person (every ten seconds while the deck still reads the agents'
+// Asked for every minute while one of these is before the person (every ten seconds while the deck still reads the agents'
 // files for the first time), not at all while the tab is hidden, and after a failure only after a pause (30 seconds,
 // doubling, at most 10 minutes) or when the person presses something. What there was stays, paler, until what was
 // asked for is there; if that cannot be read, figures of another agent, or of days for weeks, do not stand for it.
@@ -29,7 +31,9 @@ const AC = {
   // (what is asked for: by day or by week, all agents (``) or one, the row chosen (``: the newest))
   by: store.get('deck.active.by', 'day') === 'week' ? 'week' : 'day', agent: '', of: '',
   // (the answers by what was asked, a few of them; the one drawn last; how many there have been)
-  got: new Map(), last: null, n: 0, busy: '', err: false, fails: 0, failAt: 0,
+  got: new Map(), last: null, n: 0, busy: '',
+  // (what could not be read, by what was asked: how often in a row, and when last)
+  bad: new Map(),
   // (how often the counts were cleared since: what was asked for before is not drawn)
   gen: 0,
   // (what the person opened: the older rows, the further projects, projects with their sessions, how it is counted)
@@ -42,15 +46,27 @@ const AC_EVERY = 60000, AC_BEHIND = 9000, AC_RETRY = 30000, AC_RETRY_MOST = 6000
 // (how many rows before the rest is pulled open: about as many as stand beside the day chosen; a phone has less room)
 const acMost = () => (phone() ? 7 : 10);
 
+// (what today's figures are drawn from, whatever the panel is set to; and whether the panel, or they, are shown)
+const AC_TODAY = 'by=day&agent=&of=';
+const acOn = () => route.name === 'over' || fgShows('active'), acSeen = () => fgRowOn() || fgCardOn();
 const acAsk = () => `by=${AC.by}&agent=${encodeURIComponent(AC.agent)}&of=${encodeURIComponent(AC.of)}`;
-const acPause = () => Math.min(AC_RETRY_MOST, AC_RETRY * 2 ** Math.min(10, AC.fails - 1));
+const acPause = n => Math.min(AC_RETRY_MOST, AC_RETRY * 2 ** Math.min(10, n - 1));
+const acBad = (ask = acAsk()) => AC.bad.has(ask) && AC.busy !== ask;
+const acMeasure = ask => ask.slice(0, ask.indexOf('&of='));
 const acFresh = (had, now) => !!had && Math.abs(now - had.at) < (had.j.read && had.j.read.behind ? AC_BEHIND : AC_EVERY);
 // (the last asking failed, and what is drawn is no longer of now)
-const acStale = () => AC.err && !acFresh(AC.got.get(acAsk()), Date.now());
-async function acLoad(force) {
+const acStale = (ask = acAsk()) => AC.bad.has(ask) && !acFresh(acHeld(ask), Date.now());
+// (the days are the same for every asking by one measure, which differ in whose projects are listed: J, the newest, gives
+// them to OLD, so that two places never have two todays. OLD keeps its projects while their day comes to what it came to
+// then; else they are read again when they are shown)
+const acSums = (j, key) => { const r = acList(j.rows).find(x => x.key === key); return r ? JSON.stringify([r.total, r.person, r.words, r.sessions, r.spent]) : ''; };
+const acTake = (old, j) => ({ ...j, open: old.open && acSums(old, old.open.key) === acSums(j, old.open.key) ? old.open : null });
+// (an answer by the same measure as ASK that is of now, or, when none is, any there is)
+const acHeld = ask => { const all = [...AC.got].filter(([k]) => acMeasure(k) === acMeasure(ask)).map(x => x[1]); return all.find(had => acFresh(had, Date.now())) || AC.got.get(ask) || all[0] || null; };
+async function acLoad(force, ask = acAsk()) {
   if (AC.busy || document.hidden) return;
-  const ask = acAsk(), now = Date.now(), gen = AC.gen;
-  if (!force && (AC.fails ? Math.abs(now - AC.failAt) < acPause() : acFresh(AC.got.get(ask), now))) return;
+  const now = Date.now(), gen = AC.gen, bad = AC.bad.get(ask);
+  if (!force && (bad ? Math.abs(now - bad.at) < acPause(bad.n) : acFresh(AC.got.get(ask), now))) return;
   AC.busy = ask;
   let j = null;
   try { j = await dkGet(`/api/usage?active=1&${ask}`, 30); } catch {}
@@ -60,15 +76,18 @@ async function acLoad(force) {
     AC.got.delete(ask);
     AC.got.set(ask, { j, at: Date.now() });
     for (const k of [...AC.got.keys()].slice(0, -AC_KEEP)) AC.got.delete(k);
-    AC.err = false; AC.fails = 0; AC.n += 1;
-  } else { AC.err = true; AC.fails += 1; AC.failAt = Date.now(); }
-  if (S && route.name === 'over') render();
-  if (acAsk() !== ask && !acFresh(AC.got.get(acAsk()), Date.now())) acLoad(true);  // (the person went on meanwhile)
+    for (const [k, had] of AC.got) if (k !== ask && acMeasure(k) === acMeasure(ask)) { had.j = acTake(had.j, j); if (!had.j.open) had.at = 0; }
+    if (AC.last && AC.last.by === j.by && AC.last.agent === j.agent) AC.last = acTake(AC.last, j);
+    AC.bad.delete(ask); AC.n += 1;
+  } else AC.bad.set(ask, { n: ((bad || {}).n || 0) + 1, at: Date.now() });
+  if (S && acSeen()) render();
+  if (acOn() && acAsk() !== ask) acLoad();  // (the person went on meanwhile)
 }
 // (the person cleared the counts (usage.js): nothing from before is drawn again)
 function acForget() {
-  AC.gen += 1; AC.got.clear(); AC.last = null; AC.busy = ''; AC.err = false; AC.fails = 0; AC.of = ''; AC.eye = null; AC.open.clear();
-  if (route.name === 'over') { render(); acLoad(true); }
+  AC.gen += 1; AC.got.clear(); AC.last = null; AC.busy = ''; AC.bad.clear(); AC.of = ''; AC.eye = null; AC.open.clear();
+  if (S && acSeen()) render();
+  if (acOn()) acLoad(true);
 }
 // (what there is to draw: the answer to what is asked for; until it is there the one drawn last, said to be so)
 function acNow() {
@@ -132,6 +151,22 @@ function acName(j, r, long) {
   return n === 0 ? [tt('今天', 'Today'), wd] : n === 1 ? [tt('昨天', 'Yesterday'), wd] : [acShort(d), wd];
 }
 const acAgent = a => (FULL[a] || acText(a));
+// (what the tokens of a row, a project or a session would cost by the API: nothing used is a dash, a model without a
+// price is said to have none and never drawn as $0.00, and a star says that a part of the figure is missing. From a
+// thousand dollars on without cents, from ten on without them where there is little room)
+const acSpent = x => (x && x.spent && typeof x.spent === 'object' && !Array.isArray(x.spent) ? x.spent : null);
+const acUsd = (v, short) => (v > 0 && v < .01 ? '&lt;$0.01' : '$' + (v >= (short ? 10 : 1000) ? Math.round(v).toLocaleString('en') : v.toFixed(2)));
+const acStar = s => (s.unpriced === true ? `<sup title="${tt('其中有的模型没有价格，没算进这个数', 'Part of it has no price and is not in this figure')}">*</sup>` : '');
+function acCost(x, short) {
+  const s = acSpent(x);
+  if (!s) return '–';
+  if (typeof s.cost !== 'number' || !isFinite(s.cost)) return `<span class="ac-un" title="${tt('这个模型没有价格', 'This model has no price')}">${tt('无价格', 'no price')}</span>`;
+  return acUsd(Math.max(0, s.cost), short) + acStar(s);
+}
+// (tokens short: 950, 12k, 1.2M, 3.4B; and the share of what was sent that came from the cache)
+const acTok = v => { const n = acN(v), at = (d, u) => (n / d < 10 ? (n / d).toFixed(1) : String(Math.round(n / d))) + u; return n < 1e3 ? String(Math.round(n)) : n < 1e6 ? at(1e3, 'k') : n < 1e9 ? at(1e6, 'M') : (n / 1e9).toFixed(1) + 'B'; };
+const acHit = s => (typeof s.hit === 'number' && isFinite(s.hit) ? tt(`缓存命中 ${Math.round(s.hit * 100)}%`, `${Math.round(s.hit * 100)}% from the cache`) : '');
+const acUsed = s => [`${acTok(s.tokens)} token`, acHit(s)].filter(Boolean).join(tt('，', ', '));
 // (the agents' hours to one of the person's; of nobody there, or nobody at work, nothing)
 function acRatio(x) {
   const you = acN(x.person), v = you ? acN(x.total) / you : 0;
@@ -206,7 +241,7 @@ function acUsual(j, rows) {
   return whole.length < (j.by === 'week' ? 2 : 3) ? null : acPct(whole.reduce((n, x) => n + acN(x.covered), 0), whole.reduce((n, x) => n + acPassed(x), 0));
 }
 function acFigures(j, r, newest) {
-  const week = j.by === 'week', passed = acPassed(r), covered = acN(r.covered), total = acN(r.total), words = acN(r.words), run = newest ? j.run : null;
+  const week = j.by === 'week', passed = acPassed(r), covered = acN(r.covered), total = acN(r.total), words = acN(r.words), spent = acSpent(r), run = newest ? j.run : null;
   const over = acN(r.until) >= acN(r.to), fig = (name, value, note) => `<div><dt>${name}</dt><dd>${value}<span>${note}</span></dd></div>`;
   // (the stretch that goes on now: whole, when it began before this row does)
   const since = run && acN(run.from) < acN(r.from) ? tt(`从${acWhen(run.begins, j.clock)} 起没停过，共 ${acDur(acLen(run))}`, `without a stop since ${acWhen(run.begins, j.clock)}: ${acDur(acLen(run))}`) : '';
@@ -217,6 +252,8 @@ function acFigures(j, r, newest) {
       ${j.read && j.read.behind ? fig(tt('空着', 'Free'), '<b>–</b>', tt('还没读完', 'Not all read yet')) : fig(tt('空着', 'Free'), acDur(passed - covered, true), r.free ? tt(`最长一段 ${esc(acFromTo(r.free, !week))}`, `longest ${esc(acFromTo(r.free, !week))}`) : passed ? tt('一直在干活', 'At work throughout') : tt('还没读到', 'Not read yet'))}
       ${fig(tt('你说的话', 'Your words'), `<b>${words}</b><u>${tt('句', '')}</u>`, words && total ? tt(`平均一句换来 ${acDur(total / words)}工时`, `${acDur(total / words)} of work to each`) : words ? '' : tt('没说过话', 'None said'))}
       ${fig(tt('会话', 'Sessions'), `<b>${acN(r.sessions)}</b><u>${tt('个', '')}</u>`, acN(r.subs) ? tt(`子 agent 另做了 ${acDur(r.subs)}`, `their sub-agents did ${acDur(r.subs)} more`) : tt('没用子 agent', 'No sub-agents'))}
+      ${fig(tt('按 API 价格', 'At API prices'), `<b>${acCost(r)}</b>`, j.spend_behind ? (spent ? tt('用量还没读完，会再涨', 'Not all read yet: it will grow') : tt('用量还没读完', 'Not all read yet')) : !spent ? tt('没用 token', 'No tokens used') : typeof spent.cost === 'number' && total >= 360 ? tt(`平均每小时工时 ${acUsd(spent.cost * 3600 / total)}${acStar(spent)}`, `${acUsd(spent.cost * 3600 / total)}${acStar(spent)} an hour of work`) : tt('估算，不是账单', 'An estimate, no bill'))}
+      ${fig(tt('用掉的 token', 'Tokens used'), `<b>${spent ? acTok(spent.tokens) : '–'}</b>`, spent ? acHit(spent) : '')}
     </dl>`;
 }
 
@@ -251,18 +288,18 @@ function acRows(j, rows, r) {
     return `<tr class="${on ? 'on' : ''}" data-ac-row="${esc(x.key)}">
         <th scope="row"><button type="button" data-ac-pick="${esc(x.key)}" aria-pressed="${on}"><b>${esc(name)}</b>${wd ? `<i>${esc(wd)}</i>` : ''}</button></th>
         <td class="s"><span class="ac-strip${week ? ' week' : ''}" data-ac-cells="${esc(x.key)}" style="background-image:linear-gradient(90deg, ${acStops(acCells(x), acShade, hand)})"><i class="me" style="background-image:linear-gradient(90deg, ${acLine(j, x, hand)})"></i>${hand === null ? '' : `<i class="now" style="left:${(hand * 100).toFixed(2)}%"></i>`}</span></td>
-        <td class="n">${acPct(x.covered, acPassed(x))}</td><td>${acH(x.covered)}</td><td>${acH(x.total)}</td>${acPair(x)}</tr>`;
+        <td class="n">${acPct(x.covered, acPassed(x))}</td><td>${acH(x.covered)}</td><td>${acH(x.total)}</td>${acPair(x)}<td>${acCost(x, true)}</td></tr>`;
   };
   const u = j.usual && Array.isArray(j.usual.hours) && j.usual.hours.length === 24 && !week ? j.usual : null;
   // (the usual day: how much of each hour somebody is at work, in grey, and a bracket under the hours usually free)
   const grey = v => `color-mix(in srgb, var(--dk-ink) ${Math.round(5 + 55 * Math.min(1, acN(v)))}%, transparent)`;
   const usual = u ? `<tr class="u"><th scope="row"><span><b>${tt('平时', 'Usually')}</b><i>${tt(`${acN(u.days)} 天平均`, `${acN(u.days)} days`)}</i></span></th>
         <td class="s"><span class="ac-strip u" data-ac-cells="usual" style="background-image:linear-gradient(90deg, ${acStops(u.hours, grey)})">${acRanges(u).map(([a, b]) => `<i class="free" style="left:${(a * 100 / 24).toFixed(2)}%;width:${((b - a) * 100 / 24).toFixed(2)}%"></i>`).join('')}</span></td>
-        <td class="n">${acUsualPct(u)}</td><td>${acH(u.covered)}</td><td>${acH(u.total)}</td>${acPair(u)}</tr>` : '';
+        <td class="n">${acUsualPct(u)}</td><td>${acH(u.covered)}</td><td>${acH(u.total)}</td>${acPair(u)}<td>–</td></tr>` : '';
   const key = (c, t) => `<span><i class="${c}"></i>${t}</span>`;
-  return `<div class="ov-pan ac-days"><h3>${week ? tt('每周', 'Week by week') : tt('每天', 'Day by day')}<span class="ac-unit">${tt('时长单位：小时', 'Lengths in hours')}</span></h3>
+  return `<div class="ov-pan ac-days"><h3>${week ? tt('每周', 'Week by week') : tt('每天', 'Day by day')}<span class="ac-unit">${tt('时长单位：小时；费用按 API 价格估算', 'Lengths in hours; cost estimated at API prices')}</span></h3>
       <table class="ac-tab${week ? ' wk' : ''}"><thead><tr><th scope="col"><span class="ac-hid">${week ? tt('周', 'Week') : tt('日期', 'Day')}</span></th><th scope="col" class="s"><span class="ac-axis" aria-hidden="true">${axis}</span><span class="ac-hid">${tt('哪些时候在干活', 'When at work')}</span></th>
-        <th scope="col">${tt('指数', 'Index')}</th><th scope="col">${tt('在干活', 'At work')}</th><th scope="col">${tt('累计', 'In all')}</th><th scope="col">${tt('你', 'You')}</th><th scope="col">${tt('比例', 'Ratio')}</th></tr></thead>
+        <th scope="col">${tt('指数', 'Index')}</th><th scope="col">${tt('在干活', 'At work')}</th><th scope="col">${tt('累计', 'In all')}</th><th scope="col">${tt('你', 'You')}</th><th scope="col">${tt('比例', 'Ratio')}</th><th scope="col">${tt('费用', 'Cost')}</th></tr></thead>
         <tbody>${shown.map(line).join('')}</tbody>${usual ? `<tfoot>${usual}</tfoot>` : ''}</table>
       <div class="ac-foot"><p class="ov-key ac-key">${tt('同时在干活的会话：', 'Sessions at work at once: ')}${key('c1', '1')}${key('c2', '2–3')}${key('c3', '4–5')}${key('c4', tt('6 个以上', '6 or more'))}${key('c0', tt('没有', 'none'))}${key('me', j.agent ? tt('你在管它', 'you on it') : tt('你在', 'you were there'))}${usual && acRanges(u).length ? key('fr', tt('平时空着', 'usually free')) : ''}${shown.some(acRough) || (u && acRough(u)) ? `<span>≈ ${tt('只按你说的话推算，偏少', 'told from your words alone, too low')}</span>` : ''}</p>
         ${rest > 0 ? `<button type="button" class="ov-lnk" data-ac-do="all" aria-expanded="${AC.all}">${AC.all ? tt(`只看最近 ${few} ${week ? '周' : '天'}`, `Only the last ${few}`) : tt(`再往前 ${rest} ${week ? '周' : '天'}`, `${rest} more ${week ? 'weeks' : 'days'}`)}</button>` : ''}</div></div>`;
@@ -282,27 +319,27 @@ const acMine = x => (acN(x.person) ? acDur(x.person) : '–');
 // (and the agents': one they spoke to may have done no work then)
 const acTheirs = x => (acN(x.secs) ? acDur(x.secs) : '–');
 // (each with whose it is, for who hears the page: the heads over the two columns are for the eye)
-const acTwo = x => `<b><span class="ac-hid">${tt('agent', 'Agents')} </span>${acTheirs(x)}</b><b class="y"><span class="ac-hid">${tt('你', 'You')} </span>${acMine(x)}</b>`;
+const acTwo = x => `<b><span class="ac-hid">${tt('agent', 'Agents')} </span>${acTheirs(x)}</b><b class="y"><span class="ac-hid">${tt('你', 'You')} </span>${acMine(x)}</b><b class="c"><span class="ac-hid">${tt('费用', 'Cost')} </span>${acCost(x)}</b>`;
 function acWhere(j, r) {
   const o = j.open && j.open.key === r.key ? j.open : null, list = o ? acList(o.projects) : [], both = !j.agent && acList(j.agents).length > 1;
   // (one scale for both of a project's bars; the hours of the whole row, as its figures have them)
   const most = Math.max(1, ...list.map(p => Math.max(acN(p.secs), acN(p.person)))), sum = o ? acN(r.total) : 0;
   const shown = AC.more ? list : list.slice(0, AC_PROJECTS), rest = list.slice(AC_PROJECTS), left = o && o.rest ? acN(o.rest.projects) : 0, folded = acDur(rest.reduce((n, p) => n + acN(p.secs), 0) + (left ? acN(o.rest.secs) : 0));
   const session = x => {
-    const name = esc(acText(x.name) || tt('没有名字的会话', 'A session without a name')), sub = [acN(x.words) ? tt(`你说了 ${acN(x.words)} 句`, `${acN(x.words)} of your words`) : '', acLen(x.longest) ? tt(`最长连续 ${acDur(acLen(x.longest))}`, `longest stretch ${acDur(acLen(x.longest))}`) : '', acN(x.subs) ? tt(`子 agent ${acDur(x.subs)}`, `sub-agents ${acDur(x.subs)}`) : ''].filter(Boolean).join(tt('，', ', '));
+    const name = esc(acText(x.name) || tt('没有名字的会话', 'A session without a name')), sub = [acN(x.words) ? tt(`你说了 ${acN(x.words)} 句`, `${acN(x.words)} of your words`) : '', acLen(x.longest) ? tt(`最长连续 ${acDur(acLen(x.longest))}`, `longest stretch ${acDur(acLen(x.longest))}`) : '', acN(x.subs) ? tt(`子 agent ${acDur(x.subs)}`, `sub-agents ${acDur(x.subs)}`) : '', acSpent(x) ? `${acTok(acSpent(x).tokens)} token` : ''].filter(Boolean).join(tt('，', ', '));
     return `<li>${both ? mark(x.agent, '', 'sm') : ''}<span class="t">${x.kept ? `<a href="${esc(dkK(x.kept))}">${name}</a>` : `<span>${name}</span>`}${sub ? `<i>${sub}</i>` : ''}</span>${acTwo(x)}</li>`;
   };
   const project = p => {
     const key = acText(p.key), on = AC.open.has(key), ss = acList(p.list), more = acN(p.sessions) - ss.length;
     return `<li class="${on ? 'on' : ''}"><button type="button" class="p" data-ac-open="${esc(key)}" aria-expanded="${on}"><span class="chev" aria-hidden="true">${I.chev}</span><span class="t">${esc(acText(p.name) || tt('没有项目', 'No project'))}</span><span class="b" aria-hidden="true"><i style="width:${acN(p.secs) ? Math.max(2, Math.round(acN(p.secs) * 100 / most)) : 0}%"></i>${acN(p.person) ? `<i class="me" style="width:${Math.max(1, acN(p.person) * 100 / most).toFixed(1)}%"></i>` : ''}</span>${acTwo(p)}</button>
-        ${on ? `<div class="in"><ul>${ss.map(session).join('')}</ul>${more > 0 ? `<p>${tt(`另外还有 ${more} 个会话`, `${more} more sessions`)}</p>` : ''}${p.matter ? `<p><a href="${esc(dkHref(p.matter))}">${tt('打开这个项目', 'Open this project')}</a></p>` : ''}</div>` : ''}</li>`;
+        ${on ? `<div class="in"><ul>${ss.map(session).join('')}</ul>${more > 0 ? `<p>${tt(`另外还有 ${more} 个会话`, `${more} more sessions`)}</p>` : ''}${acSpent(p) || p.matter ? `<p class="u">${acSpent(p) ? `<span>${acUsed(acSpent(p))}</span>` : ''}${p.matter ? `<a href="${esc(dkHref(p.matter))}">${tt('打开这个项目', 'Open this project')}</a>` : ''}</p>` : ''}</div>` : ''}</li>`;
   };
   // (the projects past those the deck lists, as one; the time of theirs that went to no project)
   const over = left && (AC.more || !rest.length) ? `<li><div class="p r"><span></span><span class="t">${tt(`其余 ${left} 个项目`, `${left} more projects`)}</span><span class="b"></span>${acTwo(o.rest)}</div></li>` : '';
   const apart = o && acN(o.apart) ? `<p class="ac-apart">${tt(`${list.length ? '另有 ' : ''}${acDur(o.apart)}你在看页面、没说话，分不到哪个项目。`, `${acDur(o.apart)}${list.length ? ' more' : ''} you had the page before you and said nothing: no project’s.`)}</p>` : '';
-  return `<div class="ov-pan ac-where"><h3>${tt('工时花在哪里', 'Where the hours went')}${sum ? `<span class="ac-unit">${tt(`共 ${acDur(sum)}`, `${acDur(sum)} in all`)}</span>` : ''}</h3>
-      ${!o ? `<p class="ov-q">${AC.err && !AC.busy ? tt('这一段没读到。', 'This could not be read.') + ` <button type="button" class="ov-lnk" data-ac-do="again">${tt('再试', 'Try again')}</button>` : tt('读取中……', 'Loading…')}</p>`
-        : list.length ? `<p class="ac-cols" aria-hidden="true"><b>${tt('agent', 'Agents')}</b><b>${tt('你', 'You')}</b></p><ol class="ac-list">${shown.map(project).join('')}${over}</ol>${apart}${rest.length ? `<button type="button" class="ov-lnk ac-more" data-ac-do="more" aria-expanded="${AC.more}">${AC.more ? tt(`只看前 ${AC_PROJECTS} 个`, `Only the first ${AC_PROJECTS}`) : tt(`另外 ${rest.length + left} 个项目${left ? `（其中 ${left} 个只有合计）` : ''}，${folded}`, `${rest.length + left} more projects${left ? ` (${left} of them only as a sum)` : ''}, ${folded}`)}</button>` : ''}`
+  return `<div class="ov-pan ac-where"><h3>${tt('工时花在哪里', 'Where the hours went')}${sum || (o && acSpent(r)) ? `<span class="ac-unit">${tt(`共 ${acDur(sum)}，${acCost(r)}`, `${acDur(sum)} and ${acCost(r)} in all`)}</span>` : ''}</h3>
+      ${!o ? `<p class="ov-q">${acBad() ? tt('这一段没读到。', 'This could not be read.') + ` <button type="button" class="ov-lnk" data-ac-do="again">${tt('再试', 'Try again')}</button>` : tt('读取中……', 'Loading…')}</p>`
+        : list.length ? `<p class="ac-cols" aria-hidden="true"><b>${tt('agent', 'Agents')}</b><b>${tt('你', 'You')}</b><b>${tt('费用', 'Cost')}</b></p><ol class="ac-list">${shown.map(project).join('')}${over}</ol>${apart}${rest.length ? `<button type="button" class="ov-lnk ac-more" data-ac-do="more" aria-expanded="${AC.more}">${AC.more ? tt(`只看前 ${AC_PROJECTS} 个`, `Only the first ${AC_PROJECTS}`) : tt(`另外 ${rest.length + left} 个项目${left ? `（其中 ${left} 个只有合计）` : ''}，${folded}`, `${rest.length + left} more projects${left ? ` (${left} of them only as a sum)` : ''}, ${folded}`)}</button>` : ''}`
           : `<p class="ov-q">${tt('这段时间没有会话在干活。', 'No session was at work.')}</p>${apart}`}</div>`;
 }
 
@@ -312,7 +349,7 @@ function acNotes(j) {
   if (u) {
     const hours = (Array.isArray(u.ranges) ? u.ranges : []).filter(x => Array.isArray(x) && x.length === 2).map(([a, b]) => (acN(a) === 0 && acN(b) === 24 ? tt('整天', 'the whole day') : tt(`${acN(a)}–${acN(b)} 点`, `${acN(a)}:00–${acN(b)}:00`))).join(tt('和 ', ' and '));
     out.push(`<div class="free"><h4>${tt('空档', 'Free hours')}</h4><p>${hours ? tt(`平时 <b>${esc(hours)}</b> 基本没有 agent 在干活；`, `Usually hardly any agent works at <b>${esc(hours)}</b>; `) : tt('没有固定空着的钟点；', 'No hours are always free; ')}${tt(`最近 ${acN(u.days)} 天平均每天空着 <b>${acDur(u.free)}</b>。`, `over the last ${acN(u.days)} days <b>${acDur(u.free)}</b> a day were free.`)}</p>
-        <a class="ac-go" href="#/plans">${tt('安排定时任务', 'Plan something by the clock')}</a></div>`);
+        ${phone() ? '' : `<a class="ac-go" href="#/plans">${tt('安排定时任务', 'Plan something by the clock')}</a>`}</div>`);
   }
   for (const x of acList(j.limits)) {
     const pct = Math.min(100, Math.round(acN(x.pct))), left = typeof x.left === 'number' ? Math.max(0, Math.min(100 - pct, Math.round(x.left))) : null, anew = esc(acWhen(x.anew, j.clock));
@@ -329,6 +366,7 @@ function acNotes(j) {
 }
 
 // ---------- how it is counted ----------
+const acPrices = () => { const at = acText(AC.last && AC.last.prices && AC.last.prices.as_of); return /^\d{4}-\d\d-\d\d$/.test(at) ? tt(`（${at} 的价格）`, ` (of ${at})`) : ''; };
 const acHow = () => `<dl class="ac-how">${[
   [tt('在干活', 'At work'), tt('一个会话从收到你的话（或工具的结果）起，到这一轮答完为止；子 agent 算在它的会话里。答完以后，它留在后台的命令（检查、编译这类）还在跑、2 小时内自己跑完的，那段时间也算；手动停掉的和一直开着的服务不算。等你回答或批准的时间不算；中间超过 15 分钟没有动静的也不算（电脑睡眠、额度用完、停在授权提示上）。',
     'A session, from the moment your words (or a tool’s result) reach it until it has finished its turn, its sub-agents with it. After that it still counts while a command it left running (a check, a build) goes on and comes to its own end within 2 hours; one that is stopped, or a server left on, does not. The time it waits for your answer or approval does not count, nor a pause of more than 15 minutes in which nothing happened (the machine asleep, a limit reached, a permission prompt).')],
@@ -338,6 +376,8 @@ const acHow = () => `<dl class="ac-how">${[
     'What you say counts with the 2 minutes before it (writing it, reading an answer); so does the time you are doing something on a page of Sturnus. No more than 10 minutes between two of these: you were there all along. What you do in other programs is not seen, so the figure is on the low side. What is sent to a session by itself (a notice of mail, a plan by the clock) is not yours.')],
   [tt('比例', 'The ratio'), tt('累计工时除以你的时间：1 : 12 就是你花 1 小时，agent 干 12 小时。按项目、按 agent 看，你的一段时间算给你接下来说话的那个会话，最后一句之后的算给最后那个。', 'The hours in all to your time: 1 : 12 is 12 hours of theirs to one of yours. By project and by agent, a stretch of yours goes to the session you spoke to next, after your last words to that one.')],
   [tt('agent 自己干', 'By themselves'), tt('在干活的时间里你不在的那部分。你一回来，这一段就断开。', 'Of the time at work, what went on while you were not there. When you come back, a stretch of it ends.')],
+  [tt('费用', 'Cost'), tt(`这段时间用掉的 token（含子 agent）按各模型的 API 标价折成美元${acPrices()}。订阅账号不会真的照这个收钱，它说的是同样的活走 API 要花多少，也就能看出哪个项目最占额度。带 * 的，是其中有模型没有价格，没算进去。分模型、分会话的看<button type="button" class="ov-lnk" data-fg-go="spend">费用明细</button>。`,
+    `The tokens used in that time (sub-agents’ too) in dollars at each model’s API list price${acPrices()}. A subscription is not billed this: it says what the same work would cost by the API, and so which project takes most of the allowance. A * says that a model in it has no price and is not in the figure. By model and by session: <button type="button" class="ov-lnk" data-fg-go="spend">Cost in detail</button>.`)],
   [tt('最长连续', 'Longest stretch'), tt('两轮之间停顿不超过 5 分钟，算没断；按天看时到半夜 12 点截断。', 'A pause of up to 5 minutes between turns does not break it; by day it is cut at midnight.')],
   [tt('额度的估算', 'The allowance'), tt('用这周到现在的平均速度往后推，只是个大概。', 'This week’s average pace carried on: a rough guess.')],
   [tt('数据从哪来', 'Where it is read'), tt('只在这台机器上，从 Claude Code 和 Codex 自己的对话文件里读时间，不记内容，不发到任何地方。Claude Code 会删掉 30 天前的对话文件，所以头一次最多补到大约 30 天前；之后保留 400 天。',
@@ -351,8 +391,8 @@ function acHtml() {
   const top = `<header class="ac-top"><h2>${tt('活动', 'Activity')}</h2>${seg(tt('按天还是按周', 'By day or by week'), [['day', tt('按天', 'By day')], ['week', tt('按周', 'By week')]], AC.by, 'by')}
       ${agents.length > 1 || AC.agent ? seg(tt('看哪个 agent', 'Which agent'), [['', tt('整体', 'All')], ...[...new Set([...agents.map(a => a.agent), ...(AC.agent ? [AC.agent] : [])])].map(a => [a, acAgent(a)])], AC.agent, 'agent') : ''}`;
   // (what was asked for could not be read, and what there is is of another agent, or of days for weeks: it is not shown)
-  const fits = own || (!!j && j.by === AC.by && j.agent === AC.agent), rows = j && (fits || !AC.err || AC.busy) ? acList(j.rows).filter(r => acDate(r.key)) : [];
-  if (!rows.length) return `<section class="ac" aria-label="${tt('活动', 'Activity')}">${top}</header><div class="ov-pan ac-none"><p class="ov-q">${AC.err && !AC.busy ? `${tt('没读到活动统计。', 'The activity could not be read.')} <button type="button" class="ov-lnk" data-ac-do="again">${tt('再试', 'Try again')}</button>` : tt('读取中……', 'Loading…')}</p></div></section>`;
+  const fits = own || (!!j && j.by === AC.by && j.agent === AC.agent), rows = j && (fits || !acBad()) ? acList(j.rows).filter(r => acDate(r.key)) : [];
+  if (!rows.length) return `<section class="ac" aria-label="${tt('活动', 'Activity')}">${top}</header><div class="ov-pan ac-none"><p class="ov-q">${acBad() ? `${tt('没读到活动统计。', 'The activity could not be read.')} <button type="button" class="ov-lnk" data-ac-do="again">${tt('再试', 'Try again')}</button>` : tt('读取中……', 'Loading…')}</p></div></section>`;
   const r = rows.find(x => x.key === AC.of) || rows[0], newest = r === rows[0], [name, more] = acName(j, r, true);
   // (the first time, and when something else was chosen, the dial and the strips come in; not at every drawing)
   const came = `${j.by}|${j.agent}|${r.key}`, cameBy = `${j.by}|${j.agent}`;
@@ -369,13 +409,58 @@ function acHtml() {
     <p class="ac-end"><button type="button" class="ov-lnk" data-ac-do="how" aria-expanded="${AC.how}">${tt('怎么算的', 'How it is counted')}</button></p>${AC.how ? acHow() : ''}</section>`;
 }
 const acGb = b => (acN(b) >= 1e9 ? `${(acN(b) / 1e9).toFixed(1)} GB` : `${Math.round(acN(b) / 1e6)} MB`);
-DKPLUG.parts.push({ view: 'over', key: 'active', load: acLoad, html: acHtml,
-  sig: () => [AC.n, acAsk(), AC.err && !AC.busy, acStale(), AC.all, AC.more, AC.how, [...AC.open]] });
+for (const view of ['over', 'figures']) DKPLUG.parts.push({ view, key: 'active', at: 1, load: () => acLoad(), html: acHtml,
+  sig: () => [AC.n, acAsk(), acBad(), acStale(), AC.all, AC.more, AC.how, [...AC.open]] });
+
+// ---------- today's figures: in the row on 总览 and on 「统计」, and on the desk's card ----------
+const acDayOne = () => { const had = acHeld(AC_TODAY), j = had ? had.j : null, r = j ? acList(j.rows).find(x => acDate(x.key)) : null; return r ? { j, r } : null; };
+function acTodayList() {
+  const t = acDayOne(), r = t && t.r, ratio = r ? acRatio(r) : 0, spent = r ? acSpent(r) : null, none = '<b>–</b>';
+  return [
+    { k: 'work', name: tt('累计工时', 'Hours in all'), value: r ? acDur(r.total, true) : none, sub: r ? tt(`在干活 ${acDur(r.covered)}`, `at work ${acDur(r.covered)}`) : '' },
+    { k: 'you', name: tt('你的时间', 'Your time'), value: r ? (acRough(r) ? '<u>≈</u> ' : '') + acDur(r.person, true) : none, sub: ratio ? tt(`你和 agent 1 : ${ratio}`, `you to the agents 1 : ${ratio}`) : '' },
+    { k: 'cost', name: tt('按 API 价格', 'At API prices'), value: r ? `<b>${acCost(r)}</b>` : none, sub: spent ? `${acTok(spent.tokens)} token` : '' },
+  ];
+}
+function acTodayNote() {
+  const t = acDayOne(), again = ` <button type="button" class="ov-lnk" data-ac-today>${tt('再试', 'Try again')}</button>`;
+  if (!t) return acBad(AC_TODAY) ? tt('没读到今天的数字。', 'Today’s figures could not be read.') + again : tt('读取中……', 'Loading…');
+  if (acStale(AC_TODAY)) return tt(`刚才没读到新的，这是 ${esc(acText(t.j.clock).slice(11, 16))} 的数字。`, `The newest could not be read; these are the figures of ${esc(acText(t.j.clock).slice(11, 16))}.`) + again;
+  if (t.j.read && t.j.read.behind) return tt('还在读对话文件，数字会继续涨。', 'Still reading the conversations; the figures will grow.');
+  return t.j.spend_behind ? tt('用量还没读完，费用会再涨。', 'The tokens are not all read yet; the cost will grow.') : '';
+}
+// (a day's strip as the panel has it; `data-ac-cells` has what a piece stands for said under the pointer, `today` out of which answer)
+const acStripOf = (j, r) => { const hand = acHand(j, r); return `<span class="ac-strip" data-ac-cells="${esc(r.key)}" data-ac-of="today" style="background-image:linear-gradient(90deg, ${acStops(acCells(r), acShade, hand)})"><i class="me" style="background-image:linear-gradient(90deg, ${acLine(j, r, hand)})"></i>${hand === null ? '' : `<i class="now" style="left:${(hand * 100).toFixed(2)}%"></i>`}</span>`; };
+const acHours = () => `<span class="ac-axis" aria-hidden="true">${[0, 6, 12, 18, 24].map(h => `<i${h % 24 ? '' : ` class="${h ? 'z' : 'a'}"`} style="left:${(h * 100 / 24).toFixed(2)}%">${h}</i>`).join('')}</span>`;
+const acTodayStrip = () => { const t = acDayOne(); return t ? `<div class="ac ac-one">${acHours()}${acStripOf(t.j, t.r)}</div>` : ''; };
+// (the card's two threads: the last seven days; where today's hours went)
+const AC_WEEK = 7;
+function acWeekHtml() {
+  const t = acDayOne(), rows = t ? acList(t.j.rows).filter(x => acDate(x.key)).slice(0, AC_WEEK) : [];
+  return rows.length ? `<div class="ac ac-week"><p class="h" aria-hidden="true"><span></span>${acHours()}<b>${tt('工时', 'Hours')}</b><b>${tt('费用', 'Cost')}</b></p>${rows.map(x => `<p><span>${esc(acName(t.j, x)[0])}</span>${acStripOf(t.j, x)}<b><span class="ac-hid">${tt('工时', 'Hours')} </span>${acH(x.total)}</b><b><span class="ac-hid">${tt('费用', 'Cost')} </span>${acCost(x, true)}</b></p>`).join('')}</div>` : `<p class="ov-q">${acTodayNote()}</p>`;
+}
+function acWhereHtml() {
+  const t = acDayOne(), today = (AC.got.get(AC_TODAY) || {}).j, o = t && today && today.open && today.open.key === t.r.key ? today.open : null, list = o ? acList(o.projects) : [], shown = list.slice(0, AC_PROJECTS), most = Math.max(1, ...list.map(p => acN(p.secs)));
+  const rest = list.length - shown.length + (o && o.rest ? acN(o.rest.projects) : 0);
+  if (!shown.length) return `<p class="ov-q">${acTodayNote() || (!o ? tt('读取中……', 'Loading…') : '') || tt('今天还没有会话干过活。', 'No session has been at work today.')}</p>`;
+  return `<div class="ac ac-week w"><p class="h" aria-hidden="true"><span></span><i></i><b>${tt('工时', 'Hours')}</b><b>${tt('费用', 'Cost')}</b></p>${shown.map(p => `<p><span>${p.matter ? `<a href="${esc(dkHref(p.matter))}">${esc(acText(p.name))}</a>` : esc(acText(p.name) || tt('没有项目', 'No project'))}</span><span class="b" aria-hidden="true"><i style="width:${acN(p.secs) ? Math.max(2, Math.round(acN(p.secs) * 100 / most)) : 0}%"></i></span><b><span class="ac-hid">${tt('工时', 'Hours')} </span>${acH(p.secs)}</b><b><span class="ac-hid">${tt('费用', 'Cost')} </span>${acCost(p, true)}</b></p>`).join('')}</div>${rest > 0 ? `<p class="ov-q">${tt(`另外还有 ${rest} 个项目，在总览里`, `${rest} more projects, on the overview`)}</p>` : ''}`;
+}
+const acPanelHas = () => acOn() && acMeasure(acAsk()) === acMeasure(AC_TODAY) && !AC.bad.has(acAsk());
+DKPLUG.figs.push({ key: 'today', at: 1, zh: '今天', en: 'Today', part: 'spend', more: ['费用明细', 'Cost in detail'],
+  // (the panel's own answer has today too, whichever day it is of: nothing is asked for beside it. Whose projects they
+  // are only today's own has, for the thread that lists them)
+  load: () => { if (fgPulled('where') || !(acPanelHas() || acFresh(acHeld(AC_TODAY), Date.now()))) acLoad(false, AC_TODAY); }, list: acTodayList, note: acTodayNote, strip: acTodayStrip,
+  day: () => { const t = acDayOne(), d = t && acDate(t.r.key); return d ? `${acMd(d)} ${acWeekday(d)}` : ''; },
+  threads: () => [
+    { key: 'week', head: `<b>${tt('最近 7 天', 'The last 7 days')}</b><span class="t">${tt('每天干活的时段、工时、费用', 'When at work, the hours, the cost')}</span>`, body: acWeekHtml },
+    { key: 'where', head: `<b>${tt('今天花在哪些项目', 'Where today went')}</b><span class="t">${tt('按工时排', 'By hours')}</span>`, body: acWhereHtml },
+  ] });
+document.addEventListener('click', e => { if (e.target && e.target.closest && e.target.closest('[data-ac-today]')) acLoad(true, AC_TODAY); });
 
 // ---------- what the person presses ----------
 document.addEventListener('click', e => {
   const at = e.target && e.target.closest ? e.target.closest('[data-ac-by], [data-ac-agent], [data-ac-pick], [data-ac-row], [data-ac-open], [data-ac-do]') : null;
-  if (!at || route.name !== 'over') return;
+  if (!at || !acOn()) return;
   const d = at.dataset, go = () => {
     AC.eye = null;
     render();
@@ -410,7 +495,7 @@ function acShowTip(say, x, top, foot) {
   acTip.style.transform = `translate(${Math.round(Math.min(innerWidth - w - 8, Math.max(8, x - w / 2)))}px, ${Math.round(y < 8 ? foot + 14 : y)}px)`;
 }
 function acPoint(e) {
-  const el = route.name === 'over' && e.target && e.target.closest ? e.target.closest('[data-ac-cells]') : null, j = AC.last;
+  const el = e.target && e.target.closest ? e.target.closest('[data-ac-cells]') : null, one = el && el.dataset.acOf === 'today' ? acDayOne() : null, j = one ? one.j : AC.last;
   if (!el || !j) return acHide();
   const b = el.getBoundingClientRect(), key = el.dataset.acCells, round = el.dataset.acRound !== undefined;
   let at = (e.clientX - b.left) / Math.max(1, b.width);
@@ -429,7 +514,7 @@ function acPoint(e) {
 }
 // (the dial's pieces one by one: a quarter of an hour, by Page Up and Page Down an hour; of a week an hour, a day)
 function acKey(e) {
-  const el = route.name === 'over' && e.target && e.target.closest ? e.target.closest('[data-ac-dial]') : null, j = AC.last, steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 4, PageDown: -4 };
+  const el = e.target && e.target.closest ? e.target.closest('[data-ac-dial]') : null, j = AC.last, steps = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 4, PageDown: -4 };
   if (!el || !j || e.metaKey || e.ctrlKey || e.altKey) return;
   const ring = el.querySelector('[data-ac-cells]'), r = ring && acList(j.rows).find(x => x.key === ring.dataset.acCells), n = r ? acCells(r).length : 0;
   if (e.key === 'Escape') return acHide();
@@ -449,3 +534,6 @@ document.addEventListener('pointerdown', e => { if (e.pointerType === 'touch') a
 document.addEventListener('pointerleave', acHide, { passive: true });
 document.addEventListener('scroll', acHide, { passive: true, capture: true });
 window.addEventListener('hashchange', acHide, { passive: true });
+
+// (this script comes after the desk's: its footer has the way to the card now)
+dkPlugged();

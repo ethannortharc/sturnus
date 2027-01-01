@@ -58,7 +58,7 @@ env.find = q => (q === '#xterm' ? env.xterm || null : !env.row ? null : q === '#
 const text = `
 ${line('const esc = ')}
 ${line('const tt = ')}
-let LANG = 'zh';
+let LANG = 'zh', BRIEF = false;
 const DKPLUG = { rows: {} };
 const store = { get: (k, d) => (k in env.kept ? env.kept[k] : d), set: (k, v) => { env.kept[k] = v; } };
 const location = { get hostname() { return env.host; }, reload: () => { env.reloaded = true; } };
@@ -78,7 +78,7 @@ const api = async (what, body) => { env.did.push([what, body]); const r = env.re
 const window = { focus: () => { env.focused++; }, addEventListener: (k, f, first) => { env.on.window[k] = f; if (k === 'keydown' && first !== true) throw new Error('heard after the page'); }, applyLang: () => { env.lang++; }, render: () => { env.drawn++; } };
 const document = { body: page, get hidden() { return env.hidden; }, get activeElement() { return env.active || page; }, createElement: t => new El(t), addEventListener: (k, f) => { env.on.document[k] = f; }, getElementById: id => (env.drawn_anew && env.drawn_anew.id === id ? env.drawn_anew : null), querySelectorAll: q => { if (q === 'iframe') return [frame_of(), env.web].filter(Boolean); env.sought = q; env.looked_at++; return env.foot.map(r => ({ getBoundingClientRect: () => r })); } };
 ${fs.readFileSync(input.js, 'utf8')}
-return { CMP, DKPLUG, window, load: cmpLoad, setLang: l => { LANG = l; }, reset: () => { cmpAway(); CMP.home = CMP.key = ''; CMP.known = false; CMP.fails = 0; clearTimeout(CMP.again); } };
+return { CMP, DKPLUG, window, load: cmpLoad, setLang: l => { LANG = l; }, setBrief: b => { BRIEF = b; }, reset: () => { cmpAway(); CMP.home = CMP.key = ''; CMP.known = false; CMP.fails = 0; clearTimeout(CMP.again); } };
 `;
 const settle = () => new Promise(r => setImmediate(r));
 (async () => {
@@ -133,6 +133,7 @@ const settle = () => new Promise(r => setImmediate(r));
   say({ regulus: 'refused' }); out.refused = [now(), row()]; await later(9000000); await w.load(); out.refused_later = now();
   env.answer = { ok: true, home: HOME, key: 'another-key' }; await w.load(); out.rekeyed = frame().address;
   // (the deck opened at its name; an address that is none)
+  w.setBrief(true); await w.load(); out.brief = [now(), row()]; w.setBrief(false);
   env.host = 'pet.example.com'; await w.load(); out.own = [now(), row()]; env.host = '127.0.0.1';
   out.odd = [];
   for (const home of ['http://pet.example.com', 'javascript:alert(1)', HOME + '/x', '<img src=x>', 7, null]) { env.answer = { ok: true, home, key: KEY }; await w.load(); out.odd.push(now()); }

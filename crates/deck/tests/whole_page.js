@@ -2,9 +2,10 @@
 // of the built-in plugins named, over a page that only knows its elements' ids. For the tests of what goes through more
 // than one script: crates/machine/tests/frame_page.js, crates/reviews/tests/briefing_page.js, pack_anew_page.js, product_page.js.
 //
-// require('…/whole_page.js')({root: the repository, plugins: [ids, in their order]}) answers frame(mobile, hash, more):
+// require('…/whole_page.js')({root: the repository, plugins: [ids, in their order; `id/file` another script of one's]}) answers frame(mobile, hash, more):
 // `kept` what the browser had kept, `keeps` that it goes on keeping, `held` what it holds for this window until it is shut
-// (without it the page can hold nothing there), `append` what is done with a script put on the page.
+// (without it the page can hold nothing there), `append` what is done with a script put on the page, `brief` that this
+// browser is signed in for this time only.
 // The scripts of each frame are read by the engine as its own: what it has learned of one frame's globals is not taken for
 // another's, which would then not see what the first had not.
 'use strict';
@@ -18,7 +19,7 @@ const read = f => fs.readFileSync(`${input.root}/${f}`, 'utf8');
 const index = read('web/index.html'), scripts = [...index.matchAll(/<script src="([^"]+)"/g)].map(m => 'web/' + m[1]);
 const nothing = () => {};
 
-function frame(mobile, hash, { kept = {}, keeps, held, append } = {}) {
+function frame(mobile, hash, { kept = {}, keeps, held, append, brief } = {}) {
   const heard = {}, ids = {}, asked = [], focused = [], waits = [], media = [], sized = new Set(), noted = [], fits = (q, small) => (q.includes('max-width') ? small : !small && q.includes('min-width'));
   class Element {
     constructor(id = '') { Object.assign(this, { id, style: { setProperty: nothing, removeProperty: nothing }, dataset: {}, hears: {}, clientWidth: 400, offsetWidth: 120, hidden: false, value: '', html: '', own: [], tagName: 'DIV', isConnected: true, classList: { toggle: nothing, add: nothing, remove: nothing, contains: () => false } }); }
@@ -35,7 +36,7 @@ function frame(mobile, hash, { kept = {}, keeps, held, append } = {}) {
     appendChild() {} prepend() {} remove() {} blur() {} scrollIntoView() {} getBoundingClientRect() { return { top: 0, left: 0, width: 0, height: 0 }; }
   }
   const root = new Element(), app = new Element(), edge = new Element(), body = new Element();
-  body.tagName = 'BODY'; if (append) body.appendChild = append; root.insertAdjacentHTML('', index);
+  body.tagName = 'BODY'; if (brief) root.dataset.brief = '1'; if (append) body.appendChild = append; root.insertAdjacentHTML('', index);
   // (one that hears a thing on its way down hears it before those that hear it on its way up)
   const listen = (k, f, how) => { const all = heard[k] = heard[k] || Object.assign([], { early: 0 }); if (how === true || (how && how.capture)) all.splice(all.early++, 0, f); else all.push(f); };
   // (what is asked for by more than an id: the page's frame, and the two menus' lines and buttons, by the words asked with)
@@ -50,7 +51,7 @@ function frame(mobile, hash, { kept = {}, keeps, held, append } = {}) {
     setInterval: nothing, clearInterval: nothing, setTimeout: nothing, clearTimeout: nothing, requestAnimationFrame: nothing, getComputedStyle: () => ({ getPropertyValue: () => '' }), addEventListener: listen, removeEventListener: nothing,
     innerWidth: mobile ? 390 : 1440, innerHeight: 844, performance, crypto: globalThis.crypto, URL, Headers, AbortController, TextEncoder, TextDecoder, AbortSignal,
     // (a value in a selector's quotes is read as it stands by the elements of small_page.js: nothing to escape)
-    CSS: { escape: String, supports: () => false },
+    CSS: { escape: String, supports: () => false }, open: nothing,
     // (what is asked of the deck waits until it is answered: named by its path, or by what it asks to be done)
     fetch: (url, o = {}) => new Promise(ok => { const sent = o.body ? JSON.parse(o.body) : null; asked.push(String(url)); waits.push({ what: (sent && sent.do) || String(url).split('?')[0], url: String(url), sent, ok }); }), Element, HTMLElement: Element,
     ResizeObserver: class { constructor(f) { this.f = f; this.on = new Set(); sized.add(this); } observe(el) { this.on.add(el); } disconnect() { this.on.clear(); } }, MutationObserver: class { constructor(f) { noted.push(f); } observe() {} disconnect() {} } });
@@ -59,7 +60,7 @@ function frame(mobile, hash, { kept = {}, keeps, held, append } = {}) {
   world.history = { replaceState: (_, __, to) => { world.location.hash = to; } };
   const run = (src, filename = 'test') => vm.runInContext(src, world, { filename }), nth = ++frames, load = f => run(`${read(f)}\n// ${nth}`, f);
   for (const f of scripts) load(f);
-  for (const p of input.plugins) load(`crates/${p}/web/${p}.js`);
+  for (const p of input.plugins) { const [of, file = of] = p.split('/'); load(`crates/${of}/web/${file}.js`); }
   const tell = (k, e) => { for (const f of (heard[k] || []).slice()) { f(e); if (e && e.over) break; } };
   // (from now on the elements of these ids are real ones, of crates/publish/tests/small_page.js: what is put into them is
   // parsed, typed in and pressed, and one of them may have the keyboard. MARKUP: what stands in each at first. ALL: they
@@ -85,7 +86,7 @@ function frame(mobile, hash, { kept = {}, keeps, held, append } = {}) {
     // (until what was begun has come to where it waits for something)
     quiet: async () => { for (let n = 0; n < 6; n++) await new Promise(f => setImmediate(f)); },
     // (V answers the oldest of what waits by that name, or the NTH after it, with STATUS. Answers what was sent with it)
-    answer: async (what, v, nth = 0, status = 200) => { const w = of(what)[nth]; if (!w) throw new Error(`${what} was not asked for`); waits.splice(waits.indexOf(w), 1); w.ok({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(v)), text: async () => JSON.stringify(v) }); for (let n = 0; n < 6; n++) await new Promise(f => setImmediate(f)); return w.sent; },
+    answer: async (what, v, nth = 0, status = 200) => { const w = of(what)[nth]; if (!w) throw new Error(`${what} was not asked for`); waits.splice(waits.indexOf(w), 1); w.ok({ ok: status < 400, status, headers: new Headers(), json: async () => JSON.parse(JSON.stringify(v)), text: async () => JSON.stringify(v) }); for (let n = 0; n < 6; n++) await new Promise(f => setImmediate(f)); return w.sent; },
     // (the mouse pressed on the page, and let go: then what a press does (ACT), then what the page had put off until after it)
     down: (target = body) => tell('pointerdown', { pointerType: 'mouse', button: 0, target }),
     up: (target = body, act = nothing) => { const was = world.setTimeout, later = []; world.setTimeout = (f, ms) => { if (!ms) later.push(f); }; tell('pointerup', { pointerType: 'mouse', button: 0, target }); act(); world.setTimeout = was; for (const f of later) f(); },

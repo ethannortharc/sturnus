@@ -1,0 +1,36 @@
+/* Sturnus: the figures (figures.js): the row on 「统计」 and on 总览, and the desk's card. Everything stands on the
+   overview's own panels (over.css: .ov-pan, .ov-lnk) and takes its colours from the desk's (desk.css: --dk-*). */
+
+/* ---------- the page 「统计」 ---------- */
+/* (what is shown here asks the width of the overview, as it does there: the container `ov`) */
+.fg-body { container: ov / inline-size; display: flex; flex-direction: column; gap: 28px; color: var(--dk-ink); }
+.fg-body > .ov-plug { gap: 34px; }
+.fg-body > div:empty { display: none; }
+.fg-tabs { --h-ink: var(--dk-ink); --h-mut: var(--dk-mut); margin: 0; border-bottom: 1px solid var(--dk-hair); }
+.fg-tabs > button { margin-bottom: -1px; padding: 8px 14px 10px; cursor: pointer; }
+.fg-body [data-plug-part], .ov-body [data-plug-part] { scroll-margin-top: 12px; }
+
+/* ---------- the row: two groups of three ---------- */
+.fg-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(420px, 100%), 1fr)); gap: 12px; }
+.fg-g h3 i, .fg-c h3 i { margin-left: 6px; font-style: normal; font-weight: 400; color: var(--dk-faint); }
+.fg-g h3 .ov-lnk { font-size: 12px; font-weight: 400; color: var(--dk-mut); }
+.fg-l { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px 20px; margin: 0; font-variant-numeric: tabular-nums; }
+.fg-f { min-width: 0; }
+.fg-f dt { font-size: 12px; line-height: 17px; color: var(--dk-mut); }
+.fg-f dd { margin: 0; }
+.fg-f b { font-size: 24px; line-height: 32px; font-weight: 640; letter-spacing: -.02em; color: var(--dk-ink); }
+.fg-f u { margin-left: 3px; text-decoration: none; font-size: 12.5px; color: var(--dk-mut); }
+.fg-f sup { margin-left: 1px; font-size: 11px; line-height: 0; color: var(--dk-faint); }
+.fg-f dd > span:not(.ac-un) { display: block; font-size: 11.5px; line-height: 16px; color: var(--dk-faint); overflow-wrap: anywhere; }
+.fg-f em { display: inline-block; margin-left: 8px; padding: 0 7px; border-radius: 999px; background: var(--dk-you-tint); font-style: normal; font-size: 11.5px; line-height: 19px; color: var(--dk-you-ink); vertical-align: 4px; white-space: nowrap; }
+.fg-n { margin: 0; font-size: 12px; line-height: 18px; color: var(--dk-faint); overflow-wrap: anywhere; }
+
+/* ---------- the desk's card ---------- */
+.fg-c { min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.fg-c + .fg-c { padding-top: 16px; border-top: 1px solid var(--dk-hair); }
+.fg-c h3 { margin: 0; font-size: 13px; line-height: 20px; font-weight: 600; }
+.fg-c + .dk-ths { margin-top: 4px; }
+@container ov (max-width: 520px) {
+  .fg-l { gap: 12px; }
+  .fg-f b { font-size: 20px; line-height: 28px; }
+}

@@ -52,6 +52,7 @@ pub const VIEWS: &[(&str, &str, &str)] = &[
     ("sessions", "会话 · 全部", "Sessions · all"),
     ("plans", "定时", "By the clock"),
     ("agents", "agent 和账号", "Agents and accounts"),
+    ("figures", "统计", "Figures"),
     ("rules", "agent 的规则", "Rules for agents"),
     (
         "session/chat",
@@ -475,6 +476,15 @@ pub const FATES: &[(&str, &str, &str)] = &[
     ("other", "交给了会话", "Handed to a session"),
 ];
 
+/// Views that have another name since: (what they were counted under, their name now). What the record holds under the
+/// old name, and what a page left open from before still sends, is told under the new one.
+const RENAMED: &[(&str, &str)] = &[("machine", "figures")];
+
+/// The name the view NAME, as the record has it, goes by now.
+pub fn view_now(name: &str) -> &str {
+    RENAMED.iter().find(|r| r.0 == name).map_or(name, |r| r.1)
+}
+
 /// The name the view NAME is kept under: itself when it is one of the page's own (`VIEWS`), or one of their kinds
 /// with a tab of no name (`session/other`); else, where its first word is none of theirs, a registered built-in
 /// plugin's (BUILTINS: each its id and the views of its page): its id, or its id and one of its views, and
@@ -670,6 +680,12 @@ mod tests {
 
     #[test]
     fn every_name_is_of_the_shape_names_have_and_labelled_in_both_languages() {
+        for (was, now) in RENAMED {
+            assert!(VIEWS.iter().any(|v| v.0 == *now), "{now} is no view");
+            assert!(!VIEWS.iter().any(|v| v.0 == *was), "{was} is one still");
+            assert_eq!(view_now(was), *now);
+        }
+        assert_eq!(view_now("desk"), "desk");
         for (n, zh, en) in VIEWS.iter().chain(ACTIONS).chain(FATES) {
             assert!(crate::a_name(n), "{n}");
             assert!(!zh.is_empty() && !en.is_empty(), "{n}");

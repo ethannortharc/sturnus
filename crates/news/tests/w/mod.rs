@@ -595,7 +595,7 @@ impl W {
 
     /// A phone paired, and its key.
     pub fn phone_key(&self) -> String {
-        let code = self.web.access.pair_code();
+        let code = self.web.access.pair_code().unwrap();
         self.web.access.pair(&code, "test phone", "本机").0.unwrap()
     }
 }

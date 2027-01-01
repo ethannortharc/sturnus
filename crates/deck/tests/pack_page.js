@@ -190,7 +190,7 @@ __pending.push((async () => {
   __out.push(['act · off seen from a package page', JSON.stringify({ cached: Object.keys(PK.m).length, drawn: drawnN > 0, list: [PK.list.on, PK.list.rows[0].behind, PK.list.rows[0].version] })]);
   dkOn = () => false; render = () => {};
   // (an action the deck never answers is given up: its control is free again)
-  PK.wait = 30; api = () => new Promise(() => {}); __told.length = 0;
+  PK.wait = 30; api = (_what, _body, most) => new Promise((_, no) => setTimeout(() => no(new Error('sturnus 服务没有回应')), most * 1000)); __told.length = 0;
   const lost = await pkAct({ do: 'update', id: id3 });
   __out.push(['act · no answer', JSON.stringify({ ok: lost.ok, told: __told.length, going: [...(PK.going || new Map()).keys()].filter(k => k.startsWith('update|')).length })]);
   PK.wait = 0;

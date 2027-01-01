@@ -9,6 +9,7 @@
 
 mod w;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde_json::{Value, json};
@@ -3054,7 +3055,7 @@ fn the_route_gives_the_figures_and_amail_usage_active_says_them_plainly() {
         assert_eq!(st, 200);
         for k in [
             "by", "agent", "now", "clock", "seen", "since", "read", "agents", "rows", "open",
-            "run", "usual", "limits",
+            "run", "usual", "limits", "prices", "spend_behind",
         ] {
             assert!(r.get(k).is_some(), "{k}: {r}");
         }
@@ -3072,12 +3073,14 @@ fn the_route_gives_the_figures_and_amail_usage_active_says_them_plainly() {
         assert!(text.contains("By day (index"), "{text}");
         assert!(
             text.contains(
-                "2026-03-10 Tue    9    1.0 h    1.0 h   1.0 / 1   1.0 h (10:00-11:01)  0;  0 min*  -  1.0 h"
+                "2026-03-10 Tue    9    1.0 h    1.0 h   1.0 / 1   1.0 h (10:00-11:01)  0;  0 min*  -  1.0 h;  -  -"
             ),
             "{text}"
         );
         assert!(
-            text.contains(&format!("1.0 h    0 min  {MARKUP} line two (claude 0a1b2c3d)")),
+            text.contains(&format!(
+                "1.0 h    0 min          -  {MARKUP} line two (claude 0a1b2c3d)"
+            )),
             "{text}"
         );
         let (text, code) = run(&["active", "--by", "week", "--json"]).join().unwrap();
@@ -3099,6 +3102,246 @@ fn the_route_gives_the_figures_and_amail_usage_active_says_them_plainly() {
         usage::names::amail_name(&s(&["usage", "active", "--by", "week"])).as_deref(),
         Some("usage/active")
     );
+}
+
+/// A session's answer at T: MODEL's, in FOLDER, of a million tokens in and none out.
+fn used(t: f64, session: &str, folder: &str, model: &str, id: &str) -> String {
+    line(
+        "assistant",
+        t,
+        json!({"id": id, "type": "message", "role": "assistant", "model": model,
+            "content": [{"type": "text", "text": "zq"}], "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1_000_000, "output_tokens": 0}}),
+        json!({"requestId": id, "sessionId": session, "cwd": folder}),
+    )
+}
+
+/// What the work of each day, project and session cost stands beside its hours
+/// (`docs/design/briefs/82-cost-by-project.md`): by the same days, midnight to midnight, and under the same projects.
+/// One session, on no project of the record, that worked in two folders: what each cost is under each, by day, by week
+/// and in 「费用」, where the session shows what of it was that project's.
+#[test]
+fn what_a_session_cost_in_two_folders_is_under_both() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 10, 12, 0));
+    let u = w.usage(&[]);
+    let (dear, price) = ("claude-opus-5-5", a_million());
+    put(
+        &claude_file(&w, "-zq-one", S1),
+        &[
+            used(at(3, 9, 9, 0), S1, P1, dear, "a1"),
+            used(at(3, 10, 10, 0), S1, P2, dear, "a2"),
+            used(at(3, 10, 11, 0), S1, P2, dear, "a3"),
+        ],
+    );
+    u.spend_pass().unwrap();
+    worked(
+        &w,
+        &[
+            ("claude", S1, P1, at(3, 9, 8, 0), at(3, 9, 11, 0)),
+            ("claude", S1, P2, at(3, 10, 9, 0), at(3, 10, 11, 0)),
+        ],
+    );
+    // (project -> hours, cost, and its session's cost)
+    let of = |by: &str, of: &str| -> BTreeMap<String, (Value, f64, f64)> {
+        let r = asked(&u, by, "", of);
+        let ps = r["open"]["projects"].as_array().unwrap();
+        ps.iter()
+            .map(|p| {
+                assert_eq!(
+                    (&p["sessions"], p["list"].as_array().unwrap().len()),
+                    (&json!(1), 1)
+                );
+                let cost = |v: &Value| v["spent"]["cost"].as_f64().unwrap();
+                let name = p["name"].as_str().unwrap().to_string();
+                (name, (p["secs"].clone(), cost(p), cost(&p["list"][0])))
+            })
+            .collect()
+    };
+    let (one, two) = ("made-up/proj-one", "made-up/proj-two");
+    let monday = of("day", "2026-03-09");
+    assert_eq!((monday.len(), monday[one].1), (1, price));
+    let tuesday = of("day", "2026-03-10");
+    assert_eq!((tuesday.len(), tuesday[two].1), (1, 2.0 * price));
+    let week = of("week", "");
+    assert_eq!(week.len(), 2);
+    assert_eq!((week[one].1, week[one].2), (price, price));
+    assert_eq!((week[two].1, week[two].2), (2.0 * price, 2.0 * price));
+    // (its hours are under the one it worked longest in)
+    assert_eq!((&week[one].0, &week[two].0), (&json!(5 * 3600), &json!(0)));
+    let all = u.spend_report(2, None).unwrap();
+    let costs: Vec<_> = (all["projects"].as_array().unwrap().iter())
+        .map(|p| {
+            (
+                p["name"].clone(),
+                p["cost"].clone(),
+                p["list"][0]["cost"].clone(),
+            )
+        })
+        .collect();
+    let row = |name: &str, n: f64| (json!(name), json!(n * price), json!(n * price));
+    assert_eq!(costs, [row(two, 2.0), row(one, 1.0)]);
+    assert_eq!(all["sessions"][0]["cost"], json!(3.0 * price));
+}
+
+/// Tokens of a day on which no time at work was read, and of an agent of which none was: the day is a row, the agent
+/// one to choose.
+#[test]
+fn what_is_known_by_its_tokens_only_is_shown_too() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 10, 12, 0));
+    let u = w.usage(&[]);
+    worked(&w, &[("claude", S1, P1, at(3, 10, 9, 0), at(3, 10, 10, 0))]);
+    w.book
+        .tx(|c| {
+            c.execute_batch(
+                "INSERT INTO us_spend(day,agent,folder,session,model,requests,uncached) VALUES
+                 ('2026-03-09','codex','/zq/one','a','gpt-6.2-sol',1,1000),
+                 ('2026-03-10','codex','/zq/one','a','gpt-6.2-sol',1,2000)",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let rows = |by: &str, agent: &str| -> Vec<(String, Value)> {
+        let r = asked(&u, by, agent, "");
+        let names: Vec<_> = (r["agents"].as_array().unwrap().iter())
+            .map(|a| a["agent"].clone())
+            .collect();
+        assert_eq!(names, ["claude", "codex"]);
+        (r["rows"].as_array().unwrap().iter())
+            .map(|r| {
+                (
+                    r["key"].as_str().unwrap().into(),
+                    r["spent"]["tokens"].clone(),
+                )
+            })
+            .collect()
+    };
+    let day = |d: &str, n: i64| (format!("2026-03-{d}"), json!(n));
+    assert_eq!(rows("day", ""), [day("10", 2000), day("09", 1000)]);
+    assert_eq!(rows("day", "codex"), [day("10", 2000), day("09", 1000)]);
+    assert_eq!(rows("week", ""), [day("09", 3000)]);
+}
+
+/// More projects than are listed, some with a model that has no price: those listed and the rest come to what the day
+/// and the week have.
+#[test]
+fn the_projects_and_the_rest_of_them_come_to_the_whole() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 10, 12, 0));
+    let u = w.usage(&[]);
+    worked(&w, &[("claude", S1, P1, at(1, 1, 9, 0), at(1, 1, 10, 0))]);
+    w.book
+        .tx(|c| {
+            c.execute_batch(
+                "WITH RECURSIVE s(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM s WHERE n<699)
+                 INSERT INTO us_spend(day,agent,folder,session,model,requests,uncached)
+                 SELECT date('2026-03-10','-'||(n%14)||' days'),'claude','/zq/'||(n%101),'s'||n,
+                 CASE WHEN n%5=3 THEN 'zq-no-price' ELSE 'claude-opus-5-5' END,1,10000 FROM s",
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    for by in ["day", "week"] {
+        let r = asked(&u, by, "", "");
+        let (ps, rest) = (
+            r["open"]["projects"].as_array().unwrap(),
+            &r["open"]["rest"],
+        );
+        assert!(ps.len() == report::PROJECTS_MOST && rest["projects"].as_i64().unwrap() > 0);
+        for k in ["tokens", "cost"] {
+            let sum = (ps.iter().chain([rest]))
+                .map(|p| p["spent"][k].as_f64().unwrap_or(0.0))
+                .sum::<f64>();
+            let whole = r["rows"][0]["spent"][k].as_f64().unwrap();
+            assert!((sum - whole).abs() < 0.01, "{by} {k}: {sum} of {whole}");
+        }
+        assert_eq!(rest["spent"]["unpriced"], json!(true), "{by}");
+    }
+}
+
+#[test]
+fn what_the_work_cost_stands_beside_its_hours() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    w.set_now(at(3, 10, 12, 0));
+    let u = w.usage(&[]);
+    let (dear, odd) = ("claude-opus-5-5", "zq-no-price");
+    let price = a_million();
+    // (at one in the night: the calendar's Tuesday, as its hours are; a minute before midnight: Monday)
+    put(
+        &claude_file(&w, "-zq-one", S1),
+        &[
+            used(at(3, 9, 23, 59), S1, P1, dear, "a1"),
+            used(at(3, 10, 1, 0), S1, P1, dear, "a2"),
+            used(at(3, 10, 9, 0), S1, P1, dear, "a3"),
+        ],
+    );
+    // (a session of two models, one of them without a price; and one with none but that)
+    put(
+        &claude_file(&w, "-zq-two", S2),
+        &[
+            used(at(3, 10, 10, 0), S2, P2, dear, "b1"),
+            used(at(3, 10, 10, 1), S2, P2, odd, "b2"),
+        ],
+    );
+    put(
+        &claude_file(&w, "-zq-three", S3),
+        &[used(at(3, 10, 11, 0), S3, "/zq/three", odd, "c1")],
+    );
+    u.spend_pass().unwrap();
+    worked(
+        &w,
+        &[
+            ("claude", S1, P1, at(3, 9, 22, 0), at(3, 10, 2, 30)),
+            ("claude", S2, P2, at(3, 10, 9, 30), at(3, 10, 11, 0)),
+        ],
+    );
+    let r = asked(&u, "day", "", "");
+    let cost = |v: &Value| (v["spent"]["cost"].clone(), v["spent"]["unpriced"].clone());
+    let of = |n: f64, part: bool| (json!(n * price), json!(part));
+    assert_eq!(cost(&r["rows"][0]), of(3.0, true));
+    assert_eq!(cost(&r["rows"][1]), of(1.0, false));
+    assert_eq!(r["rows"][0]["spent"]["tokens"], json!(5_000_000));
+    // (Sunday, on which nothing was used, says nothing rather than zero dollars)
+    let u2 = asked(&u, "week", "", "");
+    assert_eq!(cost(&u2["rows"][0]), of(4.0, true));
+    let ps = r["open"]["projects"].as_array().unwrap();
+    let names: Vec<&str> = ps.iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["made-up/proj-one", "made-up/proj-two", "zq/three"]);
+    assert_eq!(cost(&ps[0]), of(2.0, false));
+    assert_eq!(cost(&ps[1]), of(1.0, true));
+    assert_eq!(cost(&ps[1]["list"][0]), of(1.0, true));
+    // (of a session whose tokens alone are known: it is there, with no hours and no price)
+    assert_eq!(
+        (
+            &ps[2]["secs"],
+            &ps[2]["spent"]["cost"],
+            &ps[2]["list"][0]["id"]
+        ),
+        (&json!(0), &Value::Null, &json!(S3))
+    );
+    // (the projects come to what the day has)
+    let all: f64 = ps.iter().filter_map(|p| p["spent"]["cost"].as_f64()).sum();
+    assert_eq!(json!(all), r["rows"][0]["spent"]["cost"]);
+    // (Monday chosen: its own; one agent asked for: only its own)
+    let monday = asked(&u, "day", "", "2026-03-09");
+    assert_eq!(cost(&monday["open"]["projects"][0]), of(1.0, false));
+    let codex = asked(&u, "day", "codex", "");
+    assert_eq!(codex["rows"][0]["spent"], Value::Null);
+    assert_eq!(codex["open"]["projects"], json!([]));
+    let text = report::text_of(&r);
+    let dollars = |n: f64| format!("${:.2}", n * price);
+    for want in [
+        format!("{}*  5.0M", dollars(3.0)),
+        format!("{}   1  made-up/proj-one", dollars(2.0)),
+        "unpriced   1  zq/three".into(),
+    ] {
+        assert!(text.contains(&want), "{want}: {text}");
+    }
 }
 
 #[test]
@@ -3147,6 +3390,18 @@ fn an_answer_is_cut_to_fit_and_says_so() {
 
 // ---------- the panel ----------
 
+/// What a million tokens in cost, of the model `a_week` has them of.
+fn a_million() -> f64 {
+    let t = sturnus_usage::prices::Tokens {
+        requests: 1,
+        input: 1_000_000,
+        ..Default::default()
+    };
+    sturnus_usage::prices::Prices::here()
+        .cost("claude-opus-5-5", "", "", &t)
+        .unwrap()
+}
+
 /// Six days of a made-up person's agents up to Tuesday 2026-03-10, noon, the same as the figures' test has them, and a
 /// day before those; the week's allowance of one sign-in; a session whose name is markup.
 fn a_week(w: &W) -> Usage {
@@ -3156,6 +3411,11 @@ fn a_week(w: &W) -> Usage {
     w.set_now(at(3, 10, 12, 0));
     seen(w, at(3, 10, 9, 4), at(3, 10, 9, 40));
     seen(w, at(3, 10, 11, 20), at(3, 10, 11, 30));
+    put(
+        &claude_file(w, "-zq-one", S1),
+        &[used(at(3, 10, 9, 30), S1, P1, "claude-opus-5-5", "a1")],
+    );
+    u.spend_pass().unwrap();
     worked(
         w,
         &[
@@ -3273,7 +3533,10 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
             assert!(h.contains(x), "{name} does not say {x}: {h}");
         }
     };
-    assert_eq!(out["parts"], json!(["over", "active"]));
+    assert_eq!(
+        out["parts"],
+        json!([["over", "active"], ["figures", "active"]])
+    );
     says("first", &["读取中"]);
     // (it comes in once)
     says("enter", &["class=\"ac in all\""]);
@@ -3374,7 +3637,7 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
             "aria-pressed=\"true\">Codex</button>",
         ],
     );
-    beside_the_agents(&out, &html, &says);
+    beside_the_agents(&html, &says);
     assert!(!html("codex").contains("天平均") && !html("codex").contains("空档"));
     // (weeks: the days on the axis, what a day has on average)
     says(
@@ -3433,6 +3696,29 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
     );
     // (asked for once a minute, not from a tab that is hidden, and after failures ever more seldom)
     let l = &out["loop"];
+    // (four minutes: today once a minute; the week, which cannot be read, after 30 and 60 seconds and then 120)
+    let apart = &l["apart"];
+    let (day, week) = (&apart["by=day&agent=&of="], &apart["by=week&agent=&of="]);
+    assert!((4..=5).contains(&day.as_u64().unwrap()), "{apart}");
+    assert!((3..=4).contains(&week.as_u64().unwrap()), "{apart}");
+    // (what the row says of today and what the panel's table does: the same hours, whichever day is looked at)
+    let one = &out["one_today"];
+    for (k, row, table) in [
+        ("first", "1小时", " 1.0 "),
+        ("older", "2小时", " 2.0 "),
+        ("later", "3小时", " 3.0 "),
+        ("unread", "5小时", " 5.0 "),
+    ] {
+        assert_eq!(one[k][0], json!(row), "{k}: {one}");
+        assert!(one[k][1].as_str().unwrap().contains(table), "{k}: {one}");
+    }
+    assert_eq!(one["unread"][2], json!(true), "it is said: {one}");
+    assert_eq!(one["older_asked"], json!(["2026-03-09"]));
+    assert_eq!(
+        one["minutes"],
+        json!(["2026-03-09", "2026-03-09", "2026-03-09"])
+    );
+    assert_eq!(one["back"], json!([false, true, [""], true]), "read again");
     let n = |k: &str| l[k].as_i64().unwrap();
     assert!((1..=2).contains(&n("minute")) && n("hidden") == 0, "{l}");
     assert!((4..=10).contains(&n("failing")), "{l}");
@@ -3440,6 +3726,7 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
     says("none", &["没读到活动统计", "data-ac-do=\"again\""]);
     says("again", &["活跃指数"]);
     further_scenes(&out, &html, &says);
+    todays_figures(&out["today"]);
     // (no name is markup anywhere, and nothing that is no word)
     let all = out["html"]
         .as_object()
@@ -3465,13 +3752,16 @@ fn the_panel_draws_what_the_route_answered_and_every_name_as_text() {
 }
 
 /// The person's time beside the agents' (`docs/design/briefs/72-person-and-agents.md`) as the panel draws it.
-fn beside_the_agents(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str, &[&str])) {
+fn beside_the_agents(html: &dyn Fn(&str) -> String, says: &dyn Fn(&str, &[&str])) {
     // (two lengths side by side, each with whose it is for who hears the page)
-    let two = |agents: &str, you: &str| {
+    let three = |agents: &str, you: &str, cost: &str| {
         format!(
-            "<b><span class=\"ac-hid\">agent </span>{agents}</b><b class=\"y\"><span class=\"ac-hid\">你 </span>{you}</b>"
+            "<b><span class=\"ac-hid\">agent </span>{agents}</b><b class=\"y\"><span class=\"ac-hid\">你 </span>{you}</b><b class=\"c\"><span class=\"ac-hid\">费用 </span>{cost}</b>"
         )
     };
+    let two = |agents: &str, you: &str| three(agents, you, "–");
+    // (the one session whose tokens there are: a million in, of a model with a price)
+    let one = format!("${:.2}", a_million());
     // (today: there 8:58–9:40 and 11:20–11:30, 52 minutes, to 5.25 hours in all; of the 4.5 at work 40 minutes with them)
     says(
         "day",
@@ -3491,7 +3781,7 @@ fn beside_the_agents(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&
             "<td><u>≈</u>0.2</td><td>1:5.5</td>",
             "<span>≈ 只按你说的话推算，偏少</span>",
             // (whose it was; what was nobody's)
-            &two("3.5 小时", "42 分钟"),
+            &three("3.5 小时", "42 分钟", &one),
             "另有 10 分钟你在看页面、没说话，分不到哪个项目。",
         ],
     );
@@ -3508,7 +3798,34 @@ fn beside_the_agents(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&
     let not = |name: &str, x: &str| assert!(!html(name).contains(x), "{name} says {x}");
     not("day", "起才记你看页面的时间");
     // (a project opened: its session's hours and the person's, each in its column)
-    says("open", &[&format!("{}</li>", two("3.5 小时", "42 分钟"))]);
+    says(
+        "open",
+        &[
+            &format!("{}</li>", three("3.5 小时", "42 分钟", &one)),
+            "，1.0M token</i>",
+            "<p class=\"u\"><span>1.0M token，缓存命中 0%</span></p>",
+        ],
+    );
+    // (and in the figures of the day, and its row; Monday, with none, has a dash)
+    says(
+        "day",
+        &[
+            &format!("<dt>按 API 价格</dt><dd><b>{one}</b><span>平均每小时工时 $"),
+            "<dt>用掉的 token</dt><dd><b>1.0M</b><span>缓存命中 0%</span></dd>",
+            &format!("<td>1:6.1</td><td>{one}</td></tr>"),
+            "<td>1:5.5</td><td>–</td></tr>",
+            &format!("共 5.3 小时，{one}</span>"),
+            "费用按 API 价格估算",
+        ],
+    );
+    says(
+        "picked",
+        &["<dt>按 API 价格</dt><dd><b>–</b><span>没用 token</span></dd>"],
+    );
+    says(
+        "codex",
+        &["<dt>按 API 价格</dt><dd><b>–</b><span>没用 token</span></dd>"],
+    );
     says(
         "day_en",
         &["<span class=\"ac-hid\">Agents </span>3.5 h</b>"],
@@ -3639,7 +3956,106 @@ fn beside_the_agents(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&
             "var(--ac-you) 98.958% 99.306%, transparent 99.306% 100%",
         ],
     );
-    assert_eq!(out["parts"], json!(["over", "active"]));
+}
+
+/// Today's figures, as the row on 「统计」 and on 总览 and the desk's card have them (T: what `active_page.js` tells of
+/// them): out of the panel's own answer while it is of today and of all agents, and out of one of their own else.
+fn todays_figures(t: &Value) {
+    let has = |k: &str, words: &[&str]| {
+        let h = t[k]
+            .as_str()
+            .unwrap_or_else(|| panic!("{k} is no text: {}", t[k]));
+        for x in words {
+            assert!(h.contains(x), "{k} does not say {x}: {h}");
+        }
+    };
+    let (all, claude) = ("by=day&agent=&of=", "by=week&agent=codex&of=");
+    assert_eq!(t["part"], json!("spend"));
+    assert_eq!(
+        t["none"],
+        json!([
+            [
+                ["work", "累计工时", "<b>–</b>", ""],
+                ["you", "你的时间", "<b>–</b>", ""],
+                ["cost", "按 API 价格", "<b>–</b>", ""]
+            ],
+            "读取中……",
+            "",
+            ""
+        ])
+    );
+    assert_eq!(t["once"], json!([all]), "shown twice, asked for once");
+    assert_eq!(
+        t["list"],
+        json!([
+            [
+                "work",
+                "累计工时",
+                "<b>5.3</b><u>小时</u>",
+                "在干活 4.5 小时"
+            ],
+            [
+                "you",
+                "你的时间",
+                "<b>52</b><u>分钟</u>",
+                "你和 agent 1 : 6.1"
+            ],
+            ["cost", "按 API 价格", "<b>$4.00</b>", "1.0M token"]
+        ])
+    );
+    assert_eq!(
+        t["list_en"][0],
+        json!([
+            "work",
+            "Hours in all",
+            "<b>5.3</b><u>h</u>",
+            "at work 4.5 h"
+        ])
+    );
+    assert_eq!(
+        (&t["day"], &t["note"]),
+        (&json!("3月10日 周二"), &json!(""))
+    );
+    has(
+        "strip",
+        &[
+            "data-ac-cells=\"2026-03-10\" data-ac-of=\"today\"",
+            "class=\"now\"",
+        ],
+    );
+    assert_eq!(t["apart"], json!(true), "the panel is on weeks of Codex");
+    assert_eq!(t["both"], json!([all, claude]));
+    // (a piece of its strip is said out of its own answer; the panel, on weeks, has no such day)
+    assert_eq!(t["tip"][0][0], json!("09:15–09:30"));
+    assert_eq!(t["tip"][1], Value::Null);
+    has(
+        "thread_week",
+        &[
+            "<span>今天</span>",
+            "<span>昨天</span>",
+            "data-ac-of=\"today\"",
+        ],
+    );
+    has("thread_where", &["made-up/proj-one"]);
+    assert_eq!(t["card"], json!([[all], true]));
+    assert_eq!(
+        (&t["no_card"], &t["cleared"]),
+        (&json!(false), &json!([true, "<b>–</b>"]))
+    );
+    has("failed", &["没读到今天的数字", "data-ac-today"]);
+    assert_eq!(t["again"], json!([t["list"][0][2], ""]));
+    assert_eq!(t["stale"][0], t["list"][0][2]);
+    assert!(
+        t["stale"][1]
+            .as_str()
+            .unwrap()
+            .contains("刚才没读到新的，这是 12:00 的数字"),
+        "{}",
+        t["stale"]
+    );
+    has("behind", &["还在读对话文件"]);
+    has("nowhere", &["今天还没有会话干过活"]);
+    has("unread", &["读取中"]);
 }
 
 /// What the page does with the pointer, a finger and the keys, with an answer that does not come, comes too late or is
@@ -3651,6 +4067,39 @@ fn further_scenes(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str
             assert!(!h.contains(x), "{name} says {x}: {h}");
         }
     };
+    // (what the work cost, as it is written)
+    let head = "<dt>按 API 价格</dt><dd><b>";
+    let none = "<span class=\"ac-un\" title=\"这个模型没有价格\">无价格</span>";
+    says(
+        "cost_none",
+        &[
+            &format!("{head}{none}</b>"),
+            "950 token",
+            "费用 </span><span class=\"ac-un\"",
+        ],
+    );
+    not("cost_none", &["$0.00", "缓存命中"]);
+    says(
+        "cost_part",
+        &[
+            "$12.35<sup title=\"其中有的模型没有价格",
+            "<td>$12<sup",
+            "1.2M token，缓存命中 95%",
+        ],
+    );
+    says("cost_cents", &["<b>&lt;$0.01</b>"]);
+    says("cost_much", &["<b>$12,346</b>", "<b>3.4B</b>"]);
+    says("cost_behind", &["用量还没读完，会再涨"]);
+    // (nothing of the day read yet is not a day on which nothing was used; and what an hour comes to lacks the part
+    // without a price too)
+    says("cost_unread", &["<b>–</b><span>用量还没读完</span>"]);
+    let part = html("cost_part");
+    let hour = part.split("平均每小时工时 $").nth(1).unwrap();
+    assert!(hour.split("</dd>").next().unwrap().contains(">*</sup>"));
+    says(
+        "how",
+        &["按各模型的 API 标价折成美元（20", "data-fg-go=\"spend\""],
+    );
     // (the pointer on a strip and on the dial's ring; in the ring's middle, or beside it, nothing is said; a finger
     // that drags the page over a strip says nothing either, one that touches it does)
     let nine = "干活 15 分钟；你在 15 分钟";
@@ -3753,12 +4202,9 @@ fn further_scenes(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str
     not("returned", &["没读到"]);
     says(
         "unread_day",
-        &[
-            "昨天 <i>",
-            "这一段没读到",
-            "刚才没读到新的，这是 12:00 的数字",
-        ],
+        &["昨天 <i>", "这一段没读到", "data-ac-do=\"again\""],
     );
+    not("unread_day", &["刚才没读到新的"]); // (the days are of now: only whose hours that day's were is missing)
     says("read_day", &["昨天 <i>", "made-up/proj-one"]);
     not("read_day", &["没读到", "读取中"]);
     // (cleared while an answer was under way: what that one says is not drawn)
@@ -3818,4 +4264,46 @@ fn further_scenes(out: &Value, html: &dyn Fn(&str) -> String, says: &dyn Fn(&str
         ],
     );
     assert_eq!(out["focused"], json!([{"preventScroll": true}]));
+}
+
+/// The whole page with both plugins that give figures (`figures_page.js`): 「统计」, 总览 and the desk's card say the same,
+/// each in its own form, and ask the deck for no more than they show.
+#[test]
+fn the_same_figures_stand_in_all_three_places() {
+    let w = W::new();
+    let _zone = Zone::new("UTC");
+    let u = a_week(&w);
+    const GIB: u64 = 1 << 30;
+    const GB: u64 = 1_000_000_000;
+    let points: Vec<Value> = (0..20)
+        .map(|i| json!([1_000_000 + i * 300, 0.2, 0.4, 5 * GIB, 100 * GB]))
+        .collect();
+    let machine = json!({"ok": true, "at": 1.0, "cpu": {"share": 0.25, "cores": 14, "load": [3.25, 2, 1]},
+        "mem": {"total": 16 * GIB, "used": 15 * GIB, "level": 1, "swap_used": 0, "swap_total": 0},
+        "disk": {"total": 500 * GB, "left": 20 * GB, "level": 1}, "line": {"points": points},
+        "who": {"soon": false, "shared": false, "sessions": [], "self": {"mem": 1, "cpu": 0, "n": 1},
+                "others": [{"name": "made-up", "mem": 2 * GIB, "cpu": 1.0, "n": 3}],
+                "more": {"mem": 0, "cpu": 0, "n": 0}}});
+    let mut spend = u.spend_report(7, None).unwrap();
+    spend["ok"] = json!(true);
+    for (scene, phone) in [
+        ("page", false),
+        ("page", true),
+        ("tabs", false),
+        ("tabs", true),
+        ("sight", false),
+        ("cost", false),
+        ("over", false),
+        ("over", true),
+        ("opens", false),
+        ("leaves", false),
+        ("card", false),
+    ] {
+        let input = json!({"root": format!("{}/../..", env!("CARGO_MANIFEST_DIR")), "phone": phone, "scene": scene,
+                           "active": asked(&u, "day", "", ""), "machine": machine, "spend": spend});
+        let Some(out) = node("figures_page.js", &input) else {
+            return;
+        };
+        assert_eq!(out, json!("ok"), "{scene}, phone {phone}");
+    }
 }

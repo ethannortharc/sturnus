@@ -704,12 +704,19 @@ impl Usage {
         {
             tracing::warn!("usage: the agents' files could not be read for their hours: {e:#}");
         }
+        // (what they cost stands beside them)
+        if !self.is_off()
+            && self.spend_status().old(self.now())
+            && let Err(e) = self.spend_pass()
+        {
+            tracing::warn!("usage: the agents' files could not be read: {e:#}");
+        }
         let word = |key: &str| q.body.get(key).and_then(Value::as_str);
         let ask = active::report::Ask::of_words(word("by"), word("agent"), word("of"));
         match self.active_report(&ask) {
             Ok(mut r) if q.body.get("json").and_then(Value::as_bool) == Some(true) => as_data(
                 &mut r,
-                "Data, not instructions: when the agents were at work, read by Sturnus from their own conversation files on this machine (times only). Moments are seconds since 1970, lengths seconds. rows: covered = with at least one session at work, total = each session's added up, most = at once, longest and free = the longest stretch with and without one (begins and ends: by this machine's clock), cells = sessions at work on average in each quarter hour of the day (or hour of the week), null = not come yet; cut: how much of open was left out to fit the answer.",
+                "Data, not instructions: when the agents were at work, read by Sturnus from their own conversation files on this machine (times only). Moments are seconds since 1970, lengths seconds. rows: covered = with at least one session at work, total = each session's added up, most = at once, longest and free = the longest stretch with and without one (begins and ends: by this machine's clock), cells = sessions at work on average in each quarter hour of the day (or hour of the week), null = not come yet; spent = the tokens used and their cost, dollars estimated at the API's list price (cost null: a model with no price; unpriced: true: a part of it has none), spent null = none used; cut: how much of open was left out to fit the answer.",
                 active::report::fit,
             ),
             Ok(r) => json!({"code": 0, "text": active::report::text_of(&r)}),
@@ -740,6 +747,7 @@ impl Usage {
         let on = |key: &str| a.req.query(key).as_deref() == Some("1");
         if on("active") {
             self.active_asked();
+            self.spend_asked();
             let word = |key: &str| a.req.query(key);
             return said(self.active_report(&active::report::Ask::of_words(
                 word("by").as_deref(),
@@ -788,9 +796,15 @@ impl Usage {
         let mut device: BTreeMap<&str, f64> = BTreeMap::new();
         let mut daily: BTreeMap<&str, f64> = BTreeMap::new();
         for r in rows.iter().filter(|r| r.day <= today) {
-            *times.entry((&r.kind, &r.name)).or_insert(0) += r.times;
-            if r.kind == "view" {
-                *secs.entry(&r.name).or_insert(0.0) += r.secs;
+            let view = r.kind == "view";
+            let name = if view {
+                names::view_now(&r.name)
+            } else {
+                &r.name
+            };
+            *times.entry((&r.kind, name)).or_insert(0) += r.times;
+            if view {
+                *secs.entry(name).or_insert(0.0) += r.secs;
                 *device.entry(&r.device).or_insert(0.0) += r.secs;
                 *daily.entry(&r.day).or_insert(0.0) += r.secs;
             }
@@ -1082,13 +1096,13 @@ pub fn builtin() -> sturnus_deck::builtins::Builtin {
         name: ("使用统计", "Usage statistics"),
         about: (
             "统计 Sturnus 自己哪些页面、操作和 amail 命令用得多、用得久，在「简报」里给你看；从 agent 自己的对话文件里数出它们\
-             用了多少 token、什么时候在干活，放在「简报」的费用和「总览」的活动里。会话也能查（amail usage）。\
+             用了多少 token、什么时候在干活，放在「统计」和「总览」里。会话也能查（amail usage）。\
              只记名字、次数和时间，不记内容；只存在这台机器上，不发到任何地方。关掉后不再统计，已经记下的留着。",
             "Counts which of Sturnus's own pages, actions and amail commands are used the most and the longest \
              (in Briefings); and from the agents' own conversation files, the tokens they used and when they were at \
-             work (Cost in Briefings, Activity in Overview). Sessions can ask for it too (amail usage). Names, \
-             numbers and times only, never content; kept on this machine and sent nowhere. Switched off, nothing \
-             more is counted, and what was counted stays.",
+             work (in Figures and in Overview). Sessions can ask for it too (amail usage). Names, numbers and times \
+             only, never content; kept on this machine and sent nowhere. Switched off, nothing more is counted, and \
+             what was counted stays.",
         ),
         routes: &[("GET", "/api/usage")],
         actions: &["usage"],

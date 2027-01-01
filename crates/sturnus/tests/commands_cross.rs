@@ -304,7 +304,7 @@ fn both(c: &Case) -> Vec<String> {
         "sturnus - one page for the Claude Code, Codex and Cursor sessions",
         "sturnus - one page for the Claude Code and Codex sessions",
     );
-    let said = named(&po.replace(with, without), &py, now);
+    let said = named(&https_alone(&po.replace(with, without)), &py, now);
     same("stdout", said, named(&ro, &rs, now));
     same(
         "stderr",
@@ -553,6 +553,15 @@ fn open_with_no_word_prints_the_address_and_opens_it() {
             json!({}),
         ),
     ]);
+}
+
+/// The Python's words with the plain addresses left out after an https one: a deck reached by https says that alone since
+/// 0.72.1, as the plain ones only lead to it.
+fn https_alone(said: &str) -> String {
+    regex::Regex::new(r"(https://\S+)(?:  ·  http://\S+)+")
+        .unwrap()
+        .replace_all(said, "$1")
+        .into_owned()
 }
 
 #[test]

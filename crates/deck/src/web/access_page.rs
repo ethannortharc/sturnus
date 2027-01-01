@@ -24,7 +24,9 @@ pub fn route(cfg: Arc<Config>, access: Arc<Access>, tailnet: Arc<dyn Tailnet>) -
         let what = body.get("do").and_then(Value::as_str).unwrap_or("");
         if what == "pair" {
             // (a code for a phone, and the link a camera opens the app with)
-            let code = access.pair_code();
+            let Some(code) = access.pair_code() else {
+                return Answer::json(req, &json!({"ok": false, "msg": Access::unwritten()}), 200);
+            };
             let (url, link) = pair_link(&cfg, tailnet.as_ref(), &code);
             let mut out = json!({"ok": true, "code": code, "url": url, "link": link, "life": PAIR_LIFE as i64});
             if url.is_empty() {
@@ -35,26 +37,81 @@ pub fn route(cfg: Arc<Config>, access: Arc<Access>, tailnet: Arc<dyn Tailnet>) -
             }
             return Answer::json(req, &out, 200);
         }
+        if what == "once" {
+            // (a code for one sign-in on another computer, in place of the token)
+            let Some(code) = access.once_code() else {
+                return Answer::json(req, &json!({"ok": false, "msg": Access::unwritten()}), 200);
+            };
+            return Answer::json(
+                req,
+                &json!({"ok": true, "code": code, "life": PAIR_LIFE as i64}),
+                200,
+            );
+        }
+        if what == "brief" {
+            // (this browser, signed in for thirty days, is here for this time only from now on: its cookie goes with
+            // the last window, and what it kept goes now. The page is loaded anew after it)
+            // (a page left standing from an earlier sign-in of this browser does not speak for the one that is here by now)
+            if body.get("as").and_then(Value::as_str) != Some(Access::mark(&mine)) {
+                let msg = tx(
+                    "这个浏览器里现在是另一次登录，没有动它：重新载入页面再试",
+                    "This browser is signed in anew since, and that was left as it is: reload the page, then try again",
+                );
+                return Answer::json(req, &json!({"ok": false, "other": true, "msg": msg}), 200);
+            }
+            if !access.make_brief(&mine) {
+                return Answer::json(req, &json!({"ok": false, "msg": Access::unwritten()}), 200);
+            }
+            let cookie = super::table::cookie_brief(&sid, asked.came.https);
+            return Answer::json_with(req, &json!({"ok": true}), 200, &[cookie], None).forgetting();
+        }
         if what == "drop" {
+            // (a page left standing from an earlier sign-in of this browser ends its own, `as`, and not the one that is
+            // here by now)
+            let its = body.get("as").and_then(Value::as_str).unwrap_or("");
+            if body.get("key").and_then(Value::as_str) == Some("me") && its != Access::mark(&mine) {
+                access.drop_brief(its);
+                let msg = tx(
+                    "这个浏览器里现在是另一次登录，没有动它：重新载入页面，再退出",
+                    "This browser is signed in anew since, and that was left as it is: reload the page, then sign out",
+                );
+                return Answer::json(req, &json!({"ok": false, "other": true, "msg": msg}), 200);
+            }
             let key = match body.get("key") {
                 Some(Value::String(k)) if k == "me" => mine.clone(),
                 k => py::text_opt(k),
             };
-            access.drop_key(&key);
+            // (this browser is out by its cookie gone, whether or not the disk could be written; its sign-in, which nobody
+            // has any more, is then over when its time is)
+            if !access.drop_key(&key) && key != mine {
+                return Answer::json(req, &json!({"ok": false, "msg": Access::unwritten()}), 200);
+            }
             if key == mine {
-                // (plain http on the tailnet is WireGuard's; a Secure cookie needs https)
-                let secure = if asked.came.https { "; Secure" } else { "" };
-                let gone = format!("deck=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0{secure}");
-                return Answer::json_with(req, &json!({"ok": true}), 200, &[gone], None);
+                let gone = super::table::cookie_gone(asked.came.https);
+                return Answer::json_with(req, &json!({"ok": true}), 200, &[gone], None)
+                    .forgetting();
             }
         }
-        let out = json!({
+        // (the ones the check found nobody uses: those that are still so)
+        let mut gone = None;
+        if what == "drop_idle" {
+            let keys = body.get("keys").and_then(Value::as_array);
+            let keys: Vec<String> = keys.into_iter().flatten().map(py::text).collect();
+            gone = access.drop_idle(&keys);
+            if gone.is_none() {
+                return Answer::json(req, &json!({"ok": false, "msg": Access::unwritten()}), 200);
+            }
+        }
+        let mut out = json!({
             "ok": true,
             "sessions": access.listing(&mine),
             "devices": access.devices_listed(),
             "local": format!("http://127.0.0.1:{}", py::py_str(py::get(&cfg, "port"))),
             "tailnet": tailnet_urls(&cfg, tailnet.as_ref()),
         });
+        if let Some(n) = gone {
+            out["gone"] = json!(n);
+        }
         Answer::json(req, &out, 200)
     })
 }
@@ -134,10 +191,7 @@ mod tests {
             .0
             .unwrap();
         let (_, j, _) = ask(&web, &me, json!({}));
-        assert_eq!(
-            j["tailnet"],
-            "https://box.example-net.ts.net:7443  ·  http://box:7788  ·  http://100.64.0.9:7788"
-        );
+        assert_eq!(j["tailnet"], "https://box.example-net.ts.net:7443");
         assert_eq!(j["local"], "http://127.0.0.1:7788");
         let phones = j["devices"].as_array().unwrap();
         assert_eq!(phones.len(), 1);
@@ -163,6 +217,107 @@ mod tests {
         let (_, j, cookies) = ask(&web, &me, json!({"do": "drop", "key": Access::key(&key)}));
         assert_eq!((j["devices"].clone(), cookies), (json!([]), vec![]));
         assert_eq!(ask(&web, &phone, json!({})).0, 401);
+    }
+
+    /// A browser signed in for thirty days goes over to "this time only": its cookie is one of the window's from then on,
+    /// what it kept goes, and its page is told to keep nothing.
+    #[test]
+    fn a_browser_goes_over_to_this_time_only() {
+        let (dir, web) = web(json!({"port": 7788}));
+        std::fs::create_dir(dir.path().join("web")).unwrap();
+        std::fs::write(dir.path().join("web/index.html"), "<html lang=\"zh\">").unwrap();
+        let sid = web.access.login(&web.access.token(), "browser").0.unwrap();
+        let cookie = format!("deck={sid}");
+        let me = [ME, ("X-Deck", "1"), ("Cookie", cookie.as_str())];
+        let page = || {
+            let a = web.handle(&Req::new("GET", "/", "127.0.0.1", &me));
+            String::from_utf8_lossy(&a.body).contains("data-brief=\"1\"")
+        };
+        assert!(!page());
+        let mark = Access::mark(&Access::key(&sid)).to_string();
+        // (a page left standing from another sign-in of this browser, or that does not say of which it is: nothing is done)
+        for its in [json!("0a0a0a0a0a0a"), json!(""), Value::Null] {
+            let (_, said, cookies) = ask(&web, &me, json!({"do": "brief", "as": its}));
+            assert!(said["ok"] == json!(false) && said["other"] == json!(true));
+            assert!(cookies.is_empty() && !page());
+        }
+        let mut req = Req::new("POST", "/api/access", "127.0.0.1", &me);
+        req.body = json!({"do": "brief", "as": mark}).to_string().into_bytes();
+        let a = web.handle(&req);
+        assert_eq!(a.status, 200);
+        assert_eq!(
+            a.header("Set-Cookie"),
+            Some(format!("deck={sid}; HttpOnly; SameSite=Strict; Path=/").as_str())
+        );
+        assert!(a.header("Clear-Site-Data").is_some());
+        assert!(page() && web.access.brief(&sid));
+        // (somebody who is not signed in changes nothing of anybody's)
+        assert_eq!(
+            ask(&web, &[ME, ("X-Deck", "1")], json!({"do": "brief"})).0,
+            401
+        );
+    }
+
+    /// The sign-ins nobody uses go by the list of the page, and the deck says how many did.
+    #[test]
+    fn those_nobody_uses_go_together() {
+        let (dir, web) = web(json!({"port": 7788}));
+        let sign = || web.access.login(&web.access.token(), "browser").0.unwrap();
+        let (sid, old, used) = (sign(), sign(), sign());
+        let file = dir.path().join("access.json");
+        let mut d: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        d["sessions"][Access::key(&old)]["at"] = json!(sturnus_base::now() - 20.0 * 86400.0);
+        d["uses_from"] = json!(1.0);
+        std::fs::write(&file, d.to_string()).unwrap();
+        let cookie = format!("deck={sid}");
+        let me = [ME, ("X-Deck", "1"), ("Cookie", cookie.as_str())];
+        let keys = [Access::key(&old), Access::key(&used)];
+        let (_, said, _) = ask(&web, &me, json!({"do": "drop_idle", "keys": keys}));
+        assert_eq!((&said["ok"], &said["gone"]), (&json!(true), &json!(1)));
+        assert_eq!(said["sessions"].as_array().unwrap().len(), 2);
+        assert!(!web.access.holds(&old) && web.access.holds(&used));
+    }
+
+    /// A page left standing from an earlier sign-in of a browser ends that one only; and who signs out is out of that
+    /// browser whether or not the disk can be written, while another browser is not said to be taken out then.
+    #[test]
+    fn signing_out_ends_the_sign_in_the_page_is_of() {
+        use std::os::unix::fs::PermissionsExt;
+        let (dir, web) = web(json!({"port": 7788}));
+        let sign = || web.access.login(&web.access.token(), "browser").0.unwrap();
+        let (sid, other) = (sign(), sign());
+        let cookie = format!("deck={sid}");
+        let me = [ME, ("X-Deck", "1"), ("Cookie", cookie.as_str())];
+        let drop =
+            |key: &str, of: &str| ask(&web, &me, json!({"do": "drop", "key": key, "as": of}));
+        let (key, others) = (Access::key(&sid), Access::key(&other));
+        // (one of another, or that does not say which: it stays, and is not said to be over)
+        for its in [&others[..12], "", &key[..11], &key] {
+            let (_, said, cookies) = drop("me", its);
+            assert!(said["ok"] == json!(false) && said["other"] == json!(true));
+            assert!(cookies.is_empty() && web.access.holds(&sid) && web.access.holds(&other));
+        }
+        // (one for this time only, which has no page any more, is over with that)
+        let brief = web
+            .access
+            .sign_in(&web.access.token(), "browser", Some(true));
+        let brief = brief.0.unwrap();
+        drop("me", Access::mark(&Access::key(&brief)));
+        assert!(!web.access.holds(&brief) && web.access.holds(&sid));
+        // SAFETY: geteuid cannot fail. (root writes where nobody may)
+        if unsafe { libc::geteuid() } != 0 {
+            let may = |mode| {
+                std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(mode)).unwrap()
+            };
+            may(0o500);
+            let (taken, out) = (drop(&others, ""), drop("me", &key[..12]));
+            may(0o700);
+            assert_eq!(taken.1, json!({"ok": false, "msg": Access::unwritten()}));
+            assert!(out.1 == json!({"ok": true}) && out.2[0].contains("Max-Age=0"));
+        }
+        let (_, said, cookies) = drop("me", &key[..12]);
+        assert!(said == json!({"ok": true}) && cookies[0].contains("Max-Age=0"));
+        assert!(!web.access.holds(&sid) && web.access.holds(&other));
     }
 
     /// Fixed in 0.45.1: with the setting `tailnet` off and `https` on, a browser that came through `tailscale serve`
@@ -256,7 +411,12 @@ mod tests {
             ("X-Deck", "1"),
             ("Cookie", cookie.as_str()),
         ];
-        let (status, j, cookies) = ask(&web, &me, json!({"do": "drop", "key": "me"}));
+        let key = Access::key(&sid);
+        let (status, j, cookies) = ask(
+            &web,
+            &me,
+            json!({"do": "drop", "key": "me", "as": Access::mark(&key)}),
+        );
         assert_eq!((status, j), (200, json!({"ok": true})));
         assert_eq!(
             cookies,

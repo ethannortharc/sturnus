@@ -123,7 +123,9 @@ test('all that the person sends is counted while it is on its way: an upgrade of
     const src = fs.readFileSync(f, 'utf8');
     for (const m of src.matchAll(/fetch\((?:[^()]|\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\))*?method: 'POST'[^;]*/g)) {
       n++;
-      assert.ok(/posted\((?:\(async \(\) => \{\s*const r = await )?$/.test(src.slice(0, m.index)) || m[0].includes('keepalive: true'), `${path.basename(f)}: ${m[0].slice(0, 160)}`);
+      // (it stands within the brackets of a `posted(`: those opened since the last one are not all closed)
+      const at = src.lastIndexOf('posted(', m.index), since = at < 0 ? '' : src.slice(at, m.index), count = c => since.split(c).length;
+      assert.ok(count('(') > count(')') || m[0].includes('keepalive: true'), `${path.basename(f)}: ${m[0].slice(0, 160)}`);
     }
   }
   assert.ok(n >= 6, String(n));
@@ -227,7 +229,7 @@ function clicks(v) {
   };
   vm.runInContext([
     line(kept, 'const kOf ='), line(kept, 'const kHref ='), line(kept, 'const kDo ='),
-    fn(kept, 'function kProjects('), fn(kept, 'function kUndo('), fn(kept, 'async function kPlace('),
+    line(source('app.js'), 'let posting ='), line(source('app.js'), 'const posted ='), fn(kept, 'function kProjects('), fn(kept, 'function kUndo('), fn(kept, 'async function kPlace('),
     'async function click(hit) {',
     'const q = sel => hit[sel] || null;',
     'let el; const cur = () => kOf((el && el.dataset.kid) || route.kept);',
@@ -913,15 +915,62 @@ test('the queue form sends the entire tmux group name', async () => {
   assert.equal(sent.group, 'tmux:work');
 });
 
+// (a browser of before AbortSignal.timeout: what waits for an answer waits no longer than it is to there too)
+test('a browser that makes no signal of its own by the time is given one', () => {
+  const v = vm.createContext({ AbortController, AbortSignal: {}, setTimeout(f, ms) { v.f = f; v.ms = ms; } });
+  vm.runInContext(fn(source('brief.js'), 'function within('), v);
+  const end = v.within(10);
+  assert.deepEqual([end.aborted, v.ms], [false, 10000]);
+  v.f();
+  assert.equal(end.aborted, true);
+  v.AbortSignal.timeout = ms => ms;
+  assert.equal(v.within(3), 3000);
+  // (and nothing of the page asks for one but by this)
+  for (const name of fs.readdirSync(path.join(__dirname, '../../../web')).filter(n => n.endsWith('.js'))) {
+    assert.equal(source(name).split('AbortSignal.timeout(').length - 1, name === 'brief.js' ? 1 : 0, name);
+  }
+});
+
+// (gone over to this time only: what is written late, an answer that comes then or the page being left, gets into no store)
+test('once nothing is to be kept in this browser, nothing the page writes later is', () => {
+  const own = () => { const m = Object.create({ getItem(k) { return this[k] ?? null; }, setItem(k, v) { this[k] = String(v); }, clear() { for (const k of Object.keys(this)) delete this[k]; } }); m['deck.rail'] = '"talk"'; return m; };
+  for (const still of [true, false]) {
+    const real = { localStorage: own(), sessionStorage: own() }, v = vm.createContext({});
+    v.window = v;
+    for (const k of Object.keys(real)) Object.defineProperty(v, k, { get: () => real[k], configurable: true });
+    const brief = source('brief.js');
+    vm.runInContext(between(brief, 'const briefStore = ', '\n};') + '\n};\n' + fn(brief, 'function forgetHere('), v);
+    for (let n = 0; n < 2; n++) {  // (said twice, it is the same)
+      v.forgetHere(still);
+      assert.equal(v.localStorage.getItem('deck.rail'), still ? '"talk"' : null);
+      v.localStorage.setItem('deck.todoOut.zq', 'words'); v.sessionStorage.setItem('deck.words', 'words');
+      assert.equal(v.localStorage.getItem('deck.todoOut.zq'), 'words');
+      assert.deepEqual([Object.keys(v.localStorage).includes('deck.todoOut.zq'), Object.keys(real.localStorage), Object.keys(real.sessionStorage)], [true, [], []]);
+    }
+  }
+});
+
+// (what did not get there is put back once the state is read: until then it is on its way, for whoever would clear the page)
+test('words that did not get there are on their way until they are back in their field', async () => {
+  const app = source('app.js'), seen = []; let read;
+  const v = vm.createContext({ api: async () => ({ ok: false }), toast() {}, load: () => new Promise(ok => { read = ok; }) });
+  vm.runInContext([line(app, 'let posting ='), line(app, 'const posted ='), line(source('kept.js'), 'const kDo ='), 'this.does = kDo; this.now = () => posting;'].join('\n'), v);
+  const asked = v.does('resume', {}).then(j => { seen.push(j.ok, v.now()); });
+  await settle();
+  assert.deepEqual([v.now(), seen], [1, []]);
+  read(); await settle(); await asked;
+  assert.deepEqual([v.now(), seen], [0, [false, 0]]);
+});
+
 test('an older state response cannot roll the page back', async () => {
   const pending = [];
   const v = vm.createContext({
-    AbortController, setTimeout, clearTimeout, S: { version: '0.50.0' }, loaded: '', lastOk: 0, conn() {}, render() {},
+    BRIEF: false, AbortController, setTimeout, clearTimeout, S: { version: '0.50.0' }, loaded: '', lastOk: 0, signedAs: '', conn() {}, render() {},
     fetch: () => new Promise(resolve => pending.push(resolve)),
   });
   vm.runInContext(between(app, 'let stateMark =', 'function conn()'), v);
   const response = turn => ({
-    status: 200, headers: { get: () => String(turn) }, json: async () => ({ version: '0.50.0', turn }),
+    status: 200, headers: { get: k => (k === 'X-In' ? 'me' : String(turn)) }, json: async () => ({ version: '0.50.0', turn }),
   });
   const old = v.load(), current = v.load();
   if (pending.length === 1) {
@@ -980,11 +1029,70 @@ test('an empty tail clears an earlier request queued while the refresh was runni
   assert.equal(calls, 1);
 });
 
+test('signing out in the settings names the sign-in the page is of; taking out another browser does not', () => {
+  const at = app.indexOf("const j = await api('access', { do: 'drop', key"), said = app.slice(at, app.indexOf('.catch(', at)).replace('const j = await ', '');
+  const of = key => vm.runInNewContext(said, { key, signedAs: 'as-zq', api: (_, b) => b });
+  assert.deepEqual([{ ...of('me') }, { ...of('k-1') }], [{ do: 'drop', key: 'me', as: 'as-zq' }, { do: 'drop', key: 'k-1' }]);
+});
+
+test('what is written on a task is what its field stands at once it is kept, and is said where it is not', async () => {
+  let heard, said = [], loads = 0, answer = async () => ({ ok: true });
+  const v = vm.createContext({ document: { addEventListener: (_, f) => { heard = f; } }, TP: { id: 't-1' }, api: (what, body) => { said.push([what, body.id, body.now]); return answer(); }, load() { loads += 1; }, tt: zh => zh, toast: (m, ok) => said.push([m, !!ok]) });
+  vm.runInContext(between(app, "document.addEventListener('change', e => {  // (what is written in a task", "document.addEventListener('input'"), v);
+  const el = { id: 'tpNow', value: 'half', defaultValue: '' }, settle = () => new Promise(r => setImmediate(r));
+  heard({ target: el }); el.value = 'half and more'; await settle();
+  assert.deepEqual([v.TP.now, el.defaultValue, loads, said], ['half', 'half', 1, [['task', 't-1', 'half']]]);
+  said = []; answer = async () => ({ ok: false, left: true, msg: 'not done' }); heard({ target: el }); await settle();
+  answer = async () => { throw new Error('not known'); }; heard({ target: el }); await settle();
+  assert.deepEqual([el.defaultValue, said.filter(x => x[1] === false)], ['half', [['not done', false], ['not known', false]]]);
+  // (longer than is kept: the rest is in the field only, which is not taken for kept)
+  said = []; answer = async () => ({ ok: true, cut: { now: 4 } }); heard({ target: el }); await settle();
+  assert.deepEqual([el.defaultValue, said.filter(x => x[1] === false)], ['half', [['太长了：只存下前 4 个字，后面的还在框里', false]]]);
+});
+
+test('a page of another sign-in of the same browser is loaded anew, and shows nothing of the new one', async () => {
+  let as = 'one', status = 200, turn = 1, reloads = 0;
+  const v = vm.createContext({
+    BRIEF: false, AbortController, setTimeout, clearTimeout, S: null, loaded: '', lastOk: 0, signedAs: '', conn() {}, render() {}, heldTry() {}, location: { reload() { reloads += 1; } },
+    fetch: async () => ({ status, headers: { get: k => (k === 'X-In' ? as : 'zq') }, json: async () => ({ version: '0.72.0', turn }) }),
+  });
+  vm.runInContext(between(app, 'let stateMark =', 'function conn()'), v);
+  await v.load(); await v.load();
+  assert.deepEqual([v.S.turn, reloads], [1, 0]);
+  // (a deck that does not say it, as one of before)
+  as = null; turn = 2; await v.load();
+  assert.deepEqual([v.S.turn, reloads], [2, 0]);
+  as = 'two'; turn = 3; await v.load();
+  assert.deepEqual([v.S.turn, reloads], [2, 1]);
+  status = 304; await v.load();
+  assert.equal(reloads, 2);
+});
+
+test('at an address that is off the page goes on by itself, but not once something was typed in it', async () => {
+  let words = true, reloads = 0;
+  const said = [], j = { ok: false, msg: 'off', https: 'https://box.example-net.ts.net:7443' };
+  const v = vm.createContext({
+    BRIEF: false, AbortController, setTimeout, clearTimeout, Date, S: null, loaded: '0.72.1', lastOk: 0, signedAs: '', typedAt: 0, render() {}, heldTry() {},
+    unsent: () => words, toast: (text, ok) => said.push([text, ok]), tt: zh => zh, t: zh => zh, location: { reload() { reloads += 1; } },
+    $: () => ({ classList: { toggle() {} } }),
+    fetch: async () => ({ status: 421, headers: { get: () => null }, json: async () => j }),
+  });
+  vm.runInContext(between(app, 'let stateMark =', '// (a line that was cut: whether'), v);
+  await v.load(); await v.load();
+  // (said once, with where to go; the page and what is typed in it stay)
+  assert.deepEqual([reloads, said.length, said[0][1], said[0][0].includes(j.https)], [0, 1, false, true]);
+  // (typed, and in none of the places that say they hold something: a name still in its field, a form that is folded)
+  words = false; v.typedAt = 1; await v.load();
+  assert.deepEqual([reloads, said.length], [0, 1]);
+  v.typedAt = 0; await v.load();
+  assert.deepEqual([reloads, said.length], [1, 1]);
+});
+
 test('a stalled poll times out and releases a queued refresh', async () => {
   let expire, calls = 0;
   const v = vm.createContext({
-    AbortController, setTimeout(fn) { expire = fn; }, clearTimeout() {},
-    S: { version: '0.50.1' }, loaded: '', lastOk: 0, conn() {}, render() {},
+    BRIEF: false, AbortController, setTimeout(fn) { expire = fn; }, clearTimeout() {},
+    S: { version: '0.50.1' }, loaded: '', lastOk: 0, signedAs: '', conn() {}, render() {},
     fetch: (_url, opts) => ++calls === 1
       ? new Promise((_ok, reject) => opts.signal.addEventListener('abort', () => reject(new Error('expired'))))
       : Promise.resolve({ status: 200, headers: { get: () => 'ok' }, json: async () => ({version: '0.50.1', turn: 2}) }),

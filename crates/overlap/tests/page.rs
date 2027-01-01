@@ -166,7 +166,7 @@ fn the_project_s_page_has_the_place_and_the_frame_draws_it() {
         assert!(body(drawn).contains("dkPlugParts('project', $('#pjPlug'));"));
     }
     let desk = std::fs::read_to_string(root().join("web/desk.js")).unwrap();
-    assert!(desk.contains("function dkPlugParts(view, box) {"));
+    assert!(desk.contains("function dkPlugParts(view, box, only = '') {"));
 }
 
 /// Every name the script declares at its top is its own: none is declared by the page's scripts or another plugin's

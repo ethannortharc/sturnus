@@ -3596,6 +3596,7 @@ fn an_address_being_typed_is_there_whatever_comes_meanwhile() {
             "page": first, "page_typing": [true, typed, true], "page_left": second,
             "page_anew": [false, typed, false], "page_keyboard": [true, 1, 2, typed], "page_sent": [typed, true, true],
             "page_put": [typed, typed],
+            "brief": ["", 1, false, 1], "brief_in": [true, 0, true, 0],
         })
     );
 }

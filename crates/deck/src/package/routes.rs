@@ -439,6 +439,9 @@ impl Pack {
             "/api/packs" => self.packs_view().map(Some),
             "/api/overview" => match req.query("files") {
                 Some(id) => self.overview_files(&id),
+                None if req.query("quick").as_deref() == Some("1") => {
+                    self.overview_quick().map(Some)
+                }
                 None => self.overview().map(Some),
             },
             _ => {

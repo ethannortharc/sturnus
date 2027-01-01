@@ -160,6 +160,7 @@ const WORDS_SHOW = {};  // (by a field's id: what follows when its words change,
 const WORDS_OPEN = {};  // (by the kind of a key: what brings its field out again, where that is in a form that has to be opened)
 const WORDS_AS = {};  // (by the kind of a key: how its words are to be written once it is renamed, where they went by the old name)
 const WORDS_AT = [];  // (what waits for an answer, { key }: where those words are, or come back to. The last ones: nobody says when one has come)
+let wordsOver = false;  // (signed out: what comes back now, of words on their way, is not put down any more)
 let wordsN = 0, typedAt = 0, heldOnce = null;  // (how many were sent; when something was typed last; where the keyboard was before the page was read anew, until it is there again)
 const wordsOf = key => (WORDS.get(key) || { text: '' }).text;
 const wordsSep = key => (/^[bdjkos]:/.test(key) ? '\n' : ' ');  // (the others stand in a field of one line)
@@ -279,6 +280,7 @@ function wordsSettle(name) {
 let heldRooms = [[], []], heldForm = false;  // (`heldForm`: that was done with it)
 const heldMost = Date.now() + 8000;  // (a field may come only with an answer: it is waited for so long, and no longer than until the person does something)
 function wordsStow() {
+  if (wordsOver) return;
   try {
     const { el, ...had } = wordsHeld() || {};
     if (!WORDS.size) return sessionStorage.removeItem('deck.words');
@@ -940,7 +942,7 @@ matchMedia('(prefers-color-scheme: dark)').addEventListener('change', applyTheme
 // ---------- data ----------
 // (asked for every two seconds. The page names the mark of the state it has: one that is not changed comes back as that
 // word and no more, and what the page has stays. It is drawn all the same: what tells the time moves on)
-let stateMark = '', loadingState = null, queuedState = null;
+let stateMark = '', loadingState = null, queuedState = null, oldTold = false;
 // Polls and successful actions share one request. Refresh once more if something
 // changed while that request was running, even if it returned 304.
 function load() {
@@ -958,32 +960,117 @@ async function readState() {
   try {
     const r = await fetch('/api/state', { cache: 'no-store', signal: request.signal, headers: stateMark ? { 'If-None-Match': stateMark } : {} });
     if (r.status === 401) return location.reload();
+    // (another tab of this browser signed in anew: as whom, and whether for this time only, is the page's to begin with)
+    const as = r.headers.get('X-In') || '';
+    if (as && signedAs && as !== signedAs) return location.reload();
+    signedAs = as || signedAs;
+    // (made "this time only" in another tab: this one would go on keeping things)
+    if (!BRIEF && r.headers.get('X-Brief') === '1' && ckAnew()) return;
     if (r.status !== 304) {
+      if (r.status === 421) elsewhere(await r.json());
       if (r.status !== 200) throw new Error(r.status);
       const j = await r.json();
       lastOk = Date.now();
       // (the deck was upgraded: this page too, once nothing was typed for a moment, and what was sent has an answer: words
       // that did not get there are back in their place by then, and those that did are gone from it)
-      if (loaded && j.version !== loaded) return posting || Date.now() - typedAt < 5000 ? conn() : location.reload();
+      if (loaded && j.version !== loaded) {
+        // (nothing of a page here for one time outlives it: words not sent are not lost to an upgrade)
+        if (BRIEF && !oldTold && unsent()) { oldTold = true; toast(tt('Sturnus 更新了。这里还有没发出的内容：发出或删掉之后，页面会自己刷新', 'Sturnus was upgraded. Something here is not sent yet: once it is sent or taken out, the page reloads by itself')); }
+        return posting || Date.now() - typedAt < 5000 || (BRIEF && unsent()) ? conn() : location.reload();
+      }
       S = j; loaded = j.version; stateMark = r.headers.get('ETag') || '';
     }
+    onceRun = r.headers.get('X-Run') || '';
     lastOk = Date.now();
     render();
     heldTry();
   } catch {} finally { clearTimeout(timer); }
   conn();
 }
+// (this address is no longer served, only leads to the https one: Web::moved. The page goes there by itself, but not once
+// anything was typed in it: what is not sent or saved is kept by address at best, and would not be there)
+let movedTo = '';
+function elsewhere(j) {
+  if (!j || !j.https) return;
+  if (!posting && !typedAt && !unsent()) return location.reload();
+  if (!movedTo) toast(tt(`这个地址已停用，请改用 ${j.https}。没发出或没保存的内容先复制走，再刷新这个页面`, `This address is off: use ${j.https}. Copy what you have not sent or saved, then reload this page`), false);
+  movedTo = j.https;
+}
 function conn() {
   const off = Date.now() - lastOk > 6000;
   $('#conn').classList.toggle('off', off);
-  $('#conn span').textContent = off ? t('连接中断，重试中') : t('实时');
+  $('#conn span').textContent = off ? (movedTo ? tt('地址已停用', 'Address off') : t('连接中断，重试中')) : t('实时');
+  if (movedTo) $('#conn').title = movedTo;
 }
-async function api(what, body, most) {  // (MOST: for how many seconds its answer is waited for; as long as it takes, where that is not given)
+// (a line that was cut: whether what was sent got there is not known here. It goes again by itself for half a minute, under
+// the same id, and the deck does it once: web/once.rs. The id is of the run of the service that answered last.
+// Two that may change the same thing go in the order they were pressed in: while one is being sent again, the next waits for
+// it, and the one after that for both. One sent again after such a later one had gone is only asked about (`look`) and not
+// done late, as an old choice would stand over the new one; the deck's answer says so. `signedAs`: the mark of the sign-in
+// this page is of, on the page itself where it is for this time only)
+let onceRun = '', signedAs = document.documentElement.dataset.as || '';
+const onceId = () => (onceRun ? `${onceRun}.${[...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('')}` : '');
+const ONCE_FOR = 30000;
+const AGAIN_FOR = 120000;  // (as long as the answer to one sent again is waited for: the first may still be at it)
+const LINE = [];  // (those not over, and those that went after one of them: `at`, the how manieth it went as; `held`, that the next is to wait for)
+let lineAt = 0;
+// (by path: what in an action names the thing it is about, where that is all it changes. One that is not here, or does not
+// name it, may change what any other of its path does: they are in one another's way until somebody has looked)
+const LINE_OF = { task: 'id', kept: 'id', say: 'id', type: 'id', draft: 'id', wake: 'id', report: 'id', stop: 'id', jump: 'id', rename: 'id', attribute: 'id', resume: 'id', handover: 'id', plan: 'id', move: 'id', matter: 'id', pack: 'id', apps: 'id', todo: 'id', tools: 'id', plugin: 'id',
+  send: 'to', board_post: 'key', board_seen: 'key', topic_new: 'key', topic_close: 'key', unlock: 'key', mail_reply: 'mid', mail_read: 'mid', ask_done: 'ask', addon: 'addon' };
+function lineOf(what, b) {
+  const does = b.do || '', at = LINE_OF[what], named = at && does !== 'auto' ? (Array.isArray(b.ids) ? b.ids : b[at] ? [b[at]] : []) : [];
+  return {
+    what, seen: does.startsWith('seen') || what === 'board_seen',
+    free: /(^|_)add(_|$)/.test(does) || what === 'new' || !!b.look || !Object.keys(b).length,  // (one more of something, or only asked: in nobody's way)
+    of: named.length ? [...named, ...(does === 'file_move' ? [b.to] : [])].map(String) : null,
+    // (a task's fields are each for itself; but one that is done has nothing left to pick up: tasks.rs)
+    sets: what === 'task' && does === 'set' ? Object.keys(b).flatMap(k => (k === 'do' || k === 'id' ? [] : k === 'status' ? ['status', 'next'] : [k])) : null,
+  };
+}
+const lineMeet = (x, y) => x.what === y.what && !x.free && !y.free && x.seen === y.seen && ['of', 'sets'].every(k => !x[k] || !y[k] || x[k].some(v => y[k].includes(v)));
+async function api(what, body, most) {  // (MOST: for how many seconds its answer is waited for, its turn included; as long as it takes, where that is not given)
   return posted((async () => {
-    const r = await fetch('/api/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify(body || {}), ...(most ? { signal: AbortSignal.timeout(most * 1000) } : {}) });
-    if (r.status === 401) location.reload();  // (signed out: the sign-in page)
-    return r.json();
+    const b = body || {}, words = JSON.stringify(b), me = { ...lineOf(what, b), at: 0, held: null, over: false };
+    let end = most ? within(most) : null, free = () => {};
+    const late = () => new Error(me.at ? tt('sturnus 服务没有回应', 'the sturnus service did not answer') : tt('前一下还没有送到，这一下没有发出', 'the one before it has not got there yet, and this one was not sent'));
+    const lost = () => new Error(tt('不知道这一下有没有送到，看一眼再决定要不要重来', 'whether this got there is not known: look before you do it again'));
+    const until = (p, by) => (by ? Promise.race([p, new Promise((_, no) => { if (by.aborted) no(late()); else by.addEventListener('abort', () => no(late()), { once: true }); })]) : p);
+    const hold = () => { if (!me.held) me.held = new Promise(ok => { free = ok; }); };  // (from now on the next waits for this one)
+    const before = LINE.filter(x => x.held && !x.over && lineMeet(x, me)).map(x => x.held);
+    LINE.push(me);
+    try {
+      // (one that hangs holds up the next no longer than its own answer is waited for)
+      if (before.length) { hold(); await until(Promise.all(before), end || within(AGAIN_FOR / 1000)); }
+      const id = onceId(), began = Date.now();
+      me.at = ++lineAt;
+      for (let n = 0; ; n++) {
+        try {
+          const r = await fetch('/api/' + what, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG, ...(id ? { 'X-Once': id } : {}), ...(n ? { 'X-Again': LINE.some(x => x.at > me.at && lineMeet(x, me)) ? 'look' : '1' } : {}) }, body: words, ...(end ? { signal: end } : {}) });
+          if (r.status === 401) { location.reload(); return { ok: false }; }  // (signed out: the sign-in page)
+          // (an error that is not the deck's own answer: said by what stands before it while it is down, or it broke off in the middle)
+          if (r.status < 500 || (r.headers.get('Content-Type') || '').includes('json')) return await r.json();
+        } catch (e) { if (end && end.aborted) throw most ? late() : lost(); if (e.name !== 'TypeError') throw e; }
+        if (!id || Date.now() - began > ONCE_FOR) throw lost();
+        hold();
+        if (!end) end = within(AGAIN_FOR / 1000);
+        await until(new Promise(ok => setTimeout(ok, Math.min(500 * 2 ** n, 4000))), end);
+        if (Date.now() - began > ONCE_FOR + 5000) throw lost();  // (the computer slept meanwhile: it is not done now, out of the blue)
+      }
+    } finally {
+      me.over = true; free();
+      const first = Math.min(...LINE.filter(x => !x.over).map(x => x.at || Infinity));
+      LINE.splice(0, LINE.length, ...LINE.filter(x => !x.over || x.at > first));
+    }
   })());
+}
+// (signed out: nothing they wrote or saw is left in this browser for whoever comes next, in its other tabs either. The deck's
+// answer tells the browser to clear what it kept too: web/answer.rs, `forgetting`. TOLD: by another tab, where it was done)
+function signedOut(told) {
+  if (!told) tabsTell({ out: true, as: signedAs });
+  if (BRIEF) return briefShut();
+  WORDS.clear(); heldOnce = null; wordsOver = true; forgetHere();
+  location.replace('/');
 }
 async function post(what, body) {
   try { const j = await api(what, body); if (j.msg) toast(j.msg, j.ok); load(); return j; }
@@ -1020,7 +1107,7 @@ const promptItem = s => PI.items.find(i => (i.open_url || '').endsWith('/s/' + e
 const justAnswered = s => Date.now() - (PI.answered[s.id] || 0) < 15000 && (s.prompting || asking(s));
 async function phoneAnswer(id, choice, sid) {
   try {
-    const j = await posted(fetch('/api/phone/actions/' + encodeURIComponent(id), { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Deck': '1', 'X-Lang': LANG }, body: JSON.stringify({ choice }) }).then(r => r.json()));
+    const j = await api('phone/actions/' + encodeURIComponent(id), { choice });
     toast(j.msg || '', !!j.ok);
     if (j.ok && sid) PI.answered[sid] = Date.now();
   } catch (e) { toast(t('没连上 sturnus 服务：{m}', { m: e.message }), false); }
@@ -2533,10 +2620,12 @@ function copyAsk(text) {  // (the browser wants a click of its own)
   $('#toasts').appendChild(el);
   setTimeout(() => el.remove(), 15000);
 }
-async function drawTerm(s) {
+let termTries = 0, termLast = '';  // (how many times in a row a cut terminal was gone back to, and which)
+async function drawTerm(s, again) {
   if (termFor === s.id && $('#xterm')) return;
   closeTerm();
   termFor = s.id;
+  if (termLast !== s.id) { termLast = s.id; termTries = 0; }
   $('#tabBody').innerHTML = `<div class="s-body full"><div class="term-wrap"><div id="xterm"></div><div class="term-note" id="termNote" hidden></div></div></div>`;
   fitTerm();
   if (!s.loc) return termNote(t('进不去'), s.group ? t('这个组已经不在了。') : t('这个会话不在 Zellij 或 tmux 里。'));
@@ -2553,11 +2642,21 @@ async function drawTerm(s) {
   try { fit.fit(); } catch {}
   const at = s.group ? `group=${encodeURIComponent(s.group)}&pane=${encodeURIComponent(s.pane || '')}` : `id=${encodeURIComponent(s.id)}`;
   const ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/term?${at}&cols=${term.cols}&rows=${term.rows}`);
+  let opened = 0;
   ws.binaryType = 'arraybuffer';
   const enc = new TextEncoder(), send = b => ws.readyState === 1 && ws.send(b);
   ws.onmessage = e => term.write(new Uint8Array(e.data));
+  ws.onopen = () => { opened = Date.now(); };
   ws.onclose = e => {
     if (!xt || xt.ws !== ws) return;
+    // (cut, not ended: the terminal's session is still there, and the page goes back to it by itself for some minutes)
+    if (opened && Date.now() - opened > 20000) termTries = 0;
+    if (e.code === 1006 && termTries < 12) {
+      const wait = Math.min(1000 * 2 ** termTries++, 15000);
+      termNote(tt('连接断了，正在重连', 'The connection was cut: connecting again'), t('它的会话还在，只是这个网页终端断了。'));
+      setTimeout(() => { if (xt && xt.ws === ws) { termFor = null; drawTerm(s, true); } }, wait);
+      return;
+    }
     if (e.code !== 4001) return termNote(t('连接断开了'), t('它的会话还在，只是这个网页终端断了。'), true);
     let r = {}; try { r = JSON.parse(e.reason); } catch {}
     termNote(t('没有接上，免得 Zellij 崩掉'), t('这个 Zellij 已经开着 {held} 个文件，上限 {limit}。网页终端是它的又一个客户端，要再开约 {need} 个；超过上限 Zellij 会崩掉，里面的会话全部结束。先关掉一个连着它的终端再试；要多连几个，调高上限后重启 Zellij（见 README）。', { held: r.held, limit: r.limit, need: r.need }), true);
@@ -2569,7 +2668,8 @@ async function drawTerm(s) {
   ro.observe($('#xterm'));
   document.fonts.ready.then(() => { try { fit.fit(); } catch {} });  // (measured again in its own font)
   xt = { term, ws, ro };
-  term.focus();
+  // (gone back to by itself: the keyboard stays where the person has it by now)
+  if (!again || !document.activeElement || document.activeElement === document.body) term.focus();
 }
 function fitTerm() { const b = $('.s-body.full'); if (b) { const top = b.getBoundingClientRect().top; b.style.height = `calc(100vh - ${top}px - 30px)`; } }
 window.addEventListener('resize', () => { applySideW(); fitTerm(); });
@@ -2890,7 +2990,9 @@ zellij attach &lt;${t('组名')}&gt;  |  tmux attach -t &lt;${t('组名')}&gt;</
   if (pane === 'access') drawAccess();
 }
 // ---------- the assistant: questions about the sessions, answered from what the deck knows ----------
-const ASST = { open: store.get('deck.asstOpen', false), msgs: store.get('deck.asstMsgs', []), busy: false };
+// (what is said here is in this page's memory alone: a reload begins anew)
+const ASST = { open: store.get('deck.asstOpen', false), msgs: [], busy: false };
+try { localStorage.removeItem('deck.asstMsgs'); } catch {}  // (an earlier version kept it in the browser)
 const ASK_SAMPLES = ['现在谁在等我？各要我做什么', '哪个会话在改登录页？', '今天定了哪些事？', '有哪些 MR 已经提了还没合？'];
 function asstToggle(open = !ASST.open) {
   ASST.open = open; store.set('deck.asstOpen', open);
@@ -2932,7 +3034,7 @@ async function asstAsk(q) {
   const j = await api('assistant', { q, history: ASST.msgs.slice(-7, -1) }).catch(e => ({ ok: false, msg: e.message }));
   ASST.busy = false;
   ASST.msgs.push({ who: 'assistant', text: j.ok ? j.answer : (j.msg || t('没答上来')), bad: !j.ok });
-  ASST.msgs = ASST.msgs.slice(-30); store.set('deck.asstMsgs', ASST.msgs);
+  ASST.msgs = ASST.msgs.slice(-30);
   $('#asstBtn').classList.remove('busy');
   if (!ASST.open) $('#asstBtn').classList.add('new');  // (answered while folded: a dot on the button)
   drawAsst();
@@ -2960,13 +3062,23 @@ function voicePane() {
 function readVoice() { VE = { ...VE, model: $('#vModel').value.trim(), url: $('#vUrl') ? $('#vUrl').value.trim() : VE.url, key: $('#vKey').value.trim() }; return { ...VE, on: !!(S.voice && S.voice.on) }; }
 
 // the microphone next to a text box: record, stop, the text at the cursor
-let rec = null;
+let rec = null, micShut = false;
+// (the page is left: what is being recorded is let go of, and a microphone given after that is given back)
+function micOff() {
+  micShut = true;
+  if (!rec) return;
+  rec.mr.ondataavailable = rec.mr.onstop = null;
+  try { rec.mr.stop(); } catch {}
+  rec.stream.getTracks().forEach(t => t.stop());
+  rec = null;
+}
 const micBtn = id => (S && S.voice && S.voice.on ? `<button type="button" class="mic${rec && rec.id === id ? ' on' : ''}" data-mic="${id}" title="${t('语音输入（{l}）：点一下开始，再点一下停', { l: esc(mlabel(S.voice.label)) })}">${I.mic}</button>` : '');
 async function micToggle(id) {
   if (rec) { rec.mr.stop(); return; }
   if (!window.isSecureContext || !navigator.mediaDevices) { toast(t('这个地址不是 https，浏览器不让网页用麦克风：本机用 http://127.0.0.1:7788，或给 tailnet 开 https'), false); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch (e) { toast(t('拿不到麦克风：{m}', { m: e.message }), false); return; }
+  if (micShut) { stream.getTracks().forEach(t => t.stop()); return; }
   // (whose words they are to be: those of the field as it is now. By the time they are written out another page may be up,
   // with a field of the same name for somebody else)
   const field = document.getElementById(id), key = field && field.dataset.words, at = key === undefined ? null : wordsAt(key);
@@ -2994,28 +3106,60 @@ async function micToggle(id) {
     document.querySelectorAll('.mic.busy').forEach(b => b.classList.remove('busy'));
   };
   mr.start();
-  rec = { mr, id };
+  rec = { mr, id, stream };
   document.querySelectorAll(`.mic[data-mic="${CSS.escape(id)}"]`).forEach(b => b.classList.add('on'));
 }
 
 async function drawAccess() {
-  const j = await api('access', {}).catch(() => null), b = $('#accessBody');
-  if (!b || !j || !j.ok) return;
-  b.innerHTML = `<p class="lead">${t('每个浏览器第一次打开都要登录令牌：在这台机器的终端里运行 {a}；{b} 换一个，所有浏览器都会退出。', { a: '<code>sturnus token</code>', b: '<code>sturnus token --rotate</code>' })}</p>
+  const first = $('#accessBody');
+  if (first && !first.innerHTML) first.innerHTML = `<p class="hint">${tt('正在读…', 'Reading…')}</p>`;
+  const j = await api('access', {}, 10).catch(() => null), b = $('#accessBody');
+  if (!b) return;
+  if (!j || !j.ok) {
+    // (what is there stays; where nothing is yet, it says so and can be asked again)
+    if (!b.querySelector('#ckBox')) b.innerHTML = `<p class="hint">${tt('没连上 Sturnus，读不到谁登录着。', 'Sturnus could not be reached: who is signed in is not known.')}</p><button type="button" class="btn" data-acc-again>${tt('再试一次', 'Try again')}</button>`;
+    else ckLook(true);
+    return;
+  }
+  b.innerHTML = `<section id="ckBox"></section>
+    <h4 class="ck-h">${tt('怎么打开、谁登录着', 'Ways in, and who is signed in')}</h4>
+    <p class="lead">${t('每个浏览器第一次打开都要登录令牌：在这台机器的终端里运行 {a}；{b} 换一个，所有浏览器都会退出。', { a: '<code>sturnus token</code>', b: '<code>sturnus token --rotate</code>' })}</p>
     <dl class="kv"><dt>${t('本机')}</dt><dd>${esc(j.local)}</dd>${j.tailnet ? `<dt>Tailnet</dt><dd>${esc(j.tailnet)}</dd>` : ''}</dl>
-    ${j.tailnet ? `<p class="hint" style="margin-top:8px">${t('Tailnet 地址只放行你自己账号下的设备。')}</p>` : ''}
+    ${j.tailnet ? `<p class="hint" style="margin-top:8px">${t('Tailnet 地址只放行你自己账号下的设备。')}${/^https:/.test(j.tailnet) ? tt('用 http 地址打开的，会自动转到这里。', ' Opened by its http address, the page is sent on to this one.') : ''}</p>` : ''}
     <h4 style="margin-top:22px">${t('已登录的浏览器')}</h4>
-    <div class="acc-list">${j.sessions.map(x => `<div class="acc-row"><div><div><b>${esc(x.who === '本机' ? t('本机') : x.who)}</b>${x.me ? `<span class="acc-me">${t('这个浏览器')}</span>` : ''}</div><div class="hint">${t('登录于 {t}', { t: new Date(x.at * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'zh-CN') })}</div></div>
+    <div class="acc-list">${j.sessions.map(x => `<div class="acc-row"><div><div><b data-ck-dev title="${esc(x.who)}">${esc(x.who === '本机' ? t('本机') : x.who)}</b>${x.me ? `<span class="acc-me">${t('这个浏览器')}</span>` : ''}${x.brief ? `<span class="acc-me">${tt('临时', 'This time only')}</span>` : ''}</div><div class="hint">${t('登录于 {t}', { t: new Date(x.at * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'zh-CN') })}<span data-ck-use="${esc(x.key)}"></span></div></div>
       <button class="btn" data-acc="${x.me ? 'me' : esc(x.key)}">${x.me ? t('退出登录') : t('移出')}</button></div>`).join('')}</div>
+    <p class="hint" style="margin-top:8px">${tt('移出一个浏览器：几秒内它就退出，里面开着的终端断开，它存下的内容也会清掉。', 'A browser that is taken out is signed out within seconds: its open terminals end, and what it kept is cleared.')}</p>
+    <h4 style="margin-top:22px">${tt('在别人的电脑上用', 'On somebody else’s computer')}</h4>
+    <p class="hint">${tt('不用把令牌带过去：在这里生成一个登录码，到那台电脑的登录页填上，选「只登录这一次」。它不在那台电脑上留内容，关掉浏览器、半小时没开着页面或满 12 小时就退出。', 'No need to take the token there: make a code here, type it on that computer’s sign-in page and choose “This time only”. Nothing is kept on that computer, and it is signed out once the browser is closed, half an hour after the page was last open, or after 12 hours.')}</p>
+    <div id="onceBox" class="pair-box"><button class="btn primary" data-once>${tt('生成登录码', 'Make a sign-in code')}</button></div>
     <h4 style="margin-top:22px">${t('手机 App')}</h4>
     <p class="hint">${t('Sturnus 的 iPhone App 能同时连几台机器，把它们的会话放在一个列表里。用手机的相机扫下面的码，或者在 App 里点 + 输入地址和配对码。')}</p>
     <div id="pairBox" class="pair-box"><button class="btn primary" data-pair>${t('连一台手机')}</button></div>
     ${(j.devices || []).length ? `<div class="acc-list">${j.devices.map(x => `<div class="acc-row"><div><div><b>${esc(x.name)}</b></div><div class="hint">${t('配对于 {t}', { t: new Date(x.at * 1000).toLocaleString(LANG === 'en' ? 'en-GB' : 'zh-CN') })}${x.seen ? ' · ' + t('最近用过 {t}', { t: ago(x.seen) }) : ''}</div></div>
       <button class="btn" data-acc="${esc(x.key)}">${t('移出')}</button></div>`).join('')}</div>` : ''}`;
+  ckDraw(); ckLook(true);
 }
 // a pairing code for the phone app, as a QR code the camera opens the app with, and as text to type
 function loadQr() {
   return window.qrcode ? Promise.resolve() : new Promise((ok, bad) => { const e = Object.assign(document.createElement('script'), { src: 'vendor/qrcode.js' }); e.onload = ok; e.onerror = bad; document.head.appendChild(e); });
+}
+async function drawOnce() {
+  const box = $('#onceBox'), b = box && box.querySelector('[data-once]');
+  if (!b || b.disabled) return;
+  b.disabled = true;  // (each new code ends the one before it: one at a time)
+  const asked = Date.now(), j = await api('access', { do: 'once' }).catch(() => null);
+  if (!box.isConnected) return;
+  if (!j || !j.ok) { b.disabled = false; return void toast((j && j.msg) || tt('没生成，再试一次', 'Not made: try again'), false); }
+  const until = asked + j.life * 1000, again = say => `<button class="btn" data-once>${say}</button>`;
+  box.innerHTML = `<b class="pair-code">${esc(j.code.slice(0, 4) + '-' + j.code.slice(4))}</b><p class="hint" id="onceLeft"></p>${again(t('换一个码'))}`;
+  const el = $('#onceLeft'), left = () => {
+    const s = Math.round((until - Date.now()) / 1000);
+    if (!el.isConnected) return clearInterval(tm);
+    if (s <= 0) { clearInterval(tm); box.innerHTML = `<p class="hint">${t('这个码过期了。')}</p>${again(t('再生成一个'))}`; return; }
+    el.textContent = tt(`${Math.floor(s / 60)} 分 ${s % 60} 秒内有效，只能用一次`, `Good for ${Math.floor(s / 60)} min ${s % 60} s, once`);
+  };
+  const tm = setInterval(left, 1000); left();
 }
 async function drawPair() {
   const box = $('#pairBox'), j = await api('access', { do: 'pair' }).catch(() => null);
@@ -3063,7 +3207,15 @@ document.addEventListener('submit', async e => {  // (a task written down, on th
 });
 document.addEventListener('change', e => {  // (what is written in a task's page is kept as it leaves the field)
   const k = { tpTitle: 'title', tpNow: 'now', tpNext: 'next' }[e.target.id];
-  if (k && TP) { TP[k] = e.target.value; api('task', { do: 'set', id: TP.id, [k]: e.target.value }).then(load); }
+  if (!k || !TP) return;
+  const el = e.target, v = TP[k] = el.value;
+  // (kept: what its field was opened with is this now; what was not kept is said, as nothing else on the page shows it)
+  api('task', { do: 'set', id: TP.id, [k]: v }).then(j => {
+    const n = (j.cut || {})[k];
+    if (j.ok && !n) el.defaultValue = v;
+    if (n) toast(tt(`太长了：只存下前 ${n} 个字，后面的还在框里`, `Too long: the first ${n} characters are kept, the rest stands only in the field`), false); else if (j.msg) toast(j.msg, j.ok);
+    load();
+  }, x => toast(x.message, false));
 });
 document.addEventListener('input', e => {
   if (e.target.id !== 'taskQ') return;
@@ -3133,7 +3285,7 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-act]'))) {
     const act = el.dataset.act, s = route.name === 'session' && S.sessions.find(x => x.id === route.id);
     if (act === 'jump' && s) post('jump', { id: s.id });
-    if (act === 'retry-term') { closeTerm(); render(); }
+    if (act === 'retry-term') { termTries = 0; closeTerm(); render(); }
     if (act === 'rename' && s) {  // (the row folds back once the name is taken: until then, and when it is not, it is there with what is in it)
       const at = 'r:' + s.id, name = wordsOf(at).trim(), j = name && await post('rename', { id: s.id, name });
       if (!j || !j.ok) return;
@@ -3219,7 +3371,7 @@ document.addEventListener('click', async e => {
     return;
   }
   if (q('[data-asst-close]')) { asstToggle(false); return; }
-  if (q('[data-asst-clear]')) { ASST.msgs = []; store.set('deck.asstMsgs', []); drawAsst(true); return; }
+  if (q('[data-asst-clear]')) { ASST.msgs = []; drawAsst(true); return; }
   if ((el = q('[data-asst-ask]'))) { asstAsk(el.dataset.asstAsk); return; }
   if ((el = q('[data-mic]'))) { e.preventDefault(); micToggle(el.dataset.mic); return; }
   if ((el = q('[data-vs]'))) {  // (another service: its own saved model and key, or its defaults)
@@ -3249,12 +3401,14 @@ document.addEventListener('click', async e => {
   if ((el = q('[data-side-show]'))) { sideShow = el.dataset.sideShow; store.set('deck.sideShow', sideShow); drawSide(); return; }
   if ((el = q('[data-report]'))) { e.stopPropagation(); el.disabled = true; el.textContent = t('正在写…'); post('report', { id: el.dataset.report }); return; }
   if ((el = q('[data-pair]'))) { drawPair(); return; }
+  if ((el = q('[data-once]'))) { drawOnce(); return; }
+  if ((el = q('[data-acc-again]'))) { el.disabled = true; drawAccess(); return; }
   if ((el = q('[data-acc]'))) {
     const key = el.dataset.acc;
-    await api('access', { do: 'drop', key });
+    const j = await api('access', { do: 'drop', key, ...(key === 'me' ? { as: signedAs } : {}) }).catch(x => ({ ok: false, msg: x.message }));
+    if (!j.ok) return void toast(j.msg || tt('没连上 Sturnus，这一步没有做', 'Sturnus could not be reached: nothing was changed'), false);
     if (key !== 'me') return void drawAccess();
-    WORDS.clear(); heldOnce = null;  // (signed out: nothing they wrote is left in this browser for whoever comes next)
-    location.reload();
+    signedOut();
     return;
   }
   if ((el = q('[data-work-lang]'))) { await post('work_lang', { lang: el.dataset.workLang }); drawSettings(); return; }
@@ -3359,6 +3513,6 @@ document.addEventListener('scroll', e => {
   if (h) { if (e.target.scrollTop > 60) h.classList.add('compact'); else if (e.target.scrollTop < 8) h.classList.remove('compact'); }  // (two thresholds: folding changes the height)
 }, true);
 build();
-load().then(() => asstToggle(ASST.open));
+load().then(() => { if ($('#asst')) asstToggle(ASST.open); });  // (left before the first answer: there is no page any more)
 setInterval(load, 2000);
 setInterval(conn, 1000);

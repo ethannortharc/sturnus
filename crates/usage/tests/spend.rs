@@ -1037,7 +1037,8 @@ fn a_folder_counts_in_its_matter_and_here_is_that_project_only() {
             Ok(())
         })
         .unwrap();
-    let m: Arc<dyn api::Matters> = Arc::new(Record(Arc::new(rec)));
+    let rec = Arc::new(rec);
+    let m: Arc<dyn api::Matters> = Arc::new(Record(rec.clone()));
     u.matters.set(Some(m));
     let t = w.now() - 60.0;
     put(
@@ -1088,6 +1089,66 @@ fn a_folder_counts_in_its_matter_and_here_is_that_project_only() {
     let r = u.spend_report(30, Some(P2)).unwrap();
     assert_eq!(r["total"]["sessions"], json!(1));
     assert_eq!(r["projects"][0]["name"], json!("made-up/proj-two"));
+    // (the session of the worktree put under another project in the list: its cost is that one's, wherever it worked,
+    // here as beside its hours)
+    w.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO kept (id, title, folder, made, at) VALUES ('k-2', 'zq', ?, 0, 0)",
+                [&worktree],
+            )?;
+            c.execute(
+                "INSERT INTO segs (kept, n, kind, conv, began) VALUES ('k-2', 0, 'claude', ?, 0)",
+                [S2],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    let other = rec.add("Zq other", None).unwrap().unwrap();
+    assert!(rec.place("k-2", &other, "said", None).unwrap());
+    let by = |ps: &Value| -> Vec<(Value, Value)> {
+        let mut v: Vec<_> = ps
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| !p["matter"].is_null())
+            .map(|p| (p["matter"].clone(), p["list"][0]["id"].clone()))
+            .collect();
+        v.sort_by_key(|x| x.1.to_string());
+        v
+    };
+    let want = vec![(json!(mid), json!(S1)), (json!(other), json!(S2))];
+    assert_eq!(by(&u.spend_report(30, None).unwrap()["projects"]), want);
+    let ask = sturnus_usage::active::report::Ask::of_words(None, None, None);
+    u.active_pass().unwrap();
+    assert_eq!(
+        by(&u.active_report(&ask).unwrap()["open"]["projects"]),
+        want
+    );
+    let here = |f: &str| {
+        let r = u.spend_report(30, Some(f)).unwrap();
+        r["total"]["sessions"].clone()
+    };
+    assert_eq!(here(&worktree), json!(1));
+    // (the same of a folder that is no project's: what worked there and was put on a project is not counted there)
+    assert_eq!(here(P2), json!(1));
+    let there = u.spend_report(30, Some(P2)).unwrap()["sessions"][0]["id"].clone();
+    w.book
+        .tx(|c| {
+            c.execute(
+                "INSERT INTO kept (id, title, folder, made, at) VALUES ('k-3', 'zq', ?, 0, 0)",
+                [P2],
+            )?;
+            c.execute(
+                "INSERT INTO segs (kept, n, kind, conv, began)
+                 VALUES ('k-3', 0, 'claude', ?, 0)",
+                [there.as_str().unwrap()],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    assert!(rec.place("k-3", &other, "said", None).unwrap());
+    assert_eq!(here(P2), json!(0));
 }
 
 /// How long a first pass takes over made-up files shaped like the agents' (`SPEND_BENCH_MB` of them, 1024 when not

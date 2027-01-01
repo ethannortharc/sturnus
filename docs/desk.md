@@ -75,7 +75,7 @@ Open the Atlas console and use **Point and say** to pin feedback to the count of
 
 ## Briefings
 
-Read a [daily briefing](operations.md#briefings) based on conversations and tasks, or zoom out to a week, month, or year. Open **Briefings → Cost** to see which projects, sessions, and models account for the most usage.
+Read a [daily briefing](operations.md#briefings) based on conversations and tasks, or zoom out to a week, month, or year. In **Overview**, press **Cost** in the row of today's figures to see which projects, sessions, and models account for the most usage.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="media/v0.50.0/cost-dark.webp">

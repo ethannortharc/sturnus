@@ -1,7 +1,7 @@
 // The whole page as a browser loads it, in one shared scope: every script of web/index.html in its order, the other
 // built-in plugins' scripts, then this plugin's, over a page that only knows its elements' ids. For tests/frame.rs:
-// where the way in to 「统计」 is (the row, the strip, a phone's menu, search) with the plugin and without it, a page
-// opened at its address before the deck's first word, the addresses a session's row leads to, the row's ··· menu, and
+// where the way in to 「统计」 is (the row, the strip, a phone's menu, search) with the plugin, without it (the usage
+// plugin's figures are there then) and with neither, a page opened at its address before the deck's first word, the addresses a session's row leads to, the row's ··· menu, and
 // what the usage plugin counts at the start.
 //
 // stdin: {"root": the repository, "plugins": [the other built-in plugins' ids, in their order], "phone": bool, "bare": without
@@ -14,17 +14,19 @@ const input = JSON.parse(require('fs').readFileSync(0, 'utf8')), frame = require
 const MINE = 'crates/machine/web/machine.js', out = {};
 const SAMPLE = `MC.j = { mem: { total: 1000, used: 250, swap_used: 0, level: 0 }, cpu: { share: .3, cores: 4, load: 1 }, disk: { total: 10000, left: 1000, level: 0 } };
   MC.who = mcWhoOf({ sessions: [{ id: 'claude:a', mem: 100, n: 1, cpu: 30 }], others: [{ name: 'x', mem: 30, n: 1 }] }); render();`;
-const search = p => { const of = q => p.run(`kPalPages(${JSON.stringify(q)}).map(x => x.href)`); return { zh: of('统计'), en: of('machine') }; };
+const search = p => { const of = q => p.run(`kPalPages(${JSON.stringify(q)}).map(x => x.href)`); return { zh: of('统计'), en: of('figures') }; };
 const mobile = input.phone, o = out;
-// ---- without the plugin: no way in anywhere, and its address is the first page's
+// ---- without the plugin: with the usage plugin's figures the page is there without this machine; with neither there is no
+// way in anywhere, and the page itself says what is off
 function without() {
   const bare = frame(mobile, '#/');
   bare.state();
-  Object.assign(o, { search: search(bare), route: bare.run("location.hash = '#/machine'; parseRoute().name"), menu: mobile ? (bare.run('openMenu()'), bare.ids.menuBody.html.includes('machine')) : bare.ids.ks.html.includes('machine') });
+  const shown = p => { p.run("location.hash = '#/figures'"); p.tell('hashchange', {}); return p.run('DKPLUG.figs.map(g => g.key)'); };
+  Object.assign(o, { search: search(bare), route: bare.run("location.hash = '#/machine'; parseRoute().name"), menu: mobile ? (bare.run('openMenu()'), bare.ids.menuBody.html.includes('#/figures')) : bare.ids.ks.html.includes('#/figures'), docks: bare.run('dkDocks().map(d => d.key)').includes('figures'), page: shown(bare) });
 }
 function withIt() {
   // ---- opened at its address: the plugin's script comes, then the deck's first word
-  const p = frame(mobile, '#/machine');
+  const p = frame(mobile, '#/figures/machine');
   o.counted_before = p.run('[...US.out.keys()]');
   p.load(MINE); p.state();
   o.cold = p.run(`[route.name, !!$('#mcWho')]`);
@@ -32,7 +34,7 @@ function withIt() {
   const counted = p => p.run('[...US.out.values()].map(e => [e.n, e.d, e.o])');
   p.run('plugSay(false)'); o.counted = counted(p);
   p.run("location.hash = '#/agents'"); p.tell('hashchange', {}); o.counted_next = counted(p);
-  p.run("location.hash = '#/machine'"); p.tell('hashchange', {});
+  p.run("location.hash = '#/machine'"); p.tell('hashchange', {}); o.counted_old = counted(p);  // (the address it had)
   // (an address that means nothing: the first page, once the deck has said which plugins are on)
   { const n = frame(mobile, '#/no-such-page'); n.state(); n.run('plugSay(false)'); const early = counted(n); n.run('plugSay(true)'); o.nowhere = [early, counted(n)]; }
   // (the new-session page for a project is the first page, and says so itself)
@@ -40,11 +42,11 @@ function withIt() {
   p.run(SAMPLE);
   const href = p.ids.mcWho.html.match(/<a href="([^"]+)"/)[1];
   o.row = [href, p.run(`location.hash = ${JSON.stringify(href)}; parseRoute().name`)];
-  p.run("location.hash = '#/machine'");
+  p.run("location.hash = '#/figures'");
   o.search = search(p); p.run("LANG = 'en'"); o.search_en = search(p); p.run("LANG = 'zh'");
-  if (mobile) { p.run('openMenu()'); o.menu = p.ids.menuBody.html.includes('#/machine'); return; }
-  o.menu = p.ids.ks.html.includes('#/machine');
-  p.run('sideOff = true; kDrawSide()'); o.strip = p.ids.ks.html.includes('#/machine'); p.run('sideOff = false; kDrawSide()');
+  if (mobile) { p.run('openMenu()'); o.menu = p.ids.menuBody.html.includes('#/figures'); return; }
+  o.menu = p.ids.ks.html.includes('#/figures');
+  p.run('sideOff = true; kDrawSide()'); o.strip = p.ids.ks.html.includes('#/figures'); p.run('sideOff = false; kDrawSide()');
   // ---- the row's ···: shut by going elsewhere, by Escape and by a click beside it; with the keyboard the focus goes along
   const open = () => p.run('[KV.places, $("#ks").innerHTML.includes("ks-menu")]');
   const click = (sel, detail) => p.tell('click', { target: { closest: s => (s === sel ? { dataset: {} } : null), dataset: {} }, detail, preventDefault: nothing, stopPropagation: nothing });
@@ -53,7 +55,7 @@ function withIt() {
   o.places = { mouse: did(() => click('[data-kplaces]', 1)), beside: did(() => click('nothing', 1)), keys: did(() => click('[data-kplaces]', 0)), escape: did(escape) };
   click('[data-kplaces]', 1); p.run("location.hash = '#/agents'");
   o.places.elsewhere = did(() => p.tell('hashchange', {}));
-  p.run("location.hash = '#/machine'"); p.tell('hashchange', {});
+  p.run("location.hash = '#/figures'"); p.tell('hashchange', {});
   // (gone to the desk with a small menu open: none is left open behind it, where Escape is the desk's)
   o.desk = ['[data-kplaces]', '[data-karr]', '[data-kmenu]'].map(b => {
     p.run("location.hash = '#/k/s-1'"); p.tell('hashchange', {}); click(b, 1);
@@ -116,10 +118,16 @@ function pressed() {
   press({ button: 2 }); o.right = put(3);
   press(); p.run('now += 2500'); o.long = put(4);  // (its coming up was never told)
 }
+// ---- nothing to show: until the deck has said which plugins are on it may be on its way, then what is off is said
+function saysOff() {
+  const p = frame(mobile, '#/figures');
+  p.state(); const before = p.run('fgOff()'); p.run('PLUG.known = true');
+  o.said = [before.includes('读取中'), p.run('fgOff()').includes('本机统计')];
+}
 // ---- the plugin switched off, in a browser that has no room for the new list: what it remembered of the old one is gone
 // before the page is loaded anew, or the page would be loaded anew again and again
 async function switchedOff() {
-  const p = frame(mobile, '#/machine'), kept = { 'deck.plugins': JSON.stringify([{ id: 'machine', on: true }]) };
+  const p = frame(mobile, '#/figures'), kept = { 'deck.plugins': JSON.stringify([{ id: 'machine', on: true }]) };
   let again = 0;
   p.world.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, plugins: [{ id: 'machine', on: false, name: 'x' }] }) });
   p.world.localStorage.removeItem = k => { delete kept[k]; };
@@ -128,27 +136,27 @@ async function switchedOff() {
   await p.run("PLUG.loaded.add('machine'); plugLoad()");
   o.off = [again > 0, Object.keys(kept)];
 }
-// ---- the script does not come at first: it is asked for again, once, the page is there then, and what was opened is
-// counted when it is known, not before
+// ---- the script does not come at first: it is asked for again, once, and its part of the page is there then. The page is
+// the deck's own: it is there, and counted, from the first
 async function comesLate() {
-  const p = frame(mobile, '#/machine'), said = [], asks = [];
+  const p = frame(mobile, '#/figures'), said = [], asks = [];
   let down = true;
   p.document.addEventListener('plugs', e => said.push(e.detail));
   p.world.fetch = async () => ({ ok: true, status: 200, headers: { get: () => null }, json: async () => ({ ok: true, plugins: [{ id: 'machine', on: true, name: 'x', styles: [], scripts: ['/plug/machine/machine.js'] }] }) });
   p.body.appendChild = s => { if (!s.src) return; asks.push(s.src); Promise.resolve().then(() => { if (down) return s.onerror(); p.load(MINE); s.onload(); }); };
   p.state();
-  const now = () => [p.run('route.name'), asks.length, p.run('[...US.out.values()].map(e => [e.n, e.o])')];
-  await p.run('plugLine'); p.run('usBeat()'); o.late = [now()];
+  const now = () => [p.run('route.name'), p.run('DKPLUG.figs.length'), asks.length, p.run('[...US.out.values()].map(e => [e.n, e.o])')];
+  await p.run('plugLine'); o.late = [now()];
   down = false; await Promise.all([p.run('plugLoad()'), p.run('plugLoad()')]);
   o.late.push(now(), [...said]);
 }
-// ---- the plugin remembered from the last time, and the deck slow to say which are on: its page is counted as soon as its
-// script has run, before any beat of the counting
+// ---- the plugin remembered from the last time, and the deck slow to say which are on: the page is counted as soon as the
+// scripts have run, before any beat of the counting
 async function remembered() {
   const list = JSON.stringify([{ id: 'machine', on: true, scripts: ['/plug/machine/machine.js'] }]);
-  const p = frame(mobile, '#/machine', { kept: { 'deck.plugins': list }, append: s => { if (s.src) Promise.resolve().then(() => { p.load(MINE); s.onload(); }); } });
+  const p = frame(mobile, '#/figures', { kept: { 'deck.plugins': list }, append: s => { if (s.src) Promise.resolve().then(() => { p.load(MINE); s.onload(); }); } });
   p.state(); await new Promise(r => setImmediate(r));
   o.remembered = [p.run('route.name'), p.run('[...US.out.values()].map(e => [e.n, e.o])')];
 }
 if (input.bare) without(); else { withIt(); if (!mobile) { theRow(); pressed(); } }
-(input.bare ? switchedOff().then(comesLate).then(remembered) : Promise.resolve()).then(() => process.stdout.write(JSON.stringify(out)));
+(input.bare && !input.plugins.includes('usage') ? Promise.resolve(saysOff()) : input.bare ? switchedOff().then(comesLate).then(remembered) : Promise.resolve()).then(() => process.stdout.write(JSON.stringify(out)));

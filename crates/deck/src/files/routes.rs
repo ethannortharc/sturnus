@@ -199,7 +199,7 @@ pub fn file_answer(x: &Item, body: Vec<u8>) -> Answer {
             head("X-Content-Type-Options", "nosniff"),
             head("Content-Security-Policy", csp),
             head("Content-Disposition", &disposition),
-            head("Cache-Control", "private, no-cache"),
+            head("Cache-Control", "no-store"),
         ],
         body,
         takeover: None,

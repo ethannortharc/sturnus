@@ -8,7 +8,7 @@
 
 'use strict';
 
-const OV = { j: null, at: 0, plugged: 0, busy: false, gen: 0, again: false, going: new Map(), sig: '', open: new Set(), files: {}, filter: '', rest: false, span: store.get('deck.over.span', 30) === 7 ? 7 : 30 };
+const OV = { j: null, at: 0, plugged: 0, busy: false, gen: 0, again: false, fail: false, going: new Map(), sig: '', open: new Set(), files: {}, filter: '', rest: false, span: store.get('deck.over.span', 30) === 7 ? 7 : 30 };
 const OV2 = { parseRoute: window.parseRoute, build: window.build, render: window.render };
 DKP.push('over');
 
@@ -43,11 +43,27 @@ async function ovLoad(force) {
   if (!force && (document.hidden || Date.now() - OV.at < 20000)) return;
   OV.busy = true; OV.again = false;
   const gen = OV.gen;
+  // (nothing to show yet: what the deck can say without asking git is drawn until the whole answer is there)
+  if (!OV.j) OV.fail = false;  // (being read again: whether it comes this time is not known)
+  if (!OV.j) pkRead('/api/overview?quick=1').then(r => { if (r.j && r.j.ok && gen === OV.gen && !OV.j) { OV.j = r.j; if (OV.fail) ovMissed(); if (route.name === 'over' || KV.go || KV.place) render(); } }, () => {});
   // (an answer that never comes is given up after a while, `pkRead`: the page asks again at its next turn)
-  try { const r = await pkRead('/api/overview'); if (r.status === 401) location.reload(); else if (r.j && r.j.ok && gen === OV.gen) OV.j = r.j; } catch {}
+  let got = false;
+  try { const r = await pkRead('/api/overview'); if (r.status === 401) location.reload(); else if (r.j && r.j.ok) { got = true; if (gen === OV.gen) OV.j = r.j; } } catch {}
   OV.busy = false; OV.at = Date.now();
-  if (OV.again || gen !== OV.gen) return ovLoad(true);
+  // (none came: what is there is from before, and says so. One the person overtook is asked for again at once, below)
+  if (gen === OV.gen) { OV.fail = !got; if (!got) ovMissed(); }
   if (route.name === 'over' || KV.go || KV.place) render();  // (a project's pages, brought out elsewhere, say how much each holds)
+  if (OV.again || gen !== OV.gen) return ovLoad(true);
+}
+// (a quick answer still there when the whole one has come to nothing: what it had from before may no longer be so. It is
+// said not to have been read, until the page asks again)
+function ovMissed() {
+  if (!OV.j || !OV.j.soon) return;
+  for (const r of OV.j.rows || []) if (r.soon) {
+    r.git = r.files = null; r.soon = false; r.late = true;
+    if (r.pack) { r.pack.behind = null; r.pack.late = true; }
+  }
+  OV.j.soon = false;
 }
 async function ovLoadFiles(id) {
   const f = OV.files[id] || (OV.files[id] = {});
@@ -66,7 +82,7 @@ async function ovLoadFiles(id) {
 // is not shown any more, nor counted above the lists. The deck's next answer says the same)
 function ovHush(r) {
   if (!r.folder) return;
-  r.git = null; r.files = null; r.there = null; r.late = false;
+  r.git = null; r.files = null; r.there = null; r.late = r.soon = false;
   if (r.pack) { r.pack.behind = null; r.pack.late = false; r.pack.auto = { state: 'quiet' }; }
 }
 async function ovAct(body) {
@@ -147,16 +163,20 @@ function ovKeep(j) {
 const ovSwitch = (on, attr, say) => `<button type="button" class="ov-sw${on ? ' on' : ''}" role="switch" aria-checked="${!!on}" ${attr} title="${esc(say)}" aria-label="${esc(say)}"><i></i></button>`;
 
 // ---------- the strip, and the three readings ----------
-function ovFacts(sp) {
+// (J: none yet, or a quick answer: a count that comes from the code is not known until the whole one is there)
+const OV_CODE = ['dirty', 'ahead', 'tag', 'behind'];
+function ovFacts(sp, j) {
   return `<div class="ov-facts" role="group" aria-label="${tt('按一条只看这些', 'Pull one to see only these')}">${OV_FACTS.map(([k, zh, en, has]) => {
     const n = sp.under.filter(has).length, more = k === 'issues' ? sp.under.reduce((a, r) => a + ((r.pack && r.pack.issues && r.pack.issues[0]) || 0), 0) : 0;
-    return `<button type="button" class="${OV.filter === k ? 'on' : ''}${n ? '' : ' z'}" aria-pressed="${OV.filter === k}" data-ov-filter="${k}"${n ? '' : ' disabled'}><b>${n}</b><span>${tt(zh, en)}${more ? `<i>${tt(`共 ${more} 个`, `${more} in all`)}</i>` : ''}</span></button>`;
+    const out = !j || (j.soon && OV_CODE.includes(k) && sp.under.some(r => r.soon));
+    return `<button type="button" class="${OV.filter === k ? 'on' : ''}${n && !out ? '' : ' z'}" aria-pressed="${OV.filter === k}" data-ov-filter="${k}"${n && !out ? '' : ' disabled'}><b>${out ? '…' : n}</b><span>${tt(zh, en)}${more ? `<i>${tt(`共 ${more} 个`, `${more} in all`)}</i>` : ''}</span></button>`;
   }).join('')}</div>`;
 }
 // (what git did not say in time is not known, and the counts leave it out: said, so that a count is not read as all there is)
 function ovLate(j) {
   const n = (j.rows || []).filter(r => r.late).length;
-  return n ? `<p class="ov-q ov-late">${tt(`有 ${n} 个项目这次读得慢，没读全：上面从代码来的几个数字（没提交、没推、发布后的提交、档案落后）可能没把它们算全，过一会儿会再读。`, `${n} projects were slow to read this time: the counts above that come from the code (not committed, not pushed, since the release, package behind) may not have all of them, and they are read again shortly.`)}</p>` : '';
+  if (OV.fail) return `<p class="ov-q ov-late">${tt(`这次没读成，过一会儿会再读。下面是 ${clock(j.now)} 读到的${n ? `，其中 ${n} 个项目的代码和文件没读到` : ''}。`, `It could not be read this time, and is read again shortly. This is of ${clock(j.now)}${n ? `, without the code and files of ${n} projects` : ''}.`)}</p>`;
+  return n ? `<p class="ov-q ov-late">${tt(`有 ${n} 个项目这次没读全：上面从代码来的几个数字（没提交、没推、发布后的提交、档案落后）可能没把它们算全，过一会儿会再读。`, `${n} projects were not read in full this time: the counts above that come from the code (not committed, not pushed, since the release, package behind) may not have all of them, and they are read again shortly.`)}</p>` : '';
 }
 function ovAttention(j, sp) {
   const key = OV.span === 7 ? 'w7' : 'w30', all = (j.rows || []).reduce((a, r) => a + (r[key] || 0), 0);
@@ -193,7 +213,7 @@ const OV_NIL = '<span class="q nil">—</span>';
 // (a project followed or held: the switch at the end of its row)
 const ovHold = r => (r.folder ? ovSwitch(!r.held, `data-ov-hold="${esc(r.id)}"`, r.held ? tt('已暂停：总览和档案不读它的文件夹和 git，也不更新它的档案。点一下恢复', 'Held: this page and its package read neither its folder nor its git, and the package is not updated. Press to follow it again') : tt('在跟踪：总览读它的文件夹和 git，档案跟着代码更新。点一下暂停', 'Followed: this page reads its folder and its git, and its package is kept up. Press to hold it')) : '');
 // (a cell whose reading is not there: not asked for a project that is held or with packages off; not said in time; or nothing to say)
-const ovNone = (r, j) => `<span class="q">${r.held || !j.on ? tt('不读', 'not read') : r.late ? tt('这次没读到', 'not read this time') : '—'}</span>`;
+const ovNone = (r, j) => `<span class="q">${r.held || !j.on ? tt('不读', 'not read') : r.soon ? tt('读取中……', 'reading…') : r.late ? tt('这次没读到', 'not read this time') : '—'}</span>`;
 function ovPackCell(r, j) {
   if (!j.on) return `<span class="q">${tt('已关闭', 'off')}</span>`;
   const sw = ovHold(r);
@@ -202,7 +222,7 @@ function ovPackCell(r, j) {
     : !p ? `<span class="q">${tt('没有档案', 'no package')}</span>`
       : a.state === 'running' ? `<span class="st go">${tt('正在更新', 'updating')}</span>`
         : p.behind > 0 ? `<a class="st you" href="${pkHref(r.id, 'life', '~keep')}">${tt(`落后 ${p.behind} 次提交`, `${p.behind} behind`)}</a>`
-          : p.behind === 0 ? `<span class="st done">${tt('跟上了', 'current')}</span>` : `<span class="q">${p.late ? tt('这次没读到', 'not read this time') : tt('说不出落后多少', 'not known')}</span>`;
+          : p.behind === 0 ? `<span class="st done">${tt('跟上了', 'current')}</span>` : `<span class="q">${r.soon ? tt('读取中……', 'reading…') : p.late ? tt('这次没读到', 'not read this time') : tt('说不出落后多少', 'not known')}</span>`;
   return say + sw;
 }
 const ovGone = () => `<span class="q">${tt('这台机器上没有这个文件夹', 'folder not on this machine')}</span>`;
@@ -218,7 +238,7 @@ function ovCode(r, j) {
   else if (g.ahead > 0) bits.push(`<span class="st you" title="${tt('还没推到远端的提交', 'Commits not pushed')}">${tt(`未推送 ${g.ahead}`, `${g.ahead} unpushed`)}</span>`);
   if (g.since_tag > 0) bits.push(`<span class="st idle" title="${esc(tt(`标签 ${g.tag} 之后的提交`, `Commits after the tag ${g.tag}`))}">${tt(`发布后 +${g.since_tag}`, `+${g.since_tag} since release`)}</span>`);
   const ver = g.version || g.tag || '';
-  return `${ver ? `<code title="${tt('代码里写的版本，没有就是最新的标签', 'The version the code says, else its newest tag')}">${esc(ver)}</code>` : ''}${bits.join('')}${!ver && !bits.length ? `<span class="q">${g.tag === null ? tt('标签没读到', 'tags not read') : tt('都收好了', 'all in place')}</span>` : ''}`;
+  return `${ver ? `<code title="${tt('代码里写的版本，没有就是最新的标签', 'The version the code says, else its newest tag')}">${esc(ver)}</code>` : ''}${bits.join('')}${!ver && !bits.length ? r.soon ? ovNone(r, j) : `<span class="q">${g.tag === null ? tt('标签没读到', 'tags not read') : tt('都收好了', 'all in place')}</span>` : ''}`;
 }
 function ovDeploys(r) {
   const ds = (r.pack && r.pack.deploys) || [];
@@ -307,10 +327,15 @@ function ovList(kind, rows, all, j, top) {
 }
 
 // ---------- the page ----------
+// (before the first answer: the frame, with what other answers bring where it will stand. Nothing waits for git)
+const ovWaitSay = short => (OV.fail ? (short ? tt('没读到', 'not read') : tt('这次没读成，过一会儿会再读。', 'It could not be read this time, and is read again shortly.')) : short ? tt('读取中……', 'Loading…') : tt('项目读取中……', 'Reading the projects…'));
+const ovWait = () => `<header class="pk-head ov-head"><div class="t"><h1>${tt('总览', 'Overview')}</h1></div><p class="say ov-wait">${ovWaitSay()}</p></header>
+  <div class="pk-body ov-body"><div id="ovTop" class="ov-plug"></div><div class="ov-keep"><span class="g"><b>${tt('项目档案', 'Packages')}</b><i class="ov-wait" data-short="1">${ovWaitSay(1)}</i></span></div>${ovFacts({ under: [] }, null)}<div id="ovFigs" class="ov-plug"></div><div id="ovPlug" class="ov-plug"></div>
+    <div class="dk-wait ov-wait">${ovWaitSay()}</div></div>`;
 function ovBuild() {
   OV.sig = '';
-  $('#view').innerHTML = dkFrame(`<div class="dk-page pk-page ov-page"><div class="dk-panel pk-root ov-root" id="ov"><div class="dk-wait">${tt('读取中……', 'Loading…')}</div></div></div>`);
-  ovLoad(true);
+  $('#view').innerHTML = dkFrame(`<div class="dk-page pk-page ov-page"><div class="dk-panel pk-root ov-root" id="ov">${ovWait()}</div></div>`);
+  if (!OV.busy) ovLoad(true);  // (one on its way is of now)
 }
 // (FN draws in EL, and the list stays where the person had it: the first row in sight before, of the lists or of the
 // folded one, is at the same height after, whatever was opened or came in above it. With no row in sight the page
@@ -331,21 +356,21 @@ function ovDraw() {
   ovPage();
   // (what built-in plugins add to this page, below its counts: desk.js's dkPlugParts. One that grew by itself does not
   // push the lists away under the person's eyes; what the person opened in it opens where it stands)
-  const el = $('#ov'), box = $('#ovPlug'), first = $('#ovTop');
+  const el = $('#ov'), box = $('#ovPlug'), first = $('#ovTop'), figs = $('#ovFigs');
   if (first) dkPlugParts('top', first);  // (the person's own come first of all, and nothing over them moves them)
   if (!box) return;
-  const draw = () => dkPlugParts('over', box);
+  const draw = () => { if (typeof fgOver === 'function') fgOver(figs); dkPlugParts('over', box); };  // (figures.js comes after this script)
   if (Date.now() - OV.plugged < 2000) draw(); else ovStay(el, draw);
 }
-for (const on of ['click', 'keydown']) document.addEventListener(on, e => { if (route.name === 'over' && e.target.closest && e.target.closest('#ovTop, #ovPlug')) OV.plugged = Date.now(); }, true);
+for (const on of ['click', 'keydown']) document.addEventListener(on, e => { if (route.name === 'over' && e.target.closest && e.target.closest('#ovTop, #ovFigs, #ovPlug')) OV.plugged = Date.now(); }, true);
 function ovPage() {
   dkLoad();
   const el = $('#ov'), j = OV.j;
   if (!el) return;
   ovLoad();
-  if (!j) return;
+  if (!j) { for (const x of el.querySelectorAll('.ov-wait')) { const say = ovWaitSay(x.dataset.short); if (x.textContent !== say) x.textContent = say; } return; }
   for (const id of OV.open) { const r = (j.rows || []).find(x => x.id === id); if (r && r.sort !== 'software' && r.there && j.on && !r.held) ovLoadFiles(id); }
-  const sig = JSON.stringify([j.rows, j.on, j.mode, j.spend, j.late, j.weeks, [...OV.open], OV.filter, OV.span, OV.rest, Object.entries(OV.files).map(([k, f]) => [k, f.at, f.none]), LANG, phone()]);
+  const sig = JSON.stringify([j.rows, j.on, j.mode, j.spend, j.late, j.weeks, OV.fail && j.now, [...OV.open], OV.filter, OV.span, OV.rest, Object.entries(OV.files).map(([k, f]) => [k, f.at, f.none]), LANG, phone()]);
   if (sig === OV.sig || underPress()) return;
   OV.sig = sig;
   const sp = ovSplit(j), top = Math.max(1, ...(j.rows || []).map(r => Math.max(...ovWeeks(r.days))));
@@ -355,11 +380,11 @@ function ovPage() {
   const act = document.activeElement, at = act && el.contains(act) ? ovKey(act) : '';
   const atN = at ? [...el.querySelectorAll('button, a')].filter(x => ovKey(x) === at).indexOf(act) : -1;
   // (the plugins' own part of the page is not drawn anew with it: the same box is put back in its place)
-  const kept = ['#ovTop', '#ovPlug'].map(s => [s, el.querySelector(s)]).filter(x => x[1]), inPlug = !!act && kept.some(x => x[1].contains(act));
+  const kept = ['#ovTop', '#ovFigs', '#ovPlug'].map(s => [s, el.querySelector(s)]).filter(x => x[1]), inPlug = !!act && kept.some(x => x[1].contains(act));
   ovStay(el, () => {
     el.innerHTML = `<header class="pk-head ov-head"><div class="t"><h1>${tt('总览', 'Overview')}</h1></div>
       <p class="say">${tt(`在做的 ${sp.under.length} 件事：软件项目 ${sp.nSoft} 个，其他 ${sp.nOther} 件${sp.rest.length ? `；另有 ${sp.rest.length} 件一个月没动` : ''}。`, `${sp.under.length} matters under way: ${sp.nSoft} software, ${sp.nOther} other${sp.rest.length ? `; ${sp.rest.length} more untouched for a month` : ''}.`)}</p></header>
-    <div class="pk-body ov-body"><div id="ovTop" class="ov-plug"></div>${ovKeep(j)}${ovFacts(sp)}${ovLate(j)}<div id="ovPlug" class="ov-plug"></div>
+    <div class="pk-body ov-body"><div id="ovTop" class="ov-plug"></div>${ovKeep(j)}${ovFacts(sp, j)}${ovLate(j)}<div id="ovFigs" class="ov-plug"></div><div id="ovPlug" class="ov-plug"></div>
       <div class="ov-pans">${ovAttention(j, sp)}${ovRhythm(j)}${ovNeeds(j, sp)}</div>
       ${f ? `<p class="ov-only">${tt('只看：', 'Only: ')}<b>${tt(f[1], f[2])}</b><button type="button" class="ov-lnk" data-ov-filter="${f[0]}">${tt('看全部', 'Show all')}</button></p>` : ''}
       ${ovList('software', sp.soft, sp.nSoft, j, top)}${ovList('other', sp.other, sp.nOther, j, top)}

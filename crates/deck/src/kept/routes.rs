@@ -592,8 +592,9 @@ impl Keep {
             headers: vec![
                 head("Content-Type", kind),
                 head("Content-Length", &body.len().to_string()),
-                // (its address carries its digest: it never changes)
-                head("Cache-Control", "private, max-age=31536000, immutable"),
+                // (its address carries its digest: it never changes. All the same it is not to lie on the disk of
+                // whatever computer the page is opened on)
+                head("Cache-Control", "no-store"),
                 head("X-Content-Type-Options", "nosniff"),
                 head("Content-Security-Policy", "default-src 'none'"),
             ],

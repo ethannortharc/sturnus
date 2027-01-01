@@ -126,11 +126,31 @@ impl Plugin for WebPlugin {
                 tailnet.clone(),
                 crate::app_dir().join("web"),
             ));
+            let (settings, net) = (cfg.clone(), tailnet.clone());
+            web.https_by(Arc::new(move || {
+                crate::tailnet::https_url(&settings.all(), net.as_ref())
+            }));
             web.route_exact(
                 50,
                 "POST",
                 "/api/access",
-                crate::web::access_page::route(cfg.clone(), access, tailnet),
+                crate::web::access_page::route(cfg.clone(), access.clone(), tailnet.clone()),
+            );
+            // (the access check, and what the computer the person sits at is looked over with: web/check.rs)
+            let ask: Arc<dyn crate::web::check::Ask> = Arc::new(crate::web::check::Machine::new(
+                Arc::new(crate::pages::RealServe),
+            ));
+            web.route_exact(
+                250,
+                "GET",
+                "/api/check",
+                crate::web::check::route(cfg.clone(), access, tailnet.clone(), ask.clone()),
+            );
+            web.route_exact(
+                251,
+                "GET",
+                "/there.sh",
+                crate::web::check::there(cfg.clone(), tailnet, ask, crate::app_dir().join("web")),
             );
             if quiet {
                 ctx.provide("web", web)?;

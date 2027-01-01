@@ -169,7 +169,7 @@ F.US.j = null; F.US.err = true;
 out.drawn.section_none = F.usHtml();
 // (what the agents' work cost, drawn from `spend`: shut, then every row pulled open, then in English; then none)
 given.LANG = 'zh';
-F.SP.j = input.spend; F.SP.for = F.US.days;
+F.SP.j = input.spend; F.SP.days = F.SP.for = 7;
 out.drawn.spend = F.spHtml();
 for (const p of input.spend.projects || []) if (p && typeof p.key === 'string') F.SP.open.add(p.key);
 for (const x of input.spend.sessions || []) if (x && typeof x.agent === 'string') F.SP.subs.add(`${x.agent}:${x.id}`);

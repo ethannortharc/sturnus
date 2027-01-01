@@ -160,9 +160,10 @@ pub(super) fn behind_within(ask: &Asking, root: &str, doc: &Value, now: f64, fre
         }
     }
     let v = measure(ask, root, doc, &rev, &head, &short);
+    let stopped = ask.stopped();
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache.retain(|_, (at, _)| now >= *at && now - *at < 10.0 * KEPT);
-    if v.get("late").is_none() {
+    if v.get("late").is_none() && !stopped {
         cache.insert(key, (now, v.clone()));
         while cache.len() > ENTRIES {
             let Some(oldest) = cache

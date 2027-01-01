@@ -620,6 +620,14 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
             hooks,
         ]));
     }
+    // (https before the service: it reads the settings as it starts, and one that did not have it yet would give a phone
+    // the plain address. Tailscale does not ask whether something listens there already)
+    let https = serve_https(&s.config(), true, &*s.served.serve, &*s.tailnet);
+    if https.starts_with("https://") {
+        let mut on = Map::new();
+        on.insert("https".into(), json!(true));
+        save_config_at(s.conf.as_ref(), &on).map_err(|e| os_err(e, &s.conf))?;
+    }
     write_unit(s, &program.unwrap_or_else(|| py::pjoin(&cur, "sturnus")))?;
     service(s, "start");
     let mut down = String::new();
@@ -642,12 +650,6 @@ pub fn install(s: &Setup, src: &str, with_service: bool) -> anyhow::Result<Strin
     }
     sturnus_deck::access::access_data(Path::new(&s.access), false)
         .map_err(|e| Exit(e.to_string()))?;
-    let https = serve_https(&s.config(), true, &*s.served.serve, &*s.tailnet);
-    if https.starts_with("https://") {
-        let mut on = Map::new();
-        on.insert("https".into(), json!(true));
-        save_config_at(s.conf.as_ref(), &on).map_err(|e| os_err(e, &s.conf))?;
-    }
     let reach = tailnet_urls(&s.config(), &*s.tailnet);
     // (why https could not be set up, on a line of its own. Fixed in 0.45.1: with no tailnet addresses the Python
     // glued it to the address)

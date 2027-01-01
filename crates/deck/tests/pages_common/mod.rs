@@ -156,11 +156,15 @@ impl Serve for Asked {
     }
 }
 
-/// A sign-in that holds for the cookie `good` and no other (`ACCESS_ = SimpleNamespace(check=lambda sid: sid ==
+/// A sign-in that holds for the cookie `good` (and `once`, for one time only) and no other (`ACCESS_ = SimpleNamespace(check=lambda sid: sid ==
 /// 'good')`), in DIR.
 pub fn access(dir: &Path) -> Arc<Access> {
     let path = dir.join("access.json");
-    let sessions = json!({Access::key("good"): {"at": sturnus_base::now(), "who": "test"}});
+    let now = sturnus_base::now();
+    let sessions = json!({
+        Access::key("good"): {"at": now, "who": "test"},
+        Access::key("once"): {"at": now, "seen": now, "brief": true, "who": "test"},
+    });
     std::fs::write(
         &path,
         json!({"token": "test-token", "sessions": sessions}).to_string(),

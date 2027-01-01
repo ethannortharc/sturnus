@@ -5,7 +5,8 @@
 // stdin: {"web": the page's folder, "active_js": the panel's script, "answers": {"by=day&agent=&of=": {...}, …},
 //         "hostile": [an answer, …], "steps": [["name", the control pressed as [name, value], …]]}
 // stdout: {"html": {name: what is drawn}, "asked": {name: the paths asked for}, "says": [...], "loop": {...},
-//          "tip": what is said under the pointer and at a touch, "keys": what the arrow keys say on the dial, ...}
+//          "tip": what is said under the pointer and at a touch, "keys": what the arrow keys say on the dial,
+//          "today": today's figures as the row and the desk's card have them, ...}
 //
 // A name the script uses that is not given here is an error, so that nothing runs on a stand-in this file does not name.
 
@@ -22,15 +23,15 @@ const block = (src, begins, end) => {
   if (i < 0) throw new Error('not found in the page: ' + begins);
   return ls.slice(i, ls.findIndex((l, k) => k > i && l === end) + 1).join('\n');
 };
-const app = read('app.js'), desk = read('desk.js'), kept = read('kept.js');
+const app = read('app.js'), desk = read('desk.js'), kept = read('kept.js'), figures = read('figures.js');
 const real = [
   line(app, 'const FULL = '), line(app, 'const esc = '), line(app, 'const tt = '), block(app, 'const I = {', '};'), block(app, 'const MARK = {', '};'),
   line(app, 'const AT_REST = '), block(app, 'function mark(', '}'), 'const t = x => x;',
-  line(desk, 'const DKPLUG = '), line(desk, 'const dkHref = '), line(desk, 'const dkK = '), line(kept, 'const kHref = '),
+  line(desk, 'const DKPLUG = '), line(desk, 'const dkHref = '), line(desk, 'const dkK = '), line(kept, 'const kHref = '), line(figures, 'const fgRowOn = '),
 ].join('\n');
 
 const listeners = [], asked = [], kept_ = {};
-let clock = 1_773_144_000_000, down = false, drawn = 0;
+let clock = 1_773_144_000_000, down = false, drawn = 0, card = false, pulled = '';
 // (what the deck answers for a while instead: made of ASK; and the answers that are under way, given one by one)
 let instead = null, hold = null;
 Date.now = () => clock;
@@ -40,6 +41,7 @@ const given = {
   window: { addEventListener: (type, f) => listeners.push([type, f]) }, document: doc, innerWidth: 1440,
   store: { get: (k, d) => (k in kept_ ? kept_[k] : d), set: (k, v) => { kept_[k] = v; } },
   S: { kept: [], sessions: [] }, KV: {}, LANG: 'zh', route: { name: 'over' }, phone: () => false,
+  fgShows: part => part === 'active' && given.route.name === 'figures', fgCardOn: () => card, fgPulled: key => card && pulled === key, dkPlugged() {},
   render() { drawn += 1; },
   dkGet: async (path, most) => {
     asked.push([path, most]);
@@ -58,7 +60,7 @@ const world = new Proxy(given, {
   set: (t, k, v) => { t[k] = v; return true; },
 });
 given.__fn = {};
-given.__text = "'use strict';\n" + real + '\n' + fs.readFileSync(input.active_js, 'utf8') + '\n__fn.AC = AC; __fn.part = DKPLUG.parts[0]; __fn.acSay = acSay; __fn.acStops = acStops; __fn.acForget = acForget;';
+given.__text = "'use strict';\n" + real + '\n' + fs.readFileSync(input.active_js, 'utf8') + '\n__fn.AC = AC; __fn.part = DKPLUG.parts[0]; __fn.parts = DKPLUG.parts; __fn.fig = DKPLUG.figs[0]; __fn.acSay = acSay; __fn.acStops = acStops; __fn.acForget = acForget; __fn.acCost = acCost; __fn.acTok = acTok;';
 with (world) { eval(__text); }
 const F = given.__fn, AC = F.AC, part = F.part;
 
@@ -73,7 +75,7 @@ const element = (data, [left, top, width, height] = [0, 0, 0, 0], inside = {}) =
 };
 const press = ([name, value], detail = 1) => fire('click', { target: element({ [name]: value }), detail });
 const settle = () => new Promise(r => setImmediate(r));
-const out = { html: {}, asked: {}, says: [], loop: {}, parts: [part.view, part.key] };
+const out = { html: {}, asked: {}, says: [], loop: {}, parts: F.parts.map(p => [p.view, p.key]) };
 const draw = name => { given.LANG = 'zh'; out.html[name] = part.html(); given.LANG = 'en'; out.html[name + '_en'] = part.html(); given.LANG = 'zh'; };
 (async () => {
   out.html.first = part.html();
@@ -105,7 +107,7 @@ const draw = name => { given.LANG = 'zh'; out.html[name] = part.html(); given.LA
   out.loop.drawn = drawn > 0;
   // ---------- further scenes, each from the start ----------
   const base = input.answers['by=day&agent=&of='], like = more => ({ ...structuredClone(base), ...more });
-  const scene = () => { AC.got.clear(); AC.last = null; AC.err = AC.all = AC.more = AC.how = false; AC.fails = 0; AC.busy = ''; AC.by = 'day'; AC.agent = AC.of = ''; AC.open.clear(); AC.eye = null; down = false; instead = hold = null; };
+  const scene = () => { AC.got.clear(); AC.last = null; AC.all = AC.more = AC.how = false; AC.bad.clear(); AC.busy = ''; AC.by = 'day'; AC.agent = AC.of = ''; AC.open.clear(); AC.eye = null; down = false; instead = hold = null; };
   const read_ = async () => { part.load(); await settle(); await settle(); };
   const said = () => { const tip = doc.body.kids[0]; return tip && !tip.hidden ? [tip.lastChild.textContent, tip.firstChild.textContent, tip.style.transform] : null; };
   // (under the pointer, and at a touch: a strip 960 wide, the dial 200 across; what a finger drags over says nothing)
@@ -173,6 +175,15 @@ const draw = name => { given.LANG = 'zh'; out.html[name] = part.html(); given.LA
   scene(); instead = () => like({ ...mine({ alone_longest: { from: 1000, to: 1020, begins: '2026-03-10 10:00', ends: '2026-03-10 10:00' } }), ...open({ projects: [project(1, 600, 20), project(2, 0, 12)], apart: 12 }) }); await read_(); draw('moments');
   scene(); instead = () => like({ by: 'week', ...mine({ alone_longest: { from: 1000, to: 1020, begins: '2026-03-10 10:00', ends: '2026-03-10 10:00' }, longest: { from: 1000, to: 1040, begins: '2026-03-10 10:00', ends: '2026-03-10 10:01' } }) }); await read_(); draw('moments_week');
   scene(); instead = () => like({ ...mine({ covered: 0, total: 0, both: 0, alone: 0, person: 900, words: 0 }), ...open({ person: 900, apart: 900 }) }); await read_(); draw('pages_only');
+  // (what it cost: a model without a price is said to have none, and never drawn as nothing; a star where a part has
+  // none; a few cents, and thousands of dollars, on a phone and in a row of the table without cents)
+  const cost = (cost, unpriced = false, tokens = 1234567, hit = .9512) => ({ spent: { cost, unpriced, tokens, hit } });
+  const priced = more => ({ ...mine(more), ...open({ projects: [{ ...project(1, 600, 20), ...more, list: [{ ...project(1, 600, 20).list[0], ...more }] }] }) });
+  for (const [name, x] of [['cost_none', cost(null, true, 950, null)], ['cost_part', cost(12.345, true)], ['cost_cents', cost(.004)], ['cost_much', cost(12345.6, false, 3.42e9)]]) {
+    scene(); instead = () => like(priced(x)); press(['acOpen', 'f:/zq/1']); await read_(); draw(name);
+  }
+  scene(); instead = () => like({ ...priced(cost(5)), spend_behind: true }); await read_(); draw('cost_behind');
+  scene(); instead = () => like({ ...priced({ spent: null }), spend_behind: true }); await read_(); draw('cost_unread');
   // (the last quarter hour of the day going on, by the same measure for both: of what has passed of it)
   { const n = base.rows[0].cells.length, end = v => Array.from({ length: n }, (_, i) => (i === n - 1 ? v : 0)); scene(); instead = () => like({ clock: '2026-03-10 23:50', ...mine({ cells: end(1), worked: end(300), there: end(300), passed: end(300).map((v, i) => (i === n - 1 ? 300 : 900)) }) }); await read_(); draw('late'); }
   // (a day that has just begun; days on which nothing worked; what there is no estimate of, and why)
@@ -184,13 +195,51 @@ const draw = name => { given.LANG = 'zh'; out.html[name] = part.html(); given.LA
   doc.activeElement = doc.body; doc.querySelector = sel => (sel === '[data-ac-pick][aria-pressed="true"]' ? row : null);
   press(['acPick', base.rows[1].key]); press(['acPick', ''], 0); out.focused = row.focused; doc.querySelector = () => null;
   scene();
+  // (what cannot be read of one asking is asked for again ever more seldom, whatever comes of another)
+  { const far = {}, asks = k => { far[k] = (far[k] || 0) + 1; return k.startsWith('by=week') ? null : like({}); };
+    await settle(); await settle(); scene(); AC.by = 'week'; instead = asks; for (let s = 0; s <= 240; s += 5) { F.fig.load(); await settle(); part.load(); await settle(); await settle(); clock += 5000; } out.loop.apart = far; }
+  // (an older day looked at, and today went on meanwhile: the row and the panel have one today, asked for once; back on
+  // today, the projects of before are not shown beside what the day has come to since, but read again)
+  { await settle(); await settle(); scene(); const [now_, older] = base.rows.map(r => r.key), T = out.one_today = {}; let secs = 3600, fails = false, n = 0;
+    const gone = () => { const p = asked.slice(n).map(a => a[0].split('&of=')[1]); n = asked.length; return p; }, panel = () => ((part.html().match(new RegExp(`data-ac-pick="${now_}"[^]*?</tr>`)) || [''])[0]).replace(/<[^>]+>/g, ' ').replace(/^[^>]*>/, '').trim().split(/\s+/).join(' ');
+    const both = () => [F.fig.list()[0].value.replace(/<[^>]+>/g, ''), panel()], beat = async s => { for (let i = 0; i < s; i += 5) { clock += 5000; F.fig.load(); part.load(); await settle(); await settle(); } };
+    const tells = k => (fails && k.endsWith(older) ? null : like({ rows: [{ ...base.rows[0], total: secs }, base.rows[1]], open: { ...base.open, key: k.endsWith(older) ? older : now_, projects: k.endsWith(older) ? base.open.projects : secs > 3600 ? base.open.projects : [] } }));
+    instead = tells; F.fig.load(); await settle(); await settle(); part.load(); await settle(); T.first = both(); gone();
+    clock += 30000; secs = 7200; press(['acRow', older]); await settle(); await settle(); T.older = both(); T.older_asked = gone();
+    await beat(180); T.minutes = gone(); secs = 10800; await beat(60); T.later = both(); gone();
+    press(['acPick', '']); T.back = [/没有会话在干活/.test(part.html()), /读取中/.test(part.html())]; await settle(); await settle(); T.back.push(gone(), /made-up\/proj-one/.test(part.html()));
+    // (the older day cannot be read at all: today goes on in both places)
+    scene(); instead = tells; secs = 3600; part.load(); await settle(); await settle(); part.html(); fails = true; press(['acRow', older]); await settle(); await settle(); part.html(); secs = 18000; await beat(65); T.unread = [...both(), /没读到/.test(part.html())]; }
+  await settle(); await settle(); scene();
+  // ---------- today's figures, in the row and on the desk's card: of today and of all agents, whatever the panel is set to ----------
+  await settle(); await settle(); scene();
+  { const fig = F.fig, list = () => fig.list().map(f => [f.k, f.name, f.value, f.sub]), T = out.today = { part: fig.part, none: [list(), fig.note(), fig.strip(), fig.day()] }, load = async () => { fig.load(); if (given.route.name === 'over') part.load(); await settle(); await settle(); };  // (the page draws both)
+    let n = asked.length; const paths = () => { const p = asked.slice(n).map(a => a[0].replace('/api/usage?active=1&', '')); n = asked.length; return p; };
+    await load(); part.load(); await settle(); T.once = paths();  // (the panel shows the same: asked for once)
+    T.list = list(); T.day = fig.day(); T.note = fig.note(); T.strip = fig.strip(); given.LANG = 'en'; T.list_en = list(); given.LANG = 'zh';
+    press(['acBy', 'week']); await settle(); press(['acAgent', 'codex']); await settle(); await settle(); paths(); T.apart = JSON.stringify(list()) === JSON.stringify(T.list);
+    clock += 61000; await load(); await settle(); part.load(); await settle(); T.both = paths();
+    for (const t of fig.threads()) { T['thread_' + t.key] = t.body(); }
+    { const cells = (key, of) => element({ acCells: key, ...(of ? { acOf: of } : {}) }, [100, 50, 960, 10]), key = base.rows[0].key; T.tip = [move('pointermove', cells(key, 'today'), x, 55), move('pointermove', cells(key), x, 55)]; fire('pointerleave', {}); }
+    // (on the desk, with its card: what it needs and nothing of the panel's; without it nothing is drawn anew)
+    given.route = { name: 'desk' }; card = true; clock += 61000; paths(); let d = drawn; await load(); T.card = [paths(), drawn > d];
+    card = false; clock += 61000; d = drawn; await load(); T.no_card = drawn > d; paths();
+    // (the counts cleared with the card on the desk: what was there is gone at once)
+    card = true; d = drawn; F.acForget(); T.cleared = [drawn > d, list()[0][2]]; card = false; given.route = { name: 'over' };
+    // (it cannot be read: said, with a way to ask again; what was read before stays, said to be of then)
+    scene(); down = true; await load(); T.failed = fig.note(); down = false; fire('click', { target: element({ acToday: '' }), detail: 1 }); await settle(); await settle(); T.again = [list()[0][2], fig.note()];
+    clock += 61000; down = true; await load(); T.stale = [list()[0][2], fig.note()];
+    scene(); instead = () => like({ read: { behind: true, bytes: 5, of: 10 } }); await load(); T.behind = fig.note();
+    scene(); instead = () => like({ open: null }); await load(); T.unread = fig.threads()[1].body();
+    scene(); instead = () => like({ open: { ...base.open, key: base.rows[0].key, projects: [], rest: null } }); await load(); T.nowhere = fig.threads()[1].body(); scene(); }
   // (whatever the deck would answer, it is drawn as text, or not at all)
   out.hostile = [];
   for (const h of input.hostile) {
     AC.got.clear(); AC.of = ''; AC.agent = ''; AC.by = h.by === 'week' ? 'week' : 'day'; AC.how = AC.all = AC.more = true;
-    AC.got.set(`by=${AC.by}&agent=&of=`, { j: h, at: clock });
+    AC.got.set(`by=${AC.by}&agent=&of=`, { j: h, at: clock }); AC.got.set('by=day&agent=&of=', { j: h, at: clock });
     for (const p of (h.open && Array.isArray(h.open.projects) ? h.open.projects : [])) if (p && typeof p.key === 'string') AC.open.add(p.key);
-    given.LANG = 'zh'; out.hostile.push(part.html()); given.LANG = 'en'; out.hostile.push(part.html());
+    const row = () => [...F.fig.list().flatMap(f => [f.value, f.sub]), F.fig.note(), F.fig.strip(), F.fig.day(), ...F.fig.threads().map(t => t.body())].join('');
+    given.LANG = 'zh'; out.hostile.push(part.html(), row()); given.LANG = 'en'; out.hostile.push(part.html(), row());
     if (Array.isArray(h.rows)) for (const r of h.rows) if (r && typeof r === 'object') for (const at of [0, .5, .999]) F.acSay(h, r, at);
   }
   process.stdout.write(JSON.stringify(out));

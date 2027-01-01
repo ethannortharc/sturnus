@@ -193,10 +193,13 @@ fn the_deck_is_asked_seldom_and_the_watch_goes_only_where_it_is_seen() {
             .iter()
             .all(|p| p == "/api/machine")
     );
-    // (the watch: as large as the corner has room for, a link, with what runs short in amber)
+    // (the watch: as large as the corner has room for, a button for the card, with what runs short in amber)
     let m = &d["dial"];
     assert_eq!(m["how"], json!([386, "mc-dial whole", "386px", true]));
-    assert_eq!(m["href"], json!("#/machine"));
+    assert_eq!(
+        (&m["tag"], &m["card"]),
+        (&json!("button"), &json!("figures"))
+    );
     assert_eq!(
         m["of"],
         json!(["mc-k k-mem hot", "mc-k k-cpu", "mc-k k-disk hot"])
@@ -265,10 +268,88 @@ fn the_deck_is_asked_seldom_and_the_watch_goes_only_where_it_is_seen() {
         ])
     );
     assert!(d["row"].as_str().unwrap().contains("data-mc-dial=\"1\""));
-    assert_eq!(d["chip"]["dot"], json!("warn"));
+}
+
+/// The figures as the row on 「统计」 and on 总览 and the desk's card have them, and what is asked of the deck for each:
+/// no more than is before the person.
+#[test]
+fn each_place_asks_for_no_more_than_it_shows() {
+    let Some(d) = drawn(&answer()) else { return };
+    let f = &d["fig"];
+    assert_eq!((&f["part"], &f["lv"]), (&json!("machine"), &json!(1)));
     assert_eq!(
-        d["chip"]["say"],
+        f["say"],
         json!("内存偏紧：用了 94%；磁盘不多了：还剩 20 GB")
+    );
+    let list = f["list"].as_array().unwrap();
+    let told: Vec<Value> = list
+        .iter()
+        .map(|x| json!([x["name"], x["value"], x["sub"], x["word"]]))
+        .collect();
+    assert_eq!(
+        json!(told),
+        json!([
+            ["内存", "<b>94%</b>", "15 GB，共 16 GB", "偏紧"],
+            ["处理器", "<b>25%</b>", "14 核加在一起", ""],
+            ["磁盘可用", "<b>20 GB</b>", "共 500 GB，用了 96%", "不多了"]
+        ])
+    );
+    let asked = |k: &str| -> Vec<String> {
+        let a = d[k].as_array().unwrap_or_else(|| panic!("{k}")).iter();
+        a.map(|x| x.as_str().unwrap().replace("/api/machine", ""))
+            .collect()
+    };
+    let (over, open, card, who) = (
+        asked("overview"),
+        asked("over_open"),
+        asked("card"),
+        asked("card_who"),
+    );
+    assert!(
+        (3..=4).contains(&over.len()) && over.iter().all(|a| a.is_empty()),
+        "{over:?}"
+    );
+    assert_eq!(d["over_part"], json!(false), "nothing pulled out yet");
+    assert_eq!(open[0], "?who=1&line=1", "pulled out: at once");
+    assert!((2..=4).contains(&open.len()), "{open:?}");
+    assert!(open[1..].iter().all(|a| a == "?who=1"), "{open:?}");
+    assert_eq!(d["over_who"], json!(true));
+    // (the table far below what is in sight, or under the settings: nobody is counted; near it: at once)
+    let (below, near, settings, lacking) = (
+        asked("below"),
+        asked("near"),
+        asked("settings"),
+        asked("lacking"),
+    );
+    assert!((3..=4).contains(&below.len()), "{below:?}");
+    assert!(near[0].contains("who=1"), "{near:?}");
+    assert!((3..=4).contains(&settings.len()), "{settings:?}");
+    let none = |l: &[String]| l.iter().all(|a| !a.contains("who"));
+    assert!(none(&below) && none(&settings), "{below:?} {settings:?}");
+    assert!(lacking.len() <= 7, "no hurry: {lacking:?}");
+    // (the card: the lines once in half a minute, and nobody is counted)
+    assert!((2..=4).contains(&card.len()), "{card:?}");
+    assert!(card.iter().all(|a| !a.contains("who")), "{card:?}");
+    assert_eq!(
+        d["card_figs"],
+        json!([["mem", 1, 2], ["cpu", 0, 2], ["disk", 1, 2]]),
+        "a line broken where the machine slept"
+    );
+    assert!(who[0].contains("who=1"), "{who:?}");
+    let (past, back) = (asked("card_past"), asked("card_back"));
+    assert!((2..=3).contains(&past.len()) && none(&past), "{past:?}");
+    assert!(back.iter().any(|a| a.contains("who=1")), "{back:?}");
+    let (key, thread) = (&d["thread"][0], d["thread"][1].as_str().unwrap());
+    assert_eq!(key, &json!("who"));
+    assert!(!thread.contains("<script") && !thread.contains("<img"));
+    assert!(
+        thread.contains("href=\"#/k/s-1\"") && thread.contains("&lt;script&gt;"),
+        "{thread}"
+    );
+    let under = asked("under");
+    assert!(
+        (1..=3).contains(&under.len()) && under.iter().all(|a| a.is_empty()),
+        "{under:?}"
     );
 }
 

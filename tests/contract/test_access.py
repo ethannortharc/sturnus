@@ -53,7 +53,9 @@ class WhoMayComeIn(DeckCase):
 
     def test_signing_this_browser_out_takes_its_cookie_back(self):
         mine = self.sign_in()
-        status, j, headers = self.deck.request('POST', '/api/access', {'do': 'drop', 'key': 'me'}, cookie=mine)
+        # (since 0.72.0 the page says which sign-in it is of, by the first twelve of its key; the Python looks at none of it)
+        key = next(s['key'] for s in self.deck.post('/api/access', {}, cookie=mine)['sessions'] if s['me'])
+        status, j, headers = self.deck.request('POST', '/api/access', {'do': 'drop', 'key': 'me', 'as': key[:12]}, cookie=mine)
         self.assertEqual((status, j), (200, {'ok': True}))
         self.assertEqual(headers.get('Set-Cookie'), 'deck=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0')
         self.assertEqual(self.deck.request('GET', '/api/state', cookie=mine)[0], 401)

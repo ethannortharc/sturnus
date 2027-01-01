@@ -104,11 +104,7 @@ async function flLoad(id, force) {
 // ---------- acting ----------
 // (an action on a matter, and what the deck says to it: sent as `pkSend` sends a package's, and given up the same
 // way when no answer comes, so that the control it was pressed on is free again)
-function flSend(body, ms) {
-  let t;
-  const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(tt('sturnus 服务没有回应', 'the sturnus service did not answer'))), ms || 30000); });
-  return Promise.race([api('matter', body), late]).finally(() => clearTimeout(t));
-}
+function flSend(body, ms) { return api('matter', body, (ms || 30000) / 1000); }
 // (one of a kind at a time for an item: a second press while the first is on its way does nothing. One that got no
 // answer stands in the way for twenty seconds, no longer, and the page asks how things stand)
 async function flAct(body, quiet) {

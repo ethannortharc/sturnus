@@ -24,7 +24,7 @@ const section = kids => ({ kids, contains(x) { return x === this || this.kids.in
 const listeners = [];
 const given = {
   document: { activeElement: null, addEventListener: (type, f) => listeners.push([type, f]) }, route: { name: 'over' },
-  $: sel => ({ '#ov': given.page, '#ovPlug': given.plug })[sel] || null, plug: {}, page: null, OV: { plugged: 0 },
+  $: sel => ({ '#ov': given.page, '#ovPlug': given.plug })[sel] || null, plug: {}, page: null, OV: { plugged: 0 }, fgOver() {},
   ovPage() {}, dkPlugParts(view, box) { if (view === 'over' && box === given.plug) given.grow(); },
 };
 given.__text = "'use strict';\n" + [line(desk, 'const DK_CTRL = '), line(desk, 'const dkCtrl = '), block(desk, 'function dkKeepFocus('), block(over, 'function ovStay('), block(over, 'function ovDraw('),
@@ -84,7 +84,7 @@ const panel = (what, pressed) => {
   given.page = holder(listed(400, rows, old, 500));
   given.grow = () => { const at = given.page.body.scrollTop; given.page.body = listed(700, rows, old, at); };
   given.OV.plugged = 0;
-  if (pressed !== null) { for (const [, f] of listeners) f({ target: { closest: sel => (sel === '#ovTop, #ovPlug' ? {} : null) } }); given.OV.plugged -= pressed; }
+  if (pressed !== null) { for (const [, f] of listeners) f({ target: { closest: sel => (sel === '#ovTop, #ovFigs, #ovPlug' ? {} : null) } }); given.OV.plugged -= pressed; }
   ovDraw();
   out.stay.push([what, 500, given.page.body.scrollTop]);
 };

@@ -268,7 +268,7 @@
 
  {"name": "plugin: which client's, and asked twice when it says nothing",
   "rules": [{"prefix": ["zellij", "--session", "w", "action", "list-clients"], "out": "3 terminal_1\n4 terminal_2\n"}, {"prefix": ["zellij", "--session", "w", "action", "pipe"], "out": "ok\n"},
-            {"prefix": ["zellij", "--session", "q", "action", "pipe"], "out": "  \n"}],
+            {"prefix": ["zellij", "--session", "q", "action", "list-clients"], "out": "3 terminal_1\n"}, {"prefix": ["zellij", "--session", "q", "action", "pipe"], "out": "  \n"}],
   "calls": [["plugin_v"], ["clients_of", "w"], ["plugin", "w", "switch x 1", null], ["plugin", "w", "focus 2", "4"], ["plugin", "q", "type 1 hi", null], ["ask_grant", "w"]]},
 
  {"name": "in_view: whether a terminal shows the pane",
@@ -319,7 +319,8 @@
  {"name": "jump: a terminal of another group is switched over",
   "procs": [{"pid": 301, "comm": "zellij", "ppid": 1, "start": 10, "args": ["zellij", "-s", "other"]}, {"pid": 302, "comm": "zellij", "ppid": 303, "start": 20, "args": ["zellij", "a", "third"]},
             {"pid": 303, "comm": "sshd", "ppid": 1, "start": 1}],
-  "rules": [{"prefix": ["zellij", "--session", "other", "action", "pipe"], "out": "ok"}, {"prefix": ["zellij", "--session", "third", "action", "pipe"], "rc": 1, "err": "no plugin\n"}, {"prefix": ["zellij"]}],
+  "rules": [{"prefix": ["zellij", "--session", "other", "action", "pipe"], "out": "ok"}, {"prefix": ["zellij", "--session", "third", "action", "pipe"], "rc": 1, "err": "no plugin\n"},
+            {"prefix": ["zellij", "--session", "other", "action", "list-clients"], "out": "1 terminal_1\n"}, {"prefix": ["zellij", "--session", "third", "action", "list-clients"], "out": "1 terminal_2\n"}, {"prefix": ["zellij"]}],
   "calls": [["jump", {"mux": "zellij", "session": "w", "pane": "3"}, 301], ["jump", {"mux": "zellij", "session": "w", "pane": "3"}, null], ["jump", {"mux": "zellij", "session": "w", "pane": "3"}, 999]]},
 
  {"name": "jump: no terminal at all", "lang": "en",
@@ -379,7 +380,7 @@
 
  {"name": "type_in: an older Zellij whose plugin is not allowed yet",
   "rules": [{"prefix": ["zellij", "--session", "grp", "action", "write-chars", "--pane-id"], "rc": 2, "err": "unexpected --pane-id"},
-            {"prefix": ["zellij", "--session", "grp", "action", "pipe"], "rc": 1}, {"prefix": ["zellij"]}],
+            {"prefix": ["zellij", "--session", "grp", "action", "list-clients"], "out": "5 terminal_7\n"}, {"prefix": ["zellij"]}],
   "calls": [["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "hi", false, false], ["type_in", {"mux": "zellij", "session": "grp", "pane": "7"}, "hi", false, true]]},
 
  {"name": "type_in: a failed action is not said to have gone",

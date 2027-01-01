@@ -37,22 +37,22 @@ globalThis.setInterval = () => 1;
 globalThis.clearInterval = () => {};
 const listeners = [];
 const el = () => ({ dataset: {}, innerHTML: '' });
-const box = { kids: [], querySelector(sel) { const m = /data-plug-part="([^"]+)"/.exec(sel); return (m && this.kids.find(k => k.dataset.plugPart === m[1])) || null; }, appendChild(k) { this.kids.push(k); } };
+const box = { kids: [], get children() { return this.kids; }, insertBefore(k, at) { this.kids.splice(this.kids.indexOf(at), 0, k); }, querySelector(sel) { const m = /data-plug-part="([^"]+)"/.exec(sel); return (m && this.kids.find(k => k.dataset.plugPart === m[1])) || null; }, appendChild(k) { this.kids.push(k); } };
 const counts = { gets: 0, spend: 0, renders: 0, loads: 0 };
 let answer = null;  // (what GET /api/usage gives: null, as dkGet has it when the deck answers 503 or 404 or is not there)
 const given = {
   window: { addEventListener() {}, drawSettings() {} },
   document: { hidden: false, visibilityState: 'visible', hasFocus: () => true, addEventListener: (type, f) => listeners.push({ type, f }), querySelector: () => null, createElement: el },
   store: { get: (k, d) => d, set() {} },
-  S: {}, route: { name: 'review' }, pane: 'models', LANG: 'zh',
+  S: {}, route: { name: 'review' }, pane: 'models', LANG: 'zh', fgShows: () => true,
   phone: () => false,
   stayPut: (at, fn) => fn(),  // (nothing scrolls here)
   // (an answer comes a turn of the event loop later, as an answer from the deck does)
   dkGet: path => new Promise(res => setImmediate(() => { if (String(path).includes('spend=1')) counts.spend++; else counts.gets++; res(answer); })),
   api: async () => ({ ok: true }), toast() {}, drawSettings() {}, $: () => ({ hidden: true }),
   console,
-  // (简报 drawn: what kDrawReview does for what plugins add below the report)
-  render: () => { counts.renders++; given.dkPlugParts('review', box); },
+  // (简报 drawn: what kDrawReview does for what plugins add below the report; and 「统计」, as figures.js does)
+  render: () => { counts.renders++; given.dkPlugParts('review', box); given.dkPlugParts('figures', box); },
 };
 const world = new Proxy(given, {
   has: (t, k) => typeof k === 'string' && !(k in globalThis),
@@ -92,7 +92,7 @@ const since = (a, b) => Object.fromEntries(Object.keys(b).map(k => [k, b[k] - a[
   given.render();
   let at = snap();
   await play(60000);
-  out.failing = { ...since({ gets: 0, spend: 0, renders: 0, loads: 0 }, snap()), html: html(), spend_html: (box.kids.find(k => k.dataset.plugPart === 'usage-spend') || {}).innerHTML || '' };
+  out.failing = { ...since({ gets: 0, spend: 0, renders: 0, loads: 0 }, snap()), html: html(), spend_html: (box.kids.find(k => k.dataset.plugPart === 'spend') || {}).innerHTML || '' };
   // (2) the person asks again: at once, whatever the pause; the deck answers now, and the section is drawn from it)
   answer = { ok: true, days: 7, from: '2026-03-04', to: '2026-03-10', totals: { opened: 3, secs: 120 }, most: [], longest: [], rare: [], amail: [], amail_never: [], bot: [], daily: [], rare_most: 2 };
   at = snap();

@@ -166,7 +166,7 @@ fn loaded(w: &W, test: impl FnOnce(&W)) {
 #[test]
 fn only_a_signed_in_browser_reads_or_sets_it() {
     let w = W::new();
-    let code = w.web.access.pair_code();
+    let code = w.web.access.pair_code().unwrap();
     let phone = w.web.access.pair(&code, "test phone", "本机").0.unwrap();
     loaded(&w, |w| {
         let signed = [("Cookie", w.cookie.as_str())];

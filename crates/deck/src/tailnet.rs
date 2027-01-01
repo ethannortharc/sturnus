@@ -11,6 +11,17 @@ use std::time::Duration;
 use serde_json::Value;
 use sturnus_base::{now, py};
 
+/// A device of the tailnet, and how this machine's line to it is now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Peer {
+    pub ips: Vec<String>,
+    pub name: String,
+    pub os: String,
+    /// Straight from machine to machine; else by a relay of Tailscale's, where one is named.
+    pub direct: bool,
+    pub relay: String,
+}
+
 /// What the gate needs to know of the tailnet. (A trait so that the gate is tested with no Tailscale.)
 pub trait Tailnet: Send + Sync {
     /// This machine's tailnet name and its owner's login, or none.
@@ -19,6 +30,10 @@ pub trait Tailnet: Send + Sync {
     fn ips(&self) -> Vec<String>;
     /// Whose device a tailnet address is: (the login, the device's name); none for an address that is no tailnet's.
     fn login(&self, ip: &str) -> Option<(Option<String>, Option<String>)>;
+    /// The other devices of the tailnet, as they are now.
+    fn peers(&self) -> Vec<Peer> {
+        Vec::new()
+    }
     /// What is known of this machine is asked anew at the next asking (`_tailnet['at'] = 0`).
     fn forget(&self) {}
 }
@@ -28,14 +43,39 @@ pub fn wanted(cfg: &Value) -> bool {
     cfg.get("tailnet").is_none_or(py::truthy)
 }
 
+/// Whether the deck listens where Tailscale hands https on to, 127.0.0.1 (`serve_https`). Set to listen at one other
+/// address alone, it is reached there only, in the plain; and `[::]` has 127.0.0.1 with it on some systems only.
+pub fn at_loopback(cfg: &Value) -> bool {
+    let host = cfg.get("host").filter(|h| !h.is_null()).map(py::py_str);
+    host.is_none_or(|h| ["127.0.0.1", "0.0.0.0"].contains(&h.as_str()))
+}
+
+/// Whether the deck is to be had by https on the tailnet: the settings have it, and it gets to the deck.
+pub fn by_https(cfg: &Value) -> bool {
+    py::truthy(py::get(cfg, "https")) && at_loopback(cfg)
+}
+
 /// The deck's addresses on the tailnet by this machine's name: the https one when the settings have it, and the
 /// plain one by the short name.
 fn named(cfg: &Value, name: &str) -> (Option<String>, String) {
     let port = |key: &str, usual: &str| cfg.get(key).map_or_else(|| usual.to_string(), py::py_str);
-    let https = py::truthy(py::get(cfg, "https"))
-        .then(|| format!("https://{name}:{}", port("https_port", "7443")));
+    let https = by_https(cfg).then(|| format!("https://{name}:{}", port("https_port", "7443")));
     let short = name.split('.').next().unwrap_or("");
     (https, format!("http://{short}:{}", port("port", "None")))
+}
+
+/// This deck's https address on the tailnet: none where it has none (`by_https`), '' where it has one and this machine's
+/// name is not known now (Tailscale does not answer). Whoever comes over the tailnet by plain http is sent
+/// there, and answered nothing else (`Web::moved`).
+pub fn https_url(cfg: &Value, tailnet: &dyn Tailnet) -> Option<String> {
+    if !by_https(cfg) {
+        return None;
+    }
+    let name = tailnet.this().0.filter(|n| !n.is_empty());
+    Some(
+        name.and_then(|name| named(cfg, &name).0)
+            .unwrap_or_default(),
+    )
 }
 
 /// The address a phone reaches this deck at: its tailnet address by this machine's name (https when it has one), as
@@ -72,7 +112,8 @@ pub fn pair_link(cfg: &Value, tailnet: &dyn Tailnet, code: &str) -> (String, Str
     (url, link)
 }
 
-/// Every address the deck is reached at over the tailnet, in one line; '' with none. (`tailnet_urls`.)
+/// Every address the deck is reached at over the tailnet, in one line; '' with none. (`tailnet_urls`.) With https that is
+/// the one: what comes to the plain ones is sent on to it.
 pub fn tailnet_urls(cfg: &Value, tailnet: &dyn Tailnet) -> String {
     // (the setting first, as in `pair_link`)
     let name = wanted(cfg).then(|| tailnet.this().0).flatten();
@@ -80,9 +121,11 @@ pub fn tailnet_urls(cfg: &Value, tailnet: &dyn Tailnet) -> String {
         return String::new();
     };
     let (https, plain) = named(cfg, &name);
+    if let Some(https) = https {
+        return https;
+    }
     let port = py::py_str(py::get(cfg, "port"));
-    let mut all: Vec<String> = https.into_iter().collect();
-    all.push(plain);
+    let mut all = vec![plain];
     all.extend(tailnet.ips().iter().map(|ip| format!("http://{ip}:{port}")));
     all.join("  ·  ")
 }
@@ -184,6 +227,34 @@ struct Known {
 #[derive(Default)]
 pub struct Tailscale(Mutex<Known>);
 
+/// The devices `tailscale status --json` names.
+fn peers_read(status: &Value) -> Vec<Peer> {
+    let word = |p: &Value, key: &str| py::get(p, key).as_str().unwrap_or("").to_string();
+    let rows = py::get(status, "Peer").as_object();
+    rows.into_iter()
+        .flat_map(|r| r.values())
+        .map(|p| Peer {
+            ips: py::get(p, "TailscaleIPs")
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            // (as the tailnet names it, which is told apart from another of the same host name)
+            name: Some(word(p, "DNSName"))
+                .and_then(|n| n.split('.').next().map(str::to_string))
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| word(p, "HostName")),
+            os: word(p, "OS"),
+            direct: !word(p, "CurAddr").is_empty(),
+            relay: word(p, "Relay"),
+        })
+        .collect()
+}
+
 impl Tailscale {
     fn refresh(&self, k: &mut Known) {
         if now() - k.at <= 300.0 {
@@ -242,6 +313,19 @@ impl Tailnet for Tailscale {
 
     fn ips(&self) -> Vec<String> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).ips.clone()
+    }
+
+    fn peers(&self) -> Vec<Peer> {
+        tailscale()
+            .and_then(|ts| {
+                run(
+                    &[ts, vec!["status".into(), "--json".into()]].concat(),
+                    Duration::from_secs(5),
+                )
+            })
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .map(|d| peers_read(&d))
+            .unwrap_or_default()
     }
 
     fn forget(&self) {
@@ -323,6 +407,10 @@ impl Tailnet for ServedOnly {
     }
     fn login(&self, _ip: &str) -> Option<(Option<String>, Option<String>)> {
         None
+    }
+    /// (only how a page is told of the devices: who is let in, the door knows by itself)
+    fn peers(&self) -> Vec<Peer> {
+        self.0.peers()
     }
     fn forget(&self) {
         self.0.forget();
@@ -426,6 +514,26 @@ mod tests {
             "http://deck-box:7788  ·  http://100.64.0.9:7788"
         );
         assert_eq!(pair_link(&on, &net, "ABCD2345").0, "http://deck-box:7788");
+        assert_eq!(https_url(&on, &net), None);
+        // (with https: that one, and no other)
+        let safe = serde_json::json!({"port": 7788, "https": true, "https_port": 8443});
+        let url = tailnet_urls(&safe, &net);
+        assert!(
+            url.starts_with("https://deck-box.") && url.ends_with(".ts.net:8443"),
+            "{url}"
+        );
+        assert_eq!(https_url(&safe, &net), Some(url));
+        // (on, and this machine's name not to be had: still not "none", or the plain one would be open for that while)
+        assert_eq!(https_url(&safe, &NoTailnet), Some(String::new()));
+        // (listening where Tailscale does not hand it on to: the plain address is the only way in, and stays it)
+        let at = |host: &str| serde_json::json!({"port": 7788, "https": true, "host": host});
+        assert_eq!(https_url(&at("100.64.0.9"), &net), None);
+        assert!(tailnet_urls(&at("100.64.0.9"), &net).starts_with("http://deck-box:7788"));
+        assert_eq!(phone_url(&at("100.64.0.9"), &net), "http://deck-box:7788");
+        assert_eq!(https_url(&at("[::]"), &net), None);
+        for host in ["127.0.0.1", "0.0.0.0"] {
+            assert!(https_url(&at(host), &net).is_some_and(|u| u.ends_with(":7443")));
+        }
         assert!(net.0.load(std::sync::atomic::Ordering::Relaxed) > 0);
     }
 

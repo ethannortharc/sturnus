@@ -64,6 +64,8 @@ pub(super) struct Asking {
     late: Cell<bool>,
     /// Asked before each command: once it says so, no further command of this reading is begun (`unless`).
     stop: Option<Rc<dyn Fn() -> bool>>,
+    /// that it said so
+    stopped: Cell<bool>,
 }
 
 impl Asking {
@@ -73,6 +75,7 @@ impl Asking {
             until: Instant::now() + Duration::from_secs_f64(within.max(0.0)),
             late: Cell::new(false),
             stop: None,
+            stopped: Cell::new(false),
         }
     }
 
@@ -88,14 +91,25 @@ impl Asking {
         self.late.get()
     }
 
-    /// A part of this reading: it ends when the whole does, and says for itself whether it was cut short, so that
-    /// one folder that answered slowly does not make the folders read after it late.
-    pub(super) fn part(&self) -> Asking {
-        Asking {
-            until: self.until,
+    /// Readings of their own that end when this one does, each for one folder and on whichever thread: one says for
+    /// itself whether it was cut short, so that a folder that answered slowly does not make the ones read after it late.
+    pub(super) fn beside(&self) -> impl Fn() -> Asking + Sync + use<> {
+        let until = self.until;
+        move || Asking {
+            until,
             late: Cell::new(false),
-            stop: self.stop.clone(),
+            stop: None,
+            stopped: Cell::new(false),
         }
+    }
+
+    /// Whether this reading was told to stop (`unless`): what it did not get to is not known, and none of it is an
+    /// answer, nor to be kept as one.
+    pub(super) fn stopped(&self) -> bool {
+        if !self.stopped.get() && self.stop.as_ref().is_some_and(|stop| stop()) {
+            self.stopped.set(true);
+        }
+        self.stopped.get()
     }
 
     /// That a command of this reading was not answered in time (said by a test, which waits for none).
@@ -140,7 +154,7 @@ impl Asking {
         args: &[&str],
         run: impl Fn(&str, &[&str], f64) -> Option<T>,
     ) -> Option<T> {
-        if is_shut_real(root) || self.stop.as_ref().is_some_and(|stop| stop()) {
+        if is_shut_real(root) || self.stopped() {
             return None;
         }
         let left = self

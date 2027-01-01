@@ -1093,6 +1093,7 @@ DKPLUG.parts.push({ view: 'top', key: 'todo', sig: () => 0, html: () => tdPlace(
 // (a project's page: over its material. While something is written in it the rest beside it is not drawn anew)
 Object.assign(DKX, { brief: (id, repo) => (pjOn() ? '' : tdPlace('m:' + id)) + TD2.brief(id, repo), hold: () => TD2.hold() || TD.ime || !!(document.activeElement && document.activeElement.closest && document.activeElement.closest('#dkBrief [data-td]')) });
 DKPLUG.cards.push(/^todo$/);
+DKPLUG.unsent.push(() => TD.unsent.size > 0);  // (written down, and not at the deck yet)
 DKPLUG.docks.push({ key: 'todo', href: '#/tasks', zh: '任务', en: 'Tasks' });
 DKC.todo = () => ({ title: tt('任务', 'Tasks'), n: TD.v ? TD.v.rows.filter(x => x.at === 'today').length : 0, href: '#/tasks', load: () => tdLoad(), sig: () => 0, html: () => tdPlace('card') });
 window.dkCardKey = href => (/^#?\/tasks$/.test(String(href || '').replace(/^[^#]*/, '')) ? 'todo' : TD2.dkCardKey(href));

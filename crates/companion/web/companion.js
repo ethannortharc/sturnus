@@ -86,10 +86,10 @@ function cmpAway() {
 }
 // (the window there where it is wanted, and nowhere else; one that said nothing is tried again when its time has come. A
 // window made narrow only hides it, companion.css: what is being typed to it is in there. Beside a terminal there is
-// none: what is typed there may be a password)
+// none: what is typed there may be a password; nor on a computer that is to keep nothing, where it would keep its own)
 function cmpSync() {
   const now = Date.now();
-  if (!CMP.home || CMP.term || CMP.refused === cmpWhich() || CMP.grabbed === cmpWhich()) cmpAway();
+  if (BRIEF || !CMP.home || CMP.term || CMP.refused === cmpWhich() || CMP.grabbed === cmpWhich()) cmpAway();
   else if (!CMP.el && !phone()) {
     if (now < CMP.next) { clearTimeout(CMP.wait); CMP.wait = setTimeout(cmpSync, CMP.next - now); }
     else if (!document.hidden) cmpOpen();
@@ -330,8 +330,9 @@ function cmpRow() {
   if (!CMP.known) return `<div class="cmp-row" id="cmpRow"><span class="hint">${CMP.off ? tt('已经关掉了', 'Switched off') : CMP.fails ? tt('没有读到设置，过一会儿再试', 'The setting could not be read; it is tried again in a while') : tt('读取中……', 'Loading…')}</span>${CMP.fails ? again : ''}</div>`;
   const home = CMP.home || CMP.other, host = home ? new URL(home).host : '';
   if (host && !CMP.edit) {
-    const lost = !CMP.other && CMP.refused !== cmpWhich() && !CMP.term && !phone() && !CMP.el;
-    const how = CMP.other ? tt('你是从它所在的域名打开 Sturnus 的，这里不显示', 'Not shown: you opened Sturnus at its own name')
+    const lost = !BRIEF && !CMP.other && CMP.refused !== cmpWhich() && !CMP.term && !phone() && !CMP.el;
+    const how = BRIEF ? tt('临时登录时不显示：它存在这台电脑上的东西，离开时清不掉', 'Not shown when signed in for this time only: what it keeps on this computer is not cleared when you leave')
+      : CMP.other ? tt('你是从它所在的域名打开 Sturnus 的，这里不显示', 'Not shown: you opened Sturnus at its own name')
       : CMP.refused === cmpWhich() ? tt('这把钥匙不管用了：到它的网页上重新生成一行，再点「换一个」', 'Its key no longer holds: have its page make a new line, then press Change')
       : CMP.grabbed === cmpWhich() ? CMP.why === 'heavy' ? tt('它把页面卡住了，已经从这个页面收走了', 'It held up the page, and was taken off it') : tt('它没被点就要键盘输入，已经从这个页面收走了', 'It asked for the keyboard unpressed, and was taken off this page')
       : CMP.term ? tt('有终端的页面上不显示', 'Not shown beside a terminal')

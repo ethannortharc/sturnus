@@ -11,7 +11,7 @@ use sturnus_base::py;
 use sturnus_base::run::{Ran, Run};
 
 use super::near::{relays_read, relays_write};
-use crate::tailnet::Tailnet;
+use crate::tailnet::{Tailnet, at_loopback};
 
 /// Tailscale as the deck asks things of it: its command, and a way to run that. (A trait so that no test runs it.)
 pub trait Serve: Send + Sync {
@@ -198,6 +198,10 @@ pub fn serve_https(cfg: &Value, on: bool, serve: &dyn Serve, tailnet: &dyn Tailn
     let Some(ts) = ts.filter(|_| py::truthy(&cfg_or(cfg, "tailnet", true.into()))) else {
         return String::new();
     };
+    if !at_loopback(cfg) {
+        let host = py::py_str(py::get(cfg, "host"));
+        return format!("https: not set up (the deck listens at {host} only; it needs 127.0.0.1)");
+    }
     let to = format!("http://127.0.0.1:{}", py::py_str(py::get(cfg, "port")));
     let r = serve.run(
         &[

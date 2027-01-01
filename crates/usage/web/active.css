@@ -130,8 +130,11 @@
 .ac-list { display: flex; flex-direction: column; gap: 1px; margin: 0 -8px; padding: 0; list-style: none; }
 .ac-cols { display: flex; justify-content: flex-end; gap: 8px; margin: -6px 0 -8px; padding-right: 8px; font-size: 11.5px; line-height: 16px; color: var(--dk-faint); }
 .ac-cols b { width: 5.6em; font-size: 12.5px; font-weight: 400; text-align: right; }
+.ac-cols b:nth-child(3) { width: 5em; }
+.ac sup { margin-left: 1px; font-size: 10px; line-height: 0; color: var(--dk-faint); }
+.ac-un { font-weight: 400; color: var(--dk-faint); }
 .ac-apart { margin: 0; font-size: 12px; line-height: 18px; color: var(--dk-faint); }
-.ac-list .p { display: grid; grid-template-columns: 14px minmax(0, 1.1fr) minmax(40px, 1fr) 5.6em 5.6em; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: 10px; background: none; font: inherit; font-size: 12.5px; line-height: 18px; text-align: left; color: var(--dk-ink); cursor: pointer; }
+.ac-list .p { display: grid; grid-template-columns: 14px minmax(0, 1.2fr) minmax(40px, 1fr) 5.6em 5.6em 5em; align-items: center; gap: 8px; width: 100%; padding: 5px 8px; border: 0; border-radius: 10px; background: none; font: inherit; font-size: 12.5px; line-height: 18px; text-align: left; color: var(--dk-ink); cursor: pointer; }
 .ac-list .p:hover { background: var(--dk-idle-tint); }
 .ac-list .p.r { background: none; color: var(--dk-mut); cursor: default; }
 .ac-list .p.r .b { background: none; }
@@ -151,7 +154,9 @@
 .ac-list .in a:hover { text-decoration: underline; }
 .ac-list .in .t i { font-style: normal; font-size: 11.5px; color: var(--dk-faint); }
 .ac-list .in b { flex: none; width: 5.6em; color: var(--dk-mut); }
+.ac-list .in b.c { width: 5em; }
 .ac-list .in p { margin: 4px 0 2px; font-size: 12px; color: var(--dk-faint); }
+.ac-list .in .u { display: flex; flex-wrap: wrap; gap: 2px 14px; }
 .ac-list .in p a { color: var(--dk-mut); text-decoration: underline; text-decoration-color: var(--dk-faint); text-underline-offset: 3px; }
 .ac-list .mark.sm { width: 18px; height: 18px; border-radius: 5px; }
 .ac-list .mark.sm svg { width: 11px; height: 11px; }
@@ -175,6 +180,7 @@
 .ac-how { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 32px; margin: 0; padding: 14px 16px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); }
 .ac-how dt { font-size: 12.5px; line-height: 19px; font-weight: 600; }
 .ac-how dd { margin: 0; font-size: 12.5px; line-height: 20px; color: var(--dk-mut); overflow-wrap: anywhere; }
+.ac-how a { color: var(--dk-ink); text-decoration: underline; text-decoration-color: var(--dk-faint); text-underline-offset: 3px; }
 
 .ac-tip { position: fixed; left: 0; top: 0; z-index: 90; display: flex; flex-direction: column; padding: 6px 10px; border-radius: 9px; background: var(--dk-key); color: var(--dk-on-key); font-size: 12px; line-height: 17px; box-shadow: 0 8px 22px -8px rgba(0, 0, 0, .45); pointer-events: none; white-space: nowrap; }
 .ac-tip[hidden] { display: none; }
@@ -209,7 +215,7 @@
 }
 @container ov (max-width: 560px) {
   .ac-face { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  /* (a row a day in two lines: its name and its figures, its strip under them) */
+  /* (a row a day in two lines: its name and its figures, its strip under them with what it cost at its end) */
   .ac-tab, .ac-tab thead, .ac-tab tbody, .ac-tab tfoot { display: block; }
   .ac-you { grid-template-columns: minmax(0, 1fr); }
   .ac-tab tr { display: grid; grid-template-columns: minmax(0, 1fr) 32px 50px 40px 38px 46px; padding: 4px 8px 9px; border-radius: 10px; }
@@ -224,18 +230,41 @@
   .ac-tab tfoot tr > * { height: auto; border: 0; }
   .ac-tab th button, .ac-tab th > span:not(.ac-hid) { gap: 4px; padding: 3px 0; }
   .ac-tab td { line-height: 24px; }
-  .ac-tab tr > .s { grid-column: 1 / -1; grid-row: 2; padding: 2px 0 0; }
+  .ac-tab tr > .s { grid-column: 1 / -2; grid-row: 2; padding: 2px 6px 0 0; }
+  .ac-tab tr > :last-child { grid-column: -2; grid-row: 2; }
+  .ac-tab td:last-child { font-size: 11.5px; line-height: 18px; }
   .ac-tab tfoot tr { padding-bottom: 14px; }
   .ac-key { gap: 4px 10px; }
   .ac-list .p { grid-template-columns: 14px minmax(0, 1fr) 5.4em 5.4em; }
-  .ac-list .p .b { grid-column: 2 / -1; grid-row: 2; }
+  .ac-list .p .b { grid-column: 2 / -2; grid-row: 2; }
+  .ac-list .p .c { grid-column: -2; grid-row: 2; }
   .ac-cols b, .ac-list .in b { width: 5.4em; }
+  /* (what it cost stands under the person's time, by its $) */
+  .ac-list b.c { font-size: 11.5px; color: var(--dk-mut); }
+  .ac-cols b:nth-child(3) { display: none; }
   /* (what is said of a session stands under its name and its figures) */
-  .ac-list .in li { display: grid; grid-template: "m n a y" auto "m s s s" auto / auto minmax(0, 1fr) auto auto; gap: 0 8px; }
+  .ac-list .in li { display: grid; grid-template: "m n a y" auto "m s s c" auto / auto minmax(0, 1fr) auto auto; gap: 0 8px; }
   .ac-list .in .t { display: contents; }
   .ac-list .in .mark { grid-area: m; }
   .ac-list .in :is(.t > a, .t > span) { grid-area: n; }
   .ac-list .in .t i { grid-area: s; }
   .ac-list .in b { grid-area: a; }
   .ac-list .in b.y { grid-area: y; }
+  .ac-list .in b.c { grid-area: c; width: auto; }
 }
+
+/* ---------- today on the desk's card (figures.js): its strip, the last seven days, where the hours went ---------- */
+.ac-one { gap: 2px; }
+.ac-one .ac-axis, .ac-week .h .ac-axis { font-size: 11px; color: var(--dk-faint); }
+.ac-week { gap: 0; font-variant-numeric: tabular-nums; }
+.ac-week p { display: grid; grid-template-columns: 4.6em minmax(0, 1fr) 3.4em 4.4em; align-items: center; gap: 10px; margin: 0; min-height: 30px; font-size: 12.5px; line-height: 18px; }
+.ac-week.w p { grid-template-columns: minmax(0, 1.5fr) minmax(24px, 1fr) 3.4em 4.4em; min-height: 28px; }
+.ac-week p > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dk-ink); }
+.ac-week p > span a { color: inherit; }
+.ac-week p > span a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ac-week p > b { font-weight: 500; text-align: right; white-space: nowrap; color: var(--dk-ink); }
+.ac-week p > b:last-child { font-weight: 400; color: var(--dk-mut); }
+.ac-week .h { min-height: 20px; font-size: 11.5px; color: var(--dk-faint); }
+.ac-week .h > b, .ac-week .h > b:last-child { font-weight: 400; color: inherit; }
+.ac-week .b { height: 6px; }
+.ac-week .b i { display: block; height: 100%; border-radius: 0 3px 3px 0; background: var(--ac-3); }

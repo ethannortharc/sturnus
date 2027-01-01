@@ -719,8 +719,21 @@ impl Tasks {
                         op[k] = v.clone();
                     }
                 }
+                // (what was longer than is kept: how much of it there is, so that the page does not take the rest for kept)
+                let cut: Obj = sturnus_mail::TASK_LONG
+                    .iter()
+                    .filter(|(k, n)| {
+                        let all = |n| sturnus_mail::task_line(op.get(*k), n).chars().count();
+                        all(usize::MAX) > all(*n)
+                    })
+                    .map(|(k, n)| (k.to_string(), json!(n)))
+                    .collect();
                 sturnus_mail::task_do(op)?;
-                Ok((true, Reply::Data(Obj::new())))
+                let mut out = Obj::new();
+                if !cut.is_empty() {
+                    out.insert("cut".into(), Value::Object(cut));
+                }
+                Ok((true, Reply::Data(out)))
             }
             "delete" => {
                 sturnus_mail::task_do(json!({"do": "delete", "who": "person", "id": id}))?;

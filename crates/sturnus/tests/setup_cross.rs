@@ -1319,6 +1319,23 @@ fn compare(
         }
         py["value"] = json!(v.replace(glued, ":7811\nhttps: not set up ("));
     }
+    for key in ["value", "out"] {
+        if let Some(said) = py[key].as_str() {
+            py[key] = json!(https_alone(said));
+        }
+    }
+    if name.starts_with("install with the service") {
+        // (https is set up before the service is started since 0.72.1, the Python after: what is asked of Tailscale is
+        // put behind the rest on both sides. That it comes first is held by `https_is_there_before_the_service_starts`
+        // in tests/setup.rs)
+        for side in [&mut py, &mut rs] {
+            let ran = side["ran"].as_array().cloned().unwrap_or_default();
+            let (net, rest): (Vec<_>, Vec<_>) = ran
+                .into_iter()
+                .partition(|r| r[0][0] == json!("<root>/no-such/tailscale"));
+            side["ran"] = json!([rest, net].concat());
+        }
+    }
     if alike.contains(&"service kept") {
         for key in ["value", "out"] {
             if let Some(t) = rs[key].as_str() {
@@ -1471,6 +1488,15 @@ fn plists_read(base: &Path, roots: &[(String, String)], problems: &mut Vec<Strin
             ));
         }
     }
+}
+
+/// The Python's words with the plain addresses left out after an https one: a deck reached by https says that alone since
+/// 0.72.1, as the plain ones only lead to it.
+fn https_alone(said: &str) -> String {
+    regex::Regex::new(r"(https://\S+)(?:  ·  http://\S+)+")
+        .unwrap()
+        .replace_all(said, "$1")
+        .into_owned()
 }
 
 #[test]

@@ -35,12 +35,14 @@
 .us-foot { margin: 14px 0 0; font-size: 11.5px; color: var(--faint); overflow-wrap: anywhere; }
 html.phone .us-sum { text-align: left; flex-basis: 100%; }
 html.phone .us-rows li { grid-template-columns: minmax(0, 1fr) 48px auto; }
-/* what the agents' work cost: 「费用」, under the section. Numbers in columns that line up; what is not wide enough for
+/* what the agents' work cost: 「费用明细」. Numbers in columns that line up; what is not wide enough for
    every column drops the less needed ones; a table never wider than its box */
-.rv-plug > [data-plug-part="usage-spend"] { min-width: 0; }
-.sp { margin: 22px 0 8px; min-width: 0; }
-.sp-top { display: flex; align-items: baseline; gap: 6px 18px; flex-wrap: wrap; min-width: 0; }
-.sp-top h3 { margin: 0; font-size: 14px; font-weight: 650; color: var(--ink); }
+/* (among the figures of 统计 and of 总览: figures.css) */
+.sp-all { min-width: 0; }
+/* (as high as the window until it is read: who is led to it from the other tab stands at its head, and stays there) */
+.fg-body .sp-all:has(> .us-none) { min-height: 100vh; }
+.sp-top { display: flex; align-items: center; gap: 6px 18px; flex-wrap: wrap; min-width: 0; }
+.sp-top h2 { margin: 0; font-size: 15px; line-height: 22px; font-weight: 650; color: var(--ink); }
 .sp-sum { display: flex; align-items: baseline; gap: 4px 12px; flex-wrap: wrap; flex: 1 1 320px; min-width: 0; font-size: 12.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .sp-sum > b { font: 650 20px/1 var(--font-ui); color: var(--ink); letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .sp-est { font-size: 11.5px; font-weight: 500; color: var(--faint); text-decoration-style: dotted; }
@@ -48,8 +50,8 @@ html.phone .us-rows li { grid-template-columns: minmax(0, 1fr) 48px auto; }
 .sp-facts span { white-space: nowrap; }
 .sp-note { margin: 8px 0 0; font-size: 12px; line-height: 1.5; color: var(--muted); overflow-wrap: anywhere; max-width: 980px; }
 .sp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 14px; margin-top: 14px; align-items: start; }
-.sp-box { min-width: 0; padding: 12px 16px 10px; border-radius: var(--r-card); border: 1px solid var(--hair); background: var(--panel); }
-.sp > .sp-box { margin-top: 14px; }
+.sp-box { min-width: 0; padding: 12px 16px 10px; border: var(--dk-still-line); border-radius: var(--dk-r-card); background: var(--dk-still); }
+.sp-all > .sp-box { margin-top: 14px; }
 .sp-box h4 { margin: 0 0 8px; font-size: 12.5px; font-weight: 650; color: var(--ink-2); }
 .sp-scroll { overflow-x: auto; min-width: 0; }
 .sp-t { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }

@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use pages_common::*;
 use serde_json::{Map, Value, json};
 use sturnus_base::py;
+use sturnus_deck::access::Access;
 use sturnus_deck::api::Pages as _;
 use sturnus_deck::config::Config;
 use sturnus_deck::pages::{self, Near, Pages, Served, Slots, ThroughServer, ThroughTo, Times};
@@ -381,8 +382,19 @@ impl Page {
                 ],
                 b"ok",
             );
+        } else if path == "/kept" {
+            say(
+                &mut c,
+                "200 OK",
+                &[s("Cache-Control: max-age=600"), s("Content-Length: 4")],
+                b"kept",
+            );
         } else if path == "/silent" {
             Page::wait(go, 5);
+        } else if path == "/never" {
+            // (says nothing for as long as anybody waits)
+            c.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+            let _ = c.read(&mut [0u8; 1]);
         } else if path == "/ws" {
             say(
                 &mut c,
@@ -1560,6 +1572,26 @@ fn test_what_is_under_way_ends_with_the_passing_on() {
     p.set();
 }
 
+/// Where the deck is reached by https, a page it passes on is not to be had by the machine's tailnet address in the
+/// plain: it is listened for on this machine alone, and Tailscale's https stands in front of it.
+#[test]
+fn a_page_is_not_passed_on_in_the_plain_where_the_deck_has_https() {
+    let t = Relay::new();
+    *t.net.ips.lock().unwrap() = vec!["100.64.0.9".into()];
+    let own = vec!["127.0.0.1".to_string()];
+    let both = [own.clone(), vec!["100.64.0.9".into()]].concat();
+    for (cfg, ips) in [
+        (json!({}), &both),
+        (json!({"https": false}), &both),
+        (json!({"https": true}), &own),
+        (json!({"https": true, "host": "100.64.0.9"}), &both),
+        (json!({"https": true, "tailnet": false}), &own),
+        (json!({"tailnet": false}), &own),
+    ] {
+        assert_eq!(&t.deck(cfg.clone(), false).listen_ips(), ips, "{cfg}");
+    }
+}
+
 #[test]
 fn test_a_deck_to_try_things_on_passes_on_only_on_its_own_machine_and_asks_nothing_of_tailscale() {
     let t = Relay::new();
@@ -1997,6 +2029,51 @@ fn test_what_is_passed_on_goes_to_the_one_signed_in_as_the_page_gives_it_and_to_
     let n = c.read(&mut buf).unwrap();
     assert_eq!(&buf[..n], b"AGAIN");
     drop(c);
+    // (a browser here for one time only keeps nothing of a page passed on; taken out, it keeps no socket of one)
+    let once = |path: &str, more: &str| {
+        let mut c = TcpStream::connect(("127.0.0.1", q)).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+        c.write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{q}\r\nCookie: deck=once\r\n{more}\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        c
+    };
+    let mut said = Vec::new();
+    once("/kept", "").read_to_end(&mut said).unwrap();
+    assert!(
+        has(&said, b"Cache-Control: no-store") && !has(&said, b"max-age"),
+        "{}",
+        shown(&said)
+    );
+    let mut c = once("/ws", "Connection: Upgrade\r\nUpgrade: websocket\r\n");
+    let n = c.read(&mut buf).unwrap();
+    assert!(buf[..n].starts_with(b"HTTP/1.1 101"));
+    c.write_all(b"there").unwrap();
+    let n = c.read(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"THERE");
+    // (nor does it get what it was still waiting for)
+    let mut late = once("/never", "");
+    std::thread::sleep(Duration::from_millis(300));
+    let from = Instant::now();
+    Access::open(&t.dir.join("access.json"))
+        .unwrap()
+        .drop_key(&Access::key("once"));
+    // (ended, not merely silent; within the two seconds that lie between two looks)
+    let ended = |c: &mut TcpStream| {
+        let mut buf = [0u8; 4096];
+        let end = match c.read(&mut buf) {
+            Ok(0) => true,
+            Ok(_) => false,
+            Err(e) => e.kind() == std::io::ErrorKind::ConnectionReset,
+        };
+        (end, from.elapsed() < Duration::from_millis(3500))
+    };
+    assert_eq!(ended(&mut c), (true, true));
+    assert_eq!(ended(&mut late), (true, true));
     // (fixed in 0.45.1: said right behind the asking, before the 101: the connection ends, nothing handed on)
     let mut c = TcpStream::connect(("127.0.0.1", q)).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();

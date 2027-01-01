@@ -283,7 +283,7 @@ fn answer(req: &Req, path: &Path) -> Result<Answer, No> {
     let mut headers = vec![
         head("X-Content-Type-Options", "nosniff".into()),
         head("Content-Security-Policy", policy(kind).into()),
-        head("Cache-Control", "private, no-cache".into()),
+        head("Cache-Control", "no-store".into()),
         head("Accept-Ranges", "bytes".into()),
         head("ETag", mark.clone()),
     ];

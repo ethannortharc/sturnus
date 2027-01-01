@@ -286,6 +286,9 @@ pub const GET: &[Place] = &[
     at(230, "/plug/", BUILTINS, false, 8444),
     // (every workflow of every layer, for 情报 → 「工作流」: `matters::routes::FLOWS`)
     at(240, "/api/flows", MATTERS, true, 8444),
+    // (the access check, and what the computer one sits at is looked over with: `web::check`)
+    at(250, "/api/check", WEB, true, 8444),
+    at(251, "/there.sh", WEB, true, 8444),
 ];
 
 /// `Handler._post` (8460), after the gate and the page's header, on the path without its query. Then: a path that is

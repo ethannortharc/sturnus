@@ -196,6 +196,14 @@ fn test_a_task_changed_is_read_anew_by_the_matters_at_once() {
         (true, String::new())
     );
     assert_eq!(*m.matters.anew.lock().unwrap(), 1);
+    // (longer than is kept: how much there is, by characters, and with its spaces run together as they are kept)
+    let long = |n: usize| {
+        let b = json!({"do": "set", "id": "t-1", "now": "字".repeat(n), "next": format!("zq{}", " ".repeat(500))});
+        p16::answer(&m.tasks.act_task(&obj(b)).unwrap())
+    };
+    assert_eq!(long(401), json!({"ok": true, "cut": {"now": 400}}));
+    assert_eq!(get("t-1")["now"].as_str().unwrap().chars().count(), 400);
+    assert_eq!(long(400), json!({"ok": true}));
 }
 
 // ---------- this port's own ----------

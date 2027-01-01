@@ -13,7 +13,7 @@
 
 'use strict';
 
-const PLUG = { list: store.get('deck.plugins', []), loaded: new Set(), files: new Set(), whole: new Set(), known: false, parts: [], version: '' };
+const PLUG = { list: store.get('deck.plugins', []), loaded: new Set(), files: new Set(), ahead: new Set(), whole: new Set(), failed: new Set(), known: false, missed: false, parts: [], version: '' };
 if (!Array.isArray(PLUG.list)) PLUG.list = [];
 // (only the deck's own files, by the path it gives them)
 const plugFile = (p, f) => typeof f === 'string' && f.startsWith(`/plug/${p.id}/`) && /^\/plug\/[a-z0-9-]{1,32}\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(f);
@@ -26,11 +26,18 @@ function plugScript(src) {
 }
 // (each file once; a script that did not come is asked for again the next time, and its plugin's later ones wait for it.
 // Whether all of them are in)
+// (all of them are fetched at once, and run one after another: from another computer each fetch is a way there and back)
 async function plugTake(list) {
   let all = true;
+  for (const p of list) if (p && p.on && typeof p.id === 'string') for (const src of (p.scripts || []).filter(f => plugFile(p, f) && !PLUG.files.has(f) && !PLUG.ahead.has(f))) {
+    PLUG.ahead.add(src);
+    const l = document.createElement('link');
+    l.rel = 'preload'; l.as = 'script'; l.href = src;
+    document.head.appendChild(l);
+  }
   for (const p of list) {
     if (!p || !p.on || typeof p.id !== 'string' || PLUG.whole.has(p.id)) continue;
-    PLUG.loaded.add(p.id);
+    PLUG.loaded.add(p.id); PLUG.failed.delete(p.id);
     let whole = true;
     for (const href of (p.styles || []).filter(f => plugFile(p, f) && !PLUG.files.has(f))) {
       PLUG.files.add(href);
@@ -42,7 +49,7 @@ async function plugTake(list) {
       if (!await plugScript(src)) { all = whole = false; break; }
       PLUG.files.add(src);
     }
-    if (whole) PLUG.whole.add(p.id);
+    (whole ? PLUG.whole : PLUG.failed).add(p.id);
   }
   return all;
 }
@@ -55,7 +62,8 @@ const plugLoad = () => (plugLine = plugLine.then(plugAsk).then(plugSay, () => pl
 async function plugAsk() {
   let j = null;
   try { j = await dkGet('/api/plugins'); } catch {}
-  if (!j || !j.ok || !Array.isArray(j.plugins)) return false;
+  PLUG.missed = !j || !j.ok || !Array.isArray(j.plugins);
+  if (PLUG.missed) return false;
   PLUG.list = j.plugins; PLUG.known = true;
   // (what the program itself is made of, for the settings)
   PLUG.parts = Array.isArray(j.parts) ? j.parts : []; PLUG.version = typeof j.version === 'string' ? j.version : '';
@@ -65,6 +73,7 @@ async function plugAsk() {
   store.set('deck.plugins', j.plugins.map(p => ({ id: p.id, on: !!p.on, name: p.name, about: p.about, styles: p.styles, scripts: p.scripts })));
   // (one this page has loaded and the deck no longer has on: the page without it is the page loaded anew)
   const off = [...PLUG.loaded].filter(id => !j.plugins.some(p => p.id === id && p.on));
+  if (off.length && BRIEF && unsent()) return false;  // (what is written there would be gone with this page: asked again later)
   if (off.length) {
     // (standing on one of its pages: that address means nothing any more; the desk is where it was reached from, and for
     // a page on the sessions' side, which goes by its plugin's name, their first page)

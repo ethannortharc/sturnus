@@ -31,7 +31,7 @@ module.exports = input => {
       window: { addEventListener: listen, drawSettings() {} },
       document: w.doc,
       store: { get: (k, d) => d, set() {} },
-      S: {}, route: { name: 'desk' }, pane: 'models', LANG: 'zh',
+      S: {}, route: { name: 'desk' }, pane: 'models', LANG: 'zh', fgShows: () => false,
       phone: () => false, render() {}, drawSettings() {}, toast() {}, acForget() {}, dkGet: async () => null, $: () => ({ hidden: true }),
       api: async (what, body) => { w.cleared += 1; return api ? api(what, body) : { ok: true }; },
       Date: { now: wall }, performance: { now: own },

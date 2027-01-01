@@ -1,4 +1,4 @@
-//! The figures as they are shown (`GET /api/usage?spend=1`, the block 「费用」 on 简报, `amail usage spend`): for the
+//! The figures as they are shown (`GET /api/usage?spend=1`, the block 「费用明细」 of 统计 and 总览, `amail usage spend`): for the
 //! days asked, the estimated cost and the tokens in all, by project (a folder's matter as the deck knows it; a folder
 //! that is no matter's by its last two parts), by session (its name as the deck knows it), by model, and how much of
 //! each was sub-agents'. Names are found when asked, never kept; the cost is reckoned from the tokens kept and the
@@ -15,6 +15,7 @@
 //! `amail usage spend`'s answer is cut to fit `ANSWER_MOST` bytes, and says what was cut (`text_of`, `fit`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use sturnus_base::py;
@@ -22,7 +23,7 @@ use sturnus_base::py;
 use super::read::{Key, unseen};
 use super::store;
 use crate::prices::{Own, Prices, Tokens};
-use crate::{KEEP_DAYS, Usage, day_of, days_before};
+use crate::{KEEP_DAYS, Usage, clock_day, days_before};
 
 /// Sessions listed, at most; and under each project.
 pub const SESSIONS_MOST: usize = 200;
@@ -145,7 +146,7 @@ impl Dollars {
 
 /// A sum of some rows: their tokens and dollars, and how much of it was sub-agents'.
 #[derive(Clone, Debug, Default)]
-struct Sum {
+pub(crate) struct Sum {
     t: Tokens,
     d: Dollars,
     sub_t: Tokens,
@@ -153,7 +154,7 @@ struct Sum {
 }
 
 impl Sum {
-    fn add(&mut self, k: &Key, t: &Tokens, c: Option<f64>) {
+    pub(crate) fn add(&mut self, k: &Key, t: &Tokens, c: Option<f64>) {
         self.t.add(t);
         self.d.add(c);
         if !k.sub.is_empty() {
@@ -162,11 +163,36 @@ impl Sum {
         }
     }
 
-    fn merge(&mut self, o: &Sum) {
+    pub(crate) fn merge(&mut self, o: &Sum) {
         self.t.add(&o.t);
         self.d.merge(&o.d);
         self.sub_t.add(&o.sub_t);
         self.sub_d.merge(&o.sub_d);
+    }
+
+    /// Whether nothing was used.
+    pub(crate) fn none(&self) -> bool {
+        self.t.requests == 0 && self.t.all() == 0
+    }
+
+    pub(crate) fn tokens(&self) -> i64 {
+        self.t.all()
+    }
+
+    /// What lists are ordered by: the dollars of what has a price, then the tokens.
+    pub(crate) fn order(&self, o: &Sum) -> std::cmp::Ordering {
+        (self.d.weight().total_cmp(&o.d.weight())).then(self.t.all().cmp(&o.t.all()))
+    }
+
+    /// As it stands beside the hours of a day, a project or a session: the dollars (null: none of it has a price), the
+    /// tokens and the cache's hit rate; null where nothing was used.
+    pub(crate) fn beside(&self) -> Value {
+        if self.none() {
+            return Value::Null;
+        }
+        json!({
+            "cost": self.d.json(), "unpriced": self.d.unpriced, "tokens": self.t.all(), "hit": hit_json(&self.t),
+        })
     }
 }
 
@@ -181,7 +207,69 @@ struct Session {
 #[derive(Default)]
 struct ProjectSum {
     sum: Sum,
-    sessions: BTreeSet<(String, String)>,
+    /// What each of its sessions used in it. (One on no project of the record may have used more in another folder.)
+    sessions: BTreeMap<(String, String), Sum>,
+}
+
+/// Which project a session is counted under, asked for one after another: the one the deck's list has it under; of one
+/// the deck does not know, or that is on no project, its folder's. Hours and dollars are told by project through this
+/// one rule.
+pub(crate) struct Under<'u> {
+    usage: &'u Usage,
+    rec: Option<Arc<sturnus_matters::Matters>>,
+    rows: Option<sturnus_matters::Rows>,
+    /// By the record's id of a session, the matter it is on.
+    listed: serde_json::Map<String, Value>,
+    /// Each folder's, found once.
+    folders: HashMap<String, Project>,
+}
+
+impl<'u> Under<'u> {
+    pub(crate) fn new(usage: &'u Usage) -> Under<'u> {
+        let rec = usage.matters.get().map(|m| m.record());
+        Under {
+            usage,
+            rows: rec.as_ref().and_then(|r| r.rows().ok()),
+            listed: rec
+                .as_ref()
+                .and_then(|r| r.of_sessions().ok())
+                .unwrap_or_default(),
+            rec,
+            folders: HashMap::new(),
+        }
+    }
+
+    /// Whether the record has the session it keeps as KEPT on a project.
+    pub(crate) fn placed(&self, kept: &str) -> bool {
+        self.listed.contains_key(kept)
+    }
+
+    /// The project of the session the record keeps as KEPT ('' none), that worked in FOLDER.
+    pub(crate) fn session(&mut self, kept: &str, folder: &str) -> Project {
+        match self.listed.get(kept) {
+            Some(m) => {
+                let id = py::text(&m["id"]);
+                Project {
+                    key: id.clone(),
+                    name: clean(&py::text(&m["title"])),
+                    matter: Some(id),
+                }
+            }
+            None => self.folder(folder),
+        }
+    }
+
+    /// The project of FOLDER.
+    pub(crate) fn folder(&mut self, folder: &str) -> Project {
+        if let Some(p) = self.folders.get(folder) {
+            return p.clone();
+        }
+        let p = self
+            .usage
+            .project_of(self.rec.as_deref(), self.rows.as_ref(), folder);
+        self.folders.insert(folder.to_string(), p.clone());
+        p
+    }
 }
 
 impl Usage {
@@ -252,7 +340,7 @@ impl Usage {
     /// named. Reading writes nothing.
     pub fn spend_report(&self, days: i64, here: Option<&str>) -> anyhow::Result<Value> {
         let now = self.now();
-        let today = day_of(now);
+        let today = clock_day(now);
         let from = if days > 0 {
             days_before(&today, days - 1)
         } else {
@@ -263,30 +351,21 @@ impl Usage {
         };
         let rows = store::since(&self.book, &from, &today)?;
         let prices = Prices::here();
-        let matters = self.matters.get();
-        let rec = matters.as_ref().map(|m| m.record());
-        let mrows = rec.as_ref().and_then(|r| r.rows().ok());
-        // (each folder's project, found once)
-        let mut projects_of: HashMap<&str, Project> = HashMap::new();
-        for (k, _) in &rows {
-            if !projects_of.contains_key(k.folder.as_str()) {
-                let p = self.project_of(rec.as_deref(), mrows.as_ref(), &k.folder);
-                projects_of.insert(&k.folder, p);
-            }
-        }
-        let project = |folder: &str| -> Project {
-            projects_of.get(folder).cloned().unwrap_or_else(|| Project {
-                key: format!("f:{folder}"),
-                name: clean(&last_two(&key_text(folder))),
-                matter: None,
-            })
-        };
-        let here =
-            here.map(|h| self.project_of(rec.as_deref(), mrows.as_ref(), h.trim_end_matches('/')));
-        let in_here = |p: &Project, folder: &str| match &here {
+        let mut under = Under::new(self);
+        // (what the deck knows the sessions by)
+        let all: BTreeSet<(String, String)> = rows
+            .iter()
+            .map(|(k, _)| (k.agent.clone(), k.session.clone()))
+            .collect();
+        let names = self.session_names(&all.into_iter().collect::<Vec<_>>());
+        let kept_of = |key: &(String, String)| names.get(key).map_or("", |n| n.kept.as_str());
+        let here = here.map(|h| under.folder(h.trim_end_matches('/')));
+        // (PLACED: put on a project by the record, whatever folder it worked in)
+        let in_here = |p: &Project, folder: &str, placed: bool| match &here {
             None => true,
             Some(h) if h.matter.is_some() => h.key == p.key,
-            // (a folder that is no matter's: the folder, and those inside it or around it)
+            // (a folder that is no matter's: the folder, and those inside it or around it, of what is on no project)
+            Some(_) if placed => false,
             Some(h) => {
                 let hf = h.key.trim_start_matches("f:");
                 folder == hf
@@ -303,8 +382,9 @@ impl Usage {
         // (the models without a price, and their tokens)
         let mut unpriced: BTreeMap<String, i64> = BTreeMap::new();
         for (k, t) in &rows {
-            let p = project(&k.folder);
-            if !in_here(&p, &k.folder) {
+            let key = (k.agent.clone(), k.session.clone());
+            let p = under.session(kept_of(&key), &k.folder);
+            if !in_here(&p, &k.folder, under.placed(kept_of(&key))) {
                 continue;
             }
             let c = prices.cost(&k.model, &k.tier, &k.speed, t);
@@ -313,9 +393,7 @@ impl Usage {
                 *e = crate::prices::plus(*e, t.all());
             }
             total.add(k, t, c);
-            let s = sessions
-                .entry((k.agent.clone(), k.session.clone()))
-                .or_default();
+            let s = sessions.entry(key.clone()).or_default();
             s.sum.add(k, t, c);
             s.models.insert(k.model.clone());
             // (a session's folder: its own lines', else a sub-agent's)
@@ -331,7 +409,7 @@ impl Usage {
                 .entry(p.key.clone())
                 .or_insert_with(|| (p.clone(), ProjectSum::default()));
             e.1.sum.add(k, t, c);
-            e.1.sessions.insert((k.agent.clone(), k.session.clone()));
+            e.1.sessions.entry(key).or_default().add(k, t, c);
             models
                 .entry((k.agent.clone(), k.model.clone()))
                 .or_default()
@@ -345,20 +423,23 @@ impl Usage {
             let (x, y) = (weight(&sessions[b]), weight(&sessions[a]));
             x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(a.cmp(b))
         });
-        let names = self.session_names(&order);
-        let session_json = |key: &(String, String), whole: bool| -> Value {
+        // (PART: a project, and what of it the session used there; none: the session whole)
+        let mut session_json = |key: &(String, String), part: Option<(&Project, &Sum)>| -> Value {
             let s = &sessions[key];
             let Known { kept, name, .. } = names.get(key).cloned().unwrap_or_default();
             let folder = s.folder.clone().unwrap_or_default();
-            let p = project(&folder);
+            let (p, sum) = match part {
+                Some((p, sum)) => (p.clone(), sum),
+                None => (under.session(&kept, &folder), &s.sum),
+            };
             let mut v = json!({
                 "agent": clean(&key.0), "id": clean(&key.1), "kept": kept, "name": name,
                 "project": p.name, "project_key": key_text(&p.key),
-                "cost": s.sum.d.json(), "unpriced": s.sum.d.unpriced,
-                "hit": hit_json(&s.sum.t), "tokens": tokens_json(&s.sum.t),
-                "sub_cost": s.sum.sub_d.json(), "sub_unpriced": s.sum.sub_d.unpriced,
+                "cost": sum.d.json(), "unpriced": sum.d.unpriced,
+                "hit": hit_json(&sum.t), "tokens": tokens_json(&sum.t),
+                "sub_cost": sum.sub_d.json(), "sub_unpriced": sum.sub_d.unpriced,
             });
-            if whole {
+            if part.is_none() {
                 v["models"] = json!(
                     s.models
                         .iter()
@@ -390,7 +471,7 @@ impl Usage {
         let sessions_out: Vec<Value> = order
             .iter()
             .take(SESSIONS_MOST)
-            .map(|k| session_json(k, true))
+            .map(|k| session_json(k, None))
             .collect();
 
         let mut plist: Vec<&(Project, ProjectSum)> = projects.values().collect();
@@ -406,11 +487,12 @@ impl Usage {
             .iter()
             .take(SESSIONS_MOST)
             .map(|(p, s)| {
-                let list: Vec<Value> = order
-                    .iter()
-                    .filter(|k| s.sessions.contains(k))
+                let mut its: Vec<_> = s.sessions.iter().collect();
+                its.sort_by(|a, b| b.1.order(a.1).then(a.0.cmp(b.0)));
+                let list: Vec<Value> = its
+                    .into_iter()
                     .take(PROJECT_SESSIONS_MOST)
-                    .map(|k| session_json(k, false))
+                    .map(|(k, sum)| session_json(k, Some((p, sum))))
                     .collect();
                 json!({
                     "key": key_text(&p.key), "name": p.name, "matter": p.matter,
@@ -530,7 +612,7 @@ pub fn bytes_short(n: u64) -> String {
 
 /// Dollars as said: `$1.20`; `<$0.01`; `$1.20 and unpriced` when a part had no price; `unpriced` when none of it had
 /// one (V null). An unknown is never said as zero dollars.
-fn usd(v: &Value, unpriced: bool) -> String {
+pub(crate) fn usd(v: &Value, unpriced: bool) -> String {
     let d = match v.as_f64() {
         Some(c) if c < 0.01 && c > 0.0 => "<$0.01".to_string(),
         Some(c) => format!("${c:.2}"),

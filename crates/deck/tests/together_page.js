@@ -57,6 +57,10 @@ const out = [], calls = [];
 const given = {
   window: { addEventListener() {} }, matchMedia: () => ({ matches: false }), location: { hash: '' }, sig: {}, EN: {}, LANG: 'zh', S: null, route: { name: 'home' },
   lastOk: Date.now(), sideOff: false, phone: () => false,
+  // (no page that is open for one time only: brief.js; whole_page.js has it)
+  BRIEF: false, briefHtml: () => '', briefIcon: () => '',
+  // (how safe this visit is: check_page.js)
+  CK: { bad: false }, ckLive: () => '',
   store: { get: (_k, d) => d, set() {} },
   document: {
     activeElement: null, addEventListener() {}, visibilityState: 'visible', documentElement: { dataset: { theme: 'light' } },

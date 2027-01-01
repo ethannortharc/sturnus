@@ -19,8 +19,8 @@
 //   that clears the counts under the plugin's row in the settings (DKPLUG.rows). An answer that fails is asked for
 //   again only after a pause (30 seconds, doubling with each failure in a row, at most 10 minutes) or when the person
 //   asks (「再试」); the failure is drawn once, and the draw it causes asks nothing.
-// - What the agents' work cost: the block 「费用」 under the section (a part of its own, drawn from
-//   GET /api/usage?spend=1&days=N for the section's days): the estimated cost at the API's list price, the tokens and
+// - What the agents' work cost: 「费用明细」 on 「统计」, and pulled out on 总览 (a part of the view `figures`, figures.js,
+//   drawn from GET /api/usage?spend=1&days=N): the estimated cost at the API's list price, the tokens and
 //   the cache's hit rate, by project (pulled open: its sessions), by session (the ten that cost most, more by a click)
 //   and by model. Asked for every minute, every 10 seconds while the deck is still reading the agents' files. What has
 //   no price is never drawn as zero dollars: a sum wholly without one says 「没有价格」, one with a part without one has
@@ -58,7 +58,7 @@ function usWoke() {
 // (route names of the page's own scripts → the name counted; those with tabs keep the tab when it is one of theirs)
 const US_PLAIN = { desk: 'desk', over: 'over', review: 'brief', said: 'intel/said', sync: 'intel/align', mem: 'intel/mem', flows: 'intel/flows', learned: 'intel/learned', model: 'intel/model',
   answer: 'answer', team: 'matter/team', product: 'matter/product', files: 'matter/files', home: 'home', need: 'need', all: 'sessions', plans: 'plans', agents: 'agents', rules: 'rules',
-  workspaces: 'workspaces', boards: 'channels', board: 'channel', gterm: 'term', talk: 'talk', tasks: 'tasks', reports: 'reports', queue: 'queue' };
+  workspaces: 'workspaces', figures: 'figures', boards: 'channels', board: 'channel', gterm: 'term', talk: 'talk', tasks: 'tasks', reports: 'reports', queue: 'queue' };
 const US_TABS = { session: ['chat', 'overview', 'term', 'msgs', 'sub'], space: ['projects', 'sessions', 'dash', 'tasks', 'boards', 'folders', 'new'], ws: ['dash', 'projects', 'works'],
   project: ['overview', 'tasks', 'board', 'sessions'], pack: ['arch', 'api', 'run', 'trace', 'life'] };
 const US_SEL = { w: 'turn', p: 'part', c: 'commit', d: 'decision' }, US_PROJECT = { board: 'board', tasks: 'board', sessions: 'sessions', said: 'said', talk: 'talk' };  // (`tasks`: what was the board, and is counted as it was)
@@ -304,20 +304,22 @@ function usHtml() {
 }
 DKPLUG.parts.push({ view: 'review', key: 'usage', load: () => usLoad(false), sig: () => [US.at, US.days, US.more, US.err, US.busy, !!US.j], html: usHtml });
 
-// ---------- what the agents' work cost: the block 「费用」 ----------
-const SP = { j: null, for: -1, at: 0, busy: false, err: false, fails: 0, failAt: 0, open: new Set(), subs: new Set(), more: false, prices: false };
+// ---------- what the agents' work cost: 「费用明细」 ----------
+const SP = { days: [7, 30, 0].includes(store.get('deck.spend.days', US.days)) ? store.get('deck.spend.days', US.days) : 7, j: null, for: -1, at: 0, busy: false, err: false, fails: 0, failAt: 0, gen: 0, open: new Set(), subs: new Set(), more: false, prices: false };
 const SP_TOP = 10;
 async function spLoad(force) {
   if (SP.busy || document.hidden) return;
   const now = Date.now(), fresh = SP.j && SP.j.read && SP.j.read.behind ? 10000 : 60000;
-  if (!force && (SP.fails ? Math.abs(now - SP.failAt) < usPause(SP.fails) : SP.j && SP.for === US.days && Math.abs(now - SP.at) < fresh)) return;
+  if (!force && (SP.fails ? Math.abs(now - SP.failAt) < usPause(SP.fails) : SP.j && SP.for === SP.days && Math.abs(now - SP.at) < fresh)) return;
   SP.busy = true;
-  const days = US.days;
+  const days = SP.days, gen = SP.gen;
   let j = null;
   try { j = await dkGet(`/api/usage?spend=1&days=${days}`); } catch {}
-  SP.busy = false; SP.at = Date.now();
-  if (j && j.ok) { SP.j = j; SP.for = days; SP.err = false; SP.fails = 0; } else { SP.err = true; SP.fails += 1; SP.failAt = SP.at; }
-  if (S && route.name === 'review') render();
+  if (gen !== SP.gen) return;  // (cleared meanwhile: what was counted before does not come back)
+  SP.busy = false;
+  if (days !== SP.days) { if (S && fgShows('spend')) spLoad(true); return; }  // (the person went on to another span)
+  if (j && j.ok) { SP.j = j; SP.for = days; SP.at = Date.now(); SP.err = false; SP.fails = 0; } else { SP.err = true; SP.fails += 1; SP.failAt = Date.now(); }
+  if (S && fgShows('spend')) render();
 }
 const spNum = v => (typeof v === 'number' && isFinite(v) ? v : 0);
 // (tokens short: 950, 12k, 1.2M)
@@ -342,9 +344,10 @@ function spProject(p) {
   return spText(p.matter) ? `<a href="#/m/${esc(encodeURIComponent(p.matter))}" title="${esc(spText(p.folder) || spText(p.name))}">${name}</a>` : `<span title="${esc(spText(p.folder))}">${name}</span>`;
 }
 function spHtml() {
-  const j = SP.j && SP.for === US.days ? SP.j : null;
-  const head = sum => `<div class="sp-top"><h3>${tt('费用', 'Cost')}</h3>${sum}</div>`;
-  if (!j) return `<section class="sp">${head('')}<p class="us-none">${SP.err && !SP.busy ? `${tt('没读到费用。', 'The cost could not be read.')} <button type="button" class="lnk" data-sp-again>${tt('再试', 'Try again')}</button>` : tt('读取中……', 'Loading…')}</p></section>`;
+  const j = SP.j && SP.for === SP.days ? SP.j : null;
+  const seg = `<div class="ov-seg" role="group" aria-label="${tt('看多长时间', 'Over how long')}">${[7, 30, 0].map(d => `<button type="button" data-sp-days="${d}" class="${SP.days === d ? 'on' : ''}" aria-pressed="${SP.days === d}">${d ? tt(`${d} 天`, `${d} days`) : tt('全部', 'All')}</button>`).join('')}</div>`;
+  const head = sum => `<div class="sp-top"><h2>${tt('费用明细', 'Cost in detail')}</h2>${seg}${sum}</div>`;
+  if (!j) return `<section class="sp-all">${head('')}<p class="us-none">${SP.err && !SP.busy ? `${tt('没读到费用。', 'The cost could not be read.')} <button type="button" class="lnk" data-sp-again>${tt('再试', 'Try again')}</button>` : tt('读取中……', 'Loading…')}</p></section>`;
   const t = j.total || {}, tok = spTok(t.tokens), cost = spNum(t.cost), pr = j.prices || {};
   const isNum = v => typeof v === 'number' && isFinite(v);
   // (the sub-agents' share of the dollars: none when theirs have no price, marked when a part has none)
@@ -360,10 +363,11 @@ function spHtml() {
   if (SP.prices) notes.push(tt(`价格是 ${spText(pr.as_of)} 的 API 标价（${hosts.join('、')}），每百万 token 多少美元。订阅不按这个收费：这是同样的用量按 API 价格算下来的数，最能看出各个项目、会话和子 agent 用掉了多少额度。要改价格，在设置文件旁边放一份 ${spText(pr.file) || 'prices.json'}，同名的行会替换。`,
     `List prices of the API as of ${spText(pr.as_of)} (${hosts.join(', ')}), in dollars per million tokens. A subscription is not billed this: it is what the same work would cost by the API, the best measure of how much of the allowance each project, session and sub-agent took. To change a price, put a ${spText(pr.file) || 'prices.json'} beside the settings file: its rows replace those of the same match.`));
   if (own && own.ok === false) notes.push(tt(`你的 ${spText(pr.file) || 'prices.json'} 读不了（${spText(own.why)}），用的是自带的价格。`, `Your ${spText(pr.file) || 'prices.json'} could not be used (${spText(own.why)}): the program's own prices are used.`));
-  const rd = j.read || {};
+  const rd = j.read || {}, clock = new Date(SP.at), two = n => String(n).padStart(2, '0');
+  const old = SP.err ? `<p class="sp-note">${tt(`刚才没读到新的，这是 ${two(clock.getHours())}:${two(clock.getMinutes())} 的数字。`, `The newest could not be read; these are the figures of ${two(clock.getHours())}:${two(clock.getMinutes())}.`)} <button type="button" class="lnk" data-sp-again>${tt('再试', 'Try again')}</button></p>` : '';
   if (rd.behind) notes.push(tt(`还在读对话文件：已读 ${spGb(rd.bytes)} / 共 ${spGb(rd.of)}，数字会随着读完变大。`, `Still reading the conversation files: ${spGb(rd.bytes)} of ${spGb(rd.of)} read; the figures grow as it goes on.`));
   const projects = usList(j.projects), sessions = usList(j.sessions), models = usList(j.models);
-  if (!projects.length && !sessions.length) return `<section class="sp">${head(sum)}${notes.map(n => `<p class="sp-note">${esc(n)}</p>`).join('')}<p class="us-none">${rd.at ? tt('这段时间没有读到 agent 的用量。', 'No use of the agents was read in this span.') : tt('还没读过对话文件。', 'The conversation files have not been read yet.')}</p></section>`;
+  if (!projects.length && !sessions.length) return `<section class="sp-all">${head(sum)}${old}${notes.map(n => `<p class="sp-note">${esc(n)}</p>`).join('')}<p class="us-none">${rd.at ? tt('这段时间没有读到 agent 的用量。', 'No use of the agents was read in this span.') : tt('还没读过对话文件。', 'The conversation files have not been read yet.')}</p></section>`;
   const most = Math.max(1e-9, ...projects.map(p => spNum(p && p.cost)));
   const tokCell = x => `${spK(x.in)} / ${spK(x.write)} / ${spK(x.read)} / ${spK(x.out)}`;
   const tokHead = tt('输入 / 缓存写 / 缓存读 / 输出', 'in / cache write / read / out');
@@ -403,9 +407,9 @@ function spHtml() {
     tt('从 agent 自己的对话文件里读 token 数和模型，不读说了什么；只在这台机器上，不发到任何地方。', 'Read from the agents’ own conversation files: tokens and models, never what was said; on this machine only, sent nowhere.'),
   ].filter(Boolean);
   const box = (zh, en, body) => `<div class="sp-box"><h4>${tt(zh, en)}</h4>${body}</div>`;
-  return `<section class="sp">${head(sum)}${notes.map(n => `<p class="sp-note">${esc(n)}</p>`).join('')}<div class="sp-grid">${box('按项目', 'By project', pTable)}${box('按会话', 'By session', sTable)}</div>${box('按模型', 'By model', mTable)}${foot.map(f => `<p class="us-foot">${esc(f)}</p>`).join('')}</section>`;
+  return `<section class="sp-all">${head(sum)}${old}${notes.map(n => `<p class="sp-note">${esc(n)}</p>`).join('')}<div class="sp-grid">${box('按项目', 'By project', pTable)}${box('按会话', 'By session', sTable)}</div>${box('按模型', 'By model', mTable)}${foot.map(f => `<p class="us-foot">${esc(f)}</p>`).join('')}</section>`;
 }
-DKPLUG.parts.push({ view: 'review', key: 'usage-spend', load: () => spLoad(false), sig: () => [SP.at, US.days, SP.more, SP.prices, [...SP.open].join('|'), [...SP.subs].join('|'), SP.err, SP.busy, !!SP.j], html: spHtml });
+DKPLUG.parts.push({ view: 'figures', key: 'spend', at: 2, load: () => spLoad(false), sig: () => { const own = !!SP.j && SP.for === SP.days; return [SP.at, SP.days, SP.more, SP.prices, [...SP.open].join('|'), [...SP.subs].join('|'), SP.err, !own && SP.busy, own]; }, html: spHtml });
 
 // ---------- the plugin's row in the settings: clearing the counts, asked once more ----------
 DKPLUG.rows.usage = () => {
@@ -414,7 +418,7 @@ DKPLUG.rows.usage = () => {
 };
 
 document.addEventListener('click', async e => {
-  const el = e.target && e.target.closest && e.target.closest('[data-us-days], [data-us-more], [data-us-clear], [data-us-again], [data-sp-again], [data-sp-open], [data-sp-sub], [data-sp-more], [data-sp-prices]');
+  const el = e.target && e.target.closest && e.target.closest('[data-us-days], [data-us-more], [data-us-clear], [data-us-again], [data-sp-days], [data-sp-again], [data-sp-open], [data-sp-sub], [data-sp-more], [data-sp-prices]');
   if (!el) return;
   const flip = (set, k) => { if (set.has(k)) set.delete(k); else if (set.size < 200) set.add(k); };
   if (el.dataset.usAgain !== undefined) { usLoad(true); render(); }
@@ -426,7 +430,11 @@ document.addEventListener('click', async e => {
   else if (el.dataset.usDays !== undefined) {
     const d = Number(el.dataset.usDays);
     if (![7, 30, 0].includes(d)) return;
-    US.days = d; store.set('deck.usage.days', d); usLoad(true); spLoad(true); render();
+    US.days = d; store.set('deck.usage.days', d); usLoad(true); render();
+  } else if (el.dataset.spDays !== undefined) {
+    const d = Number(el.dataset.spDays);
+    if (![7, 30, 0].includes(d) || SP.days === d) return;
+    SP.days = d; SP.err = false; SP.fails = 0; store.set('deck.spend.days', d); spLoad(true); render();
   } else if (el.dataset.usMore !== undefined) { US.more = !US.more; render(); }
   else if (el.dataset.usClear !== undefined) {
     if (Date.now() - US.sure >= 8000) { US.sure = Date.now(); drawSettings(); setTimeout(() => { if (!$('#settings').hidden) drawSettings(); }, 8100); return; }
@@ -439,8 +447,9 @@ document.addEventListener('click', async e => {
     try { j = await api('usage', { do: 'clear', sure: true }); } catch {}
     toast((j && j.msg) || tt('没有清空', 'Not cleared'), !!(j && j.ok));
     if (!(j && j.ok)) for (const e of out.values()) usPut(e.n, e.d, e.o, e.s, e.again);
-    US.j = null; US.at = 0; US.fails = 0; SP.j = null; SP.at = 0; SP.fails = 0;
+    US.j = null; US.at = 0; US.fails = 0; SP.gen += 1; SP.busy = false; SP.j = null; SP.at = 0; SP.err = false; SP.fails = 0;
     acForget();
+    if (fgShows('spend')) spLoad(true);
     drawSettings();
   }
 }, { passive: true });

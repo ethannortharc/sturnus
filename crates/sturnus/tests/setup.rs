@@ -892,6 +892,59 @@ fn https_that_could_not_be_set_up_is_said_on_a_line_of_its_own() {
     }
 }
 
+/// The service reads the settings as it starts: https is set up and written down before that, or the first service of an
+/// install would go on giving the plain address (to a phone that pairs, say) until it is started again. And a deck that
+/// listens at another address than the one Tailscale hands https on to is not given one.
+#[test]
+fn https_is_there_before_the_service_starts() {
+    for (host, served) in [("127.0.0.1", true), ("100.64.0.9", false)] {
+        let (_dir, root) = base();
+        let mut files = source();
+        let conf = json!({"port": 7811, "host": host}).to_string();
+        files.push(file("conf/config.json", &conf));
+        let c = case(
+            false,
+            files,
+            json!({"said": [check(0), active(), on_tailnet()], "tailscale": true}),
+        );
+        lay(&root, &c["lay"]);
+        let (s, rec) = setup_for(&c, &root);
+        let out = run_step(
+            &s,
+            &json!({"do": "install", "src": "<root>/src", "with_service": true}),
+            &root,
+            &rec,
+        );
+        let ran = argvs(&out);
+        let first = |f: &dyn Fn(&Vec<String>) -> bool| ran.iter().position(f);
+        let serve = first(&|a| a[0].ends_with("/tailscale") && a[1] == "serve");
+        let service = first(&|a| a[0] == "systemctl").unwrap();
+        let said = out["value"].as_str().unwrap();
+        let kept = std::fs::read_to_string(format!("{root}/conf/config.json")).unwrap();
+        let kept: Value = serde_json::from_str(&kept).unwrap();
+        if served {
+            assert!(serve.is_some_and(|n| n < service), "{ran:?}");
+            assert_eq!(kept["https"], json!(true));
+            assert!(
+                said.contains(
+                    "tailnet (your own devices): https://deck-box.example-tail.ts.net:7443\nsign in"
+                ),
+                "{said}"
+            );
+        } else {
+            assert!(serve.is_none() && kept["https"].is_null(), "{ran:?}");
+            assert!(
+                said.contains("http://deck-box:7811") && !said.contains("https://"),
+                "{said}"
+            );
+            assert!(
+                said.contains("https: not set up (the deck listens at 100.64.0.9 only"),
+                "{said}"
+            );
+        }
+    }
+}
+
 /// Fixed in 0.45.1: `uninstall` knows the pre-push hook amail wrote by its command, whichever program wrote it (the
 /// Python's, its interpreter on the stable path; the Rust's, the stable path alone), with its comment line or without;
 /// a hook of the person's own that only names `amail prepush` stays. (`'amail prepush' in hook` never matched the

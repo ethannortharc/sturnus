@@ -170,6 +170,14 @@ fn one_that_says_nothing_is_taken_away_and_tried_again() {
         out["rekeyed"],
         json!("https://pet.example.com/s/window#key=another-key")
     );
+    // (signed in for this time only: taken away, and its row says why)
+    assert_eq!(out["brief"][0], Value::Null);
+    assert!(
+        out["brief"][1]
+            .as_str()
+            .unwrap()
+            .contains("临时登录时不显示")
+    );
     // (the deck at the companion's own name; what is no address)
     assert_eq!(out["own"][0], Value::Null);
     assert!(out["own"][1].as_str().unwrap().contains("这里不显示"));

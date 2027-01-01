@@ -34,7 +34,7 @@ use memchr::memmem;
 use serde::Deserialize;
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 
-use crate::day_of;
+use crate::clock_day;
 use crate::prices::{MOST, Prices, Tokens};
 
 pub const CLAUDE: &str = "claude";
@@ -1162,12 +1162,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// The person's day a moment is in (by quarter hours: every clock's change and day's beginning falls on one).
+    /// The day a moment is in (by quarter hours: every clock's change and day's beginning falls on one).
     fn day(&mut self, t: f64) -> String {
         let q = (t / 900.0).floor() as i64;
         self.days
             .entry(q)
-            .or_insert_with(|| day_of(q as f64 * 900.0))
+            .or_insert_with(|| clock_day(q as f64 * 900.0))
             .clone()
     }
 

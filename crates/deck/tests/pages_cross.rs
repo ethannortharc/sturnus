@@ -705,7 +705,15 @@ fn every_rule_is_the_python_s_on_a_table_of_cases() {
         &["table", file.to_str().unwrap(), out.to_str().unwrap()],
         &out,
     );
-    let python: Value = py::loads(&python).unwrap();
+    let mut python: Value = py::loads(&python).unwrap();
+    // (changed since: a deck reached by https says that address alone, the Python the plain ones after it, which now
+    // only lead there)
+    for told in python["reach"].as_array_mut().unwrap() {
+        let all = told[1].as_str().unwrap();
+        if all.starts_with("https://") {
+            told[1] = json!(all.split("  ·  ").next());
+        }
+    }
     let rust = rust_table(&cases, &dir);
     let mut differ = Vec::new();
     for (k, want) in python.as_object().unwrap() {

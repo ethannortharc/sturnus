@@ -8,7 +8,7 @@
 //! This crate is a **built-in plugin** of the deck (`sturnus_deck::builtins`): the deck's parts know nothing of it. It
 //! brings its table (`us_counts`, in the sessions' record), its route (`GET /api/usage`), its action
 //! (`POST /api/usage`: the page's batches of views, and the person's clearing), its loop, its page (`web/usage.js`,
-//! `web/usage.css`: a section of 简报, and its row's button in the settings), and its command (`amail usage`). What
+//! `web/usage.css`: a section of 简报, the cost's of 统计, and its row's button in the settings), and its command (`amail usage`). What
 //! the page makes is told to it through the web's general counter (`Web::counter`), which knows nothing of it.
 //!
 //! `amail` counts itself: while the plugin keeps a marker in the mail home (`usage/on`) fresh, each command appends
@@ -140,6 +140,13 @@ pub fn day_of(t: f64) -> String {
     let before = py::mktime(lt.year, lt.mon, lt.mday - 1, 12, 0, 0).unwrap_or(t - 86400.0);
     let b = py::localtime(before);
     format!("{:04}-{:02}-{:02}", b.year, b.mon, b.mday)
+}
+
+/// The day of the calendar a moment falls in, from midnight to midnight by the clock on the wall: the day the agents'
+/// hours and what their work cost are counted by, so that the two of one day are of one time. `YYYY-MM-DD`.
+pub fn clock_day(t: f64) -> String {
+    let lt = py::localtime(t);
+    format!("{:04}-{:02}-{:02}", lt.year, lt.mon, lt.mday)
 }
 
 /// The day N days before DAY (`YYYY-MM-DD`; a negative N is after it).

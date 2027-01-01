@@ -455,7 +455,9 @@ fn the_cases_come_out_the_same_through_the_python_and_the_rust() {
     // (what a terminal's environment changes shows whatever shell the tests are run from)
     let mut env = EnvGuard::new();
     env.set("TERM", "dumb").unset("COLORTERM");
-    // (that a terminal is given nothing of the session these are run in is this program's own: tests/test_app.rs)
+    // (that a terminal is given nothing of the session these are run in is this program's own: tests/test_app.rs. So
+    // is which instance of the plugin does it with no terminal attached, and that words are not typed again after a
+    // failure)
     for k in sturnus_base::procs::MARKS {
         env.unset(k);
     }

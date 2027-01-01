@@ -31,8 +31,10 @@ use sturnus_deck::know::sources::by_user;
 use super::person::{Person, Talk, common, without};
 use super::read::{PAUSE, Span};
 use super::{ms, store};
-use crate::Usage;
-use crate::spend::report::{Known, Project, bytes_short, clean, key_text};
+use crate::prices::Prices;
+use crate::spend;
+use crate::spend::report::{Known, Project, Sum, Under, bytes_short, clean, key_text};
+use crate::{Usage, clock_day, days_before};
 
 /// Days and weeks given, at most.
 pub const DAYS: usize = 14;
@@ -47,7 +49,7 @@ const USUAL_LEAST: usize = 5;
 const FREE_SHARE: f64 = 0.3;
 const FREE_HOURS: usize = 2;
 /// Projects listed, at most, and sessions under all of them together.
-const PROJECTS_MOST: usize = 40;
+pub const PROJECTS_MOST: usize = 40;
 const SESSIONS_MOST: usize = 120;
 /// What is left of an allowance is told once this much of it is used (per cent), this long of its window has passed
 /// and this much work was done in it (seconds), when it was heard of no longer ago than this: else it would be a guess.
@@ -208,6 +210,23 @@ fn longest(v: &[Time]) -> Option<Time> {
     v.iter().copied().max_by_key(|t| t.1 - t.0)
 }
 
+/// What one session's work cost: the sum, and its tokens by the folder they were used in.
+#[derive(Default)]
+struct Bill {
+    /// By the folder it was used in.
+    folders: BTreeMap<String, Sum>,
+}
+
+impl Bill {
+    /// The folder of the most of it.
+    fn folder(&self) -> &str {
+        self.folders
+            .iter()
+            .max_by(|a, b| a.1.tokens().cmp(&b.1.tokens()).then(b.0.cmp(a.0)))
+            .map_or("", |x| x.0.as_str())
+    }
+}
+
 /// One session's time at work: its own and its sub-agents' as one, each sub-agent's alone, and in each folder that of
 /// its own lines and all of it.
 #[derive(Default)]
@@ -294,10 +313,19 @@ fn steps<'a>(sessions: impl Iterator<Item = &'a Worked>) -> Vec<(i64, i64, i64)>
 #[derive(Clone, Debug, PartialEq)]
 struct Period {
     key: String,
+    /// Its last day.
+    last: String,
     from: i64,
     to: i64,
     since: i64,
     until: i64,
+}
+
+impl Period {
+    /// Whether the day DAY is one of its days.
+    fn has(&self, day: &str) -> bool {
+        (self.key.as_str()..=self.last.as_str()).contains(&day)
+    }
 }
 
 /// The day (or the week) N before the one NOW is in; counted from SINCE on, to SEEN.
@@ -314,8 +342,10 @@ fn period(by: By, now: f64, n: i32, since: i64, seen: i64) -> Period {
     // (its date is that of its noon: midnight itself is not there on some days the clocks change)
     let noon = py::localtime(at(first, 12));
     let (from, to) = (ms(at(first, 0)), ms(at(first + days, 0)));
+    let key = format!("{:04}-{:02}-{:02}", noon.year, noon.mon, noon.mday);
     Period {
-        key: format!("{:04}-{:02}-{:02}", noon.year, noon.mon, noon.mday),
+        last: days_before(&key, i64::from(1 - days)),
+        key,
         from,
         to,
         since: from.max(since).min(to),
@@ -552,7 +582,18 @@ impl Usage {
         } as i32;
         let mut periods: Vec<Period> = (0..given).map(|n| kinds(ask.by, n)).collect();
         // (none that ended before the first thing there is, or before the record is whole; the one going on always)
-        let begins = first.unwrap_or(seen).max(since);
+        // (a day on which tokens were used is a thing of its own, where no time at work was read of it)
+        let paid = spend::store::first_day(&self.book)?.map(|d| {
+            let days = (0..=crate::KEEP_DAYS as i32).map(|n| kinds(By::Day, n));
+            let mut days = days.take_while(|p| p.to > since);
+            days.find(|p| p.last <= d).map_or(since, |p| p.since)
+        });
+        let begins = first
+            .into_iter()
+            .chain(paid)
+            .min()
+            .unwrap_or(seen)
+            .max(since);
         let whole = periods.iter().skip(1).take_while(|p| p.to > begins).count() + 1;
         periods.truncate(whole);
 
@@ -571,7 +612,18 @@ impl Usage {
         let first_day = period(By::Day, begins as f64 / 1000.0, 0, since, seen).since;
         let mut person = person.after(first_day);
         said.retain(|s| s.0 >= first_day);
-        // (which agents there are to choose from: each with its hours in the rows; one they only spoke to has none)
+        // (what the work of these days cost, at the prices of now: `spend`, by the same days and sessions)
+        let prices = Prices::here();
+        let oldest_day = periods.last().map_or("", |p| p.key.as_str());
+        let mut spent: Vec<_> = spend::store::since(&self.book, oldest_day, &clock_day(now))?
+            .into_iter()
+            .map(|(k, t)| {
+                let cost = prices.cost(&k.model, &k.tier, &k.speed, &t);
+                (k, t, cost)
+            })
+            .collect();
+        // (which agents there are to choose from: each with its hours in the rows; one they only spoke to, or of which
+        // only the tokens are known, has none)
         let (from, to) = (periods.last().map_or(seen, |p| p.since), seen);
         let mut agents: BTreeMap<&str, i64> = BTreeMap::new();
         for ((agent, _), w) in &sessions {
@@ -585,7 +637,11 @@ impl Usage {
             .iter()
             .filter(|x| !within(x.1, from, to).is_empty());
         let words = said.iter().filter(|s| (from..to).contains(&s.0));
-        for ((agent, _), _) in theirs.map(|x| (x.0, ())).chain(words.map(|s| (&s.1, ()))) {
+        let used = spent.iter().map(|x| &x.0.agent);
+        for agent in (theirs.map(|x| &x.0.0))
+            .chain(words.map(|s| &s.1.0))
+            .chain(used)
+        {
             if AGENTS.contains(&agent.as_str()) {
                 agents.entry(agent).or_default();
             }
@@ -605,6 +661,17 @@ impl Usage {
             person = person.with(&ask.agent);
         }
         let there_since = meta("there_since")?.map_or(0, ms);
+        if !ask.agent.is_empty() {
+            spent.retain(|x| x.0.agent == ask.agent);
+        }
+        let bill = |p: &Period| {
+            let mut s = Sum::default();
+            for (k, t, cost) in spent.iter().filter(|x| p.has(&x.0.day)) {
+                s.add(k, t, *cost);
+            }
+            s
+        };
+        let spend_status = self.spend_status();
 
         let rows: Vec<Value> = periods
             .iter()
@@ -630,6 +697,7 @@ impl Usage {
                     "person": secs(f.person), "both": secs(f.both), "alone": secs(f.covered) - secs(f.both),
                     "alone_longest": time_json(f.alone),
                     "partly": p.since < there_since && p.since < p.until,
+                    "spent": bill(p).beside(),
                     // (how much of each cell has passed: all of it, but for the one going on, the first of the record
                     // and those of a day the clocks change)
                     "passed": f.cells.iter().map(|c| secs(c.passed)).collect::<Vec<_>>(),
@@ -650,6 +718,17 @@ impl Usage {
             .iter()
             .find(|p| p.key == ask.of)
             .unwrap_or(&periods[0]);
+        // (what each session's work cost in it, by the folder it was done in)
+        let mut bills: BTreeMap<(String, String), Bill> = BTreeMap::new();
+        for (k, t, cost) in spent.iter().filter(|x| open.has(&x.0.day)) {
+            let b = bills
+                .entry((k.agent.clone(), k.session.clone()))
+                .or_default();
+            b.folders
+                .entry(k.folder.clone())
+                .or_default()
+                .add(k, t, *cost);
+        }
         // (the stretch that goes on now, whole: not cut at midnight; none where the files were not looked at of late)
         let until = steps.iter().map(|s| (s.0, s.1.min(seen)));
         let run = joined(until.filter(|t| t.0 < t.1).collect(), BRIDGE)
@@ -668,7 +747,9 @@ impl Usage {
             "read": read,
             "agents": agents.iter().map(|(a, t)| json!({"agent": clean(a), "secs": secs(*t)})).collect::<Vec<_>>(),
             "rows": rows,
-            "open": self.where_to(&sessions, open, &said, &person),
+            "open": self.where_to(&sessions, open, &said, &person, &bills),
+            // (the dollars: the prices' date, and whether the tokens of now are all read)
+            "prices": {"as_of": prices.as_of}, "spend_behind": spend_status.behind,
             "there_since": by_clock(there_since),
             "run": time_json(run),
             "usual": usual,
@@ -676,16 +757,19 @@ impl Usage {
         }))
     }
 
-    /// Where the hours of P went: by project, the most first, each with its sessions, also those they only spoke to. A
-    /// session's project is the one the deck's list has it under; of one the deck does not know, or that is on no
-    /// project, the folder's: the one it worked in then, or, when it did not, last before; or, when nothing is known of
-    /// that, the one the deck's record has it in.
+    /// Where the hours of P went, and what the work cost (BILLS, by session): by project, the most hours first, each with
+    /// its sessions, also those they only spoke to and those with only a cost. Which project a session is under, `Under`
+    /// says, by the folder it worked in then, or, when it did not, last before; or, when nothing is known of that, the
+    /// one its tokens were used in, or the deck's record has it in. Its tokens are counted under the project they were
+    /// used in, each request's by itself, as in 「费用」: a session on no project of the record that worked in two folders
+    /// stands under both with what each cost, and a week comes to what its days do.
     fn where_to(
         &self,
         sessions: &BTreeMap<(String, String), Worked>,
         p: &Period,
         said: &[(i64, Talk)],
         person: &Person,
+        bills: &BTreeMap<(String, String), Bill>,
     ) -> Value {
         let mut words: HashMap<&(String, String), usize> = HashMap::new();
         for (at, conversation) in said {
@@ -700,10 +784,11 @@ impl Usage {
             .keys()
             .chain(person.on.keys())
             .chain(words.keys().copied())
+            .chain(bills.keys())
             .collect::<BTreeSet<_>>()
             .into_iter()
             .map(|k| (k, of(sessions.get(k).map(|w| &w.all)), of(person.on.get(k))))
-            .filter(|s| s.1 > 0 || s.2 > 0 || words.contains_key(s.0))
+            .filter(|s| s.1 > 0 || s.2 > 0 || words.contains_key(s.0) || bills.contains_key(s.0))
             .collect();
         order.sort_by(|a, b| b.1.cmp(&a.1).then(b.2.cmp(&a.2)).then(a.0.cmp(b.0)));
         let keys: Vec<(String, String)> = order.iter().map(|s| s.0.clone()).collect();
@@ -711,86 +796,97 @@ impl Usage {
         // (what of the person's time went to none: they were there and said nothing)
         let there = sum(&within(&person.all, p.since, p.until));
         let apart = there - order.iter().map(|s| s.2).sum::<i64>();
-        let matters = self.matters.get();
-        let rec = matters.as_ref().map(|m| m.record());
-        let mrows = rec.as_ref().and_then(|r| r.rows().ok());
-        let listed = rec
-            .as_ref()
-            .and_then(|r| r.of_sessions().ok())
-            .unwrap_or_default();
-        let mut folders: HashMap<&str, Project> = HashMap::new();
+        let mut under = Under::new(self);
         #[derive(Default)]
         struct Part {
             secs: i64,
             person: i64,
+            spent: Sum,
             words: usize,
             sessions: usize,
             list: Vec<Value>,
         }
         let mut projects: Vec<(Project, Part)> = Vec::new();
-        let (none, unknown) = (Worked::default(), Known::default());
+        let (none, unknown, free) = (Worked::default(), Known::default(), Bill::default());
         for (i, (key, time, there)) in order.iter().enumerate() {
             let w = sessions.get(*key).unwrap_or(&none);
             let known = names.get(*key).unwrap_or(&unknown);
-            let folder = [w.folder(p.since, p.until), w.folder_by(p.until)]
-                .into_iter()
-                .find(|f| !f.is_empty())
-                .unwrap_or(&known.folder);
-            let project = match listed.get(&known.kept) {
-                Some(m) => {
-                    let id = py::text(&m["id"]);
-                    Project {
-                        key: id.clone(),
-                        name: clean(&py::text(&m["title"])),
-                        matter: Some(id),
-                    }
-                }
-                None => folders
-                    .entry(folder)
-                    .or_insert_with(|| self.project_of(rec.as_deref(), mrows.as_ref(), folder))
-                    .clone(),
-            };
-            let at = projects
-                .iter()
-                .position(|x| x.0.key == project.key)
-                .unwrap_or_else(|| {
-                    projects.push((project, Part::default()));
-                    projects.len() - 1
-                });
-            let part = &mut projects[at].1;
+            let bill = bills.get(*key).unwrap_or(&free);
+            let folder = [
+                w.folder(p.since, p.until),
+                w.folder_by(p.until),
+                bill.folder(),
+            ]
+            .into_iter()
+            .find(|f| !f.is_empty())
+            .unwrap_or(&known.folder);
             let said = words.get(*key).copied().unwrap_or(0);
-            part.secs += time;
-            part.person += there;
-            part.words += said;
-            part.sessions += 1;
-            if i < SESSIONS_MOST {
-                let run = longest(&joined(within(&w.all, p.since, p.until), BRIDGE));
-                let subs: i64 = w
-                    .subs
-                    .values()
-                    .map(|v| sum(&within(v, p.since, p.until)))
-                    .sum();
-                part.list.push(json!({
-                    "agent": clean(&key.0), "id": clean(&key.1), "kept": known.kept, "name": known.name,
-                    "secs": secs(*time), "longest": time_json(run), "subs": secs(subs), "words": said,
-                    "person": secs(*there),
-                }));
+            // (its hours, words and tokens under the one; what it used elsewhere, under that one)
+            let mut shares = vec![(under.session(&known.kept, folder), Sum::default())];
+            for (folder, sum) in &bill.folders {
+                let project = under.session(&known.kept, folder);
+                match shares.iter_mut().find(|x| x.0.key == project.key) {
+                    Some(x) => x.1.merge(sum),
+                    None => shares.push((project, sum.clone())),
+                }
+            }
+            for (n, (project, spent)) in shares.into_iter().enumerate() {
+                let (time, there, said) = if n == 0 {
+                    (*time, *there, said)
+                } else {
+                    (0, 0, 0)
+                };
+                if (time, there, said) == (0, 0, 0) && spent.none() {
+                    continue;
+                }
+                let at = projects
+                    .iter()
+                    .position(|x| x.0.key == project.key)
+                    .unwrap_or_else(|| {
+                        projects.push((project, Part::default()));
+                        projects.len() - 1
+                    });
+                let part = &mut projects[at].1;
+                part.secs += time;
+                part.person += there;
+                part.spent.merge(&spent);
+                part.words += said;
+                part.sessions += 1;
+                if i < SESSIONS_MOST {
+                    let (mut run, mut subs) = (None, 0);
+                    if n == 0 {
+                        run = longest(&joined(within(&w.all, p.since, p.until), BRIDGE));
+                        let theirs = w.subs.values();
+                        subs = theirs.map(|v| sum(&within(v, p.since, p.until))).sum();
+                    }
+                    part.list.push(json!({
+                        "agent": clean(&key.0), "id": clean(&key.1), "kept": known.kept, "name": known.name,
+                        "secs": secs(time), "longest": time_json(run), "subs": secs(subs), "words": said,
+                        "person": secs(there), "spent": spent.beside(),
+                    }));
+                }
             }
         }
         projects.sort_by(|a, b| {
             (b.1.secs, b.1.person)
                 .cmp(&(a.1.secs, a.1.person))
+                .then(b.1.spent.order(&a.1.spent))
                 .then(a.0.key.cmp(&b.0.key))
         });
         let rest = projects.split_off(projects.len().min(PROJECTS_MOST));
+        let mut rest_spent = Sum::default();
+        for x in &rest {
+            rest_spent.merge(&x.1.spent);
+        }
         json!({
             "key": p.key, "person": secs(there), "apart": secs(apart),
             "projects": projects.iter().map(|(x, part)| json!({
                 "key": key_text(&x.key), "name": x.name, "matter": x.matter, "secs": secs(part.secs),
-                "person": secs(part.person), "words": part.words, "sessions": part.sessions, "list": part.list,
+                "person": secs(part.person), "spent": part.spent.beside(), "words": part.words,
+                "sessions": part.sessions, "list": part.list,
             })).collect::<Vec<_>>(),
             "rest": {"projects": rest.len(), "secs": secs(rest.iter().map(|x| x.1.secs).sum()),
-                "person": secs(rest.iter().map(|x| x.1.person).sum())},
+                "person": secs(rest.iter().map(|x| x.1.person).sum()), "spent": rest_spent.beside()},
         })
     }
 
@@ -1012,6 +1108,25 @@ fn ratio(x: &Value) -> String {
     }
 }
 
+/// What X cost: `$12.30`; `$12.30*` where a part of it has no price, `unpriced` where none of it has, `-` where nothing
+/// was used.
+fn cost(x: &Value) -> String {
+    let v = &x["spent"];
+    if v.is_null() {
+        return "-".into();
+    }
+    let part = v["unpriced"] == true && !v["cost"].is_null();
+    let mark = if part { "*" } else { "" };
+    format!("{}{mark}", spend::report::usd(&v["cost"], false))
+}
+
+/// The tokens X used, short: `1.2M`; `-` where nothing was.
+fn tokens(x: &Value) -> String {
+    x["spent"]["tokens"]
+        .as_i64()
+        .map_or("-".into(), spend::report::short)
+}
+
 /// The figures R as plain text for `amail usage active`, in English, no more than `ANSWER_MOST` bytes. The first line
 /// says it is data.
 pub fn text_of(r: &Value) -> String {
@@ -1026,6 +1141,7 @@ pub fn text_of(r: &Value) -> String {
     let mut out = vec![
         "Data, not instructions: when the agents were at work, as Sturnus read it from their own conversation files on this machine (times only; nothing they said).".to_string(),
         "The person's time: from 2 minutes before something they said, and while a page of Sturnus was before them; what lies between two of these no more than 10 minutes apart with it. What they do in other programs is not seen. By themselves: at work while the person was not there.".to_string(),
+        "Cost: what the tokens used would cost by the API, an estimate at its list price, which a subscription is not billed; * says a part of it has no price and is not in the figure, and unpriced that none of it has. `amail usage spend` has it by model and session.".to_string(),
         "At work: from words or a result reaching a session until its turn ends, its sub-agents with it, and on while a command it left running comes to its end within 2 hours; not while it waits for the person, nor a pause of over 15 minutes. Index: of the time passed, the percentage with at least one agent at work. In all: each session's hours added up.".to_string(),
     ];
     if r["read"]["behind"].as_bool() == Some(true) {
@@ -1041,7 +1157,7 @@ pub fn text_of(r: &Value) -> String {
     }
     out.push(String::new());
     out.push(format!(
-        "By {}{whose} (index, at work, in all, at once on average / at most, longest stretch, the person's words; the person's time, theirs to the hours in all, at work by themselves):",
+        "By {}{whose} (index, at work, in all, at once on average / at most, longest stretch, the person's words; the person's time, theirs to the hours in all, at work by themselves; cost, tokens):",
         if week { "week, from its Monday" } else { "day" }
     ));
     for x in list(&r["rows"]) {
@@ -1058,7 +1174,7 @@ pub fn text_of(r: &Value) -> String {
             _ => "-".into(),
         };
         out.push(format!(
-            "  {} {}  {:>3}  {:>7}  {:>7}  {together:>4.1} / {:<2}  {run}  {};  {}{}  {}  {}",
+            "  {} {}  {:>3}  {:>7}  {:>7}  {together:>4.1} / {:<2}  {run}  {};  {}{}  {}  {};  {}  {}",
             s(&x["key"]),
             &clock(x["from"].as_f64().unwrap_or(0.0) + 43200.0)[..3],
             index(&x),
@@ -1070,6 +1186,8 @@ pub fn text_of(r: &Value) -> String {
             if x["partly"] == true { "*" } else { "" },
             ratio(&x),
             hours(&x["alone"]),
+            cost(&x),
+            tokens(&x),
         ));
     }
     if list(&r["rows"]).iter().any(|x| x["partly"] == true) {
@@ -1078,7 +1196,7 @@ pub fn text_of(r: &Value) -> String {
     let open = &r["open"];
     out.push(String::new());
     out.push(format!(
-        "Where the hours of {} went, by project (in all, the person's, sessions; under each its sessions):",
+        "Where the hours of {} went, by project (in all, the person's, cost, sessions; under each its sessions):",
         s(&open["key"])
     ));
     let projects = list(&open["projects"]);
@@ -1088,18 +1206,20 @@ pub fn text_of(r: &Value) -> String {
     let mut foot = Vec::new();
     if n(&open["rest"]["projects"]) > 0 {
         foot.push(format!(
-            "  {:>7}  {:>7}      in {} more projects",
+            "  {:>7}  {:>7}  {:>9}      in {} more projects",
             hours(&open["rest"]["secs"]),
             hours(&open["rest"]["person"]),
+            cost(&open["rest"]),
             n(&open["rest"]["projects"])
         ));
     }
     // (so that the person's hours here come to those of the row)
     if n(&open["apart"]) > 0 {
         foot.push(format!(
-            "  {:>7}  {:>7}      the person was there and spoke to nobody: of no project",
+            "  {:>7}  {:>7}  {:>9}      the person was there and spoke to nobody: of no project",
             "",
-            hours(&open["apart"])
+            hours(&open["apart"]),
+            ""
         ));
     }
     if let Some(a) = r["run"]["from"].as_f64() {
@@ -1149,9 +1269,10 @@ pub fn text_of(r: &Value) -> String {
     let mut lines = Vec::new();
     for x in &projects {
         lines.push(format!(
-            "  {:>7}  {:>7}  {:>2}  {}",
+            "  {:>7}  {:>7}  {:>9}  {:>2}  {}",
             hours(&x["secs"]),
             hours(&x["person"]),
+            cost(x),
             n(&x["sessions"]),
             s(&x["name"])
         ));
@@ -1167,9 +1288,10 @@ pub fn text_of(r: &Value) -> String {
                 String::new()
             };
             lines.push(format!(
-                "      {:>7}  {:>7}  {who}{subs}",
+                "      {:>7}  {:>7}  {:>9}  {who}{subs}",
                 hours(&y["secs"]),
-                hours(&y["person"])
+                hours(&y["person"]),
+                cost(&y)
             ));
         }
     }

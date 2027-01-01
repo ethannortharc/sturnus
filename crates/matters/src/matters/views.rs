@@ -480,118 +480,28 @@ impl Matters {
     /// of each word. LIVE: {kept id: {st: working | prompt | unseen | idle | stopped, line, at, ask}} as the deck sees
     /// the sessions; TASKS: the tasks as amail keeps them.
     pub fn desk(&self, live: &Value, tasks: &[Value], now: Option<f64>) -> Result<Value> {
+        self.desk_of(live, tasks, now, true)
+    }
+
+    /// The same with no way on its cards (as `cards_said`), so that no repository is asked: for the page of the deck's
+    /// overview, which has the desk's line and its news and not its cards.
+    pub fn desk_said(&self, live: &Value, tasks: &[Value], now: Option<f64>) -> Result<Value> {
+        self.desk_of(live, tasks, now, false)
+    }
+
+    fn desk_of(
+        &self,
+        live: &Value,
+        tasks: &[Value],
+        now: Option<f64>,
+        ways: bool,
+    ) -> Result<Value> {
         let now = super::or_now(now);
         let g = self.gather(Some(now), false)?;
         let (rows, kept, of) = (&g.rows, &g.kept, &g.of);
-        let mut by: Vec<(String, Vec<String>)> = Vec::new();
-        for (kid, mid) in of {
-            if kept.get(kid).is_some_and(|k| !truthy(at(k, "archived"))) && !unsaid(live, kid) {
-                let mid = text(mid);
-                match by.iter_mut().find(|(m, _)| *m == mid) {
-                    Some(e) => e.1.push(kid.clone()),
-                    None => by.push((mid, vec![kid.clone()])),
-                }
-            }
-        }
-        // (when each matter was last gone through with the person)
-        let syncs: Map<String, Value> = self.book.read(|c| {
-            Ok(
-                dicts(c, "SELECT key, value FROM meta WHERE key LIKE 'sync:%'", [])?
-                    .into_iter()
-                    .map(|r| {
-                        let k = text(&r["key"]);
-                        (
-                            k.chars().skip(5).collect::<String>(),
-                            json!(text(&r["value"]).parse::<f64>().unwrap_or(0.0)),
-                        )
-                    })
-                    .collect(),
-            )
-        })?;
         let scoped = self.scoped(rows);
         let of_task = |t: &Value| Some(&scoped.get(get(t, "scope").as_str()?)?.of);
-        let mut noted: HashMap<&str, Vec<&Value>> = HashMap::new();
-        for t in tasks {
-            if let Some(mid) = of_task(t) {
-                noted.entry(mid).or_default().push(t);
-            }
-        }
-        let mut cards = Vec::new();
-        let mut ordered: Vec<&Value> = rows.values().collect();
-        ordered.sort_by(|a, b| num0(at(a, "pos")).total_cmp(&num0(at(b, "pos"))));
-        for m in ordered {
-            if truthy(at(m, "into_")) || truthy(at(m, "hidden")) {
-                continue;
-            }
-            let id = text(at(m, "id"));
-            let ks: Vec<String> = by
-                .iter()
-                .find(|(x, _)| *x == id)
-                .map(|(_, v)| v.clone())
-                .unwrap_or_default();
-            let t = g
-                .tally
-                .get(&id)
-                .filter(|t| truthy(t))
-                .cloned()
-                .unwrap_or_else(|| json!({"n": 0, "at": 0}));
-            if ks.is_empty() && !truthy(&t["n"]) && at(m, "kind") != "hand" {
-                continue;
-            }
-            let lv: Vec<(String, Value)> = ks
-                .iter()
-                .map(|k| (k.clone(), crate::py::or(get(live, k), json!({}))))
-                .collect();
-            let st = Self::stand(
-                &lv.iter()
-                    .map(|(_, x)| get(x, "st").clone())
-                    .collect::<Vec<_>>(),
-            );
-            let mut ats = vec![t["at"].clone()];
-            ats.extend(lv.iter().map(|(_, x)| or(get(x, "at"), 0)));
-            ats.push(if at(m, "kind") == "hand" {
-                at(m, "made").clone()
-            } else {
-                json!(0)
-            });
-            let when = max_of(ats);
-            let key = |p: &(String, Value)| {
-                (
-                    among(get(&p.1, "st"), &["prompt", "working", "unseen"]),
-                    num0(&or(get(&p.1, "at"), 0)),
-                )
-            };
-            let mut lead: (Value, Value) = (Value::Null, json!({}));
-            let mut best: Option<(bool, f64)> = None;
-            for p in &lv {
-                let k = key(p);
-                if best.is_none_or(|b| (k.0 && !b.0) || (k.0 == b.0 && k.1 > b.1)) {
-                    best = Some(k);
-                    lead = (json!(p.0), p.1.clone());
-                }
-            }
-            let active = st != "idle" || now - num0(&when) < ACTIVE;
-            let (ps, repo) = if active {
-                let mine = noted.get(id.as_str()).map_or(&[][..], Vec::as_slice);
-                self.parts_of(m, mine, &scoped, Some(now), false)
-            } else {
-                (Vec::new(), None)
-            };
-            let mut bar = Counter::default();
-            for p in ps.iter().filter(|p| p["kind"] != "tag") {
-                bar.add(&text(&p["stage"]), 1);
-            }
-            let title = if truthy(at(m, "title")) {
-                at(m, "title").clone()
-            } else {
-                json!(basename(&text(at(m, "key"))))
-            };
-            cards.push(json!({"id": id, "kind": at(m, "kind"), "title": title, "space": at(m, "space"), "st": st, "at": when,
-                "active": active, "text": clipv(&or(get(&lead.1, "line"), ""), 160), "last": clipv(get(&t, "last"), 160), "lead": lead.0,
-                "words": t["n"], "sessions": ks.len(), "bar": STAGES.iter().filter(|s| bar.get(s) > 0).map(|s| json!([s, bar.get(s)])).collect::<Vec<_>>(),
-                "synced": syncs.get(&id).cloned().unwrap_or(json!(0)), "said_at": t["at"], "since": or(get(&t, "since"), 0),
-                "ships": Self::ships(repo.as_ref(), &ps), "ahead": repo.as_ref().map_or(json!(0), |r| r["ahead_n"].clone())}));
-        }
+        let cards = self.cards(&g, live, ways.then_some((tasks, &scoped)), now)?;
         let since = day_start(now);
         let mut words = self.words(since, None, None, 80, Some(&g), Some(live))?;
         let ideas: Vec<Value> = self
@@ -737,6 +647,138 @@ impl Matters {
             // (every matter with a repository, quiet ones too: where a team can be put)
             "repos": repos}),
         )
+    }
+
+    /// The desk's cards by what the record and the sessions say alone (LIVE, NOW: as `desk` takes them): no repository
+    /// is asked anything, so a card's way (`bar`, `ships`, `ahead`) is empty. (Which matter a session with nothing said
+    /// in it is of goes by its folder, as everywhere: `Roots`.)
+    pub fn cards_said(&self, live: &Value, now: Option<f64>) -> Result<Vec<Value>> {
+        let now = super::or_now(now);
+        self.cards(&self.gather(Some(now), false)?, live, None, now)
+    }
+
+    /// A card for every matter on the desk, in its order. TASKS: those whose way the cards show, by the releases of
+    /// their repositories, and whose each of their folders is (`scoped`); None: no way is shown, and no repository is
+    /// asked.
+    fn cards(
+        &self,
+        g: &Gathered,
+        live: &Value,
+        tasks: Option<(&[Value], &Scoped)>,
+        now: f64,
+    ) -> Result<Vec<Value>> {
+        let (rows, kept, of) = (&g.rows, &g.kept, &g.of);
+        let mut by: Vec<(String, Vec<String>)> = Vec::new();
+        for (kid, mid) in of {
+            if kept.get(kid).is_some_and(|k| !truthy(at(k, "archived"))) && !unsaid(live, kid) {
+                let mid = text(mid);
+                match by.iter_mut().find(|(m, _)| *m == mid) {
+                    Some(e) => e.1.push(kid.clone()),
+                    None => by.push((mid, vec![kid.clone()])),
+                }
+            }
+        }
+        // (when each matter was last gone through with the person)
+        let syncs: Map<String, Value> = self.book.read(|c| {
+            Ok(
+                dicts(c, "SELECT key, value FROM meta WHERE key LIKE 'sync:%'", [])?
+                    .into_iter()
+                    .map(|r| {
+                        let k = text(&r["key"]);
+                        (
+                            k.chars().skip(5).collect::<String>(),
+                            json!(text(&r["value"]).parse::<f64>().unwrap_or(0.0)),
+                        )
+                    })
+                    .collect(),
+            )
+        })?;
+        let mut noted: HashMap<&str, Vec<&Value>> = HashMap::new();
+        if let Some((tasks, scoped)) = tasks {
+            for t in tasks {
+                if let Some(whose) = get(t, "scope").as_str().and_then(|s| scoped.get(s)) {
+                    noted.entry(&whose.of).or_default().push(t);
+                }
+            }
+        }
+        let mut cards = Vec::new();
+        let mut ordered: Vec<&Value> = rows.values().collect();
+        ordered.sort_by(|a, b| num0(at(a, "pos")).total_cmp(&num0(at(b, "pos"))));
+        for m in ordered {
+            if truthy(at(m, "into_")) || truthy(at(m, "hidden")) {
+                continue;
+            }
+            let id = text(at(m, "id"));
+            let ks: Vec<String> = by
+                .iter()
+                .find(|(x, _)| *x == id)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            let t = g
+                .tally
+                .get(&id)
+                .filter(|t| truthy(t))
+                .cloned()
+                .unwrap_or_else(|| json!({"n": 0, "at": 0}));
+            if ks.is_empty() && !truthy(&t["n"]) && at(m, "kind") != "hand" {
+                continue;
+            }
+            let lv: Vec<(String, Value)> = ks
+                .iter()
+                .map(|k| (k.clone(), crate::py::or(get(live, k), json!({}))))
+                .collect();
+            let st = Self::stand(
+                &lv.iter()
+                    .map(|(_, x)| get(x, "st").clone())
+                    .collect::<Vec<_>>(),
+            );
+            let mut ats = vec![t["at"].clone()];
+            ats.extend(lv.iter().map(|(_, x)| or(get(x, "at"), 0)));
+            ats.push(if at(m, "kind") == "hand" {
+                at(m, "made").clone()
+            } else {
+                json!(0)
+            });
+            let when = max_of(ats);
+            let key = |p: &(String, Value)| {
+                (
+                    among(get(&p.1, "st"), &["prompt", "working", "unseen"]),
+                    num0(&or(get(&p.1, "at"), 0)),
+                )
+            };
+            let mut lead: (Value, Value) = (Value::Null, json!({}));
+            let mut best: Option<(bool, f64)> = None;
+            for p in &lv {
+                let k = key(p);
+                if best.is_none_or(|b| (k.0 && !b.0) || (k.0 == b.0 && k.1 > b.1)) {
+                    best = Some(k);
+                    lead = (json!(p.0), p.1.clone());
+                }
+            }
+            let active = st != "idle" || now - num0(&when) < ACTIVE;
+            let (ps, repo) = match tasks {
+                Some((_, scoped)) if active => {
+                    let mine = noted.get(id.as_str()).map_or(&[][..], Vec::as_slice);
+                    self.parts_of(m, mine, scoped, Some(now), false)
+                }
+                _ => (Vec::new(), None),
+            };
+            let mut bar = Counter::default();
+            for p in ps.iter().filter(|p| p["kind"] != "tag") {
+                bar.add(&text(&p["stage"]), 1);
+            }
+            let title = if truthy(at(m, "title")) {
+                at(m, "title").clone()
+            } else {
+                json!(basename(&text(at(m, "key"))))
+            };
+            cards.push(json!({"id": id, "kind": at(m, "kind"), "title": title, "space": at(m, "space"), "st": st, "at": when,
+                "active": active, "text": clipv(&or(get(&lead.1, "line"), ""), 160), "last": clipv(get(&t, "last"), 160), "lead": lead.0,
+                "words": t["n"], "sessions": ks.len(), "bar": STAGES.iter().filter(|s| bar.get(s) > 0).map(|s| json!([s, bar.get(s)])).collect::<Vec<_>>(),
+                "synced": syncs.get(&id).cloned().unwrap_or(json!(0)), "said_at": t["at"], "since": or(get(&t, "since"), 0),
+                "ships": Self::ships(repo.as_ref(), &ps), "ahead": repo.as_ref().map_or(json!(0), |r| r["ahead_n"].clone())}));
+        }
+        Ok(cards)
     }
 
     /// The person's words, the newest first, each with where it went and what became of it: st 'go' (being worked on

@@ -538,7 +538,7 @@ fn each_kind_is_sent_with_its_own_headers_and_nothing_as_a_type_that_runs() {
                     "Content-Disposition".into(),
                     format!("{how}; filename=\"file\"; filename*=UTF-8''{}", q(file))
                 ),
-                ("Cache-Control".into(), "private, no-cache".into()),
+                ("Cache-Control".into(), "no-store".into()),
             ],
             "{file}"
         );

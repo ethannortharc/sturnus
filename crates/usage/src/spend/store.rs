@@ -1,6 +1,6 @@
 //! What is kept of the agents' tokens, in the sessions' record beside the plugin's other tables:
 //!
-//! - `us_spend`: the counts, by day, agent, folder, session, model, sub-agent's kind ('' the session itself), tier
+//! - `us_spend`: the counts, by day of the calendar, agent, folder, session, model, sub-agent's kind ('' the session itself), tier
 //!   (`long` or '') and speed (`fast` or ''): requests, input not from the cache, cache writes (5 minutes, 1 hour),
 //!   cache read, output, web searches.
 //! - `us_files`: where each conversation file was read to (and which file it was: its device and inode), and what its

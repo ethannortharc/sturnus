@@ -335,9 +335,11 @@ function shSaved(it, row) {
 }
 const SH_TYPE = { html: 'text/html', htm: 'text/html', csv: 'text/csv', md: 'text/markdown', txt: 'text/plain', pdf: 'application/pdf' };
 const shKeep = async (row, it, el, most) => { if (row && row.save && !it.path) return row.save(it, el); return { ...shSaved(it, row), bytes: await it.bytes(most) }; };
-function shSave(name, bytes, type) {
+// (which file IT is, to be asked about: a path, an address, or the words themselves)
+const shWhich = it => [it.from, it.in, it.path, ...(it.path ? [] : [it.name, it.raw])].join('\n');
+function shSave(name, bytes, type, asked) {
   const url = URL.createObjectURL(new Blob([bytes], { type: type || 'application/octet-stream' })), a = document.createElement('a');
-  a.href = url; a.download = name || 'file';
+  a.href = url; a.download = name || 'file'; if (asked) a.dataset.asked = '1';
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 60000);
 }
@@ -346,7 +348,7 @@ const SH_DO = {
   open: el => shOpen(el.shIt, el),
   source: el => { el.shSrc = !el.shSrc; shSource(el); },
   copy: async el => shCopy(await (el.shRow.copy ? el.shRow.copy(el.shIt, el) : el.shIt.text())),
-  save: async el => { const s = await shKeep(el.shRow, el.shIt.file || el.shIt, el); if (s) shSave(s.name, s.bytes, s.type); },
+  save: async el => { const it = el.shIt.file || el.shIt; if (!briefSaves(shWhich(it))) return; const s = await shKeep(el.shRow, it, el); if (s) shSave(s.name, s.bytes, s.type, true); },
   ok: el => { el.shIt.ok = true; for (const x of el.querySelectorAll(':scope > .sh-bad')) x.remove(); shDraw(el); },
   again: el => { el.shTries = 0; el.shWaits = false; shDraw(el); },  // (anew, whatever is there)
 };
@@ -522,7 +524,7 @@ const SHV_DO = {
   look: () => { SHV.way = 'look'; shvDraw(); },
   words: () => { SHV.way = 'words'; shvDraw(); },
   path: () => shCopy(shPlain(SHOW.one.path)),
-  save: async () => { const it = SHOW.one, s = await shKeep(it.row || shRow('ext', it.ext), it, null, 512 << 20); shSave(s.name, s.bytes, s.type); },
+  save: async () => { const it = SHOW.one; if (!briefSaves(shWhich(it))) return; const s = await shKeep(it.row || shRow('ext', it.ext), it, null, 512 << 20); shSave(s.name, s.bytes, s.type, true); },
   win: () => { const it = SHOW.one; window.open(it.made || it.url(), '_blank', 'noopener'); },
   all: btn => { SHV.all = !SHV.all; btn.classList.toggle('on', SHV.all); btn.setAttribute('aria-pressed', String(SHV.all)); shvPlace(); },
   ok: () => { SHOW.one.ok = true; shvDraw(); },

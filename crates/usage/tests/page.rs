@@ -435,7 +435,7 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
     );
     assert_eq!(
         d["parts"],
-        json!([["review", "usage"], ["review", "usage-spend"]])
+        json!([["review", "usage"], ["figures", "spend"]])
     );
     // (what the agents' work cost: names as text, links only within the page, what is not a number drawn as none)
     let spend = d["spend"].as_str().unwrap();
@@ -454,7 +454,9 @@ fn the_page_names_views_without_ids_counts_time_as_the_person_is_there_and_draws
         }
     }
     assert!(
-        spend.contains("费用") && spend.contains("按 API 标价估算"),
+        spend.contains("<h2>费用明细</h2>")
+            && spend.contains("按 API 标价估算")
+            && spend.contains("data-sp-days=\"7\" class=\"on\""),
         "{spend}"
     );
     assert!(
@@ -539,7 +541,7 @@ fn a_failing_answer_is_asked_for_again_only_after_a_pause() {
         html.contains("没读到统计") && html.contains("data-us-again") && html.contains("再试"),
         "{html}"
     );
-    // (the block 「费用」 likewise, on its own)
+    // (the block 「费用明细」 likewise, on its own)
     let spend = failing["spend"].as_i64().unwrap();
     assert!(
         (1..=3).contains(&spend),
